@@ -7,6 +7,7 @@ use std::sync::Arc;
 use honk_config::inbound::InboundConfig;
 use sha2::{Digest as _, Sha224};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tracing::debug;
 
@@ -30,18 +31,11 @@ pub async fn spawn(
     if user_hashes.is_empty() {
         anyhow::bail!("trojan inbound requires at least one password/user");
     }
-    let cert_path = cfg
-        .tls_cert
-        .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("trojan inbound requires tls_cert"))?;
-    let key_path = cfg
-        .tls_key
-        .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("trojan inbound requires tls_key"))?;
+    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_inbound_config(&cfg, "trojan")?;
+    let server_transport = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
+    let mux_enabled = cfg.multiplex.as_ref().is_some_and(|m| m.enabled);
 
-    let acceptor = Arc::new(crate::build_tls_acceptor(cert_path, key_path, "trojan")?);
-
-    let listener = crate::bind_tcp_listener(listen).await?;
+    let listener = TcpListener::bind(listen).await?;
     let name = cfg.name.clone();
     Ok(tokio::spawn(async move {
         loop {
@@ -53,22 +47,40 @@ pub async fn spawn(
                 }
             };
             let _ = stream.set_nodelay(true);
-            let acceptor = Arc::clone(&acceptor);
+            let tls_acceptor = tls_acceptor.clone();
+            let server_transport = server_transport.clone();
             let router = Arc::clone(&router);
             let user_hashes = Arc::clone(&user_hashes);
             let name = name.clone();
             tokio::spawn(async move {
-                match honk_outbound::tls::accept_fast_tcp(&acceptor, stream).await {
-                    Ok(tls_stream) => {
+                let carrier: Box<dyn honk_outbound::proxy::AsyncReadWrite> = match tls_acceptor {
+                    Some(acceptor) => match acceptor.accept(stream).await {
+                        Ok(Some(crate::tls::AcceptedTlsStream::Standard(s))) => Box::new(s),
+                        Ok(Some(crate::tls::AcceptedTlsStream::Reality(s))) => Box::new(s),
+                        Ok(None) => return,
+                        Err(err) => {
+                            debug!(inbound = %name, %peer, error = %err, "trojan TLS accept failed");
+                            return;
+                        }
+                    },
+                    None => Box::new(stream),
+                };
+                let handler_name = name.clone();
+                let handler: crate::transport::StreamHandler = Arc::new(move |logical| {
+                    let user_hashes = Arc::clone(&user_hashes);
+                    let router = Arc::clone(&router);
+                    let name = handler_name.clone();
+                    Box::pin(async move {
                         if let Err(err) =
-                            handle_client(tls_stream, peer, &user_hashes, &name, router).await
+                            handle_client(logical, peer, &user_hashes, &name, mux_enabled, router)
+                                .await
                         {
                             debug!(inbound = %name, %peer, error = %err, "trojan client ended");
                         }
-                    }
-                    Err(err) => {
-                        debug!(inbound = %name, %peer, error = %err, "trojan TLS accept failed");
-                    }
+                    })
+                });
+                if let Err(err) = server_transport.serve_connection(carrier, handler).await {
+                    debug!(inbound = %name, %peer, error = %err, "trojan transport ended");
                 }
             });
         }
@@ -98,18 +110,18 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 async fn handle_client<S>(
-    stream: S,
+    mut stream: S,
     peer: SocketAddr,
     user_hashes: &[(String, [u8; 56])],
     inbound_name: &str,
+    mux_enabled: bool,
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let mut reader = crate::HeadBuf::new(stream);
     let mut hash_buf = [0u8; 56];
-    reader.read_exact(&mut hash_buf).await?;
+    stream.read_exact(&mut hash_buf).await?;
     let Some((user_name, _)) = user_hashes
         .iter()
         .find(|(_, expected)| constant_time_eq(&hash_buf, expected))
@@ -122,7 +134,7 @@ where
     debug!(inbound = inbound_name, user = %user_name, %peer, "trojan user authenticated");
 
     let mut crlf = [0u8; 2];
-    reader.read_exact(&mut crlf).await?;
+    stream.read_exact(&mut crlf).await?;
     if crlf != *b"\r\n" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -131,9 +143,9 @@ where
     }
 
     let mut cmd = [0u8; 1];
-    reader.read_exact(&mut cmd).await?;
-    let target = read_socks_addr(&mut reader).await?;
-    reader.read_exact(&mut crlf).await?;
+    stream.read_exact(&mut cmd).await?;
+    let target = read_socks_addr(&mut stream).await?;
+    stream.read_exact(&mut crlf).await?;
     if crlf != *b"\r\n" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -143,24 +155,24 @@ where
 
     let meta = InboundMeta {
         inbound_name: inbound_name.to_owned(),
+        inbound_type: "trojan",
         protocol: "trojan",
+        auth_user: Some(user_name.to_owned()),
         src_addr: peer,
     };
 
     match cmd[0] {
+        CMD_CONNECT if mux_enabled && crate::mux::is_mux_target(&target) => {
+            crate::mux::serve_mux_session(stream, meta, router).await
+        }
         CMD_CONNECT => {
-            let mut upstream = router.open_tcp(&meta, &target).await?;
-            let (stream, head_buf, pos, len) = reader.into_parts();
-            if pos < len {
-                upstream.write_all(&head_buf[pos..len]).await?;
-            }
+            let upstream = router.open_tcp(&meta, &target).await?;
             relay_bidirectional(stream, upstream, inbound_name).await;
             Ok(())
         }
         CMD_UDP_ASSOCIATE => {
             let udp = router.open_udp(&meta, &target).await?;
-            reader.finish_head();
-            let (mut reader, mut writer) = tokio::io::split(reader);
+            let (mut reader, mut writer) = tokio::io::split(stream);
             let udp_recv = Arc::clone(&udp);
             let reply_task = tokio::spawn(async move {
                 let mut buf = vec![0u8; 65535];

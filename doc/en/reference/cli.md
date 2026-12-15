@@ -14,7 +14,7 @@ honk-core [OPTIONS] [COMMAND]
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `-c`, `--config PATH` | Omitted; `/etc/honk/config.dae` | Configuration entry file. See [`--config`](#--config). |
+| `-c`, `--config PATH` | Omitted; `/etc/honk/config.json` | Configuration entry file. See [`--config`](#--config). |
 | `--log-file PATH` | Omitted; unset | Override `global.log_file` for this engine process. See [`--log-file`](#--log-file). |
 | `-b`, `--bpf-object PATH` | Omitted; embedded object | Replace the object embedded by an `ebpf` build; only the real backend reads it. |
 | `--bpf-pin-root PATH` | Omitted; `/sys/fs/bpf` | Root for pinned eBPF maps, passed to the real backend. |
@@ -29,7 +29,7 @@ Both binaries provide `-h`/`--help` and `-v`/`--version`.
 ### --config
 
 ```text
-honk-core --config /etc/honk/config.dae
+honk-core --config /etc/honk/config.json
 ```
 
 Configuration entry file.
@@ -285,7 +285,7 @@ Without an override, GSO is enabled by default with batches capped at 16 segment
 HONK_QUIC_BBR=v1 honk-core
 ```
 
-Selects the controller behind the `bbr` congestion setting: TUIC `congestion_control: bbr`, Juicity, and Hysteria2 without an upload rate.
+Selects the controller behind the `bbr` congestion setting: TUIC `congestion_control: bbr` and Hysteria2 without an upload rate.
 
 `v3` is BBRv3. `v1` is quinn's original BBR, which ignores loss; quinn-proto 0.11.16+ receivers can abort its uploads on high-BDP paths with `too many gaps in stream buffer`.
 

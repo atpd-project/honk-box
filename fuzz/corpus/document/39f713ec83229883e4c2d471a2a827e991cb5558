@@ -1,0 +1,9 @@
+{
+  "dns": {
+    "servers": [
+      {"tag": "default", "type": "udp", "server": "192.0.2.1", "server_port": 53},
+      {"tag": "alpha", "type": "udp", "server": "192.0.2.2", "server_port": 53}
+    ],
+    "rules": [{"domain": ["example.com"], "server": "default"}]
+  }
+}

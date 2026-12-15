@@ -130,7 +130,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test=parser::tests::parser_tests::nfqueue_defaults_follow_the_platform_and_preserve_explicit_intent
+          test=config::tests::nfqueue_defaults_follow_the_platform_and_preserve_explicit_intent
           listing=$(cargo test --locked -p honk-config --lib "$test" -- --exact --list --format terse)
           grep -qx "$test: test" <<< "$listing"
           cargo test --locked -p honk-config --lib "$test" -- --exact
@@ -429,7 +429,6 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.stable }}
-          components: clippy
           targets: aarch64-linux-android
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

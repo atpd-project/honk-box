@@ -60,8 +60,10 @@ impl Hy2UdpSocket {
         obfs: Option<Arc<Cipher>>,
         hop: Option<(Arc<[u16]>, Duration, Duration)>,
         mtu: u16,
+        dialer: &crate::dialer::OutboundDialer,
     ) -> io::Result<Self> {
-        let socket = tokio::net::UdpSocket::from_std(crate::quic::marked_udp_socket(ipv6)?)?;
+        use crate::dialer::Dialer as _;
+        let socket = tokio::net::UdpSocket::from_std(dialer.bind_udp_std(ipv6)?)?;
         #[cfg(target_os = "linux")]
         let batch = match BatchIo::new(
             ipv6,
@@ -521,24 +523,24 @@ pub(super) fn hy2_endpoint_factory(
     obfs: Option<&[u8]>,
     hop: Option<(Arc<[u16]>, Duration, Duration)>,
     mtu: u16,
+    dialer: crate::dialer::OutboundDialer,
 ) -> impl Fn(bool) -> io::Result<Endpoint> + Send + Sync + use<> {
     let obfs = obfs.map(|password| Arc::new(Cipher::new(password)));
     move |ipv6| {
-        let build = |runtime| {
-            let socket = Arc::new(Hy2UdpSocket::new(ipv6, obfs.clone(), hop.clone(), mtu)?);
-            Endpoint::new_with_abstract_socket(
-                crate::quic::endpoint_config_with_mtu(mtu)?,
-                None,
-                socket,
-                runtime,
-            )
-        };
-        #[cfg(windows)]
-        return crate::quic::on_quic_thread(build);
-        #[cfg(not(windows))]
-        build(
-            quinn::default_runtime()
-                .ok_or_else(|| io::Error::other("no async runtime available for QUIC"))?,
+        let socket = Arc::new(Hy2UdpSocket::new(
+            ipv6,
+            obfs.clone(),
+            hop.clone(),
+            mtu,
+            &dialer,
+        )?);
+        let runtime = quinn::default_runtime()
+            .ok_or_else(|| io::Error::other("no async runtime available for QUIC"))?;
+        Endpoint::new_with_abstract_socket(
+            crate::quic::endpoint_config_with_mtu(mtu)?,
+            None,
+            socket,
+            runtime,
         )
     }
 }
@@ -640,8 +642,14 @@ mod linux_tests {
             if !env_override {
                 assert!(gso, "unexpected default GSO policy for mtu {mtu}");
             }
-            let socket =
-                Hy2UdpSocket::new(false, obfs.then(|| Arc::clone(&cipher)), None, mtu).unwrap();
+            let socket = Hy2UdpSocket::new(
+                false,
+                obfs.then(|| Arc::clone(&cipher)),
+                None,
+                mtu,
+                &crate::dialer::OutboundDialer::default(),
+            )
+            .unwrap();
             let expected = if !env_override && kernel_max >= MAX_QUIC_GSO_SEGMENTS {
                 full_gso_expected
             } else {

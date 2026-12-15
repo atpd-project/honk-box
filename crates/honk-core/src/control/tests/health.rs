@@ -4,7 +4,7 @@ use super::support::{
 use crate::control::{
     ControlPlane, drain::DrainTracker, probers::UdpDnsProbeTarget, reload::sync_health_check_nodes,
 };
-use honk_config::{Config, node::Node, parser::parse_dae_config, types::NodeProtocol};
+use honk_config::{Config, node::Node, types::NodeProtocol};
 use honk_outbound::alive::{
     AliveDialerSet, HttpProbeOutcome, HttpProbeResult, HttpProber, IpVersion, ProbeDomain,
     UdpProber,
@@ -65,13 +65,17 @@ async fn raw_health_only_skips_virtual_chains() {
     let mut config = Config::from_json_str(
         r#"{
             "global": { "tcp_check_url": [] },
-            "nodes": [
-                { "name": "front", "protocol": "socks5", "address": "", "host": "127.0.0.1", "port": 1080 },
-                { "name": "land", "protocol": "socks5", "address": "", "host": "::1", "port": 1080 }
+            "outbounds": [
+                { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
+                { "tag": "land", "type": "socks", "server": "::1", "server_port": 1080 }
             ]
         }"#,
     )
     .unwrap();
+    for node in &mut config.nodes[..2] {
+        node.address.clear();
+        node.id = node.derive_id();
+    }
     let via = Node::chain_from_nodes("via", &[&config.nodes[0], &config.nodes[1]]).unwrap();
     let chain_id = via.id;
     config.nodes.push(via);
@@ -594,12 +598,18 @@ async fn udp_dns_resolution_and_transport_share_one_deadline() {
 }
 
 fn dae_urltest_config(tolerance_ms: u64) -> Config {
-    parse_dae_config(&format!(
-        "global {{\n    nfqueue_enable: false\n    check_tolerance: {tolerance_ms}ms\n}}\n\
-         node {{\n    a: 'socks5://127.0.0.1:1080'\n    b: 'socks5://127.0.0.1:1081'\n}}\n\
-         group {{\n    url {{\n        filter: name('a')\n        filter: name('b')\n        policy: urltest\n    }}\n}}\n"
-    ))
-    .expect("valid dae URLTest fixture")
+    let raw = serde_json::json!({
+        "global": { "nfqueue_enable": false, "check_tolerance_ms": tolerance_ms },
+        "outbounds": [
+            { "tag": "a", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
+            { "tag": "b", "type": "socks", "server": "127.0.0.1", "server_port": 1081 },
+            { "tag": "url", "type": "urltest", "outbounds": ["a", "b"] }
+        ]
+    })
+    .to_string();
+    let mut cfg = Config::from_json_str(&raw).expect("valid JSON URLTest fixture");
+    honk_config::resolve_group_filters(&mut cfg.groups, &cfg.nodes, &cfg.subscriptions);
+    cfg
 }
 
 #[tokio::test]

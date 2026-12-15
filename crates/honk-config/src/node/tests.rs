@@ -101,7 +101,7 @@ fn vmess_uot_identity_and_packet_permission_follow_the_effective_network() {
 
 #[test]
 fn vmess_uot_flat_roundtrip_and_incompatible_field_warning() {
-    use crate::diagnostic::{DiagnosticSources, SafeValue, SettingPath};
+    use crate::diagnostic::{DiagnosticSources, SettingPath};
     use serde::de::DeserializeSeed;
 
     let mut node = Node::from_share_link(VMESS_GOLDEN_LINK).unwrap();
@@ -127,19 +127,13 @@ fn vmess_uot_flat_roundtrip_and_incompatible_field_warning() {
     let mut wire = serde_json::to_value(&trojan).unwrap();
     wire["udp_over_tcp"] = true.into();
     let mut diagnostics = Vec::new();
-    let decoded = NodeSeed {
+    let result = NodeSeed {
         diagnostics: &mut diagnostics,
         source: DiagnosticSources::new(None).root(),
-        setting: SettingPath::new("nodes"),
+        setting: SettingPath::new("outbounds"),
     }
-    .deserialize(wire)
-    .unwrap();
-    assert_eq!(decoded, trojan);
-    let [warning] = diagnostics.as_slice() else {
-        panic!("expected one stripped field")
-    };
-    assert_eq!(warning.code, "incompatible-node-fields");
-    assert_eq!(warning.value, SafeValue::Fields(vec!["udp_over_tcp"]));
+    .deserialize(wire);
+    assert!(result.is_err());
 }
 
 #[test]
@@ -181,11 +175,6 @@ fn test_protocol_identity_goldens() {
             "e8751061-7db8-5d0d-b2e9-04af9ce55d02",
         ),
         (
-            "juicity",
-            "juicity://00000000-0000-0000-0000-000000000001:pass@example.com:443#juicity",
-            "26d8181d-9c09-580d-86bc-1bdc22f1d113",
-        ),
-        (
             "anytls",
             "anytls://secret@example.com:443#anytls",
             "743d15b1-586a-5095-9e49-58c6f444f738",
@@ -195,10 +184,8 @@ fn test_protocol_identity_goldens() {
     for (name, link, expected) in cases {
         let mut node = Node::from_share_link(link).unwrap();
         // Admission changed; the historical identity material and hashes did not.
-        match &mut node.outbound {
-            OutboundConfig::Tuic(config) => config.uuid = Some("uuid".into()),
-            OutboundConfig::Juicity(config) => config.uuid = Some("uuid".into()),
-            _ => {}
+        if let OutboundConfig::Tuic(config) = &mut node.outbound {
+            config.uuid = Some("uuid".into());
         }
         assert_eq!(node.derive_id().to_string(), expected, "{name}");
         if let Some(quic) = node.quic_mut() {
@@ -210,7 +197,7 @@ fn test_protocol_identity_goldens() {
 
 #[test]
 fn test_identity_credential_split() {
-    for p in ["socks5", "ss", "tuic", "juicity"] {
+    for p in ["socks5", "ss", "tuic"] {
         let base =
             Node::from_share_link(&format!("{p}://00000000-0000-0000-0000-000000000001:c@h"))
                 .unwrap();
@@ -222,7 +209,6 @@ fn test_identity_credential_split() {
                     (&mut config.encryption, &mut config.password)
                 }
                 OutboundConfig::Tuic(config) => (&mut config.uuid, &mut config.password),
-                OutboundConfig::Juicity(config) => (&mut config.uuid, &mut config.password),
                 _ => unreachable!(),
             };
             *credential = Some(first.into());
@@ -719,7 +705,6 @@ fn uses_tls_covers_quic_tls_reality_plaintext_and_non_tls() {
     for uri in [
         "hysteria2://secret@example.com:443",
         "tuic://00000000-0000-0000-0000-000000000001:pass@example.com:443",
-        "juicity://00000000-0000-0000-0000-000000000001:pass@example.com:443",
         "trojan://secret@example.com:443",
         "anytls://secret@example.com:443",
         "vless://00000000-0000-0000-0000-000000000001@example.com:443",
@@ -976,8 +961,7 @@ fn test_snell_obfs_identity_and_wire_roundtrip() {
     );
 
     let serialized = serde_json::to_string(&node2).unwrap();
-    assert!(serialized.contains("\"snell_obfs\":\"tls\""));
-    assert!(serialized.contains("\"snell_obfs_host\":\"example.com\""));
+    assert!(serialized.contains("\"obfs_opts\":{\"mode\":\"tls\",\"host\":\"example.com\"}"));
 
     let deserialized: Node = serde_json::from_str(&serialized).unwrap();
     assert_eq!(deserialized.snell().unwrap().obfs.as_deref(), Some("tls"));
@@ -1009,9 +993,9 @@ fn test_snell_cipher_userkey_and_obfs_uri_validation_and_roundtrip() {
     let n1 = make(cfg.clone());
     n1.validate().unwrap();
     let wire = serde_json::to_string(&n1).unwrap();
-    assert!(wire.contains("\"snell_cipher\":\"aes-256-gcm\""));
-    assert!(wire.contains("\"snell_userkey\":\"alice-key\""));
-    assert!(wire.contains("\"snell_obfs_uri\":\"/api/v1/upload\""));
+    assert!(wire.contains("\"cipher\":\"aes-256-gcm\""));
+    assert!(wire.contains("\"userkey\":\"alice-key\""));
+    assert!(wire.contains("\"uri\":\"/api/v1/upload\""));
     let roundtrip: Node = serde_json::from_str(&wire).unwrap();
     assert_eq!(roundtrip.snell(), n1.snell());
     assert_eq!(roundtrip.derive_id(), n1.derive_id());
@@ -1082,7 +1066,7 @@ fn test_hysteria2_hop_interval_max_validation_and_roundtrip() {
     assert_eq!(hy2.hop_interval_max, Some(30));
 
     let serialized = serde_json::to_string(&node).unwrap();
-    assert!(serialized.contains("\"hy2_hop_interval_max\":30"));
+    assert!(serialized.contains("\"hop_interval_max\":30"));
     let roundtrip: Node = serde_json::from_str(&serialized).unwrap();
     assert_eq!(roundtrip.hysteria2(), node.hysteria2());
 
@@ -1098,9 +1082,9 @@ fn test_tuic_and_anytls_parity_fields_roundtrip_and_validate() {
     .unwrap();
     tuic_node.validate().unwrap();
     let wire = serde_json::to_string(&tuic_node).unwrap();
-    assert!(wire.contains("\"tuic_udp_relay_mode\":\"quic\""));
-    assert!(wire.contains("\"tuic_zero_rtt\":true"));
-    assert!(wire.contains("\"tuic_heartbeat_interval\":15"));
+    assert!(wire.contains("\"udp_relay_mode\":\"quic\""));
+    assert!(wire.contains("\"zero_rtt_handshake\":true"));
+    assert!(wire.contains("\"heartbeat\":15"));
     let roundtrip: Node = serde_json::from_str(&wire).unwrap();
     assert_eq!(roundtrip.tuic(), tuic_node.tuic());
     assert_eq!(roundtrip.derive_id(), tuic_node.derive_id());
@@ -1114,8 +1098,8 @@ fn test_tuic_and_anytls_parity_fields_roundtrip_and_validate() {
     .unwrap();
     anytls_node.validate().unwrap();
     let wire = serde_json::to_string(&anytls_node).unwrap();
-    assert!(wire.contains("\"anytls_disable_reuse\":true"));
-    assert!(wire.contains("\"anytls_padding_scheme\":\"stop=2\\n0=30-30\""));
+    assert!(wire.contains("\"disable_reuse\":true"));
+    assert!(wire.contains("\"padding_scheme\":\"stop=2\\n0=30-30\""));
     let roundtrip: Node = serde_json::from_str(&wire).unwrap();
     assert_eq!(roundtrip.anytls(), anytls_node.anytls());
 
@@ -1157,8 +1141,8 @@ fn test_shadowtls_and_ss_plugin_validation_and_wire_roundtrip() {
     };
     node.validate().unwrap();
     let wire = serde_json::to_string(&node).unwrap();
-    assert!(wire.contains("\"shadowtls_version\":3"));
-    assert!(wire.contains("\"shadowtls_strict_mode\":true"));
+    assert!(wire.contains("\"version\":3"));
+    assert!(wire.contains("\"strict_mode\":true"));
     let roundtrip: Node = serde_json::from_str(&wire).unwrap();
     assert_eq!(roundtrip.shadow_tls(), node.shadow_tls());
     assert_eq!(roundtrip.derive_id(), node.derive_id());
@@ -1186,57 +1170,6 @@ fn test_shadowtls_and_ss_plugin_validation_and_wire_roundtrip() {
     ss.validate().unwrap();
     ss.shadowsocks_mut().unwrap().tls.enabled = true;
     assert!(ss.validate().is_err());
-}
-
-#[test]
-fn test_sudoku_mask_validation_normalization_wire_roundtrip_and_derive_id() {
-    let mut node = Node {
-        name: "ss-sudoku".into(),
-        address: "example.com:443".into(),
-        host: "example.com".into(),
-        port: 443,
-        outbound: OutboundConfig::Shadowsocks(crate::node::ShadowsocksConfig {
-            encryption: Some("aes-128-gcm".into()),
-            password: Some("pw".into()),
-            transport: crate::node::StreamTransportOptions {
-                transport: "tcp".into(),
-                sudoku_mask: Some(crate::node::SudokuMaskOptions {
-                    password: "mask-secret".into(),
-                    ascii: " Prefer_ASCII ".into(),
-                    custom_table: Some(" X P X V V P V V ".into()),
-                    padding_min: 10,
-                    padding_max: 30,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    node.normalize_stream_transport().unwrap();
-    node.validate().unwrap();
-    let sudoku = node.transport().unwrap().sudoku_mask.as_ref().unwrap();
-    assert_eq!(sudoku.ascii, "prefer_ascii");
-    assert_eq!(sudoku.custom_table.as_deref(), Some("xpxvvpvv"));
-
-    let masked_id = node.derive_id();
-    let wire = serde_json::to_string(&node).unwrap();
-    assert!(wire.contains("\"sudoku_mask\""));
-    let roundtrip: Node = serde_json::from_str(&wire).unwrap();
-    assert_eq!(roundtrip.derive_id(), masked_id);
-
-    let mut plain = node.clone();
-    plain.transport_mut().unwrap().sudoku_mask = None;
-    assert_ne!(plain.derive_id(), masked_id);
-
-    node.transport_mut()
-        .unwrap()
-        .sudoku_mask
-        .as_mut()
-        .unwrap()
-        .padding_max = 5;
-    assert!(node.validate().is_err());
 }
 
 #[test]
@@ -1286,96 +1219,6 @@ fn test_naive_udp_over_tcp_wire_roundtrip_share_link_and_derive_id() {
 }
 
 #[test]
-fn test_sudoku_mask_on_socks5_http_and_snell_roundtrip_and_validation() {
-    let mask = || crate::node::SudokuMaskOptions {
-        password: "mask-secret".into(),
-        ascii: " Prefer_ASCII ".into(),
-        ..Default::default()
-    };
-    let mut nodes = [
-        Node {
-            name: "s5-sudoku".into(),
-            address: "example.com:1080".into(),
-            host: "example.com".into(),
-            port: 1080,
-            outbound: OutboundConfig::Socks5(crate::node::Socks5Config {
-                sudoku_mask: Some(mask()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-        Node {
-            name: "http-sudoku".into(),
-            address: "example.com:8080".into(),
-            host: "example.com".into(),
-            port: 8080,
-            outbound: OutboundConfig::Http(crate::node::HttpConfig {
-                sudoku_mask: Some(mask()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-        Node {
-            name: "snell-sudoku".into(),
-            address: "example.com:443".into(),
-            host: "example.com".into(),
-            port: 443,
-            outbound: OutboundConfig::Snell(crate::node::SnellConfig {
-                psk: Some("secret".into()),
-                version: Some(4),
-                sudoku_mask: Some(mask()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-    ];
-    for node in &mut nodes {
-        node.normalize_stream_transport().unwrap();
-        node.validate().unwrap();
-        assert_eq!(node.sudoku_mask().unwrap().ascii, "prefer_ascii");
-        let masked_id = node.derive_id();
-        let wire = serde_json::to_string(node).unwrap();
-        assert!(wire.contains("\"sudoku_mask\""));
-        let roundtrip: Node = serde_json::from_str(&wire).unwrap();
-        assert_eq!(roundtrip.derive_id(), masked_id);
-
-        let mut plain = node.clone();
-        plain.outbound = match &node.outbound {
-            OutboundConfig::Socks5(c) => OutboundConfig::Socks5(crate::node::Socks5Config {
-                sudoku_mask: None,
-                ..c.clone()
-            }),
-            OutboundConfig::Http(c) => OutboundConfig::Http(crate::node::HttpConfig {
-                sudoku_mask: None,
-                ..c.clone()
-            }),
-            OutboundConfig::Snell(c) => OutboundConfig::Snell(crate::node::SnellConfig {
-                sudoku_mask: None,
-                ..c.clone()
-            }),
-            _ => unreachable!(),
-        };
-        assert_ne!(plain.derive_id(), masked_id);
-    }
-
-    let snell_quic_conflict = Node {
-        name: "snell-qp-sudoku".into(),
-        address: "example.com:443".into(),
-        host: "example.com".into(),
-        port: 443,
-        outbound: OutboundConfig::Snell(crate::node::SnellConfig {
-            psk: Some("secret".into()),
-            version: Some(5),
-            quic_proxy: true,
-            sudoku_mask: Some(mask()),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    assert!(snell_quic_conflict.validate().is_err());
-}
-
-#[test]
 fn test_snell_quic_proxy_pq_groups_and_quic_transport_validation() {
     let mut snell = Node {
         name: "snell-qp".into(),
@@ -1393,7 +1236,7 @@ fn test_snell_quic_proxy_pq_groups_and_quic_transport_validation() {
     snell.validate().unwrap();
     let qp_id = snell.derive_id();
     let wire = serde_json::to_string(&snell).unwrap();
-    assert!(wire.contains("\"snell_quic_proxy\":true"));
+    assert!(wire.contains("\"quic_proxy\":true"));
     let roundtrip: Node = serde_json::from_str(&wire).unwrap();
     assert_eq!(roundtrip.derive_id(), qp_id);
     assert!(roundtrip.snell().unwrap().quic_proxy);
@@ -1427,7 +1270,7 @@ fn test_snell_quic_proxy_pq_groups_and_quic_transport_validation() {
     assert!(!quic_trojan.supports_tunneled_dial());
     let qid = quic_trojan.derive_id();
     let qwire = serde_json::to_string(&quic_trojan).unwrap();
-    assert!(qwire.contains("\"tls_key_exchange_groups\""));
+    assert!(qwire.contains("\"key_exchange_groups\""));
     let qround: Node = serde_json::from_str(&qwire).unwrap();
     assert_eq!(qround.derive_id(), qid);
 
@@ -1477,8 +1320,8 @@ fn wireguard_validation_identity_and_wire_roundtrip() {
     assert!(!wg.supports_tunneled_dial());
     let id = wg.derive_id();
     let wire = serde_json::to_string(&wg).unwrap();
-    assert!(wire.contains("\"wg_private_key\""));
-    assert!(wire.contains("\"wg_mtu\":1420"));
+    assert!(wire.contains("\"private_key\""));
+    assert!(wire.contains("\"mtu\":1420"));
     let roundtrip: Node = serde_json::from_str(&wire).unwrap();
     assert_eq!(roundtrip.derive_id(), id);
     let rt_cfg = roundtrip.wireguard().unwrap();
@@ -1522,11 +1365,10 @@ fn canonical_key_exchange_groups_and_flat_naive_tls_default() {
 
     let naive_node: Node = serde_json::from_str(
         r#"{
-            "name": "flat-naive",
-            "address": "example.com:443",
-            "host": "example.com",
-            "port": 443,
-            "protocol": "naive",
+            "tag": "flat-naive",
+            "type": "naive",
+            "server": "example.com",
+            "server_port": 443,
             "username": "user",
             "password": "pw"
         }"#,
@@ -1540,17 +1382,16 @@ fn canonical_key_exchange_groups_and_flat_naive_tls_default() {
 fn masque_validation_identity_wire_and_share_link() {
     let mut node: Node = serde_json::from_str(
         r#"{
-            "name": "masque-h3",
-            "address": "example.com:443",
-            "host": "example.com",
-            "port": 443,
-            "protocol": "masque",
+            "tag": "masque-h3",
+            "type": "masque",
+            "server": "example.com",
+            "server_port": 443,
             "username": "alice",
             "password": "secret",
-            "masque_local_address": ["10.0.0.2/32", "fd00::2/128"],
-            "masque_path": "/.well-known/masque/ip/{target}/{ipproto}/",
-            "masque_mtu": 1400,
-            "masque_congestion": "BBR"
+            "local_address": ["10.0.0.2/32", "fd00::2/128"],
+            "path": "/.well-known/masque/ip/{target}/{ipproto}/",
+            "mtu": 1400,
+            "congestion_control": "BBR"
         }"#,
     )
     .unwrap();
@@ -1565,21 +1406,20 @@ fn masque_validation_identity_wire_and_share_link() {
 
     let id = node.derive_id();
     let wire = serde_json::to_string(&node).unwrap();
-    assert!(wire.contains("\"masque_mtu\":1400"));
-    assert!(wire.contains("\"tls\":true"));
+    assert!(wire.contains("\"mtu\":1400"));
+    assert!(wire.contains("\"enabled\":true"));
     let roundtrip: Node = serde_json::from_str(&wire).unwrap();
     assert_eq!(roundtrip.derive_id(), id);
 
-    // Plain h2c behind reverse proxy succeeds when version=2 and tls=false; H3 requires TLS.
+    // Plain h2c behind reverse proxy succeeds when version=2 and tls.enabled=false; H3 requires TLS.
     let plain_h2c: Node = serde_json::from_str(
         r#"{
-            "name": "masque-h2c",
-            "address": "127.0.0.1:8080",
-            "host": "127.0.0.1",
-            "port": 8080,
-            "protocol": "masque",
-            "masque_version": 2,
-            "tls": false
+            "tag": "masque-h2c",
+            "type": "masque",
+            "server": "127.0.0.1",
+            "server_port": 8080,
+            "version": 2,
+            "tls": { "enabled": false }
         }"#,
     )
     .unwrap();
@@ -1589,12 +1429,11 @@ fn masque_validation_identity_wire_and_share_link() {
     assert!(
         serde_json::from_str::<Node>(
             r#"{
-                "name": "masque-bad",
-                "address": "127.0.0.1:443",
-                "host": "127.0.0.1",
-                "port": 443,
-                "protocol": "masque",
-                "tls": false
+                "tag": "masque-bad",
+                "type": "masque",
+                "server": "127.0.0.1",
+                "server_port": 443,
+                "tls": { "enabled": false }
             }"#,
         )
         .is_err()
@@ -1639,4 +1478,114 @@ fn masque_validation_identity_wire_and_share_link() {
         Node::from_share_link("masque://127.0.0.1:8080/?version=1&tls=0#plain").unwrap();
     assert!(!plain_link.masque().unwrap().tls.enabled);
     assert_eq!(plain_link.masque().unwrap().path.as_deref(), Some("/"));
+}
+
+#[test]
+fn tls_fragment_wire_validation_and_identity() {
+    let mut node_a: Node = serde_json::from_str(
+        r#"{
+            "tag": "frag-trojan",
+            "type": "trojan",
+            "server": "example.com",
+            "server_port": 443,
+            "password": "secret",
+            "tls": {
+                "enabled": true,
+                "fragment": true,
+                "fragment_fallback_delay": "500ms",
+                "record_fragment": true
+            }
+        }"#,
+    )
+    .unwrap();
+    node_a.validate().unwrap();
+    let tls = node_a.tls().unwrap();
+    assert!(tls.fragment);
+    assert_eq!(tls.fragment_fallback_delay.as_deref(), Some("500ms"));
+    assert!(tls.record_fragment);
+
+    let wire = serde_json::to_string_pretty(&node_a).unwrap();
+    assert!(wire.contains("\"fragment\": true"));
+    assert!(wire.contains("\"fragment_fallback_delay\": \"500ms\""));
+    assert!(wire.contains("\"record_fragment\": true"));
+
+    let mut node_b = node_a.clone();
+    node_b.tls_mut().unwrap().fragment_fallback_delay = Some("0.5s".into());
+    assert_eq!(node_a.derive_id(), node_b.derive_id());
+
+    node_b.tls_mut().unwrap().record_fragment = false;
+    assert_ne!(node_a.derive_id(), node_b.derive_id());
+
+    node_a.tls_mut().unwrap().fragment_fallback_delay = Some("not-a-duration".into());
+    assert!(node_a.validate().is_err());
+}
+
+#[test]
+fn dialer_options_wire_validation_identity_and_detour_binding() {
+    let mut entry: Node = serde_json::from_str(
+        r#"{
+            "tag": "entry",
+            "type": "trojan",
+            "server": "198.51.100.1",
+            "server_port": 443,
+            "password": "secret",
+            "bind_interface": "eth0",
+            "inet4_bind_address": "192.0.2.10",
+            "routing_mark": 255,
+            "connect_timeout": "3s",
+            "tcp_fast_open": true,
+            "tcp_multi_path": true,
+            "udp_fragment": false
+        }"#,
+    )
+    .unwrap();
+    entry.id = entry.derive_id();
+    entry.validate().unwrap();
+    assert_eq!(entry.dialer.bind_interface.as_deref(), Some("eth0"));
+    assert_eq!(
+        entry.dialer.inet4_bind_address,
+        Some("192.0.2.10".parse().unwrap())
+    );
+    assert_eq!(entry.dialer.routing_mark, Some(255));
+    assert_eq!(entry.dialer.connect_timeout.as_deref(), Some("3s"));
+    assert!(entry.dialer.tcp_fast_open);
+    assert!(entry.dialer.tcp_multi_path);
+    assert_eq!(entry.dialer.udp_fragment, Some(false));
+
+    let wire = serde_json::to_string(&entry).unwrap();
+    let round: Node = serde_json::from_str(&wire).unwrap();
+    assert_eq!(round.dialer, entry.dialer);
+    assert_eq!(round.derive_id(), entry.derive_id());
+
+    let mut exit: Node = serde_json::from_str(
+        r#"{
+            "tag": "exit",
+            "type": "vless",
+            "server": "198.51.100.2",
+            "server_port": 443,
+            "uuid": "00000000-0000-4000-8000-000000000001",
+            "detour": "entry"
+        }"#,
+    )
+    .unwrap();
+    exit.id = exit.derive_id();
+    assert_ne!(exit.derive_id(), {
+        let mut bare = exit.clone();
+        bare.dialer.detour = None;
+        bare.derive_id()
+    });
+
+    let mut nodes = vec![entry.clone(), exit.clone()];
+    super::bind_node_collection(&mut nodes).unwrap();
+    assert_eq!(nodes[1].resolved_detour_hops(), Some(&[entry.id][..]));
+    super::validate_node_collection(&nodes).unwrap();
+
+    let mut bad_iface = entry.clone();
+    bad_iface.dialer.bind_interface = Some("bad iface/0".into());
+    assert!(bad_iface.validate().is_err());
+
+    let mut cycle = entry.clone();
+    cycle.dialer.detour = Some("exit".into());
+    let mut cyclic_nodes = vec![cycle, exit];
+    assert!(super::bind_node_collection(&mut cyclic_nodes).is_err());
 }

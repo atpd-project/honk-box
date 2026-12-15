@@ -1280,11 +1280,7 @@ fn subscription_merge_replaces_only_that_subscription() {
     };
     // Resolve initial membership exactly like startup does; the
     // filter-less group swallows every node.
-    honk_config::parser::resolve_group_filters(
-        &mut current.groups,
-        &current.nodes,
-        &current.subscriptions,
-    );
+    honk_config::resolve_group_filters(&mut current.groups, &current.nodes, &current.subscriptions);
     assert_eq!(current.groups[0].nodes.len(), 4);
 
     let new_a1 = node("a-new-1", 5, Some(sub_a));
@@ -1627,7 +1623,6 @@ async fn tcp_proxy_protocols_pass_domain_without_local_resolution() -> anyhow::R
         NodeProtocol::VLess,
         NodeProtocol::Hysteria2,
         NodeProtocol::Tuic,
-        NodeProtocol::Juicity,
     ] {
         let name = protocol.as_str();
         let mut node = Node {
@@ -1645,9 +1640,6 @@ async fn tcp_proxy_protocols_pass_domain_without_local_resolution() -> anyhow::R
                 config.uuid = Some("12345678-1234-1234-1234-123456789abc".into());
             }
             honk_config::node::OutboundConfig::Tuic(config) => {
-                config.uuid = Some("12345678-1234-1234-1234-123456789abc".into());
-            }
-            honk_config::node::OutboundConfig::Juicity(config) => {
                 config.uuid = Some("12345678-1234-1234-1234-123456789abc".into());
             }
             _ => {}

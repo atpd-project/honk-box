@@ -15,9 +15,16 @@ fn extra_uri(extra: Value) -> String {
 }
 
 fn flat(options: Value) -> Result<Node, serde_json::Error> {
+    let transport = match options {
+        Value::Object(mut map) => {
+            map.insert("type".into(), json!("splithttp"));
+            Value::Object(map)
+        }
+        other => other,
+    };
     serde_json::from_value(json!({
-        "name":"xhttp", "protocol":"vless", "host":"example.com", "address":"example.com:443",
-        "port":443, "password":UUID, "tls":true, "transport":"splithttp", "xhttp":options,
+        "tag":"xhttp", "type":"vless", "server":"example.com", "server_port":443,
+        "uuid":UUID, "tls":{"enabled":true}, "transport":transport,
     }))
 }
 
@@ -269,14 +276,9 @@ fn accepted_extra_reaches_canonical_node_without_parameter_loss() {
         node.tls().unwrap().sni.is_none(),
         "HTTP host must not be silently moved into TLS SNI"
     );
-    for restored in [
-        serde_json::from_str::<Node>(&serde_json::to_string(&node).unwrap()).unwrap(),
-        serde_yaml::from_str::<Node>(&serde_yaml::to_string(&node).unwrap()).unwrap(),
-        toml::from_str::<Node>(&toml::to_string(&node).unwrap()).unwrap(),
-    ] {
-        assert_eq!(restored.outbound, node.outbound);
-        assert_eq!(restored.derive_id(), node.id);
-    }
+    let restored: Node = serde_json::from_str(&serde_json::to_string(&node).unwrap()).unwrap();
+    assert_eq!(restored.outbound, node.outbound);
+    assert_eq!(restored.derive_id(), node.id);
 }
 
 #[test]
@@ -307,7 +309,7 @@ fn all_xhttp_option_differences_change_reload_identity() {
     assert!(
         serde_json::to_value(link("type=tcp"))
             .unwrap()
-            .get("xhttp")
+            .get("transport")
             .is_none()
     );
 }
@@ -337,7 +339,7 @@ fn raw_unsupported_options_ranges_and_headers_fail_closed() {
         }
     }
     for options in [
-        Value::Null,
+        json!("splithttp"),
         json!({"download_settings":null}),
         json!({"x_padding_bytes":0}),
         json!({"x_padding_bytes":8193}),
@@ -359,7 +361,8 @@ fn raw_unsupported_options_ranges_and_headers_fail_closed() {
         assert!(flat(options.clone()).is_err(), "{options}");
     }
     let mut other = serde_json::to_value(link("type=tcp")).unwrap();
-    other["xhttp"] = json!({});
+    other["type"] = json!("socks");
+    other["transport"] = json!({"type":"xhttp"});
     assert!(serde_json::from_value::<Node>(other).is_err());
     for query in [
         "type=xhttp&downloadSettings=",
@@ -541,16 +544,16 @@ fn duplicate_json_claims_cannot_hide_invalid_xhttp_inputs() {
         r#"{"x-a":null,"x-a":"two"}"#,
     ] {
         let input = format!(
-            r#"{{"name":"flat","protocol":"vless","address":"example.com:443","host":"example.com","port":443,"password":"{UUID}","transport":"xhttp","xhttp":{{"headers":{headers}}}}}"#
+            r#"{{"tag":"flat","type":"vless","server":"example.com","server_port":443,"uuid":"{UUID}","transport":{{"type":"xhttp","headers":{headers}}}}}"#
         );
         assert!(serde_json::from_str::<Node>(&input).is_err());
     }
     for options in [
-        r#"{"x_padding_bytes":{"min":0,"min":100,"max":1000}}"#,
-        r#"{"x_padding_bytes":100,"x-padding-bytes":100}"#,
+        r#""x_padding_bytes":{"min":0,"min":100,"max":1000}"#,
+        r#""x_padding_bytes":100,"x-padding-bytes":100"#,
     ] {
         let input = format!(
-            r#"{{"name":"flat","protocol":"vless","address":"example.com:443","host":"example.com","port":443,"password":"{UUID}","transport":"xhttp","xhttp":{options}}}"#
+            r#"{{"tag":"flat","type":"vless","server":"example.com","server_port":443,"uuid":"{UUID}","transport":{{"type":"xhttp",{options}}}}}"#
         );
         assert!(serde_json::from_str::<Node>(&input).is_err());
     }
@@ -693,10 +696,6 @@ fn nonstream_uri_protocols_reject_xhttp_claims_instead_of_discarding_them() {
         ("hysteria2://password@example.com:443", "nodes.xhttp"),
         (
             "tuic://b831381d-6324-4d53-ad4f-8cda48b30811:password@example.com:443",
-            "nodes.xhttp",
-        ),
-        (
-            "juicity://b831381d-6324-4d53-ad4f-8cda48b30811:password@example.com:443",
             "nodes.xhttp",
         ),
     ] {

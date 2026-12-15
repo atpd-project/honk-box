@@ -18,8 +18,12 @@ blake3.workspace = true
 boring.workspace = true
 tokio-boring.workspace = true
 bytes.workspace = true
+futures-util.workspace = true
+h2.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
+http.workspace = true
+ipnet.workspace = true
 md-5.workspace = true
 parking_lot.workspace = true
 quinn.workspace = true
@@ -28,10 +32,16 @@ sha1.workspace = true
 sha2.workspace = true
 socket2.workspace = true
 tokio.workspace = true
+tokio-tungstenite.workspace = true
 tracing.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
 nix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wintun = "0.5"
 
 [lints]

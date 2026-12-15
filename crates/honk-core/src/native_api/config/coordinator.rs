@@ -16,7 +16,7 @@ use super::*;
 use crate::configuration::{Activation, ActivationRequest};
 use crate::control::{ControlCommand, LogFiles, StartupDowngrades};
 use crate::subscription::SubscriptionSupervisorHandle;
-use honk_config::parser::LoadedConfig;
+use honk_config::sources::LoadedConfig;
 use tokio::sync::watch;
 use validation::{config_error, not_included};
 
@@ -311,18 +311,7 @@ impl Worker {
                         {
                             details.insert("committed".into(), json!(false));
                         }
-                        // Every warning of the files rides along; when they overflow the
-                        // operation's details, keep the rows that explain the failure.
-                        if let Some(rows) = details
-                            .as_mut()
-                            .filter(|details| {
-                                !crate::native_api::operations::error_details_fit(details)
-                            })
-                            .and_then(|details| details.get_mut("diagnostics"))
-                            .and_then(Value::as_array_mut)
-                        {
-                            rows.retain(|row| row["level"] == "error");
-                        }
+                        keep_error_rows_when_details_overflow(details.as_mut());
                         self.failed(&id, code, message, details);
                     }
                 }
@@ -507,7 +496,7 @@ impl Worker {
             return Err(super::super::groups::read_only().with_reason(reason));
         }
         let changes = patch.changes()?;
-        let content = honk_config::parser::source_edit::edit_group_source(
+        let content = honk_config::json_edit::edit_group_source(
             &accepted.update.sources[index],
             &patch.name,
             &changes,
@@ -857,5 +846,17 @@ fn write_error(error: WriteError) -> ApiError {
         WriteError::ChangedButNotDurable => {
             unavailable().with_details(json!({"stage":"durability","written":true,"durability_confirmed":false,"committed":false})).without_retry_after()
         }
+    }
+}
+
+/// Every warning of the files rides along; when they overflow the operation's
+/// details, keep the rows that explain the failure.
+fn keep_error_rows_when_details_overflow(details: Option<&mut Value>) {
+    if let Some(rows) = details
+        .filter(|details| !crate::native_api::operations::error_details_fit(details))
+        .and_then(|details| details.get_mut("diagnostics"))
+        .and_then(Value::as_array_mut)
+    {
+        rows.retain(|row| row["level"] == "error");
     }
 }

@@ -23,6 +23,14 @@ pub enum InboundType {
     Snell,
     /// ShadowTLS v3 handshake-relay wrapper server.
     ShadowTls,
+    /// Cross-platform L3 TUN device inbound.
+    Tun,
+    /// Linux iptables/nftables REDIRECT transparent TCP inbound.
+    Redirect,
+    /// Linux TPROXY transparent TCP/UDP inbound.
+    TProxy,
+    /// Fixed-port direct TCP/UDP forwarder inbound.
+    Direct,
 }
 
 impl InboundType {
@@ -35,6 +43,10 @@ impl InboundType {
             "trojan" => Some(Self::Trojan),
             "snell" => Some(Self::Snell),
             "shadowtls" | "shadow-tls" => Some(Self::ShadowTls),
+            "tun" => Some(Self::Tun),
+            "redirect" => Some(Self::Redirect),
+            "tproxy" => Some(Self::TProxy),
+            "direct" => Some(Self::Direct),
             _ => None,
         }
     }
@@ -48,6 +60,10 @@ impl InboundType {
             Self::Trojan => "trojan",
             Self::Snell => "snell",
             Self::ShadowTls => "shadowtls",
+            Self::Tun => "tun",
+            Self::Redirect => "redirect",
+            Self::TProxy => "tproxy",
+            Self::Direct => "direct",
         }
     }
 }
@@ -56,8 +72,9 @@ impl InboundType {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboundUser {
     pub name: String,
+    #[serde(alias = "password", alias = "uuid")]
     pub credential: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<String>,
 }
 
@@ -71,48 +88,1077 @@ impl fmt::Debug for InboundUser {
     }
 }
 
-/// Configuration for one server inbound listener in `inbound { <name> { ... } }`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Client TLS certificate verification policy (matches sing-box `client_authentication`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClientAuthType {
+    #[default]
+    No,
+    Request,
+    RequireAny,
+    VerifyIfGiven,
+    RequireAndVerify,
+}
+
+impl ClientAuthType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::No => "no",
+            Self::Request => "request",
+            Self::RequireAny => "require-any",
+            Self::VerifyIfGiven => "verify-if-given",
+            Self::RequireAndVerify => "require-and-verify",
+        }
+    }
+}
+
+/// Server ECH configuration (`tls.ech`).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct InboundEchConfig {
+    pub enabled: bool,
+    pub key: Vec<String>,
+    pub key_path: Option<String>,
+}
+
+impl fmt::Debug for InboundEchConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InboundEchConfig")
+            .field("enabled", &self.enabled)
+            .field("key_count", &self.key.len())
+            .field("key_path", &self.key_path)
+            .finish()
+    }
+}
+
+/// Server REALITY configuration (`tls.reality`).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct InboundRealityConfig {
+    pub enabled: bool,
+    pub handshake_server: Option<String>,
+    pub handshake_server_port: Option<u16>,
+    pub private_key: Option<String>,
+    pub short_ids: Vec<String>,
+    pub max_time_difference: Option<String>,
+}
+
+impl InboundRealityConfig {
+    pub fn is_active(&self) -> bool {
+        self.enabled || self.private_key.is_some() || self.handshake_server.is_some()
+    }
+
+    pub fn dest(&self) -> Option<String> {
+        let server = self.handshake_server.as_deref()?;
+        let port = self.handshake_server_port.unwrap_or(443);
+        Some(if server.contains(':') && !server.starts_with('[') {
+            format!("[{server}]:{port}")
+        } else {
+            format!("{server}:{port}")
+        })
+    }
+}
+
+impl fmt::Debug for InboundRealityConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InboundRealityConfig")
+            .field("enabled", &self.enabled)
+            .field("handshake_server", &self.handshake_server)
+            .field("handshake_server_port", &self.handshake_server_port)
+            .field(
+                "private_key",
+                &self.private_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("short_ids", &self.short_ids)
+            .field("max_time_difference", &self.max_time_difference)
+            .finish()
+    }
+}
+
+/// Unified inbound TLS configuration (matches sing-box `InboundTLSOptions`).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct InboundTlsConfig {
+    pub enabled: bool,
+    pub server_names: Vec<String>,
+    pub alpn: Vec<String>,
+    pub min_version: Option<String>,
+    pub max_version: Option<String>,
+    pub certificate: Vec<String>,
+    pub certificate_path: Option<String>,
+    pub key: Vec<String>,
+    pub key_path: Option<String>,
+    pub client_authentication: ClientAuthType,
+    pub client_certificate: Vec<String>,
+    pub client_certificate_path: Vec<String>,
+    pub ech: Option<InboundEchConfig>,
+    pub reality: Option<InboundRealityConfig>,
+}
+
+impl InboundTlsConfig {
+    pub fn has_certificate(&self) -> bool {
+        !self.certificate.is_empty() || self.certificate_path.is_some()
+    }
+
+    pub fn has_key(&self) -> bool {
+        !self.key.is_empty() || self.key_path.is_some()
+    }
+
+    pub fn is_reality(&self) -> bool {
+        self.reality
+            .as_ref()
+            .is_some_and(InboundRealityConfig::is_active)
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.enabled || self.has_certificate() || self.has_key() || self.is_reality()
+    }
+
+    pub fn validate(&self, inbound_name: &str, require_cert: bool) -> Result<(), String> {
+        if self.has_certificate() != self.has_key() {
+            return Err(format!(
+                "inbound '{}': tls certificate/certificate_path and key/key_path must both be set or both omitted",
+                inbound_name
+            ));
+        }
+        if !self.certificate.is_empty() && self.certificate_path.is_some() {
+            return Err(format!(
+                "inbound '{}': tls certificate and certificate_path cannot both be set",
+                inbound_name
+            ));
+        }
+        if !self.key.is_empty() && self.key_path.is_some() {
+            return Err(format!(
+                "inbound '{}': tls key and key_path cannot both be set",
+                inbound_name
+            ));
+        }
+        if !self.client_certificate.is_empty() && !self.client_certificate_path.is_empty() {
+            return Err(format!(
+                "inbound '{}': tls client_certificate and client_certificate_path cannot both be set",
+                inbound_name
+            ));
+        }
+        if matches!(
+            self.client_authentication,
+            ClientAuthType::VerifyIfGiven | ClientAuthType::RequireAndVerify
+        ) && self.client_certificate.is_empty()
+            && self.client_certificate_path.is_empty()
+        {
+            return Err(format!(
+                "inbound '{}': tls client_authentication '{}' requires client_certificate or client_certificate_path",
+                inbound_name,
+                self.client_authentication.as_str()
+            ));
+        }
+        let min_v =
+            parse_tls_version_opt(self.min_version.as_deref(), inbound_name, "min_version")?;
+        let max_v =
+            parse_tls_version_opt(self.max_version.as_deref(), inbound_name, "max_version")?;
+        if let (Some(min_v), Some(max_v)) = (min_v, max_v)
+            && min_v > max_v
+        {
+            return Err(format!(
+                "inbound '{}': tls min_version cannot exceed max_version",
+                inbound_name
+            ));
+        }
+        if let Some(ech) = &self.ech
+            && ech.enabled
+            && ech.key.is_empty()
+            && ech.key_path.is_none()
+        {
+            return Err(format!(
+                "inbound '{}': tls.ech requires key or key_path when enabled",
+                inbound_name
+            ));
+        }
+        if let Some(reality) = &self.reality
+            && reality.is_active()
+        {
+            if reality
+                .handshake_server
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+                || reality
+                    .private_key
+                    .as_deref()
+                    .is_none_or(|s| s.trim().is_empty())
+            {
+                return Err(format!(
+                    "inbound '{}': REALITY requires both handshake.server and private_key",
+                    inbound_name
+                ));
+            }
+            if self.has_certificate() || self.has_key() {
+                return Err(format!(
+                    "inbound '{}': cannot combine REALITY with static tls certificate/key",
+                    inbound_name
+                ));
+            }
+            if let Some(raw) = &reality.max_time_difference
+                && crate::types::parse_duration_ms(raw)
+                    .filter(|&v| v > 0)
+                    .is_none()
+            {
+                return Err(format!(
+                    "inbound '{}': reality.max_time_difference must be a positive duration",
+                    inbound_name
+                ));
+            }
+        }
+        if self.enabled && !self.has_certificate() && !self.is_reality() {
+            return Err(format!(
+                "inbound '{}': tls enabled without certificate or reality",
+                inbound_name
+            ));
+        }
+        if require_cert && (!self.has_certificate() || !self.has_key()) {
+            return Err(format!(
+                "inbound '{}': requires TLS certificate and key",
+                inbound_name
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn parse_tls_version_opt(
+    raw: Option<&str>,
+    inbound_name: &str,
+    field: &str,
+) -> Result<Option<u8>, String> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    match raw {
+        "1.0" => Ok(Some(0)),
+        "1.1" => Ok(Some(1)),
+        "1.2" => Ok(Some(2)),
+        "1.3" => Ok(Some(3)),
+        _ => Err(format!(
+            "inbound '{}': unsupported tls {field} '{}'",
+            inbound_name, raw
+        )),
+    }
+}
+
+impl fmt::Debug for InboundTlsConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InboundTlsConfig")
+            .field("enabled", &self.enabled)
+            .field("server_names", &self.server_names)
+            .field("alpn", &self.alpn)
+            .field("min_version", &self.min_version)
+            .field("max_version", &self.max_version)
+            .field("certificate_count", &self.certificate.len())
+            .field("certificate_path", &self.certificate_path)
+            .field("has_inline_key", &(!self.key.is_empty()))
+            .field("key_path", &self.key_path)
+            .field("client_authentication", &self.client_authentication)
+            .field("client_certificate_count", &self.client_certificate.len())
+            .field("client_certificate_path", &self.client_certificate_path)
+            .field("ech", &self.ech)
+            .field("reality", &self.reality)
+            .finish()
+    }
+}
+
+/// Inbound stream multiplex settings (matches sing-box `InboundMultiplexOptions`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InboundMultiplexConfig {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub padding: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+/// Unified L3 TUN inbound options (aligned with sing-box `TunInboundOptions`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TunInboundConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface_name: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub mtu: u32,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub address: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub dns_address: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_route: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub strict_route: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub route_address: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub route_exclude_address: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub include_interface: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub exclude_interface: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include_uid: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_uid: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_timeout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fd: Option<i32>,
+}
+
+/// Configuration for one server inbound listener in `"inbounds"`.
+#[derive(Clone, PartialEq)]
 pub struct InboundConfig {
     pub name: String,
-    #[serde(rename = "type")]
     pub kind: InboundType,
     pub listen: String,
-    #[serde(default)]
     pub username: Option<String>,
-    #[serde(default)]
     pub password: Option<String>,
-    #[serde(default)]
     pub method: Option<String>,
-    #[serde(default)]
     pub uuid: Option<String>,
-    #[serde(default)]
     pub flow: Option<String>,
-    #[serde(default = "default_udp")]
     pub udp: bool,
-    #[serde(default)]
-    pub tls_cert: Option<String>,
-    #[serde(default)]
-    pub tls_key: Option<String>,
-    #[serde(default)]
-    pub reality_dest: Option<String>,
-    #[serde(default)]
-    pub reality_private_key: Option<String>,
-    #[serde(default)]
-    pub reality_short_ids: Vec<String>,
-    #[serde(default)]
-    pub reality_server_names: Vec<String>,
-    #[serde(default)]
+    pub tls: InboundTlsConfig,
+    pub transport: Option<crate::node::StreamTransportOptions>,
+    pub multiplex: Option<InboundMultiplexConfig>,
     pub version: Option<u8>,
-    #[serde(default)]
     pub snell_mode: Option<String>,
-    #[serde(default)]
     pub handshake_dest: Option<String>,
-    #[serde(default)]
     pub inner_dest: Option<String>,
-    /// Multi-user credentials (`user: 'name:password_or_uuid[:flow]'`).
-    #[serde(default)]
+    /// Multi-user credentials (`users`).
     pub users: Vec<InboundUser>,
+    /// Enabled L4 networks (`"tcp"`, `"udp"`), empty = default for the inbound type.
+    pub network: Vec<String>,
+    /// Destination host/IP override (`direct` inbound).
+    pub override_address: Option<String>,
+    /// Destination port override (`direct` inbound).
+    pub override_port: Option<u16>,
+    /// TUN device options (`tun` inbound).
+    pub tun: Option<TunInboundConfig>,
+}
+
+impl Default for InboundConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            kind: InboundType::Mixed,
+            listen: String::new(),
+            username: None,
+            password: None,
+            method: None,
+            uuid: None,
+            flow: None,
+            udp: default_udp(),
+            tls: InboundTlsConfig::default(),
+            transport: None,
+            multiplex: None,
+            version: None,
+            snell_mode: None,
+            handshake_dest: None,
+            inner_dest: None,
+            users: Vec::new(),
+            network: Vec::new(),
+            override_address: None,
+            override_port: None,
+            tun: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct WireInboundRealityHandshake {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server_port: Option<u16>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct WireInboundReality {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handshake: Option<WireInboundRealityHandshake>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    short_id: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_time_difference: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct WireInboundEch {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    key: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct WireInboundTls {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    server_name: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    alpn: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    min_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_version: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    certificate: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    certificate_path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    key: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_authentication: Option<ClientAuthType>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    client_certificate: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    client_certificate_path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ech: Option<WireInboundEch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reality: Option<WireInboundReality>,
+}
+
+fn deser_listable_strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let val = Option::<serde_json::Value>::deserialize(d)?;
+    match val {
+        None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+        Some(serde_json::Value::String(s)) => Ok(vec![s]),
+        Some(serde_json::Value::Array(items)) => items
+            .into_iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| serde::de::Error::custom("string list items must be strings"))
+            })
+            .collect(),
+        _ => Err(serde::de::Error::custom("expected string or array")),
+    }
+}
+
+macro_rules! define_inbound_wire {
+    (
+        struct $name:ident {
+            $(
+                $(#[$field_meta:meta])*
+                $field:ident : $ty:ty
+            ),* $(,)?
+        }
+    ) => {
+        #[derive(Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct $name {
+            tag: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            listen: Option<String>,
+            #[serde(default, skip_serializing)]
+            listen_port: Option<u16>,
+            $(
+                $(#[$field_meta])*
+                $field: $ty,
+            )*
+        }
+    };
+}
+
+define_inbound_wire! {
+    struct MixedInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default = "default_udp", skip_serializing_if = "is_true")]
+        udp: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireInboundTls>,
+    }
+}
+
+define_inbound_wire! {
+    struct SsInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default = "default_udp", skip_serializing_if = "is_true")]
+        udp: bool,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::node::wire::deser_transport_wire_opt",
+            serialize_with = "crate::node::wire::ser_transport_wire_opt"
+        )]
+        transport: Option<crate::node::StreamTransportOptions>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        multiplex: Option<InboundMultiplexConfig>,
+    }
+}
+
+define_inbound_wire! {
+    struct Hysteria2InboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireInboundTls>,
+    }
+}
+
+define_inbound_wire! {
+    struct VlessInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uuid: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flow: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default = "default_udp", skip_serializing_if = "is_true")]
+        udp: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireInboundTls>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::node::wire::deser_transport_wire_opt",
+            serialize_with = "crate::node::wire::ser_transport_wire_opt"
+        )]
+        transport: Option<crate::node::StreamTransportOptions>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        multiplex: Option<InboundMultiplexConfig>,
+    }
+}
+
+define_inbound_wire! {
+    struct TrojanInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default = "default_udp", skip_serializing_if = "is_true")]
+        udp: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireInboundTls>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::node::wire::deser_transport_wire_opt",
+            serialize_with = "crate::node::wire::ser_transport_wire_opt"
+        )]
+        transport: Option<crate::node::StreamTransportOptions>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        multiplex: Option<InboundMultiplexConfig>,
+    }
+}
+
+define_inbound_wire! {
+    struct SnellInboundWire {
+        #[serde(default, alias = "psk", skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snell_mode: Option<String>,
+        #[serde(default = "default_udp", skip_serializing_if = "is_true")]
+        udp: bool,
+    }
+}
+
+define_inbound_wire! {
+    struct ShadowTlsInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handshake_dest: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inner_dest: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u8>,
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TunInboundWire {
+    tag: String,
+    #[serde(flatten)]
+    tun: TunInboundConfig,
+    #[serde(default, skip_serializing, deserialize_with = "deser_listable_strings")]
+    inet4_address: Vec<String>,
+    #[serde(default, skip_serializing, deserialize_with = "deser_listable_strings")]
+    inet6_address: Vec<String>,
+}
+
+define_inbound_wire! {
+    struct RedirectInboundWire {}
+}
+
+define_inbound_wire! {
+    struct TProxyInboundWire {
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deser_listable_strings"
+        )]
+        network: Vec<String>,
+    }
+}
+
+define_inbound_wire! {
+    struct DirectInboundWire {
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deser_listable_strings"
+        )]
+        network: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        override_address: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        override_port: Option<u16>,
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type")]
+enum InboundWire {
+    #[serde(rename = "mixed", alias = "socks", alias = "socks5", alias = "http")]
+    Mixed(MixedInboundWire),
+    #[serde(rename = "ss", alias = "shadowsocks")]
+    Ss(SsInboundWire),
+    #[serde(rename = "hysteria2", alias = "hy2")]
+    Hysteria2(Hysteria2InboundWire),
+    #[serde(rename = "vless")]
+    Vless(VlessInboundWire),
+    #[serde(rename = "trojan")]
+    Trojan(TrojanInboundWire),
+    #[serde(rename = "snell")]
+    Snell(SnellInboundWire),
+    #[serde(rename = "shadowtls", alias = "shadow-tls")]
+    ShadowTls(ShadowTlsInboundWire),
+    #[serde(rename = "tun")]
+    Tun(Box<TunInboundWire>),
+    #[serde(rename = "redirect")]
+    Redirect(RedirectInboundWire),
+    #[serde(rename = "tproxy")]
+    TProxy(TProxyInboundWire),
+    #[serde(rename = "direct")]
+    Direct(DirectInboundWire),
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+fn resolve_listen<E: serde::de::Error>(
+    listen: Option<String>,
+    listen_port: Option<u16>,
+) -> Result<String, E> {
+    match (listen, listen_port) {
+        (Some(addr), Some(port)) if addr.parse::<SocketAddr>().is_err() => {
+            if addr.contains(':') && !addr.starts_with('[') {
+                Ok(format!("[{addr}]:{port}"))
+            } else {
+                Ok(format!("{addr}:{port}"))
+            }
+        }
+        (Some(addr), _) => Ok(addr),
+        (None, Some(port)) => Ok(format!("0.0.0.0:{port}")),
+        (None, None) => Err(E::missing_field("listen")),
+    }
+}
+
+fn unpack_inbound_tls(tls: Option<WireInboundTls>) -> InboundTlsConfig {
+    let Some(tls) = tls else {
+        return InboundTlsConfig::default();
+    };
+    if tls.enabled == Some(false) {
+        return InboundTlsConfig::default();
+    }
+    let reality = tls.reality.map(|r| InboundRealityConfig {
+        enabled: r.enabled,
+        handshake_server: r.handshake.as_ref().and_then(|h| h.server.clone()),
+        handshake_server_port: r.handshake.and_then(|h| h.server_port),
+        private_key: r.private_key,
+        short_ids: r.short_id,
+        max_time_difference: r.max_time_difference,
+    });
+    let ech = tls.ech.map(|e| InboundEchConfig {
+        enabled: e.enabled,
+        key: e.key,
+        key_path: e.key_path,
+    });
+    let mut out = InboundTlsConfig {
+        enabled: tls.enabled.unwrap_or(false),
+        server_names: tls.server_name,
+        alpn: tls.alpn,
+        min_version: tls.min_version,
+        max_version: tls.max_version,
+        certificate: tls.certificate,
+        certificate_path: tls.certificate_path,
+        key: tls.key,
+        key_path: tls.key_path,
+        client_authentication: tls.client_authentication.unwrap_or_default(),
+        client_certificate: tls.client_certificate,
+        client_certificate_path: tls.client_certificate_path,
+        ech,
+        reality,
+    };
+    if out.has_certificate() || out.has_key() || out.is_reality() {
+        out.enabled = true;
+    }
+    out
+}
+
+fn pack_inbound_tls(tls: &InboundTlsConfig) -> Option<WireInboundTls> {
+    let active = tls.is_active()
+        || !tls.server_names.is_empty()
+        || !tls.alpn.is_empty()
+        || tls.min_version.is_some()
+        || tls.max_version.is_some()
+        || tls.client_authentication != ClientAuthType::No
+        || !tls.client_certificate.is_empty()
+        || !tls.client_certificate_path.is_empty()
+        || tls.ech.is_some()
+        || tls.reality.is_some();
+    active.then(|| WireInboundTls {
+        enabled: Some(tls.is_active()),
+        server_name: tls.server_names.clone(),
+        alpn: tls.alpn.clone(),
+        min_version: tls.min_version.clone(),
+        max_version: tls.max_version.clone(),
+        certificate: tls.certificate.clone(),
+        certificate_path: tls.certificate_path.clone(),
+        key: tls.key.clone(),
+        key_path: tls.key_path.clone(),
+        client_authentication: (tls.client_authentication != ClientAuthType::No)
+            .then_some(tls.client_authentication),
+        client_certificate: tls.client_certificate.clone(),
+        client_certificate_path: tls.client_certificate_path.clone(),
+        ech: tls.ech.as_ref().map(|e| WireInboundEch {
+            enabled: e.enabled,
+            key: e.key.clone(),
+            key_path: e.key_path.clone(),
+        }),
+        reality: tls.reality.as_ref().map(|r| WireInboundReality {
+            enabled: r.enabled,
+            handshake: r
+                .handshake_server
+                .as_ref()
+                .map(|server| WireInboundRealityHandshake {
+                    server: Some(server.clone()),
+                    server_port: r.handshake_server_port,
+                }),
+            private_key: r.private_key.clone(),
+            short_id: r.short_ids.clone(),
+            max_time_difference: r.max_time_difference.clone(),
+        }),
+    })
+}
+
+impl Serialize for InboundConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let tls = pack_inbound_tls(&self.tls);
+        let wire = match self.kind {
+            InboundType::Mixed => InboundWire::Mixed(MixedInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                username: self.username.clone(),
+                password: self.password.clone(),
+                users: self.users.clone(),
+                udp: self.udp,
+                tls,
+            }),
+            InboundType::SS => InboundWire::Ss(SsInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                method: self.method.clone(),
+                password: self.password.clone(),
+                users: self.users.clone(),
+                udp: self.udp,
+                transport: self.transport.clone(),
+                multiplex: self.multiplex.clone(),
+            }),
+            InboundType::Hysteria2 => InboundWire::Hysteria2(Hysteria2InboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                password: self.password.clone(),
+                users: self.users.clone(),
+                tls,
+            }),
+            InboundType::VLess => InboundWire::Vless(VlessInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                uuid: self.uuid.clone(),
+                flow: self.flow.clone(),
+                users: self.users.clone(),
+                udp: self.udp,
+                tls,
+                transport: self.transport.clone(),
+                multiplex: self.multiplex.clone(),
+            }),
+            InboundType::Trojan => InboundWire::Trojan(TrojanInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                password: self.password.clone(),
+                users: self.users.clone(),
+                udp: self.udp,
+                tls,
+                transport: self.transport.clone(),
+                multiplex: self.multiplex.clone(),
+            }),
+            InboundType::Snell => InboundWire::Snell(SnellInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                password: self.password.clone(),
+                version: self.version,
+                snell_mode: self.snell_mode.clone(),
+                udp: self.udp,
+            }),
+            InboundType::ShadowTls => InboundWire::ShadowTls(ShadowTlsInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                password: self.password.clone(),
+                users: self.users.clone(),
+                handshake_dest: self.handshake_dest.clone(),
+                inner_dest: self.inner_dest.clone(),
+                version: self.version,
+            }),
+            InboundType::Tun => InboundWire::Tun(Box::new(TunInboundWire {
+                tag: self.name.clone(),
+                tun: self.tun.clone().unwrap_or_default(),
+                inet4_address: Vec::new(),
+                inet6_address: Vec::new(),
+            })),
+            InboundType::Redirect => InboundWire::Redirect(RedirectInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+            }),
+            InboundType::TProxy => InboundWire::TProxy(TProxyInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                network: self.network.clone(),
+            }),
+            InboundType::Direct => InboundWire::Direct(DirectInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                network: self.network.clone(),
+                override_address: self.override_address.clone(),
+                override_port: self.override_port,
+            }),
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for InboundConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut cfg = Self::default();
+        let tls = match InboundWire::deserialize(deserializer)? {
+            InboundWire::Mixed(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Mixed;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.username = w.username;
+                cfg.password = w.password;
+                cfg.users = w.users;
+                cfg.udp = w.udp;
+                w.tls
+            }
+            InboundWire::Ss(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::SS;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.method = w.method;
+                cfg.password = w.password;
+                cfg.users = w.users;
+                cfg.udp = w.udp;
+                cfg.transport = w.transport;
+                cfg.multiplex = w.multiplex;
+                None
+            }
+            InboundWire::Hysteria2(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Hysteria2;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.password = w.password;
+                cfg.users = w.users;
+                w.tls
+            }
+            InboundWire::Vless(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::VLess;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.uuid = w.uuid;
+                cfg.flow = w.flow;
+                cfg.users = w.users;
+                cfg.udp = w.udp;
+                cfg.transport = w.transport;
+                cfg.multiplex = w.multiplex;
+                w.tls
+            }
+            InboundWire::Trojan(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Trojan;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.password = w.password;
+                cfg.users = w.users;
+                cfg.udp = w.udp;
+                cfg.transport = w.transport;
+                cfg.multiplex = w.multiplex;
+                w.tls
+            }
+            InboundWire::Snell(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Snell;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.password = w.password;
+                cfg.version = w.version;
+                cfg.snell_mode = w.snell_mode;
+                cfg.udp = w.udp;
+                None
+            }
+            InboundWire::ShadowTls(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::ShadowTls;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.password = w.password;
+                cfg.users = w.users;
+                cfg.handshake_dest = w.handshake_dest;
+                cfg.inner_dest = w.inner_dest;
+                cfg.version = w.version;
+                None
+            }
+            InboundWire::Tun(mut w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Tun;
+                if w.tun.address.is_empty() {
+                    w.tun.address.extend(w.inet4_address);
+                    w.tun.address.extend(w.inet6_address);
+                }
+                cfg.tun = Some(w.tun);
+                None
+            }
+            InboundWire::Redirect(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Redirect;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                None
+            }
+            InboundWire::TProxy(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::TProxy;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.network = w.network;
+                None
+            }
+            InboundWire::Direct(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Direct;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.network = w.network;
+                cfg.override_address = w.override_address;
+                cfg.override_port = w.override_port;
+                None
+            }
+        };
+        cfg.tls = unpack_inbound_tls(tls);
+        Ok(cfg)
+    }
 }
 
 fn default_udp() -> bool {
@@ -131,20 +1177,18 @@ impl fmt::Debug for InboundConfig {
             .field("uuid", &self.uuid.as_ref().map(|_| "<redacted>"))
             .field("flow", &self.flow)
             .field("udp", &self.udp)
-            .field("tls_cert", &self.tls_cert)
-            .field("tls_key", &self.tls_key)
-            .field("reality_dest", &self.reality_dest)
-            .field(
-                "reality_private_key",
-                &self.reality_private_key.as_ref().map(|_| "<redacted>"),
-            )
-            .field("reality_short_ids", &self.reality_short_ids)
-            .field("reality_server_names", &self.reality_server_names)
+            .field("tls", &self.tls)
+            .field("transport", &self.transport)
+            .field("multiplex", &self.multiplex)
             .field("version", &self.version)
             .field("snell_mode", &self.snell_mode)
             .field("handshake_dest", &self.handshake_dest)
             .field("inner_dest", &self.inner_dest)
             .field("users", &self.users)
+            .field("network", &self.network)
+            .field("override_address", &self.override_address)
+            .field("override_port", &self.override_port)
+            .field("tun", &self.tun)
             .finish()
     }
 }
@@ -155,6 +1199,14 @@ impl InboundConfig {
             .trim()
             .parse::<SocketAddr>()
             .map_err(|_| format!("invalid listen address '{}'", self.listen))
+    }
+
+    pub fn allows_tcp(&self) -> bool {
+        self.network.is_empty() || self.network.iter().any(|n| n.eq_ignore_ascii_case("tcp"))
+    }
+
+    pub fn allows_udp(&self) -> bool {
+        self.network.is_empty() || self.network.iter().any(|n| n.eq_ignore_ascii_case("udp"))
     }
 
     /// Returns the effective user list: `self.users` if non-empty, otherwise a
@@ -185,14 +1237,41 @@ impl InboundConfig {
         if self.name.trim().is_empty() {
             return Err("inbound name must not be empty".to_owned());
         }
-        self.listen_addr()?;
+        if self.kind != InboundType::Tun {
+            self.listen_addr()?;
+        }
 
-        if self.tls_cert.is_some() != self.tls_key.is_some() {
+        if let Some(transport) = &self.transport {
+            if !matches!(
+                self.kind,
+                InboundType::VLess | InboundType::Trojan | InboundType::SS
+            ) {
+                return Err(format!(
+                    "inbound '{}': transport is only supported on vless/trojan/ss",
+                    self.name
+                ));
+            }
+            transport
+                .validate()
+                .map_err(|(_, msg)| format!("inbound '{}': {msg}", self.name))?;
+        }
+        if self.multiplex.is_some()
+            && !matches!(
+                self.kind,
+                InboundType::VLess | InboundType::Trojan | InboundType::SS
+            )
+        {
             return Err(format!(
-                "inbound '{}': tls_cert and tls_key must both be set or both omitted",
+                "inbound '{}': multiplex is only supported on vless/trojan/ss",
                 self.name
             ));
         }
+
+        self.tls.validate(
+            &self.name,
+            self.kind == InboundType::Hysteria2
+                || (self.kind == InboundType::Trojan && self.transport.is_none()),
+        )?;
 
         match self.kind {
             InboundType::Mixed => Ok(()),
@@ -235,12 +1314,6 @@ impl InboundConfig {
                         self.name
                     ));
                 }
-                if self.tls_cert.is_none() || self.tls_key.is_none() {
-                    return Err(format!(
-                        "inbound '{}': hysteria2 requires tls_cert and tls_key",
-                        self.name
-                    ));
-                }
                 Ok(())
             }
             InboundType::VLess => {
@@ -267,30 +1340,12 @@ impl InboundConfig {
                         ));
                     }
                 }
-                if self.reality_dest.is_some() != self.reality_private_key.is_some() {
-                    return Err(format!(
-                        "inbound '{}': reality_dest and reality_private_key must both be set",
-                        self.name
-                    ));
-                }
-                if self.reality_dest.is_some() && self.tls_cert.is_some() {
-                    return Err(format!(
-                        "inbound '{}': cannot combine REALITY with static tls_cert/tls_key",
-                        self.name
-                    ));
-                }
                 Ok(())
             }
             InboundType::Trojan => {
                 if self.effective_users().is_empty() {
                     return Err(format!(
                         "inbound '{}': trojan requires password or users",
-                        self.name
-                    ));
-                }
-                if self.tls_cert.is_none() || self.tls_key.is_none() {
-                    return Err(format!(
-                        "inbound '{}': trojan requires tls_cert and tls_key",
                         self.name
                     ));
                 }
@@ -342,8 +1397,131 @@ impl InboundConfig {
                 }
                 Ok(())
             }
+            InboundType::Tun => {
+                let tun = self
+                    .tun
+                    .as_ref()
+                    .ok_or_else(|| format!("inbound '{}': tun requires tun options", self.name))?;
+                if let Some(ifname) = &tun.interface_name {
+                    let trimmed = ifname.trim();
+                    if trimmed.is_empty()
+                        || trimmed.len() > 15
+                        || !trimmed
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    {
+                        return Err(format!(
+                            "inbound '{}': invalid tun.interface_name '{}'",
+                            self.name, ifname
+                        ));
+                    }
+                }
+                if tun.mtu != 0 && !(68..=65535).contains(&tun.mtu) {
+                    return Err(format!(
+                        "inbound '{}': tun.mtu {} out of range 68..=65535",
+                        self.name, tun.mtu
+                    ));
+                }
+                if tun.address.is_empty() && tun.fd.is_none() {
+                    return Err(format!(
+                        "inbound '{}': tun requires at least one address or pre-opened fd",
+                        self.name
+                    ));
+                }
+                if let Some(fd) = tun.fd
+                    && fd < 0
+                {
+                    return Err(format!(
+                        "inbound '{}': tun.fd must be non-negative",
+                        self.name
+                    ));
+                }
+                for cidr in &tun.address {
+                    cidr.parse::<ipnet::IpNet>().map_err(|err| {
+                        format!(
+                            "inbound '{}': invalid tun.address '{}': {err}",
+                            self.name, cidr
+                        )
+                    })?;
+                }
+                for cidr in tun
+                    .route_address
+                    .iter()
+                    .chain(tun.route_exclude_address.iter())
+                {
+                    cidr.parse::<ipnet::IpNet>().map_err(|err| {
+                        format!(
+                            "inbound '{}': invalid tun route CIDR '{}': {err}",
+                            self.name, cidr
+                        )
+                    })?;
+                }
+                for dns in &tun.dns_address {
+                    dns.parse::<std::net::IpAddr>().map_err(|err| {
+                        format!(
+                            "inbound '{}': invalid tun.dns_address '{}': {err}",
+                            self.name, dns
+                        )
+                    })?;
+                }
+                if let Some(raw) = &tun.udp_timeout
+                    && crate::types::parse_duration_secs(raw)
+                        .filter(|&v| v > 0)
+                        .is_none()
+                {
+                    return Err(format!(
+                        "inbound '{}': tun.udp_timeout must be a positive duration",
+                        self.name
+                    ));
+                }
+                if let Some(stack) = &tun.stack
+                    && !matches!(
+                        stack.trim().to_ascii_lowercase().as_str(),
+                        "system" | "gvisor" | "mixed"
+                    )
+                {
+                    return Err(format!(
+                        "inbound '{}': unsupported tun.stack '{}'",
+                        self.name, stack
+                    ));
+                }
+                Ok(())
+            }
+            InboundType::Redirect => Ok(()),
+            InboundType::TProxy => validate_inbound_network(&self.name, &self.network),
+            InboundType::Direct => {
+                validate_inbound_network(&self.name, &self.network)?;
+                if self.override_port == Some(0) {
+                    return Err(format!(
+                        "inbound '{}': direct override_port must be 1..=65535",
+                        self.name
+                    ));
+                }
+                if let Some(addr) = &self.override_address {
+                    let trimmed = addr.trim();
+                    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+                        return Err(format!(
+                            "inbound '{}': invalid direct override_address '{}'",
+                            self.name, addr
+                        ));
+                    }
+                }
+                Ok(())
+            }
         }
     }
+}
+
+fn validate_inbound_network(inbound_name: &str, network: &[String]) -> Result<(), String> {
+    for item in network {
+        if !matches!(item.trim().to_ascii_lowercase().as_str(), "tcp" | "udp") {
+            return Err(format!(
+                "inbound '{}': invalid network '{}'",
+                inbound_name, item
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn is_valid_uuid_str(raw: &str) -> bool {
@@ -366,41 +1544,48 @@ fn is_valid_uuid_str(raw: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser::parse_dae_config;
 
     #[test]
     fn parse_inbound_section_mixed_ss_hy2_vless() {
-        let dae = r#"
-inbound {
-    local_mixed {
-        type: mixed
-        listen: '127.0.0.1:7890'
-    }
-    ss_in {
-        type: ss
-        listen: '0.0.0.0:18388'
-        method: 'aes-128-gcm'
-        password: 'secret'
-        udp: true
-    }
-    hy2_in {
-        type: hysteria2
-        listen: '0.0.0.0:18443'
-        password: 'hy2-password'
-        tls_cert: '/tmp/cert.pem'
-        tls_key: '/tmp/key.pem'
-    }
-    vless_in {
-        type: vless
-        listen: '0.0.0.0:1443'
-        uuid: '11111111-2222-3333-4444-555555555555'
-        flow: 'xtls-rprx-vision'
-        tls_cert: '/tmp/cert.pem'
-        tls_key: '/tmp/key.pem'
-    }
-}
-"#;
-        let cfg = parse_dae_config(dae).expect("parse inbound section");
+        let json = r#"{
+            "inbounds": [
+                {
+                    "tag": "local_mixed",
+                    "type": "mixed",
+                    "listen": "127.0.0.1:7890"
+                },
+                {
+                    "tag": "ss_in",
+                    "type": "ss",
+                    "listen": "0.0.0.0:18388",
+                    "method": "aes-128-gcm",
+                    "password": "secret",
+                    "udp": true
+                },
+                {
+                    "tag": "hy2_in",
+                    "type": "hysteria2",
+                    "listen": "0.0.0.0:18443",
+                    "password": "hy2-password",
+                    "tls": {
+                        "certificate_path": "/tmp/cert.pem",
+                        "key_path": "/tmp/key.pem"
+                    }
+                },
+                {
+                    "tag": "vless_in",
+                    "type": "vless",
+                    "listen": "0.0.0.0:1443",
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "flow": "xtls-rprx-vision",
+                    "tls": {
+                        "certificate_path": "/tmp/cert.pem",
+                        "key_path": "/tmp/key.pem"
+                    }
+                }
+            ]
+        }"#;
+        let cfg = crate::Config::from_json_str(json).expect("parse inbound section");
         assert_eq!(cfg.inbounds.len(), 4);
         assert_eq!(cfg.inbounds[0].kind, InboundType::Mixed);
         assert_eq!(cfg.inbounds[1].kind, InboundType::SS);
@@ -411,5 +1596,172 @@ inbound {
         }
         let dbg = format!("{:?}", cfg.inbounds[1]);
         assert!(!dbg.contains("secret"));
+    }
+
+    #[test]
+    fn inbound_wire_rejects_cross_protocol_and_unknown_fields() {
+        let bad_cases = [
+            r#"{"tag":"m","type":"mixed","listen":"127.0.0.1:7890","method":"aes-128-gcm"}"#,
+            r#"{"tag":"s","type":"ss","listen":"0.0.0.0:8388","method":"aes-128-gcm","password":"p","tls":{"enabled":true}}"#,
+            r#"{"tag":"v","type":"vless","listen":"0.0.0.0:443","uuid":"11111111-2222-3333-4444-555555555555","tls":{"unknown":1}}"#,
+        ];
+        for raw in bad_cases {
+            assert!(
+                serde_json::from_str::<InboundConfig>(raw).is_err(),
+                "expected rejection for {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_tls_transport_multiplex_roundtrip_and_validation() {
+        let json = r#"{
+            "inbounds": [
+                {
+                    "tag": "vless_ws_tls",
+                    "type": "vless",
+                    "listen": "0.0.0.0:8443",
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "tls": {
+                        "enabled": true,
+                        "alpn": ["h2", "http/1.1"],
+                        "min_version": "1.2",
+                        "max_version": "1.3",
+                        "certificate": ["-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----"],
+                        "key": ["-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----"],
+                        "client_authentication": "require-and-verify",
+                        "client_certificate": ["-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----"]
+                    },
+                    "transport": {
+                        "type": "ws",
+                        "path": "/ws",
+                        "headers": {"Host": "cdn.example"}
+                    },
+                    "multiplex": {
+                        "enabled": true,
+                        "padding": true
+                    }
+                },
+                {
+                    "tag": "vless_reality",
+                    "type": "vless",
+                    "listen": "0.0.0.0:443",
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "tls": {
+                        "enabled": true,
+                        "server_name": "www.example.com",
+                        "reality": {
+                            "enabled": true,
+                            "handshake": {"server": "www.example.com", "server_port": 443},
+                            "private_key": "priv-b64",
+                            "short_id": "0123abcd",
+                            "max_time_difference": "60s"
+                        }
+                    }
+                }
+            ]
+        }"#;
+        let cfg = crate::Config::from_json_str(json).expect("parse nested inbound");
+        for ib in &cfg.inbounds {
+            ib.validate().expect("valid nested inbound");
+        }
+        assert_eq!(cfg.inbounds[0].tls.alpn, vec!["h2", "http/1.1"]);
+        assert_eq!(
+            cfg.inbounds[0].tls.client_authentication,
+            ClientAuthType::RequireAndVerify
+        );
+        assert_eq!(
+            cfg.inbounds[0]
+                .transport
+                .as_ref()
+                .map(|t| t.transport.as_str()),
+            Some("ws")
+        );
+        assert!(
+            cfg.inbounds[0]
+                .multiplex
+                .as_ref()
+                .is_some_and(|m| m.padding)
+        );
+        assert!(!format!("{:?}", cfg.inbounds[0]).contains("SECRET"));
+        assert!(!format!("{:?}", cfg.inbounds[1]).contains("priv-b64"));
+
+        let roundtrip: InboundConfig =
+            serde_json::from_value(serde_json::to_value(&cfg.inbounds[0]).expect("serialize"))
+                .expect("re-parse");
+        assert_eq!(roundtrip, cfg.inbounds[0]);
+
+        let mut bad = cfg.inbounds[0].clone();
+        bad.tls.client_certificate.clear();
+        assert!(bad.validate().is_err());
+
+        let mut bad_ver = cfg.inbounds[0].clone();
+        bad_ver.tls.min_version = Some("1.3".into());
+        bad_ver.tls.max_version = Some("1.2".into());
+        assert!(bad_ver.validate().is_err());
+    }
+
+    #[test]
+    fn tun_redirect_tproxy_direct_roundtrip_and_validation() {
+        let json = r#"{
+            "inbounds": [
+                {
+                    "tag": "tun-in",
+                    "type": "tun",
+                    "interface_name": "honk0",
+                    "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
+                    "mtu": 1500,
+                    "auto_route": true,
+                    "udp_timeout": "5m"
+                },
+                {
+                    "tag": "redir-in",
+                    "type": "redirect",
+                    "listen": "127.0.0.1",
+                    "listen_port": 7892
+                },
+                {
+                    "tag": "tproxy-in",
+                    "type": "tproxy",
+                    "listen": "::",
+                    "listen_port": 7893,
+                    "network": "udp"
+                },
+                {
+                    "tag": "direct-in",
+                    "type": "direct",
+                    "listen": "127.0.0.1:5353",
+                    "network": ["tcp", "udp"],
+                    "override_address": "1.1.1.1",
+                    "override_port": 53
+                }
+            ]
+        }"#;
+        let cfg = crate::Config::from_json_str(json).expect("parse tun/transparent inbounds");
+        assert_eq!(cfg.inbounds.len(), 4);
+        assert_eq!(cfg.inbounds[0].kind, InboundType::Tun);
+        assert_eq!(cfg.inbounds[1].kind, InboundType::Redirect);
+        assert_eq!(cfg.inbounds[2].kind, InboundType::TProxy);
+        assert!(!cfg.inbounds[2].allows_tcp());
+        assert!(cfg.inbounds[2].allows_udp());
+        assert_eq!(cfg.inbounds[3].kind, InboundType::Direct);
+        assert_eq!(cfg.inbounds[3].override_address.as_deref(), Some("1.1.1.1"));
+        assert_eq!(cfg.inbounds[3].override_port, Some(53));
+        for ib in &cfg.inbounds {
+            ib.validate().expect("valid inbound");
+            let reparsed: InboundConfig =
+                serde_json::from_value(serde_json::to_value(ib).expect("serialize"))
+                    .expect("deserialize");
+            assert_eq!(&reparsed, ib);
+        }
+
+        // Reject invalid TUN CIDR & port-0 direct override.
+        let mut bad_tun = cfg.inbounds[0].clone();
+        bad_tun.tun.as_mut().unwrap().address = vec!["not-a-cidr".into()];
+        assert!(bad_tun.validate().is_err());
+
+        let mut bad_direct = cfg.inbounds[3].clone();
+        bad_direct.override_port = Some(0);
+        assert!(bad_direct.validate().is_err());
     }
 }

@@ -8,12 +8,12 @@ use std::task::{Context, Poll, ready};
 use honk_config::inbound::InboundConfig;
 use honk_outbound::proxy::PacketTransport;
 use rand::RngExt as _;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::debug;
 
-use crate::reality::{self, RealityAcceptResult, RealityServerConfig};
+use crate::tls::{AcceptedTlsStream, ServerTlsAcceptor};
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
 const VLESS_VERSION: u8 = 0;
@@ -65,22 +65,9 @@ pub async fn spawn(
     }
     let users = Arc::new(parsed_users);
 
-    let reality_cfg = match (&cfg.reality_dest, &cfg.reality_private_key) {
-        (Some(dest), Some(priv_key)) => Some(Arc::new(RealityServerConfig::new(
-            dest.clone(),
-            priv_key,
-            &cfg.reality_short_ids,
-            cfg.reality_server_names.clone(),
-        )?)),
-        (None, None) => None,
-        _ => anyhow::bail!("vless REALITY requires both reality_dest and reality_private_key"),
-    };
-
-    let tls_acceptor = match (&cfg.tls_cert, &cfg.tls_key) {
-        (Some(cert), Some(key)) => Some(Arc::new(crate::build_tls_acceptor(cert, key, "vless")?)),
-        (None, None) => None,
-        _ => anyhow::bail!("vless inbound requires both tls_cert and tls_key when TLS is enabled"),
-    };
+    let tls_acceptor = ServerTlsAcceptor::from_inbound_config(&cfg, "vless")?;
+    let server_transport = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
+    let mux_enabled = cfg.multiplex.as_ref().is_some_and(|m| m.enabled);
 
     let listener = crate::bind_tcp_listener(listen).await?;
     let name = cfg.name.clone();
@@ -97,42 +84,63 @@ pub async fn spawn(
             let router = Arc::clone(&router);
             let name = name.clone();
             let tls_acceptor = tls_acceptor.clone();
-            let reality_cfg = reality_cfg.clone();
+            let server_transport = server_transport.clone();
             let users = Arc::clone(&users);
             tokio::spawn(async move {
-                let res = if let Some(rcfg) = reality_cfg {
-                    match reality::accept(stream, &rcfg).await {
-                        Ok(RealityAcceptResult::Authenticated(tls_stream)) => {
-                            handle_client(
-                                crate::CoalescedRead::new(tls_stream),
-                                peer,
-                                &users,
-                                &name,
-                                router,
-                            )
-                            .await
-                        }
-                        Ok(RealityAcceptResult::FallbackHandled) => Ok(()),
-                        Err(err) => Err(err),
-                    }
-                } else {
-                    match tls_acceptor {
-                        Some(acceptor) => {
-                            match honk_outbound::tls::accept_fast_tcp(&acceptor, stream).await {
-                                Ok(tls_stream) => {
-                                    handle_client(tls_stream, peer, &users, &name, router).await
-                                }
-                                Err(err) => {
-                                    debug!(inbound = %name, %peer, error = %err, "vless TLS accept failed");
-                                    return;
-                                }
+                if matches!(server_transport, crate::transport::ServerTransport::Raw) {
+                    let res = match tls_acceptor {
+                        Some(acceptor) => match acceptor.accept(stream).await {
+                            Ok(Some(AcceptedTlsStream::Standard(tls_stream))) => {
+                                handle_client(tls_stream, peer, &users, &name, mux_enabled, router)
+                                    .await
                             }
+                            Ok(Some(AcceptedTlsStream::Reality(tls_stream))) => {
+                                handle_client(tls_stream, peer, &users, &name, mux_enabled, router)
+                                    .await
+                            }
+                            Ok(None) => Ok(()),
+                            Err(err) => {
+                                debug!(inbound = %name, %peer, error = %err, "vless TLS accept failed");
+                                return;
+                            }
+                        },
+                        None => {
+                            handle_client(stream, peer, &users, &name, mux_enabled, router).await
                         }
-                        None => handle_client(stream, peer, &users, &name, router).await,
+                    };
+                    if let Err(err) = res {
+                        debug!(inbound = %name, %peer, error = %err, "vless client ended");
                     }
+                    return;
+                }
+
+                let carrier: Box<dyn honk_outbound::proxy::AsyncReadWrite> = match tls_acceptor {
+                    Some(acceptor) => match acceptor.accept(stream).await {
+                        Ok(Some(AcceptedTlsStream::Standard(s))) => Box::new(s),
+                        Ok(Some(AcceptedTlsStream::Reality(s))) => Box::new(s),
+                        Ok(None) => return,
+                        Err(err) => {
+                            debug!(inbound = %name, %peer, error = %err, "vless TLS accept failed");
+                            return;
+                        }
+                    },
+                    None => Box::new(stream),
                 };
-                if let Err(err) = res {
-                    debug!(inbound = %name, %peer, error = %err, "vless client ended");
+                let handler_name = name.clone();
+                let handler: crate::transport::StreamHandler = Arc::new(move |logical| {
+                    let users = Arc::clone(&users);
+                    let router = Arc::clone(&router);
+                    let name = handler_name.clone();
+                    Box::pin(async move {
+                        if let Err(err) =
+                            handle_client(logical, peer, &users, &name, mux_enabled, router).await
+                        {
+                            debug!(inbound = %name, %peer, error = %err, "vless client ended");
+                        }
+                    })
+                });
+                if let Err(err) = server_transport.serve_connection(carrier, handler).await {
+                    debug!(inbound = %name, %peer, error = %err, "vless transport ended");
                 }
             });
         }
@@ -144,6 +152,7 @@ async fn handle_client<S>(
     peer: SocketAddr,
     users: &[VlessUser],
     inbound_name: &str,
+    mux_enabled: bool,
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()>
 where
@@ -155,7 +164,7 @@ where
     {
         tls.set_one_record_per_read(true);
     }
-    let mut reader = crate::HeadBuf::new(stream);
+    let mut reader = BufReader::with_capacity(512, stream);
     let mut header = [0u8; 18];
     reader.read_exact(&mut header).await?;
     if header[0] != VLESS_VERSION {
@@ -182,7 +191,9 @@ where
     let cmd = reader.read_u8().await?;
     let meta = InboundMeta {
         inbound_name: inbound_name.to_string(),
+        inbound_type: "vless",
         protocol: "vless",
+        auth_user: Some(matched_user.name.clone()),
         src_addr: peer,
     };
 
@@ -190,7 +201,6 @@ where
         if let Some(tls) = as_fast_tls_mut(reader.get_mut()) {
             tls.set_one_record_per_read(false);
         }
-        reader.finish_head();
         return handle_xudp(reader, meta, router).await;
     }
 
@@ -200,10 +210,25 @@ where
     let use_vision = vision_enabled || client_flow.as_deref() == Some(VISION_FLOW);
 
     match cmd {
+        CMD_TCP if mux_enabled && crate::mux::is_mux_target(&target) => {
+            if let Some(tls) = as_fast_tls_mut(reader.get_mut()) {
+                tls.set_one_record_per_read(false);
+            }
+            let leftover = reader.buffer().to_vec();
+            let mut stream = reader.into_inner();
+            stream.write_all(&[VLESS_VERSION, 0x00]).await?;
+            stream.flush().await?;
+            crate::mux::serve_mux_session(
+                crate::reality::PrependStream::new(stream, leftover),
+                meta,
+                router,
+            )
+            .await
+        }
         CMD_TCP => {
             let mut upstream = router.open_tcp(&meta, &target).await?;
-            let (mut stream, head_buf, pos, len) = reader.into_parts();
-            let leftover = &head_buf[pos..len];
+            let leftover = reader.buffer().to_vec();
+            let mut stream = reader.into_inner();
             if use_vision {
                 relay_vision(stream, leftover, upstream, expected_uuid, inbound_name).await
             } else {
@@ -211,19 +236,11 @@ where
                     tls.set_one_record_per_read(false);
                 }
                 if !leftover.is_empty() {
-                    upstream.write_all(leftover).await?;
-                    crate::relay_bidirectional_with_reply_prefix(
-                        stream,
-                        upstream,
-                        &[VLESS_VERSION, 0x00],
-                        inbound_name,
-                    )
-                    .await;
-                } else {
-                    stream.write_all(&[VLESS_VERSION, 0x00]).await?;
-                    stream.flush().await?;
-                    relay_bidirectional(stream, upstream, inbound_name).await;
+                    upstream.write_all(&leftover).await?;
                 }
+                stream.write_all(&[VLESS_VERSION, 0x00]).await?;
+                stream.flush().await?;
+                relay_bidirectional(stream, upstream, inbound_name).await;
                 Ok(())
             }
         }
@@ -231,7 +248,6 @@ where
             if let Some(tls) = as_fast_tls_mut(reader.get_mut()) {
                 tls.set_one_record_per_read(false);
             }
-            reader.finish_head();
             let udp = router.open_udp(&meta, &target).await?;
             reader.write_all(&[VLESS_VERSION, 0x00]).await?;
             reader.flush().await?;
@@ -605,7 +621,7 @@ mod vision_tls {
 ///   so a bidirectional `DIRECT` connection hands off to `splice(2)` on Linux.
 async fn relay_vision<S, U>(
     mut client: S,
-    leftover: &[u8],
+    leftover: Vec<u8>,
     mut upstream: U,
     uuid: [u8; 16],
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] inbound_name: &str,
@@ -1091,7 +1107,7 @@ where
                         let mut eof = false;
                         while *filled < 16 {
                             match poll_read_c2u(
-                                leftover,
+                                &leftover,
                                 &mut leftover_off,
                                 &mut client,
                                 cx,
@@ -1151,7 +1167,7 @@ where
                         let mut eof = false;
                         while *filled < 5 {
                             match poll_read_c2u(
-                                leftover,
+                                &leftover,
                                 &mut leftover_off,
                                 &mut client,
                                 cx,
@@ -1206,7 +1222,7 @@ where
                     } => {
                         while *filled < *total {
                             match poll_read_c2u(
-                                leftover,
+                                &leftover,
                                 &mut leftover_off,
                                 &mut client,
                                 cx,
@@ -1260,7 +1276,7 @@ where
                         while *rem > 0 {
                             let take = (*rem).min(pad_scratch.len());
                             match poll_read_c2u(
-                                leftover,
+                                &leftover,
                                 &mut leftover_off,
                                 &mut client,
                                 cx,
@@ -1546,14 +1562,21 @@ where
     }
 }
 
-/// One-way adaptive copy (`4 KiB` inline stack buffer promoting to `256 KiB`
-/// on full reads), shutting `writer` down at EOF.
+/// One-way copy on tokio's copy loop, which keeps reading while a write is
+/// pending, with the same 256 KiB buffer as `relay_bidirectional`. tokio only
+/// exposes the sized loop bidirectionally, so the reverse leg is an empty
+/// reader into a sink that ends at once. Shuts `writer` down at EOF.
 async fn copy_one_way<R, W>(reader: &mut R, writer: &mut W) -> io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    crate::copy_one_way_adaptive(reader, writer).await
+    let mut src = tokio::io::join(reader, tokio::io::sink());
+    let mut dst = tokio::io::join(tokio::io::empty(), writer);
+    // tokio::io::copy_bidirectional_with_sizes asserts both buffer sizes are > 0.
+    tokio::io::copy_bidirectional_with_sizes(&mut src, &mut dst, 256 * 1024, 1)
+        .await
+        .map(|_| ())
 }
 
 /// XUDP (`CMD_MUX = 0x03`) server-side framing (xray-core / sing-box / honk-outbound).
@@ -1735,7 +1758,7 @@ mod tests {
         let uuid = [0x11u8; 16];
 
         let relay = tokio::spawn(async move {
-            relay_vision(server_client, &[], server_upstream, uuid, "test")
+            relay_vision(server_client, Vec::new(), server_upstream, uuid, "test")
                 .await
                 .unwrap();
         });
@@ -1796,7 +1819,7 @@ mod tests {
         let uuid = [0x22u8; 16];
 
         let relay = tokio::spawn(async move {
-            relay_vision(server_client, &[], server_upstream, uuid, "test")
+            relay_vision(server_client, Vec::new(), server_upstream, uuid, "test")
                 .await
                 .unwrap();
         });
@@ -1955,7 +1978,7 @@ mod tests {
             assert!(fast.is_record13());
             fast.set_one_record_per_read(true);
             let upstream = tokio::net::TcpStream::connect(upstream_addr).await.unwrap();
-            relay_vision(fast, &[], upstream, uuid, "test-vision-direct")
+            relay_vision(fast, Vec::new(), upstream, uuid, "test-vision-direct")
                 .await
                 .unwrap();
         });
@@ -2059,7 +2082,7 @@ mod tests {
                 .await
                 .unwrap();
             fast.set_one_record_per_read(true);
-            relay_vision(fast, &[], server_upstream, uuid, "test-end")
+            relay_vision(fast, Vec::new(), server_upstream, uuid, "test-end")
                 .await
                 .unwrap();
         });
@@ -2111,7 +2134,7 @@ mod tests {
                 .await
                 .unwrap();
             assert!(!fast.is_record13());
-            relay_vision(fast, &[], srv_u12, uuid, "test-tls12").await
+            relay_vision(fast, Vec::new(), srv_u12, uuid, "test-tls12").await
         });
 
         let c12 = tokio::net::TcpStream::connect(a12).await.unwrap();

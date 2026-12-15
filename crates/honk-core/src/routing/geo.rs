@@ -1465,8 +1465,8 @@ mod scan_tests {
         let sources =
             GeoSourceSet::from_sources(capture_file(relative).unwrap(), GeoSource::Unused);
         std::fs::write(&path, b"no longer a geo database").unwrap();
-        let config = honk_config::parser::parse_dae_config(
-            "routing {\n domain(geosite:test) -> block\n fallback: direct\n }",
+        let config = honk_config::Config::from_json_str(
+            r#"{"route":{"rules":[{"name":"r1","geosite":["test"],"outbound":"block"}],"final":"direct"}}"#,
         )
         .unwrap();
         let router = Router::from_config_with_geo_sources(&config.routing, &sources).unwrap();
@@ -1487,6 +1487,7 @@ mod scan_tests {
             mac: None,
             dscp: None,
             clash_mode: 0,
+            ..Default::default()
         };
         assert_eq!(router.route(&connection("old.example")), "block");
         assert_eq!(router.route(&connection("new.example")), "direct");
@@ -1995,6 +1996,7 @@ mod scan_tests {
             mac: None,
             dscp: None,
             clash_mode: 0,
+            ..Default::default()
         };
 
         assert_eq!(

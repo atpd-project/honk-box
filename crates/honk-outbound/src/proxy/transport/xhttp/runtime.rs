@@ -145,12 +145,14 @@ async fn connect_quic_for_xhttp(
         },
     )
     .await?;
+    let dialer = crate::dialer::OutboundDialer::from_node(node, timeout);
     let (conn, endpoint) = crate::address_race::race_resolved_addrs(&addrs, |server_addr| {
         let config = config.clone();
         let server_name = server_name.clone();
+        let dialer = dialer.clone();
         async move {
             let endpoint = crate::runtime::new_owned_quic_endpoint(|| {
-                crate::quic::client_endpoint(server_addr.is_ipv6())
+                dialer.quic_endpoint(server_addr.is_ipv6(), 1252)
             })?;
             let connecting = endpoint.connect_with(config, server_addr, &server_name)?;
             let conn = tokio::time::timeout(timeout, connecting)
@@ -343,26 +345,19 @@ impl XhttpRuntime {
                 }
                 let tcp = tcp.lock().take();
                 let (stream, use_h1): (Box<dyn AsyncReadWrite>, bool) =
-                    if node.transport().is_some_and(|t| t.sudoku_mask.is_some()) {
-                        (
-                            crate::proxy::transport::maybe_tls_wrap(&node, tcp, timeout).await?,
-                            uses_h1_explicit(&node),
-                        )
-                    } else {
-                        match maybe_tls_wrap_concrete(&node, tcp, timeout).await? {
-                            MaybeTls::Tls(tls_stream) => {
-                                let use_h1 = match tls_stream.ssl().selected_alpn_protocol() {
-                                    Some(b"http/1.1") => true,
-                                    Some(_) => false,
-                                    None => uses_h1_explicit(&node),
-                                };
-                                (
-                                    Box::new(crate::tls::TlsBatchStream::new(tls_stream)),
-                                    use_h1,
-                                )
-                            }
-                            MaybeTls::Plain(tcp) => (tcp, uses_h1_explicit(&node)),
+                    match maybe_tls_wrap_concrete(&node, tcp, timeout).await? {
+                        MaybeTls::Tls(tls_stream) => {
+                            let use_h1 = match tls_stream.ssl().selected_alpn_protocol() {
+                                Some(b"http/1.1") => true,
+                                Some(_) => false,
+                                None => uses_h1_explicit(&node),
+                            };
+                            (
+                                Box::new(crate::tls::TlsBatchStream::new(tls_stream)),
+                                use_h1,
+                            )
                         }
+                        MaybeTls::Plain(tcp) => (tcp, uses_h1_explicit(&node)),
                     };
                 let stream: Box<dyn AsyncReadWrite> = match permit {
                     Some(permit) => Box::new(crate::proxy::RuntimeOwnedIo {

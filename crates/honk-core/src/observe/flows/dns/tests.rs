@@ -52,6 +52,7 @@ async fn fixture() -> (
             protocol: DnsProtocol::Udp,
             tls_server_name: None,
             outbound: None,
+            ..Default::default()
         }],
         ..Default::default()
     };
@@ -129,8 +130,8 @@ async fn node_subtag_selection_marks_only_executed_predicates_partial() {
         instance.clone(),
         Arc::new(EventHub::new(instance)),
     ));
-    let config = honk_config::parser::parse_dae_config(
-        "dns {\n routing {\n  request {\n   subtag(MyAirport) && qname(suffix: private.example) -> providerdoh\n  }\n }\n}\n",
+    let config = honk_config::Config::from_json_str(
+        r#"{"dns":{"rules":[{"conditions":[{"type":"subtag","tags":[{"exact":"MyAirport"}]},{"type":"qname","matchers":[{"suffix":"private.example"}]}],"action":{"upstream":"providerdoh"}}]}}"#,
     )
     .unwrap()
     .dns;
@@ -224,12 +225,14 @@ async fn node_subtag_selection_marks_only_executed_predicates_partial() {
 
 #[tokio::test]
 async fn node_hosts_without_subtag_rules_keep_complete_evidence() {
-    for rules in ["", "qname(suffix: example) -> ordinary"] {
-        let config = honk_config::parser::parse_dae_config(&format!(
-            "dns {{\n routing {{\n  request {{\n   {rules}\n  }}\n }}\n}}\n"
-        ))
-        .unwrap()
-        .dns;
+    for rules in [
+        "[]",
+        r#"[{"conditions":[{"type":"qname","matchers":[{"suffix":"example"}]}],"action":{"upstream":"ordinary"}}]"#,
+    ] {
+        let config =
+            honk_config::Config::from_json_str(&format!(r#"{{"dns":{{"rules":{rules}}}}}"#))
+                .unwrap()
+                .dns;
         let instance = Uuid::new_v4().to_string();
         let store = Arc::new(FlowStore::new(
             instance.clone(),
@@ -661,6 +664,7 @@ async fn tcp_wire_retry_keeps_distinct_lookup_ids_and_physical_parentage() {
                 protocol: DnsProtocol::Tcp,
                 tls_server_name: None,
                 outbound: None,
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -891,6 +895,7 @@ async fn dns_proxy_hostname_and_warm_tcp_keep_query_purpose_and_lineage() {
                         node.name.clone()
                     }
                 }),
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -1074,6 +1079,7 @@ async fn truncated_udp_keeps_both_wire_lookups_and_tcp_fallback_reason() {
                 protocol: DnsProtocol::Udp,
                 tls_server_name: None,
                 outbound: None,
+                ..Default::default()
             }],
             ..Default::default()
         };

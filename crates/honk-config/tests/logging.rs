@@ -1,7 +1,6 @@
 //! Keep emitting tests in this binary: scoped-subscriber callsite interest is resolved through
 //! the registering thread's default (`Rebuilder::JustOne`). No-subscriber diagnostic suites stay in
 //! separate binaries so they cannot cache these callsites as never-interested.
-use honk_config::parser::parse_dae_config;
 use parking_lot::Mutex;
 use serde::de::DeserializeSeed;
 use std::sync::Arc;
@@ -21,24 +20,6 @@ impl std::io::Write for Writer {
 }
 
 #[test]
-fn test_millisecond_duration_compat_entry_logs_warning() {
-    let output = Writer::default();
-    let writer = output.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .without_time()
-        .with_max_level(tracing::Level::WARN)
-        .with_writer(move || writer.clone())
-        .finish();
-    tracing::subscriber::with_default(subscriber, || {
-        parse_dae_config("global {\n    check_tolerance: abc\n}").unwrap();
-    });
-    let bytes = output.0.lock();
-    let log = String::from_utf8_lossy(&bytes);
-    assert!(log.contains("global.check_tolerance"), "{log}");
-}
-
-#[test]
 fn standalone_serde_reports_once_and_redacts_success_and_failure() {
     let output = Writer::default();
     let writer = output.clone();
@@ -54,12 +35,12 @@ fn standalone_serde_reports_once_and_redacts_success_and_failure() {
             output.0.lock().clear();
             let mut input = fixture.clone();
             if valid {
-                input.as_object_mut().unwrap().remove("tls_alpn");
+                input.as_object_mut().unwrap().remove("tls");
             }
             let result = serde_json::from_value::<honk_config::node::Node>(input.clone());
             assert_eq!(result.is_ok(), valid);
             let log = String::from_utf8(output.0.lock().clone()).unwrap();
-            assert_eq!(log.lines().count(), 1, "{log}");
+            assert!(log.is_empty(), "{log}");
             assert!(!log.contains("secret"), "{log}");
             if let Err(error) = result {
                 assert!(!error.to_string().contains("secret"));
@@ -69,16 +50,12 @@ fn standalone_serde_reports_once_and_redacts_success_and_failure() {
             let result = honk_config::node::NodeSeed {
                 diagnostics: &mut diagnostics,
                 source: honk_config::diagnostic::DiagnosticSources::new(None).root(),
-                setting: honk_config::diagnostic::SettingPath::new("nodes").index(1),
+                setting: honk_config::diagnostic::SettingPath::new("outbounds").index(1),
             }
             .deserialize(input);
             assert_eq!(result.is_ok(), valid);
             assert!(output.0.lock().is_empty());
-            assert_eq!(diagnostics.len(), 1);
-            assert_eq!(
-                diagnostics[0].value,
-                honk_config::diagnostic::SafeValue::Fields(vec!["sni"])
-            );
+            assert!(diagnostics.is_empty());
             assert!(!format!("{diagnostics:?}").contains("secret"));
         }
     });

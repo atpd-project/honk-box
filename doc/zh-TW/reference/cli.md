@@ -14,7 +14,7 @@ honk-core [OPTIONS] [COMMAND]
 
 | Key | 預設值 | 含義 |
 | --- | --- | --- |
-| `-c`, `--config PATH` | 省略，`/etc/honk/config.dae` | 設定入口檔案。見 [`--config`](#--config)。 |
+| `-c`, `--config PATH` | 省略，`/etc/honk/config.json` | 設定入口檔案。見 [`--config`](#--config)。 |
 | `--log-file PATH` | 省略，未設定 | 覆寫本次引擎行程的 `global.log_file`。見 [`--log-file`](#--log-file)。 |
 | `-b`, `--bpf-object PATH` | 省略，內嵌物件檔 | 替換 `ebpf` 建置內嵌的物件檔；只有真實後端讀取它。 |
 | `--bpf-pin-root PATH` | 省略，`/sys/fs/bpf` | eBPF map 的 pin 根目錄，傳給真實後端。 |
@@ -29,7 +29,7 @@ honk-core [OPTIONS] [COMMAND]
 ### --config
 
 ```text
-honk-core --config /etc/honk/config.dae
+honk-core --config /etc/honk/config.json
 ```
 
 設定入口檔案。
@@ -277,7 +277,7 @@ HONK_QUIC_GSO=1 honk-core
 HONK_QUIC_BBR=v1 honk-core
 ```
 
-選擇 `bbr` 擁塞控制背後的實作，適用於 TUIC 的 `congestion_control: bbr`、Juicity，以及沒有設定上傳速率的 Hysteria2。
+選擇 `bbr` 擁塞控制背後的實作，適用於 TUIC 的 `congestion_control: bbr`，以及沒有設定上傳速率的 Hysteria2。
 
 `v3` 是 BBRv3。`v1` 是 quinn 原有的 BBR，不會對封包遺失做出反應；在高頻寬延遲乘積路徑上，quinn-proto 0.11.16 及以上的接收端可能以 `too many gaps in stream buffer` 中止它的上傳。
 

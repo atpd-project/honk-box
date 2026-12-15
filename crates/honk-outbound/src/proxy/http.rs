@@ -510,7 +510,9 @@ impl TcpOutbound for HttpProxyHandler {
     ) -> anyhow::Result<ProxyStream> {
         let addr = format!("{}:{}", node.host(), node.port);
         debug!("HTTP CONNECT: connecting to {} for target {}", addr, target);
-        let stream = crate::util::connect_proxy(&addr, connect_timeout).await?;
+        let stream = crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+            .connect_proxy_tcp(&addr)
+            .await?;
         self.dial_with_tcp(node, target, target_domain, stream, connect_timeout)
             .await
     }
@@ -565,7 +567,6 @@ impl TcpOutbound for HttpProxyHandler {
             .http()
             .ok_or_else(|| anyhow::anyhow!("expected Http outbound config"))?;
         node.validate_protocol()?;
-        let carrier = super::sudoku_mask::wrap_if_configured(node, carrier)?;
         if node
             .tls()
             .is_some_and(|tls| tls.effective_reality_public_key().ok().flatten().is_some())

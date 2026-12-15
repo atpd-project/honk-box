@@ -251,15 +251,6 @@ impl SnellHandler {
         node: &Node,
         stream: Box<dyn AsyncReadWrite>,
     ) -> anyhow::Result<(Snell<Box<dyn AsyncReadWrite>>, SnellVersion)> {
-        Self::build_snell_with_mode(node, stream, false)
-    }
-
-    fn build_snell_with_mode(
-        node: &Node,
-        stream: Box<dyn AsyncReadWrite>,
-        stream_mode: bool,
-    ) -> anyhow::Result<(Snell<Box<dyn AsyncReadWrite>>, SnellVersion)> {
-        let stream = crate::proxy::sudoku_mask::wrap_if_configured(node, stream)?;
         let config = node
             .snell()
             .ok_or_else(|| anyhow::anyhow!("missing snell config"))?;
@@ -320,12 +311,7 @@ impl SnellHandler {
             }
             SnellVersion::V4 | SnellVersion::V5 => Snell::new(stream, psk_bytes),
             SnellVersion::V6 => {
-                let codec = V6Codec::new(mode, psk.as_bytes());
-                if stream_mode {
-                    Snell::new_v6_stream(stream, psk_bytes, codec)
-                } else {
-                    Snell::new_v6(stream, psk_bytes, codec)
-                }
+                Snell::new_v6(stream, psk_bytes, V6Codec::new(mode, psk.as_bytes()))
             }
         };
         Ok((snell, version))
@@ -426,7 +412,10 @@ impl SnellHandler {
         }
         let addr = format!("{}:{}", node.host(), node.port);
         debug!("Snell UDP: connecting to {} for target {}", addr, target);
-        let stream = crate::util::connect_outbound(&addr, connect_timeout).await?;
+        use crate::dialer::Dialer as _;
+        let stream = crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+            .dial_tcp(&addr)
+            .await?;
         crate::runtime::flow_observation::milestone(
             crate::runtime::flow_observation::Milestone::TransportReady,
         );
@@ -457,7 +446,10 @@ impl TcpOutbound for SnellHandler {
     ) -> anyhow::Result<ProxyStream> {
         let addr = format!("{}:{}", node.host(), node.port);
         debug!("Snell: connecting to {} for target {}", addr, target);
-        let stream = crate::util::connect_outbound(&addr, connect_timeout).await?;
+        use crate::dialer::Dialer as _;
+        let stream = crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+            .dial_tcp(&addr)
+            .await?;
         self.dial_with_tcp(node, target, target_domain, stream, connect_timeout)
             .await
     }
@@ -475,7 +467,7 @@ impl TcpOutbound for SnellHandler {
         );
 
         let boxed: Box<dyn AsyncReadWrite> = Box::new(stream);
-        let (mut snell, version) = Self::build_snell_with_mode(node, boxed, true)?;
+        let (mut snell, version) = Self::build_snell(node, boxed)?;
 
         let (host, port) = if let Some(domain) = target_domain {
             (domain.to_string(), target.port())
@@ -551,12 +543,15 @@ impl TcpOutbound for SnellHandler {
 
         let addr = format!("{}:{}", node.host(), node.port);
         debug!("Snell: connecting to {} for target {}", addr, target);
-        let stream = crate::util::connect_outbound(&addr, connect_timeout).await?;
+        use crate::dialer::Dialer as _;
+        let stream = crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+            .dial_tcp(&addr)
+            .await?;
         crate::runtime::flow_observation::milestone(
             crate::runtime::flow_observation::Milestone::TransportReady,
         );
         let boxed: Box<dyn AsyncReadWrite> = Box::new(stream);
-        let (mut snell, _) = Self::build_snell_with_mode(node, boxed, true)?;
+        let (mut snell, _) = Self::build_snell(node, boxed)?;
         start_session(&mut snell, v6_request.as_deref(), &host, port, userkey).await?;
         Ok(into_stream(snell))
     }

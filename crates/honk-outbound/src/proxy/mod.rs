@@ -9,16 +9,15 @@ mod chain;
 pub mod direct;
 pub mod http;
 pub mod hysteria2;
-pub mod juicity;
 pub mod masque;
 pub(crate) mod mux;
+pub use mux::padding::{H2MUX_BACKEND, PaddingStream, SMUX_BACKEND, YAMUX_BACKEND};
 pub mod naive;
 pub(crate) mod obfs;
 pub mod shadow_tls;
 pub mod shadowsocks;
 pub mod snell;
 pub mod socks5;
-pub(crate) mod sudoku_mask;
 pub mod tailscale;
 pub(crate) mod transport;
 pub mod trojan;
@@ -133,19 +132,6 @@ pub fn is_plain_vless_tcp(stream: &dyn AsyncReadWrite) -> bool {
     }
 }
 
-/// Runtime that should run the relay of `stream`, when it is not the caller's.
-///
-/// Windows Hysteria2 streams relay on [`crate::quic::quic_thread`] beside
-/// their QUIC connection driver.
-pub fn relay_runtime(stream: &dyn AsyncReadWrite) -> Option<tokio::runtime::Handle> {
-    #[cfg(windows)]
-    if hysteria2::is_tcp_stream(stream) {
-        return Some(crate::quic::quic_thread().clone());
-    }
-    let _ = stream;
-    None
-}
-
 /// Unwraps a raw or handshake-completed plain-TCP stream into a
 /// [`tokio::net::TcpStream`] plus an optional owner guard for `splice(2)`.
 pub fn try_unwrap_plain_tcp(
@@ -197,7 +183,7 @@ impl<S, T> RuntimeOwnedIo<S, T> {
         }
     }
 
-    #[cfg(any(feature = "rprx", test))]
+    #[cfg(feature = "rprx")]
     pub(crate) fn into_parts(self) -> (S, T) {
         (self.inner, self._owner)
     }

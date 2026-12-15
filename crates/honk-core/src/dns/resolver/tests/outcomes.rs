@@ -425,8 +425,27 @@ async fn node_host_lookup_uses_its_subtag_upstream_without_response_requery_or_c
 
     // The response rule would send every provider answer through a proxied
     // upstream, whose dial could need this very node host.
-    let mut config = honk_config::parser::parse_dae_config(
-        "dns {\n routing {\n  request {\n   qname(suffix: example) -> ordinary\n   subtag(MyAirport) && qname(suffix: private.example) -> providerdoh\n   subtag(Shared) -> shared\n  }\n  response {\n   upstream(providerdoh) -> proxied\n  }\n }\n}\n",
+    let mut config = honk_config::Config::from_json_str(
+        r#"{
+            "dns": {
+                "rules": [
+                    { "domain_suffix": ["example"], "server": "ordinary" },
+                    {
+                        "conditions": [
+                            { "type": "subtag", "tags": [{ "exact": "MyAirport" }] },
+                            { "type": "qname", "matchers": [{ "suffix": "private.example" }] }
+                        ],
+                        "server": "providerdoh"
+                    },
+                    { "conditions": [{ "type": "subtag", "tags": [{ "exact": "Shared" }] }], "server": "shared" }
+                ],
+                "response": {
+                    "rules": [
+                        { "conditions": [{ "type": "upstream", "names": ["providerdoh"] }], "action": { "upstream": "proxied" } }
+                    ]
+                }
+            }
+        }"#,
     )
     .unwrap()
     .dns;
@@ -561,8 +580,12 @@ async fn node_host_lookup_uses_its_subtag_upstream_without_response_requery_or_c
 
 #[tokio::test]
 async fn claimed_node_host_reports_the_exchange_failure_not_an_empty_answer() {
-    let config = honk_config::parser::parse_dae_config(
-        "dns {\n routing {\n  request {\n   subtag(MyAirport) -> providerdoh\n  }\n }\n}\n",
+    let config = honk_config::Config::from_json_str(
+        r#"{
+            "dns": {
+                "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "server": "providerdoh" }]
+            }
+        }"#,
     )
     .unwrap()
     .dns;
@@ -592,8 +615,12 @@ async fn claimed_node_host_reports_the_exchange_failure_not_an_empty_answer() {
 
 #[tokio::test]
 async fn claimed_node_host_keeps_both_families_under_a_prefer_strategy() {
-    let config = honk_config::parser::parse_dae_config(
-        "dns {\n routing {\n  request {\n   subtag(MyAirport) -> providerdoh\n  }\n }\n}\n",
+    let config = honk_config::Config::from_json_str(
+        r#"{
+            "dns": {
+                "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "server": "providerdoh" }]
+            }
+        }"#,
     )
     .unwrap()
     .dns;

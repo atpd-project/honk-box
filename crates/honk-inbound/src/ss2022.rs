@@ -16,9 +16,7 @@ use honk_config::inbound::InboundConfig;
 use parking_lot::Mutex;
 use rand::RngExt as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-#[cfg(test)]
-use tokio::net::TcpListener;
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
 use tracing::debug;
 
@@ -35,9 +33,9 @@ const MAX_CHUNK: usize = 0xFFFF;
 pub(super) const CHUNK_HDR: usize = 2 + TAG_LEN;
 /// One chunk in wire order: sealed length, payload, payload tag.
 const CHUNK_SLOT: usize = CHUNK_HDR + MAX_CHUNK + TAG_LEN;
-/// 2 × 64 KiB chunks (131,138 bytes wire) keeps working set inside per-core L2
-/// cache and aligns 1:1 with the honk-core 144 KiB relay buffer.
-const READ_SLOTS: usize = 2;
+/// sing-box reads the target with one `readv` across several chunk buffers.
+#[cfg(not(windows))]
+const READ_SLOTS: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ss2022Cipher {
@@ -153,9 +151,11 @@ pub(crate) async fn spawn(
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<Vec<JoinHandle<()>>> {
     let key = Arc::new(Ss2022ServerKey::from_config(&cfg, cipher)?);
+    let mux_enabled = cfg.multiplex.as_ref().is_some_and(|m| m.enabled);
+    let server_transport = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
     let mut handles = Vec::new();
 
-    let tcp_listener = crate::bind_tcp_listener(listen).await?;
+    let tcp_listener = TcpListener::bind(listen).await?;
     let tcp_key = Arc::clone(&key);
     let tcp_router = Arc::clone(&router);
     let tcp_name = cfg.name.clone();
@@ -172,9 +172,30 @@ pub(crate) async fn spawn(
             let key = Arc::clone(&tcp_key);
             let router = Arc::clone(&tcp_router);
             let name = tcp_name.clone();
+            let server_transport = server_transport.clone();
             tokio::spawn(async move {
-                if let Err(err) = handle_tcp(stream, peer, &key, &name, router).await {
-                    debug!(inbound = %name, %peer, error = %err, "SS-2022 TCP client ended");
+                if matches!(server_transport, crate::transport::ServerTransport::Raw) {
+                    if let Err(err) = handle_tcp(stream, peer, &key, &name, mux_enabled, router).await
+                    {
+                        debug!(inbound = %name, %peer, error = %err, "SS-2022 TCP client ended");
+                    }
+                    return;
+                }
+                let handler_name = name.clone();
+                let handler: crate::transport::StreamHandler = Arc::new(move |logical| {
+                    let key = Arc::clone(&key);
+                    let router = Arc::clone(&router);
+                    let name = handler_name.clone();
+                    Box::pin(async move {
+                        if let Err(err) =
+                            handle_tcp(logical, peer, &key, &name, mux_enabled, router).await
+                        {
+                            debug!(inbound = %name, %peer, error = %err, "SS-2022 TCP client ended");
+                        }
+                    })
+                });
+                if let Err(err) = server_transport.serve_connection(Box::new(stream), handler).await {
+                    debug!(inbound = %name, %peer, error = %err, "SS-2022 transport ended");
                 }
             });
         }
@@ -193,13 +214,17 @@ pub(crate) async fn spawn(
     Ok(handles)
 }
 
-async fn handle_tcp(
-    mut stream: TcpStream,
+async fn handle_tcp<S>(
+    mut stream: S,
     peer: SocketAddr,
     key: &Ss2022ServerKey,
     inbound_name: &str,
+    mux_enabled: bool,
     router: Arc<dyn InboundRouter>,
-) -> io::Result<()> {
+) -> io::Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let key_len = key.cipher.key_len();
     let mut client_salt = vec![0u8; key_len];
     stream.read_exact(&mut client_salt).await?;
@@ -274,10 +299,11 @@ async fn handle_tcp(
 
     let meta = InboundMeta {
         inbound_name: inbound_name.to_owned(),
+        inbound_type: "ss",
         protocol: "ss-2022",
+        auth_user: (!user_name.is_empty()).then(|| user_name.to_owned()),
         src_addr: peer,
     };
-    let upstream = router.open_tcp(&meta, &target).await?;
     let mut server_salt = vec![0u8; key_len];
     rand::rng().fill(server_salt.as_mut_slice());
     let resp_subkey = derive_subkey(
@@ -288,6 +314,31 @@ async fn handle_tcp(
     );
     let resp_aead = AeadCtx::new_default_tag(&key.cipher.boring_alg(), &resp_subkey)
         .map_err(io::Error::other)?;
+
+    if mux_enabled && crate::mux::is_mux_target(&target) {
+        let (mux_side, ss_side) = tokio::io::duplex(256 * 1024);
+        let (u_read, u_write) = tokio::io::split(ss_side);
+        let mux_task = tokio::spawn(async move {
+            let _ = crate::mux::serve_mux_session(mux_side, meta, router).await;
+        });
+        let res = relay_ss2022_tcp(
+            stream,
+            u_read,
+            u_write,
+            initial_payload,
+            req_aead,
+            req_nonce,
+            resp_aead,
+            server_salt,
+            client_salt,
+            key_len,
+        )
+        .await;
+        mux_task.abort();
+        return res;
+    }
+
+    let upstream = router.open_tcp(&meta, &target).await?;
 
     if (*upstream).as_any().is::<TcpStream>() {
         let tcp = *upstream
@@ -327,8 +378,8 @@ async fn handle_tcp(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn relay_ss2022_tcp<R, W>(
-    stream: TcpStream,
+async fn relay_ss2022_tcp<S, R, W>(
+    stream: S,
     mut u_read: R,
     mut u_write: W,
     initial_payload: &[u8],
@@ -340,6 +391,7 @@ async fn relay_ss2022_tcp<R, W>(
     key_len: usize,
 ) -> io::Result<()>
 where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     R: tokio::io::AsyncRead + ChunkSource + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
@@ -347,7 +399,7 @@ where
         u_write.write_all(initial_payload).await?;
     }
 
-    let (c_r, mut c_write) = stream.into_split();
+    let (c_r, mut c_write) = tokio::io::split(stream);
 
     let c2u = crate::ss::relay_aead_c2u(c_r, u_write, req_aead, req_nonce, MAX_CHUNK, false);
 
@@ -384,31 +436,95 @@ where
         c_write.write_all(&init_frame).await?;
 
         if first_n > 0 {
-            let mut slots = 1;
-            first_buf.resize(CHUNK_SLOT, 0);
-            loop {
-                let n = if slots == 1 {
-                    let mut bufs = [io::IoSliceMut::new(
-                        &mut first_buf[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK],
-                    )];
-                    u_read.read_slots(&mut bufs).await?
-                } else {
-                    let (chunks, _) = first_buf.as_chunks_mut::<CHUNK_SLOT>();
-                    let mut chunks = chunks.iter_mut();
-                    let mut bufs: [io::IoSliceMut<'_>; READ_SLOTS] = std::array::from_fn(|_| {
-                        let slot = chunks.next().expect("slots == READ_SLOTS");
-                        io::IoSliceMut::new(&mut slot[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK])
-                    });
-                    u_read.read_slots(&mut bufs).await?
-                };
-                if n == 0 {
-                    break;
+            #[cfg(not(windows))]
+            {
+                let mut slots = 1;
+                first_buf.resize(CHUNK_SLOT, 0);
+                loop {
+                    let n = {
+                        let mut bufs: Vec<_> = first_buf
+                            .chunks_mut(CHUNK_SLOT)
+                            .map(|slot| {
+                                io::IoSliceMut::new(&mut slot[CHUNK_HDR..CHUNK_HDR + MAX_CHUNK])
+                            })
+                            .collect();
+                        u_read.read_slots(&mut bufs).await?
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    let wire =
+                        seal_slots(&resp_aead, &mut resp_nonce, &mut first_buf, n, MAX_CHUNK)?;
+                    c_write.write_all(&first_buf[..wire]).await?;
+                    if n == slots * MAX_CHUNK && slots < READ_SLOTS {
+                        slots = READ_SLOTS;
+                        first_buf.resize(slots * CHUNK_SLOT, 0);
+                    }
                 }
-                let wire = seal_slots(&resp_aead, &mut resp_nonce, &mut first_buf, n, MAX_CHUNK)?;
-                c_write.write_all(&first_buf[..wire]).await?;
-                if R::MULTI_SLOT && n == slots * MAX_CHUNK && slots < READ_SLOTS {
-                    slots = READ_SLOTS;
-                    first_buf.resize(slots * CHUNK_SLOT, 0);
+            }
+            #[cfg(windows)]
+            {
+                const MAX_BATCH_CHUNKS: usize = 4;
+                const CHUNK_WIRE_OVERHEAD: usize = PAYLOAD_OFF + TAG_LEN;
+                let max_read = MAX_BATCH_CHUNKS * MAX_CHUNK;
+                let mut cur_read = MAX_CHUNK;
+                first_buf.resize(PAYLOAD_OFF + MAX_CHUNK + TAG_LEN, 0);
+                let mut batch_wire = Vec::new();
+                loop {
+                    let n = if cur_read == MAX_CHUNK {
+                        u_read
+                            .read(&mut first_buf[PAYLOAD_OFF..PAYLOAD_OFF + MAX_CHUNK])
+                            .await?
+                    } else {
+                        u_read.read(&mut first_buf[..cur_read]).await?
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    if cur_read == MAX_CHUNK {
+                        first_buf[..2].copy_from_slice(&(n as u16).to_be_bytes());
+                        let (l_pt, rest) = first_buf.split_at_mut(2);
+                        let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
+                        resp_aead
+                            .seal_in_place(&resp_nonce, l_pt, l_tag, b"")
+                            .map_err(io::Error::other)?;
+                        increment_nonce(&mut resp_nonce);
+                        let (b_pt, b_tag) = b_part[..n + TAG_LEN].split_at_mut(n);
+                        resp_aead
+                            .seal_in_place(&resp_nonce, b_pt, b_tag, b"")
+                            .map_err(io::Error::other)?;
+                        increment_nonce(&mut resp_nonce);
+                        c_write
+                            .write_all(&first_buf[..PAYLOAD_OFF + n + TAG_LEN])
+                            .await?;
+                        if n == MAX_CHUNK {
+                            cur_read = max_read;
+                            first_buf.resize(max_read, 0);
+                            batch_wire.resize(max_read + MAX_BATCH_CHUNKS * CHUNK_WIRE_OVERHEAD, 0);
+                        }
+                    } else {
+                        let mut pos = 0usize;
+                        for slice in first_buf[..n].chunks(MAX_CHUNK) {
+                            let wire_len = CHUNK_WIRE_OVERHEAD + slice.len();
+                            let seg = &mut batch_wire[pos..pos + wire_len];
+                            seg[..2].copy_from_slice(&(slice.len() as u16).to_be_bytes());
+                            let (l_pt, rest) = seg.split_at_mut(2);
+                            let (l_tag, b_part) = rest.split_at_mut(TAG_LEN);
+                            resp_aead
+                                .seal_in_place(&resp_nonce, l_pt, l_tag, b"")
+                                .map_err(io::Error::other)?;
+                            increment_nonce(&mut resp_nonce);
+                            b_part[..slice.len()].copy_from_slice(slice);
+                            let (b_pt, b_tag) =
+                                b_part[..slice.len() + TAG_LEN].split_at_mut(slice.len());
+                            resp_aead
+                                .seal_in_place(&resp_nonce, b_pt, b_tag, b"")
+                                .map_err(io::Error::other)?;
+                            increment_nonce(&mut resp_nonce);
+                            pos += wire_len;
+                        }
+                        c_write.write_all(&batch_wire[..pos]).await?;
+                    }
                 }
             }
         }
@@ -457,7 +573,7 @@ async fn run_udp_loop(
         let client_session_id = &sep_hdr[..8];
         let nonce: [u8; 12] = sep_hdr[4..16].try_into().unwrap();
 
-        let (user_psk, body_off) = if key.is_multi_user() {
+        let (user_psk, body_off, udp_user_name) = if key.is_multi_user() {
             let mut eih = [0u8; 16];
             eih.copy_from_slice(&buf[16..32]);
             let mut xored = eih;
@@ -467,12 +583,12 @@ async fn run_udp_loop(
             if aes_ecb_decrypt(&key.server_psk, &mut xored).is_err() {
                 continue;
             }
-            let Some((_, psk)) = key.users_by_hash.get(&xored) else {
+            let Some((user_name, psk)) = key.users_by_hash.get(&xored) else {
                 continue;
             };
-            (psk.as_slice(), 32)
+            (psk.as_slice(), 32, Some(user_name.as_str()))
         } else {
-            (key.server_psk.as_slice(), 16)
+            (key.server_psk.as_slice(), 16, None)
         };
 
         let subkey = derive_subkey(
@@ -524,7 +640,9 @@ async fn run_udp_loop(
         } else {
             let meta = InboundMeta {
                 inbound_name: inbound_name.clone(),
+                inbound_type: "ss",
                 protocol: "ss-2022-udp",
+                auth_user: udp_user_name.map(str::to_owned),
                 src_addr: peer,
             };
             let Ok(t) = router.open_udp(&meta, &target).await else {
@@ -699,6 +817,7 @@ fn aead_seal(ctx: &AeadCtx, nonce: &mut [u8; NONCE_LEN], plaintext: &[u8]) -> io
 }
 
 /// Target reads that fill the payload areas of consecutive chunk slots.
+#[cfg_attr(windows, allow(dead_code))]
 pub(super) trait ChunkSource {
     /// Whether this source can populate more than the first slot in one read.
     const MULTI_SLOT: bool;
@@ -736,6 +855,7 @@ impl<T: tokio::io::AsyncRead + Send> ChunkSource for tokio::io::ReadHalf<T> {
 /// slots in `buf` (each slot holds up to `max_chunk` payload bytes). Every slot
 /// but the last is full, so the sealed chunks are contiguous: returns their
 /// total wire length from the front of `buf`.
+#[cfg_attr(windows, allow(dead_code))]
 pub(super) fn seal_slots(
     aead: &AeadCtx,
     nonce: &mut [u8; NONCE_LEN],

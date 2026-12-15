@@ -42,12 +42,111 @@ impl ParsedCase {
     /// `-> proxy(must)` with `default: block`, so a hit and a miss differ in
     /// both outbound and `must`.
     pub fn router(&self, sources: &GeoSourceSet) -> Router {
-        let config = honk_config::parser::parse_dae_config(&format!(
-            "routing {{\n{} -> proxy(must)\ndefault: block\n}}",
-            self.expression
-        ))
-        .unwrap_or_else(|error| panic!("{}: {error}", self.label));
-        Router::from_config_with_geo_sources(&config.routing, sources).unwrap()
+        let mut routing = honk_config::routing::RoutingConfig::default();
+        routing.rules = vec![parse_rule_expression(&self.label, &self.expression)];
+        routing.default_outbound = "block".to_owned();
+        Router::from_config_with_geo_sources(&routing, sources).unwrap()
+    }
+}
+
+fn parse_rule_expression(name: &str, expression: &str) -> honk_config::routing::RoutingRule {
+    let mut condition = honk_config::routing::RoutingCondition::default();
+    for raw_term in expression.split("&&") {
+        let term = raw_term.trim();
+        let (negated, call) = match term.strip_prefix('!') {
+            Some(rest) => (true, rest.trim()),
+            None => (false, term),
+        };
+        let open = call.find('(').expect("predicate call opening paren");
+        assert!(call.ends_with(')'), "predicate call closing paren: {call}");
+        let func = call[..open].trim();
+        let args = call[open + 1..call.len() - 1]
+            .split(',')
+            .map(|arg| {
+                let s = arg.trim();
+                if s.len() >= 2
+                    && ((s.starts_with('\'') && s.ends_with('\''))
+                        || (s.starts_with('"') && s.ends_with('"')))
+                {
+                    s[1..s.len() - 1].to_owned()
+                } else {
+                    s.to_owned()
+                }
+            })
+            .collect::<Vec<_>>();
+        for arg in args {
+            let push_domain = |dst: &mut Vec<String>,
+                               dst_suffix: &mut Vec<String>,
+                               dst_kw: &mut Vec<String>,
+                               dst_re: &mut Vec<String>,
+                               dst_geo: &mut Vec<String>| {
+                if let Some(v) = arg.strip_prefix("full:") {
+                    dst.push(v.to_owned());
+                } else if let Some(v) = arg.strip_prefix("keyword:") {
+                    dst_kw.push(v.to_owned());
+                } else if let Some(v) = arg.strip_prefix("regex:") {
+                    dst_re.push(v.to_owned());
+                } else if let Some(v) = arg.strip_prefix("geosite:") {
+                    dst_geo.push(v.to_owned());
+                } else if let Some(v) = arg.strip_prefix("suffix:") {
+                    dst_suffix.push(v.to_owned());
+                } else {
+                    dst_suffix.push(arg.clone());
+                }
+            };
+            let push_dip = |dst_ip: &mut Vec<String>, dst_geo: &mut Vec<String>| {
+                if let Some(v) = arg.strip_prefix("geoip:") {
+                    dst_geo.push(v.to_owned());
+                } else {
+                    dst_ip.push(arg.clone());
+                }
+            };
+            match (negated, func) {
+                (false, "domain") => push_domain(
+                    &mut condition.domain,
+                    &mut condition.domain_suffix,
+                    &mut condition.domain_keyword,
+                    &mut condition.domain_regex,
+                    &mut condition.geosite,
+                ),
+                (true, "domain") => push_domain(
+                    &mut condition.not.domain,
+                    &mut condition.not.domain_suffix,
+                    &mut condition.not.domain_keyword,
+                    &mut condition.not.domain_regex,
+                    &mut condition.not.geosite,
+                ),
+                (false, "dip") => push_dip(&mut condition.ip, &mut condition.geo_ip),
+                (true, "dip") => push_dip(&mut condition.not.ip, &mut condition.not.geo_ip),
+                (true, "sip") => condition.not.source_ip.push(arg),
+                (false, "sip") => condition.source_ip.push(arg),
+                (true, "dport") => condition.not.port.push(arg),
+                (false, "dport") => condition.port.push(arg),
+                (true, "sport") => condition.not.source_port.push(arg),
+                (false, "sport") => condition.source_port.push(arg),
+                (true, "l4proto") => condition.not.protocol.push(arg),
+                (false, "l4proto") => condition.protocol.push(arg),
+                (true, "pname") => condition.not.process_name.push(arg),
+                (false, "pname") => condition.process_name.push(arg),
+                (true, "mac") => condition.not.mac.push(arg),
+                (false, "mac") => condition.mac.push(arg),
+                (true, "ipversion") => condition.not.ip_version.push(arg),
+                (false, "ipversion") => condition.ip_version.push(arg),
+                (true, "dscp") => condition.not.dscp.push(arg),
+                (false, "dscp") => condition.dscp.push(arg),
+                (true, "clash_mode") => condition.not.clash_mode.push(arg),
+                (false, "clash_mode") => condition.clash_mode.push(arg),
+                (_, other) => panic!("unsupported rule predicate: {other}"),
+            }
+        }
+    }
+    honk_config::routing::RoutingRule {
+        name: name.to_owned(),
+        condition,
+        outbound: honk_config::routing::RoutingOutbound::Simple("proxy".to_owned()),
+        priority: 0,
+        must: true,
+        mark: 0,
     }
 }
 

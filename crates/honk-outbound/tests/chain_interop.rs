@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose};
-use honk_config::parser::{parse_dae_config_file, resolve_group_filters};
+use honk_config::{Config, resolve_group_filters};
 use honk_outbound::bootstrap::{NodeHostLookup, NodeHostResolver, set_node_host_resolver};
 use honk_outbound::group::GroupManager;
 use honk_outbound::proxy::ProxyRegistry;
@@ -48,7 +48,6 @@ enum Protocol {
     Hy2,
     Tuic,
     AnyTls,
-    Juicity,
 }
 
 impl Protocol {
@@ -66,19 +65,17 @@ impl Protocol {
             Self::Hy2 => "hy2",
             Self::Tuic => "tuic",
             Self::AnyTls => "anytls",
-            Self::Juicity => "juicity",
         }
     }
 
     fn udp_listener(self) -> bool {
-        matches!(self, Self::Hy2 | Self::Tuic | Self::Juicity)
+        matches!(self, Self::Hy2 | Self::Tuic)
     }
 }
 
 struct PeerBinaries {
     sing_box: PathBuf,
     xray: PathBuf,
-    juicity: PathBuf,
 }
 
 fn executable(variable: &str) -> Result<PathBuf> {
@@ -294,7 +291,6 @@ impl Hop {
             Hy2 => format!("hysteria2://{PASSWORD}@{endpoint}?{tls}"),
             Tuic => format!("tuic://{UUID}:{PASSWORD}@{endpoint}?{tls}&alpn=h3"),
             AnyTls => format!("anytls://{PASSWORD}@{endpoint}?{tls}"),
-            Juicity => format!("juicity://{UUID}:{PASSWORD}@{endpoint}?{tls}"),
         }
     }
 
@@ -414,14 +410,6 @@ impl Hop {
             }] }
         })
     }
-
-    fn juicity(&self, credentials: &Credentials) -> Value {
-        json!({
-            "listen": self.listen.addr.to_string(), "users": { (UUID): PASSWORD },
-            "certificate": credentials.cert, "private_key": credentials.key,
-            "congestion_control": "cubic", "log_level": "info", "send_through": self.egress
-        })
-    }
 }
 
 fn host_prefix(ip: IpAddr) -> String {
@@ -519,28 +507,34 @@ async fn route(
         reservations.push(socket);
         source = egress;
     }
-    let mut dae = String::from("node {\n");
+    let mut nodes = Vec::new();
     let route = if let [only] = protocols {
         only.name()
     } else {
-        let names: Vec<_> = protocols.iter().map(|protocol| protocol.name()).collect();
-        dae.push_str(&format!("  via: {}\n", names.join(" -> ")));
         "via"
     };
     for hop in &hops {
-        dae.push_str(&format!(
-            "  {}: '{}'\n",
-            hop.protocol.name(),
-            hop.share_link(&credentials)
-        ));
+        let mut node = honk_config::Node::from_share_link(&hop.share_link(&credentials))?;
+        node.name = hop.protocol.name().to_owned();
+        node.id = node.derive_id();
+        nodes.push(serde_json::to_value(node)?);
     }
-    dae.push_str(&format!(
-        "}}\ngroup {{\n  test-route {{\n    filter: name('{route}')\n    policy: fixed(0)\n  }}\n}}\n\
-         routing {{\n  fallback: test-route\n}}\n"
-    ));
-    let dae_file = directory.0.join("chain.dae");
-    fs::write(&dae_file, dae)?;
-    let config = parse_dae_config_file(dae_file)?.assemble(resolve_group_filters)?;
+    if route == "via" {
+        let names: Vec<_> = protocols.iter().map(|protocol| protocol.name()).collect();
+        nodes.push(json!({ "tag": "via", "type": "chain", "hops": names }));
+    }
+    nodes.push(json!({
+        "tag": "test-route",
+        "type": "selector",
+        "filters": [format!("name('{route}')")]
+    }));
+    let config_json = json!({
+        "outbounds": nodes,
+        "route": { "final": "test-route" }
+    });
+    let json_file = directory.0.join("chain.json");
+    fs::write(&json_file, config_json.to_string())?;
+    let config = Config::from_file(json_file.to_str().unwrap())?.assemble(resolve_group_filters)?;
     let groups = GroupManager::new(&config.groups, &config.nodes);
     let selected = groups
         .select_node(&config.routing.default_outbound)
@@ -560,14 +554,12 @@ async fn route(
             Protocol::VlessGrpc | Protocol::VlessReality | Protocol::VlessXhttp => {
                 (&bins.xray, hop.xray(next, &credentials, mask))
             }
-            Protocol::Juicity => (&bins.juicity, hop.juicity(&credentials)),
             _ => (&bins.sing_box, hop.sing_box(next, &credentials)),
         };
         drop((reservation, mask_socket));
         let mut server = Server::start(bin, &directory.0, hop.protocol.name(), config)?;
         let udp_log = match hop.protocol {
             Protocol::Hy2 | Protocol::Tuic => Some("udp server started at "),
-            Protocol::Juicity => Some("Juicity server listening on "),
             _ => None,
         };
         server.wait_bound(hop.listen.addr, udp_log).await?;
@@ -615,14 +607,13 @@ async fn route(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires explicit pinned sing-box, Xray and juicity-server executables"]
+#[ignore = "requires explicit pinned sing-box and Xray executables"]
 async fn official_peers_carry_configured_tcp_chains() -> Result<()> {
     use Protocol::*;
 
     let bins = PeerBinaries {
         sing_box: executable("HONK_SING_BOX_BIN")?,
         xray: executable("HONK_XRAY_BIN")?,
-        juicity: executable("HONK_JUICITY_SERVER_BIN")?,
     };
     // This executable owns bootstrap state. Local resolution must fail so the
     // preceding proxy has to receive and resolve the alias.
@@ -636,7 +627,7 @@ async fn official_peers_carry_configured_tcp_chains() -> Result<()> {
         (&[Hy2, Ss2022, VmessWs, VlessGrpc][..], V4),
         (&[Tuic, Trojan, VlessReality][..], V4),
         (&[AnyTls, Socks][..], V6),
-        (&[Juicity, Ss][..], V4),
+        (&[Socks, Ss][..], V4),
         (&[VlessMux, Socks][..], V4),
         (&[VlessXhttp, Socks][..], V4),
     ] {

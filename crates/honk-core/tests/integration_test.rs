@@ -30,6 +30,7 @@ fn test_dns_forwarder() -> Arc<dns::forwarder::DnsForwarder> {
                 protocol: honk_config::types::DnsProtocol::Udp,
                 tls_server_name: None,
                 outbound: None,
+                ..Default::default()
             }],
             router.clone(),
         )
@@ -58,6 +59,7 @@ fn test_router_empty_config() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
     assert_eq!(router.route(&conn), "direct");
 }
@@ -103,6 +105,7 @@ fn test_router_domain_suffix_routing() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
     assert_eq!(router.route(&google_conn), "us-proxy");
 
@@ -118,6 +121,7 @@ fn test_router_domain_suffix_routing() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
     assert_eq!(router.route(&cn_conn), "direct");
 
@@ -133,6 +137,7 @@ fn test_router_domain_suffix_routing() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
     assert_eq!(router.route(&unknown_conn), "proxy");
 }
@@ -169,6 +174,7 @@ fn test_router_ip_cidr_routing() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
     assert_eq!(router.route(&private), "direct");
 
@@ -184,54 +190,62 @@ fn test_router_ip_cidr_routing() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
     assert_eq!(router.route(&public), "proxy");
 }
 
 #[test]
 fn test_config_load_and_validate() {
-    let toml_str = r#"
-[global]
-tproxy_port = 12345
-tproxy_mark = 0x08000000
-log_level = "info"
+    let json_str = r#"{
+        "log": {
+            "level": "info"
+        },
+        "global": {
+            "tproxy_port": 12345,
+            "tproxy_mark": 134217728
+        },
+        "outbounds": [
+            {
+                "tag": "us-proxy",
+                "type": "socks",
+                "server": "us.proxy.example.com",
+                "server_port": 1080
+            },
+            {
+                "tag": "jp-proxy",
+                "type": "trojan",
+                "server": "jp.proxy.example.com",
+                "server_port": 443,
+                "tls": {
+                    "enabled": true,
+                    "server_name": "jp.proxy.example.com"
+                }
+            },
+            {
+                "tag": "proxy",
+                "type": "selector"
+            }
+        ],
+        "route": {
+            "final": "direct",
+            "rules": [
+                {
+                    "name": "google-proxy",
+                    "outbound": "proxy",
+                    "priority": 0,
+                    "domain_suffix": ["google.com"]
+                }
+            ]
+        },
+        "dns": {
+            "servers": [
+                { "tag": "default", "type": "udp", "server": "223.5.5.5", "server_port": 53 }
+            ]
+        }
+    }"#;
 
-[[nodes]]
-name = "us-proxy"
-protocol = "socks5"
-address = "us.proxy.example.com"
-port = 1080
-transport = "tcp"
-tls = false
-
-[[nodes]]
-name = "jp-proxy"
-protocol = "trojan"
-address = "jp.proxy.example.com"
-port = 443
-tls = true
-sni = "jp.proxy.example.com"
-
-[[groups]]
-name = "proxy"
-
-[routing]
-default_outbound = "direct"
-
-[[routing.rules]]
-name = "google-proxy"
-outbound = "proxy"
-priority = 0
-domain_suffix = ["google.com"]
-
-[dns]
-[[dns.upstream]]
-name = "default"
-address = "223.5.5.5:53"
-protocol = "udp"
-"#;
-
-    let mut config: Config = toml::from_str(toml_str).unwrap();
+    let mut config: Config = Config::from_json_str(json_str).unwrap();
     for node in &mut config.nodes {
         node.id = node.derive_id();
     }
@@ -250,6 +264,7 @@ protocol = "udp"
             mac: None,
             dscp: None,
             clash_mode: 0,
+            ..Default::default()
         };
         assert_eq!(router.route(&connection), expected);
     }
@@ -454,11 +469,7 @@ async fn test_merge_subscription_nodes_full_pipeline() {
     };
     // Startup resolves filter-based membership (filter-less group → all
     // nodes), exactly like run() does before ControlPlane::new.
-    honk_config::parser::resolve_group_filters(
-        &mut config.groups,
-        &config.nodes,
-        &config.subscriptions,
-    );
+    honk_config::resolve_group_filters(&mut config.groups, &config.nodes, &config.subscriptions);
     // A routing rule targeting the group, so the merge pipeline has a
     // ruleset to rebuild and push.
     config.routing.rules = vec![routing::RoutingRule {
@@ -576,6 +587,7 @@ fn test_routing_edge_cases() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
     assert_eq!(router.route(&conn), "direct");
 
@@ -611,26 +623,49 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
     use std::time::{Duration, Instant};
 
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.dae");
+    let path = directory.path().join("config.json");
     let port = std::net::TcpListener::bind("[::]:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
     let data_dir = directory.path().join("data");
-    let source = |tolerance| {
-        format!(
-            "global {{\n data_dir: '{}'\n tproxy_port: {port}\n nfqueue_enable: false\n \
-                 store_subscribe: false\n tcp_check_url: 'http://127.0.0.1:1/'\n \
-                 udp_check_dns: '127.0.0.1:53'\n \
-                 check_tolerance: {tolerance}\n preconnect_node_count: 0\n}}\n \
-                 node {{\n loopback: 'socks5://127.0.0.1:1'\n}}\n \
-                 group {{\n proxy {{\n filter: bogus('x')\n policy: select\n }}\n}}\n \
-                 routing {{\n fallback: direct\n}}\n",
-            data_dir.display()
-        )
+    let source = |cidr: &str| {
+        serde_json::to_string_pretty(&serde_json::json!({
+            "global": {
+                "data_dir": data_dir.display().to_string(),
+                "tproxy_port": port,
+                "nfqueue_enable": false,
+                "store_subscribe": false,
+                "tcp_check_url": ["http://127.0.0.1:1/"],
+                "udp_check_dns": ["127.0.0.1:53"],
+                "preconnect_node_count": 0
+            },
+            "outbounds": [
+                {
+                    "tag": "loopback",
+                    "type": "socks",
+                    "server": "127.0.0.1",
+                    "server_port": 1
+                },
+                {
+                    "tag": "proxy",
+                    "type": "selector"
+                }
+            ],
+            "route": {
+                "final": "direct"
+            },
+            "experimental": {
+                "native_api": {
+                    "probe_allowed_cidrs": [cidr],
+                    "probe_allowed_ports": ["1080"]
+                }
+            }
+        }))
+        .unwrap()
     };
-    std::fs::write(&path, source("1m")).unwrap();
+    std::fs::write(&path, source("127.0.0.1/32")).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_honk-core"))
         .arg("--config")
         .arg(&path)
@@ -687,14 +722,14 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
     };
     let result = (|| -> Result<([usize; 2], [usize; 2]), String> {
         wait_for("startup diagnostic", &|log| {
-            diagnostic_count(log, "global.check_tolerance") >= 1
+            diagnostic_count(log, "experimental.native_api.probe_allowed_cidrs") >= 1
         })?;
         wait_for("Router ready", &|log| log.contains("Router ready"))?;
         let startup_diagnostics = {
             let output = output.lock();
             [
-                diagnostic_count(&output, "global.check_tolerance"),
-                diagnostic_count(&output, "groups[1].filter"),
+                diagnostic_count(&output, "experimental.native_api.probe_allowed_cidrs"),
+                diagnostic_count(&output, "experimental.native_api.probe_allowed_ports"),
             ]
         };
         // Router construction precedes the spawned SIGHUP handler; do not
@@ -710,14 +745,14 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
                 })
                 .is_some_and(|mask| mask & (1 << (libc::SIGHUP - 1)) != 0)
         })?;
-        std::fs::write(&path, source("2h")).map_err(|error| error.to_string())?;
+        std::fs::write(&path, source("127.0.0.2/32")).map_err(|error| error.to_string())?;
         nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(child.id() as libc::pid_t),
             nix::sys::signal::Signal::SIGHUP,
         )
         .map_err(|error| error.to_string())?;
         wait_for("SIGHUP diagnostic", &|log| {
-            diagnostic_count(log, "global.check_tolerance") >= 2
+            diagnostic_count(log, "experimental.native_api.probe_allowed_cidrs") >= 2
         })?;
         wait_for("SIGHUP reload request 1 applied", &|log| {
             log.contains("SIGHUP reload request 1 applied")
@@ -725,8 +760,8 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
         let cumulative_diagnostics = {
             let output = output.lock();
             [
-                diagnostic_count(&output, "global.check_tolerance"),
-                diagnostic_count(&output, "groups[1].filter"),
+                diagnostic_count(&output, "experimental.native_api.probe_allowed_cidrs"),
+                diagnostic_count(&output, "experimental.native_api.probe_allowed_ports"),
             ]
         };
         Ok((startup_diagnostics, cumulative_diagnostics))

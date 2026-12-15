@@ -102,9 +102,17 @@ async fn supplied_geo_bytes_drive_reload_and_rejection_retains_live_metadata() {
     )));
     cp.start_datapath_flags_coordinator().unwrap();
     cp.initialize_datapath_flags(false, false).await.unwrap();
-    let mut config = honk_config::parser::parse_dae_config(
-        "routing {\n domain(geosite:lab) -> block\n fallback: direct\n }\n\
-         dns { routing { request {\n qname(geosite:lab) -> reject\n fallback: asis\n } } }",
+    let mut config = honk_config::Config::from_json_str(
+        r#"{
+            "route": {
+                "rules": [{ "name": "r1", "geosite": ["lab"], "outbound": "block" }],
+                "final": "direct"
+            },
+            "dns": {
+                "rules": [{ "geosite": ["lab"], "action": "reject" }],
+                "final": "as_is"
+            }
+        }"#,
     )
     .unwrap();
     config.ensure_builtin_nodes();
@@ -237,9 +245,19 @@ async fn shared_geoip_matchers_follow_reload_ownership() {
     )));
     cp.start_datapath_flags_coordinator().unwrap();
     cp.initialize_datapath_flags(false, false).await.unwrap();
-    let mut config = honk_config::parser::parse_dae_config(
-        "routing {\n dip(geoip:lab) -> block\n fallback: direct\n }\n\
-         dns { routing { response {\n ip(geoip:lab) -> reject\n fallback: accept\n } } }",
+    let mut config = honk_config::Config::from_json_str(
+        r#"{
+            "route": {
+                "rules": [{ "name": "r1", "geoip": ["lab"], "outbound": "block" }],
+                "final": "direct"
+            },
+            "dns": {
+                "response": {
+                    "rules": [{ "conditions": [{ "type": "ip", "geoip": ["lab"] }], "action": "reject" }],
+                    "fallback": "accept"
+                }
+            }
+        }"#,
     )
     .unwrap();
     config.ensure_builtin_nodes();
@@ -309,6 +327,7 @@ async fn shared_geoip_matchers_follow_reload_ownership() {
             mac: None,
             dscp: None,
             clash_mode: 0,
+            ..Default::default()
         }) == "block"
     };
     let rejects = |dns: &DnsRouter, ip: &str| {
@@ -392,9 +411,19 @@ async fn shared_geosite_matchers_follow_reload_ownership() {
     )));
     cp.start_datapath_flags_coordinator().unwrap();
     cp.initialize_datapath_flags(false, false).await.unwrap();
-    let mut config = honk_config::parser::parse_dae_config(
-        "routing {\n domain(geosite:lab) -> block\n fallback: direct\n }\n\
-         dns { routing { response {\n qname(geosite:lab) -> reject\n fallback: accept\n } } }",
+    let mut config = honk_config::Config::from_json_str(
+        r#"{
+            "route": {
+                "rules": [{ "name": "r1", "geosite": ["lab"], "outbound": "block" }],
+                "final": "direct"
+            },
+            "dns": {
+                "response": {
+                    "rules": [{ "conditions": [{ "type": "qname", "matchers": [{ "geosite": "lab" }] }], "action": "reject" }],
+                    "fallback": "accept"
+                }
+            }
+        }"#,
     )
     .unwrap();
     config.ensure_builtin_nodes();
@@ -459,6 +488,7 @@ async fn shared_geosite_matchers_follow_reload_ownership() {
             mac: None,
             dscp: None,
             clash_mode: 0,
+            ..Default::default()
         }) == "block"
     };
     let rejects = |dns: &DnsRouter, domain: &str| {

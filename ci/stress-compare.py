@@ -465,61 +465,72 @@ http {{
     log_paths: list[Path] = []
 
     if honk_server_bin:
-        honk_srv_cfg = workdir / "honk_upstream_server.dae"
-        honk_srv_cfg.write_text(
-            f"global {{\n"
-            f"    log_level: warn\n"
-            f"}}\n"
-            f"inbound {{\n"
-            f"    in_vless_tls {{\n"
-            f"        type: 'vless'\n"
-            f"        listen: '{UPSTREAM_IP}:{VLESS_PORT}'\n"
-            f"        uuid: '{VLESS_UUID}'\n"
-            f"        tls_cert: '{cert}'\n"
-            f"        tls_key: '{key}'\n"
-            f"    }}\n"
-            f"    in_ss {{\n"
-            f"        type: 'ss'\n"
-            f"        listen: '{UPSTREAM_IP}:{SS_PORT}'\n"
-            f"        cipher: '{SS_METHOD}'\n"
-            f"        password: '{SS_PASSWORD}'\n"
-            f"        udp: true\n"
-            f"    }}\n"
-            f"    in_ss2022 {{\n"
-            f"        type: 'ss'\n"
-            f"        listen: '{UPSTREAM_IP}:{SS2022_PORT}'\n"
-            f"        cipher: '{SS2022_METHOD}'\n"
-            f"        password: '{SS2022_PSK}'\n"
-            f"        udp: true\n"
-            f"    }}\n"
-            f"    in_snell_v6 {{\n"
-            f"        type: 'snell'\n"
-            f"        listen: '{UPSTREAM_IP}:{SNELL_PORT}'\n"
-            f"        password: '{SNELL_PSK}'\n"
-            f"        version: 6\n"
-            f"        snell_mode: 'default'\n"
-            f"        udp: true\n"
-            f"    }}\n"
-            f"    in_vless_vision {{\n"
-            f"        type: 'vless'\n"
-            f"        listen: '{UPSTREAM_IP}:{VLESS_VISION_PORT}'\n"
-            f"        uuid: '{VLESS_UUID}'\n"
-            f"        flow: 'xtls-rprx-vision'\n"
-            f"        tls_cert: '{cert}'\n"
-            f"        tls_key: '{key}'\n"
-            f"    }}\n"
-            f"    in_hy2 {{\n"
-            f"        type: 'hysteria2'\n"
-            f"        listen: '{UPSTREAM_IP}:{HY2_PORT}'\n"
-            f"        password: '{HY2_PASSWORD}'\n"
-            f"        tls_cert: '{cert}'\n"
-            f"        tls_key: '{key}'\n"
-            f"    }}\n"
-            f"}}\n"
-            f"routing {{\n"
-            f"    fallback: direct\n"
-            f"}}\n"
-        )
+        honk_srv_cfg = workdir / "honk_upstream_server.json"
+        honk_srv_cfg.write_text(json.dumps({
+            "log": {"level": "warn"},
+            "inbounds": [
+                {
+                    "tag": "in_vless_tls",
+                    "type": "vless",
+                    "listen": f"{UPSTREAM_IP}:{VLESS_PORT}",
+                    "uuid": VLESS_UUID,
+                    "tls": {
+                        "enabled": True,
+                        "certificate_path": str(cert),
+                        "key_path": str(key),
+                    },
+                },
+                {
+                    "tag": "in_ss",
+                    "type": "ss",
+                    "listen": f"{UPSTREAM_IP}:{SS_PORT}",
+                    "method": SS_METHOD,
+                    "password": SS_PASSWORD,
+                    "udp": True,
+                },
+                {
+                    "tag": "in_ss2022",
+                    "type": "ss",
+                    "listen": f"{UPSTREAM_IP}:{SS2022_PORT}",
+                    "method": SS2022_METHOD,
+                    "password": SS2022_PSK,
+                    "udp": True,
+                },
+                {
+                    "tag": "in_snell_v6",
+                    "type": "snell",
+                    "listen": f"{UPSTREAM_IP}:{SNELL_PORT}",
+                    "password": SNELL_PSK,
+                    "version": 6,
+                    "snell_mode": "default",
+                    "udp": True,
+                },
+                {
+                    "tag": "in_vless_vision",
+                    "type": "vless",
+                    "listen": f"{UPSTREAM_IP}:{VLESS_VISION_PORT}",
+                    "uuid": VLESS_UUID,
+                    "flow": "xtls-rprx-vision",
+                    "tls": {
+                        "enabled": True,
+                        "certificate_path": str(cert),
+                        "key_path": str(key),
+                    },
+                },
+                {
+                    "tag": "in_hy2",
+                    "type": "hysteria2",
+                    "listen": f"{UPSTREAM_IP}:{HY2_PORT}",
+                    "password": HY2_PASSWORD,
+                    "tls": {
+                        "enabled": True,
+                        "certificate_path": str(cert),
+                        "key_path": str(key),
+                    },
+                },
+            ],
+            "route": {"final": "direct"},
+        }, indent=2))
         honk_log_path = workdir / "upstream_honk.log"
         log_paths.append(honk_log_path)
         honk_srv_log = open(honk_log_path, "w")
@@ -746,104 +757,127 @@ def write_honk_config(
     port_offset: int = 0,
     snell_sub_name: str = "snell_sub.yaml",
 ) -> None:
-    ss_cred = base64.b64encode(f"{SS_METHOD}:{SS_PASSWORD}".encode()).decode()
+    outbounds: list[dict[str, object]] = []
+    subscriptions: list[dict[str, object]] = []
     if outbound_mode == "direct":
-        node_block = ""
         target_group = "direct"
     elif outbound_mode == "vless-tls":
-        node_block = f"node {{\n    vless_node: 'vless://{VLESS_UUID}@{UPSTREAM_IP}:{VLESS_PORT + port_offset}?security=tls&sni=bench.internal&allowInsecure=1#vless_node'\n}}\n"
+        outbounds.append({
+            "type": "vless",
+            "tag": "vless_node",
+            "server": UPSTREAM_IP,
+            "server_port": VLESS_PORT + port_offset,
+            "uuid": VLESS_UUID,
+            "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
+        })
         target_group = "proxy"
     elif outbound_mode == "vless-vision":
-        node_block = f"node {{\n    vless_vision_node: 'vless://{VLESS_UUID}@{UPSTREAM_IP}:{VLESS_VISION_PORT + port_offset}?security=tls&sni=bench.internal&flow=xtls-rprx-vision&allowInsecure=1#vless_vision_node'\n}}\n"
+        outbounds.append({
+            "type": "vless",
+            "tag": "vless_vision_node",
+            "server": UPSTREAM_IP,
+            "server_port": VLESS_VISION_PORT + port_offset,
+            "uuid": VLESS_UUID,
+            "flow": "xtls-rprx-vision",
+            "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
+        })
         target_group = "proxy"
     elif outbound_mode == "hy2":
-        node_block = f"node {{\n    hy2_node: 'hysteria2://{HY2_PASSWORD}@{UPSTREAM_IP}:{HY2_PORT + port_offset}?sni=bench.internal&insecure=1#hy2_node'\n}}\n"
+        outbounds.append({
+            "type": "hysteria2",
+            "tag": "hy2_node",
+            "server": UPSTREAM_IP,
+            "server_port": HY2_PORT + port_offset,
+            "password": HY2_PASSWORD,
+            "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
+        })
         target_group = "proxy"
     elif outbound_mode == "ss-aead":
-        node_block = f"node {{\n    ss_node: 'ss://{ss_cred}@{UPSTREAM_IP}:{SS_PORT + port_offset}#ss_node'\n}}\n"
+        outbounds.append({
+            "type": "shadowsocks",
+            "tag": "ss_node",
+            "server": UPSTREAM_IP,
+            "server_port": SS_PORT + port_offset,
+            "method": SS_METHOD,
+            "password": SS_PASSWORD,
+        })
         target_group = "proxy"
     elif outbound_mode == "ss-2022":
-        ss2022_cred = base64.b64encode(f"{SS2022_METHOD}:{SS2022_PSK}".encode()).decode()
-        node_block = f"node {{\n    ss2022_node: 'ss://{ss2022_cred}@{UPSTREAM_IP}:{SS2022_PORT + port_offset}#ss2022_node'\n}}\n"
+        outbounds.append({
+            "type": "shadowsocks",
+            "tag": "ss2022_node",
+            "server": UPSTREAM_IP,
+            "server_port": SS2022_PORT + port_offset,
+            "method": SS2022_METHOD,
+            "password": SS2022_PSK,
+        })
         target_group = "proxy"
     elif outbound_mode == "snell-v6":
-        node_block = f"""subscription {{
-    snell_sub: 'http://{TARGET_IP}/{snell_sub_name}' {{
-        cache: false
-        route: direct
-    }}
-}}
-"""
+        subscriptions.append({
+            "name": "snell_sub",
+            "url": f"http://{TARGET_IP}/{snell_sub_name}",
+            "cache": False,
+            "download_detour": "direct",
+        })
         target_group = "proxy"
     else:
         raise ValueError(outbound_mode)
 
-    dns_reject_lines = [f"            qname(full: '{d}') -> reject" for d in exact]
-    dns_reject_lines.extend(f"            qname(suffix: '{d}') -> reject" for d in suffix)
-    dns_reject_lines.extend(f"            qname(regex: '{r}') -> reject" for r in REGEX_RULES)
-    dns_rules_txt = "\n".join(dns_reject_lines)
+    if target_group == "proxy":
+        outbounds.append({"type": "selector", "tag": "proxy", "filters": ["name(regex: '.*')"]})
+    outbounds.append({"type": "direct", "tag": "direct"})
 
-    route_reject_lines = [f"    domain(full: '{d}') -> block" for d in exact[:100]]
-    route_rules_txt = "\n".join(route_reject_lines)
+    dns_rules = [{"domain": [d], "action": "reject"} for d in exact]
+    dns_rules.extend({"domain_suffix": [d], "action": "reject"} for d in suffix)
+    dns_rules.extend({"domain_regex": [r], "action": "reject"} for r in REGEX_RULES)
 
-    group_block = """
-group {
-    proxy {
-        policy: fixed(0)
+    routing_rules: list[dict[str, object]] = [
+        {"ip_cidr": [f"{UPSTREAM_IP}/32"], "outbound": "direct", "must": True},
+        {"ip_cidr": ["10.201.1.0/24"], "outbound": "direct", "must": True},
+    ]
+    routing_rules.extend({"domain": [d], "outbound": "block"} for d in exact[:100])
+    routing_rules.append({"ip_cidr": [f"{TARGET_IP}/32"], "outbound": target_group})
+
+    payload: dict[str, object] = {
+        "log": {"level": "info"},
+        "global": {
+            "wan_interface": ["p_wan0"],
+            "lan_interface": ["p_lan0"],
+            "data_dir": str(data_dir),
+            "dial_mode": "ip",
+            "allow_insecure": True,
+            "auto_config_kernel_parameter": True,
+            "nfqueue_enable": True,
+            "udp_warm_node_count": 0,
+            "preconnect_node_count": 0,
+            "tcp_check_url": [f"http://{TARGET_IP}/healthz"],
+            "tcp_check_http_method": "HEAD",
+            "udp_check_dns": [f"{TARGET_IP}:53"],
+            "check_interval_secs": 300,
+            "check_tolerance_ms": 30,
+        },
+        "outbounds": outbounds,
+        "subscriptions": subscriptions,
+        "dns": {
+            "servers": [
+                {"tag": "bench_dns", "type": "udp", "server": TARGET_IP, "server_port": 53}
+            ],
+            "rules": dns_rules,
+            "final": "bench_dns",
+        },
+        "route": {
+            "rules": routing_rules,
+            "final": "direct",
+        },
+        "experimental": {
+            "clash_api": {
+                "external_controller": "127.0.0.1:19090",
+                "secret": "",
+                "default_mode": "Rule",
+            }
+        },
     }
-}
-""" if target_group == "proxy" else ""
-
-    path.write_text(f"""global {{
-    wan_interface: p_wan0
-    lan_interface: p_lan0
-    log_level: info
-    data_dir: '{data_dir}'
-    dial_mode: ip
-    allow_insecure: true
-    auto_config_kernel_parameter: true
-    nfqueue_enable: true
-    udp_warm_node_count: 0
-    preconnect_node_count: 0
-    tcp_check_url: 'http://{TARGET_IP}/healthz'
-    tcp_check_http_method: HEAD
-    udp_check_dns: '{TARGET_IP}:53'
-    check_interval: 300s
-    check_tolerance: 30ms
-}}
-
-{node_block}{group_block}
-dns {{
-    upstream {{
-        bench_dns: 'udp://{TARGET_IP}:53'
-    }}
-    routing {{
-        request {{
-{dns_rules_txt}
-            fallback: bench_dns
-        }}
-        response {{
-            fallback: accept
-        }}
-    }}
-}}
-
-routing {{
-    dip({UPSTREAM_IP}/32) -> direct(must)
-    dip(10.201.1.0/24) -> direct(must)
-{route_rules_txt}
-    dip({TARGET_IP}/32) -> {target_group}
-    fallback: direct
-}}
-
-experimental {{
-    clash_api {{
-        external_controller: '127.0.0.1:19090'
-        secret: ''
-        default_mode: 'Rule'
-    }}
-}}
-""")
+    path.write_text(json.dumps(payload, indent=2) + "\n")
 
 
 def write_singbox_config(
@@ -1125,136 +1159,6 @@ def write_meow_config(
         }
     else:
         raise ValueError(f"Unknown meow inbound mode: {inbound_mode}")
-
-    path.write_text(json.dumps(cfg))
-
-
-def write_concord_config(
-    path: Path,
-    inbound_mode: str,
-    outbound_mode: str,
-    exact: list[str],
-    suffix: list[str],
-) -> None:
-    if outbound_mode == "direct":
-        proxies: list[dict[str, Any]] = []
-        target_name = "DIRECT"
-    elif outbound_mode == "vless-tls":
-        proxies = [{
-            "name": "target",
-            "type": "vless",
-            "server": UPSTREAM_IP,
-            "port": VLESS_PORT,
-            "uuid": VLESS_UUID,
-            "tls": True,
-            "servername": "bench.internal",
-            "skip-cert-verify": True,
-            "udp": True,
-        }]
-        target_name = "target"
-    elif outbound_mode == "vless-vision":
-        proxies = [{
-            "name": "target",
-            "type": "vless",
-            "server": UPSTREAM_IP,
-            "port": VLESS_VISION_PORT,
-            "uuid": VLESS_UUID,
-            "flow": "xtls-rprx-vision",
-            "tls": True,
-            "servername": "bench.internal",
-            "skip-cert-verify": True,
-            "udp": True,
-        }]
-        target_name = "target"
-    elif outbound_mode == "ss-aead":
-        proxies = [{
-            "name": "target",
-            "type": "ss",
-            "server": UPSTREAM_IP,
-            "port": SS_PORT,
-            "cipher": SS_METHOD,
-            "password": SS_PASSWORD,
-            "udp": True,
-        }]
-        target_name = "target"
-    elif outbound_mode == "ss-2022":
-        proxies = [{
-            "name": "target",
-            "type": "ss",
-            "server": UPSTREAM_IP,
-            "port": SS2022_PORT,
-            "cipher": SS2022_METHOD,
-            "password": SS2022_PSK,
-            "udp": True,
-        }]
-        target_name = "target"
-    elif outbound_mode == "snell-v6":
-        proxies = [{
-            "name": "target",
-            "type": "snell",
-            "server": UPSTREAM_IP,
-            "port": SNELL_PORT,
-            "version": 6,
-            "psk": SNELL_PSK,
-            "mode": "default",
-            "udp": True,
-        }]
-        target_name = "target"
-    elif outbound_mode == "hy2":
-        proxies = [{
-            "name": "target",
-            "type": "hysteria2",
-            "server": UPSTREAM_IP,
-            "port": HY2_PORT,
-            "password": HY2_PASSWORD,
-            "sni": "bench.internal",
-            "skip-cert-verify": True,
-        }]
-        target_name = "target"
-    else:
-        raise ValueError(outbound_mode)
-
-    rules = [
-        f"IP-CIDR,{UPSTREAM_IP}/32,DIRECT,no-resolve",
-        "IP-CIDR,10.201.1.0/24,DIRECT,no-resolve",
-    ]
-    rules.extend(f"DOMAIN,{d},REJECT" for d in exact[:100])
-    rules.extend(f"DOMAIN-SUFFIX,{d},REJECT" for d in suffix[:100])
-    rules.extend(f"DOMAIN-REGEX,{rx},REJECT" for rx in REGEX_RULES)
-    rules.append(f"IP-CIDR,{TARGET_IP}/32,{target_name},no-resolve")
-    rules.append("MATCH,DIRECT")
-
-    cfg: dict[str, Any] = {
-        "mode": "rule",
-        "log-level": "error",
-        "ipv6": False,
-        "find-process-mode": "off",
-        "external-controller": "127.0.0.1:19090",
-        "interface-name": "p_wan0",
-        "routing-mark": 255,
-        "dns": {
-            "enable": True,
-            "listen": "0.0.0.0:1053",
-            "enhanced-mode": "redir-host",
-            "nameserver": [TARGET_IP],
-        },
-        "proxies": proxies,
-        "rules": rules,
-    }
-    if inbound_mode == "tproxy":
-        cfg["bind-address"] = "0.0.0.0"
-        cfg["tproxy-port"] = 7893
-    elif inbound_mode == "tun_system":
-        cfg["tun"] = {
-            "enable": True,
-            "device": "concord_tun0",
-            "mtu": 1500,
-            "auto-route": True,
-            "auto-detect-interface": True,
-            "dns-hijack": ["any:53"],
-        }
-    else:
-        raise ValueError(f"Unknown concord inbound mode: {inbound_mode}")
 
     path.write_text(json.dumps(cfg))
 
@@ -1549,14 +1453,11 @@ def cleanup_proxy_ns() -> None:
         ["nft", "flush", "ruleset"],
         ["ip", "link", "del", "sb_tun0"],
         ["ip", "link", "del", "meow_tun0"],
-        ["ip", "link", "del", "concord_tun0"],
         ["ip", "link", "del", "dae0"],
         ["ip", "rule", "del", "fwmark", "1", "table", "100"],
         ["ip", "route", "flush", "table", "100"],
         ["ip", "rule", "del", "pref", "9199"],
         ["ip", "route", "flush", "table", "1835364215"],
-        ["sh", "-c", "for p in $(seq 9000 9010); do ip rule del pref $p 2>/dev/null || true; done"],
-        ["ip", "route", "flush", "table", "2022"],
         ["tc", "qdisc", "del", "dev", "p_lan0", "clsact"],
         ["tc", "qdisc", "del", "dev", "p_wan0", "clsact"],
     ):
@@ -1995,24 +1896,14 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
     meow_meta = ""
     if report["meta"].get("meow_size_mib"):
         meow_meta = f" | **meow binary**: `{report['meta']['meow_size_mib']:.2f} MiB` (`{report['meta'].get('meow_version', '')}`)"
-    concord_meta = ""
-    if report["meta"].get("concord_size_mib"):
-        concord_meta = f" | **concord binary**: `{report['meta']['concord_size_mib']:.2f} MiB`" + (
-            f" (`{report['meta'].get('concord_rev', '')}`)" if report["meta"].get("concord_rev") else ""
-        )
-    engines = ["honk", "sing-box"]
-    if meow_meta:
-        engines.append("meow-rs")
-    if concord_meta:
-        engines.append("concord")
-    title_str = f"# {' vs '.join(engines)} Benchmark Comparison"
+    title_str = "# honk vs sing-box vs meow-rs Benchmark Comparison" if meow_meta else "# honk vs sing-box Benchmark Comparison"
     has_dl = any("tcp_8stream_dl" in r for r in results)
     dl_hdr = " TCP 8s DL (Gbps) |" if has_dl else ""
     dl_sep = "---:|" if has_dl else ""
     lines = [
         title_str,
         "",
-        f"- **honk-core binary**: `{report['meta']['honk_size_mib']:.2f} MiB` | **sing-box binary**: `{report['meta']['singbox_size_mib']:.2f} MiB` (`{report['meta']['singbox_version']}`){meow_meta}{concord_meta}",
+        f"- **honk-core binary**: `{report['meta']['honk_size_mib']:.2f} MiB` | **sing-box binary**: `{report['meta']['singbox_size_mib']:.2f} MiB` (`{report['meta']['singbox_version']}`){meow_meta}",
         f"- **Kernel**: `{report['meta']['uname']}` | **Workload**: `{report['meta']['duration']}s` per stage, `{report['meta']['concurrency']}` HTTP conns, `{report['meta']['max_conns']}` hold conns",
         f"- **Upstream Mode**: `{report['meta'].get('upstream_mode', 'dual-end')}`",
         "",
@@ -2042,15 +1933,14 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
 
     # Grouped side-by-side protocol summary table
     has_meow = any(r["name"].startswith("meow_") for r in results)
-    has_concord = any(r["name"].startswith("concord_") for r in results)
     proto_rows = [
-        ("Direct", "honk_direct", "singbox_ebpf_socket_assign_direct", "singbox_tun_go_direct", "meow_tproxy_direct", "meow_tun_system_direct", "concord_tproxy_direct", "concord_tun_system_direct"),
-        ("VLESS+TLS", "honk_vless_tls", "singbox_ebpf_vless_tls", "singbox_tun_go_vless_tls", "meow_tproxy_vless_tls", "meow_tun_system_vless_tls", "concord_tproxy_vless_tls", "concord_tun_system_vless_tls"),
-        ("VLESS+Vision", "honk_vless_vision", "singbox_ebpf_vless_vision", "singbox_tun_go_vless_vision", "meow_tproxy_vless_vision", "meow_tun_system_vless_vision", "concord_tproxy_vless_vision", "concord_tun_system_vless_vision"),
-        ("SS AEAD", "honk_ss_aead", "singbox_ebpf_ss_aead", "singbox_tun_go_ss_aead", "meow_tproxy_ss_aead", "meow_tun_system_ss_aead", "concord_tproxy_ss_aead", "concord_tun_system_ss_aead"),
-        ("SS-2022", "honk_ss_2022", "singbox_ebpf_ss_2022", "singbox_tun_go_ss_2022", "meow_tproxy_ss_2022", "meow_tun_system_ss_2022", "concord_tproxy_ss_2022", "concord_tun_system_ss_2022"),
-        ("Snell v6", "honk_snell_v6", "singbox_ebpf_snell_v6", "singbox_tun_go_snell_v6", "meow_tproxy_snell_v6", "meow_tun_system_snell_v6", "concord_tproxy_snell_v6", "concord_tun_system_snell_v6"),
-        ("Hysteria2", "honk_hy2", "singbox_ebpf_hy2", "singbox_tun_go_hy2", "meow_tproxy_hy2", "meow_tun_system_hy2", "concord_tproxy_hy2", "concord_tun_system_hy2"),
+        ("Direct", "honk_direct", "singbox_ebpf_socket_assign_direct", "singbox_tun_go_direct", "meow_tproxy_direct", "meow_tun_system_direct"),
+        ("VLESS+TLS", "honk_vless_tls", "singbox_ebpf_vless_tls", "singbox_tun_go_vless_tls", "meow_tproxy_vless_tls", "meow_tun_system_vless_tls"),
+        ("VLESS+Vision", "honk_vless_vision", "singbox_ebpf_vless_vision", "singbox_tun_go_vless_vision", "meow_tproxy_vless_vision", "meow_tun_system_vless_vision"),
+        ("SS AEAD", "honk_ss_aead", "singbox_ebpf_ss_aead", "singbox_tun_go_ss_aead", "meow_tproxy_ss_aead", "meow_tun_system_ss_aead"),
+        ("SS-2022", "honk_ss_2022", "singbox_ebpf_ss_2022", "singbox_tun_go_ss_2022", "meow_tproxy_ss_2022", "meow_tun_system_ss_2022"),
+        ("Snell v6", "honk_snell_v6", "singbox_ebpf_snell_v6", "singbox_tun_go_snell_v6", "meow_tproxy_snell_v6", "meow_tun_system_snell_v6"),
+        ("Hysteria2", "honk_hy2", "singbox_ebpf_hy2", "singbox_tun_go_hy2", "meow_tproxy_hy2", "meow_tun_system_hy2"),
     ]
     def _cell(k: str) -> str:
         r = by_name.get(k)
@@ -2064,26 +1954,30 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
         h_s = f"{hwm:.1f}M" if isinstance(hwm, (int, float)) else "-"
         return f"{g_s} / {ka_s} / {h_s}"
 
-    extra_cols = []
     if has_meow:
-        extra_cols.extend(["`meow-rs` TProxy", "`meow-rs` TUN sys"])
-    if has_concord:
-        extra_cols.extend(["`concord` TProxy", "`concord` TUN sys"])
-    hdr_cols = ["Protocol", "`honk` eBPF", "`sing-box` eBPF", "`sing-box` TUN Go", *extra_cols]
-    lines += [
-        "",
-        "## Protocol Summary (`TCP 8s / HTTP RPS / Peak HWM`)",
-        "",
-        "| " + " | ".join(hdr_cols) + " |",
-        "|---|" + "|".join("---:" for _ in hdr_cols[1:]) + "|",
-    ]
-    for plabel, k_hk, k_sbe, k_sbt, k_mtp, k_mtun, k_ctp, k_ctun in proto_rows:
-        row_cells = [_cell(k_hk), _cell(k_sbe), _cell(k_sbt)]
-        if has_meow:
-            row_cells.extend([_cell(k_mtp), _cell(k_mtun)])
-        if has_concord:
-            row_cells.extend([_cell(k_ctp), _cell(k_ctun)])
-        lines.append(f"| **{plabel}** | " + " | ".join(row_cells) + " |")
+        lines += [
+            "",
+            "## 3-Engine Protocol Summary (`TCP 8s / HTTP RPS / Peak HWM`)",
+            "",
+            "| Protocol | `honk` eBPF | `sing-box` eBPF | `sing-box` TUN Go | `meow-rs` TProxy | `meow-rs` TUN sys |",
+            "|---|---:|---:|---:|---:|---:|",
+        ]
+        for plabel, k_hk, k_sbe, k_sbt, k_mtp, k_mtun in proto_rows:
+            lines.append(
+                f"| **{plabel}** | {_cell(k_hk)} | {_cell(k_sbe)} | {_cell(k_sbt)} | {_cell(k_mtp)} | {_cell(k_mtun)} |"
+            )
+    else:
+        lines += [
+            "",
+            "## Protocol Summary (`TCP 8s / HTTP RPS / Peak HWM`)",
+            "",
+            "| Protocol | `honk` eBPF | `sing-box` eBPF | `sing-box` TUN Go |",
+            "|---|---:|---:|---:|",
+        ]
+        for plabel, k_hk, k_sbe, k_sbt, _, _ in proto_rows:
+            lines.append(
+                f"| **{plabel}** | {_cell(k_hk)} | {_cell(k_sbe)} | {_cell(k_sbt)} |"
+            )
 
     # Pairwise Direct / VLESS / SS / SS-2022 / Snell / Hy2 delta table
     pairs = [
@@ -2114,20 +2008,6 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
         ("Snell v6 (honk eBPF vs meow-rs TUN system)", "honk_snell_v6", "meow_tun_system_snell_v6"),
         ("Hysteria2 (honk eBPF vs meow-rs TProxy)", "honk_hy2", "meow_tproxy_hy2"),
         ("Hysteria2 (honk eBPF vs meow-rs TUN system)", "honk_hy2", "meow_tun_system_hy2"),
-        ("Direct (honk eBPF vs concord TProxy)", "honk_direct", "concord_tproxy_direct"),
-        ("Direct (honk eBPF vs concord TUN system)", "honk_direct", "concord_tun_system_direct"),
-        ("VLESS+TLS (honk eBPF vs concord TProxy)", "honk_vless_tls", "concord_tproxy_vless_tls"),
-        ("VLESS+TLS (honk eBPF vs concord TUN system)", "honk_vless_tls", "concord_tun_system_vless_tls"),
-        ("VLESS+Vision (honk eBPF vs concord TProxy)", "honk_vless_vision", "concord_tproxy_vless_vision"),
-        ("VLESS+Vision (honk eBPF vs concord TUN system)", "honk_vless_vision", "concord_tun_system_vless_vision"),
-        ("Shadowsocks AEAD (honk eBPF vs concord TProxy)", "honk_ss_aead", "concord_tproxy_ss_aead"),
-        ("Shadowsocks AEAD (honk eBPF vs concord TUN system)", "honk_ss_aead", "concord_tun_system_ss_aead"),
-        ("Shadowsocks 2022 (honk eBPF vs concord TProxy)", "honk_ss_2022", "concord_tproxy_ss_2022"),
-        ("Shadowsocks 2022 (honk eBPF vs concord TUN system)", "honk_ss_2022", "concord_tun_system_ss_2022"),
-        ("Snell v6 (honk eBPF vs concord TProxy)", "honk_snell_v6", "concord_tproxy_snell_v6"),
-        ("Snell v6 (honk eBPF vs concord TUN system)", "honk_snell_v6", "concord_tun_system_snell_v6"),
-        ("Hysteria2 (honk eBPF vs concord TProxy)", "honk_hy2", "concord_tproxy_hy2"),
-        ("Hysteria2 (honk eBPF vs concord TUN system)", "honk_hy2", "concord_tun_system_hy2"),
     ]
     lines += [
         "",
@@ -2145,11 +2025,7 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
                 d = (a - b) / b * 100.0
                 sign = "+" if d >= 0 else ""
                 good = (d >= 0) if higher_better else (d <= 0)
-                other = (
-                    "concord"
-                    if sb_k.startswith("concord_")
-                    else ("meow-rs" if sb_k.startswith("meow_") else "sing-box")
-                )
+                other = "meow-rs" if sb_k.startswith("meow_") else "sing-box"
                 return f"{sign}{d:.1f}% {'(honk better)' if good else f'({other} better)'}"
 
             t_d = delta_pct(hk["tcp_8stream"]["gbps"], sb["tcp_8stream"]["gbps"], True)
@@ -2236,20 +2112,6 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
         "meow_tun_system_snell_v6": "meow tun snell6",
         "meow_tproxy_hy2": "meow tp hy2",
         "meow_tun_system_hy2": "meow tun hy2",
-        "concord_tproxy_direct": "concord tp direct",
-        "concord_tun_system_direct": "concord tun direct",
-        "concord_tproxy_vless_tls": "concord tp vless",
-        "concord_tun_system_vless_tls": "concord tun vless",
-        "concord_tproxy_vless_vision": "concord tp vision",
-        "concord_tun_system_vless_vision": "concord tun vision",
-        "concord_tproxy_ss_aead": "concord tp ss",
-        "concord_tun_system_ss_aead": "concord tun ss",
-        "concord_tproxy_ss_2022": "concord tp ss2022",
-        "concord_tun_system_ss_2022": "concord tun ss2022",
-        "concord_tproxy_snell_v6": "concord tp snell6",
-        "concord_tun_system_snell_v6": "concord tun snell6",
-        "concord_tproxy_hy2": "concord tp hy2",
-        "concord_tun_system_hy2": "concord tun hy2",
     }
     labels_q = ", ".join(f'"{short_labels.get(r["name"], r["name"])}"' for r in results)
     tcp_vals = ", ".join(str(r.get("tcp_8stream", {}).get("gbps", 0)) for r in results)
@@ -2324,25 +2186,19 @@ def try_generate_png_charts(report: dict[str, Any], out_dir: Path) -> None:
             return "#2ca02c"
         if name.startswith("meow_tun_"):
             return "#17becf"
-        if name.startswith("concord_tproxy_"):
-            return "#e377c2"
-        if name.startswith("concord_tun_"):
-            return "#bcbd22"
         return "#7f7f7f"
 
     colors = [bar_color(n) for n in names]
     has_meow = any(n.startswith("meow_") for n in names)
-    has_concord = any(n.startswith("concord_") for n in names)
     has_shoes = any(n.startswith("honk_shoes_") for n in names)
 
     fig_h = max(12.0, round(len(scenarios) * 0.44 + 2.2, 1))
     fig, axes = plt.subplots(2, 2, figsize=(18, fig_h))
-    chart_engines = ["honk-core", "sing-box"]
-    if has_meow:
-        chart_engines.append("meow-rs")
-    if has_concord:
-        chart_engines.append("concord")
-    title = f"{' vs '.join(chart_engines)} Stress Comparison"
+    title = (
+        "honk-core vs sing-box vs meow-rs Stress Comparison"
+        if has_meow
+        else "honk-core vs sing-box Stress Comparison"
+    )
     ts_utc8 = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M (UTC+8)")
     meta = report.get("meta", {})
     subtitle = f"Kernel {meta.get('uname', '-')}  |  {meta.get('duration', '-')}s/stage  |  {ts_utc8}"
@@ -2360,11 +2216,6 @@ def try_generate_png_charts(report: dict[str, Any], out_dir: Path) -> None:
         legend_items += [
             Patch(facecolor="#2ca02c", label="meow-rs (TProxy)"),
             Patch(facecolor="#17becf", label="meow-rs (TUN sys)"),
-        ]
-    if has_concord:
-        legend_items += [
-            Patch(facecolor="#e377c2", label="concord (TProxy)"),
-            Patch(facecolor="#bcbd22", label="concord (TUN sys)"),
         ]
     fig.legend(
         handles=legend_items,
@@ -2452,7 +2303,6 @@ def main() -> int:
     ap.add_argument("--singbox-bin", required=True)
     ap.add_argument("--shoes-bin", default="")
     ap.add_argument("--meow-bin", default="")
-    ap.add_argument("--concord-bin", default="")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--duration", type=int, default=15)
     ap.add_argument("--concurrency", type=int, default=128)
@@ -2499,11 +2349,6 @@ def main() -> int:
                     ("meow_tproxy_direct", "meow-rs", "tproxy", "direct", True),
                     ("meow_tun_system_direct", "meow-rs", "tun_system", "direct", True),
                 ])
-            if args.concord_bin:
-                plan.extend([
-                    ("concord_tproxy_direct", "concord", "tproxy", "direct", True),
-                    ("concord_tun_system_direct", "concord", "tun_system", "direct", True),
-                ])
         for mode_slug, mode_key in [
             ("vless_tls", "vless-tls"),
             ("vless_vision", "vless-vision"),
@@ -2529,11 +2374,6 @@ def main() -> int:
                         (f"meow_tproxy_{mode_slug}", "meow-rs", "tproxy", mode_key, False),
                         (f"meow_tun_system_{mode_slug}", "meow-rs", "tun_system", mode_key, False),
                     ])
-                if args.concord_bin:
-                    plan.extend([
-                        (f"concord_tproxy_{mode_slug}", "concord", "tproxy", mode_key, False),
-                        (f"concord_tun_system_{mode_slug}", "concord", "tun_system", mode_key, False),
-                    ])
         if not plan:
             ap.error("no scenarios selected by --protocols")
 
@@ -2550,7 +2390,7 @@ def main() -> int:
                     f"nft add rule inet stress_guard forward iifname p_lan0 oifname p_wan0 ip daddr {TARGET_IP} counter drop"
                 )]))
             if engine == "honk":
-                cfg_path = workdir / f"{sc_name}.dae"
+                cfg_path = workdir / f"{sc_name}.json"
                 data_dir = workdir / f"data_{sc_name}"
                 pin_dir = Path("/sys/fs/bpf") / f"stress_{sc_name}"
                 data_dir.mkdir(parents=True, exist_ok=True)
@@ -2624,27 +2464,6 @@ def main() -> int:
                         f"ip rule add pref 9199 iif p_lan0 to {TARGET_IP}/32 lookup 1835364215"
                     )]))
                 cmd = [args.meow_bin, "-f", str(cfg_path), "-d", str(meow_home)]
-            elif engine == "concord":
-                cfg_path = workdir / f"{sc_name}.yaml"
-                concord_home = workdir / f"concord_{sc_name}"
-                concord_home.mkdir(parents=True, exist_ok=True)
-                write_concord_config(cfg_path, stack, mode, exact_rules, suffix_rules)
-                if stack == "tproxy":
-                    run_cmd(ns_cmd("ns_proxy", ["sh", "-c", (
-                        "set -e; "
-                        "ip rule del fwmark 1 table 100 2>/dev/null || true; "
-                        "ip route flush table 100 2>/dev/null || true; "
-                        "ip rule add fwmark 1 table 100; "
-                        "ip route add local 0.0.0.0/0 dev lo table 100; "
-                        "nft delete table inet concord_gw 2>/dev/null || true; "
-                        "nft add table inet concord_gw; "
-                        "nft 'add chain inet concord_gw prerouting { type filter hook prerouting priority mangle; policy accept; }'; "
-                        "nft 'add chain inet concord_gw dns_nat { type nat hook prerouting priority dstnat; policy accept; }'; "
-                        f"nft add rule inet concord_gw dns_nat iifname p_lan0 ip daddr {TARGET_IP} udp dport 53 redirect to :1053; "
-                        f"nft add rule inet concord_gw prerouting iifname p_lan0 ip daddr {TARGET_IP} udp dport 53 return; "
-                        f"nft add rule inet concord_gw prerouting iifname p_lan0 ip daddr {TARGET_IP} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:7893 meta mark set 1 accept"
-                    )]))
-                cmd = [args.concord_bin, "run", "-c", str(cfg_path), "-d", str(concord_home)]
 
             print(f"[{idx + 1}/{len(plan)}] Running scenario {sc_name}...", flush=True)
             res, pts = benchmark_scenario(
@@ -2671,7 +2490,7 @@ def main() -> int:
                 "rm -rf /sys/fs/bpf/stress_profile && mkdir -p /sys/fs/bpf/stress_profile; "
                 "export RUST_LOG=info,honk_core::ebpf::real::bindings=debug; "
                 f"exec strace -f --seccomp-bpf -ttt -T -e trace=bpf -o '{workdir / 'honk_bpf_profile_strace.log'}' "
-                f"'{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "
+                f"'{args.honk_bin}' -c '{workdir / 'honk_direct.json'}' --data-dir '{workdir / 'data_honk_direct'}' "
                 "--bpf-pin-root /sys/fs/bpf/stress_profile",
             ]
             try:
@@ -2693,7 +2512,7 @@ def main() -> int:
                     "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
                     "rm -rf /sys/fs/bpf/stress_verifier && mkdir -p /sys/fs/bpf/stress_verifier; "
                     f"exec env LD_PRELOAD='{shim}' HONK_VERIFIER_LOG_DIR='{verifier_log_dir}' "
-                    f"'{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "
+                    f"'{args.honk_bin}' -c '{workdir / 'honk_direct.json'}' --data-dir '{workdir / 'data_honk_direct'}' "
                     "--bpf-pin-root /sys/fs/bpf/stress_verifier",
                 ]
                 profile_honk_verifier(honk_verifier_cmd, workdir, verifier_log_dir, repo_root)
@@ -2706,7 +2525,7 @@ def main() -> int:
                     "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
                     "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
                     "rm -rf /sys/fs/bpf/stress_bpf_check && mkdir -p /sys/fs/bpf/stress_bpf_check; "
-                    f"exec '{args.honk_bin}' -c '{workdir / 'honk_direct.dae'}' --data-dir '{workdir / 'data_honk_direct'}' "
+                    f"exec '{args.honk_bin}' -c '{workdir / 'honk_direct.json'}' --data-dir '{workdir / 'data_honk_direct'}' "
                     "--bpf-pin-root /sys/fs/bpf/stress_bpf_check",
                 ], workdir)
             except Exception as exc:  # diagnostic only; keep the benchmark report
@@ -2718,7 +2537,6 @@ def main() -> int:
 
         sb_ver = run_cmd([args.singbox_bin, "version"]).stdout.splitlines()[0].strip()
         meow_ver = run_cmd([args.meow_bin, "-v"]).stdout.splitlines()[0].strip() if args.meow_bin else ""
-        concord_rev = Path("/opt/bench/concord.rev").read_text().strip() if Path("/opt/bench/concord.rev").exists() else ""
         report = {
             "meta": {
                 "honk_size_mib": round(os.stat(args.honk_bin).st_size / (1024 * 1024), 2),
@@ -2728,10 +2546,6 @@ def main() -> int:
                     "meow_size_mib": round(os.stat(args.meow_bin).st_size / (1024 * 1024), 2),
                     "meow_version": meow_ver,
                 } if args.meow_bin else {}),
-                **({
-                    "concord_size_mib": round(os.stat(args.concord_bin).st_size / (1024 * 1024), 2),
-                    "concord_rev": concord_rev,
-                } if args.concord_bin else {}),
                 "uname": os.uname().release,
                 "upstream_mode": (
                     "honk server vs shoes (honk eBPF client)"

@@ -63,39 +63,15 @@ const SEND_BATCH_PLAIN: usize = 128 * 1024;
 const SEND_BUF_CAP: usize =
     256 * 1024 + (256 * 1024 / TLS_RECORD_MAX_PLAIN + 2) * TLS_RECORD_OVERHEAD;
 const RECV_BUF_INIT: usize = 8 * 1024;
-const RECV_BUF_BULK: usize = 256 * 1024 + 4096;
+const RECV_BUF_BULK: usize = 64 * 1024 + 4096;
 
 /// Rekey TX proactively well before the RFC 8446 AEAD record limit.
 const TX_REKEY_RECORD_LIMIT: u64 = 1u64 << 23;
 
-#[derive(Clone, Copy)]
-pub(super) struct SecretBuf {
-    bytes: [u8; 48],
-    len: u8,
-}
-
-impl Default for SecretBuf {
-    fn default() -> Self {
-        Self {
-            bytes: [0u8; 48],
-            len: 0,
-        }
-    }
-}
-
-impl std::ops::Deref for SecretBuf {
-    type Target = [u8];
-
-    #[inline]
-    fn deref(&self) -> &[u8] {
-        &self.bytes[..self.len as usize]
-    }
-}
-
 #[derive(Clone, Default)]
 pub(super) struct Tls13Secrets {
-    client_traffic_secret_0: Option<SecretBuf>,
-    server_traffic_secret_0: Option<SecretBuf>,
+    client_traffic_secret_0: Option<Vec<u8>>,
+    server_traffic_secret_0: Option<Vec<u8>>,
 }
 
 static TLS13_SECRETS_INDEX: LazyLock<Index<Ssl, Mutex<Tls13Secrets>>> =
@@ -134,20 +110,16 @@ pub fn capture_tls13_keylog(ssl: &SslRef, line: &str) {
     }
 }
 
-fn decode_hex(hex: &str) -> Option<SecretBuf> {
+fn decode_hex(hex: &str) -> Option<Vec<u8>> {
     let bytes = hex.as_bytes();
-    let out_len = bytes.len() / 2;
-    if !bytes.len().is_multiple_of(2) || out_len > 48 {
+    if !bytes.len().is_multiple_of(2) {
         return None;
     }
-    let mut out = SecretBuf {
-        bytes: [0u8; 48],
-        len: out_len as u8,
-    };
-    for (i, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.as_chunks::<2>().0 {
         let hi = hex_nibble(pair[0])?;
         let lo = hex_nibble(pair[1])?;
-        out.bytes[i] = (hi << 4) | lo;
+        out.push((hi << 4) | lo);
     }
     Some(out)
 }
@@ -247,13 +219,9 @@ impl Tls13Cipher {
         Ok((ctx, iv))
     }
 
-    fn next_traffic_secret(self, secret: &[u8]) -> io::Result<SecretBuf> {
-        let len = self.secret_len();
-        let mut next = SecretBuf {
-            bytes: [0u8; 48],
-            len: len as u8,
-        };
-        self.hkdf_expand_label(secret, b"traffic upd", &mut next.bytes[..len])?;
+    fn next_traffic_secret(self, secret: &[u8]) -> io::Result<Vec<u8>> {
+        let mut next = vec![0u8; self.secret_len()];
+        self.hkdf_expand_label(secret, b"traffic upd", &mut next)?;
         Ok(next)
     }
 }
@@ -271,10 +239,15 @@ pub(super) struct ExactRecordBridge<S> {
     rec_rem: usize,
     rx_buf: Vec<u8>,
     rx_off: usize,
+    fragment: Option<super::fragment::FragmentWriter>,
 }
 
 impl<S> ExactRecordBridge<S> {
     fn new(stream: S) -> Self {
+        Self::new_with_fragment(stream, super::fragment::FragmentPolicy::default())
+    }
+
+    fn new_with_fragment(stream: S, policy: super::fragment::FragmentPolicy) -> Self {
         Self {
             stream: Some(stream),
             waker: None,
@@ -284,6 +257,9 @@ impl<S> ExactRecordBridge<S> {
             rec_rem: 0,
             rx_buf: Vec::new(),
             rx_off: 0,
+            fragment: policy
+                .is_active()
+                .then(|| super::fragment::FragmentWriter::new(policy)),
         }
     }
 
@@ -411,6 +387,13 @@ impl<S: AsyncRead + Unpin> io::Read for ExactRecordBridge<S> {
     }
 }
 
+fn poll_to_io<T>(poll: Poll<io::Result<T>>) -> io::Result<T> {
+    match poll {
+        Poll::Ready(r) => r,
+        Poll::Pending => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+    }
+}
+
 impl<S: AsyncWrite + Unpin> io::Write for ExactRecordBridge<S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let waker = self
@@ -419,9 +402,9 @@ impl<S: AsyncWrite + Unpin> io::Write for ExactRecordBridge<S> {
             .expect("BUG: missing waker in ExactRecordBridge");
         let mut cx = Context::from_waker(waker);
         let stream = self.stream.as_mut().ok_or_else(detached)?;
-        match Pin::new(stream).poll_write(&mut cx, buf) {
-            Poll::Ready(r) => r,
-            Poll::Pending => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        match self.fragment.as_mut() {
+            Some(writer) => poll_to_io(writer.poll_write(&mut cx, stream, buf)),
+            None => poll_to_io(Pin::new(stream).poll_write(&mut cx, buf)),
         }
     }
 
@@ -432,10 +415,10 @@ impl<S: AsyncWrite + Unpin> io::Write for ExactRecordBridge<S> {
             .expect("BUG: missing waker in ExactRecordBridge");
         let mut cx = Context::from_waker(waker);
         let stream = self.stream.as_mut().ok_or_else(detached)?;
-        match Pin::new(stream).poll_flush(&mut cx) {
-            Poll::Ready(r) => r,
-            Poll::Pending => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        if let Some(writer) = self.fragment.as_mut() {
+            poll_to_io(writer.drain_queue(&mut cx, stream))?;
         }
+        poll_to_io(Pin::new(stream).poll_flush(&mut cx))
     }
 }
 
@@ -609,11 +592,11 @@ impl<S> TicketSink<S> {
 pub struct Tls13RecordStream<S> {
     inner: S,
     cipher: Tls13Cipher,
-    tx_secret: SecretBuf,
+    tx_secret: Vec<u8>,
     tx_aead: AeadCtx,
     tx_iv: [u8; 12],
     tx_seq: u64,
-    rx_secret: SecretBuf,
+    rx_secret: Vec<u8>,
     rx_aead: AeadCtx,
     rx_iv: [u8; 12],
     rx_seq: u64,
@@ -649,8 +632,8 @@ impl<S> Tls13RecordStream<S> {
     fn new(
         inner: S,
         cipher: Tls13Cipher,
-        tx_secret: SecretBuf,
-        rx_secret: SecretBuf,
+        tx_secret: Vec<u8>,
+        rx_secret: Vec<u8>,
     ) -> io::Result<Self> {
         let (tx_aead, tx_iv) = cipher.derive_traffic_keys(&tx_secret)?;
         let (rx_aead, rx_iv) = cipher.derive_traffic_keys(&rx_secret)?;
@@ -1599,8 +1582,8 @@ fn promote_tls13_stream<S>(
             .ex_data(*TLS13_SECRETS_INDEX)
             .and_then(|slot| slot.lock().ok())
             .and_then(|s| {
-                let c = s.client_traffic_secret_0?;
-                let sv = s.server_traffic_secret_0?;
+                let c = s.client_traffic_secret_0.clone()?;
+                let sv = s.server_traffic_secret_0.clone()?;
                 if is_server {
                     Some((sv, c))
                 } else {
@@ -1630,6 +1613,7 @@ fn promote_tls13_stream<S>(
     }
 
     ssl_stream.get_mut().disable_record_cap();
+    ssl_stream.get_mut().fragment = None;
     Ok((
         FastTlsStream::Boring(Box::new(FallbackBoringStream(ssl_stream))),
         alpn,
@@ -1642,9 +1626,13 @@ pub(super) async fn connect_fast_config(
     cfg: ConnectConfiguration,
     domain: &str,
     stream: ObservedTcp,
+    fragment_policy: super::fragment::FragmentPolicy,
 ) -> FastHandshakeResult<ObservedTcp> {
     let mut mid = cfg
-        .setup_connect(domain, ExactRecordBridge::new(stream))
+        .setup_connect(
+            domain,
+            ExactRecordBridge::new_with_fragment(stream, fragment_policy),
+        )
         .map_err(HandshakeError::SetupFailure)?;
     mid.ssl_mut()
         .set_ex_data(*TLS13_SECRETS_INDEX, Mutex::new(Tls13Secrets::default()));

@@ -93,6 +93,7 @@ fn test_empty_router() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
 
     assert_eq!(router.route(&conn), "direct");
@@ -144,6 +145,7 @@ fn test_domain_suffix_route() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
 
     assert_eq!(router.route(&conn), "proxy");
@@ -187,6 +189,7 @@ fn test_sniffed_domain_miss_falls_through_to_ip_rule() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
 
     assert_eq!(router.route(&conn), "direct");
@@ -219,6 +222,7 @@ fn test_ip_cidr_route() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
 
     let public_conn = ConnectionInfo {
@@ -232,6 +236,7 @@ fn test_ip_cidr_route() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
 
     assert_eq!(router.route(&private_conn), "direct");
@@ -265,6 +270,7 @@ fn test_port_route() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
 
     let ssh_conn = ConnectionInfo {
@@ -278,6 +284,7 @@ fn test_port_route() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
 
     assert_eq!(router.route(&web_conn), "proxy");
@@ -324,6 +331,7 @@ fn test_priority_ordering() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
 
     // Should match the higher-priority rule (priority 0)
@@ -375,6 +383,7 @@ fn test_geosite_cn_route() {
             mac: None,
             dscp: None,
             clash_mode: 0,
+            ..Default::default()
         };
         assert_eq!(router.route(&conn), "direct", "failed for {}", domain);
     }
@@ -412,6 +421,7 @@ fn make_conn(process_name: Option<&str>, mac: Option<&str>) -> ConnectionInfo {
         mac: mac.map(|s| s.to_string()),
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     }
 }
 
@@ -803,13 +813,28 @@ fn equal_ip_networks_share_one_matcher_across_routing_and_dns() {
     use crate::dns::routing::DnsRouter;
 
     use_repo_geo_assets();
-    let config = honk_config::parser::parse_dae_config(
-        "dns {\n upstream {\n u: 'udp://127.0.0.1:53'\n }\n routing { response {\n\
-         ip(geoip:private) -> accept\n !ip(198.18.0.0/15, geoip:private) -> reject\n\
-         fallback: u\n } } }\n\
-         routing {\n dip(geoip:private) && dport(443) -> block\n dip(geoip:private) -> direct\n\
-         dip(198.18.0.0/15, geoip:private) -> proxy\n !dip(geoip:private) && dport(53) -> alt\n\
-         fallback: fb\n }",
+    let config = honk_config::Config::from_json_str(
+        r#"{
+            "dns": {
+                "servers": [{ "tag": "u", "type": "udp", "server": "127.0.0.1", "server_port": 53 }],
+                "response": {
+                    "rules": [
+                        { "conditions": [{ "type": "ip", "geoip": ["private"] }], "action": "accept" },
+                        { "conditions": [{ "type": "ip", "not": true, "cidrs": ["198.18.0.0/15"], "geoip": ["private"] }], "action": "reject" }
+                    ],
+                    "fallback": { "upstream": "u" }
+                }
+            },
+            "route": {
+                "rules": [
+                    { "name": "r1", "geoip": ["private"], "port": ["443"], "outbound": "block" },
+                    { "name": "r2", "geoip": ["private"], "outbound": "direct" },
+                    { "name": "r3", "ip_cidr": ["198.18.0.0/15"], "geoip": ["private"], "outbound": "proxy" },
+                    { "name": "r4", "port": ["53"], "not": { "geoip": ["private"] }, "outbound": "alt" }
+                ],
+                "final": "fb"
+            }
+        }"#,
     )
     .unwrap();
     let requirements = GeoRequirements::for_traffic(&config.routing.rules)
@@ -912,14 +937,31 @@ fn geosite_selectors_share_one_matcher_across_routing_and_dns() {
     use crate::dns::routing::DnsRouter;
 
     use_repo_geo_assets();
-    let config = honk_config::parser::parse_dae_config(
-        "dns {\n upstream {\n u: 'udp://127.0.0.1:53'\n }\n routing {\n\
-         request {\n qname(geosite:category-games@CN) -> reject\n qname(geosite:CN) -> u\n\
-         fallback: asis\n }\n response {\n qname(geosite:category-games) -> reject\n\
-         fallback: accept\n } } }\n\
-         routing {\n domain(geosite:cn, geosite:category-games@cn) -> direct\n\
-         domain(geosite:category-games) -> games\n !domain(geosite:private) && dport(53) -> alt\n\
-         fallback: fb\n }",
+    let config = honk_config::Config::from_json_str(
+        r#"{
+            "dns": {
+                "servers": [{ "tag": "u", "type": "udp", "server": "127.0.0.1", "server_port": 53 }],
+                "rules": [
+                    { "geosite": ["category-games@CN"], "action": "reject" },
+                    { "geosite": ["CN"], "server": "u" }
+                ],
+                "final": "as_is",
+                "response": {
+                    "rules": [
+                        { "conditions": [{ "type": "qname", "matchers": [{ "geosite": "category-games" }] }], "action": "reject" }
+                    ],
+                    "fallback": "accept"
+                }
+            },
+            "route": {
+                "rules": [
+                    { "name": "r1", "geosite": ["cn", "category-games@cn"], "outbound": "direct" },
+                    { "name": "r2", "geosite": ["category-games"], "outbound": "games" },
+                    { "name": "r3", "port": ["53"], "not": { "geosite": ["private"] }, "outbound": "alt" }
+                ],
+                "final": "fb"
+            }
+        }"#,
     )
     .unwrap();
     let requirements = GeoRequirements::for_traffic(&config.routing.rules)
@@ -992,10 +1034,18 @@ fn geosite_selectors_share_one_matcher_across_routing_and_dns() {
 fn dns_router_sharing_skips_cached_geosite_selectors_without_changing_identity() {
     use crate::dns::routing::DnsRouter;
 
-    let config = honk_config::parser::parse_dae_config(
-        "dns {\n upstream {\n u: 'udp://127.0.0.1:53'\n }\n routing { request {\n\
-         qname(geosite:LAB) -> u\n fallback: asis\n } } }\n\
-         routing {\n domain(geosite:lab) -> direct\n fallback: fb\n }",
+    let config = honk_config::Config::from_json_str(
+        r#"{
+            "dns": {
+                "servers": [{ "tag": "u", "type": "udp", "server": "127.0.0.1", "server_port": 53 }],
+                "rules": [{ "geosite": ["LAB"], "server": "u" }],
+                "final": "as_is"
+            },
+            "route": {
+                "rules": [{ "name": "r1", "geosite": ["lab"], "outbound": "direct" }],
+                "final": "fb"
+            }
+        }"#,
     )
     .unwrap();
     let sources = GeoSourceSet::from_bytes(geosite_payload(&[("lab", "one.test")]), Vec::new());
@@ -1138,8 +1188,18 @@ fn test_mark_propagation() {
 
 #[test]
 fn terminal_direct_mark_indexes_are_deduplicated_and_generation_owned() {
-    let config = honk_config::parser::parse_dae_config(
-        "routing {\n dport(53) -> direct(must, mark: 0x3fffffff)\n dport(80) -> direct(must, mark: 512)\n dport(443) -> direct(must, mark: 512)\n dport(22) -> direct(mark: 1024)\n dport(25) -> direct(must, mark: 0)\n}",
+    let config = honk_config::Config::from_json_str(
+        r#"{
+            "route": {
+                "rules": [
+                    { "name": "r1", "port": ["53"], "outbound": "direct", "must": true, "mark": 1073741823 },
+                    { "name": "r2", "port": ["80"], "outbound": "direct", "must": true, "mark": 512 },
+                    { "name": "r3", "port": ["443"], "outbound": "direct", "must": true, "mark": 512 },
+                    { "name": "r4", "port": ["22"], "outbound": "direct", "must": false, "mark": 1024 },
+                    { "name": "r5", "port": ["25"], "outbound": "direct", "must": true, "mark": 0 }
+                ]
+            }
+        }"#,
     )
     .unwrap();
     let router = Router::new(&config.routing.rules, "direct").unwrap();
@@ -1226,8 +1286,15 @@ fn terminal_direct_mark_capacity_counts_distinct_terminal_marks_only() {
 
 #[test]
 fn parsed_marked_fallback_routes_unmatched_ipv4_and_ipv6() {
-    let config = honk_config::parser::parse_dae_config(
-        "routing {\n fallback: direct(must, mark: 0x200)\n dport(443) -> block\n}",
+    let config = honk_config::Config::from_json_str(
+        r#"{
+            "route": {
+                "rules": [{ "name": "r1", "port": ["443"], "outbound": "block" }],
+                "final": "direct",
+                "default_must": true,
+                "default_mark": 512
+            }
+        }"#,
     )
     .unwrap();
     let router = Router::from_config(&config.routing).unwrap();
@@ -1576,6 +1643,7 @@ mod negation {
             mac: None,
             dscp: None,
             clash_mode: 0,
+            ..Default::default()
         }
     }
 
@@ -1826,6 +1894,7 @@ fn bare_ip_in_dip_sip_parses_as_host_route() {
             mac: None,
             dscp: None,
             clash_mode: 0,
+            ..Default::default()
         };
         router.route(&conn).to_string()
     };
@@ -1914,4 +1983,67 @@ fn clash_mode_ids_reach_the_policy_fingerprint_and_reject_undeclared_names() {
     let work = fingerprint("Work").unwrap();
     assert_ne!(work, fingerprint("Home").unwrap());
     assert!(fingerprint("Office").is_err());
+}
+
+#[test]
+fn inbound_inbound_type_and_auth_user_routing() {
+    let mut routing = honk_config::routing::RoutingConfig::default();
+    routing.rules = vec![
+        RoutingRule {
+            name: "user-alice".into(),
+            condition: RoutingCondition {
+                inbound: vec!["mixed-in".into()],
+                inbound_type: vec!["mixed".into()],
+                auth_user: vec!["alice".into()],
+                not: honk_config::routing::RoutingNotCondition {
+                    auth_user: vec!["blocked".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("us-proxy".into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        },
+        RoutingRule {
+            name: "ss-alias".into(),
+            condition: RoutingCondition {
+                inbound_type: vec!["shadowsocks".into()],
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("hk-proxy".into()),
+            priority: 1,
+            must: false,
+            mark: 0,
+        },
+    ];
+    let router = Router::from_config(&routing).unwrap();
+
+    let alice_conn = ConnectionInfo {
+        dst_ip: "1.1.1.1".parse().unwrap(),
+        dst_port: 443,
+        inbound: Some("mixed-in".into()),
+        inbound_type: Some("mixed".into()),
+        auth_user: Some("alice".into()),
+        ..Default::default()
+    };
+    assert_eq!(router.route(&alice_conn), "us-proxy");
+
+    let ss_conn = ConnectionInfo {
+        dst_ip: "1.1.1.1".parse().unwrap(),
+        dst_port: 443,
+        inbound: Some("ss-in".into()),
+        inbound_type: Some("ss".into()),
+        ..Default::default()
+    };
+    assert_eq!(router.route(&ss_conn), "hk-proxy");
+
+    // Kernel traffic without inbound metadata never matches positive inbound rules.
+    let kernel_conn = ConnectionInfo {
+        dst_ip: "1.1.1.1".parse().unwrap(),
+        dst_port: 443,
+        ..Default::default()
+    };
+    assert_eq!(router.route(&kernel_conn), "direct");
 }

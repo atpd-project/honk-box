@@ -360,26 +360,13 @@ pub(super) async fn start_legacy_aead_stream<T: stream::SsTransport>(
     let mut send_subkey = vec![0u8; conf.key_len];
     hkdf_sha1_derive(&master_key, &send_salt, &mut send_subkey);
     let send_cipher = AeadCipher::new(method, &send_subkey)?;
-    let mut prologue = Vec::with_capacity(
-        conf.salt_len
-            + if initial_payload.is_empty() {
-                0
-            } else {
-                initial_payload.len() + 64
-            },
-    );
-    prologue.extend_from_slice(&send_salt);
+    server.write_all(&send_salt).await?;
 
     let mut send_nonce = vec![0u8; conf.nonce_len];
     if !initial_payload.is_empty() {
-        seal_chunks_append(
-            &send_cipher,
-            &mut send_nonce,
-            initial_payload,
-            &mut prologue,
-        )?;
+        stream::write_all_sealed(&mut server, &send_cipher, &mut send_nonce, initial_payload)
+            .await?;
     }
-    server.write_all(&prologue).await?;
     server.flush().await?;
 
     let prologue = stream::LegacyPrologue {
@@ -402,9 +389,7 @@ impl ShadowsocksHandler {
 
     fn uses_transport_wrap(node: &Node) -> bool {
         let config = node.shadowsocks().unwrap();
-        config.tls.enabled
-            || config.transport.sudoku_mask.is_some()
-            || !matches!(config.transport.transport.as_str(), "" | "tcp")
+        config.tls.enabled || !matches!(config.transport.transport.as_str(), "" | "tcp")
     }
 
     fn validate_dial_config(config: &ShadowsocksConfig) -> anyhow::Result<()> {
@@ -488,7 +473,9 @@ impl ShadowsocksHandler {
             None => {
                 let addr = format!("{}:{}", node.host(), node.port);
                 debug!("Shadowsocks: connecting to {} for target {}", addr, target);
-                crate::util::connect_proxy(&addr, connect_timeout).await?
+                crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+                    .connect_proxy_tcp(&addr)
+                    .await?
             }
         };
         crate::runtime::flow_observation::milestone(
@@ -944,7 +931,9 @@ impl ShadowsocksHandler {
         } else {
             "[::]:0".parse().expect("hardcoded IPv6 bind address")
         };
-        let outbound = crate::util::udp_marked_bind(bind_addr).await?;
+        use crate::dialer::Dialer as _;
+        let outbound =
+            crate::dialer::OutboundDialer::from_node(node, connect_timeout).bind_udp(bind_addr)?;
         outbound.connect(server_addr).await?;
         crate::runtime::flow_observation::milestone(
             crate::runtime::flow_observation::Milestone::TransportReady,
@@ -1325,7 +1314,6 @@ pub(crate) const RELAY_BATCH: usize = 16 * CHUNK_MAX_LEN;
 
 /// Seal `payload` as Shadowsocks chunks into `out` (cleared first). One
 /// allocation-free pass in steady state.
-#[cfg(test)]
 pub(crate) fn seal_chunks_into(
     cipher: &AeadCipher,
     nonce: &mut [u8],

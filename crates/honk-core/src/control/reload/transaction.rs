@@ -267,7 +267,7 @@ impl ControlPlane {
         {
             match &diagnostic_update {
                 DiagnosticUpdate::Rebase { .. } => {
-                    new_config = new_config.assemble(honk_config::parser::resolve_group_filters)?;
+                    new_config = new_config.assemble(honk_config::resolve_group_filters)?;
                 }
                 DiagnosticUpdate::Replace(_)
                     if new_config
@@ -275,8 +275,7 @@ impl ControlPlane {
                         .iter()
                         .any(|node| node.chain_hops().is_some()) =>
                 {
-                    new_config =
-                        new_config.assemble(honk_config::parser::resolve_programmatic_groups)?;
+                    new_config = new_config.assemble(honk_config::resolve_programmatic_groups)?;
                 }
                 DiagnosticUpdate::Replace(_)
                 | DiagnosticUpdate::Preserve
@@ -886,6 +885,11 @@ impl ControlPlane {
                 *router_guard = new_router;
                 crate::ebpf::record_pname_routing(&router_guard, &**ebpf, &self.degradations);
                 *config_guard = Arc::new(new_config);
+                honk_outbound::tls::set_tls_fragment(
+                    config_guard.global.tls_fragment,
+                    &config_guard.global.tls_fragment_length,
+                    &config_guard.global.tls_fragment_interval,
+                );
                 match &self.quic_score_target {
                     Some(target) => {
                         target.set_needed(crate::control::probers::needs_quic_probe(&config_guard))

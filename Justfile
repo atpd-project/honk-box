@@ -17,14 +17,6 @@ build:
 build-core:
     cargo build --release -p honk-core --features "ebpf"
 
-# Build all workspace crates with the max-throughput release-perf profile
-build-perf:
-    cargo build --profile release-perf
-
-# Build honk-core with eBPF and the max-throughput release-perf profile
-build-core-perf:
-    cargo build --profile release-perf -p honk-core --features "ebpf"
-
 # Build honk-core for VyOS/Debian (static musl, portable) inside Alpine 3.24.
 # The features argument adds to the crate defaults (clash-api,jemalloc,rprx),
 # so `just build-musl ebpf` is the clash-api-only shape; use build-musl-native
@@ -108,23 +100,7 @@ test-config:
     cargo test -p honk-config
 
 
-# Compare with the pinned dae parser (Go 1.26+, Python 3.11+, network).
-parser-ci:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    work=$(mktemp -d)
-    trap 'rm -rf "$work"' EXIT
-    (cd tools/dae-parse && go build -o "$work/dae-parse" .)
-    python3 tools/dae-parse/fetch.py "$work/conformance-src"
-    DAE_PARSE_BIN="$work/dae-parse" CONFORMANCE_SRC="$work/conformance-src" \
-      cargo test -p honk-config --features conformance --test conformance -- --nocapture
-    just fuzz-replay
-
-# Replay saved inputs with stable Rust; no Go or nightly required.
-fuzz-replay:
-    env -u DAE_PARSE_BIN cargo test -p honk-config --features fuzz-checks --test fuzz_replay -- --nocapture
-
-# Fuzz one parser target for a while (needs the eBPF nightly and cargo-fuzz);
+# Fuzz one config/share-link target for a while (needs the eBPF nightly and cargo-fuzz);
 # grown inputs go under fuzz/target, the committed seeds stay seeds.
 fuzz target seconds="60":
     mkdir -p fuzz/target/grown/{{target}}
@@ -164,7 +140,7 @@ clash-ci:
 
 # ── Run ──────────────────────────────────────────────────
 
-# Run honk-core with eBPF (clash API comes from config.dae experimental section)
+# Run honk-core with eBPF (clash API comes from config.json experimental section)
 run-debug:
     cargo build --release -p honk-core --features "ebpf"
     @pkill honk-core 2>/dev/null || true
@@ -173,12 +149,12 @@ run-debug:
     @find /sys/fs/bpf -maxdepth 1 -type f ! -name UDP_DECISION_SEQUENCE ! -name ROUTING_GENERATION_SEQUENCE -delete 2>/dev/null || true
     sleep 1
     RUST_LOG=info ./target/release/honk-core \
-        --config config.dae \
+        --config config.json \
         --bpf-object crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
 
-# Run honk-core with the example dae config
-run-dae:
-    cargo run --release -p honk-core --features ebpf -- --config config.dae --mock-ebpf
+# Run honk-core with the example config in mock-eBPF mode
+run-mock:
+    cargo run --release -p honk-core --features ebpf -- --config config.json --mock-ebpf
 
 # ── Debug (clash API on :9090) ─────────────────────────────
 

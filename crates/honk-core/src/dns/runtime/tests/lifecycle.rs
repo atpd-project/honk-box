@@ -22,6 +22,7 @@ fn wire_runtime(
         protocol,
         tls_server_name: None,
         outbound: None,
+        ..Default::default()
     }];
     let dns_router = Arc::new(DnsRouter::new_from_dns_config(&config.dns).unwrap());
     let pool = Arc::new(UpstreamPool::new(&config.dns.upstream, Arc::clone(&dns_router)).unwrap());
@@ -219,8 +220,12 @@ fn node_host_runtime(generation: u64) -> (tempfile::NamedTempFile, Arc<DnsRuntim
          full:bootstrap-alias.example bootstrap-target.example\n",
     )
     .unwrap();
-    let mut dns = honk_config::parser::parse_dae_config(
-        "dns {\n routing {\n  request {\n   subtag(MyAirport) -> providerdoh\n  }\n }\n}\n",
+    let mut dns = honk_config::Config::from_json_str(
+        r#"{
+            "dns": {
+                "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "server": "providerdoh" }]
+            }
+        }"#,
     )
     .unwrap()
     .dns;

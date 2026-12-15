@@ -42,6 +42,7 @@ pub(crate) struct RealityServerConfig {
     pub private_key: [u8; 32],
     pub short_ids: Vec<[u8; 8]>,
     pub server_names: Vec<String>,
+    pub max_time_diff_secs: i64,
 }
 
 impl RealityServerConfig {
@@ -68,7 +69,13 @@ impl RealityServerConfig {
             private_key,
             short_ids,
             server_names,
+            max_time_diff_secs: MAX_TIME_DIFF_SECS,
         })
+    }
+
+    pub(crate) fn with_max_time_diff_secs(mut self, secs: i64) -> Self {
+        self.max_time_diff_secs = secs.max(1);
+        self
     }
 }
 
@@ -272,7 +279,7 @@ fn authenticate_client_hello(hs: &[u8], cfg: &RealityServerConfig) -> Option<[u8
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    if (now_ts - client_ts).abs() > MAX_TIME_DIFF_SECS {
+    if (now_ts - client_ts).abs() > cfg.max_time_diff_secs {
         return None;
     }
 
@@ -416,6 +423,17 @@ pub(crate) struct PrependStream<S> {
     inner: S,
     prefix: Vec<u8>,
     offset: usize,
+}
+
+impl<S> std::fmt::Debug for PrependStream<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrependStream")
+            .field(
+                "remaining",
+                &(self.prefix.len().saturating_sub(self.offset)),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl<S> PrependStream<S> {

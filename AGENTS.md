@@ -30,7 +30,7 @@ Maintaining this guide: a rule that binds every change goes in this file; a subs
 `honk` is a Rust transparent-proxy engine for Linux, **inspired by** [dae](https://github.com/daeuniverse/dae) (eBPF datapath and configuration surface) and [sing-box](https://github.com/SagerNet/sing-box) (outbound groups, multi-protocol dialers, Clash-compatible API). It is not a line-for-line port of either: the kernel path uses TC hooks with a restricted native-BPF routing policy compiled from userspace, while the userspace outbound/control stack follows sing-box-oriented designs.
 
 - `honk-core` intercepts via TC redirect and userspace proxy relay. Ambiguous LAN UDP uses default-on NFQUEUE 320 when prerequisites pass (`global.nfqueue_enable: false` disables; see `.agents/rules/configuration.md`). Its owned nftables table/chain installs no global `iptables` TPROXY rules.
-- `honk-config` provides shared types/parsers for original dae `{ section { ... } }`, the primary and only documented config syntax.
+- `honk-config` provides shared types and pure JSON configuration loaders supporting both canonical `honk` JSON and native `sing-box` JSON.
 - Status: **experimental alpha**. Expect breaking changes.
 - License: **GPL-3.0-only**. Repository: <https://github.com/daeuniverse/honk>
 - Docs: `README.md` / `README.zh.md` (bilingual overview, feature checklist, TODO list); matching `doc/en/` / `doc/zh/` / `doc/zh-TW/` trees under `doc/`, indexed by `doc/README.md`. Each has `configuration.md`, `design/` (overview/datapath/routing/nfqueue/control-plane/dns/dns-syslog/outbound/tailscale/groups; `tailscale` is English-only), `reference/` (global/nodes/groups/routing/dns/tailscale/subscription/assets/experimental/api/cli/dialect), and `operations/` runbooks; per-release configuration changes that affect an existing configuration live in `doc/migration/{en,zh}/<tag>.md` (one file per release tag). Lab benchmark tooling, evidence, and bilingual docs live only on `bench`.
@@ -45,14 +45,13 @@ Maintaining this guide: a rule that binds every change goes in this file; a subs
 ├── AGENTS.md                 # This file
 ├── .agents/                  # rules/ (subsystem reference), skills/ (task skills), tools/ (the split scripts); see Task routing
 ├── LICENSE                   # GPL-3.0-only
-├── config.dae                # Full-featured example config (production-leaning)
-├── config.min.dae            # Minimal example (good for --mock-ebpf dev)
-├── example.dae               # Annotated example (Chinese comments)
+├── config.json               # Full-featured example config (production-leaning)
+├── config.min.json           # Minimal example (good for --mock-ebpf dev)
 ├── doc/                      # en/ + zh/ doc trees: guide, design/, reference/, operations/; migration/{en,zh}/<tag>.md
 ├── ci/                       # musl-builder.Dockerfile + build-musl.sh (alpine:3.24 static musl builds), fetch-doona.sh, CI gates and smoke scripts
 ├── .github/workflows/        # release.yml: tag-triggered test + native x86_64/aarch64 builds + GitHub Release
 └── crates/
-    ├── honk-config           # Config schema + dae-syntax parser + share links (workspace member)
+    ├── honk-config           # Config schema + canonical/sing-box JSON loaders + share links (workspace member)
     ├── honk-ebpf-common      # no_std shared eBPF/userspace types (workspace member)
     ├── honk-nfqueue          # Raw-netlink NFQUEUE 320 + owned nftables table/chain (workspace member)
     ├── honk-tailscale        # Pure-Rust Tailscale/Headscale client engine (workspace member)
@@ -62,7 +61,7 @@ Maintaining this guide: a rule that binds every change goes in this file; a subs
     └── honk-ebpf             # Kernel eBPF programs (EXCLUDED from workspace, own Cargo.lock)
 ```
 
-Notable absences (referenced by older docs but **not in this tree**): `Makefile`, `scripts/`, `plan.md`, `run_tests.sh`, `test-honk.sh`, `log/`, and the vendored reference checkouts (`honk/`, `outbound/`, `sing-box/`; these paths are `.gitignore`d). The old `run` / `deploy` / `docker*` recipes were removed with those missing files; use `run-debug`, `run-dae`, and `deploy-vyos`. Those recipes called `scripts/debug-local.sh` / `scripts/deploy-gateway.sh` and an earlier `Dockerfile` / `docker-compose.yml`; today's root `Dockerfile` repackages a published release (`.agents/rules/deployment.md`). `test-routing` and its dependent `test-netns` share one complete disposable-VM gate; prepare its toolchain, objects and environment through `honk-real-ebpf-tests`, which keeps root-cgroup hooks inside the VM.
+Notable absences (referenced by older docs but **not in this tree**): `Makefile`, `scripts/`, `plan.md`, `run_tests.sh`, `test-honk.sh`, `log/`, and the vendored reference checkouts (`honk/`, `outbound/`, `sing-box/`; these paths are `.gitignore`d). The old `run` / `deploy` / `docker*` recipes were removed with those missing files; use `run-debug`, `run-mock`, and `deploy-vyos`. Those recipes called `scripts/debug-local.sh` / `scripts/deploy-gateway.sh` and an earlier `Dockerfile` / `docker-compose.yml`; today's root `Dockerfile` repackages a published release (`.agents/rules/deployment.md`). `test-routing` and its dependent `test-netns` share one complete disposable-VM gate; prepare its toolchain, objects and environment through `honk-real-ebpf-tests`, which keeps root-cgroup hooks inside the VM.
 
 ## Technology stack
 
@@ -110,8 +109,8 @@ The root `rust-toolchain.toml` pins the host compiler; `crates/honk-ebpf/rust-to
 | `build-core` / `build-core-ebpf`                                                | honk-core with `ebpf` feature                                                                                                                                                                                                                |
 | `build-musl` / `build-musl-native` / `build-musl-embedded-ui` / `build-musl-tool` | Static host-arch (`x86_64`/`aarch64`) musl builds via `ci/build-musl.sh` (`alpine:3.24`, needs `docker`/`podman`; checks zero `INTERP`/`NEEDED` and `--version`). `build-musl` takes `features` (default `ebpf,native-api`, running `build-ebpf` if `ebpf` is set); `-native` builds exact `ebpf,native-api,rprx,jemalloc`; `-embedded-ui` fetches doona unless `HONK_DOONA_DIR` is set (`ebpf,native-ui`); `-tool` builds `honk-tool` |
 | `build-ebpf`                                                                    | eBPF object standalone (nightly, `bpfel-unknown-none`) — warns when `RUSTFLAGS` is set (it overrides the crate's `--btf` rustflags) and verifies the object actually has `.BTF` (aya refuses BTF-less objects)                               |
-| `run-debug`                                                                     | Build with ebpf, clean previous state, run with `config.dae` + external object                                                                                                                                                               |
-| `run-dae`                                                                       | Run with `config.dae` + `--mock-ebpf`                                                                                                                                                                                                        |
+| `run-debug`                                                                     | Build with ebpf, clean previous state, run with `config.json` + external object                                                                                                                                                              |
+| `run-mock`                                                                      | Run with `config.json` + `--mock-ebpf`                                                                                                                                                                                                       |
 | `debug-status` / `debug-config` / `debug-alive` / `debug-stats` / `watch-debug` | Query the clash HTTP API on :9090 (`/version`, `/configs`, `/proxies`, `/group/{n}/delay`, `/stats`, `/connections`)                                                                                                                         |
 | `bpf-progs` / `bpf-maps`                                                        | Inspect loaded BPF programs and pinned maps                                                                                                                                                                                                  |
 | `deploy-vyos HOST=...`                                                          | musl build + scp to a VyOS router                                                                                                                                                                                                            |
@@ -123,15 +122,7 @@ The root `rust-toolchain.toml` pins the host compiler; `crates/honk-ebpf/rust-to
 
 ## Current validation guidance
 
-**GitHub Actions CI first (no local test runs on constrained hosts):** Do **not** run `cargo test`, `cargo nextest`, heavy `cargo clippy --all-targets`, `musl` container builds, or VM eBPF tests locally. Push the branch and execute verification on GitHub Actions instead, then record the workflow run URL and exact job conclusions in your summary/PR. Local commands stay limited to lightweight git/file inspections and, when load allows, `cargo fmt --all -- --check`. Never poll CI in a background loop (`gh run watch` or `while ... sleep`): dispatch once, return the run URL, and query on demand.
-
-| Workflow | Dispatch Command & Flags | What It Verifies / Speed & Quality Notes |
-| --- | --- | --- |
-| `.github/workflows/ci.yml` | `gh workflow run ci.yml --ref <branch> -f full=true -f ebpf=false` (set `ebpf=true` for eBPF/datapath PRs) | Linux `fmt + clippy`, `docs`, `nextest` (`x86_64` + `aarch64`), 3-way parallel `features-{check,native,boundaries}`, PR thin-LTO `smoke` (full fat LTO on `main`/`dev`), `windows-lint` (`clippy -D warnings` on `honk-wintun`/`honk-inbound`/`honk-outbound`), and 4-vCPU `virtme-ng` real-kernel VM gates. Linux jobs use `mold` + `ninja-build` (`CMAKE_GENERATOR=Ninja`). |
-| `.github/workflows/bench-server.yml` | `gh workflow run bench-server.yml --ref <branch> -f platform=windows -f protocols=hysteria2 -f windows_server=both` | Functional E2E + throughput/latency compare (`honk` vs `sing-box` / `shoes` / `concord`). Always use `-f platform=linux` or `windows` and `-f protocols=...` for targeted iteration; all three control-group binaries download prebuilt releases (no Go/Rust control-group builds). |
-| `.github/workflows/stress-compare.yml` | `gh workflow run stress-compare.yml --ref <branch>` | AWS 20G 35-scenario soft-router stress suite (`honk` eBPF vs `sing-box` eBPF/TUN vs `concord` TProxy/TUN); auto-archives reports to `origin/bench`. |
-| `.github/workflows/android.yml` | `gh workflow run android.yml --ref <branch>` | Android `aarch64-linux-android` NDK r29 build + `clippy -- -D warnings` + ELF dependency verification. |
-| `.github/workflows/weekly.yml` | `gh workflow run weekly.yml --ref <branch>` | Floating toolchain preview, `public-vless-loopback`, parser fuzzing, and `fork-upstream-drift` (tracks pinned `atpd-project/honk-{mio,tokio,quinn}` forks against crates.io). |
+**GitHub Actions CI first (no local test runs on constrained hosts):** Do **not** run `cargo test`, `cargo nextest`, heavy `cargo clippy --all-targets`, `musl` container builds, or VM eBPF tests locally. Push the branch and execute verification on GitHub Actions instead (`.github/workflows/ci.yml` automatically on `main`/`dev` PRs, or on any feature branch via `gh workflow run ci.yml --ref <branch> -f full=true -f ebpf=true`; cross-compile Android portability via `gh workflow run android.yml --ref <branch>`; optional official-peer loopback / nightly fuzz via `weekly.yml`), then record the workflow run URL and exact job conclusions in your summary/PR. Local commands stay limited to lightweight git/file inspections and, when load allows, `cargo fmt --all -- --check`.
 
 **Archive every `stress-compare.yml` run to `bench`:** After each completed `.github/workflows/stress-compare.yml` run, download its `stress-compare-report-<run_id>` artifact, copy `summary.md`, `stress-report.json`, `timeseries.csv`, and `charts/overview.png` (omitting raw `logs/`) into `runs/<run_id>/` on the orphan `bench` branch, update the root `README.md` index table on `bench`, and push `origin/bench` (never commit benchmark artifacts to `android` or `main`).
 

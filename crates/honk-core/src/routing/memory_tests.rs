@@ -1,4 +1,4 @@
-use std::fmt::Write as _;
+use std::fmt::Write;
 
 use stats_alloc::{Region, Stats};
 
@@ -30,57 +30,80 @@ const GEOSITES: &[&str] = &[
 ];
 
 fn profile() -> honk_config::Config {
-    let mut routing = String::new();
-    for code in GEOSITES {
-        writeln!(routing, "    domain(geosite: {code}) -> proxy").unwrap();
+    let mut rules = Vec::new();
+    for (idx, code) in GEOSITES.iter().enumerate() {
+        rules.push(serde_json::json!({
+            "name": format!("geo_{idx}"),
+            "geosite": [code],
+            "outbound": "proxy"
+        }));
     }
-    for chunk in (0..2164).collect::<Vec<_>>().chunks(100) {
+    for (chunk_idx, chunk) in (0..2164).collect::<Vec<_>>().chunks(100).enumerate() {
         let names: Vec<_> = chunk
             .iter()
-            .map(|i| format!("full: host{i}.example.com"))
+            .map(|i| format!("host{i}.example.com"))
             .collect();
-        writeln!(routing, "    domain({}) -> direct", names.join(", ")).unwrap();
+        rules.push(serde_json::json!({
+            "name": format!("full_{chunk_idx}"),
+            "domain": names,
+            "outbound": "direct"
+        }));
     }
-    for chunk in (0..1164).collect::<Vec<_>>().chunks(100) {
+    for (chunk_idx, chunk) in (0..1164).collect::<Vec<_>>().chunks(100).enumerate() {
         let names: Vec<_> = chunk
             .iter()
-            .map(|i| format!("suffix: zone{i}.example.net"))
+            .map(|i| format!("zone{i}.example.net"))
             .collect();
-        writeln!(routing, "    domain({}) -> direct", names.join(", ")).unwrap();
+        rules.push(serde_json::json!({
+            "name": format!("suffix_{chunk_idx}"),
+            "domain_suffix": names,
+            "outbound": "direct"
+        }));
     }
     for i in 0..29 {
-        writeln!(
-            routing,
-            "    domain(regex: '^r[0-9]+-{i}\\.example\\.org$') -> direct"
-        )
-        .unwrap();
+        rules.push(serde_json::json!({
+            "name": format!("regex_{i}"),
+            "domain_regex": [format!("^r[0-9]+-{i}\\.example\\.org$")],
+            "outbound": "direct"
+        }));
     }
-    let source = format!(
-        "dns {{
-    upstream {{
-        local: 'udp://127.0.0.1:53'
-        remote: 'udp://8.8.8.8:53'
-    }}
-    routing {{
-        request {{
-            qname(geosite: category-ads-all, geosite: adblockplus) -> reject
-            qname(geosite: cn, geosite: apple@cn, geosite: private) -> local
-            qname(geosite: geolocation-!cn) -> remote
-            fallback: local
-        }}
-        response {{
-            ip(geoip: cn, geoip: private) -> accept
-            fallback: remote
-        }}
-    }}
-}}
-routing {{
-{routing}    dip(geoip: telegram) -> proxy
-    dip(geoip: cn, geoip: private) -> direct
-    fallback: proxy
-}}"
-    );
-    honk_config::parser::parse_dae_config(&source).unwrap()
+    rules.push(serde_json::json!({
+        "name": "dip_tg",
+        "geoip": ["telegram"],
+        "outbound": "proxy"
+    }));
+    rules.push(serde_json::json!({
+        "name": "dip_cn",
+        "geoip": ["cn", "private"],
+        "outbound": "direct"
+    }));
+
+    let json = serde_json::json!({
+        "dns": {
+            "servers": [
+                { "tag": "local", "type": "udp", "server": "127.0.0.1", "server_port": 53 },
+                { "tag": "remote", "type": "udp", "server": "8.8.8.8", "server_port": 53 }
+            ],
+            "rules": [
+                { "geosite": ["category-ads-all", "adblockplus"], "action": "reject" },
+                { "geosite": ["cn", "apple@cn", "private"], "server": "local" },
+                { "geosite": ["geolocation-!cn"], "server": "remote" }
+            ],
+            "final": "local",
+            "response": {
+                "rules": [
+                    { "conditions": [{ "type": "ip", "geoip": ["cn", "private"] }], "action": "accept" }
+                ],
+                "fallback": { "upstream": "remote" }
+            }
+        },
+        "route": {
+            "rules": rules,
+            "final": "proxy"
+        }
+    })
+    .to_string();
+    honk_config::Config::from_json_str(&json).unwrap()
 }
 
 struct Stage {
@@ -176,6 +199,7 @@ fn android_profile_matchers_stay_within_heap_budget() {
         mac: None,
         dscp: None,
         clash_mode: 0,
+        ..Default::default()
     };
     assert_eq!(router.route(&conn("www.google.com")), "proxy");
     assert_eq!(router.route(&conn("host2163.example.com")), "direct");

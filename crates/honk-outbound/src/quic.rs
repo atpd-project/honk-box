@@ -1,6 +1,6 @@
 //! Shared QUIC client plumbing for QUIC-based proxy protocols.
 //!
-//! Used by the TUIC v5, Juicity, and Hysteria2 outbounds.
+//! Used by the TUIC v5 and Hysteria2 outbounds.
 
 use std::collections::HashMap;
 use std::io;
@@ -27,6 +27,7 @@ mod stream;
 
 use metrics::QuicClientConnectionMonitor;
 
+pub(crate) use endpoint::client_endpoint_with_dialer;
 pub(crate) use endpoint::{
     MAX_QUIC_GSO_SEGMENTS, clamp_quic_payload_size, endpoint_config_with_mtu,
 };
@@ -34,8 +35,6 @@ pub use endpoint::{
     client_endpoint, client_endpoint_with_mtu, client_endpoint_with_owner_and_tasks,
     marked_udp_socket,
 };
-#[cfg(windows)]
-pub(crate) use endpoint::{client_endpoint_with_runtime, on_quic_thread, quic_thread};
 #[cfg(target_os = "linux")]
 pub(crate) use endpoint::{gso_transmit_segments, quic_gso_enabled};
 pub use metrics::{
@@ -44,9 +43,7 @@ pub use metrics::{
 };
 pub(crate) use path_health::spawn_quic_path_watchdog;
 pub use stream::QuicBiStream;
-pub(crate) use stream::{
-    QuicConnState, StreamDropGuard, dial_quic_stream, exporter_auth, spawn_conn_reaper,
-};
+pub(crate) use stream::{QuicConnState, dial_quic_stream, exporter_auth, spawn_conn_reaper};
 
 /// Map a congestion-control name (`cubic` / `new_reno` / `bbr`, as used by
 /// sing-box and dae node configs) to a quinn controller factory.
@@ -503,7 +500,7 @@ impl QuicClientOptions {
 /// Assemble a quinn [`ClientConfig`] for a proxy protocol.
 ///
 /// - `alpn`: ALPN protocol list required by the protocol (TUIC: `tuic`,
-///   Juicity/Hysteria2: `h3`).
+///   Hysteria2: `h3`).
 /// - `options`: transport tuning, see [`QuicClientOptions`].
 ///
 /// TLS is the BoringSSL backend in [`crate::quic::boring`] (Chrome fingerprint

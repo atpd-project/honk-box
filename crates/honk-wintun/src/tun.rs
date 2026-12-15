@@ -138,29 +138,21 @@ mod platform {
                     tokio::spawn(async move {
                         let meta = InboundMeta {
                             inbound_name: name.clone(),
+                            inbound_type: "tun",
                             protocol: "wintun",
+                            auth_user: None,
                             src_addr: conn.src,
                         };
                         match router.open_tcp(&meta, &TargetAddr::Ip(conn.dst)).await {
                             Ok(mut upstream) => {
-                                let runtime = honk_outbound::proxy::relay_runtime(&*upstream);
                                 let mut local = conn.stream;
-                                let relay = async move {
-                                    let _ = tokio::io::copy_bidirectional_with_sizes(
-                                        &mut local,
-                                        &mut upstream,
-                                        256 * 1024,
-                                        256 * 1024,
-                                    )
-                                    .await;
-                                };
-                                // Netstack streams hold no runtime-bound I/O.
-                                match runtime {
-                                    Some(runtime) => {
-                                        let _ = runtime.spawn(relay).await;
-                                    }
-                                    None => relay.await,
-                                }
+                                let _ = tokio::io::copy_bidirectional_with_sizes(
+                                    &mut local,
+                                    &mut upstream,
+                                    256 * 1024,
+                                    256 * 1024,
+                                )
+                                .await;
                             }
                             Err(err) => {
                                 debug!(adapter = %name, dst = %conn.dst, error = %err, "wintun TCP dial failed");
@@ -206,7 +198,9 @@ mod platform {
                         None => {
                             let meta = InboundMeta {
                                 inbound_name: udp_name.clone(),
+                                inbound_type: "tun",
                                 protocol: "wintun",
+                                auth_user: None,
                                 src_addr: pkt.src,
                             };
                             let Ok(t) = udp_router.open_udp(&meta, &TargetAddr::Ip(pkt.dst)).await

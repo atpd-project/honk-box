@@ -15,6 +15,7 @@ use honk_outbound::proxy::snell::protocol::{
 use honk_outbound::proxy::snell::v4::V4Conn;
 use honk_outbound::proxy::snell::v6::{SnellV6Mode, V6Codec, V6Conn};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tracing::debug;
 
@@ -37,7 +38,7 @@ pub async fn spawn(
     let v6_mode = SnellV6Mode::parse(cfg.snell_mode.as_deref().unwrap_or("")).ok_or_else(|| {
         anyhow::anyhow!("invalid snell_mode (expected default, unshaped, or unsafe-raw)")
     })?;
-    let listener = crate::bind_tcp_listener(listen).await?;
+    let listener = TcpListener::bind(listen).await?;
     let name = cfg.name.clone();
 
     Ok(tokio::spawn(async move {
@@ -118,7 +119,9 @@ where
 
             let meta = InboundMeta {
                 inbound_name: inbound_name.to_owned(),
+                inbound_type: "snell",
                 protocol: "snell",
+                auth_user: None,
                 src_addr: peer,
             };
 

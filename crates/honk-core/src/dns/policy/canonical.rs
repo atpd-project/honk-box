@@ -96,6 +96,7 @@ use std::collections::BTreeMap;
 
 use honk_config::dns::{
     DnsCond, DnsConfig, DnsDomainMatcher, DnsRequestAction, DnsResponseAction, DnsTagMatcher,
+    DohMethod,
 };
 use honk_config::types::DnsProtocol;
 
@@ -183,6 +184,39 @@ pub(super) fn encode(config: &DnsConfig) -> Result<Vec<u8>, PolicyError> {
         for octet in network.network().octets() {
             writer.byte(octet);
         }
+    }
+    if config
+        .upstream
+        .iter()
+        .any(|upstream| upstream.method != DohMethod::Post || !upstream.headers.is_empty())
+    {
+        writer.byte(1);
+        writer.len(config.upstream.len())?;
+        for upstream in &config.upstream {
+            writer.byte(match upstream.method {
+                DohMethod::Post => 0,
+                DohMethod::Get => 1,
+            });
+            writer.len(upstream.headers.len())?;
+            for (name, value) in &upstream.headers {
+                writer.string(&lowercase(name, "DoH header name")?)?;
+                writer.string(value)?;
+            }
+        }
+    }
+    if let Some(fakeip) = &config.fakeip {
+        writer.byte(1);
+        writer.string(&fakeip.tag)?;
+        writer.string(
+            &fakeip
+                .inet4_range
+                .map_or_else(String::new, |n| n.to_string()),
+        )?;
+        writer.string(
+            &fakeip
+                .inet6_range
+                .map_or_else(String::new, |n| n.to_string()),
+        )?;
     }
     Ok(writer.finish())
 }
@@ -312,6 +346,7 @@ fn request_action(writer: &mut Writer, action: &DnsRequestAction) -> Result<(), 
             writer.byte(2);
             writer.string(&exact(name, "request upstream")?)?;
         }
+        DnsRequestAction::FakeIp => writer.byte(3),
     }
     Ok(())
 }

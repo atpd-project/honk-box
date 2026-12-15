@@ -21,6 +21,9 @@ pub async fn spawn(
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
+    if cfg.tls.is_active() {
+        anyhow::bail!("mixed inbound does not support TLS listener yet");
+    }
     let listener = crate::bind_tcp_listener(listen).await?;
     let name = cfg.name.clone();
     let creds = cfg
@@ -57,11 +60,99 @@ async fn handle_conn(
 ) -> io::Result<()> {
     let mut first = [0u8; 1];
     stream.peek(&mut first).await?;
-    if first[0] == 0x05 {
-        handle_socks5(stream, src_addr, name, creds, router).await
-    } else {
-        handle_http(stream, src_addr, name, creds, router).await
+    match first[0] {
+        0x05 => handle_socks5(stream, src_addr, name, creds, router).await,
+        0x04 => handle_socks4(stream, src_addr, name, creds, router).await,
+        _ => handle_http(stream, src_addr, name, creds, router).await,
     }
+}
+
+async fn read_nul_terminated(stream: &mut TcpStream, limit: usize) -> io::Result<String> {
+    let mut out = Vec::new();
+    loop {
+        let b = stream.read_u8().await?;
+        if b == 0 {
+            break;
+        }
+        if out.len() >= limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SOCKS4 string exceeds limit",
+            ));
+        }
+        out.push(b);
+    }
+    String::from_utf8(out).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8"))
+}
+
+async fn handle_socks4(
+    mut stream: TcpStream,
+    src_addr: SocketAddr,
+    name: &str,
+    creds: Option<&(String, String)>,
+    router: Arc<dyn InboundRouter>,
+) -> io::Result<()> {
+    let mut hdr = [0u8; 8];
+    stream.read_exact(&mut hdr).await?;
+    let [ver, cmd, port_hi, port_lo, ip0, ip1, ip2, ip3] = hdr;
+    let userid = read_nul_terminated(&mut stream, 512).await?;
+    let is_4a = ip0 == 0 && ip1 == 0 && ip2 == 0 && ip3 != 0;
+    let domain = if is_4a {
+        Some(read_nul_terminated(&mut stream, 255).await?)
+    } else {
+        None
+    };
+
+    if ver != 0x04 || cmd != 0x01 {
+        stream.write_all(&[0x00, 0x5B, 0, 0, 0, 0, 0, 0]).await?;
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsupported SOCKS4 command or version",
+        ));
+    }
+
+    if let Some((want_u, want_p)) = creds
+        && (!want_p.is_empty() || userid != *want_u)
+    {
+        stream.write_all(&[0x00, 0x5D, 0, 0, 0, 0, 0, 0]).await?;
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "SOCKS4 auth failed",
+        ));
+    }
+
+    let port = u16::from_be_bytes([port_hi, port_lo]);
+    let target = match domain {
+        Some(host) => {
+            if host.is_empty() {
+                stream.write_all(&[0x00, 0x5B, 0, 0, 0, 0, 0, 0]).await?;
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "empty SOCKS4a domain",
+                ));
+            }
+            TargetAddr::Domain(host, port)
+        }
+        None => TargetAddr::Ip(SocketAddr::from(([ip0, ip1, ip2, ip3], port))),
+    };
+
+    let meta = InboundMeta {
+        inbound_name: name.to_owned(),
+        inbound_type: "mixed",
+        protocol: if is_4a { "socks4a" } else { "socks4" },
+        auth_user: None,
+        src_addr,
+    };
+    let upstream = match router.open_tcp(&meta, &target).await {
+        Ok(u) => u,
+        Err(e) => {
+            let _ = stream.write_all(&[0x00, 0x5B, 0, 0, 0, 0, 0, 0]).await;
+            return Err(e);
+        }
+    };
+    stream.write_all(&[0x00, 0x5A, 0, 0, 0, 0, 0, 0]).await?;
+    relay_bidirectional(stream, upstream, name).await;
+    Ok(())
 }
 
 async fn handle_socks5(
@@ -123,7 +214,9 @@ async fn handle_socks5(
             let target = read_socks_addr(&mut stream).await?;
             let meta = InboundMeta {
                 inbound_name: name.to_owned(),
+                inbound_type: "mixed",
                 protocol: "socks5",
+                auth_user: creds.map(|(u, _)| u.clone()),
                 src_addr,
             };
             let upstream = match router.open_tcp(&meta, &target).await {
@@ -141,7 +234,16 @@ async fn handle_socks5(
             relay_bidirectional(stream, upstream, name).await;
             Ok(())
         }
-        0x03 => handle_socks5_udp_associate(stream, src_addr, name, router).await,
+        0x03 => {
+            handle_socks5_udp_associate(
+                stream,
+                src_addr,
+                name,
+                creds.map(|(u, _)| u.clone()),
+                router,
+            )
+            .await
+        }
         _ => {
             stream
                 .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
@@ -158,6 +260,7 @@ async fn handle_socks5_udp_associate(
     mut stream: TcpStream,
     src_addr: SocketAddr,
     name: &str,
+    auth_user: Option<String>,
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()> {
     let _client_hint = read_socks_addr(&mut stream).await?;
@@ -199,7 +302,9 @@ async fn handle_socks5_udp_associate(
                 } else {
                     let meta = InboundMeta {
                         inbound_name: name.to_owned(),
+                        inbound_type: "mixed",
                         protocol: "socks5-udp",
+                        auth_user: auth_user.clone(),
                         src_addr,
                     };
                     let Ok(t) = router.open_udp(&meta, &target).await else {
@@ -293,7 +398,9 @@ async fn handle_http(
 
     let meta = InboundMeta {
         inbound_name: name.to_owned(),
+        inbound_type: "mixed",
         protocol: "http",
+        auth_user: creds.map(|(u, _)| u.clone()),
         src_addr,
     };
 

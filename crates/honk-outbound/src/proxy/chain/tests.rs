@@ -1799,7 +1799,6 @@ fn unsupported_tunneled_nodes() -> Vec<Node> {
         }),
         link("hysteria2://auth@127.0.0.1:443"),
         link(&format!("tuic://{UUID}:pass@127.0.0.1:443")),
-        link(&format!("juicity://{UUID}:pass@127.0.0.1:443")),
         link("anytls://secret@127.0.0.1:443"),
     ]
 }
@@ -1930,7 +1929,6 @@ async fn tunneled_udp_support_matches_the_config_table() {
         }),
         link("hysteria2://auth@127.0.0.1:443"),
         link(&format!("tuic://{UUID}:pass@127.0.0.1:443")),
-        link(&format!("juicity://{UUID}:pass@127.0.0.1:443")),
         link("anytls://secret@127.0.0.1:443"),
     ];
     let registry = ProxyRegistry::default_resolver().unwrap();
@@ -1988,6 +1986,71 @@ async fn tunneled_udp_support_matches_the_config_table() {
             node.outbound
         );
     }
+}
+
+#[tokio::test]
+async fn detour_leaf_dials_upstream_before_exit_for_tcp_and_udp() {
+    let entry = socks5("front", "192.0.2.1", 443);
+    let mut land = node(
+        "land",
+        "land.example",
+        443,
+        OutboundConfig::Trojan(Default::default()),
+    );
+    land.dialer.detour = Some("front".into());
+    land.dialer.resolved_detour = Some(Arc::from([entry.id]));
+    land.id = land.derive_id();
+
+    let front_fake = Arc::new(FakeHop::default());
+    let shared_calls = Arc::clone(&front_fake.calls);
+    let land_fake = Arc::new(FakeHop {
+        calls: Arc::clone(&shared_calls),
+        ..Default::default()
+    });
+    let (generation, _) =
+        OutboundRuntimeRegistry::build_reusing(&[entry.clone(), land.clone()], 1, None).unwrap();
+    let generation = Arc::new(generation);
+
+    let mut registry = ProxyRegistry::new();
+    registry.register(ProtocolEntry::new(NodeProtocol::Socks5, front_fake));
+    registry.register(
+        ProtocolEntry::new(NodeProtocol::Trojan, Arc::clone(&land_fake))
+            .with_packet(Arc::clone(&land_fake))
+            .with_tunneled_packet(land_fake),
+    );
+    registry.register_chain();
+
+    let _stream = registry
+        .dial_ref(
+            Arc::clone(&generation),
+            DialRef::Node(land.id),
+            target(),
+            Some("example.com"),
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+
+    let calls: Vec<Call> = shared_calls.lock().unwrap().drain(..).collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].hop, "front/runtime");
+    assert_eq!(calls[1].hop, "land/over");
+
+    let _udp = registry
+        .dial_udp_transport_runtime(
+            Arc::clone(&generation),
+            land.id,
+            target(),
+            Some("example.com"),
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+
+    let udp_calls: Vec<Call> = shared_calls.lock().unwrap().drain(..).collect();
+    assert_eq!(udp_calls.len(), 2);
+    assert_eq!(udp_calls[0].hop, "front/runtime");
+    assert_eq!(udp_calls[1].hop, "land/over");
 }
 
 /// What the client wrote to `server` up to and including `payload`.

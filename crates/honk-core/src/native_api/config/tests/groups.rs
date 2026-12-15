@@ -28,15 +28,21 @@ fn patch_if_match(
 #[tokio::test]
 async fn group_patch_keeps_source_bytes_and_separates_group_revision_from_disk_hash() {
     let fixture = Fixture::new(Access::Admin, false).await;
-    let source_text = "# Explicitly writable include.\r\ngroup {\r\n G { policy: fallback }\r\n G {\r\n  policy: 'fallback' # earlier\r\n  policy: \"selector\" # winner\r\n  final: direct\r\n }\r\n}\r\n";
-    std::fs::write(fixture.path("editable.dae"), source_text).unwrap();
+    let source_text = serde_json::to_string_pretty(&json!({
+        "outbounds": [
+            {"tag": "G", "type": "fallback"},
+            {"tag": "G", "type": "selector", "final": "direct"}
+        ]
+    }))
+    .unwrap();
+    std::fs::write(fixture.path("editable.json"), &source_text).unwrap();
     let reload = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
     assert_eq!(fixture.terminal(&reload).await["status"], "succeeded");
     let groups = fixture.get("/api/v1/groups").await;
     let group = &groups[0];
     let before = fixture.get(CONFIG).await;
     let revision = before["revision"].as_str().unwrap();
-    let source = source(&before, source_text);
+    let source = source(&before, &source_text);
     let body = json!([{ "op":"replace", "path":"/policy", "value":{"kind":"fallback","native":"fallback"} }]);
     let original = disk(fixture.directory.path());
     error(
@@ -90,8 +96,8 @@ async fn group_patch_keeps_source_bytes_and_separates_group_revision_from_disk_h
     )
     .await;
     assert_eq!(disk(fixture.directory.path()), original);
-    let external = format!("{source_text}# external editor\r\n");
-    std::fs::write(fixture.path("editable.dae"), &external).unwrap();
+    let external = format!("{source_text}\n");
+    std::fs::write(fixture.path("editable.json"), &external).unwrap();
     // The configuration revision still matches `If-Match`, so the moved source is a conflict.
     error(
         patch(&fixture, group, revision, &body)
@@ -103,10 +109,10 @@ async fn group_patch_keeps_source_bytes_and_separates_group_revision_from_disk_h
     )
     .await;
     assert_eq!(
-        std::fs::read_to_string(fixture.path("editable.dae")).unwrap(),
+        std::fs::read_to_string(fixture.path("editable.json")).unwrap(),
         external
     );
-    std::fs::write(fixture.path("editable.dae"), source_text).unwrap();
+    std::fs::write(fixture.path("editable.json"), &source_text).unwrap();
     let operation = accepted(
         patch(&fixture, group, revision, &body)
             .header("idempotency-key", "group-patch")
@@ -121,10 +127,10 @@ async fn group_patch_keeps_source_bytes_and_separates_group_revision_from_disk_h
     let expected = source_text.replace("\"selector\"", "\"fallback\"");
     let written = disk(fixture.directory.path());
     assert_eq!(
-        std::fs::read_to_string(fixture.path("editable.dae")).unwrap(),
+        std::fs::read_to_string(fixture.path("editable.json")).unwrap(),
         expected
     );
-    for name in ["main.dae", "auth.dae", "locked.dae"] {
+    for name in ["main.json", "auth.json", "locked.json"] {
         assert_eq!(
             std::fs::read_to_string(fixture.path(name)).unwrap(),
             fixture.originals[name]
@@ -165,8 +171,11 @@ async fn group_patch_keeps_source_bytes_and_separates_group_revision_from_disk_h
 async fn group_config_document_carries_the_etag_that_patch_compares() {
     let fixture = Fixture::new(Access::Admin, false).await;
     std::fs::write(
-        fixture.path("editable.dae"),
-        "group {\n G {\n  policy: selector\n  final: direct\n }\n}\n",
+        fixture.path("editable.json"),
+        serde_json::to_string_pretty(&json!({
+            "outbounds": [{"tag": "G", "type": "selector", "final": "direct"}]
+        }))
+        .unwrap(),
     )
     .unwrap();
     let reload = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
@@ -229,8 +238,11 @@ async fn group_config_document_carries_the_etag_that_patch_compares() {
 async fn group_patch_body_errors_precede_the_stale_revision() {
     let fixture = Fixture::new(Access::Admin, false).await;
     std::fs::write(
-        fixture.path("editable.dae"),
-        "group {\n G {\n  policy: selector\n  final: direct\n }\n}\n",
+        fixture.path("editable.json"),
+        serde_json::to_string_pretty(&json!({
+            "outbounds": [{"tag": "G", "type": "selector", "final": "direct"}]
+        }))
+        .unwrap(),
     )
     .unwrap();
     let reload = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
@@ -289,8 +301,11 @@ async fn group_patch_body_errors_precede_the_stale_revision() {
 async fn group_patch_evaluates_a_malformed_or_wildcard_if_match() {
     let fixture = Fixture::new(Access::Admin, false).await;
     std::fs::write(
-        fixture.path("editable.dae"),
-        "group {\n G {\n  policy: selector\n  final: direct\n }\n}\n",
+        fixture.path("editable.json"),
+        serde_json::to_string_pretty(&json!({
+            "outbounds": [{"tag": "G", "type": "selector", "final": "direct"}]
+        }))
+        .unwrap(),
     )
     .unwrap();
     let reload = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
@@ -376,10 +391,10 @@ async fn group_patch_without_writable_source_is_unsupported() {
 #[tokio::test]
 async fn group_patch_in_credential_source_is_unsupported() {
     let fixture = Fixture::new_custom(Access::Admin, false, |_, files| {
-        files
-            .get_mut("auth.dae")
-            .unwrap()
-            .push_str("group {\n L {\n  policy: selector\n  final: direct\n }\n}\n");
+        let auth = files.get_mut("auth.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(auth).unwrap();
+        parsed["outbounds"] = json!([{"tag": "L", "type": "selector", "final": "direct"}]);
+        *auth = serde_json::to_string_pretty(&parsed).unwrap();
     })
     .await;
     let group = &fixture.get("/api/v1/groups").await[0];
@@ -411,8 +426,11 @@ async fn group_patch_in_credential_source_is_unsupported() {
 #[tokio::test]
 async fn group_patch_check_url_rewrites_the_source_and_reregisters_the_probe() {
     let fixture = Fixture::new(Access::Admin, false).await;
-    let source_text = "# Explicitly writable include.\ngroup {\n G {\n  policy: fallback\n  check_url: 'http://old.test/' # replaced\n }\n}\n";
-    std::fs::write(fixture.path("editable.dae"), source_text).unwrap();
+    let source_text = serde_json::to_string_pretty(&json!({
+        "outbounds": [{"tag": "G", "type": "fallback", "url": "http://old.test/"}]
+    }))
+    .unwrap();
+    std::fs::write(fixture.path("editable.json"), &source_text).unwrap();
     let reload = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
     assert_eq!(fixture.terminal(&reload).await["status"], "succeeded");
     let group = &fixture.get("/api/v1/groups").await[0];
@@ -461,7 +479,7 @@ async fn group_patch_check_url_rewrites_the_source_and_reregisters_the_probe() {
         .await;
         assert_eq!(fixture.terminal(&operation).await["status"], "succeeded");
         assert_eq!(
-            std::fs::read_to_string(fixture.path("editable.dae")).unwrap(),
+            std::fs::read_to_string(fixture.path("editable.json")).unwrap(),
             source_text.replace("http://old.test/", written)
         );
         assert_eq!(fixture.get(&path).await["config"]["check_url"], written);
@@ -477,8 +495,11 @@ async fn group_patch_check_url_rewrites_the_source_and_reregisters_the_probe() {
 #[tokio::test]
 async fn score_group_reports_and_accepts_no_tolerance() {
     let fixture = Fixture::new(Access::Admin, false).await;
-    let source_text = "# Explicitly writable include.\ngroup {\n S {\n  policy: score\n }\n}\n";
-    std::fs::write(fixture.path("editable.dae"), source_text).unwrap();
+    let source_text = serde_json::to_string_pretty(&json!({
+        "outbounds": [{"tag": "S", "type": "score"}]
+    }))
+    .unwrap();
+    std::fs::write(fixture.path("editable.json"), &source_text).unwrap();
     let reload = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
     assert_eq!(fixture.terminal(&reload).await["status"], "succeeded");
     let group = &fixture.get("/api/v1/groups").await[0];
@@ -512,10 +533,25 @@ async fn score_group_reports_and_accepts_no_tolerance() {
 #[tokio::test]
 async fn automatic_group_pin_is_reported_and_cleared_per_network() {
     let fixture = Fixture::new_custom(Access::Metadata, false, |_, files| {
+        let mut node_a =
+            honk_config::node::Node::from_share_link("socks5://127.0.0.1:1081").unwrap();
+        node_a.name = "a".into();
+        node_a.id = node_a.derive_id();
+        let mut node_b =
+            honk_config::node::Node::from_share_link("socks5://127.0.0.1:1082").unwrap();
+        node_b.name = "b".into();
+        node_b.id = node_b.derive_id();
         files.insert(
-            "editable.dae",
-            "node {\n a: 'socks5://127.0.0.1:1081'\n b: 'socks5://127.0.0.1:1082'\n}\ngroup {\n auto {\n  filter: name(a, b)\n  policy: fallback\n }\n manual {\n  filter: name(a, b)\n  policy: select\n }\n}\n"
-                .into(),
+            "editable.json",
+            serde_json::to_string_pretty(&json!({
+                "outbounds": [
+                    node_a,
+                    node_b,
+                    {"tag": "auto", "type": "fallback", "filters": ["name(a, b)"]},
+                    {"tag": "manual", "type": "selector", "filters": ["name(a, b)"]}
+                ]
+            }))
+            .unwrap(),
         );
     })
     .await;
@@ -602,8 +638,11 @@ async fn automatic_group_pin_is_reported_and_cleared_per_network() {
 #[tokio::test]
 async fn group_config_reports_unset_options_as_null_and_null_clears_them() {
     let fixture = Fixture::new(Access::Admin, false).await;
-    let source_text = "# Explicitly writable include.\ngroup {\n U {\n  policy: urltest\n }\n}\n";
-    std::fs::write(fixture.path("editable.dae"), source_text).unwrap();
+    let source_text = serde_json::to_string_pretty(&json!({
+        "outbounds": [{"tag": "U", "type": "urltest"}]
+    }))
+    .unwrap();
+    std::fs::write(fixture.path("editable.json"), &source_text).unwrap();
     let reload = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
     assert_eq!(fixture.terminal(&reload).await["status"], "succeeded");
     let group = &fixture.get("/api/v1/groups").await[0];
@@ -650,7 +689,7 @@ async fn group_config_reports_unset_options_as_null_and_null_clears_them() {
     assert_eq!(config["interrupt_connections"], Value::Null);
     assert_eq!(config["tolerance"], Value::Null);
     assert_eq!(
-        std::fs::read_to_string(fixture.path("editable.dae")).unwrap(),
+        std::fs::read_to_string(fixture.path("editable.json")).unwrap(),
         source_text
     );
 }
@@ -658,8 +697,16 @@ async fn group_config_reports_unset_options_as_null_and_null_clears_them() {
 #[tokio::test]
 async fn groups_list_in_declaration_order() {
     let fixture = Fixture::new(Access::Admin, false).await;
-    let source_text = "group {\n zeta { policy: fallback }\n alpha { policy: fallback }\n mid { policy: fallback }\n alpha { policy: fallback }\n}\n";
-    std::fs::write(fixture.path("editable.dae"), source_text).unwrap();
+    let source_text = serde_json::to_string_pretty(&json!({
+        "outbounds": [
+            {"tag": "zeta", "type": "fallback"},
+            {"tag": "alpha", "type": "fallback"},
+            {"tag": "mid", "type": "fallback"},
+            {"tag": "alpha", "type": "fallback"}
+        ]
+    }))
+    .unwrap();
+    std::fs::write(fixture.path("editable.json"), &source_text).unwrap();
     let reload = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
     assert_eq!(fixture.terminal(&reload).await["status"], "succeeded");
     let groups = fixture.get("/api/v1/groups").await;

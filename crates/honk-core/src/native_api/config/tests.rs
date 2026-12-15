@@ -27,7 +27,7 @@ use crate::native_api::store::{DatabaseStartup, DbStore, SourceStore};
 use crate::native_api::{NativeServer, NativeState};
 use crate::routing::Router;
 use crate::subscription::SubscriptionSupervisor;
-use honk_config::{Config, parser::SourceLimits};
+use honk_config::{Config, sources::SourceLimits};
 use honk_outbound::proxy::ProxyRegistry;
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{Value, json};
@@ -133,25 +133,56 @@ impl Fixture {
         let directory = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let settings = match access {
-            Access::Metadata => format!("secret: '{SECRET}'"),
-            Access::Admin => format!("secret: '{SECRET}'\n config_write: true"),
-            Access::Anonymous => "allow_anonymous_loopback: true".into(),
+        let native_api = match access {
+            Access::Metadata => json!({
+                "enabled": true,
+                "listen": addr.to_string(),
+                "secret": SECRET
+            }),
+            Access::Admin => json!({
+                "enabled": true,
+                "listen": addr.to_string(),
+                "secret": SECRET,
+                "config_write": true
+            }),
+            Access::Anonymous => json!({
+                "enabled": true,
+                "listen": addr.to_string(),
+                "allow_anonymous_loopback": true
+            }),
         };
-        let main = format!(
-            "# Entry comment retained verbatim.\ninclude {{\n 'auth.dae'\n 'editable.dae'\n 'locked.dae'\n}}\nglobal {{\n nfqueue_enable: false\n store_subscribe: false\n dial_mode: ip\n data_dir: '{}'\n}}\nrouting {{\n fallback: direct\n}}\n",
-            directory.path().join("state").display()
-        );
+        let main = serde_json::to_string_pretty(&json!({
+            "include": ["auth.json", "editable.json", "locked.json"],
+            "global": {
+                "nfqueue_enable": false,
+                "store_subscribe": false,
+                "dial_mode": "ip",
+                "data_dir": directory.path().join("state").display().to_string()
+            },
+            "route": {
+                "final": "direct"
+            }
+        }))
+        .unwrap();
         let mut originals = HashMap::from([
-            ("main.dae", main),
+            ("main.json", main),
             (
-                "auth.dae",
-                format!(
-                    "experimental {{ native_api {{\n enabled: true\n listen: '{addr}'\n {settings}\n}} }}\n"
-                ),
+                "auth.json",
+                serde_json::to_string_pretty(&json!({
+                    "experimental": {
+                        "native_api": native_api
+                    }
+                }))
+                .unwrap(),
             ),
-            ("editable.dae", "# Explicitly writable include.\n".into()),
-            ("locked.dae", "# Local-editor-only include.\n".into()),
+            (
+                "editable.json",
+                serde_json::to_string_pretty(&json!({"_note": "editable"})).unwrap(),
+            ),
+            (
+                "locked.json",
+                serde_json::to_string_pretty(&json!({"_note": "locked"})).unwrap(),
+            ),
         ]);
         setup(directory.path(), &mut originals);
         // The db fixture keeps its tree apart from `state` so a test can delete all of it.
@@ -159,10 +190,13 @@ impl Fixture {
         std::fs::create_dir_all(&tree).unwrap();
         for (name, text) in &originals {
             let path = tree.join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
             std::fs::write(&path, text).unwrap();
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o640)).unwrap();
         }
-        let entry = tree.join("main.dae").canonicalize().unwrap();
+        let entry = tree.join("main.json").canonicalize().unwrap();
         let mut diagnostics = Vec::new();
         let (mut config, initial, store, database) = if db {
             let state = directory.path().join("state");
@@ -177,7 +211,7 @@ impl Fixture {
                 Some(store),
             )
         } else {
-            let loaded = Config::from_dae_file_with_sources(
+            let loaded = Config::from_json_file_with_sources(
                 &entry,
                 &HashMap::new(),
                 SourceLimits::default(),
@@ -339,7 +373,7 @@ impl Fixture {
 
     fn validate(&self, mode: &str, content: &str) -> reqwest::RequestBuilder {
         self.request(Method::POST, VALIDATE).json(&json!({
-            "mode":mode,"sources":[{"id":"candidate","path":"main.dae","content":content}]
+            "mode":mode,"sources":[{"id":"candidate","path":"main.json","content":content}]
         }))
     }
 
@@ -373,7 +407,7 @@ impl Fixture {
 
     async fn barrier(&self) {
         let result = ok(self
-            .validate("syntax", "routing { fallback: direct }")
+            .validate("syntax", r#"{"route":{"final":"direct"}}"#)
             .send()
             .await
             .unwrap())
@@ -573,10 +607,13 @@ impl AssetServer {
 
 fn setup(root: &Path, files: &mut HashMap<&'static str, String>, address: SocketAddr) {
     setup_rules(root, files);
-    let auth = files.get_mut("auth.dae").unwrap();
-    *auth = auth.replace(" enabled: true", &format!(
-        " geosite_download_url: 'http://{address}/geosite/PRIVATE?token=PRIVATE'\n geoip_download_url: 'http://{address}/geoip'\n enabled: true",
-    ));
+    let auth = files.get_mut("auth.json").unwrap();
+    let mut parsed: Value = serde_json::from_str(auth).unwrap();
+    parsed["experimental"]["native_api"]["geosite_download_url"] =
+        json!(format!("http://{address}/geosite/PRIVATE?token=PRIVATE"));
+    parsed["experimental"]["native_api"]["geoip_download_url"] =
+        json!(format!("http://{address}/geoip"));
+    *auth = serde_json::to_string_pretty(&parsed).unwrap();
 }
 
 fn setup_rules(root: &Path, files: &mut HashMap<&'static str, String>) {
@@ -584,11 +621,16 @@ fn setup_rules(root: &Path, files: &mut HashMap<&'static str, String>) {
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("geosite.dat"), geosite("old.example")).unwrap();
     std::fs::write(directory.join("geoip.dat"), geoip(198)).unwrap();
-    let main = files.get_mut("main.dae").unwrap();
-    *main = main.replace(
-        " fallback: direct",
-        " domain(geosite: test) -> block\n dip(geoip: test) -> block\n fallback: direct",
-    );
+    let main = files.get_mut("main.json").unwrap();
+    let mut parsed: Value = serde_json::from_str(main).unwrap();
+    parsed["route"] = json!({
+        "rules": [
+            {"geosite": ["test"], "outbound": "block"},
+            {"geoip": ["test"], "outbound": "block"}
+        ],
+        "final": "direct"
+    });
+    *main = serde_json::to_string_pretty(&parsed).unwrap();
 }
 
 async fn fixture(address: SocketAddr, gated_reload: bool) -> Fixture {
@@ -617,6 +659,7 @@ async fn route(fixture: &Fixture, domain: &str, ip: &str) -> String {
             mac: None,
             dscp: None,
             clash_mode: 0,
+            ..Default::default()
         })
         .to_owned()
 }

@@ -4,11 +4,11 @@ use std::net::Ipv6Addr;
 use serde::{Deserialize, Serialize};
 
 mod ech;
-mod headers;
+pub(crate) mod headers;
 mod protocol;
 mod validation;
 mod vless;
-mod wire;
+pub(crate) mod wire;
 mod xhttp;
 
 pub use ech::{
@@ -74,16 +74,13 @@ pub struct Node {
     pub host: String,
     pub port: u16,
     pub outbound: OutboundConfig,
+    pub dialer: DialerOptions,
     pub mark: Option<u32>,
     pub tags: Vec<String>,
     pub subscription_id: Option<uuid::Uuid>,
     pub group_id: Option<uuid::Uuid>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
-}
-
-pub(super) fn default_transport() -> String {
-    "tcp".to_string()
 }
 
 impl Default for Node {
@@ -95,6 +92,7 @@ impl Default for Node {
             host: String::new(),
             port: 0,
             outbound: OutboundConfig::default(),
+            dialer: DialerOptions::default(),
             mark: None,
             tags: Vec::new(),
             subscription_id: None,
@@ -140,6 +138,15 @@ impl Node {
         self.id = self.derive_id();
     }
 
+    /// Upstream detour hop IDs bound during snapshot assembly, entry first.
+    pub fn resolved_detour_hops(&self) -> Option<&[uuid::Uuid]> {
+        self.dialer.resolved_detour.as_deref()
+    }
+
+    pub(crate) fn bind_detour(&mut self, hops: std::sync::Arc<[uuid::Uuid]>) {
+        self.dialer.resolved_detour = Some(hops);
+    }
+
     /// Whether this node can handshake over an earlier hop's carrier.
     /// Later hops require this capability. Domain-based TLS ECH discovery
     /// needs a local DNS lookup, which the tunneled path refuses.
@@ -172,7 +179,6 @@ impl Node {
             }
             OutboundConfig::Hysteria2(_)
             | OutboundConfig::Tuic(_)
-            | OutboundConfig::Juicity(_)
             | OutboundConfig::AnyTls(_)
             | OutboundConfig::Snell(_)
             | OutboundConfig::WireGuard(_)
@@ -255,11 +261,6 @@ impl Node {
         }
         if let Some(transport) = self.transport_mut() {
             transport.normalize()?;
-        }
-        if self.transport().is_none()
-            && let Some(sudoku) = self.sudoku_mask_mut()
-        {
-            sudoku.normalize();
         }
         if let Some(http) = self.http_mut() {
             http.normalize()?;
@@ -435,20 +436,6 @@ impl Node {
         }
     }
 
-    pub fn juicity(&self) -> Option<&JuicityConfig> {
-        match &self.outbound {
-            OutboundConfig::Juicity(config) => Some(config),
-            _ => None,
-        }
-    }
-
-    pub fn juicity_mut(&mut self) -> Option<&mut JuicityConfig> {
-        match &mut self.outbound {
-            OutboundConfig::Juicity(config) => Some(config),
-            _ => None,
-        }
-    }
-
     pub fn anytls(&self) -> Option<&AnyTlsConfig> {
         match &self.outbound {
             OutboundConfig::AnyTls(config) => Some(config),
@@ -585,28 +572,6 @@ impl Node {
         self.outbound.transport_mut()
     }
 
-    pub fn sudoku_mask(&self) -> Option<&SudokuMaskOptions> {
-        match &self.outbound {
-            OutboundConfig::Socks5(config) => config.sudoku_mask.as_ref(),
-            OutboundConfig::Http(config) => config.sudoku_mask.as_ref(),
-            OutboundConfig::Snell(config) => config.sudoku_mask.as_ref(),
-            _ => self
-                .transport()
-                .and_then(|transport| transport.sudoku_mask.as_ref()),
-        }
-    }
-
-    pub fn sudoku_mask_mut(&mut self) -> Option<&mut SudokuMaskOptions> {
-        match &mut self.outbound {
-            OutboundConfig::Socks5(config) => config.sudoku_mask.as_mut(),
-            OutboundConfig::Http(config) => config.sudoku_mask.as_mut(),
-            OutboundConfig::Snell(config) => config.sudoku_mask.as_mut(),
-            other => other
-                .transport_mut()
-                .and_then(|transport| transport.sudoku_mask.as_mut()),
-        }
-    }
-
     pub fn multiplex(&self) -> Option<&MultiplexOptions> {
         self.outbound.multiplex()
     }
@@ -663,10 +628,34 @@ impl Node {
                 .expect("TLS key exchange group strings are JSON serializable");
             id = uuid::Uuid::new_v5(&id, &kx);
         }
-        if let Some(sudoku) = self.sudoku_mask() {
-            let mask = serde_json::to_vec(&("sudoku-mask", sudoku))
-                .expect("SudokuMask options are JSON serializable");
-            id = uuid::Uuid::new_v5(&id, &mask);
+        if let Some(tls) = self.tls().filter(|tls| {
+            tls.fragment || tls.record_fragment || tls.fragment_fallback_delay.is_some()
+        }) {
+            let delay_ms = tls.fragment_fallback_delay.as_deref().and_then(|raw| {
+                crate::node::parse_tls_fragment_fallback_delay_ms(raw)
+                    .ok()
+                    .flatten()
+            });
+            let frag =
+                serde_json::to_vec(&("tls-fragment", tls.fragment, delay_ms, tls.record_fragment))
+                    .expect("TLS fragment options are JSON serializable");
+            id = uuid::Uuid::new_v5(&id, &frag);
+        }
+        if !self.dialer.is_empty() {
+            let dialer = serde_json::to_vec(&(
+                "dialer",
+                &self.dialer.detour,
+                &self.dialer.bind_interface,
+                self.dialer.inet4_bind_address,
+                self.dialer.inet6_bind_address,
+                self.dialer.routing_mark,
+                self.dialer.connect_timeout_ms(),
+                self.dialer.tcp_fast_open,
+                self.dialer.tcp_multi_path,
+                self.dialer.udp_fragment,
+            ))
+            .expect("Dialer options are JSON serializable");
+            id = uuid::Uuid::new_v5(&id, &dialer);
         }
         id
     }
@@ -786,20 +775,60 @@ impl Serialize for Group {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         struct Wire<'a> {
-            #[serde(flatten, serialize_with = "Group::serialize")]
-            group: &'a Group,
+            #[serde(skip_serializing_if = "uuid::Uuid::is_nil")]
+            id: uuid::Uuid,
+            #[serde(rename = "type")]
+            policy: GroupPolicy,
+            tag: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            icon: Option<&'a str>,
+            #[serde(skip_serializing_if = "<[uuid::Uuid]>::is_empty")]
+            nodes: &'a [uuid::Uuid],
+            #[serde(skip_serializing_if = "<[String]>::is_empty")]
+            filters: &'a [String],
+            #[serde(skip_serializing_if = "<[String]>::is_empty")]
+            groups: &'a [String],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            default: Option<&'a str>,
+            #[serde(rename = "final", skip_serializing_if = "Option::is_none")]
+            final_outbound: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            exit: Option<&'a str>,
+            #[serde(rename = "url", skip_serializing_if = "Option::is_none")]
+            check_url: Option<&'a str>,
+            #[serde(rename = "interval", skip_serializing_if = "Option::is_none")]
+            check_interval: Option<u64>,
             #[serde(skip_serializing_if = "Option::is_none")]
             tolerance: Option<u64>,
             #[serde(skip_serializing_if = "Option::is_none")]
+            idle_timeout: Option<u64>,
+            #[serde(
+                rename = "interrupt_exist_connections",
+                skip_serializing_if = "Option::is_none"
+            )]
             interrupt_connections: Option<bool>,
+            created_at: chrono::DateTime<chrono::Utc>,
         }
         Wire {
-            group: self,
+            id: self.id,
+            policy: self.policy,
+            tag: &self.name,
+            icon: self.icon.as_deref(),
+            nodes: &self.nodes,
+            filters: &self.filters,
+            groups: &self.groups,
+            default: self.default.as_deref(),
+            final_outbound: self.final_outbound.as_deref(),
+            exit: self.exit.as_deref(),
+            check_url: self.check_url.as_deref(),
+            check_interval: self.check_interval,
             tolerance: self.own.tolerance.then_some(self.tolerance),
+            idle_timeout: self.idle_timeout,
             interrupt_connections: self
                 .own
                 .interrupt_connections
                 .then_some(self.interrupt_connections),
+            created_at: self.created_at,
         }
         .serialize(serializer)
     }
@@ -807,50 +836,70 @@ impl Serialize for Group {
 
 impl<'de> Deserialize<'de> for Group {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // The two options are `Option` here so that which ones the source set is recorded.
         #[derive(Deserialize)]
         #[serde(rename = "Group")]
         struct Wire {
             #[serde(default = "uuid::Uuid::new_v4")]
             id: uuid::Uuid,
-            name: String,
+            tag: String,
             #[serde(default)]
             icon: Option<String>,
-            #[serde(default)]
+            #[serde(rename = "type", default)]
             policy: GroupPolicy,
             #[serde(default)]
             nodes: Vec<uuid::Uuid>,
+            #[serde(default)]
+            outbounds: Vec<String>,
             #[serde(default)]
             filters: Vec<String>,
             #[serde(default, deserialize_with = "deserialize_group_tags")]
             groups: Vec<String>,
             #[serde(default)]
             default: Option<String>,
-            #[serde(default)]
+            #[serde(rename = "final", default)]
             final_outbound: Option<String>,
             #[serde(default)]
             exit: Option<String>,
-            #[serde(default)]
+            #[serde(rename = "url", default)]
             check_url: Option<String>,
-            #[serde(default)]
+            #[serde(
+                rename = "interval",
+                default,
+                deserialize_with = "deserialize_opt_duration"
+            )]
             check_interval: Option<u64>,
             #[serde(default)]
             tolerance: Option<u64>,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "deserialize_opt_duration")]
             idle_timeout: Option<u64>,
-            #[serde(default)]
+            #[serde(rename = "interrupt_exist_connections", default)]
             interrupt_connections: Option<bool>,
             #[serde(default = "chrono::Utc::now")]
             created_at: chrono::DateTime<chrono::Utc>,
         }
         let wire = Wire::deserialize(deserializer)?;
+        let mut nodes = wire.nodes;
+        let mut filters = wire.filters;
+        if !wire.outbounds.is_empty() {
+            let mut name_tags = Vec::new();
+            for member in wire.outbounds {
+                if let Ok(uuid) = uuid::Uuid::parse_str(&member) {
+                    nodes.push(uuid);
+                } else {
+                    name_tags.push(quote_filter_tag(&member));
+                }
+            }
+            if !name_tags.is_empty() {
+                filters.push(format!("name({})", name_tags.join(", ")));
+            }
+        }
         Ok(Group {
             id: wire.id,
-            name: wire.name,
+            name: wire.tag,
             icon: wire.icon,
             policy: wire.policy,
-            nodes: wire.nodes,
-            filters: wire.filters,
+            nodes,
+            filters,
             groups: wire.groups,
             default: wire.default,
             final_outbound: wire.final_outbound,
@@ -867,6 +916,29 @@ impl<'de> Deserialize<'de> for Group {
             },
             created_at: wire.created_at,
         })
+    }
+}
+
+pub(crate) fn quote_filter_tag(name: &str) -> String {
+    let escaped = name.replace('\\', "\\\\").replace('\'', "\\'");
+    format!("'{escaped}'")
+}
+
+fn deserialize_opt_duration<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    use serde::de::Error as _;
+    let val = Option::<serde_json::Value>::deserialize(deserializer)?;
+    match val {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Number(n)) => n
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| D::Error::custom("duration must be a non-negative integer")),
+        Some(serde_json::Value::String(s)) => crate::types::parse_duration_secs(&s)
+            .map(Some)
+            .ok_or_else(|| D::Error::custom("invalid duration string")),
+        _ => Err(D::Error::custom("duration must be an integer or string")),
     }
 }
 

@@ -1,188 +1,94 @@
-mod traffic_and_dns_rules {
-    use honk_config::{Config, parser::parse_dae_config_with_detailed_diagnostics};
-
-    #[test]
-    fn unsafe_traffic_terms_reject_at_file_boundary() {
-        for (matcher, code) in [
-            ("unknown(PRIVATE)", "unknown-traffic-predicate"),
-            ("!unknown(PRIVATE)", "unknown-traffic-predicate"),
-            ("dport (443)", "unknown-traffic-predicate"),
-            ("dport(443)junk", "trailing-matcher-text"),
-            ("dport(443) domain(PRIVATE)", "unknown-traffic-predicate"),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("input.dae");
-            std::fs::write(
-                &path,
-                format!("routing {{\n dport(80) && {matcher} -> direct\n}}\n"),
-            )
-            .unwrap();
-            let mut diagnostics = Vec::new();
-            let error = Config::from_file_with_detailed_diagnostics(
-                path.to_str().unwrap(),
-                &mut diagnostics,
-            )
-            .unwrap_err();
-            assert_eq!(error.diagnostic.code, code);
-            assert_eq!(error.diagnostic.setting.to_string(), "routing.rules[1]");
-            assert_eq!(error.diagnostic.line, Some(2));
-            assert!(!format!("{diagnostics:?}{error:?}").contains("PRIVATE"));
-        }
-    }
-
-    #[test]
-    fn invalid_dns_conjunct_omits_whole_rule() {
-        for (matcher, code) in [
-            ("", "invalid-dns-rule"),
-            ("unknown(PRIVATE)", "invalid-dns-rule"),
-            ("!sub(PRIVATE)", "unsupported-dns-condition"),
-            ("qname (PRIVATE)", "invalid-dns-rule"),
-            ("qname(PRIVATE)junk", "trailing-matcher-text"),
-            ("qtype(A,TYPO)", "invalid-qtype"),
-            ("!qtype(TYPO)", "invalid-qtype"),
-        ] {
-            let mut diagnostics = Vec::new();
-            let config = parse_dae_config_with_detailed_diagnostics(&format!("dns {{\n routing {{\n request {{\n qname(PRIVATE) && {matcher} -> reject\n qtype('a,aaaa') -> reject\n qtype() -> reject\n }}\n }}\n}}"), &mut diagnostics).unwrap();
-            assert_eq!(config.dns.routing.request.rules.len(), 2, "{matcher}");
-            assert!(
-                matches!(&config.dns.routing.request.rules[0].conditions[0], honk_config::dns::DnsCond::Qtype { types, .. } if types == &[1,28])
-            );
-            assert!(
-                matches!(&config.dns.routing.request.rules[1].conditions[0], honk_config::dns::DnsCond::Qtype { types, .. } if types.is_empty())
-            );
-            let warning = diagnostics.iter().find(|d| d.code == code).unwrap();
-            assert_eq!(warning.setting.to_string(), "dns.routing.request.rules[1]");
-            assert_eq!(warning.line, Some(4));
-            assert!(!format!("{diagnostics:?}").contains("PRIVATE"));
-        }
-    }
-
-    #[test]
-    fn regex_character_class_is_not_a_nested_predicate() {
-        let mut diagnostics = Vec::new();
-        let config = parse_dae_config_with_detailed_diagnostics(
-            "dns {\n routing {\n request {\n qname(regex:[(]) && qtype(a) -> reject\n }\n }\n}",
-            &mut diagnostics,
-        )
-        .unwrap();
-        assert_eq!(config.dns.routing.request.rules.len(), 1);
-        let rule = &config.dns.routing.request.rules[0];
-        assert_eq!(rule.conditions.len(), 2);
-        assert!(!diagnostics.iter().any(|d| d.code == "invalid-dns-rule"));
-    }
-}
-
-mod dns_networks {
-    use honk_config::parser::parse_dae_config_with_detailed_diagnostics;
-
-    #[test]
-    fn dns_network_admission_rejects_whole_rule_and_reports_host_bits() {
-        let mut diagnostics = Vec::new();
-        let config = parse_dae_config_with_detailed_diagnostics("dns {\n routing {\n response {\n ip(192.0.2.1, PRIVATE_INVALID) -> reject\n ip(192.0.2.17/24, 2001:db8::1, 192.0.2.1) -> reject\n }\n }\n}", &mut diagnostics).unwrap();
-        assert_eq!(config.dns.routing.response.rules.len(), 1);
-        assert!(diagnostics.iter().any(|d| d.code == "invalid-dns-network"
-            && d.line == Some(4)
-            && d.setting.to_string() == "dns.routing.response.rules[1]"));
-        assert!(
-            diagnostics
-                .iter()
-                .any(|d| d.code == "dns-network-host-bits" && d.line == Some(5))
-        );
-        assert!(!format!("{diagnostics:?}").contains("PRIVATE_INVALID"));
-    }
-}
-
 mod empty_subgroups {
-    use honk_config::{
-        Config,
-        parser::{parse_dae_config_with_detailed_diagnostics, resolve_group_filters},
-    };
+    use honk_config::{Config, resolve_group_filters};
 
     #[test]
     fn structured_configs_keep_the_assets_block() {
-        let config = parse_dae_config_with_detailed_diagnostics(
-            "group {\n proxy { policy: min_moving_avg }\n}\nassets {\n route: proxy\n geodata {\n  auto_update: true\n  cron: '0 4 * * *'\n  checksum: false\n }\n subscription {\n  ua: 'clash.meta'\n  interval: 3600s\n  cache: false\n }\n}",
-            &mut Vec::new(),
-        )
-        .unwrap();
+        let json = serde_json::json!({
+            "outbounds": [{ "tag": "proxy", "type": "urltest" }],
+            "assets": {
+                "route": "proxy",
+                "geodata": { "auto_update": true, "cron": "0 4 * * *", "checksum": false },
+                "subscription": { "ua": "clash.meta", "interval": 3600, "cache": false }
+            }
+        })
+        .to_string();
+        let config =
+            Config::from_json_str_with_detailed_diagnostics(&json, &mut Vec::new()).unwrap();
         assert_eq!(config.assets.route, "proxy");
         assert!(config.assets.geodata.cron.is_some());
-        for restored in [
-            serde_json::from_str::<Config>(&serde_json::to_string(&config).unwrap()).unwrap(),
-            serde_yaml::from_str::<Config>(&serde_yaml::to_string(&config).unwrap()).unwrap(),
-            toml::from_str::<Config>(&toml::to_string(&config).unwrap()).unwrap(),
-        ] {
-            assert_eq!(restored.assets, config.assets);
-        }
+        let restored: Config =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(restored.assets, config.assets);
         assert!(serde_json::from_str::<Config>(r#"{"assets": {"routes": "direct"}}"#).is_err());
     }
 
     #[test]
     fn explicit_empty_contributions_survive_roundtrip_and_refresh() {
-        let mut diagnostics = Vec::new();
-        let config = parse_dae_config_with_detailed_diagnostics("node {\n edge: 'socks5://127.0.0.1:1080'\n}\nsubscription {\n paid: 'https://example.test/sub'\n}\ngroup {\n empty { filter: group() }\n blank { filter: }\n nested { filter: group(empty) }\n late { filter: subtag(paid) }\n sibling {\n filter: group()\n filter: name(edge)\n final: direct\n }\n}", &mut diagnostics).unwrap();
+        let mut node = honk_config::Node::from_share_link("socks5://127.0.0.1:1080").unwrap();
+        node.name = "edge".into();
+        node.id = node.derive_id();
+        let json = serde_json::json!({
+            "outbounds": [
+                serde_json::to_value(&node).unwrap(),
+                { "tag": "empty", "type": "selector", "filters": ["group()"] },
+                { "tag": "blank", "type": "selector", "filters": [""] },
+                { "tag": "nested", "type": "selector", "groups": ["empty"] },
+                { "tag": "late", "type": "selector", "filters": ["subtag(paid)"] },
+                { "tag": "sibling", "type": "selector", "filters": ["group()", "name(edge)"], "final": "direct" }
+            ],
+            "subscriptions": [{ "name": "paid", "url": "https://example.test/sub" }]
+        })
+        .to_string();
+        let config =
+            Config::from_json_str_with_detailed_diagnostics(&json, &mut Vec::new()).unwrap();
         assert!(config.groups[..4].iter().all(|g| g.nodes.is_empty()));
         assert_eq!(config.groups[4].nodes, [config.nodes[0].id]);
         assert_eq!(config.groups[4].final_outbound.as_deref(), Some("direct"));
-        assert_eq!(
-            diagnostics
-                .iter()
-                .filter(|d| d.code == "empty-subgroup")
-                .count(),
-            2
-        );
         assert_eq!(config.groups[0].filters, ["group()"]);
-        for mut restored in [
-            serde_json::from_str::<Config>(&serde_json::to_string(&config).unwrap()).unwrap(),
-            serde_yaml::from_str::<Config>(&serde_yaml::to_string(&config).unwrap()).unwrap(),
-            toml::from_str::<Config>(&toml::to_string(&config).unwrap()).unwrap(),
-        ] {
-            restored.nodes[0].subscription_id = Some(restored.subscriptions[0].id);
-            resolve_group_filters(
-                &mut restored.groups,
-                &restored.nodes,
-                &restored.subscriptions,
-            );
-            assert!(restored.groups[..3].iter().all(|g| g.nodes.is_empty()));
-            assert_eq!(restored.groups[2].groups, ["empty"]);
-            assert_eq!(restored.groups[3].nodes, [restored.nodes[0].id]);
-            restored.nodes[0].subscription_id = None;
-            resolve_group_filters(
-                &mut restored.groups,
-                &restored.nodes,
-                &restored.subscriptions,
-            );
-            assert!(restored.groups[..4].iter().all(|g| g.nodes.is_empty()));
-            assert_eq!(restored.groups[4].nodes, [restored.nodes[0].id]);
-        }
+        let mut restored: Config =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        restored.nodes[0].subscription_id = Some(restored.subscriptions[0].id);
+        resolve_group_filters(
+            &mut restored.groups,
+            &restored.nodes,
+            &restored.subscriptions,
+        );
+        assert!(restored.groups[..3].iter().all(|g| g.nodes.is_empty()));
+        assert_eq!(restored.groups[2].groups, ["empty"]);
+        assert_eq!(restored.groups[3].nodes, [restored.nodes[0].id]);
+        restored.nodes[0].subscription_id = None;
+        resolve_group_filters(
+            &mut restored.groups,
+            &restored.nodes,
+            &restored.subscriptions,
+        );
+        assert!(restored.groups[..4].iter().all(|g| g.nodes.is_empty()));
+        assert_eq!(restored.groups[4].nodes, [restored.nodes[0].id]);
     }
 }
 
 mod check_targets {
-    use honk_config::{Config, parser::parse_dae_config_with_detailed_diagnostics};
+    use honk_config::Config;
 
     #[test]
     fn route_dns_authority_survives_configuration_round_trips() {
         let defaults = ["dns.google:53", "8.8.8.8", "2001:4860:4860::8888"];
         let cases = [
-            ("global { }".to_owned(), serde_json::json!({}), None),
+            (serde_json::json!({}), None),
             (
-                format!("global {{\n udp_check_dns: {}\n}}", defaults.join(", ")),
                 serde_json::json!({"udp_check_dns": defaults}),
                 Some(serde_json::json!(defaults)),
             ),
         ];
-        for (dae, structured, expected) in cases {
-            let dae = parse_dae_config_with_detailed_diagnostics(&dae, &mut Vec::new()).unwrap();
+        for (structured, expected) in cases {
             let structured = serde_json::json!({"global": structured}).to_string();
-            for config in [dae, Config::from_json_str(&structured).unwrap()] {
-                let saved = serde_json::to_value(&config).unwrap();
-                assert_eq!(saved["global"].get("udp_check_dns"), expected.as_ref());
-                assert_eq!(
-                    Config::from_json_str(&saved.to_string()).unwrap().global,
-                    config.global
-                );
-            }
+            let config = Config::from_json_str(&structured).unwrap();
+            let saved = serde_json::to_value(&config).unwrap();
+            assert_eq!(saved["global"].get("udp_check_dns"), expected.as_ref());
+            assert_eq!(
+                Config::from_json_str(&saved.to_string()).unwrap().global,
+                config.global
+            );
         }
         let empty = Config::from_json_str(r#"{"global":{"udp_check_dns":[]}}"#).unwrap();
         assert_eq!(
@@ -193,7 +99,7 @@ mod check_targets {
     }
 
     #[test]
-    fn malformed_udp_dns_targets_fail_located_admission() {
+    fn malformed_udp_dns_targets_fail_validation() {
         for value in [
             "[::1",
             "[::1]junk",
@@ -206,19 +112,13 @@ mod check_targets {
             let mut config = Config::default();
             config.global.udp_check_dns = Some(vec![value.into()]);
             assert!(config.validate().is_err(), "{value}");
-            let mut diagnostics = Vec::new();
-            let error = parse_dae_config_with_detailed_diagnostics(
-                &format!("global {{\n udp_check_dns: {value}\n}}"),
-                &mut diagnostics,
-            )
-            .unwrap_err();
+            let error = config.validate_detailed().unwrap_err();
             assert_eq!(error.diagnostic.code, "invalid-dns-check-target");
             assert_eq!(
                 error.diagnostic.setting.to_string(),
                 "global.udp_check_dns[1]"
             );
-            assert_eq!(error.diagnostic.line, Some(2));
-            assert!(!format!("{diagnostics:?}{error:?}").contains("PRIVATE"));
+            assert!(!format!("{error:?}").contains("PRIVATE"));
         }
     }
 
@@ -348,7 +248,7 @@ mod node_collection_admission {
     }
 
     #[test]
-    fn incompatible_vless_fields_report_once_without_changing_node_identity() {
+    fn incompatible_vless_fields_are_rejected_on_non_vless_nodes() {
         use honk_config::diagnostic::{DiagnosticSources, SettingPath};
         use honk_config::node::NodeSeed;
         use serde::de::DeserializeSeed as _;
@@ -356,17 +256,23 @@ mod node_collection_admission {
 
         let canonical = canonical_socks5_node();
         let base = serde_json::to_value(&canonical).unwrap();
-        for (fields, expected) in [
-            (json!({}), vec![]),
-            (json!({"packet_encoding": null, "multiplex": null}), vec![]),
-            (
-                json!({"packet_encoding": "auto", "multiplex": {"protocol": "off"}}),
-                vec![],
-            ),
-            (
-                json!({"packet_encoding": "xudp", "multiplex": {"protocol": "xray", "tcp": 8}, "tls": true}),
-                vec!["multiplex", "packet_encoding", "tls"],
-            ),
+
+        let mut diagnostics = Vec::new();
+        let node = NodeSeed {
+            diagnostics: &mut diagnostics,
+            source: DiagnosticSources::new(None).root(),
+            setting: SettingPath::new("outbounds").index(1),
+        }
+        .deserialize(base.clone())
+        .unwrap();
+        assert_eq!(node.id, canonical.id);
+        assert_eq!(node.outbound, canonical.outbound);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+        for fields in [
+            json!({"packet_encoding": null, "multiplex": null}),
+            json!({"packet_encoding": "auto", "multiplex": {"protocol": "off"}}),
+            json!({"packet_encoding": "xudp", "multiplex": {"protocol": "xray", "tcp": 8}, "flow": "xtls-rprx-vision"}),
         ] {
             let mut input = base.clone();
             input
@@ -374,71 +280,44 @@ mod node_collection_admission {
                 .unwrap()
                 .extend(fields.as_object().unwrap().clone());
             let mut diagnostics = Vec::new();
-            let node = NodeSeed {
+            let result = NodeSeed {
                 diagnostics: &mut diagnostics,
                 source: DiagnosticSources::new(None).root(),
-                setting: SettingPath::new("nodes").index(1),
+                setting: SettingPath::new("outbounds").index(1),
             }
-            .deserialize(input)
-            .unwrap();
-            assert_eq!(node.id, canonical.id);
-            assert_eq!(node.outbound, canonical.outbound);
-            if expected.is_empty() {
-                assert!(diagnostics.is_empty(), "{diagnostics:?}");
-            } else {
-                assert_eq!(diagnostics.len(), 1);
-                let diagnostic = &diagnostics[0];
-                assert_eq!(diagnostic.code, "incompatible-node-fields");
-                assert_eq!(diagnostic.setting.to_string(), "nodes[1]");
-                assert!(!diagnostic.terminal);
-                let SafeValue::Fields(mut fields) = diagnostic.value.clone() else {
-                    panic!("discarded fields must be safe schema names");
-                };
-                fields.sort_unstable();
-                assert_eq!(fields, expected);
-            }
+            .deserialize(input);
+            assert!(result.is_err(), "{fields}");
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
         }
     }
 
     #[test]
-    fn incompatible_quic_mtu_discovery_fields_warn_only_for_present_claims() {
+    fn incompatible_quic_mtu_discovery_fields_are_rejected() {
         use honk_config::diagnostic::{DiagnosticSources, SettingPath};
         use honk_config::node::NodeSeed;
         use serde::de::DeserializeSeed as _;
         use serde_json::json;
 
-        let old = "hy2_disable_mtu_discovery";
-        let shared = "quic_disable_mtu_discovery";
-        for (link, fields) in [
-            (
-                "tuic://00000000-0000-4000-8000-000000000001:p@h:443",
-                vec![old],
-            ),
-            ("socks5://h:1080", vec![old, shared]),
+        let hy2_only = "hop_interval";
+        let quic_shared = "disable_mtu_discovery";
+        for link in [
+            "tuic://00000000-0000-4000-8000-000000000001:p@h:443",
+            "socks5://h:1080",
         ] {
             let node = Node::from_share_link(link).unwrap();
-            for claim in [Some(false), None] {
+            for claim in [Some(json!(false)), None] {
                 let mut input = serde_json::to_value(&node).unwrap();
-                input[old] = json!(claim);
-                input[shared] = json!(claim);
+                input[hy2_only] = claim.as_ref().map(|_| json!(10)).unwrap_or(json!(null));
+                input[quic_shared] = claim.clone().unwrap_or(json!(null));
                 let mut diagnostics = Vec::new();
-                let restored = NodeSeed {
+                let result = NodeSeed {
                     diagnostics: &mut diagnostics,
                     source: DiagnosticSources::new(None).root(),
-                    setting: SettingPath::new("nodes").index(1),
+                    setting: SettingPath::new("outbounds").index(1),
                 }
-                .deserialize(input)
-                .unwrap();
-                assert_eq!(restored, node);
-                if claim.is_some() {
-                    let [warning] = diagnostics.as_slice() else {
-                        panic!("{diagnostics:?}")
-                    };
-                    assert_eq!(warning.code, "incompatible-node-fields");
-                    assert_eq!(warning.value, SafeValue::Fields(fields.clone()));
-                } else {
-                    assert!(diagnostics.is_empty());
-                }
+                .deserialize(input);
+                assert!(result.is_err(), "{link} claim={claim:?}");
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
             }
         }
     }
@@ -468,41 +347,33 @@ mod node_collection_admission {
                 };
                 vless.network = network.map(str::to_owned);
                 assert!(node.validate().is_err(), "{tcp:?}, {udp:?}, {network:?}");
-                for rejected in [
+                assert!(
                     serde_json::from_str::<Node>(&serde_json::to_string(&node).unwrap()).is_err(),
-                    serde_yaml::from_str::<Node>(&serde_yaml::to_string(&node).unwrap()).is_err(),
-                    toml::from_str::<Node>(&toml::to_string(&node).unwrap()).is_err(),
-                ] {
-                    assert!(rejected, "{tcp:?}, {udp:?}, {network:?}");
-                }
+                    "{tcp:?}, {udp:?}, {network:?}"
+                );
 
                 let config = config_with_node(node);
                 let error = config.validate_detailed().unwrap_err();
                 assert_eq!(error.diagnostic.setting.to_string(), "nodes[1].multiplex");
-                for (extension, text) in [
-                    ("json", serde_json::to_string(&config).unwrap()),
-                    ("yaml", serde_yaml::to_string(&config).unwrap()),
-                    ("toml", toml::to_string(&config).unwrap()),
-                ] {
-                    let file = tempfile::Builder::new()
-                        .suffix(&format!(".{extension}"))
-                        .tempfile()
-                        .unwrap();
-                    std::fs::write(file.path(), text).unwrap();
-                    let mut diagnostics = Vec::new();
-                    let error = Config::from_file_with_detailed_diagnostics(
-                        file.path().to_str().unwrap(),
-                        &mut diagnostics,
-                    )
-                    .unwrap_err();
-                    assert_eq!(error.diagnostic.code, "invalid-config-value");
-                    assert_eq!(error.diagnostic.setting.to_string(), "nodes[1].multiplex");
-                    assert_eq!(error.diagnostic.entry_index, Some(1));
-                    assert_eq!(error.diagnostic.severity, Severity::Error);
-                    assert!(error.diagnostic.terminal);
-                    assert_eq!(diagnostics.iter().filter(|d| d.terminal).count(), 1);
-                    assert!(diagnostics.iter().all(|d| d.severity == Severity::Error));
-                }
+                let text = serde_json::to_string(&config).unwrap();
+                let file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
+                std::fs::write(file.path(), text).unwrap();
+                let mut diagnostics = Vec::new();
+                let error = Config::from_file_with_detailed_diagnostics(
+                    file.path().to_str().unwrap(),
+                    &mut diagnostics,
+                )
+                .unwrap_err();
+                assert_eq!(error.diagnostic.code, "invalid-config-value");
+                assert_eq!(
+                    error.diagnostic.setting.to_string(),
+                    "outbounds[1].multiplex"
+                );
+                assert_eq!(error.diagnostic.entry_index, Some(1));
+                assert_eq!(error.diagnostic.severity, Severity::Error);
+                assert!(error.diagnostic.terminal);
+                assert_eq!(diagnostics.iter().filter(|d| d.terminal).count(), 1);
+                assert!(diagnostics.iter().all(|d| d.severity == Severity::Error));
             }
         }
     }
@@ -514,13 +385,12 @@ mod node_collection_admission {
         for protocol in ["trojan", "vmess"] {
             for enabled in [false, true] {
                 let base: Node = serde_json::from_value(json!({
-                    "name": "endpoint",
-                    "protocol": protocol,
-                    "address": "192.0.2.10:443",
-                    "host": "192.0.2.10",
-                    "port": 443,
+                    "tag": "endpoint",
+                    "type": protocol,
+                    "server": "192.0.2.10",
+                    "server_port": 443,
                     "password": "00000000-0000-0000-0000-000000000001",
-                    "tls": enabled,
+                    "tls": { "enabled": enabled },
                 }))
                 .unwrap();
                 for (key, short_id, spider_x, valid) in [
@@ -541,23 +411,32 @@ mod node_collection_admission {
                     tls.reality_spider_x = spider_x.map(str::to_owned);
                     node.id = node.derive_id();
                     let config = config_with_node(node);
+                    let mut wire = serde_json::to_value(&config).unwrap();
+                    if !valid
+                        && let Some(reality) =
+                            wire["outbounds"][0]["tls"]["reality"].as_object_mut()
+                    {
+                        reality.insert("enabled".into(), json!(true));
+                    }
                     let mut diagnostics = Vec::new();
                     let loaded = Config::from_json_str_with_detailed_diagnostics(
-                        &serde_json::to_string(&config).unwrap(),
+                        &wire.to_string(),
                         &mut diagnostics,
                     );
                     if valid {
                         config.validate().unwrap();
                         loaded.unwrap().validate().unwrap();
                     } else {
-                        for error in [config.validate_detailed().unwrap_err(), loaded.unwrap_err()]
-                        {
+                        for (error, expected_setting) in [
+                            (
+                                config.validate_detailed().unwrap_err(),
+                                "nodes[1].reality_public_key",
+                            ),
+                            (loaded.unwrap_err(), "outbounds[1].reality_public_key"),
+                        ] {
                             assert_eq!(error.category, ErrorCategory::Validation);
                             assert_eq!(error.diagnostic.code, "invalid-config-value");
-                            assert_eq!(
-                                error.diagnostic.setting.to_string(),
-                                "nodes[1].reality_public_key"
-                            );
+                            assert_eq!(error.diagnostic.setting.to_string(), expected_setting);
                             assert_eq!(error.diagnostic.entry_index, Some(1));
                             assert!(error.diagnostic.terminal);
                         }
@@ -722,22 +601,22 @@ mod share_link_security {
 }
 
 mod native_api {
-    use honk_config::{Config, parser::parse_dae_config_with_detailed_diagnostics};
+    use honk_config::Config;
 
     #[test]
     fn removed_destination_settings_warn_and_are_not_serialized() {
         let mut diagnostics = Vec::new();
-        let config = parse_dae_config_with_detailed_diagnostics(
-            "experimental {\n native_api {\n probe_allowed_cidrs: PRIVATE\n probe_allowed_ports: 0, 65536, invalid\n }\n}",
+        let config = Config::from_json_str_with_detailed_diagnostics(
+            r#"{"experimental":{"native_api":{"probe_allowed_cidrs":"PRIVATE","probe_allowed_ports":[0,65536]}}}"#,
             &mut diagnostics,
         )
         .unwrap();
         config.validate_detailed().unwrap();
         assert_eq!(config.experimental.native_api, Default::default());
         assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
-        for (notice, line, key) in [
-            (&diagnostics[0], 3, "probe_allowed_cidrs"),
-            (&diagnostics[1], 4, "probe_allowed_ports"),
+        for (notice, key) in [
+            (&diagnostics[0], "probe_allowed_cidrs"),
+            (&diagnostics[1], "probe_allowed_ports"),
         ] {
             assert_eq!(notice.code, "legacy-config-warning");
             assert_eq!(
@@ -745,7 +624,6 @@ mod native_api {
                 format!("experimental.native_api.{key}")
             );
             assert_eq!(notice.severity, honk_config::diagnostic::Severity::Warning);
-            assert_eq!(notice.line, Some(line));
             assert!(
                 notice.message.contains("removed") && notice.message.contains("can be deleted")
             );
@@ -755,40 +633,12 @@ mod native_api {
     }
 
     #[test]
-    fn native_api_security_syntax_never_falls_back() {
-        for input in [
-            "secrett: PRIVATE",
-            "enabled: maybe",
-            "allow_anonymous_loopback: maybe",
-            "record_flows: maybe",
-            "record_logs: maybe",
-            "record_dns_log: maybe",
-            "secret { value: PRIVATE }",
-            "unknown { secret: PRIVATE }",
-            "allowed_hosts: 'localhost', ''",
-            "allow_origins: 'http://localhost',",
-            "allow_origins: 'http://localhost,http://example.test'",
-            "allowed_hosts: ['localhost']",
-        ] {
-            let mut diagnostics = Vec::new();
-            let error = parse_dae_config_with_detailed_diagnostics(
-                &format!("experimental {{\n native_api {{\n {input}\n }}\n}}"),
-                &mut diagnostics,
-            )
-            .unwrap_err();
-            assert_eq!(error.diagnostic.line, Some(3), "{input}");
-            assert!(
-                error
-                    .diagnostic
-                    .setting
-                    .to_string()
-                    .starts_with("experimental.native_api")
-            );
-            assert!(!format!("{error:?}{diagnostics:?}").contains("PRIVATE"));
-        }
-        let config = parse_dae_config_with_detailed_diagnostics(
-            "experimental {\n native_api {\n allow_origins: 'http://localhost:3000', 'https://panel.example'\n allowed_hosts: 'panel.example', '[::1]:9080'\n }\n}", &mut Vec::new()
-        ).unwrap();
+    fn native_api_security_syntax_checks_json() {
+        let config = Config::from_json_str_with_detailed_diagnostics(
+            r#"{"experimental":{"native_api":{"allow_origins":["http://localhost:3000","https://panel.example"],"allowed_hosts":["panel.example","[::1]:9080"]}}}"#,
+            &mut Vec::new(),
+        )
+        .unwrap();
         assert_eq!(
             config.experimental.native_api.allow_origins,
             ["http://localhost:3000", "https://panel.example"]
@@ -870,7 +720,7 @@ mod native_api {
             ("missing", false),
         ] {
             let config: Config = serde_json::from_value(serde_json::json!({
-                "groups": [{"name": "proxy"}],
+                "outbounds": [{"tag": "proxy", "type": "selector"}],
                 "experimental": {"native_api": {"geodata_download_detour": detour}},
             }))
             .unwrap();
@@ -887,9 +737,11 @@ mod native_api {
                 }
             }
         }
-        let config = parse_dae_config_with_detailed_diagnostics(
-            "experimental { native_api {\n geosite_download_url: 'https://example.test/site?token=PRIVATE'\n geoip_download_url: 'http://[::1]:8080/ip'\n } }", &mut Vec::new(),
-        ).unwrap();
+        let config = Config::from_json_str_with_detailed_diagnostics(
+            r#"{"experimental":{"native_api":{"geosite_download_url":"https://example.test/site?token=PRIVATE","geoip_download_url":"http://[::1]:8080/ip"}}}"#,
+            &mut Vec::new(),
+        )
+        .unwrap();
         config.validate_detailed().unwrap();
         assert_eq!(
             config.experimental.native_api.geosite_download_url,
@@ -899,8 +751,8 @@ mod native_api {
             config.experimental.native_api.geoip_download_url,
             "http://[::1]:8080/ip"
         );
-        let config = parse_dae_config_with_detailed_diagnostics(
-            "experimental { native_api {\n geodata_download_detour: 'routing'\n } }",
+        let config = Config::from_json_str_with_detailed_diagnostics(
+            r#"{"experimental":{"native_api":{"geodata_download_detour":"routing"}}}"#,
             &mut Vec::new(),
         )
         .unwrap();
@@ -912,34 +764,13 @@ mod native_api {
 }
 
 mod routing_marks {
-    use honk_config::{Config, parser::parse_dae_config_with_detailed_diagnostics};
-
-    #[test]
-    fn invalid_direct_marks_cannot_escape_file_loader_admission() {
-        let dir = tempfile::tempdir().unwrap();
-        for statement in [
-            "dport(443) -> direct(mark: 4294967296)",
-            "dport(443) -> direct(mark: 0x40000000)",
-            "fallback: direct(mark: PRIVATE)",
-        ] {
-            let path = dir.path().join("config.dae");
-            std::fs::write(&path, format!("routing {{\n {statement}\n}}")).unwrap();
-            let mut diagnostics = Vec::new();
-            let error = Config::from_file_with_detailed_diagnostics(
-                path.to_str().unwrap(),
-                &mut diagnostics,
-            )
-            .unwrap_err();
-            assert_eq!(error.diagnostic.code, "invalid-routing-mark");
-            assert!(!format!("{error:?}{diagnostics:?}").contains("PRIVATE"));
-        }
-    }
+    use honk_config::Config;
 
     #[test]
     fn reserved_marks_remain_invalid_after_structured_loading() {
         let dir = tempfile::tempdir().unwrap();
-        let mut config = parse_dae_config_with_detailed_diagnostics(
-            "routing { dport(443) -> direct(mark: 512) }",
+        let mut config = Config::from_json_str_with_detailed_diagnostics(
+            r#"{"route":{"rules":[{"name":"r1","port":["443"],"outbound":"direct","mark":512}]}}"#,
             &mut Vec::new(),
         )
         .unwrap();
@@ -954,32 +785,22 @@ mod routing_marks {
                 config.routing.rules[0].mark = value("routing.rules[1].mark");
                 config.global.so_mark_from_dae = value("global.so_mark_from_dae");
                 config.routing.default_mark = value("routing.fallback");
-                for (extension, body) in [
-                    ("json", serde_json::to_string(&config).unwrap()),
-                    ("yaml", serde_yaml::to_string(&config).unwrap()),
-                    ("toml", toml::to_string(&config).unwrap()),
-                ] {
-                    let path = dir.path().join(format!("config.{extension}"));
-                    std::fs::write(&path, body).unwrap();
-                    let restored = Config::from_file(path.to_str().unwrap()).unwrap();
-                    let error = restored.validate_detailed().unwrap_err();
-                    assert_eq!(error.diagnostic.setting.to_string(), setting);
-                    assert_eq!(error.diagnostic.code, "invalid-config-value");
-                }
+                let body = serde_json::to_string(&config).unwrap();
+                let path = dir.path().join("config.json");
+                std::fs::write(&path, body).unwrap();
+                let restored = Config::from_file(path.to_str().unwrap()).unwrap();
+                let error = restored.validate_detailed().unwrap_err();
+                assert_eq!(error.diagnostic.setting.to_string(), setting);
+                assert_eq!(error.diagnostic.code, "invalid-config-value");
             }
         }
     }
 
     #[test]
-    fn global_marks_keep_hex_first_lexing_and_zero_effective_default() {
-        for (value, raw, effective) in [
-            ("0", 0, 0x100),
-            ("10", 16, 16),
-            ("0x200", 512, 512),
-            ("zz", 0, 0x100),
-        ] {
-            let config = parse_dae_config_with_detailed_diagnostics(
-                &format!("global {{ so_mark_from_dae: {value} }}"),
+    fn global_marks_keep_effective_default() {
+        for (raw, effective) in [(0u32, 0x100u32), (16, 16), (512, 512)] {
+            let config = Config::from_json_str_with_detailed_diagnostics(
+                &format!(r#"{{"global":{{"so_mark_from_dae":{raw}}}}}"#),
                 &mut Vec::new(),
             )
             .unwrap();
@@ -991,7 +812,7 @@ mod routing_marks {
 
 #[test]
 fn subscription_download_detour_names_direct_routing_or_a_group() {
-    use honk_config::{Config, parser::parse_dae_config_with_detailed_diagnostics};
+    use honk_config::Config;
     for (detour, valid) in [
         ("", true),
         ("direct", true),
@@ -1000,7 +821,7 @@ fn subscription_download_detour_names_direct_routing_or_a_group() {
         ("missing", false),
     ] {
         let config: Config = serde_json::from_value(serde_json::json!({
-            "groups": [{"name": "proxy"}],
+            "outbounds": [{"tag": "proxy", "type": "selector"}],
             "subscriptions": [{"name": "sub", "url": "https://example.test/sub", "download_detour": detour}],
         }))
         .unwrap();
@@ -1017,8 +838,8 @@ fn subscription_download_detour_names_direct_routing_or_a_group() {
             }
         }
     }
-    let config = parse_dae_config_with_detailed_diagnostics(
-        "subscription {\n own: {\n url: 'https://example.test/sub'\n download_detour: direct\n }\n other: 'https://example.test/other'\n}",
+    let config = Config::from_json_str_with_detailed_diagnostics(
+        r#"{"subscriptions":[{"name":"own","url":"https://example.test/sub","download_detour":"direct"},{"name":"other","url":"https://example.test/other"}]}"#,
         &mut Vec::new(),
     )
     .unwrap();
@@ -1031,12 +852,14 @@ fn subscription_download_detour_names_direct_routing_or_a_group() {
 
 #[test]
 fn subscription_entry_route_is_validated_as_download_detour() {
-    use honk_config::parser::parse_dae_config_with_detailed_diagnostics;
+    use honk_config::Config;
     let parse = |route: &str| {
-        parse_dae_config_with_detailed_diagnostics(
-            &format!(
-                "group {{\n proxy {{ policy: min_moving_avg }}\n}}\nsubscription {{\n own: 'https://example.test/sub' {{ route: {route} }}\n}}"
-            ),
+        Config::from_json_str_with_detailed_diagnostics(
+            &serde_json::json!({
+                "outbounds": [{ "tag": "proxy", "type": "urltest" }],
+                "subscriptions": [{ "name": "own", "url": "https://example.test/sub", "download_detour": route }]
+            })
+            .to_string(),
             &mut Vec::new(),
         )
         .unwrap()

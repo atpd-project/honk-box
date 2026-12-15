@@ -1,11 +1,8 @@
 mod diagnostics;
 mod overlong;
 mod seed;
-pub(crate) use seed::CONFIG_FIELDS;
 pub use seed::ConfigSeed;
 use seed::RawConfigSeed;
-
-use std::ops::Range;
 
 use crate::diagnostic::{
     DetailedDiagnostic, DiagnosticSources, SettingPath, SourceRef, finish_attempt,
@@ -38,30 +35,97 @@ pub const BLOCK_NODE_ID: uuid::Uuid = uuid::Uuid::from_u128(0x00000000_0000_4000
 pub const PRECONNECT_NODE_COUNT_AUTO: usize = usize::MAX;
 
 /// Main honk configuration.
-#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Config {
-    #[serde(default)]
     pub global: GlobalConfig,
-    #[serde(default)]
     pub dns: DnsConfig,
-    #[serde(default)]
     pub routing: RoutingConfig,
-    #[serde(default)]
     pub nodes: Vec<Node>,
-    #[serde(default)]
     pub groups: Vec<Group>,
-    #[serde(default)]
     pub subscriptions: Vec<Subscription>,
-    #[serde(default)]
     pub experimental: ExperimentalConfig,
-    #[serde(default)]
     pub assets: crate::assets::AssetsConfig,
-    #[serde(default)]
     pub tailscales: Vec<TailscaleConfig>,
-    #[serde(default)]
     pub inbounds: Vec<crate::inbound::InboundConfig>,
-    #[serde(default)]
     pub endpoints: Vec<crate::endpoint::EndpointConfig>,
+}
+
+#[derive(Serialize)]
+struct WireLog<'a> {
+    level: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    output: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WireOutboundItem<'a> {
+    Node(&'a Node),
+    Group(&'a Group),
+}
+
+#[derive(Serialize)]
+struct WireTailscaleEndpoint<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(flatten)]
+    tailscale: &'a TailscaleConfig,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WireEndpointItem<'a> {
+    Endpoint(&'a crate::endpoint::EndpointConfig),
+    Tailscale(WireTailscaleEndpoint<'a>),
+}
+
+impl Serialize for Config {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct WireConfig<'a> {
+            log: WireLog<'a>,
+            global: &'a GlobalConfig,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            inbounds: &'a Vec<crate::inbound::InboundConfig>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            outbounds: Vec<WireOutboundItem<'a>>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            endpoints: Vec<WireEndpointItem<'a>>,
+            route: &'a RoutingConfig,
+            dns: &'a DnsConfig,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            subscriptions: &'a Vec<Subscription>,
+            assets: &'a crate::assets::AssetsConfig,
+            experimental: &'a ExperimentalConfig,
+        }
+        let mut outbounds = Vec::with_capacity(self.nodes.len() + self.groups.len());
+        outbounds.extend(self.nodes.iter().map(WireOutboundItem::Node));
+        outbounds.extend(self.groups.iter().map(WireOutboundItem::Group));
+        let mut endpoints = Vec::with_capacity(self.endpoints.len() + self.tailscales.len());
+        endpoints.extend(self.endpoints.iter().map(WireEndpointItem::Endpoint));
+        endpoints.extend(self.tailscales.iter().map(|ts| {
+            WireEndpointItem::Tailscale(WireTailscaleEndpoint {
+                kind: "tailscale",
+                tailscale: ts,
+            })
+        }));
+        WireConfig {
+            log: WireLog {
+                level: &self.global.log_level,
+                output: &self.global.log_file,
+            },
+            global: &self.global,
+            inbounds: &self.inbounds,
+            outbounds,
+            endpoints,
+            route: &self.routing,
+            dns: &self.dns,
+            subscriptions: &self.subscriptions,
+            assets: &self.assets,
+            experimental: &self.experimental,
+        }
+        .serialize(serializer)
+    }
 }
 
 /// Global configuration matching dae `global { ... }` section.
@@ -372,7 +436,7 @@ fn interface_host_cidrs(iface: &str, default_interface: Option<&str>) -> Vec<Str
     #[cfg(not(unix))]
     {
         let _ = iface;
-        Vec::new()
+        return Vec::new();
     }
     #[cfg(unix)]
     {
@@ -839,26 +903,26 @@ impl Config {
         finish_attempt(result, diagnostics)
     }
 
-    /// Load a bounded dae candidate, retaining the exact consumed source bytes.
+    /// Load a bounded JSON candidate, retaining the exact consumed source bytes.
     /// Overlay paths must already be authorized by the caller.
-    pub fn from_dae_file_with_sources(
+    pub fn from_json_file_with_sources(
         path: &std::path::Path,
         overlay: &std::collections::HashMap<std::path::PathBuf, std::sync::Arc<str>>,
-        limits: crate::parser::SourceLimits,
+        limits: crate::sources::SourceLimits,
         diagnostics: &mut Vec<DetailedDiagnostic>,
-    ) -> Result<crate::parser::LoadedConfig, DetailedConfigError> {
-        crate::parser::load_dae_sources(path, overlay, limits, diagnostics)
+    ) -> Result<crate::sources::LoadedConfig, DetailedConfigError> {
+        crate::sources::load_json_sources(path, overlay, limits, diagnostics)
     }
 
-    /// Load a dae tree held entirely in memory; see
-    /// [`load_dae_sources_in_memory`](crate::parser::load_dae_sources_in_memory).
-    pub fn from_dae_sources_in_memory(
+    /// Load a JSON config tree held entirely in memory; see
+    /// [`load_json_sources_in_memory`](crate::sources::load_json_sources_in_memory).
+    pub fn from_json_sources_in_memory(
         path: &std::path::Path,
         sources: &std::collections::HashMap<std::path::PathBuf, std::sync::Arc<str>>,
-        limits: crate::parser::SourceLimits,
+        limits: crate::sources::SourceLimits,
         diagnostics: &mut Vec<DetailedDiagnostic>,
-    ) -> Result<crate::parser::LoadedConfig, DetailedConfigError> {
-        crate::parser::load_dae_sources_in_memory(path, sources, limits, diagnostics)
+    ) -> Result<crate::sources::LoadedConfig, DetailedConfigError> {
+        crate::sources::load_json_sources_in_memory(path, sources, limits, diagnostics)
     }
 
     fn load_file_attempt(
@@ -873,79 +937,23 @@ impl Config {
             .extension()
             .and_then(|ext| ext.to_str())
             .map(str::to_ascii_lowercase);
-        let start = diagnostics.len();
-        let formats: &[ConfigFormat] = match ext.as_deref() {
-            Some("json") => &[ConfigFormat::Json, ConfigFormat::Toml, ConfigFormat::Yaml],
-            Some("yaml" | "yml") => &[ConfigFormat::Yaml, ConfigFormat::Toml, ConfigFormat::Json],
-            Some("toml") => &[ConfigFormat::Toml, ConfigFormat::Yaml, ConfigFormat::Json],
-            _ => {
-                let mut semantic = false;
-                let result = crate::parser::parse_dae_config_file_attempt(
-                    path,
-                    Some(content.clone()),
-                    diagnostics,
-                    &mut semantic,
-                );
-                match result {
-                    Ok(config) => return Ok(config),
-                    Err(error) => {
-                        let stop = matches!(
-                            error.category,
-                            ErrorCategory::Include | ErrorCategory::UnsupportedPolicy
-                        );
-                        let mut error = error;
-                        // File-mode legacy callers historically received the last Parse error.
-                        if !stop && semantic {
-                            error.category = ErrorCategory::Parse;
-                        }
-                        if stop || semantic {
-                            return Err(error);
-                        }
-                        let mut diagnostic = *error.diagnostic;
-                        diagnostic.terminal = false;
-                        diagnostics.push(diagnostic);
-                    }
-                }
-                &[ConfigFormat::Toml, ConfigFormat::Yaml, ConfigFormat::Json]
-            }
-        };
-        for (index, format) in formats.iter().enumerate() {
-            let attempt_start = diagnostics.len();
-            let source = DiagnosticSources::new(Some(path.into())).root();
-            match parse_structured(&content, *format, diagnostics, source.clone()) {
-                Ok(mut config) => {
-                    diagnostics.drain(start..attempt_start);
-                    config.derive_physical_node_ids(&source)?;
-                    return Ok(config);
-                }
-                Err(error) => {
-                    if index + 1 == formats.len() {
-                        if error.diagnostic.entry_index.is_none()
-                            && let Some(cause_index) =
-                                diagnostics[start..].iter().position(|diagnostic| {
-                                    diagnostic.severity == crate::diagnostic::Severity::Error
-                                        && diagnostic.entry_index.is_some()
-                                })
-                        {
-                            let mut cause = diagnostics.remove(start + cause_index);
-                            cause.terminal = true;
-                            let mut last_attempt = *error.diagnostic;
-                            last_attempt.terminal = false;
-                            diagnostics.push(last_attempt);
-                            return Err(DetailedConfigError {
-                                category: error.category,
-                                diagnostic: Box::new(cause),
-                            });
-                        }
-                        return Err(error);
-                    }
-                    let mut diagnostic = *error.diagnostic;
-                    diagnostic.terminal = false;
-                    diagnostics.push(diagnostic);
-                }
-            }
+        if ext.as_deref() == Some("dae") {
+            return Err(DetailedConfigError::new(
+                ErrorCategory::Parse,
+                "unsupported-config-format",
+                source,
+                SettingPath::new("config"),
+                "legacy .dae configuration format was removed; use JSON configuration",
+            ));
         }
-        unreachable!("format list is nonempty")
+        let mut config = parse_json_str_detailed(&content, diagnostics, source.clone())?;
+        config.derive_physical_node_ids(&source)?;
+        crate::group_filter::resolve_programmatic_groups(
+            &mut config.groups,
+            &config.nodes,
+            &config.subscriptions,
+        );
+        Ok(config)
     }
 
     pub fn to_file(&self, path: &str) -> Result<(), crate::ConfigError> {
@@ -954,19 +962,12 @@ impl Config {
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase);
 
-        let content = match ext.as_deref() {
-            Some("dae") => {
-                return Err(crate::ConfigError::Serialization(
-                    "refusing to rewrite .dae configuration: source formatting, comments, and includes cannot be preserved; edit the dae source directly or use .toml/.yaml/.json"
-                        .into(),
-                ));
-            }
-            Some("json") => self.to_json_string()?,
-            Some("yaml") | Some("yml") => serde_yaml::to_string(self)
-                .map_err(|e| crate::ConfigError::Serialization(e.to_string()))?,
-            _ => toml::to_string_pretty(self)
-                .map_err(|e| crate::ConfigError::Serialization(e.to_string()))?,
-        };
+        if ext.as_deref() == Some("dae") {
+            return Err(crate::ConfigError::Serialization(
+                "legacy .dae configuration format was removed; use .json".into(),
+            ));
+        }
+        let content = self.to_json_string()?;
         std::fs::write(path, content)?;
         Ok(())
     }
@@ -977,7 +978,7 @@ impl Config {
             .map_err(|e| crate::ConfigError::Serialization(e.to_string()))
     }
 
-    /// Parse a configuration from a JSON string.
+    /// Parse a configuration from a JSON string (canonical honk JSON or sing-box JSON).
     pub fn from_json_str(s: &str) -> Result<Self, crate::ConfigError> {
         let mut diagnostics = Vec::new();
         let result = Self::from_json_str_with_detailed_diagnostics(s, &mut diagnostics);
@@ -990,17 +991,26 @@ impl Config {
         diagnostics: &mut Vec<DetailedDiagnostic>,
     ) -> Result<Self, DetailedConfigError> {
         let source = DiagnosticSources::new(None).root();
-        let result = parse_structured(s, ConfigFormat::Json, diagnostics, source.clone()).and_then(
-            |mut config| {
+        let result =
+            parse_json_str_detailed(s, diagnostics, source.clone()).and_then(|mut config| {
                 config.derive_physical_node_ids(&source)?;
+                crate::group_filter::resolve_programmatic_groups(
+                    &mut config.groups,
+                    &config.nodes,
+                    &config.subscriptions,
+                );
                 Ok(config)
-            },
-        );
+            });
         finish_attempt(result, diagnostics)
     }
 
     /// Keep structured chain IDs as membership aliases until their hops bind.
     fn derive_physical_node_ids(&mut self, source: &SourceRef) -> Result<(), DetailedConfigError> {
+        for group in &mut self.groups {
+            if group.policy == crate::group::GroupPolicy::URLTest && !group.own.tolerance {
+                group.tolerance = self.global.check_tolerance_ms;
+            }
+        }
         for ts in &mut self.tailscales {
             ts.id = ts.derived_id();
         }
@@ -1158,6 +1168,7 @@ impl Config {
                 "client_subnet must be empty, auto, auto(IPv4), IPv4, or IPv4/prefix",
             ));
         }
+        self.dns.validate_upstream_options_detailed(source)?;
         self.dns.validate_upstream_references_detailed(source)?;
         self.dns.validate_node_host_rules_detailed(source)?;
         if self.global.check_interval_secs == 0 {
@@ -1166,6 +1177,24 @@ impl Config {
                 SettingPath::new("global").field("check_interval"),
                 "invalid-config-value",
                 "check_interval must be a positive duration",
+            ));
+        }
+        if let Err(msg) = crate::node::parse_tls_fragment_length(&self.global.tls_fragment_length) {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("global").field("tls_fragment_length"),
+                "invalid-config-value",
+                msg,
+            ));
+        }
+        if let Err(msg) =
+            crate::node::parse_tls_fragment_interval_ms(&self.global.tls_fragment_interval)
+        {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("global").field("tls_fragment_interval"),
+                "invalid-config-value",
+                msg,
             ));
         }
         if self.global.tproxy_mark != default_tproxy_mark() {
@@ -1831,24 +1860,15 @@ impl Config {
         Ok(())
     }
 }
-#[derive(Clone, Copy)]
-enum ConfigFormat {
-    Json,
-    Yaml,
-    Toml,
-}
-
 #[derive(Default)]
 struct DecodeLocation {
-    span: Option<Range<usize>>,
     line: Option<usize>,
     byte_column: Option<usize>,
     reason: Option<&'static str>,
 }
 
-fn parse_structured(
+fn parse_json_str_direct(
     content: &str,
-    format: ConfigFormat,
     diagnostics: &mut Vec<DetailedDiagnostic>,
     source: SourceRef,
 ) -> Result<Config, DetailedConfigError> {
@@ -1858,45 +1878,15 @@ fn parse_structured(
         diagnostics,
         source: source.clone(),
     };
-    let result = match format {
-        ConfigFormat::Json => {
-            let mut decoder = serde_json::Deserializer::from_str(content);
-            seed.deserialize(PathDeserializer::new(&mut decoder, &mut track))
-                .and_then(|config| decoder.end().map(|_| config))
-                .map_err(|error| DecodeLocation {
-                    line: (error.line() != 0).then_some(error.line()),
-                    byte_column: (error.column() != 0).then_some(error.column()),
-                    span: None,
-                    reason: Some(safe_json_reason(&error)),
-                })
-        }
-        ConfigFormat::Yaml => seed
-            .deserialize(PathDeserializer::new(
-                serde_yaml::Deserializer::from_str(content),
-                &mut track,
-            ))
-            .map_err(|error| {
-                let location = error.location();
-                DecodeLocation {
-                    line: location.as_ref().map(|location| location.line()),
-                    byte_column: location.as_ref().and_then(|location| {
-                        let line = content.lines().nth(location.line().checked_sub(1)?)?;
-                        let column = location.column().checked_sub(1)?;
-                        Some(
-                            line.char_indices()
-                                .nth(column)
-                                .map_or(line.len(), |(i, _)| i)
-                                + 1,
-                        )
-                    }),
-                    span: None,
-                    reason: None,
-                }
-            }),
-        ConfigFormat::Toml => toml::de::Deserializer::parse(content)
-            .and_then(|decoder| seed.deserialize(PathDeserializer::new(decoder, &mut track)))
-            .map_err(|error| toml_location(content, &error)),
-    };
+    let mut decoder = serde_json::Deserializer::from_str(content);
+    let result = seed
+        .deserialize(PathDeserializer::new(&mut decoder, &mut track))
+        .and_then(|config| decoder.end().map(|_| config))
+        .map_err(|error| DecodeLocation {
+            line: (error.line() != 0).then_some(error.line()),
+            byte_column: (error.column() != 0).then_some(error.column()),
+            reason: Some(safe_json_reason(&error)),
+        });
     let mut config = match result {
         Ok(config) => config,
         Err(location) => {
@@ -1907,7 +1897,6 @@ fn parse_structured(
                 })
             {
                 let mut diagnostic = diagnostics.remove(diagnostic_start + index);
-                diagnostic.span = location.span;
                 diagnostic.line = location.line;
                 diagnostic.byte_column = location.byte_column;
                 return Err(DetailedConfigError {
@@ -1918,13 +1907,66 @@ fn parse_structured(
             return Err(structured_decode_error(source, track.path(), location));
         }
     };
-    let canonical_present = match format {
-        ConfigFormat::Json => json_has_global_nfqueue_enable(content),
-        ConfigFormat::Yaml => yaml_has_global_nfqueue_enable(content),
-        ConfigFormat::Toml => toml_has_global_nfqueue_enable(content),
-    };
-    config.apply_legacy_nfqueue(canonical_present);
+    config.apply_legacy_nfqueue(json_has_global_nfqueue_enable(content));
     Ok(config)
+}
+
+pub(crate) fn parse_json_str_detailed(
+    content: &str,
+    diagnostics: &mut Vec<DetailedDiagnostic>,
+    source: SourceRef,
+) -> Result<Config, DetailedConfigError> {
+    parse_json_str_direct(content, diagnostics, source)
+}
+
+pub(crate) fn parse_json_value_detailed(
+    value: serde_json::Value,
+    diagnostics: &mut Vec<DetailedDiagnostic>,
+    source: SourceRef,
+) -> Result<Config, DetailedConfigError> {
+    let canonical_present = value
+        .get("global")
+        .and_then(|g| g.as_object())
+        .is_some_and(|g| g.contains_key("nfqueue_enable"));
+    let diagnostic_start = diagnostics.len();
+    let mut track = Track::new();
+    let seed = RawConfigSeed {
+        diagnostics,
+        source: source.clone(),
+    };
+    let mut config = seed
+        .deserialize(PathDeserializer::new(&value, &mut track))
+        .map_err(|error| {
+            if let Some(index) = diagnostics[diagnostic_start..]
+                .iter()
+                .position(|diagnostic| {
+                    diagnostic.terminal && diagnostic.severity == crate::diagnostic::Severity::Error
+                })
+            {
+                return DetailedConfigError {
+                    category: ErrorCategory::Validation,
+                    diagnostic: Box::new(diagnostics.remove(diagnostic_start + index)),
+                };
+            }
+            let location = DecodeLocation {
+                line: None,
+                byte_column: None,
+                reason: Some(safe_json_reason(&error)),
+            };
+            structured_decode_error(source.clone(), track.path(), location)
+        })?;
+    config.apply_legacy_nfqueue(canonical_present);
+    config.derive_physical_node_ids(&source)?;
+    crate::group_filter::resolve_programmatic_groups(
+        &mut config.groups,
+        &config.nodes,
+        &config.subscriptions,
+    );
+    Ok(config)
+}
+
+pub(crate) fn safe_json_reason_pub(error: &serde_json::Error) -> &'static str {
+    safe_json_reason(error)
 }
 
 fn safe_json_reason(error: &serde_json::Error) -> &'static str {
@@ -1957,25 +1999,6 @@ fn safe_json_reason(error: &serde_json::Error) -> &'static str {
     }
 }
 
-fn toml_location(content: &str, error: &toml::de::Error) -> DecodeLocation {
-    let Some(span) = error.span() else {
-        return DecodeLocation::default();
-    };
-    let start = span.start.min(content.len());
-    let prefix = &content.as_bytes()[..start];
-    let line = prefix.iter().filter(|&&byte| byte == b'\n').count() + 1;
-    let byte_column = prefix
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map_or(start + 1, |newline| start - newline);
-    DecodeLocation {
-        span: Some(span),
-        line: Some(line),
-        byte_column: Some(byte_column),
-        reason: None,
-    }
-}
-
 fn structured_decode_error(
     source: SourceRef,
     path: serde_path_to_error::Path,
@@ -1990,7 +2013,6 @@ fn structured_decode_error(
         location.reason.unwrap_or("invalid configuration fields"),
     );
     error.diagnostic.entry_index = entry_index;
-    error.diagnostic.span = location.span;
     error.diagnostic.line = location.line;
     error.diagnostic.byte_column = location.byte_column;
     error
@@ -2014,34 +2036,19 @@ fn setting_from_decode_path(path: &serde_path_to_error::Path) -> (SettingPath, O
     let mut field_seen = false;
     for segment in segments {
         match segment {
-            Segment::Seq { index } if matches!(root, "nodes" | "groups" | "subscriptions") => {
+            Segment::Seq { index }
+                if matches!(
+                    root,
+                    "outbounds" | "inbounds" | "endpoints" | "subscriptions"
+                ) =>
+            {
                 let index = index + 1;
                 setting = setting.index(index);
                 entry_index.get_or_insert(index);
             }
             Segment::Map { key } if !field_seen => {
                 let field = match root {
-                    "nodes" if entry_index.is_some() => node_schema_field(key),
-                    "groups" if entry_index.is_some() => [
-                        "id",
-                        "name",
-                        "icon",
-                        "policy",
-                        "nodes",
-                        "filters",
-                        "groups",
-                        "default",
-                        "final_outbound",
-                        "exit",
-                        "check_url",
-                        "check_interval",
-                        "tolerance",
-                        "idle_timeout",
-                        "interrupt_connections",
-                        "created_at",
-                    ]
-                    .into_iter()
-                    .find(|field| field == key),
+                    "outbounds" if entry_index.is_some() => outbound_schema_field(key),
                     "subscriptions" if entry_index.is_some() => [
                         "id",
                         "name",
@@ -2059,6 +2066,62 @@ fn setting_from_decode_path(path: &serde_path_to_error::Path) -> (SettingPath, O
                     ]
                     .into_iter()
                     .find(|field| field == key),
+                    "log" => ["level", "output", "disabled"]
+                        .into_iter()
+                        .find(|field| field == key),
+                    "global" => [
+                        "tproxy_port",
+                        "tproxy_mark",
+                        "tproxy_port_protect",
+                        "pprof_port",
+                        "so_mark_from_dae",
+                        "log_level",
+                        "log_file",
+                        "syslog_addr",
+                        "syslog_dns_enabled",
+                        "syslog_cee_enabled",
+                        "syslog_hostname",
+                        "syslog_app_name",
+                        "disable_waiting_network",
+                        "shutdown_wait_connections",
+                        "lan_interface",
+                        "wan_interface",
+                        "auto_config_kernel_parameter",
+                        "nfqueue_enable",
+                        "data_dir",
+                        "store_subscribe",
+                        "tcp_check_url",
+                        "tcp_check_http_method",
+                        "udp_check_dns",
+                        "check_interval_secs",
+                        "check_tolerance_ms",
+                        "dial_mode",
+                        "allow_insecure",
+                        "sniffing_timeout_ms",
+                        "tls_implementation",
+                        "utls_imitate",
+                        "tls_fragment",
+                        "tls_fragment_length",
+                        "tls_fragment_interval",
+                        "mptcp",
+                        "bootstrap_resolver",
+                        "fallback_resolver",
+                        "bandwidth_max_tx",
+                        "bandwidth_max_rx",
+                        "udphop_interval_secs",
+                        "connect_timeout_ms",
+                        "dns_resolve_timeout_ms",
+                        "relay_idle_timeout_secs",
+                        "preconnect_node_count",
+                        "udp_warm_node_count",
+                        "max_concurrent_dials",
+                        "vpn_server_ip",
+                        "vpn_server_port",
+                        "vpn_server_l4proto",
+                        "vpn_interface_address",
+                    ]
+                    .into_iter()
+                    .find(|field| field == key),
                     _ => None,
                 };
                 let Some(field) = field else {
@@ -2073,92 +2136,97 @@ fn setting_from_decode_path(path: &serde_path_to_error::Path) -> (SettingPath, O
     (setting, entry_index)
 }
 
-fn node_schema_field(field: &str) -> Option<&'static str> {
+fn outbound_schema_field(field: &str) -> Option<&'static str> {
     Some(match field {
         "id" => "id",
-        "name" => "name",
-        "address" => "address",
-        "host" => "host",
-        "port" => "port",
-        "protocol" => "protocol",
-        "username" => "username",
+        "type" => "type",
+        "tag" => "tag",
+        "server" => "server",
+        "server_port" => "server_port",
+        "method" => "method",
         "password" => "password",
+        "username" => "username",
+        "version" => "version",
+        "plugin" => "plugin",
+        "plugin_opts" => "plugin_opts",
+        "uuid" => "uuid",
+        "security" => "security",
         "encryption" => "encryption",
+        "flow" => "flow",
         "vless_mode" => "vless_mode",
         "packet_encoding" => "packet_encoding",
         "udp_over_tcp" => "udp_over_tcp",
         "multiplex" => "multiplex",
-        "trojan_ss_method" => "trojan_ss_method",
-        "trojan_ss_password" => "trojan_ss_password",
-        "plugin" => "plugin",
-        "plugin_opts" => "plugin_opts",
+        "network" => "network",
+        "ss_opts" => "ss_opts",
         "transport" => "transport",
         "tls" => "tls",
-        "sni" => "sni",
-        "tls_alpn" => "tls_alpn",
-        "skip_cert_verify" => "skip_cert_verify",
-        "ech_enabled" => "ech_enabled",
-        "ech_config" => "ech_config",
-        "ech_config_path" => "ech_config_path",
-        "reality_public_key" => "reality_public_key",
-        "reality_short_id" => "reality_short_id",
-        "reality_spider_x" => "reality_spider_x",
-        "reality_mldsa65_verify" => "reality_mldsa65_verify",
-        "reality_cipher_suites" => "reality_cipher_suites",
-        "flow" => "flow",
-        "network" => "network",
-        "ws_path" => "ws_path",
-        "ws_host" => "ws_host",
-        "ws_headers" => "ws_headers",
-        "ws_max_early_data" => "ws_max_early_data",
-        "ws_early_data_header" => "ws_early_data_header",
-        "grpc_service" => "grpc_service",
-        "hy2_auth" => "hy2_auth",
-        "hy2_obfs" => "hy2_obfs",
-        "hy2_up_mbps" => "hy2_up_mbps",
-        "hy2_down_mbps" => "hy2_down_mbps",
-        "hy2_port_hopping" => "hy2_port_hopping",
-        "hy2_hop_interval" => "hy2_hop_interval",
-        "hy2_hop_interval_max" => "hy2_hop_interval_max",
-        "tls_pin_sha256" => "tls_pin_sha256",
-        "hy2_init_stream_recv_window" => "hy2_init_stream_recv_window",
-        "hy2_init_conn_recv_window" => "hy2_init_conn_recv_window",
-        "hy2_disable_mtu_discovery" => "hy2_disable_mtu_discovery",
-        "quic_disable_mtu_discovery" => "quic_disable_mtu_discovery",
-        "quic_mtu" => "quic_mtu",
-        "tuic_uuid" => "tuic_uuid",
-        "tuic_password" => "tuic_password",
-        "tuic_congestion" => "tuic_congestion",
-        "tuic_alpn" => "tuic_alpn",
-        "tuic_udp_relay_mode" => "tuic_udp_relay_mode",
-        "tuic_zero_rtt" => "tuic_zero_rtt",
-        "tuic_heartbeat_interval" => "tuic_heartbeat_interval",
-        "tuic_init_stream_recv_window" => "tuic_init_stream_recv_window",
-        "tuic_init_conn_recv_window" => "tuic_init_conn_recv_window",
-        "juicity_uuid" => "juicity_uuid",
-        "juicity_password" => "juicity_password",
-        "anytls_password" => "anytls_password",
-        "anytls_min_idle_session" => "anytls_min_idle_session",
-        "anytls_idle_session_check_interval" => "anytls_idle_session_check_interval",
-        "anytls_idle_session_timeout" => "anytls_idle_session_timeout",
-        "anytls_padding_scheme" => "anytls_padding_scheme",
-        "anytls_disable_reuse" => "anytls_disable_reuse",
-        "masque_local_address" => "masque_local_address",
-        "masque_path" => "masque_path",
-        "masque_headers" => "masque_headers",
-        "masque_version" => "masque_version",
-        "masque_disable_version_fallback" => "masque_disable_version_fallback",
-        "masque_mtu" => "masque_mtu",
-        "masque_congestion" => "masque_congestion",
-        "masque_warp" => "masque_warp",
-        "masque_private_key" => "masque_private_key",
-        "masque_peer_public_key" => "masque_peer_public_key",
+        "obfs" => "obfs",
+        "up_mbps" => "up_mbps",
+        "down_mbps" => "down_mbps",
+        "server_ports" => "server_ports",
+        "hop_interval" => "hop_interval",
+        "hop_interval_max" => "hop_interval_max",
+        "congestion_control" => "congestion_control",
+        "udp_relay_mode" => "udp_relay_mode",
+        "udp_over_stream" => "udp_over_stream",
+        "zero_rtt_handshake" => "zero_rtt_handshake",
+        "heartbeat" => "heartbeat",
+        "initial_stream_receive_window" => "initial_stream_receive_window",
+        "initial_connection_receive_window" => "initial_connection_receive_window",
+        "initial_packet_size" => "initial_packet_size",
+        "disable_mtu_discovery" => "disable_mtu_discovery",
+        "min_idle_session" => "min_idle_session",
+        "idle_session_check_interval" => "idle_session_check_interval",
+        "idle_session_timeout" => "idle_session_timeout",
+        "padding_scheme" => "padding_scheme",
+        "disable_reuse" => "disable_reuse",
+        "psk" => "psk",
+        "cipher" => "cipher",
+        "userkey" => "userkey",
+        "mode" => "mode",
+        "reuse" => "reuse",
+        "obfs_opts" => "obfs_opts",
+        "quic_proxy" => "quic_proxy",
+        "headers" => "headers",
+        "extra_headers" => "extra_headers",
+        "http_version" => "http_version",
+        "resolve_hostname" => "resolve_hostname",
+        "insecure_concurrency" => "insecure_concurrency",
+        "padding" => "padding",
+        "strict_mode" => "strict_mode",
+        "private_key" => "private_key",
+        "public_key" => "public_key",
+        "peer_public_key" => "peer_public_key",
+        "pre_shared_key" => "pre_shared_key",
+        "local_address" => "local_address",
+        "address" => "address",
+        "reserved" => "reserved",
+        "persistent_keepalive_interval" => "persistent_keepalive_interval",
+        "peers" => "peers",
+        "uri" => "uri",
+        "path" => "path",
+        "disable_version_fallback" => "disable_version_fallback",
+        "warp" => "warp",
+        "hops" => "hops",
         "mark" => "mark",
         "tags" => "tags",
         "subscription_id" => "subscription_id",
         "group_id" => "group_id",
         "created_at" => "created_at",
         "updated_at" => "updated_at",
+        "outbounds" => "outbounds",
+        "filters" => "filters",
+        "groups" => "groups",
+        "default" => "default",
+        "final" => "final",
+        "exit" => "exit",
+        "url" => "url",
+        "interval" => "interval",
+        "tolerance" => "tolerance",
+        "idle_timeout" => "idle_timeout",
+        "interrupt_exist_connections" => "interrupt_exist_connections",
+        "icon" => "icon",
         _ => return None,
     })
 }
@@ -2169,24 +2237,6 @@ fn json_has_global_nfqueue_enable(content: &str) -> bool {
         .and_then(|root| root.get("global").cloned())
         .and_then(|global| global.as_object().cloned())
         .is_some_and(|global| global.contains_key("nfqueue_enable"))
-}
-
-fn toml_has_global_nfqueue_enable(content: &str) -> bool {
-    toml::from_str::<toml::Value>(content)
-        .ok()
-        .and_then(|root| root.get("global").cloned())
-        .and_then(|global| global.as_table().cloned())
-        .is_some_and(|global| global.contains_key("nfqueue_enable"))
-}
-
-fn yaml_has_global_nfqueue_enable(content: &str) -> bool {
-    serde_yaml::from_str::<serde_yaml::Value>(content)
-        .ok()
-        .and_then(|root| root.get("global").cloned())
-        .and_then(|global| global.as_mapping().cloned())
-        .is_some_and(|global| {
-            global.contains_key(serde_yaml::Value::String("nfqueue_enable".into()))
-        })
 }
 
 #[cfg(test)]
@@ -2258,6 +2308,25 @@ mod builtin_nodes_tests {
     }
 
     #[test]
+    fn test_validate_tls_fragment_globals() {
+        let mut ok = Config::default();
+        ok.global.tls_fragment = true;
+        ok.global.tls_fragment_length = "50-100".into();
+        ok.global.tls_fragment_interval = "10ms-20ms".into();
+        ok.validate().unwrap();
+
+        let mut bad_len = Config::default();
+        bad_len.global.tls_fragment_length = "100-50".into();
+        let err = bad_len.validate().unwrap_err();
+        assert!(err.to_string().contains("global.tls_fragment_length"));
+
+        let mut bad_interval = Config::default();
+        bad_interval.global.tls_fragment_interval = "bogus".into();
+        let err = bad_interval.validate().unwrap_err();
+        assert!(err.to_string().contains("global.tls_fragment_interval"));
+    }
+
+    #[test]
     fn test_validate_rejects_invalid_structured_dns_bind_clearly() {
         let config = Config::from_json_str(r#"{"dns":{"bind":"udp://localhost"}}"#).unwrap();
         let error = config.validate().unwrap_err();
@@ -2279,11 +2348,16 @@ mod builtin_nodes_tests {
     }
 
     #[test]
-    fn test_from_file_preserves_renamed_honk_policy_error() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), "group {\n proxy {\n policy: honk\n }\n}").unwrap();
+    fn test_from_file_rejects_removed_honk_policy_in_json() {
+        let file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
+        std::fs::write(
+            file.path(),
+            r#"{"outbounds":[{"type":"honk","tag":"proxy"}]}"#,
+        )
+        .unwrap();
         let error = Config::from_file(file.path().to_str().unwrap()).unwrap_err();
-        assert!(matches!(error, crate::ConfigError::UnsupportedPolicy(_)));
+        assert!(matches!(error, crate::ConfigError::Parse(_)));
+        assert!(error.to_string().contains("outbounds"), "{error}");
     }
 
     #[test]
@@ -2650,5 +2724,40 @@ mod builtin_nodes_tests {
         assert!(many_ips.validate_detailed().is_err());
         many_ips.global.vpn_server_ip.pop();
         assert!(many_ips.validate_detailed().is_ok());
+    }
+
+    #[test]
+    fn nfqueue_defaults_follow_the_platform_and_preserve_explicit_intent() {
+        let default_cfg = Config::from_json_str("{}").expect("empty config parses");
+        assert_eq!(
+            default_cfg.global.nfqueue_enable,
+            !cfg!(target_os = "android")
+        );
+
+        let explicit_on = Config::from_json_str(r#"{"global":{"nfqueue_enable":true}}"#)
+            .expect("explicit true parses");
+        assert!(explicit_on.global.nfqueue_enable);
+
+        let explicit_off = Config::from_json_str(r#"{"global":{"nfqueue_enable":false}}"#)
+            .expect("explicit false parses");
+        assert!(!explicit_off.global.nfqueue_enable);
+
+        let mut legacy_diags = Vec::new();
+        let legacy_on = Config::from_json_str_with_detailed_diagnostics(
+            r#"{"experimental":{"udp_nfqueue":{"enabled":true}}}"#,
+            &mut legacy_diags,
+        )
+        .expect("legacy udp_nfqueue parses");
+        assert!(legacy_on.global.nfqueue_enable);
+        assert!(
+            !legacy_diags.is_empty(),
+            "legacy udp_nfqueue must emit a warning"
+        );
+
+        let canonical_wins = Config::from_json_str(
+            r#"{"global":{"nfqueue_enable":false},"experimental":{"udp_nfqueue":{"enabled":true}}}"#,
+        )
+        .expect("canonical + legacy parses");
+        assert!(!canonical_wins.global.nfqueue_enable);
     }
 }

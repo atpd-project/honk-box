@@ -962,18 +962,16 @@ pub(crate) fn apply(
     apply_with_prebound(snapshot, plan, topology, verify, None)
 }
 
-pub(super) type PreboundBindings = (
-    Vec<(Binding, u32, OwnedLink)>,
-    Vec<(Binding, anyhow::Error)>,
-    bool,
-);
-
 pub(super) fn apply_with_prebound(
     snapshot: BindingSnapshot,
     plan: &InterfacePlan,
     topology: &Topology,
     verify: bool,
-    prebound: Option<PreboundBindings>,
+    prebound: Option<(
+        Vec<(Binding, u32, OwnedLink)>,
+        Vec<(Binding, anyhow::Error)>,
+        bool,
+    )>,
 ) -> ApplyReport {
     let BindingSnapshot {
         mode,
@@ -1876,7 +1874,11 @@ impl super::RealEbpfBackend {
         &mut self,
         plan: &InterfacePlan,
         topology: &Topology,
-        prebound: Option<PreboundBindings>,
+        prebound: Option<(
+            Vec<(Binding, u32, OwnedLink)>,
+            Vec<(Binding, anyhow::Error)>,
+            bool,
+        )>,
     ) -> ApplyReport {
         if let Err(error) = self.load_tc_programs(&self.bindings.missing(plan)) {
             tracing::warn!("load TC programs for the interface plan: {error:#}");

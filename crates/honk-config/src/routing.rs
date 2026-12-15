@@ -5,25 +5,348 @@ use std::collections::HashMap;
 pub const DATAPATH_RESERVED_MARK_MASK: u32 = 0xc000_0000;
 
 /// A routing rule that matches traffic and sends it to an outbound.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoutingRule {
-    #[serde(default)]
     pub name: String,
     /// Match conditions
-    #[serde(flatten)]
     pub condition: RoutingCondition,
     /// Outbound target
     pub outbound: RoutingOutbound,
     /// Priority (lower = higher priority)
-    #[serde(default)]
     pub priority: u32,
     /// If true, this is a terminal "must" rule: matching it selects the
     /// outbound and tells the control plane to skip TLS/HTTP sniffing.
-    #[serde(default)]
     pub must: bool,
     /// fwmark to set on matched connections (0 = no mark).
-    #[serde(default)]
     pub mark: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct WireCondition {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    domain: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    domain_suffix: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    domain_keyword: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    domain_regex: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ip_cidr: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    source_ip_cidr: Vec<String>,
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_scalar_list"
+    )]
+    port: Vec<String>,
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_scalar_list"
+    )]
+    source_port: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    protocol: Vec<String>,
+    #[serde(default, skip_serializing)]
+    network: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    process_name: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mac: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    geoip: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    geosite: Vec<String>,
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_scalar_list"
+    )]
+    ip_version: Vec<String>,
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_scalar_list"
+    )]
+    dscp: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    clash_mode: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inbound: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inbound_type: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    auth_user: Vec<String>,
+    #[serde(default, skip_serializing)]
+    ip_is_private: bool,
+}
+
+fn deser_scalar_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let items = Vec::<serde_json::Value>::deserialize(d)?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            serde_json::Value::String(s) => out.push(s),
+            serde_json::Value::Number(n) => out.push(n.to_string()),
+            _ => {
+                return Err(serde::de::Error::custom(
+                    "rule condition entries must be strings or integers",
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+impl WireCondition {
+    fn from_positive(c: &RoutingCondition) -> Self {
+        Self {
+            domain: c.domain.clone(),
+            domain_suffix: c.domain_suffix.clone(),
+            domain_keyword: c.domain_keyword.clone(),
+            domain_regex: c.domain_regex.clone(),
+            ip_cidr: c.ip.clone(),
+            source_ip_cidr: c.source_ip.clone(),
+            port: c.port.clone(),
+            source_port: c.source_port.clone(),
+            protocol: c.protocol.clone(),
+            network: Vec::new(),
+            process_name: c.process_name.clone(),
+            mac: c.mac.clone(),
+            geoip: c.geo_ip.clone(),
+            geosite: c.geosite.clone(),
+            ip_version: c.ip_version.clone(),
+            dscp: c.dscp.clone(),
+            clash_mode: c.clash_mode.clone(),
+            inbound: c.inbound.clone(),
+            inbound_type: c.inbound_type.clone(),
+            auth_user: c.auth_user.clone(),
+            ip_is_private: false,
+        }
+    }
+
+    fn from_not(c: &RoutingNotCondition) -> Self {
+        Self {
+            domain: c.domain.clone(),
+            domain_suffix: c.domain_suffix.clone(),
+            domain_keyword: c.domain_keyword.clone(),
+            domain_regex: c.domain_regex.clone(),
+            ip_cidr: c.ip.clone(),
+            source_ip_cidr: c.source_ip.clone(),
+            port: c.port.clone(),
+            source_port: c.source_port.clone(),
+            protocol: c.protocol.clone(),
+            network: Vec::new(),
+            process_name: c.process_name.clone(),
+            mac: c.mac.clone(),
+            geoip: c.geo_ip.clone(),
+            geosite: c.geosite.clone(),
+            ip_version: c.ip_version.clone(),
+            dscp: c.dscp.clone(),
+            clash_mode: c.clash_mode.clone(),
+            inbound: c.inbound.clone(),
+            inbound_type: c.inbound_type.clone(),
+            auth_user: c.auth_user.clone(),
+            ip_is_private: false,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.domain.is_empty()
+            && self.domain_suffix.is_empty()
+            && self.domain_keyword.is_empty()
+            && self.domain_regex.is_empty()
+            && self.ip_cidr.is_empty()
+            && self.source_ip_cidr.is_empty()
+            && self.port.is_empty()
+            && self.source_port.is_empty()
+            && self.protocol.is_empty()
+            && self.network.is_empty()
+            && self.process_name.is_empty()
+            && self.mac.is_empty()
+            && self.geoip.is_empty()
+            && self.geosite.is_empty()
+            && self.ip_version.is_empty()
+            && self.dscp.is_empty()
+            && self.clash_mode.is_empty()
+            && self.inbound.is_empty()
+            && self.inbound_type.is_empty()
+            && self.auth_user.is_empty()
+            && !self.ip_is_private
+    }
+
+    fn into_positive(mut self) -> RoutingCondition {
+        self.protocol.extend(self.network);
+        if self.ip_is_private && !self.geoip.iter().any(|g| g == "private") {
+            self.geoip.push("private".to_owned());
+        }
+        RoutingCondition {
+            domain: self.domain,
+            domain_suffix: self.domain_suffix,
+            domain_keyword: self.domain_keyword,
+            domain_regex: self.domain_regex,
+            ip: self.ip_cidr,
+            source_ip: self.source_ip_cidr,
+            port: self.port,
+            source_port: self.source_port,
+            protocol: self.protocol,
+            process_name: self.process_name,
+            mac: self.mac,
+            geo_ip: self.geoip,
+            geosite: self.geosite,
+            ip_version: self.ip_version,
+            dscp: self.dscp,
+            clash_mode: self.clash_mode,
+            inbound: self.inbound,
+            inbound_type: self.inbound_type,
+            auth_user: self.auth_user,
+            not: RoutingNotCondition::default(),
+        }
+    }
+
+    fn into_not(mut self) -> RoutingNotCondition {
+        self.protocol.extend(self.network);
+        if self.ip_is_private && !self.geoip.iter().any(|g| g == "private") {
+            self.geoip.push("private".to_owned());
+        }
+        RoutingNotCondition {
+            domain: self.domain,
+            domain_suffix: self.domain_suffix,
+            domain_keyword: self.domain_keyword,
+            domain_regex: self.domain_regex,
+            ip: self.ip_cidr,
+            source_ip: self.source_ip_cidr,
+            port: self.port,
+            source_port: self.source_port,
+            protocol: self.protocol,
+            process_name: self.process_name,
+            mac: self.mac,
+            geo_ip: self.geoip,
+            geosite: self.geosite,
+            ip_version: self.ip_version,
+            dscp: self.dscp,
+            clash_mode: self.clash_mode,
+            inbound: self.inbound,
+            inbound_type: self.inbound_type,
+            auth_user: self.auth_user,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireRule {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
+    #[serde(flatten)]
+    cond: WireCondition,
+    #[serde(default, skip_serializing_if = "WireCondition::is_empty")]
+    not: WireCondition,
+    #[serde(default, skip_serializing_if = "is_false")]
+    invert: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outbound: Option<RoutingOutbound>,
+    #[serde(default, skip_serializing)]
+    action: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    priority: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    must: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    mark: u32,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+enum ParsedWireRule {
+    Rule(Box<RoutingRule>),
+    ActionOnly,
+}
+
+impl WireRule {
+    fn from_rule(rule: &RoutingRule) -> Self {
+        let pos = WireCondition::from_positive(&rule.condition);
+        let neg = WireCondition::from_not(&rule.condition.not);
+        if pos.is_empty() && !neg.is_empty() {
+            Self {
+                name: rule.name.clone(),
+                cond: neg,
+                not: WireCondition::default(),
+                invert: true,
+                outbound: Some(rule.outbound.clone()),
+                action: None,
+                priority: rule.priority,
+                must: rule.must,
+                mark: rule.mark,
+            }
+        } else {
+            Self {
+                name: rule.name.clone(),
+                cond: pos,
+                not: neg,
+                invert: false,
+                outbound: Some(rule.outbound.clone()),
+                action: None,
+                priority: rule.priority,
+                must: rule.must,
+                mark: rule.mark,
+            }
+        }
+    }
+
+    fn into_parsed(self) -> Result<ParsedWireRule, &'static str> {
+        let outbound = match (self.outbound, self.action.as_deref()) {
+            (Some(out), _) => out,
+            (None, Some("reject")) => RoutingOutbound::Simple("block".to_owned()),
+            (None, Some("direct")) => RoutingOutbound::Simple("direct".to_owned()),
+            (None, Some("sniff" | "resolve" | "hijack-dns")) => {
+                return Ok(ParsedWireRule::ActionOnly);
+            }
+            (None, Some(_)) => return Err("unsupported route rule action"),
+            (None, None) => return Err("route rule requires outbound or action"),
+        };
+        let mut condition = if self.invert {
+            RoutingCondition {
+                not: self.cond.into_not(),
+                ..Default::default()
+            }
+        } else {
+            self.cond.into_positive()
+        };
+        if !self.not.is_empty() {
+            condition.not = self.not.into_not();
+        }
+        Ok(ParsedWireRule::Rule(Box::new(RoutingRule {
+            name: self.name,
+            condition,
+            outbound,
+            priority: self.priority,
+            must: self.must,
+            mark: self.mark,
+        })))
+    }
+}
+
+impl Serialize for RoutingRule {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        WireRule::from_rule(self).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RoutingRule {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = WireRule::deserialize(deserializer)?;
+        match wire.into_parsed().map_err(serde::de::Error::custom)? {
+            ParsedWireRule::Rule(rule) => Ok(*rule),
+            ParsedWireRule::ActionOnly => Err(serde::de::Error::custom(
+                "action-only rule cannot be deserialized as standalone RoutingRule",
+            )),
+        }
+    }
 }
 
 /// Conditions for matching traffic.
@@ -62,6 +385,15 @@ pub struct RoutingCondition {
     /// Active Clash mode names (`clash_mode(...)`), matched case-insensitively.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clash_mode: Vec<String>,
+    /// Inbound listener tags (`inbound(...)`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inbound: Vec<String>,
+    /// Inbound listener types (`inbound_type(...)`), matched case-insensitively.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inbound_type: Vec<String>,
+    /// Authenticated inbound user names (`auth_user(...)`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth_user: Vec<String>,
     /// Negated matchers (dae `!matcher(...)`): a rule matches iff every
     /// positive matcher matches and none of these do.
     #[serde(default)]
@@ -105,62 +437,12 @@ pub struct RoutingNotCondition {
     pub dscp: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clash_mode: Vec<String>,
-}
-
-/// Mutable view over one matcher field set. The dae parser dispatches each
-/// `&&` part into either the positive or the negated set through this view.
-pub(crate) struct ConditionFields<'a> {
-    pub domain: &'a mut Vec<String>,
-    pub domain_suffix: &'a mut Vec<String>,
-    pub domain_keyword: &'a mut Vec<String>,
-    pub domain_regex: &'a mut Vec<String>,
-    pub ip: &'a mut Vec<String>,
-    pub source_ip: &'a mut Vec<String>,
-    pub port: &'a mut Vec<String>,
-    pub source_port: &'a mut Vec<String>,
-    pub protocol: &'a mut Vec<String>,
-    pub process_name: &'a mut Vec<String>,
-    pub mac: &'a mut Vec<String>,
-    pub geo_ip: &'a mut Vec<String>,
-    pub geosite: &'a mut Vec<String>,
-    pub ip_version: &'a mut Vec<String>,
-    pub dscp: &'a mut Vec<String>,
-    pub clash_mode: &'a mut Vec<String>,
-}
-
-macro_rules! fields_mut {
-    ($self:ident) => {
-        ConditionFields {
-            domain: &mut $self.domain,
-            domain_suffix: &mut $self.domain_suffix,
-            domain_keyword: &mut $self.domain_keyword,
-            domain_regex: &mut $self.domain_regex,
-            ip: &mut $self.ip,
-            source_ip: &mut $self.source_ip,
-            port: &mut $self.port,
-            source_port: &mut $self.source_port,
-            protocol: &mut $self.protocol,
-            process_name: &mut $self.process_name,
-            mac: &mut $self.mac,
-            geo_ip: &mut $self.geo_ip,
-            geosite: &mut $self.geosite,
-            ip_version: &mut $self.ip_version,
-            dscp: &mut $self.dscp,
-            clash_mode: &mut $self.clash_mode,
-        }
-    };
-}
-
-impl RoutingCondition {
-    pub(crate) fn fields_mut(&mut self) -> ConditionFields<'_> {
-        fields_mut!(self)
-    }
-}
-
-impl RoutingNotCondition {
-    pub(crate) fn fields_mut(&mut self) -> ConditionFields<'_> {
-        fields_mut!(self)
-    }
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inbound: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inbound_type: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth_user: Vec<String>,
 }
 
 impl RoutingCondition {
@@ -182,6 +464,9 @@ impl RoutingCondition {
             ("ip_version", self.ip_version.as_slice()),
             ("dscp", self.dscp.as_slice()),
             ("clash_mode", self.clash_mode.as_slice()),
+            ("inbound", self.inbound.as_slice()),
+            ("inbound_type", self.inbound_type.as_slice()),
+            ("auth_user", self.auth_user.as_slice()),
         ]
         .into_iter()
         .filter(|(_, values)| !values.is_empty())
@@ -192,35 +477,6 @@ impl RoutingCondition {
         self.matchers()
             .next()
             .map(|(kind, values)| (kind, values.join(",")))
-    }
-
-    pub(crate) fn needs_complex_display(&self) -> bool {
-        !self.not.is_empty() || self.matchers().nth(1).is_some()
-    }
-}
-
-impl RoutingNotCondition {
-    fn is_empty(&self) -> bool {
-        [
-            self.domain.as_slice(),
-            self.domain_suffix.as_slice(),
-            self.domain_keyword.as_slice(),
-            self.domain_regex.as_slice(),
-            self.ip.as_slice(),
-            self.source_ip.as_slice(),
-            self.port.as_slice(),
-            self.source_port.as_slice(),
-            self.protocol.as_slice(),
-            self.process_name.as_slice(),
-            self.mac.as_slice(),
-            self.geo_ip.as_slice(),
-            self.geosite.as_slice(),
-            self.ip_version.as_slice(),
-            self.dscp.as_slice(),
-            self.clash_mode.as_slice(),
-        ]
-        .into_iter()
-        .all(|values| values.is_empty())
     }
 }
 
@@ -267,6 +523,8 @@ fn clash_api_rule_type(kind: &'static str) -> &'static str {
         "smac" => "src-mac",
         "ip_version" => "ip-version",
         "clash_mode" => "clash-mode",
+        "inbound_type" => "inbound-type",
+        "auth_user" => "auth-user",
         other => other,
     }
 }
@@ -287,23 +545,64 @@ impl RoutingOutbound {
     }
 }
 
-/// Routing configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Routing configuration (`"route"`).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoutingConfig {
     /// Routing rules
-    #[serde(default)]
     pub rules: Vec<RoutingRule>,
     /// Default outbound when no rules match
-    #[serde(default = "default_outbound")]
     pub default_outbound: String,
     /// Makes the fallback action terminal, like a matched `must` rule.
-    #[serde(default)]
     pub default_must: bool,
     /// Fallback direct mark (0 = no mark).
-    #[serde(default)]
     pub default_mark: u32,
-    #[serde(skip)]
     complex_rule_sources: HashMap<String, String>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct WireRouting {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    rules: Vec<WireRule>,
+    #[serde(rename = "final", default = "default_outbound")]
+    final_outbound: String,
+    #[serde(skip_serializing_if = "is_false")]
+    default_must: bool,
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    default_mark: u32,
+}
+
+impl Serialize for RoutingConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        WireRouting {
+            rules: self.rules.iter().map(WireRule::from_rule).collect(),
+            final_outbound: self.default_outbound.clone(),
+            default_must: self.default_must,
+            default_mark: self.default_mark,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RoutingConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = WireRouting::deserialize(deserializer)?;
+        let mut rules = Vec::with_capacity(wire.rules.len());
+        for raw in wire.rules {
+            if let ParsedWireRule::Rule(rule) =
+                raw.into_parsed().map_err(serde::de::Error::custom)?
+            {
+                rules.push(*rule);
+            }
+        }
+        Ok(Self {
+            rules,
+            default_outbound: wire.final_outbound,
+            default_must: wire.default_must,
+            default_mark: wire.default_mark,
+            complex_rule_sources: HashMap::new(),
+        })
+    }
 }
 
 fn default_outbound() -> String {
@@ -323,10 +622,6 @@ impl Default for RoutingConfig {
 }
 
 impl RoutingConfig {
-    pub(crate) fn record_complex_rule_source(&mut self, name: String, source: String) {
-        self.complex_rule_sources.insert(name, source);
-    }
-
     pub fn clash_rule_display<'a>(&'a self, rule: &'a RoutingRule) -> ClashRuleDisplay<'a> {
         self.complex_rule_sources
             .get(&rule.name)
@@ -386,5 +681,24 @@ mod tests {
     fn structured_complex_outbound_is_rejected() {
         let encoded = r#"{"type":"or","outbounds":["direct","proxy"]}"#;
         assert!(serde_json::from_str::<RoutingOutbound>(encoded).is_err());
+    }
+
+    #[test]
+    fn inbound_and_auth_user_conditions_round_trip() {
+        let raw = r#"{
+            "inbound": ["mixed-in"],
+            "inbound_type": ["mixed"],
+            "auth_user": ["alice"],
+            "not": { "auth_user": ["guest"] },
+            "outbound": "proxy"
+        }"#;
+        let rule: RoutingRule = serde_json::from_str(raw).unwrap();
+        assert_eq!(rule.condition.inbound, ["mixed-in"]);
+        assert_eq!(rule.condition.inbound_type, ["mixed"]);
+        assert_eq!(rule.condition.auth_user, ["alice"]);
+        assert_eq!(rule.condition.not.auth_user, ["guest"]);
+        let round: RoutingRule =
+            serde_json::from_str(&serde_json::to_string(&rule).unwrap()).unwrap();
+        assert_eq!(round, rule);
     }
 }

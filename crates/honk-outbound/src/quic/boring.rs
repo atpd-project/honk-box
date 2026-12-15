@@ -1,6 +1,6 @@
 //! BoringSSL-backed QUIC crypto for quinn-proto (`crypto::Session`).
 //!
-//! Replaces rustls inside QUIC handshakes so QUIC outbounds (TUIC, Juicity,
+//! Replaces rustls inside QUIC handshakes so QUIC outbounds (TUIC,
 //! Hysteria2, DoQ/DoH3) get the same BoringSSL ClientHello as the TCP path:
 //! real Chrome fingerprint and, crucially, ECH — rustls has no client ECH,
 //! and quiche exposes no per-connection ECH hook, which is why this backend
@@ -539,7 +539,7 @@ unsafe extern "C" fn on_new_session_cb(
 #[derive(Default)]
 pub struct BoringQuicOptions {
     /// ALPN protocol list in TLS wire format (length-prefixed entries),
-    /// e.g. `b"\x02h3"` for Hysteria2/Juicity.
+    /// e.g. `b"\x02h3"` for Hysteria2.
     pub alpn_wire: Vec<u8>,
     /// Skip all certificate verification.
     pub skip_cert_verify: bool,
@@ -807,6 +807,103 @@ pub struct BoringQuicServerConfig {
     ctx: SslContext,
 }
 
+/// Select the first server-allowed ALPN protocol offered in BoringSSL's wire
+/// length-prefixed list.
+pub fn select_alpn_proto<'a>(
+    allowed: &[Vec<u8>],
+    client_protos: &'a [u8],
+) -> Result<&'a [u8], boring::ssl::AlpnError> {
+    let mut pos = 0;
+    while pos < client_protos.len() {
+        let len = client_protos[pos] as usize;
+        pos += 1;
+        if pos + len > client_protos.len() {
+            break;
+        }
+        let offered = &client_protos[pos..pos + len];
+        if allowed.iter().any(|p| p.as_slice() == offered) {
+            return Ok(offered);
+        }
+        pos += len;
+    }
+    Err(boring::ssl::AlpnError::NOACK)
+}
+
+/// Configure ALPN selection on any BoringSSL server `SslContextBuilder`.
+pub fn configure_server_alpn(builder: &mut SslContextBuilder, alpn_protos: &[&[u8]]) {
+    if !alpn_protos.is_empty() {
+        let allowed: Vec<Vec<u8>> = alpn_protos.iter().map(|p| p.to_vec()).collect();
+        builder.set_alpn_select_callback(move |_ssl, client_protos| {
+            select_alpn_proto(&allowed, client_protos)
+        });
+    }
+}
+
+/// Optional mTLS verification settings passed to [`configure_server_pem_and_client_auth`].
+#[derive(Clone, Copy)]
+pub struct ServerClientAuth<'a> {
+    pub ca_pem: Option<&'a [u8]>,
+    pub verify_mode: SslVerifyMode,
+    pub accept_any: bool,
+}
+
+impl Default for ServerClientAuth<'_> {
+    fn default() -> Self {
+        Self {
+            ca_pem: None,
+            verify_mode: SslVerifyMode::NONE,
+            accept_any: false,
+        }
+    }
+}
+
+/// Configure server certificate chain, private key, ALPN protocols, and optional
+/// mTLS client verification on any BoringSSL `SslContextBuilder`.
+pub fn configure_server_pem_and_client_auth(
+    builder: &mut SslContextBuilder,
+    cert_pem: &[u8],
+    key_pem: &[u8],
+    alpn_protos: &[&[u8]],
+    client_auth: ServerClientAuth<'_>,
+    label: &str,
+) -> anyhow::Result<()> {
+    let certs = boring::x509::X509::stack_from_pem(cert_pem)
+        .with_context(|| format!("failed to parse {label} TLS certificate chain PEM"))?;
+    let (leaf, chain) = certs
+        .split_first()
+        .ok_or_else(|| anyhow::anyhow!("{label} TLS certificate PEM is empty"))?;
+    builder.set_certificate(leaf)?;
+    for extra in chain {
+        builder.add_extra_chain_cert(extra.clone())?;
+    }
+    let pkey = boring::pkey::PKey::private_key_from_pem(key_pem)
+        .with_context(|| format!("failed to parse {label} TLS private key PEM"))?;
+    builder.set_private_key(&pkey)?;
+    builder
+        .check_private_key()
+        .with_context(|| format!("{label} TLS certificate and private key do not match"))?;
+
+    configure_server_alpn(builder, alpn_protos);
+    if client_auth.verify_mode != SslVerifyMode::NONE {
+        if client_auth.accept_any {
+            builder.set_custom_verify_callback(client_auth.verify_mode, |_ssl| Ok(()));
+        } else {
+            let ca_pem = client_auth
+                .ca_pem
+                .ok_or_else(|| anyhow::anyhow!("{label} TLS mTLS requires client CA PEM"))?;
+            let mut store = boring::x509::store::X509StoreBuilder::new()?;
+            for ca in boring::x509::X509::stack_from_pem(ca_pem)
+                .with_context(|| format!("failed to parse {label} client CA PEM"))?
+            {
+                store.add_cert(ca)?;
+            }
+            builder.set_verify_cert_store(store.build())?;
+            builder.set_verify(client_auth.verify_mode);
+        }
+    }
+    Ok(())
+}
+
 impl BoringQuicServerConfig {
     /// Load a PEM certificate chain and private key for a QUIC server listener.
     /// `alpn_protos` is a list of protocol names (e.g. `&[b"h3"]`).
@@ -815,38 +912,45 @@ impl BoringQuicServerConfig {
         key_path: &str,
         alpn_protos: &[&[u8]],
     ) -> anyhow::Result<Self> {
+        let cert_pem = std::fs::read(cert_path)
+            .with_context(|| format!("failed to load QUIC TLS certificate chain '{cert_path}'"))?;
+        let key_pem = std::fs::read(key_path)
+            .with_context(|| format!("failed to load QUIC TLS private key '{key_path}'"))?;
+        Self::from_pem_bytes(&cert_pem, &key_pem, alpn_protos)
+    }
+
+    /// Build a QUIC server TLS config from in-memory PEM certificate chain and key bytes.
+    pub fn from_pem_bytes(
+        cert_pem: &[u8],
+        key_pem: &[u8],
+        alpn_protos: &[&[u8]],
+    ) -> anyhow::Result<Self> {
+        Self::from_pem_bytes_with_client_auth(
+            cert_pem,
+            key_pem,
+            alpn_protos,
+            ServerClientAuth::default(),
+        )
+    }
+
+    /// Build a QUIC server TLS config from in-memory PEM bytes with optional mTLS verification.
+    pub fn from_pem_bytes_with_client_auth(
+        cert_pem: &[u8],
+        key_pem: &[u8],
+        alpn_protos: &[&[u8]],
+        client_auth: ServerClientAuth<'_>,
+    ) -> anyhow::Result<Self> {
         let mut builder = SslContextBuilder::new(SslMethod::tls())?;
         builder.set_min_proto_version(Some(SslVersion::TLS1_3))?;
         builder.set_max_proto_version(Some(SslVersion::TLS1_3))?;
-        builder
-            .set_certificate_chain_file(cert_path)
-            .with_context(|| format!("failed to load QUIC TLS certificate chain '{cert_path}'"))?;
-        builder
-            .set_private_key_file(key_path, boring::ssl::SslFiletype::PEM)
-            .with_context(|| format!("failed to load QUIC TLS private key '{key_path}'"))?;
-        builder
-            .check_private_key()
-            .context("QUIC TLS certificate and private key do not match")?;
-
-        if !alpn_protos.is_empty() {
-            let allowed: Vec<Vec<u8>> = alpn_protos.iter().map(|p| p.to_vec()).collect();
-            builder.set_alpn_select_callback(move |_ssl, client_protos| {
-                let mut pos = 0;
-                while pos < client_protos.len() {
-                    let len = client_protos[pos] as usize;
-                    pos += 1;
-                    if pos + len > client_protos.len() {
-                        break;
-                    }
-                    let offered = &client_protos[pos..pos + len];
-                    if allowed.iter().any(|p| p.as_slice() == offered) {
-                        return Ok(offered);
-                    }
-                    pos += len;
-                }
-                Err(boring::ssl::AlpnError::NOACK)
-            });
-        }
+        configure_server_pem_and_client_auth(
+            &mut builder,
+            cert_pem,
+            key_pem,
+            alpn_protos,
+            client_auth,
+            "QUIC",
+        )?;
 
         Ok(Self {
             ctx: builder.build(),

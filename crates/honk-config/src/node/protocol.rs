@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose;
@@ -9,6 +11,79 @@ use super::validation::ValidationFailure;
 use crate::types::NodeProtocol;
 
 use super::{VlessConfig, identity_field};
+
+/// Unified dialer options modeled after sing-box `DialerOptions`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DialerOptions {
+    pub detour: Option<String>,
+    pub bind_interface: Option<String>,
+    pub inet4_bind_address: Option<Ipv4Addr>,
+    pub inet6_bind_address: Option<Ipv6Addr>,
+    pub routing_mark: Option<u32>,
+    pub connect_timeout: Option<String>,
+    pub tcp_fast_open: bool,
+    pub tcp_multi_path: bool,
+    pub udp_fragment: Option<bool>,
+    /// Upstream detour chain IDs resolved during snapshot assembly (entry first).
+    pub resolved_detour: Option<Arc<[uuid::Uuid]>>,
+}
+
+impl DialerOptions {
+    pub fn is_empty(&self) -> bool {
+        self.uses_plain_socket() && self.connect_timeout.is_none() && self.udp_fragment.is_none()
+    }
+
+    pub fn uses_plain_socket(&self) -> bool {
+        self.detour.is_none()
+            && self.bind_interface.is_none()
+            && self.inet4_bind_address.is_none()
+            && self.inet6_bind_address.is_none()
+            && self.routing_mark.is_none()
+            && !self.tcp_fast_open
+            && !self.tcp_multi_path
+    }
+
+    pub fn connect_timeout_ms(&self) -> Option<u64> {
+        self.connect_timeout
+            .as_deref()
+            .and_then(crate::types::parse_duration_ms)
+    }
+
+    pub(super) fn validate(&self) -> Result<(), ValidationFailure> {
+        if let Some(detour) = &self.detour
+            && detour.trim().is_empty()
+        {
+            return Err(ValidationFailure::new(
+                Some("detour"),
+                "detour outbound tag must not be empty",
+            ));
+        }
+        if let Some(iface) = &self.bind_interface {
+            let trimmed = iface.trim();
+            let valid = !trimmed.is_empty()
+                && trimmed.len() <= 15
+                && trimmed
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+            if !valid {
+                return Err(ValidationFailure::new(
+                    Some("bind_interface"),
+                    "bind_interface must be a valid interface name (1..=15 ASCII chars)",
+                ));
+            }
+        }
+        if let Some(raw) = &self.connect_timeout {
+            let ms = crate::types::parse_duration_ms(raw).filter(|&v| v > 0);
+            if ms.is_none() {
+                return Err(ValidationFailure::new(
+                    Some("connect_timeout"),
+                    "connect_timeout must be a positive duration",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
 
 pub const MLDSA65_VERIFY_KEY_LEN: usize = 1952;
 
@@ -66,6 +141,9 @@ pub struct TlsOptions {
     pub pin_sha256: Option<String>,
     pub alpn: Vec<String>,
     pub key_exchange_groups: Vec<String>,
+    pub fragment: bool,
+    pub fragment_fallback_delay: Option<String>,
+    pub record_fragment: bool,
 }
 
 /// Normalize a supported TLS key-exchange group name.
@@ -259,76 +337,77 @@ impl TlsOptions {
                 )
             })
     }
-}
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SudokuMaskOptions {
-    #[serde(default)]
-    pub password: String,
-    #[serde(default)]
-    pub ascii: String,
-    #[serde(default, alias = "customTable")]
-    pub custom_table: Option<String>,
-    #[serde(default, alias = "customTables")]
-    pub custom_tables: Vec<String>,
-    #[serde(default, alias = "paddingMin")]
-    pub padding_min: u32,
-    #[serde(default, alias = "paddingMax")]
-    pub padding_max: u32,
-}
-
-impl SudokuMaskOptions {
-    fn validate_pattern(pattern: &str) -> Result<(), &'static str> {
-        let normalized = pattern.trim().to_ascii_lowercase().replace(' ', "");
-        if normalized.is_empty() {
-            return Ok(());
-        }
-        if normalized.len() != 8 || normalized.bytes().any(|b| !b"xpv".contains(&b)) {
-            return Err("sudoku custom table requires eight x/p/v characters");
-        }
-        let x = normalized.bytes().filter(|&b| b == b'x').count();
-        let p = normalized.bytes().filter(|&b| b == b'p').count();
-        let v = normalized.bytes().filter(|&b| b == b'v').count();
-        if x != 2 || p != 2 || v != 4 {
-            return Err("sudoku custom table requires two x, two p and four v");
+    pub(super) fn validate_fragment(&self) -> Result<(), ValidationFailure> {
+        if let Some(raw) = &self.fragment_fallback_delay {
+            parse_tls_fragment_fallback_delay_ms(raw).map_err(|message| {
+                ValidationFailure::new(Some("tls_fragment_fallback_delay"), message)
+            })?;
         }
         Ok(())
     }
+}
 
-    pub fn normalize(&mut self) {
-        self.ascii = self.ascii.trim().to_ascii_lowercase();
-        self.custom_table = self
-            .custom_table
-            .take()
-            .map(|table| table.trim().to_ascii_lowercase().replace(' ', ""))
-            .filter(|table| !table.is_empty());
-        self.custom_tables = self
-            .custom_tables
-            .drain(..)
-            .map(|table| table.trim().to_ascii_lowercase().replace(' ', ""))
-            .filter(|table| !table.is_empty())
-            .collect();
+/// Parse `global.tls_fragment_length` (`"50-100"` or `"64"`).
+pub fn parse_tls_fragment_length(raw: &str) -> Result<Option<(usize, usize)>, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
     }
+    let (min_raw, max_raw) = match trimmed.split_once('-') {
+        Some((min, max)) => (min.trim(), max.trim()),
+        None => (trimmed, trimmed),
+    };
+    let min: usize = min_raw
+        .parse()
+        .map_err(|_| "tls_fragment_length must be a positive integer or min-max range")?;
+    let max: usize = max_raw
+        .parse()
+        .map_err(|_| "tls_fragment_length must be a positive integer or min-max range")?;
+    if min == 0 || max == 0 || max > u16::MAX as usize {
+        return Err("tls_fragment_length bounds must be between 1 and 65535");
+    }
+    if min > max {
+        return Err("tls_fragment_length min must not exceed max");
+    }
+    Ok(Some((min, max)))
+}
 
-    pub fn check(&self) -> Result<(), (&'static str, &'static str)> {
-        if !matches!(
-            self.ascii.trim().to_ascii_lowercase().as_str(),
-            "" | "ascii" | "prefer_ascii" | "entropy" | "prefer_entropy"
-        ) {
-            return Err(("sudoku_mask", "invalid sudoku ascii mode"));
-        }
-        if self.padding_min > 100 || self.padding_max > 100 || self.padding_min > self.padding_max {
-            return Err((
-                "sudoku_mask",
-                "sudoku padding_min/padding_max must satisfy 0 <= min <= max <= 100",
-            ));
-        }
-        for pattern in self.custom_table.iter().chain(self.custom_tables.iter()) {
-            Self::validate_pattern(pattern).map_err(|msg| ("sudoku_mask", msg))?;
-        }
-        Ok(())
+/// Parse `global.tls_fragment_interval` (`"10-20"`, `"10ms-20ms"`, or `"10ms"`).
+pub fn parse_tls_fragment_interval_ms(raw: &str) -> Result<Option<(u64, u64)>, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
     }
+    let (min_raw, max_raw) = match trimmed.split_once('-') {
+        Some((min, max)) => (min.trim(), max.trim()),
+        None => (trimmed, trimmed),
+    };
+    let min = crate::types::parse_duration_ms(min_raw)
+        .ok_or("tls_fragment_interval must be a duration or min-max range in ms/s")?;
+    let max = crate::types::parse_duration_ms(max_raw)
+        .ok_or("tls_fragment_interval must be a duration or min-max range in ms/s")?;
+    if max > u16::MAX as u64 {
+        return Err("tls_fragment_interval must not exceed 65535ms");
+    }
+    if min > max {
+        return Err("tls_fragment_interval min must not exceed max");
+    }
+    Ok(Some((min, max)))
+}
+
+/// Parse outbound `tls.fragment_fallback_delay` (`"500ms"`, `"0.5s"`, etc.).
+pub fn parse_tls_fragment_fallback_delay_ms(raw: &str) -> Result<Option<u64>, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let ms = crate::types::parse_duration_ms(trimmed)
+        .ok_or("tls.fragment_fallback_delay must be a valid millisecond/second duration")?;
+    if ms > u16::MAX as u64 {
+        return Err("tls.fragment_fallback_delay must not exceed 65535ms");
+    }
+    Ok(Some(ms))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -344,7 +423,6 @@ pub struct StreamTransportOptions {
     pub ws_early_data_header: Option<String>,
     pub grpc_service: Option<String>,
     pub xhttp: Option<super::XhttpOptions>,
-    pub sudoku_mask: Option<SudokuMaskOptions>,
 }
 
 impl Default for StreamTransportOptions {
@@ -358,7 +436,6 @@ impl Default for StreamTransportOptions {
             ws_early_data_header: None,
             grpc_service: None,
             xhttp: None,
-            sudoku_mask: None,
         }
     }
 }
@@ -368,6 +445,10 @@ impl StreamTransportOptions {
 
     pub fn is_xhttp(&self) -> bool {
         self.transport == "xhttp"
+    }
+
+    pub fn validate(&self) -> Result<(), (&'static str, &'static str)> {
+        self.check()
     }
 
     /// Extract Xray-style `?ed=<N>` early data parameter from [`Self::ws_path`].
@@ -428,9 +509,6 @@ impl StreamTransportOptions {
             .map(|value| value.trim().to_ascii_lowercase())
             .filter(|value| !value.is_empty());
         headers::normalize(&mut self.ws_headers).map_err(|message| ("ws_headers", message))?;
-        if let Some(sudoku) = &mut self.sudoku_mask {
-            sudoku.normalize();
-        }
         self.check()
     }
 
@@ -497,12 +575,11 @@ impl StreamTransportOptions {
                 || !self.ws_headers.is_empty()
                 || self.ws_max_early_data > 0
                 || self.ws_early_data_header.is_some()
-                || self.grpc_service.is_some()
-                || self.sudoku_mask.is_some())
+                || self.grpc_service.is_some())
         {
             return Err((
                 "transport",
-                "QUIC transport cannot use WebSocket, gRPC, XHTTP or sudoku_mask options",
+                "QUIC transport cannot use WebSocket, gRPC or XHTTP options",
             ));
         }
         if !self.ws_headers.is_empty() {
@@ -549,9 +626,6 @@ impl StreamTransportOptions {
                     ));
                 }
             }
-        }
-        if let Some(sudoku) = &self.sudoku_mask {
-            sudoku.check()?;
         }
         Ok(())
     }
@@ -670,7 +744,7 @@ impl MultiplexOptions {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TrojanShadowsocksConfig {
     pub method: String,
     pub password: String,
@@ -872,12 +946,53 @@ impl ShadowsocksConfig {
     }
 }
 
+/// SOCKS wire protocol version for `socks5` nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SocksVersion {
+    #[default]
+    #[serde(rename = "5", alias = "v5", alias = "V5", alias = "socks5")]
+    V5,
+    #[serde(rename = "4", alias = "v4", alias = "V4", alias = "socks4")]
+    V4,
+    #[serde(
+        rename = "4a",
+        alias = "v4a",
+        alias = "V4a",
+        alias = "V4A",
+        alias = "socks4a"
+    )]
+    V4a,
+}
+
+impl SocksVersion {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::V5 => "5",
+            Self::V4 => "4",
+            Self::V4a => "4a",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "5" | "v5" | "socks5" => Some(Self::V5),
+            "4" | "v4" | "socks4" => Some(Self::V4),
+            "4a" | "v4a" | "socks4a" => Some(Self::V4a),
+            _ => None,
+        }
+    }
+
+    pub fn is_v5(self) -> bool {
+        self == Self::V5
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Socks5Config {
+    pub version: SocksVersion,
     pub username: Option<String>,
     pub password: Option<String>,
     pub udp_over_tcp: bool,
-    pub sudoku_mask: Option<SudokuMaskOptions>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -943,13 +1058,6 @@ pub struct TuicConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct JuicityConfig {
-    pub uuid: Option<String>,
-    pub password: Option<String>,
-    pub quic: QuicOptions,
-}
-
-#[derive(Debug, Clone, PartialEq, Default)]
 pub struct AnyTlsConfig {
     pub password: Option<String>,
     pub network: Option<String>,
@@ -969,7 +1077,6 @@ pub struct HttpConfig {
     pub headers: BTreeMap<String, String>,
     pub http_version: Option<String>,
     pub resolve_hostname: bool,
-    pub sudoku_mask: Option<SudokuMaskOptions>,
 }
 
 impl HttpConfig {
@@ -1295,7 +1402,6 @@ pub struct SnellConfig {
     pub obfs_host: Option<String>,
     pub obfs_uri: Option<String>,
     pub quic_proxy: bool,
-    pub sudoku_mask: Option<SudokuMaskOptions>,
 }
 
 /// Rejects empty hostnames, values exceeding the RFC 1034 253-byte FQDN ceiling,
@@ -1318,7 +1424,6 @@ pub enum OutboundConfig {
     Socks5(Socks5Config),
     Hysteria2(Hysteria2Config),
     Tuic(TuicConfig),
-    Juicity(JuicityConfig),
     AnyTls(AnyTlsConfig),
     Snell(SnellConfig),
     Http(HttpConfig),
@@ -1348,7 +1453,6 @@ impl OutboundConfig {
             NodeProtocol::Socks5 => Self::Socks5(Socks5Config::default()),
             NodeProtocol::Hysteria2 => Self::Hysteria2(Hysteria2Config::default()),
             NodeProtocol::Tuic => Self::Tuic(TuicConfig::default()),
-            NodeProtocol::Juicity => Self::Juicity(JuicityConfig::default()),
             NodeProtocol::AnyTLS => Self::AnyTls(AnyTlsConfig::default()),
             NodeProtocol::Snell => Self::Snell(SnellConfig::default()),
             NodeProtocol::Http => Self::Http(HttpConfig::default()),
@@ -1372,7 +1476,6 @@ impl OutboundConfig {
             Self::Socks5(_) => NodeProtocol::Socks5,
             Self::Hysteria2(_) => NodeProtocol::Hysteria2,
             Self::Tuic(_) => NodeProtocol::Tuic,
-            Self::Juicity(_) => NodeProtocol::Juicity,
             Self::AnyTls(_) => NodeProtocol::AnyTLS,
             Self::Snell(_) => NodeProtocol::Snell,
             Self::Http(_) => NodeProtocol::Http,
@@ -1395,7 +1498,6 @@ impl OutboundConfig {
             Self::Vless(config) => Some(&config.tls),
             Self::Hysteria2(config) => Some(&config.quic.tls),
             Self::Tuic(config) => Some(&config.quic.tls),
-            Self::Juicity(config) => Some(&config.quic.tls),
             Self::AnyTls(config) => Some(&config.tls),
             Self::Http(config) => Some(&config.tls),
             Self::Naive(config) => Some(&config.tls),
@@ -1419,7 +1521,6 @@ impl OutboundConfig {
             Self::Vless(config) => Some(&mut config.tls),
             Self::Hysteria2(config) => Some(&mut config.quic.tls),
             Self::Tuic(config) => Some(&mut config.quic.tls),
-            Self::Juicity(config) => Some(&mut config.quic.tls),
             Self::AnyTls(config) => Some(&mut config.tls),
             Self::Http(config) => Some(&mut config.tls),
             Self::Naive(config) => Some(&mut config.tls),
@@ -1439,7 +1540,6 @@ impl OutboundConfig {
         match self {
             Self::Hysteria2(config) => Some(&config.quic),
             Self::Tuic(config) => Some(&config.quic),
-            Self::Juicity(config) => Some(&config.quic),
             _ => None,
         }
     }
@@ -1448,7 +1548,6 @@ impl OutboundConfig {
         match self {
             Self::Hysteria2(config) => Some(&mut config.quic),
             Self::Tuic(config) => Some(&mut config.quic),
-            Self::Juicity(config) => Some(&mut config.quic),
             _ => None,
         }
     }
@@ -1554,10 +1653,17 @@ impl OutboundConfig {
                 config.uuid.as_deref().unwrap_or(""),
             ]),
             Self::Vless(config) => identity_join(&[config.uuid.as_deref().unwrap_or("")]),
-            Self::Socks5(config) => identity_join(&[
-                config.username.as_deref().unwrap_or(""),
-                config.password.as_deref().unwrap_or(""),
-            ]),
+            Self::Socks5(config) => {
+                let mut fp = identity_join(&[
+                    config.username.as_deref().unwrap_or(""),
+                    config.password.as_deref().unwrap_or(""),
+                ]);
+                if !config.version.is_v5() {
+                    fp.push_str("|socks:");
+                    fp.push_str(config.version.as_str());
+                }
+                fp
+            }
             Self::Http(config) => identity_join(&[
                 config.username.as_deref().unwrap_or(""),
                 config.password.as_deref().unwrap_or(""),
@@ -1568,10 +1674,6 @@ impl OutboundConfig {
             ]),
             Self::Hysteria2(config) => identity_join(&[config.auth.as_deref().unwrap_or("")]),
             Self::Tuic(config) => identity_join(&[
-                config.uuid.as_deref().unwrap_or(""),
-                config.password.as_deref().unwrap_or(""),
-            ]),
-            Self::Juicity(config) => identity_join(&[
                 config.uuid.as_deref().unwrap_or(""),
                 config.password.as_deref().unwrap_or(""),
             ]),

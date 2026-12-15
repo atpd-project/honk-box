@@ -45,6 +45,8 @@ pub enum KernelPredicate {
     ProcessName(Vec<Vec<u8>>),
     /// Active Clash mode ids, compared with `RoutingInput.flags` mode bits.
     ClashMode(Vec<u8>),
+    /// Userspace-only inbound predicate; never matches in kernel datapath.
+    UserspaceOnly,
 }
 
 impl KernelPredicate {
@@ -55,7 +57,11 @@ impl KernelPredicate {
             Self::Dscp(values) => values.is_empty(),
             Self::ProcessName(names) => names.is_empty(),
             Self::ClashMode(ids) => ids.is_empty(),
-            Self::Domain(_) | Self::DestinationIp(_) | Self::SourceIp(_) | Self::Mac(_) => false,
+            Self::Domain(_)
+            | Self::DestinationIp(_)
+            | Self::SourceIp(_)
+            | Self::Mac(_)
+            | Self::UserspaceOnly => false,
         }
     }
 
@@ -556,6 +562,9 @@ impl RoutingPushPlan {
                         );
                         KernelPredicate::ClashMode(ids.clone())
                     }
+                    CompiledPredicate::Inbound(_)
+                    | CompiledPredicate::InboundType(_)
+                    | CompiledPredicate::AuthUser(_) => KernelPredicate::UserspaceOnly,
                 };
                 conditions.push(KernelCondition {
                     not: condition.not,
@@ -691,6 +700,7 @@ fn is_generic_port_rule(conditions: &[KernelCondition]) -> bool {
                 | KernelPredicate::ProcessName(_)
                 | KernelPredicate::Mac(_)
                 | KernelPredicate::Dscp(_)
+                | KernelPredicate::UserspaceOnly
         )
     })
 }
@@ -817,23 +827,38 @@ mod tests {
     #[test]
     fn fallback_changes_invalidate_plan_identity() {
         let ids = HashMap::from([("direct".into(), 0), ("proxy".into(), 2)]);
-        let compile = |fallback: &str| {
-            let config = honk_config::parser::parse_dae_config(&format!(
-                "routing {{\n dport(80) -> direct(must, mark: 0x300)\n fallback: {fallback}\n}}"
-            ))
-            .unwrap();
+        let compile = |outbound: &str, must: bool, mark: u32| {
+            let raw = serde_json::json!({
+                "route": {
+                    "rules": [{
+                        "name": "r1",
+                        "port": ["80"],
+                        "outbound": "direct",
+                        "must": true,
+                        "mark": 0x300
+                    }],
+                    "final": outbound,
+                    "default_must": must,
+                    "default_mark": mark
+                }
+            })
+            .to_string();
+            let config = honk_config::Config::from_json_str(&raw).unwrap();
             let router = Router::from_config(&config.routing).unwrap();
             RoutingPushPlan::compile(&router, &ids, DialMode::Ip).unwrap()
         };
-        let marked = compile("direct(mark: 0x200, must)");
-        for fallback in [
-            "direct",
-            "direct(must)",
-            "direct(mark: 0x200)",
-            "direct(must, mark: 0x201)",
-            "proxy(must)",
+        let marked = compile("direct", true, 0x200);
+        for (outbound, must, mark) in [
+            ("direct", false, 0),
+            ("direct", true, 0),
+            ("direct", false, 0x200),
+            ("direct", true, 0x201),
+            ("proxy", true, 0),
         ] {
-            assert!(!compile(fallback).semantically_eq(&marked), "{fallback}");
+            assert!(
+                !compile(outbound, must, mark).semantically_eq(&marked),
+                "{outbound}:{must}:{mark}"
+            );
         }
     }
 
