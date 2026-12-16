@@ -1,3 +1,5 @@
+#![cfg_attr(not(unix), allow(dead_code))]
+
 //! The one HTTP/1.1 GET honk's own downloads make, over a socket that carries
 //! the process bypass mark before routing or over a stream the caller dialed.
 
@@ -342,6 +344,7 @@ pub(crate) struct Reply {
     pub(crate) status: http::StatusCode,
     /// Unchecked, so a caller that follows it can reject one that is not text.
     pub(crate) location: Option<http::HeaderValue>,
+    pub(crate) etag: Option<http::HeaderValue>,
     pub(crate) subscription_userinfo: Option<http::HeaderValue>,
     pub(crate) body: Arc<[u8]>,
 }
@@ -379,11 +382,13 @@ pub(crate) async fn read(
     let result = async {
         let status = parts.status;
         let location = parts.headers.get(LOCATION).cloned();
+        let etag = parts.headers.get(http::header::ETAG).cloned();
         let subscription_userinfo = parts.headers.get("subscription-userinfo").cloned();
         if !wants_body(status, &parts.headers) {
             return Ok(Reply {
                 status,
                 location,
+                etag,
                 subscription_userinfo,
                 body: Arc::from([]),
             });
@@ -434,6 +439,7 @@ pub(crate) async fn read(
             Some(buffer) if buffer.len() == received => Ok(Reply {
                 status,
                 location,
+                etag,
                 subscription_userinfo,
                 body: buffer,
             }),
@@ -441,6 +447,7 @@ pub(crate) async fn read(
             None => Ok(Reply {
                 status,
                 location,
+                etag,
                 subscription_userinfo,
                 body: grown.into(),
             }),
@@ -494,5 +501,5 @@ fn basic_auth(username: &str, password: Option<&str>) -> anyhow::Result<http::He
     Ok(value)
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;

@@ -257,7 +257,8 @@ mod compiler {
                 | DnsCond::Qtype { .. }
                 | DnsCond::Upstream { .. }
                 | DnsCond::Subtag { .. }
-                | DnsCond::ClashMode { .. } => {}
+                | DnsCond::ClashMode { .. }
+                | DnsCond::RuleSet { .. } => {}
             }
         }
     }
@@ -334,6 +335,24 @@ mod compiler {
                     Ok(CompiledCond::Ip {
                         not: *not,
                         trie: shared.trie(nets),
+                    })
+                }
+                DnsCond::RuleSet {
+                    not,
+                    tags,
+                    ip_cidr_accept_empty,
+                } => {
+                    let mut sets = Vec::with_capacity(tags.len());
+                    for tag in tags {
+                        let Some(rs) = shared.rule_set(tag) else {
+                            anyhow::bail!("DNS rule references unknown rule_set '{tag}'");
+                        };
+                        sets.push(rs);
+                    }
+                    Ok(CompiledCond::RuleSet {
+                        not: *not,
+                        sets,
+                        ip_cidr_accept_empty: *ip_cidr_accept_empty,
                     })
                 }
             })
@@ -450,13 +469,39 @@ mod matcher {
 
     #[derive(Clone)]
     pub(super) enum CompiledCond {
-        Qname { not: bool, qnames: CompiledQnameSet },
-        Qtype { not: bool, types: Vec<u16> },
-        Sip { not: bool, nets: Vec<ipnet::IpNet> },
-        Upstream { not: bool, names: Vec<String> },
-        Subtag { not: bool, pattern: regex::Regex },
-        ClashMode { not: bool, ids: Vec<u8> },
-        Ip { not: bool, trie: Arc<BinaryLpmTrie> },
+        Qname {
+            not: bool,
+            qnames: CompiledQnameSet,
+        },
+        Qtype {
+            not: bool,
+            types: Vec<u16>,
+        },
+        Sip {
+            not: bool,
+            nets: Vec<ipnet::IpNet>,
+        },
+        Upstream {
+            not: bool,
+            names: Vec<String>,
+        },
+        Subtag {
+            not: bool,
+            pattern: regex::Regex,
+        },
+        ClashMode {
+            not: bool,
+            ids: Vec<u8>,
+        },
+        Ip {
+            not: bool,
+            trie: Arc<BinaryLpmTrie>,
+        },
+        RuleSet {
+            not: bool,
+            sets: Vec<Arc<honk_router::srs::SrsRuleSet>>,
+            ip_cidr_accept_empty: bool,
+        },
     }
 
     pub(super) struct Evaluation<'a> {
@@ -562,6 +607,37 @@ mod matcher {
                 }
                 CompiledCond::Ip { not, trie } => {
                     (value.answer_ips.iter().any(|ip| trie.matches(ip)), *not)
+                }
+                CompiledCond::RuleSet {
+                    not,
+                    sets,
+                    ip_cidr_accept_empty,
+                } => {
+                    let matched = if value.answer_ips.is_empty() {
+                        if *ip_cidr_accept_empty && !value.from_upstream.is_empty() {
+                            true
+                        } else {
+                            let input = honk_router::srs::SrsMatchInput {
+                                query_type: (value.qtype != 0).then_some(value.qtype),
+                                domain: Some(value.domain),
+                                src_ip: value.source_ip,
+                                ..Default::default()
+                            };
+                            sets.iter().any(|rs| rs.matches(&input))
+                        }
+                    } else {
+                        value.answer_ips.iter().any(|ip| {
+                            let input = honk_router::srs::SrsMatchInput {
+                                query_type: (value.qtype != 0).then_some(value.qtype),
+                                domain: Some(value.domain),
+                                src_ip: value.source_ip,
+                                dst_ip: Some(*ip),
+                                ..Default::default()
+                            };
+                            sets.iter().any(|rs| rs.matches(&input))
+                        })
+                    };
+                    (matched, *not)
                 }
             };
             let result = matched != negated;

@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: build-${{ github.ref }}
@@ -23,24 +24,50 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Try reuse ci-honk-ebpf from preceding full CI run
+        id: ci_ebpf
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out_dir="crates/honk-ebpf/target/bpfel-unknown-none/release"
+          mkdir -p "$out_dir"
+          for rid in $(gh run list -R "$GITHUB_REPOSITORY" -w ci.yml -c "$GITHUB_SHA" -s success -L 10 --json databaseId --jq '.[].databaseId'); do
+            has_art=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${rid}/artifacts" --jq '[.artifacts[] | select(.name == "ci-honk-ebpf" and .expired == false)] | length')
+            if [ "${has_art:-0}" -gt 0 ]; then
+              echo "Reusing ci-honk-ebpf from CI run ${rid} for commit ${GITHUB_SHA}"
+              gh run download "$rid" -R "$GITHUB_REPOSITORY" -n ci-honk-ebpf -D "$out_dir"
+              readelf -S "${out_dir}/honk-ebpf" | grep -q '\.BTF'
+              test -s "${out_dir}/honk-ebpf.toolchain"
+              echo "reused=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "No reusable ci-honk-ebpf artifact found for ${GITHUB_SHA}; falling back to source build"
+          echo "reused=false" >> "$GITHUB_OUTPUT"
+
       - name: Read eBPF Rust toolchain
+        if: steps.ci_ebpf.outputs.reused != 'true'
         id: toolchain
         run: |
           channel=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' crates/honk-ebpf/rust-toolchain.toml)
           echo "ebpf=$channel" >> "$GITHUB_OUTPUT"
 
       - name: Install Rust nightly for eBPF
+        if: steps.ci_ebpf.outputs.reused != 'true'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.ebpf }}
           components: rust-src, llvm-tools
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.ci_ebpf.outputs.reused != 'true'
         with:
           key: release-ebpf-${{ steps.toolchain.outputs.ebpf }}
           workspaces: crates/honk-ebpf -> target
 
       - name: Read bpf-linker pin
+        if: steps.ci_ebpf.outputs.reused != 'true'
         id: linker-pin
         run: |
           set -euo pipefail
@@ -48,11 +75,13 @@ jobs:
           echo "sha256=$BPF_LINKER_SHA256" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.ci_ebpf.outputs.reused != 'true'
         with:
           path: ${{ runner.temp }}/tool-cache
           key: bpf-linker-${{ runner.os }}-${{ steps.linker-pin.outputs.sha256 }}
 
       - name: Install pinned bpf-linker
+        if: steps.ci_ebpf.outputs.reused != 'true'
         run: |
           set -euo pipefail
           source .github/ci/pins.env
@@ -69,6 +98,7 @@ jobs:
           bpf-linker --version
 
       - name: Build and verify eBPF object
+        if: steps.ci_ebpf.outputs.reused != 'true'
         working-directory: crates/honk-ebpf
         env:
           EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
@@ -127,34 +157,48 @@ jobs:
           readelf -S "$object" | grep -q '\.BTF'
           touch "$object" "${object}.toolchain"
 
-      - name: Build static musl honk-core & honk-tool
+      - name: Cache Cargo & musl target artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/${{ matrix.target }}/release/deps
+            target/${{ matrix.target }}/release/build
+            target/release/deps
+            target/release/build
+          key: musl-ebpf-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/musl-builder.Dockerfile') }}
+          restore-keys: |
+            musl-ebpf-${{ matrix.arch }}-
+            musl-server-${{ matrix.arch }}-
+
+      - name: Build static musl honk-box
         run: |
           set -euo pipefail
-          ci/build-musl.sh honk-core --no-default-features --features "${LINUX_FEATURES}"
-          ci/build-musl.sh honk-tool
+          ci/build-musl.sh honk-box --no-default-features --features "core,${LINUX_FEATURES}"
 
       - name: Package Linux musl archive
         run: |
           set -euo pipefail
-          pkg="honk-linux-${{ matrix.arch }}-musl"
+          pkg="honk-box-linux-${{ matrix.arch }}-musl"
           mkdir -p "dist/${pkg}"
-          install -m 0755 "target/${{ matrix.target }}/release/honk-core" "dist/${pkg}/honk-core"
-          install -m 0755 "target/${{ matrix.target }}/release/honk-tool" "dist/${pkg}/honk-tool"
+          install -m 0755 "target/${{ matrix.target }}/release/honk-box" "dist/${pkg}/honk-box"
           cp LICENSE README.md README.zh.md config.json config.min.json "dist/${pkg}/"
           {
             echo "source_commit=${GITHUB_SHA}"
             echo "target=${{ matrix.target }}"
             echo "features=${LINUX_FEATURES}"
           } > "dist/${pkg}/BUILD_INFO"
-          (cd "dist/${pkg}" && sha256sum honk-core honk-tool > SHA256SUMS)
+          (cd "dist/${pkg}" && sha256sum honk-box > SHA256SUMS)
           tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
           ls -lh "dist/${pkg}.tar.gz"
 
       - name: Upload Linux musl artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: honk-linux-${{ matrix.arch }}-musl
-          path: dist/honk-linux-${{ matrix.arch }}-musl.tar.gz
+          name: honk-box-linux-${{ matrix.arch }}-musl
+          path: dist/honk-box-linux-${{ matrix.arch }}-musl.tar.gz
           retention-days: 7
           if-no-files-found: error
 
@@ -177,34 +221,59 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Build static musl honk server (no eBPF) & honk-tool
-        run: |
-          set -euo pipefail
-          ci/build-musl.sh honk-wintun --bin honk
-          ci/build-musl.sh honk-tool
+      - name: Cache Cargo & musl target artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/${{ matrix.target }}/release-perf/deps
+            target/${{ matrix.target }}/release-perf/build
+            target/${{ matrix.target }}/release/deps
+            target/${{ matrix.target }}/release/build
+            target/release-perf/deps
+            target/release-perf/build
+            target/release/deps
+            target/release/build
+          key: musl-server-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/musl-builder.Dockerfile') }}
+          restore-keys: |
+            musl-server-${{ matrix.arch }}-
+            musl-ebpf-${{ matrix.arch }}-
 
-      - name: Package Linux Server musl archive
+      - name: Build static musl honk-box server (no eBPF, release-perf)
         run: |
           set -euo pipefail
-          pkg="honk-server-linux-${{ matrix.arch }}-musl"
+          HONK_CARGO_PROFILE=release-perf ci/build-musl.sh honk-box --bin honk-box
+
+      - name: Package Linux Server musl archive & Debian package
+        run: |
+          set -euo pipefail
+          pkg="honk-box-server-linux-${{ matrix.arch }}-musl"
           mkdir -p "dist/${pkg}"
-          install -m 0755 "target/${{ matrix.target }}/release/honk" "dist/${pkg}/honk"
-          install -m 0755 "target/${{ matrix.target }}/release/honk-tool" "dist/${pkg}/honk-tool"
+          install -m 0755 "target/${{ matrix.target }}/release-perf/honk-box" "dist/${pkg}/honk-box"
           cp LICENSE README.md README.zh.md config.min.json "dist/${pkg}/"
           {
             echo "source_commit=${GITHUB_SHA}"
             echo "target=${{ matrix.target }}"
+            echo "profile=release-perf"
             echo "mode=userspace-server-no-ebpf"
           } > "dist/${pkg}/BUILD_INFO"
-          (cd "dist/${pkg}" && sha256sum honk honk-tool > SHA256SUMS)
+          (cd "dist/${pkg}" && sha256sum honk-box > SHA256SUMS)
           tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
-          ls -lh "dist/${pkg}.tar.gz"
+          bash .github/ci/build-server-deb.sh \
+            "target/${{ matrix.target }}/release-perf/honk-box" \
+            "${{ matrix.arch }}" \
+            "dist/honk-box-server-linux-${{ matrix.arch }}.deb"
+          ls -lh "dist/${pkg}.tar.gz" "dist/honk-box-server-linux-${{ matrix.arch }}.deb"
 
-      - name: Upload Linux Server musl artifact
+      - name: Upload Linux Server musl & deb artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: honk-server-linux-${{ matrix.arch }}-musl
-          path: dist/honk-server-linux-${{ matrix.arch }}-musl.tar.gz
+          name: honk-box-server-linux-${{ matrix.arch }}-musl
+          path: |
+            dist/honk-box-server-linux-${{ matrix.arch }}-musl.tar.gz
+            dist/honk-box-server-linux-${{ matrix.arch }}.deb
           retention-days: 7
           if-no-files-found: error
 
@@ -248,36 +317,36 @@ jobs:
         with:
           key: release-windows-x86_64
 
-      - name: Build single-binary honk.exe
+      - name: Build single-binary honk-box.exe (client-only, no server-inbounds)
         shell: pwsh
         run: |
-          cargo build --release -p honk-wintun --bin honk
+          cargo build --profile release-perf -p honk-box --bin honk-box --no-default-features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\target\release\honk.exe --version
+          .\target\release-perf\honk-box.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package Windows x86_64 zip
         shell: pwsh
         run: |
-          $pkg = "dist\honk-windows-x86_64"
+          $pkg = "dist\honk-box-windows-x86_64"
           New-Item -ItemType Directory -Force -Path $pkg | Out-Null
-          Copy-Item .\target\release\honk.exe "$pkg\honk.exe"
+          Copy-Item .\target\release-perf\honk-box.exe "$pkg\honk-box.exe"
           Copy-Item LICENSE, README.md, README.zh.md, config.min.json $pkg
           @(
             "source_commit=$env:GITHUB_SHA"
             "target=x86_64-pc-windows-msvc"
             "wintun_version=0.14.1"
           ) | Set-Content "$pkg\BUILD_INFO"
-          $h1 = (Get-FileHash "$pkg\honk.exe" -Algorithm SHA256).Hash.ToLower()
-          @("$h1  honk.exe") | Set-Content "$pkg\SHA256SUMS"
-          Compress-Archive -Path "$pkg\*" -DestinationPath "dist\honk-windows-x86_64.zip" -Force
-          Get-Item "dist\honk-windows-x86_64.zip" | Select-Object Name, Length
+          $h1 = (Get-FileHash "$pkg\honk-box.exe" -Algorithm SHA256).Hash.ToLower()
+          @("$h1  honk-box.exe") | Set-Content "$pkg\SHA256SUMS"
+          Compress-Archive -Path "$pkg\*" -DestinationPath "dist\honk-box-windows-x86_64.zip" -Force
+          Get-Item "dist\honk-box-windows-x86_64.zip" | Select-Object Name, Length
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: honk-windows-x86_64
-          path: dist/honk-windows-x86_64.zip
+          name: honk-box-windows-x86_64
+          path: dist/honk-box-windows-x86_64.zip
           retention-days: 7
           if-no-files-found: error
 
@@ -290,7 +359,8 @@ jobs:
       ANDROID_NDK_VERSION: 29.0.14206865
       ANDROID_API_LEVEL: 29
       ANDROID_TARGET: aarch64-linux-android
-      HONK_ANDROID_FEATURES: ebpf,rprx,clash-api,native-api,tailscale,server
+      HONK_ANDROID_FEATURES: ebpf,rprx,clash-api,native-api,tailscale
+      HONK_ANDROID_SKIP_CLIPPY: "1"
       CARGO_BUILD_JOBS: 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -346,30 +416,30 @@ jobs:
           readelf -S "$object" | grep -q '\.BTF'
           touch "$object" "${object}.toolchain"
 
-      - name: Build honk-core for Android arm64
+      - name: Build honk-box for Android arm64
         run: ci/build-android.sh
 
       - name: Package Android arm64 archive
         run: |
           set -euo pipefail
-          mkdir -p dist/honk-android-arm64
-          install -m 0755 "target/${ANDROID_TARGET}/release/honk-core" dist/honk-android-arm64/honk-core
-          cp LICENSE README.md README.zh.md dist/honk-android-arm64/
+          mkdir -p dist/honk-box-android-arm64
+          install -m 0755 "target/${ANDROID_TARGET}/release/honk-box" dist/honk-box-android-arm64/honk-box
+          cp LICENSE README.md README.zh.md dist/honk-box-android-arm64/
           {
             echo "source_commit=${GITHUB_SHA}"
             echo "target=${ANDROID_TARGET}"
             echo "android_ndk=${ANDROID_NDK_VERSION}"
             echo "android_api=${ANDROID_API_LEVEL}"
             echo "features=${HONK_ANDROID_FEATURES}"
-          } > dist/honk-android-arm64/BUILD_INFO
-          (cd dist/honk-android-arm64 && sha256sum honk-core > SHA256SUMS)
-          tar -czf dist/honk-android-arm64.tar.gz -C dist honk-android-arm64
-          ls -lh dist/honk-android-arm64.tar.gz
+          } > dist/honk-box-android-arm64/BUILD_INFO
+          (cd dist/honk-box-android-arm64 && sha256sum honk-box > SHA256SUMS)
+          tar -czf dist/honk-box-android-arm64.tar.gz -C dist honk-box-android-arm64
+          ls -lh dist/honk-box-android-arm64.tar.gz
 
       - name: Upload Android artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: honk-android-arm64
-          path: dist/honk-android-arm64.tar.gz
+          name: honk-box-android-arm64
+          path: dist/honk-box-android-arm64.tar.gz
           retention-days: 7
           if-no-files-found: error

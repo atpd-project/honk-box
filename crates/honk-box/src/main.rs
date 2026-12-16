@@ -1,0 +1,199 @@
+//! Unified `honk-box` cross-platform CLI entrypoint:
+//! - On Unix with `--features core`: runs the full `honk-core` eBPF/DNS/API gateway.
+//! - Otherwise (Windows client-only or Linux userspace server): runs the
+//!   unified `honk-core::userspace::UserspaceRouter` + inbound/endpoint/Wintun runner.
+
+mod cli;
+#[cfg(all(unix, feature = "core"))]
+mod core_entry;
+
+/// musl's stock malloc is slow under contention, and QUIC servers allocate per
+/// packet; route Rust allocations through jemalloc when enabled on Unix.
+#[cfg(all(unix, feature = "jemalloc"))]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
+/// Windows UCRT HeapAlloc adds per-allocation overhead on high-rate QUIC `Bytes`
+/// slices and small proxy buffers; mimalloc eliminates CRT heap lock/LFH cost.
+#[cfg(windows)]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[cfg(all(unix, feature = "core"))]
+fn main() -> anyhow::Result<()> {
+    match cli::dispatch_from_env() {
+        cli::Dispatch::Handled(res) => res,
+        cli::Dispatch::Run(args) => core_entry::run_with_args(args),
+    }
+}
+
+#[cfg(not(all(unix, feature = "core")))]
+mod userspace_entry {
+    use std::io;
+    use std::net::Ipv4Addr;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use anyhow::Context as _;
+    use clap::Parser;
+    use honk_box::{WintunBridge, WintunConfig, collect_bypass_server_ips, lookup_process_name};
+    use honk_core::userspace::UserspaceRouter;
+    use honk_endpoint::EndpointServer;
+    use honk_inbound::{InboundRouter, InboundServer};
+    use tracing::info;
+
+    #[derive(Parser)]
+    #[command(
+        name = "honk-box",
+        version,
+        about = "honk-box unified client / server / endpoint / Windows Wintun runner"
+    )]
+    struct Cli {
+        /// Path to JSON configuration file (`config.json`).
+        #[arg(short, long)]
+        config: PathBuf,
+        /// Override default fallback outbound node name (or `direct`).
+        #[arg(long)]
+        outbound: Option<String>,
+        /// Enable Windows Wintun L3 TUN adapter (requires Administrator privileges on Windows).
+        #[arg(long)]
+        tun: bool,
+        /// Wintun adapter name.
+        #[arg(long, default_value = "honk")]
+        tun_name: String,
+        /// Wintun adapter IPv4 address.
+        #[arg(long, default_value = "198.18.0.1")]
+        tun_ip: Ipv4Addr,
+        /// DNS server IPv4 address assigned to the Wintun adapter.
+        #[arg(long, default_value = "1.1.1.1")]
+        tun_dns: Ipv4Addr,
+        /// Install default routes (0.0.0.0/1 and 128.0.0.0/1) onto the Wintun adapter.
+        #[arg(long)]
+        auto_route: bool,
+    }
+
+    /// Parse optional `TOKIO_WORKER_THREADS` override (`None` / invalid / `0` uses
+    /// Tokio's default multi-thread worker pool across available CPUs).
+    fn parse_worker_threads(raw: Option<&str>) -> Option<usize> {
+        raw.and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&n| n > 0)
+    }
+
+    fn build_tokio_runtime() -> io::Result<tokio::runtime::Runtime> {
+        let env_val = std::env::var("TOKIO_WORKER_THREADS").ok();
+        match parse_worker_threads(env_val.as_deref()) {
+            Some(1) => tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build(),
+            Some(n) => tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(n)
+                .enable_all()
+                .build(),
+            None => tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build(),
+        }
+    }
+
+    pub(super) fn run_with_args(args: Vec<String>) -> anyhow::Result<()> {
+        honk_platform::configure_process_environment();
+        let _timer_resolution = honk_platform::enable_high_resolution_timer();
+        tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+            )
+            .init();
+
+        let runtime = build_tokio_runtime()?;
+        runtime.block_on(async_main(args))
+    }
+
+    async fn async_main(args: Vec<String>) -> anyhow::Result<()> {
+        let cli = Cli::parse_from(args);
+        let mut cfg = honk_config::Config::from_file(cli.config.to_str().unwrap())
+            .with_context(|| format!("failed to parse config '{}'", cli.config.display()))?;
+        honk_core::rule_set_remote::prepare_remote_rule_sets(&mut cfg)
+            .await
+            .context("failed to prepare remote rule_sets")?;
+
+        let router: Arc<dyn InboundRouter> = Arc::new(UserspaceRouter::from_config(
+            &cfg,
+            cli.outbound.as_deref(),
+            Some(Arc::new(lookup_process_name)),
+        )?);
+
+        let inbound_server = if cfg.inbounds.is_empty() {
+            None
+        } else {
+            Some(InboundServer::start(&cfg.inbounds, Arc::clone(&router)).await?)
+        };
+
+        let endpoint_server = if cfg.endpoints.is_empty() {
+            None
+        } else {
+            Some(EndpointServer::start(&cfg.endpoints, Arc::clone(&router)).await?)
+        };
+
+        let wintun_bridge = if cli.tun {
+            let bypass_ips = if cli.auto_route {
+                collect_bypass_server_ips(&cfg).await
+            } else {
+                Vec::new()
+            };
+            let tun_cfg = WintunConfig {
+                adapter_name: cli.tun_name,
+                ipv4_addr: cli.tun_ip,
+                dns_server: Some(cli.tun_dns),
+                auto_route: cli.auto_route,
+                bypass_ips,
+                ..Default::default()
+            };
+            Some(WintunBridge::start(tun_cfg, Arc::clone(&router)).await?)
+        } else {
+            None
+        };
+
+        info!(
+            inbounds = cfg.inbounds.len(),
+            endpoints = cfg.endpoints.len(),
+            tun = cli.tun,
+            "honk-box userspace runner started; press Ctrl-C to stop"
+        );
+        tokio::signal::ctrl_c().await?;
+        info!("Shutting down honk-box...");
+
+        if let Some(tun) = wintun_bridge {
+            tun.shutdown().await;
+        }
+        if let Some(ep) = endpoint_server {
+            ep.shutdown();
+        }
+        if let Some(inb) = inbound_server {
+            inb.shutdown();
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod runtime_tests {
+        use super::parse_worker_threads;
+
+        #[test]
+        fn worker_threads_respects_override_and_platform_default() {
+            assert_eq!(parse_worker_threads(Some("4")), Some(4));
+            assert_eq!(parse_worker_threads(Some("1")), Some(1));
+            assert_eq!(parse_worker_threads(None), None);
+            assert_eq!(parse_worker_threads(Some("0")), None);
+            assert_eq!(parse_worker_threads(Some("bad")), None);
+        }
+    }
+}
+
+#[cfg(not(all(unix, feature = "core")))]
+fn main() -> anyhow::Result<()> {
+    match cli::dispatch_from_env() {
+        cli::Dispatch::Handled(res) => res,
+        cli::Dispatch::Run(args) => userspace_entry::run_with_args(args),
+    }
+}

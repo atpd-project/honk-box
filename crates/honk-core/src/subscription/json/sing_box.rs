@@ -3,10 +3,11 @@
 use std::collections::BTreeMap;
 
 use honk_config::node::{
-    AnyTlsConfig, HttpConfig, Hysteria2Config, MasqueConfig, MultiplexOptions, MultiplexProtocol,
-    NaiveConfig, Node, OutboundConfig, QuicOptions, ShadowTlsConfig, ShadowsocksConfig,
-    SnellConfig, Socks5Config, SocksVersion, StreamTransportOptions, TlsOptions, TrojanConfig,
-    TuicConfig, VlessConfig, VlessMultiplex, VlessUdpEncoding, VmessConfig, WireGuardConfig,
+    AnyTlsConfig, HttpConfig, Hysteria2Config, MasqueConfig, MultiplexBrutalOptions,
+    MultiplexOptions, MultiplexProtocol, NaiveConfig, Node, OutboundConfig, QuicOptions,
+    ShadowTlsConfig, ShadowsocksConfig, SnellConfig, Socks5Config, SocksVersion,
+    StreamTransportOptions, TlsOptions, TrojanConfig, TuicConfig, VlessConfig, VlessMultiplex,
+    VlessUdpEncoding, VmessConfig, WireGuardConfig,
 };
 use honk_config::options::vocab::{
     http_version, optional_flow, optional_text, packet_network, snell_cipher, stream_transport,
@@ -501,20 +502,8 @@ fn parse_vmess(
     {
         return Err("legacy sing-box VMess alter IDs are unsupported");
     }
-    for (key, error) in [
-        (
-            "global_padding",
-            "sing-box VMess global padding is unsupported",
-        ),
-        (
-            "authenticated_length",
-            "sing-box VMess authenticated length is unsupported",
-        ),
-    ] {
-        if source.remove(key).is_some_and(|value| active(&value)) {
-            return Err(error);
-        }
-    }
+    config.global_padding = take_bool(source, "global_padding")?.unwrap_or(false);
+    config.authenticated_length = take_bool(source, "authenticated_length")?.unwrap_or(false);
     let packet_encoding = match source.remove("packet_encoding") {
         None | Some(Value::Null) => None,
         Some(Value::String(value)) => vmess_packet_encoding([value.as_str()])?,
@@ -536,6 +525,12 @@ fn parse_vmess(
     }
     if multiplex.enabled && uot {
         return Err("VMess multiplex and udp-over-tcp cannot both be enabled");
+    }
+    if config.global_padding && uot {
+        return Err("sing-box VMess global padding conflicts with udp_over_tcp");
+    }
+    if config.authenticated_length && uot {
+        return Err("sing-box VMess authenticated length conflicts with udp_over_tcp");
     }
     config.multiplex = multiplex;
     config.udp_over_tcp = uot;
@@ -565,6 +560,7 @@ fn parse_vless(
         Some(Value::String(value)) => match value.as_str() {
             "" => Some(VlessUdpEncoding::Native),
             "xudp" => Some(VlessUdpEncoding::Xudp),
+            "packetaddr" => Some(VlessUdpEncoding::PacketAddr),
             _ => return Err("unsupported sing-box VLESS packet encoding"),
         },
         Some(_) => return Err("sing-box VLESS packet encoding must be a string"),
@@ -616,6 +612,10 @@ fn parse_hysteria2(
     }
     config.up_mbps = parse_mbps_field(source, "up_mbps")?;
     config.down_mbps = parse_mbps_field(source, "down_mbps")?;
+    if let Some(profile) = take_optional_string(source, "bbr_profile")? {
+        config.bbr_profile =
+            honk_config::options::vocab::hysteria2_bbr_profile(Some(&profile))?.map(str::to_owned);
+    }
     let hop_range = parse_hop_interval_field(source)?;
     let explicit_max = parse_duration_secs_value(source.remove("hop_interval_max"))?;
     let (hop_min, range_max) = match hop_range {
@@ -654,7 +654,7 @@ fn parse_tuic(
         return Err("conflicting sing-box TUIC UDP relay options");
     }
     if udp_over_stream {
-        config.udp_relay_mode = Some("quic".into());
+        config.udp_over_stream = true;
     } else if let Some(mode) = relay_mode {
         match mode.trim() {
             "" | "native" => {}
@@ -984,17 +984,36 @@ fn parse_multiplex(
         ],
         "unsupported sing-box multiplex setting",
     )?;
-    if let Some(value) = multiplex.remove("brutal") {
-        let disabled = match value {
-            Value::Null | Value::Bool(false) => true,
-            Value::Object(brutal) if brutal.is_empty() => true,
-            Value::Object(mut brutal) => !take_bool(&mut brutal, "enabled")?.unwrap_or(false),
-            _ => false,
-        };
-        if !disabled {
-            return Err("multiplex Brutal is unsupported");
+    let brutal = match multiplex.remove("brutal") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => MultiplexBrutalOptions::default(),
+        Some(Value::Object(mut brutal)) => {
+            if !take_bool(&mut brutal, "enabled")?.unwrap_or(false) {
+                MultiplexBrutalOptions::default()
+            } else {
+                let up_mbps = match brutal.remove("up_mbps") {
+                    Some(v) => v
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or("multiplex brutal.up_mbps must be an integer")?,
+                    None => 0,
+                };
+                let down_mbps = match brutal.remove("down_mbps") {
+                    Some(v) => v
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or("multiplex brutal.down_mbps must be an integer")?,
+                    None => 0,
+                };
+                reject_active_remainder(&brutal, "unsupported sing-box multiplex brutal setting")?;
+                MultiplexBrutalOptions {
+                    enabled: true,
+                    up_mbps,
+                    down_mbps,
+                }
+            }
         }
-    }
+        Some(_) => return Err("sing-box multiplex brutal must be an object"),
+    };
     let parse_u16 = |map: &mut Map<String, Value>, key: &str| -> Result<u16, &'static str> {
         match map.remove(key) {
             None | Some(Value::Null) => Ok(0),
@@ -1011,6 +1030,7 @@ fn parse_multiplex(
         min_streams: parse_u16(&mut multiplex, "min_streams")?,
         max_streams: parse_u16(&mut multiplex, "max_streams")?,
         padding: take_bool(&mut multiplex, "padding")?.unwrap_or(false),
+        brutal,
     };
     parsed.normalize();
     parsed.validate()?;
@@ -1199,7 +1219,51 @@ fn parse_tls(
     if optional_text([server_name.as_deref()])?.is_none() {
         server_name = None;
     }
+    let disable_sni = take_bool(&mut tls, "disable_sni")?.unwrap_or(false);
     let insecure = take_bool(&mut tls, "insecure")?.unwrap_or(false);
+    let min_version = take_optional_string(&mut tls, "min_version")?
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let max_version = take_optional_string(&mut tls, "max_version")?
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let cipher_suites = match tls.remove("cipher_suites") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(value) => parse_string_or_list(
+            &value,
+            "sing-box TLS cipher_suites must be a string or string array",
+        )?,
+    };
+    let certificate = match tls.remove("certificate") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(value) => parse_pem_string_or_list(
+            &value,
+            "sing-box TLS certificate must be a string or string array",
+        )?,
+    };
+    let certificate_path = take_optional_string(&mut tls, "certificate_path")?
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let client_certificate = match tls.remove("client_certificate") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(value) => parse_pem_string_or_list(
+            &value,
+            "sing-box TLS client_certificate must be a string or string array",
+        )?,
+    };
+    let client_certificate_path = take_optional_string(&mut tls, "client_certificate_path")?
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let client_key = match tls.remove("client_key") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(value) => parse_pem_string_or_list(
+            &value,
+            "sing-box TLS client_key must be a string or string array",
+        )?,
+    };
+    let client_key_path = take_optional_string(&mut tls, "client_key_path")?
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
     let reality = tls.remove("reality");
     let alpn = tls.remove("alpn");
     let ech = tls.remove("ech");
@@ -1208,12 +1272,35 @@ fn parse_tls(
     {
         return Err("unsupported sing-box TLS engine");
     }
-    // uTLS changes the ClientHello fingerprint, not endpoint authentication or
-    // the negotiated proxy protocol. honk selects fingerprints process-wide.
-    tls.remove("utls");
+    let utls_fingerprint = match tls.remove("utls") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(mut utls)) => {
+            let utls_enabled = take_bool(&mut utls, "enabled")?.unwrap_or(false);
+            let fp = take_optional_string(&mut utls, "fingerprint")?
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            reject_active_remainder(&utls, "unsupported sing-box uTLS settings")?;
+            if utls_enabled {
+                Some(fp.unwrap_or_else(|| "chrome".to_owned()))
+            } else {
+                None
+            }
+        }
+        Some(_) => return Err("sing-box uTLS settings must be an object"),
+    };
     if !enabled
         && (server_name.is_some()
+            || disable_sni
             || insecure
+            || min_version.is_some()
+            || max_version.is_some()
+            || !cipher_suites.is_empty()
+            || !certificate.is_empty()
+            || certificate_path.is_some()
+            || !client_certificate.is_empty()
+            || client_certificate_path.is_some()
+            || !client_key.is_empty()
+            || client_key_path.is_some()
             || reality.as_ref().is_some_and(active)
             || alpn.as_ref().is_some_and(active)
             || ech.as_ref().is_some_and(ech::active_ech))
@@ -1224,7 +1311,18 @@ fn parse_tls(
 
     out.enabled = enabled;
     out.sni = server_name;
+    out.disable_sni = disable_sni;
     out.skip_cert_verify = insecure;
+    out.min_version = min_version;
+    out.max_version = max_version;
+    out.cipher_suites = cipher_suites;
+    out.certificate = certificate;
+    out.certificate_path = certificate_path;
+    out.client_certificate = client_certificate;
+    out.client_certificate_path = client_certificate_path;
+    out.client_key = client_key;
+    out.client_key_path = client_key_path;
+    out.utls_fingerprint = utls_fingerprint;
     if let Some(reality) = reality {
         parse_reality(reality, protocol, enabled, out)?;
     }
@@ -1320,6 +1418,23 @@ fn parse_string_or_list(value: &Value, err: &'static str) -> Result<Vec<String>,
     }
 }
 
+fn parse_pem_string_or_list(value: &Value, err: &'static str) -> Result<Vec<String>, &'static str> {
+    match value {
+        Value::String(s) => {
+            if s.trim().is_empty() {
+                Ok(Vec::new())
+            } else {
+                Ok(vec![s.clone()])
+            }
+        }
+        Value::Array(items) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned).ok_or(err))
+            .collect(),
+        _ => Err(err),
+    }
+}
+
 fn parse_hysteria2_obfs(
     source: &mut Map<String, Value>,
     config: &mut Hysteria2Config,
@@ -1341,7 +1456,7 @@ fn parse_hysteria2_obfs(
         }
         return Ok(());
     };
-    if obfs_type != "salamander" {
+    if obfs_type != "salamander" && obfs_type != "gecko" {
         return Err("unsupported sing-box Hysteria2 obfs type");
     }
     let Some(password) =
@@ -1349,6 +1464,30 @@ fn parse_hysteria2_obfs(
     else {
         return Err("sing-box Hysteria2 obfs password is missing");
     };
+    if obfs_type == "gecko" {
+        let min_packet_size = match obfs.remove("min_packet_size") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_u64()
+                    .and_then(|n| u16::try_from(n).ok())
+                    .ok_or("invalid sing-box Hysteria2 gecko min_packet_size")?,
+            ),
+        };
+        let max_packet_size = match obfs.remove("max_packet_size") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_u64()
+                    .and_then(|n| u16::try_from(n).ok())
+                    .ok_or("invalid sing-box Hysteria2 gecko max_packet_size")?,
+            ),
+        };
+        reject_active_remainder(&obfs, "unsupported sing-box Hysteria2 obfs settings")?;
+        config.obfs = Some(password);
+        config.obfs_type = Some("gecko".to_owned());
+        config.obfs_gecko_min_packet_size = min_packet_size;
+        config.obfs_gecko_max_packet_size = max_packet_size;
+        return Ok(());
+    }
     reject_active_remainder(&obfs, "unsupported sing-box Hysteria2 obfs settings")?;
     config.obfs = Some(password);
     Ok(())

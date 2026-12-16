@@ -478,12 +478,12 @@ fn malformed_nodes_do_not_poison_valid_siblings() {
         json(
             r#"{"outbounds":[
                   {"type":"selector","tag":"select","outbounds":["good"]},
-                  {"type":"vless","tag":"bad-packet-mode","server":"bad.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000021","packet_encoding":"packetaddr"},
+                  {"type":"vless","tag":"bad-packet-mode","server":"bad.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000021","packet_encoding":"packet-bogus"},
                   {"type":"hysteria2","tag":"bad-hop-range","server":"bad-hop.example","server_ports":["9000:8000"],"password":"password","tls":{"enabled":true}},
                   {"type":"hysteria2","tag":"bad-hy2-alpn","server":"bad-hy2.example","server_port":443,"password":"password","tls":{"enabled":true,"alpn":["hq-29"]}},
                   {"type":"anytls","tag":"bad-anytls-alpn","server":"bad-anytls.example","server_port":443,"password":"password","tls":{"enabled":true,"alpn":["h2",42]}},
                   {"type":"tuic","tag":"missing-tuic-uuid","server":"missing-tuic.example","server_port":443,"password":"password","tls":{"enabled":true}},
-                  {"type":"shadowsocks","tag":"plugin","server":"plugin.example","server_port":8388,"method":"aes-256-gcm","password":"password","plugin":"v2ray-plugin"},
+                  {"type":"shadowsocks","tag":"plugin","server":"plugin.example","server_port":8388,"method":"aes-256-gcm","password":"password","plugin":"kcptun"},
                   {"type":"shadowsocks","tag":"good","server":"good.example","server_port":8388,"method":"aes-256-gcm","password":"password"}
                 ]}"#,
         ),
@@ -498,10 +498,10 @@ fn malformed_nodes_do_not_poison_valid_siblings() {
 #[test]
 fn malformed_or_unrepresentable_json_inputs_fail_without_echoing_values() {
     for input in [
-        r#"{"outbounds":[{"type":"vless","server":"secret.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000031","packet_encoding":"packetaddr"}]}"#,
+        r#"{"outbounds":[{"type":"vless","server":"secret.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000031","packet_encoding":"packet-bogus"}]}"#,
         r#"{"outbounds":[{"type":"vmess","server":"secret.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000031","security":"aes-128-cfb"}]}"#,
         r#"{"outbounds":[{"type":"vless","server":"secret.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000031","packet_encoding":"","multiplex":{"enabled":true,"protocol":"yamux"}}]}"#,
-        r#"{"outbounds":[{"type":"trojan","server":"secret.example","server_port":443,"password":"secret-password","tls":{"enabled":true},"transport":{"type":"http","path":"/secret"}}]}"#,
+        r#"{"outbounds":[{"type":"trojan","server":"secret.example","server_port":443,"password":"secret-password","tls":{"enabled":true},"transport":{"type":"kcp","path":"/secret"}}]}"#,
         r#"{"outbounds":[{"type":"trojan","server":"secret.example","server_port":443,"password":"secret-password"}]}"#,
         r#"{"outbounds":[{"type":"vless","server":"secret.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000031","detour":"secret-hop"}]}"#,
         r#"{"version":3,"servers":[{"server":"secret.example","server_port":8388,"method":"aes-256-gcm","password":"secret-password"}]}"#,
@@ -529,7 +529,7 @@ fn configured_sip008_plugin_is_not_imported_as_plain_shadowsocks() {
     assert!(
         parse_json_subscription(
             json(
-                r#"{"version":1,"servers":[{"remarks":"plugin-node","server":"ss.example","server_port":8388,"method":"aes-256-gcm","password":"password","plugin":"v2ray-plugin","plugin_opts":"mode=websocket"}]}"#,
+                r#"{"version":1,"servers":[{"remarks":"plugin-node","server":"ss.example","server_port":8388,"method":"aes-256-gcm","password":"password","plugin":"kcptun","plugin_opts":"mode=fast"}]}"#,
             ),
             None,
         )
@@ -719,10 +719,8 @@ fn sing_box_imports_tuic_and_anytls_extended_options() {
     assert_eq!(t1.udp_relay_mode.as_deref(), Some("quic"));
     assert!(t1.zero_rtt);
     assert_eq!(t1.heartbeat_interval, Some(15));
-    assert_eq!(
-        nodes[1].tuic().unwrap().udp_relay_mode.as_deref(),
-        Some("quic")
-    );
+    assert!(nodes[1].tuic().unwrap().udp_over_stream);
+    assert!(nodes[1].tuic().unwrap().udp_relay_mode.is_none());
     let any = nodes[2].anytls().unwrap();
     assert!(any.disable_reuse);
     assert_eq!(any.padding_scheme.as_deref(), Some("stop=2\n0=32-32"));
@@ -938,4 +936,133 @@ fn parses_sing_box_masque_client_endpoints() {
     assert!(!m1.tls.enabled);
     assert_eq!(m1.version, Some(1));
     assert_eq!(m1.path.as_deref(), Some("/custom/masque"));
+}
+
+#[test]
+fn sing_box_imports_phase_2_3b_options() {
+    let nodes = parse_json_subscription(
+        json(
+            r#"{
+              "outbounds": [
+                {
+                  "type": "vmess",
+                  "tag": "vmess-ext",
+                  "server": "vmess.example",
+                  "server_port": 443,
+                  "uuid": "11111111-1111-4111-8111-111111111111",
+                  "global_padding": true,
+                  "authenticated_length": true,
+                  "packet_encoding": "packetaddr",
+                  "multiplex": {
+                    "enabled": true,
+                    "protocol": "h2mux",
+                    "padding": true,
+                    "brutal": { "enabled": true, "up_mbps": 100, "down_mbps": 200 }
+                  },
+                  "tls": { "enabled": true }
+                },
+                {
+                  "type": "vless",
+                  "tag": "vless-pa",
+                  "server": "vless.example",
+                  "server_port": 443,
+                  "uuid": "22222222-2222-4222-8222-222222222222",
+                  "packet_encoding": "packetaddr",
+                  "tls": { "enabled": true }
+                },
+                {
+                  "type": "hysteria2",
+                  "tag": "hy2-gecko",
+                  "server": "hy2.example",
+                  "server_port": 443,
+                  "password": "secret",
+                  "bbr_profile": "aggressive",
+                  "obfs": {
+                    "type": "gecko",
+                    "password": "gecko-secret",
+                    "min_packet_size": 400,
+                    "max_packet_size": 1000
+                  },
+                  "tls": { "enabled": true }
+                }
+              ]
+            }"#,
+        ),
+        None,
+    )
+    .unwrap();
+    assert_eq!(nodes.len(), 3);
+    let vm = nodes[0].vmess().unwrap();
+    assert!(vm.global_padding);
+    assert!(vm.authenticated_length);
+    assert_eq!(vm.packet_encoding.as_deref(), Some("packetaddr"));
+    assert!(vm.multiplex.brutal.enabled);
+    assert_eq!(vm.multiplex.brutal.up_mbps, 100);
+    assert_eq!(vm.multiplex.brutal.down_mbps, 200);
+
+    let vl = nodes[1].vless().unwrap();
+    assert_eq!(
+        vl.udp_encoding,
+        honk_config::node::VlessUdpEncoding::PacketAddr
+    );
+
+    let hy = nodes[2].hysteria2().unwrap();
+    assert_eq!(hy.bbr_profile.as_deref(), Some("aggressive"));
+    assert_eq!(hy.obfs_kind(), Some("gecko"));
+    assert_eq!(hy.obfs_gecko_min_packet_size, Some(400));
+    assert_eq!(hy.obfs_gecko_max_packet_size, Some(1000));
+}
+
+#[test]
+fn sing_box_json_imports_phase23c_tls_client_options() {
+    let nodes = parse_json_subscription(
+        json(
+            r#"{
+          "outbounds": [
+            {
+              "type": "trojan",
+              "tag": "trojan-tls-full",
+              "server": "trojan.example",
+              "server_port": 443,
+              "password": "secret",
+              "tls": {
+                "enabled": true,
+                "server_name": "cdn.example",
+                "disable_sni": true,
+                "min_version": "1.2",
+                "max_version": "1.3",
+                "cipher_suites": ["TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", "TLS_AES_128_GCM_SHA256"],
+                "certificate": ["-----BEGIN CERTIFICATE-----", "AAAA", "-----END CERTIFICATE-----"],
+                "client_certificate": "-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----",
+                "client_key": "-----BEGIN PRIVATE KEY-----\nCCCC\n-----END PRIVATE KEY-----",
+                "utls": {
+                  "enabled": true,
+                  "fingerprint": "firefox"
+                }
+              }
+            }
+          ]
+        }"#,
+        ),
+        None,
+    )
+    .unwrap();
+    assert_eq!(nodes.len(), 1);
+    let tls = nodes[0].tls().unwrap();
+    assert!(tls.enabled);
+    assert!(tls.disable_sni);
+    assert_eq!(tls.sni.as_deref(), Some("cdn.example"));
+    assert_eq!(tls.min_version.as_deref(), Some("1.2"));
+    assert_eq!(tls.max_version.as_deref(), Some("1.3"));
+    assert_eq!(
+        tls.cipher_suites,
+        vec![
+            "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+            "TLS_AES_128_GCM_SHA256"
+        ]
+    );
+    assert_eq!(tls.certificate.len(), 3);
+    assert_eq!(tls.client_certificate.len(), 1);
+    assert_eq!(tls.client_key.len(), 1);
+    assert_eq!(tls.utls_fingerprint.as_deref(), Some("firefox"));
 }

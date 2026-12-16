@@ -777,20 +777,60 @@ impl WireDnsServer {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct WireDnsRule {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
     domain: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
     domain_suffix: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
     domain_keyword: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
     domain_regex: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
     geosite: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
     source_ip_cidr: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
     clash_mode: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
+    rule_set: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "is_false",
+        alias = "rule_set_ipcidr_accept_empty"
+    )]
+    rule_set_ip_cidr_accept_empty: bool,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -807,27 +847,37 @@ struct WireDnsRule {
     conditions: Vec<DnsCond>,
 }
 
-fn deser_qtype_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u16>, D::Error> {
-    let raw = Vec::<serde_json::Value>::deserialize(d)?;
-    let mut out = Vec::with_capacity(raw.len());
-    for v in raw {
-        match v {
-            serde_json::Value::Number(n) => {
-                let qt = n
-                    .as_u64()
-                    .and_then(|x| u16::try_from(x).ok())
-                    .ok_or_else(|| serde::de::Error::custom("invalid qtype number"))?;
-                out.push(qt);
-            }
-            serde_json::Value::String(s) => {
-                let qt = parse_qtype_token(&s)
-                    .ok_or_else(|| serde::de::Error::custom("invalid qtype token"))?;
-                out.push(qt);
-            }
-            _ => return Err(serde::de::Error::custom("qtype must be integer or string")),
-        }
+fn deser_string_or_vec<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
     }
-    Ok(out)
+    match OneOrMany::deserialize(d)? {
+        OneOrMany::One(s) => Ok(vec![s]),
+        OneOrMany::Many(v) => Ok(v),
+    }
+}
+
+fn parse_qtype_value<E: serde::de::Error>(v: serde_json::Value) -> Result<u16, E> {
+    match v {
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .and_then(|x| u16::try_from(x).ok())
+            .ok_or_else(|| E::custom("invalid qtype number")),
+        serde_json::Value::String(s) => {
+            parse_qtype_token(&s).ok_or_else(|| E::custom("invalid qtype token"))
+        }
+        _ => Err(E::custom("qtype must be integer or string")),
+    }
+}
+
+fn deser_qtype_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u16>, D::Error> {
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Array(raw) => raw.into_iter().map(parse_qtype_value).collect(),
+        single => Ok(vec![parse_qtype_value(single)?]),
+    }
 }
 
 fn is_false(v: &bool) -> bool {
@@ -851,6 +901,8 @@ impl WireDnsRule {
             rule.conditions.len() == 1 && matches!(&rule.conditions[0], DnsCond::ClashMode { .. });
         let simple_qtype =
             rule.conditions.len() == 1 && matches!(&rule.conditions[0], DnsCond::Qtype { .. });
+        let simple_rule_set =
+            rule.conditions.len() == 1 && matches!(&rule.conditions[0], DnsCond::RuleSet { .. });
         if simple_qname {
             if let DnsCond::Qname { not, matchers } = &rule.conditions[0] {
                 out.invert = *not;
@@ -878,6 +930,17 @@ impl WireDnsRule {
             if let DnsCond::Qtype { not, types } = &rule.conditions[0] {
                 out.invert = *not;
                 out.query_type = types.clone();
+            }
+        } else if simple_rule_set {
+            if let DnsCond::RuleSet {
+                not,
+                tags,
+                ip_cidr_accept_empty,
+            } = &rule.conditions[0]
+            {
+                out.invert = *not;
+                out.rule_set = tags.clone();
+                out.rule_set_ip_cidr_accept_empty = *ip_cidr_accept_empty;
             }
         } else {
             out.conditions = rule.conditions.clone();
@@ -948,6 +1011,13 @@ impl WireDnsRule {
                 out.push(DnsCond::Qtype {
                     not: self.invert,
                     types: self.query_type,
+                });
+            }
+            if !self.rule_set.is_empty() {
+                out.push(DnsCond::RuleSet {
+                    not: self.invert,
+                    tags: self.rule_set,
+                    ip_cidr_accept_empty: self.rule_set_ip_cidr_accept_empty,
                 });
             }
             out
@@ -1457,6 +1527,17 @@ pub enum DnsCond {
         /// GeoIP codes to expand.
         #[serde(default)]
         geoip: Vec<String>,
+    },
+    /// Match against one or more `route.rule_set` tags (OR-ed within).
+    RuleSet {
+        /// Negate this condition.
+        #[serde(default)]
+        not: bool,
+        /// Rule-set tags (OR-ed within).
+        tags: Vec<String>,
+        /// Accept empty answer IP lists when evaluating `ip_cidr` in response rules.
+        #[serde(default)]
+        ip_cidr_accept_empty: bool,
     },
 }
 

@@ -62,3 +62,127 @@ fn test_config_min_json_parses() {
     assert!(config.experimental.cache_file.stores_selections());
     assert!(!config.experimental.cache_file.stores_mode());
 }
+
+#[test]
+fn test_pure_sing_box_schema_a_without_global_or_subscriptions() {
+    let json = r#"{
+        "$schema": "https://honk-box.dev/schema.json",
+        "log": {
+            "level": "info",
+            "output": "honk-box.log",
+            "syslog_app_name": "honk-box"
+        },
+        "inbounds": [
+            {
+                "type": "ebpf",
+                "tag": "ebpf-in",
+                "wan_interface": ["eth0"],
+                "lan_interface": ["br0"],
+                "dial_mode": "domain++",
+                "auto_config_kernel_parameter": true,
+                "nfqueue_enable": true
+            }
+        ],
+        "providers": [
+            {
+                "tag": "main-sub",
+                "type": "remote",
+                "url": "https://example.com/sub",
+                "user_agent": "honk-box/1.0",
+                "update_interval": "12h",
+                "download_detour": "direct"
+            }
+        ],
+        "outbounds": [
+            { "type": "socks", "tag": "node-1", "server": "127.0.0.1", "server_port": 1080 },
+            { "type": "selector", "tag": "proxy", "outbounds": ["node-1"] },
+            { "type": "direct", "tag": "direct" }
+        ],
+        "services": [
+            {
+                "type": "api",
+                "tag": "native-api",
+                "listen": "127.0.0.1:9091"
+            }
+        ],
+        "route": {
+            "rule_set": [
+                {
+                    "tag": "ads",
+                    "type": "inline",
+                    "rules": [{ "domain_keyword": ["doubleclick"] }]
+                }
+            ],
+            "rules": [
+                { "rule_set": "ads", "outbound": "block" }
+            ],
+            "final": "proxy"
+        }
+    }"#;
+    let config = Config::from_json_str(json).expect("parse pure sing-box Schema A config");
+    assert_eq!(config.global.wan_interface, vec!["eth0".to_string()]);
+    assert_eq!(config.global.lan_interface, vec!["br0".to_string()]);
+    assert!(config.global.auto_config_kernel_parameter);
+    assert!(config.global.nfqueue_enable);
+    assert_eq!(config.global.log_file, "honk-box.log");
+    assert_eq!(config.global.syslog_app_name, "honk-box");
+    assert_eq!(config.subscriptions.len(), 1);
+    assert_eq!(config.subscriptions[0].name, "main-sub");
+    assert_eq!(config.subscriptions[0].update_interval, 43_200);
+    assert!(config.experimental.native_api.enabled);
+    assert_eq!(config.experimental.native_api.listen, "127.0.0.1:9091");
+    assert_eq!(config.routing.rule_set.len(), 1);
+    assert_eq!(config.routing.rule_set[0].tag, "ads");
+}
+
+#[test]
+fn test_sing_box_listable_scalar_and_rule_semantics() {
+    let json = r#"{
+        "dns": {
+            "servers": [
+                { "tag": "local", "type": "udp", "server": "223.5.5.5" },
+                { "tag": "remote", "type": "udp", "server": "1.1.1.1" }
+            ],
+            "rules": [
+                { "query_type": "HTTPS", "action": "reject" },
+                { "domain_suffix": "cn", "clash_mode": "Rule", "action": "route", "server": "local" }
+            ],
+            "final": "remote"
+        },
+        "outbounds": [
+            { "type": "socks", "tag": "proxy", "server": "127.0.0.1", "server_port": 1080 },
+            { "type": "direct", "tag": "direct" }
+        ],
+        "route": {
+            "rules": [
+                { "action": "sniff" },
+                { "action": "route-options" },
+                { "port": 53, "network": "udp", "action": "hijack-dns" },
+                { "port": 443, "port_range": "8000:9000", "ip_version": 4, "clash_mode": "Direct", "outbound": "direct" },
+                { "domain_suffix": "google.com", "source_ip_is_private": true, "outbound": "proxy" },
+                { "domain": "ads.example.com", "action": "reject" }
+            ],
+            "final": "direct"
+        }
+    }"#;
+    let config = Config::from_json_str(json).expect("parse sing-box scalar/listable rules");
+    assert_eq!(config.routing.rules.len(), 3);
+    assert_eq!(
+        config.routing.rules[0].condition.port,
+        vec!["443", "8000-9000"]
+    );
+    assert_eq!(config.routing.rules[0].condition.ip_version, vec!["4"]);
+    assert_eq!(config.routing.rules[0].condition.clash_mode, vec!["Direct"]);
+    assert_eq!(
+        config.routing.rules[1].condition.domain_suffix,
+        vec!["google.com"]
+    );
+    assert!(
+        config.routing.rules[1]
+            .condition
+            .source_ip
+            .contains(&"192.168.0.0/16".to_string())
+    );
+    assert_eq!(config.routing.rules[2].outbound.as_str(), "block");
+    assert_eq!(config.dns.routing.request.rules.len(), 2);
+}

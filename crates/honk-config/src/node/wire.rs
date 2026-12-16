@@ -110,13 +110,60 @@ struct WireReality {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+struct WireUtls {
+    #[serde(default, skip_serializing_if = "is_false")]
+    enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 struct WireTls {
     #[serde(default)]
     enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     server_name: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
+    disable_sni: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     insecure: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    min_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_version: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_vec"
+    )]
+    cipher_suites: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_pem_string_or_vec"
+    )]
+    certificate: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    certificate_path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_pem_string_or_vec"
+    )]
+    client_certificate: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_certificate_path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_pem_string_or_vec"
+    )]
+    client_key: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_key_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    utls: Option<WireUtls>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -169,9 +216,24 @@ impl WireTls {
             mldsa65_verify: tls.reality_mldsa65_verify.clone(),
             cipher_suites: tls.reality_cipher_suites.clone(),
         });
+        let utls = tls.utls_fingerprint.as_ref().map(|fp| WireUtls {
+            enabled: true,
+            fingerprint: Some(fp.clone()),
+        });
         let active = tls.enabled
             || tls.sni.is_some()
+            || tls.disable_sni
             || tls.skip_cert_verify
+            || tls.min_version.is_some()
+            || tls.max_version.is_some()
+            || !tls.cipher_suites.is_empty()
+            || !tls.certificate.is_empty()
+            || tls.certificate_path.is_some()
+            || !tls.client_certificate.is_empty()
+            || tls.client_certificate_path.is_some()
+            || !tls.client_key.is_empty()
+            || tls.client_key_path.is_some()
+            || utls.is_some()
             || !alpn.is_empty()
             || ech.is_some()
             || reality.is_some()
@@ -183,7 +245,18 @@ impl WireTls {
         active.then(|| Self {
             enabled: tls.enabled,
             server_name: tls.sni.clone(),
+            disable_sni: tls.disable_sni,
             insecure: tls.skip_cert_verify,
+            min_version: tls.min_version.clone(),
+            max_version: tls.max_version.clone(),
+            cipher_suites: tls.cipher_suites.clone(),
+            certificate: tls.certificate.clone(),
+            certificate_path: tls.certificate_path.clone(),
+            client_certificate: tls.client_certificate.clone(),
+            client_certificate_path: tls.client_certificate_path.clone(),
+            client_key: tls.client_key.clone(),
+            client_key_path: tls.client_key_path.clone(),
+            utls,
             alpn,
             ech,
             reality,
@@ -218,10 +291,35 @@ impl WireTls {
             reality_mldsa65_verify = reality.mldsa65_verify;
             reality_cipher_suites = reality.cipher_suites;
         }
+        let utls_fingerprint = self.utls.and_then(|utls| {
+            if utls.enabled {
+                Some(
+                    utls.fingerprint
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "chrome".to_owned()),
+                )
+            } else {
+                None
+            }
+        });
         TlsOptions {
             enabled: self.enabled,
             sni: self.server_name.filter(|s| !s.trim().is_empty()),
+            disable_sni: self.disable_sni,
             skip_cert_verify: self.insecure,
+            min_version: self.min_version.filter(|s| !s.trim().is_empty()),
+            max_version: self.max_version.filter(|s| !s.trim().is_empty()),
+            cipher_suites: self.cipher_suites,
+            certificate: self.certificate,
+            certificate_path: self.certificate_path.filter(|s| !s.trim().is_empty()),
+            client_certificate: self.client_certificate,
+            client_certificate_path: self
+                .client_certificate_path
+                .filter(|s| !s.trim().is_empty()),
+            client_key: self.client_key,
+            client_key_path: self.client_key_path.filter(|s| !s.trim().is_empty()),
+            utls_fingerprint,
             ech_enabled,
             ech_config,
             ech_config_path,
@@ -376,6 +474,17 @@ struct WsTransportWire {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+struct HttpTransportWire {
+    path: Option<String>,
+    #[serde(deserialize_with = "deser_strict_json_value_opt")]
+    host: Option<serde_json::Value>,
+    method: Option<String>,
+    #[serde(deserialize_with = "deser_strict_headers")]
+    headers: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 struct GrpcTransportWire {
     service_name: Option<String>,
 }
@@ -419,6 +528,7 @@ enum TransportWire {
     #[serde(alias = "")]
     Tcp(TcpTransportWire),
     Ws(WsTransportWire),
+    Http(HttpTransportWire),
     HttpUpgrade(WsTransportWire),
     Grpc(GrpcTransportWire),
     Quic(TcpTransportWire),
@@ -447,10 +557,23 @@ struct GrpcTransportWireSer<'a> {
 }
 
 #[derive(Serialize)]
+struct HttpTransportWireSer<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    method: Option<&'a str>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    headers: &'a BTreeMap<String, String>,
+}
+
+#[derive(Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum TransportWireSer<'a> {
     Tcp,
     Ws(WsTransportWireSer<'a>),
+    Http(HttpTransportWireSer<'a>),
     HttpUpgrade(WsTransportWireSer<'a>),
     Grpc(GrpcTransportWireSer<'a>),
     Quic,
@@ -466,6 +589,7 @@ impl<'a> TransportWireSer<'a> {
             || t.ws_max_early_data > 0
             || t.ws_early_data_header.is_some()
             || t.grpc_service.is_some()
+            || t.http_method.is_some()
             || t.xhttp.is_some();
         if !active {
             return None;
@@ -479,6 +603,12 @@ impl<'a> TransportWireSer<'a> {
         };
         Some(match t.transport.as_str() {
             "ws" => Self::Ws(ws_ser()),
+            "http" => Self::Http(HttpTransportWireSer {
+                path: t.ws_path.as_deref(),
+                host: t.ws_host.as_deref(),
+                method: t.http_method.as_deref(),
+                headers: &t.ws_headers,
+            }),
             "httpupgrade" => Self::HttpUpgrade(ws_ser()),
             "grpc" => Self::Grpc(GrpcTransportWireSer {
                 service_name: t.grpc_service.as_deref(),
@@ -503,6 +633,18 @@ impl TransportWire {
         match self {
             Self::Tcp(_) => Ok(StreamTransportOptions::default()),
             Self::Ws(ws) => ws.into_options("ws", source, setting),
+            Self::Http(http) => {
+                let mut opts = WsTransportWire {
+                    path: http.path,
+                    host: http.host,
+                    headers: http.headers,
+                    max_early_data: None,
+                    early_data_header_name: None,
+                }
+                .into_options("http", source, setting)?;
+                opts.http_method = http.method;
+                Ok(opts)
+            }
             Self::HttpUpgrade(ws) => ws.into_options("httpupgrade", source, setting),
             Self::Grpc(grpc) => Ok(StreamTransportOptions {
                 transport: "grpc".to_owned(),
@@ -680,6 +822,10 @@ struct WireHy2Obfs {
     kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    min_packet_size: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_packet_size: Option<u16>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -881,6 +1027,10 @@ outbound_de_struct! {
         #[serde(default)]
         security: Option<String>,
         #[serde(default)]
+        global_padding: Option<bool>,
+        #[serde(default)]
+        authenticated_length: Option<bool>,
+        #[serde(default)]
         network: Option<String>,
         #[serde(default)]
         udp_over_tcp: Option<serde_json::Value>,
@@ -932,6 +1082,8 @@ outbound_de_struct! {
         up_mbps: Option<serde_json::Value>,
         #[serde(default)]
         down_mbps: Option<serde_json::Value>,
+        #[serde(default)]
+        bbr_profile: Option<String>,
         #[serde(default)]
         server_ports: Option<serde_json::Value>,
         #[serde(default)]
@@ -1039,6 +1191,10 @@ outbound_de_struct! {
         #[serde(default)]
         http_version: Option<String>,
         #[serde(default)]
+        disable_version_fallback: Option<bool>,
+        #[serde(default)]
+        h3_congestion_control: Option<String>,
+        #[serde(default)]
         resolve_hostname: Option<bool>,
         #[serde(default)]
         tls: Option<WireTls>,
@@ -1061,6 +1217,10 @@ outbound_de_struct! {
         padding: Option<bool>,
         #[serde(default)]
         udp_over_tcp: Option<serde_json::Value>,
+        #[serde(default)]
+        quic: Option<bool>,
+        #[serde(default)]
+        quic_congestion_control: Option<String>,
         #[serde(default)]
         tls: Option<WireTls>,
     }
@@ -1122,6 +1282,14 @@ outbound_de_struct! {
         version: Option<serde_json::Value>,
         #[serde(default)]
         disable_version_fallback: Option<bool>,
+        #[serde(default)]
+        http2_connect_mode: Option<String>,
+        #[serde(default)]
+        capsule_include_context_id: Option<bool>,
+        #[serde(default)]
+        address_mode: Option<String>,
+        #[serde(default)]
+        advertise_routes: Option<Vec<String>>,
         #[serde(default, alias = "initial_packet_size")]
         mtu: Option<u16>,
         #[serde(default)]
@@ -1261,6 +1429,8 @@ impl OutboundWireDe {
                 let outbound = OutboundConfig::Vmess(VmessConfig {
                     uuid,
                     encryption,
+                    global_padding: c.global_padding.unwrap_or(false),
+                    authenticated_length: c.authenticated_length.unwrap_or(false),
                     network,
                     udp_over_tcp: parse_uot(c.udp_over_tcp, source, setting)?,
                     packet_encoding,
@@ -1303,6 +1473,7 @@ impl OutboundWireDe {
                         Some("" | "none" | "native") => VlessUdpEncoding::Native,
                         Some("xudp") => VlessUdpEncoding::Xudp,
                         Some("uot-v2") => VlessUdpEncoding::UotV2,
+                        Some("packetaddr") => VlessUdpEncoding::PacketAddr,
                         Some(_) => {
                             return Err(semantic_error(
                                 source,
@@ -1337,37 +1508,69 @@ impl OutboundWireDe {
                 if port.is_none() {
                     port = hopping_first;
                 }
-                let obfs = match c.obfs {
-                    None => None,
-                    Some(obfs) => match obfs.kind.as_deref().map(str::trim) {
-                        None | Some("") => None,
-                        Some(kind) if kind.eq_ignore_ascii_case("salamander") => obfs
-                            .password
-                            .filter(|p| !p.trim().is_empty())
-                            .map(Some)
-                            .ok_or_else(|| {
-                                semantic_error(
-                                    source,
-                                    setting.clone().field("obfs").field("password"),
-                                    "Hysteria2 salamander password is missing",
+                let (obfs, obfs_type, obfs_gecko_min_packet_size, obfs_gecko_max_packet_size) =
+                    match c.obfs {
+                        None => (None, None, None, None),
+                        Some(obfs) => match obfs.kind.as_deref().map(str::trim) {
+                            None | Some("") => (None, None, None, None),
+                            Some(kind)
+                                if kind.eq_ignore_ascii_case("salamander")
+                                    || kind.eq_ignore_ascii_case("gecko") =>
+                            {
+                                let is_gecko = kind.eq_ignore_ascii_case("gecko");
+                                if !is_gecko
+                                    && (obfs.min_packet_size.is_some()
+                                        || obfs.max_packet_size.is_some())
+                                {
+                                    return Err(semantic_error(
+                                        source,
+                                        setting.clone().field("obfs"),
+                                        "Hysteria2 salamander does not accept packet size bounds",
+                                    ));
+                                }
+                                let pw = obfs
+                                    .password
+                                    .filter(|p| !p.trim().is_empty())
+                                    .ok_or_else(|| {
+                                        semantic_error(
+                                            source,
+                                            setting.clone().field("obfs").field("password"),
+                                            "Hysteria2 obfs password is missing",
+                                        )
+                                    })?;
+                                (
+                                    Some(pw),
+                                    is_gecko.then(|| "gecko".to_owned()),
+                                    obfs.min_packet_size,
+                                    obfs.max_packet_size,
                                 )
-                            })?,
-                        Some(_) => {
-                            return Err(semantic_error(
-                                source,
-                                setting.clone().field("obfs").field("type"),
-                                "unsupported Hysteria2 obfuscation algorithm",
-                            ));
-                        }
-                    },
-                };
+                            }
+                            Some(_) => {
+                                return Err(semantic_error(
+                                    source,
+                                    setting.clone().field("obfs").field("type"),
+                                    "unsupported Hysteria2 obfuscation algorithm",
+                                ));
+                            }
+                        },
+                    };
+                let bbr_profile =
+                    crate::options::vocab::hysteria2_bbr_profile(c.bbr_profile.as_deref())
+                        .map_err(|msg| {
+                            semantic_error(source, setting.clone().field("bbr_profile"), msg)
+                        })?
+                        .map(str::to_owned);
                 let mut tls = c.tls.map(WireTls::into_options).unwrap_or_default();
                 tls.alpn.clear();
                 let outbound = OutboundConfig::Hysteria2(Hysteria2Config {
                     auth: c.password,
                     obfs,
+                    obfs_type,
+                    obfs_gecko_min_packet_size,
+                    obfs_gecko_max_packet_size,
                     up_mbps: parse_mbps(c.up_mbps, source, setting, "up_mbps")?,
                     down_mbps: parse_mbps(c.down_mbps, source, setting, "down_mbps")?,
+                    bbr_profile,
                     port_hopping,
                     hop_interval: parse_duration_val(
                         c.hop_interval,
@@ -1400,18 +1603,24 @@ impl OutboundWireDe {
                 } else {
                     Some(std::mem::take(&mut tls.alpn).join(","))
                 };
-                let udp_relay_mode = if c.udp_over_stream.unwrap_or(false) {
-                    Some("quic".to_owned())
-                } else {
-                    c.udp_relay_mode
-                        .filter(|m| !m.trim().is_empty() && m != "native")
-                };
+                let udp_over_stream = c.udp_over_stream.unwrap_or(false);
+                let udp_relay_mode = c
+                    .udp_relay_mode
+                    .filter(|m| !m.trim().is_empty() && m != "native");
+                if udp_over_stream && udp_relay_mode.is_some() {
+                    return Err(semantic_error(
+                        source,
+                        setting.clone().field("udp_over_stream"),
+                        "tuic: udp_over_stream cannot combine with udp_relay_mode",
+                    ));
+                }
                 let outbound = OutboundConfig::Tuic(TuicConfig {
                     uuid: c.uuid,
                     password: c.password,
                     congestion: c.congestion_control,
                     alpn,
                     udp_relay_mode,
+                    udp_over_stream,
                     zero_rtt: c.zero_rtt_handshake.unwrap_or(false),
                     heartbeat_interval: parse_duration_val(
                         c.heartbeat,
@@ -1515,6 +1724,7 @@ impl OutboundWireDe {
                         Some(0) => None,
                         Some(1) => Some("http/1.1".to_owned()),
                         Some(2) => Some("h2".to_owned()),
+                        Some(3) => Some("h3".to_owned()),
                         _ => {
                             return Err(semantic_error(
                                 source,
@@ -1539,6 +1749,8 @@ impl OutboundWireDe {
                     tls: c.tls.map(WireTls::into_options).unwrap_or_default(),
                     headers,
                     http_version: version,
+                    disable_version_fallback: c.disable_version_fallback.unwrap_or(false),
+                    h3_congestion_control: c.h3_congestion_control,
                     resolve_hostname: c.resolve_hostname.unwrap_or(false),
                 };
                 config.normalize().map_err(|(field, message)| {
@@ -1567,6 +1779,8 @@ impl OutboundWireDe {
                     insecure_concurrency: c.insecure_concurrency,
                     padding: c.padding,
                     udp_over_tcp: parse_uot(c.udp_over_tcp, source, setting)?,
+                    quic: c.quic.unwrap_or(false),
+                    quic_congestion_control: c.quic_congestion_control,
                 };
                 config.normalize().map_err(|(field, message)| {
                     semantic_error(source, setting.clone().field(field), message)
@@ -1699,6 +1913,10 @@ impl OutboundWireDe {
                     headers,
                     version,
                     disable_version_fallback: c.disable_version_fallback.unwrap_or(false),
+                    http2_connect_mode: c.http2_connect_mode,
+                    capsule_include_context_id: c.capsule_include_context_id,
+                    address_mode: c.address_mode,
+                    advertise_routes: c.advertise_routes.unwrap_or_default(),
                     mtu: c.mtu,
                     congestion: c.congestion_control,
                     warp: c.warp.unwrap_or(false),
@@ -2024,6 +2242,10 @@ outbound_ser_struct! {
         #[serde(skip_serializing_if = "Option::is_none")]
         security: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        global_padding: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        authenticated_length: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         network: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         udp_over_tcp: Option<bool>,
@@ -2072,6 +2294,8 @@ outbound_ser_struct! {
         #[serde(skip_serializing_if = "Option::is_none")]
         down_mbps: Option<u32>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        bbr_profile: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         server_ports: Option<Vec<String>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         hop_interval: Option<u64>,
@@ -2100,6 +2324,8 @@ outbound_ser_struct! {
         congestion_control: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         udp_relay_mode: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        udp_over_stream: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         zero_rtt_handshake: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -2172,6 +2398,10 @@ outbound_ser_struct! {
         #[serde(skip_serializing_if = "Option::is_none")]
         http_version: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        disable_version_fallback: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        h3_congestion_control: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         resolve_hostname: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         tls: Option<WireTls>,
@@ -2192,6 +2422,10 @@ outbound_ser_struct! {
         padding: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         udp_over_tcp: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        quic: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        quic_congestion_control: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         tls: Option<WireTls>,
     }
@@ -2247,6 +2481,14 @@ outbound_ser_struct! {
         version: Option<u8>,
         #[serde(skip_serializing_if = "Option::is_none")]
         disable_version_fallback: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        http2_connect_mode: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        capsule_include_context_id: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        address_mode: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        advertise_routes: Option<&'a [String]>,
         #[serde(skip_serializing_if = "Option::is_none")]
         mtu: Option<u16>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -2336,10 +2578,13 @@ impl<'a> OutboundWireSer<'a> {
                 node,
                 uuid: c.uuid.as_deref(),
                 security: c.encryption.as_deref(),
+                global_padding: c.global_padding.then_some(true),
+                authenticated_length: c.authenticated_length.then_some(true),
                 network: c.network.as_deref(),
                 udp_over_tcp: c.udp_over_tcp.then_some(true),
                 packet_encoding: c.packet_encoding.as_deref().map(|e| match e {
                     "xudp" => "xudp",
+                    "packetaddr" => "packetaddr",
                     _ => "native",
                 }),
                 multiplex: c.multiplex.enabled.then_some(&c.multiplex),
@@ -2352,6 +2597,7 @@ impl<'a> OutboundWireSer<'a> {
                     VlessUdpEncoding::Native => (Some(""), None),
                     VlessUdpEncoding::Xudp => (Some("xudp"), None),
                     VlessUdpEncoding::UotV2 => (None, Some(true)),
+                    VlessUdpEncoding::PacketAddr => (Some("packetaddr"), None),
                 };
                 Self::Vless(ser_outbound!(
                     VlessOutboundSer,
@@ -2372,11 +2618,14 @@ impl<'a> OutboundWireSer<'a> {
                 node,
                 password: c.auth.as_deref(),
                 obfs: c.obfs.as_ref().map(|pw| WireHy2Obfs {
-                    kind: Some("salamander".to_owned()),
+                    kind: Some(c.obfs_kind().unwrap_or("salamander").to_owned()),
                     password: Some(pw.clone()),
+                    min_packet_size: c.obfs_gecko_min_packet_size,
+                    max_packet_size: c.obfs_gecko_max_packet_size,
                 }),
                 up_mbps: c.up_mbps,
                 down_mbps: c.down_mbps,
+                bbr_profile: c.bbr_profile.as_deref(),
                 server_ports: c.port_hopping.as_ref().map(|ports| {
                     ports
                         .split(',')
@@ -2398,6 +2647,7 @@ impl<'a> OutboundWireSer<'a> {
                 password: c.password.as_deref(),
                 congestion_control: c.congestion.as_deref(),
                 udp_relay_mode: c.udp_relay_mode.as_deref(),
+                udp_over_stream: c.udp_over_stream.then_some(true),
                 zero_rtt_handshake: c.zero_rtt.then_some(true),
                 heartbeat: c.heartbeat_interval,
                 initial_stream_receive_window: c.init_stream_recv_window,
@@ -2443,6 +2693,8 @@ impl<'a> OutboundWireSer<'a> {
                 password: c.password.as_deref(),
                 headers: (!c.headers.is_empty()).then_some(&c.headers),
                 http_version: c.http_version.as_deref(),
+                disable_version_fallback: c.disable_version_fallback.then_some(true),
+                h3_congestion_control: c.h3_congestion_control.as_deref(),
                 resolve_hostname: c.resolve_hostname.then_some(true),
                 tls: WireTls::from_options(&c.tls, None),
             )),
@@ -2455,6 +2707,8 @@ impl<'a> OutboundWireSer<'a> {
                 insecure_concurrency: c.insecure_concurrency,
                 padding: c.padding,
                 udp_over_tcp: c.udp_over_tcp.then_some(true),
+                quic: c.quic.then_some(true),
+                quic_congestion_control: c.quic_congestion_control.as_deref(),
                 tls: WireTls::from_options(&c.tls, None),
             )),
             OutboundConfig::ShadowTls(c) => Self::ShadowTls(ser_outbound!(
@@ -2487,6 +2741,10 @@ impl<'a> OutboundWireSer<'a> {
                 headers: (!c.headers.is_empty()).then_some(&c.headers),
                 version: c.version,
                 disable_version_fallback: c.disable_version_fallback.then_some(true),
+                http2_connect_mode: c.http2_connect_mode.as_deref(),
+                capsule_include_context_id: c.capsule_include_context_id,
+                address_mode: c.address_mode.as_deref(),
+                advertise_routes: (!c.advertise_routes.is_empty()).then_some(&c.advertise_routes),
                 mtu: c.mtu,
                 congestion_control: c.congestion.as_deref(),
                 warp: c.warp.then_some(true),
@@ -2608,6 +2866,29 @@ fn format_host_port(host: &str, port: u16) -> String {
     }
 }
 
+fn deser_pem_string_or_vec<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let val = Option::<serde_json::Value>::deserialize(d)?;
+    match val {
+        None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+        Some(serde_json::Value::String(s)) => {
+            if s.trim().is_empty() {
+                Ok(Vec::new())
+            } else {
+                Ok(vec![s])
+            }
+        }
+        Some(serde_json::Value::Array(items)) => items
+            .into_iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| serde::de::Error::custom("expected string in PEM array"))
+            })
+            .collect(),
+        _ => Err(serde::de::Error::custom("expected string or array")),
+    }
+}
+
 fn deser_string_or_vec<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     let val = Option::<serde_json::Value>::deserialize(d)?;
     match val {
@@ -2656,19 +2937,6 @@ fn parse_stream_multiplex(
     let Some(raw) = raw.filter(|v| !v.is_null()) else {
         return Ok(MultiplexOptions::default());
     };
-    if let Some(obj) = raw.as_object()
-        && let Some(brutal) = obj.get("brutal")
-        && (brutal.as_bool() == Some(true)
-            || brutal
-                .as_object()
-                .is_some_and(|b| b.get("enabled").and_then(|v| v.as_bool()) == Some(true)))
-    {
-        return Err(semantic_error(
-            source,
-            setting.clone().field("multiplex").field("brutal"),
-            "multiplex Brutal is unsupported",
-        ));
-    }
     let mut mux: MultiplexOptions = serde_json::from_value(raw).map_err(|_| {
         semantic_error(
             source,

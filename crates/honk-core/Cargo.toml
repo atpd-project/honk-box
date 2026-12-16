@@ -9,16 +9,15 @@ repository.workspace = true
 name = "honk_core"
 path = "src/lib.rs"
 
-[[bin]]
-name = "honk-core"
-path = "src/main.rs"
-bench = false
-
 [dependencies]
+honk-adapter.workspace = true
 honk-config.workspace = true
-honk-ebpf-common.workspace = true
 honk-outbound.workspace = true
-honk-inbound = { workspace = true, optional = true }
+honk-platform.workspace = true
+honk-router.workspace = true
+honk-inbound = { workspace = true, default-features = false, optional = true }
+honk-endpoint = { workspace = true, optional = true }
+honk-mcp = { workspace = true, optional = true }
 honk-nfqueue = { workspace = true, optional = true }
 honk-tailscale = { workspace = true, optional = true }
 
@@ -27,74 +26,38 @@ aya = { workspace = true, optional = true }
 aya-obj = { workspace = true, optional = true }
 aya-log = { workspace = true, optional = true }
 
-# Async runtime
-tokio.workspace = true
-async-trait.workspace = true
-futures.workspace = true
-
-# Serialization
-serde.workspace = true
-serde_json.workspace = true
-serde_yaml.workspace = true
-
-# Logging
-tracing.workspace = true
-tracing-subscriber.workspace = true
-
-# Error handling
-thiserror.workspace = true
+# Cross-platform core runtime, DNS, HTTP/TLS (shared across Linux, Windows, macOS, Android)
 anyhow.workspace = true
-
-# CLI
-clap.workspace = true
-
-# Networking
-url.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
-boring.workspace = true
-tokio-boring.workspace = true
-socket2.workspace = true
-bytes.workspace = true
-pin-project-lite.workspace = true
-
-# musl's stock malloc is slow under contention (visible as ~8% malloc+lock
-# time in perf); the `jemalloc` feature (default on) makes it the shipped
-# binary's allocator. Build without default features for a stock-malloc
-# binary. The crate compiles jemalloc from C source with the `cc` crate;
-# static musl builds run natively inside the Alpine 3.24 builder image.
-tikv-jemallocator = { version = "0.7", optional = true }
-
-# Encoding
+async-trait.workspace = true
 base64.workspace = true
-percent-encoding.workspace = true
-aho-corasick.workspace = true
-
-# DNS transports (DoH H2 / DoQ / DoH3)
+boring.workspace = true
+bytes.workspace = true
+futures.workspace = true
 h2.workspace = true
-http.workspace = true
-quinn.workspace = true
-# Distinguish endpoint loss from H3 response errors without parsing error text.
 h3 = { workspace = true, features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
 h3-quinn.workspace = true
-
-# Persistence (state database)
-rusqlite.workspace = true
-
-# Misc
-chrono.workspace = true
-uuid.workspace = true
-regex.workspace = true
+http.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 ipnet.workspace = true
-rand.workspace = true
 lru.workspace = true
-libc.workspace = true
 parking_lot.workspace = true
-dashmap.workspace = true
-nix.workspace = true
+percent-encoding.workspace = true
+quinn.workspace = true
+rand.workspace = true
+regex.workspace = true
+serde.workspace = true
 sha2.workspace = true
-aes-gcm.workspace = true
-hkdf.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-boring.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+# Global jemalloc allocator lives in `crates/honk-box/src/main.rs`; `honk-core`
+# retains these feature names as no-ops for build-script compatibility.
 
 # Independent HTTP APIs; only Clash needs WebSocket support.
 axum = { workspace = true, optional = true }
@@ -109,6 +72,22 @@ flate2 = { workspace = true, optional = true }
 # External UI auto-download (clash-api)
 zip = { workspace = true, optional = true }
 
+[target.'cfg(unix)'.dependencies]
+honk-ebpf-common.workspace = true
+aes-gcm.workspace = true
+aho-corasick.workspace = true
+chrono.workspace = true
+clap.workspace = true
+dashmap.workspace = true
+hkdf.workspace = true
+libc.workspace = true
+nix.workspace = true
+pin-project-lite.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+tracing-subscriber.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 libsystemd.workspace = true
 
@@ -119,19 +98,23 @@ webpki-root-certs.workspace = true
 default = ["clash-api", "jemalloc", "native-api", "rprx", "tailscale"]
 # Enable pure-Rust Tailscale/Headscale tailnet support
 tailscale = ["honk-outbound/tailscale", "dep:honk-tailscale"]
+# Cross-platform userspace InboundRouter (Router + GroupManager + OutboundRuntimeRegistry)
+userspace = ["dep:honk-inbound", "dep:honk-endpoint"]
 # Enable multi-protocol proxy server inbounds (mixed, ss, vless, hysteria2)
-server = ["dep:honk-inbound"]
+server = ["userspace", "honk-inbound/server-inbounds"]
+# Enable built-in MCP stdio service (`service/mcp` and `mcp` CLI subcommand)
+mcp = ["dep:honk-mcp"]
 # Enable real eBPF support (requires Linux kernel 6.12+)
-ebpf = ["aya", "aya-obj", "aya-log", "dep:honk-nfqueue"]
+ebpf = ["aya", "aya-obj", "aya-log", "dep:honk-nfqueue", "honk-router/ebpf"]
 # Enable the Clash-compatible REST API (experimental.clash_api)
 clash-api = ["dep:axum", "axum/ws", "dep:tower-http", "dep:zip"]
-native-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:subtle", "dep:hmac", "dep:serde_path_to_error", "honk-outbound/flow-observation", "honk-outbound/owned-tasks"]
+native-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:subtle", "dep:hmac", "dep:serde_path_to_error", "honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
 # Embed pinned doona from HONK_DOONA_DIR and doona lite from its -lite sibling.
 native-ui = ["native-api", "dep:brotli", "dep:flate2"]
-# Route the shipped binary's allocations through jemalloc (see main.rs)
-jemalloc = ["dep:tikv-jemallocator"]
-# Enable jemalloc runtime statistics (e.g. `_RJEM_MALLOC_CONF=stats_print:true`)
-jemalloc-stats = ["jemalloc", "tikv-jemallocator/stats"]
+# Compatibility no-op; global allocator lives in `crates/honk-box`.
+jemalloc = []
+# Compatibility no-op; global allocator lives in `crates/honk-box`.
+jemalloc-stats = ["jemalloc"]
 # VLESS / VMess proxy handlers (xtls-rprx-vision flow support)
 rprx = ["honk-outbound/rprx"]
 # Compile optional client DNS syslog auditing.
@@ -148,15 +131,22 @@ brotli = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 
 [dev-dependencies]
+honk-router = { workspace = true, features = ["test-support"] }
+# Test utilities
+tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+
+[target.'cfg(not(unix))'.dev-dependencies]
+chrono.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
 aya-ebpf-bindings.workspace = true
 # Independent Shadowsocks AEAD key schedule in the full-cone fixtures.
 md-5.workspace = true
 sha1.workspace = true
 nix = { workspace = true, features = ["signal"] }
-# Test utilities
-tokio = { workspace = true, features = ["test-util"] }
 reqwest.workspace = true
-tempfile.workspace = true
 tokio-tungstenite.workspace = true
 rcgen.workspace = true
 tokio-rustls.workspace = true

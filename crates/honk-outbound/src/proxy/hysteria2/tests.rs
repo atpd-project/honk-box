@@ -1393,12 +1393,16 @@ fn e2e_node() -> Option<Node> {
                 obfs: std::env::var("HONK_HY2_OBFS")
                     .ok()
                     .filter(|s| !s.is_empty()),
+                obfs_type: None,
+                obfs_gecko_min_packet_size: None,
+                obfs_gecko_max_packet_size: None,
                 up_mbps: std::env::var("HONK_HY2_UP_MBPS")
                     .ok()
                     .and_then(|v| v.parse().ok()),
                 down_mbps: std::env::var("HONK_HY2_DOWN_MBPS")
                     .ok()
                     .and_then(|v| v.parse().ok()),
+                bbr_profile: None,
                 port_hopping: std::env::var("HONK_HY2_MPORT")
                     .ok()
                     .filter(|s| !s.is_empty()),
@@ -1907,6 +1911,25 @@ fn test_parse_hysteria_udp_header_accepts_go_parsebool_values() {
         assert!(!parse_hysteria_udp_header(Some(falsy)), "{falsy}");
     }
     assert!(!parse_hysteria_udp_header(None));
+}
+
+#[test]
+fn read_defer_yields_once_after_a_small_read() {
+    let mut defer = ReadDefer::default();
+    assert!(defer.should_defer(), "first read waits for more packets");
+    assert!(
+        !defer.should_defer(),
+        "a deferred read is not deferred again"
+    );
+    defer.record(1452);
+    assert!(defer.should_defer());
+    assert!(!defer.should_defer());
+    defer.record(ReadDefer::SMALL_READ);
+    assert!(
+        !defer.should_defer(),
+        "a full read goes straight to the next one"
+    );
+    assert!(!defer.should_defer());
 }
 
 mod quic_submission;

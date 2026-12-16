@@ -6,10 +6,14 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+default = ["server-inbounds"]
+server-inbounds = []
+
 [dependencies]
 honk-config.workspace = true
 honk-outbound.workspace = true
-honk-tailscale.workspace = true
+honk-tun.workspace = true
 aes-gcm.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
@@ -32,6 +36,7 @@ sha1.workspace = true
 sha2.workspace = true
 socket2.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tokio-tungstenite.workspace = true
 tracing.workspace = true
 
@@ -40,8 +45,5 @@ libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-wintun = "0.5"
 
 [lints]

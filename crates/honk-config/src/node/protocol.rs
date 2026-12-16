@@ -129,7 +129,18 @@ pub fn canonical_reality_cipher_suite(name: &str) -> Option<&'static str> {
 pub struct TlsOptions {
     pub enabled: bool,
     pub sni: Option<String>,
+    pub disable_sni: bool,
     pub skip_cert_verify: bool,
+    pub min_version: Option<String>,
+    pub max_version: Option<String>,
+    pub cipher_suites: Vec<String>,
+    pub certificate: Vec<String>,
+    pub certificate_path: Option<String>,
+    pub client_certificate: Vec<String>,
+    pub client_certificate_path: Option<String>,
+    pub client_key: Vec<String>,
+    pub client_key_path: Option<String>,
+    pub utls_fingerprint: Option<String>,
     pub ech_enabled: bool,
     pub ech_config: Option<String>,
     pub ech_config_path: Option<String>,
@@ -144,6 +155,76 @@ pub struct TlsOptions {
     pub fragment: bool,
     pub fragment_fallback_delay: Option<String>,
     pub record_fragment: bool,
+}
+
+/// Parse a TLS protocol version string (`"1.0"`, `"1.1"`, `"1.2"`, `"1.3"`) into
+/// an ordered numeric code (`10..=13`).
+pub fn parse_tls_version_code(raw: &str) -> Option<u8> {
+    match raw.trim() {
+        "1.0" => Some(10),
+        "1.1" => Some(11),
+        "1.2" => Some(12),
+        "1.3" => Some(13),
+        _ => None,
+    }
+}
+
+/// Normalize a supported IANA TLS 1.2 / 1.3 cipher suite name.
+pub fn canonical_tls_cipher_suite(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "TLS_RSA_WITH_AES_128_CBC_SHA" => Some("TLS_RSA_WITH_AES_128_CBC_SHA"),
+        "TLS_RSA_WITH_AES_256_CBC_SHA" => Some("TLS_RSA_WITH_AES_256_CBC_SHA"),
+        "TLS_RSA_WITH_AES_128_GCM_SHA256" => Some("TLS_RSA_WITH_AES_128_GCM_SHA256"),
+        "TLS_RSA_WITH_AES_256_GCM_SHA384" => Some("TLS_RSA_WITH_AES_256_GCM_SHA384"),
+        "TLS_AES_128_GCM_SHA256" => Some("TLS_AES_128_GCM_SHA256"),
+        "TLS_AES_256_GCM_SHA384" => Some("TLS_AES_256_GCM_SHA384"),
+        "TLS_CHACHA20_POLY1305_SHA256" => Some("TLS_CHACHA20_POLY1305_SHA256"),
+        "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA" => Some("TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA"),
+        "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA" => Some("TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA"),
+        "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA" => Some("TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA"),
+        "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA" => Some("TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA"),
+        "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256" => {
+            Some("TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256")
+        }
+        "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384" => {
+            Some("TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384")
+        }
+        "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256" => Some("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"),
+        "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" => Some("TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"),
+        "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256" => {
+            Some("TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256")
+        }
+        "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256" => {
+            Some("TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256")
+        }
+        _ => None,
+    }
+}
+
+/// True when `raw` names a supported uTLS ClientHello fingerprint family.
+pub fn is_valid_utls_fingerprint(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "chrome"
+            | "firefox"
+            | "edge"
+            | "safari"
+            | "ios"
+            | "android"
+            | "360"
+            | "qq"
+            | "random"
+            | "randomized"
+    ) {
+        return true;
+    }
+    [
+        "chrome_", "chrome-", "firefox_", "firefox-", "edge_", "edge-", "safari_", "safari-",
+        "ios_", "ios-", "android_", "android-",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix) && lower.len() > prefix.len())
 }
 
 /// Normalize a supported TLS key-exchange group name.
@@ -346,6 +427,106 @@ impl TlsOptions {
         }
         Ok(())
     }
+
+    pub fn normalize_client_options(&mut self) {
+        let trim_opt = |opt: &mut Option<String>| {
+            *opt = opt
+                .take()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty());
+        };
+        trim_opt(&mut self.min_version);
+        trim_opt(&mut self.max_version);
+        trim_opt(&mut self.certificate_path);
+        trim_opt(&mut self.client_certificate_path);
+        trim_opt(&mut self.client_key_path);
+        trim_opt(&mut self.utls_fingerprint);
+        let mut suites = Vec::with_capacity(self.cipher_suites.len());
+        for raw in std::mem::take(&mut self.cipher_suites) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let entry = canonical_tls_cipher_suite(trimmed)
+                .map_or_else(|| trimmed.to_owned(), str::to_owned);
+            if !suites.contains(&entry) {
+                suites.push(entry);
+            }
+        }
+        self.cipher_suites = suites;
+        self.certificate.retain(|s| !s.trim().is_empty());
+        self.client_certificate.retain(|s| !s.trim().is_empty());
+        self.client_key.retain(|s| !s.trim().is_empty());
+    }
+
+    pub fn has_client_options(&self) -> bool {
+        self.disable_sni
+            || self.min_version.is_some()
+            || self.max_version.is_some()
+            || !self.cipher_suites.is_empty()
+            || !self.certificate.is_empty()
+            || self.certificate_path.is_some()
+            || !self.client_certificate.is_empty()
+            || self.client_certificate_path.is_some()
+            || !self.client_key.is_empty()
+            || self.client_key_path.is_some()
+            || self.utls_fingerprint.is_some()
+    }
+
+    pub(super) fn validate_client_options(&self) -> Result<(), ValidationFailure> {
+        let min_v = match self.min_version.as_deref() {
+            Some(raw) => Some(parse_tls_version_code(raw).ok_or_else(|| {
+                ValidationFailure::new(
+                    Some("tls_min_version"),
+                    "unsupported TLS min_version (expected 1.0, 1.1, 1.2, or 1.3)",
+                )
+            })?),
+            None => None,
+        };
+        let max_v = match self.max_version.as_deref() {
+            Some(raw) => Some(parse_tls_version_code(raw).ok_or_else(|| {
+                ValidationFailure::new(
+                    Some("tls_max_version"),
+                    "unsupported TLS max_version (expected 1.0, 1.1, 1.2, or 1.3)",
+                )
+            })?),
+            None => None,
+        };
+        if let (Some(min_v), Some(max_v)) = (min_v, max_v)
+            && min_v > max_v
+        {
+            return Err(ValidationFailure::new(
+                Some("tls_min_version"),
+                "TLS min_version cannot exceed max_version",
+            ));
+        }
+        for suite in &self.cipher_suites {
+            if canonical_tls_cipher_suite(suite).is_none() {
+                return Err(ValidationFailure::new(
+                    Some("tls_cipher_suites"),
+                    "unsupported TLS cipher suite",
+                ));
+            }
+        }
+        let has_client_cert =
+            !self.client_certificate.is_empty() || self.client_certificate_path.is_some();
+        let has_client_key = !self.client_key.is_empty() || self.client_key_path.is_some();
+        if has_client_cert != has_client_key {
+            return Err(ValidationFailure::new(
+                Some("tls_client_certificate"),
+                "TLS mTLS requires both client_certificate/client_certificate_path and client_key/client_key_path",
+            ));
+        }
+        if let Some(fp) = self.utls_fingerprint.as_deref()
+            && !is_valid_utls_fingerprint(fp)
+        {
+            return Err(ValidationFailure::new(
+                Some("tls_utls"),
+                "unsupported uTLS fingerprint",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Parse `global.tls_fragment_length` (`"50-100"` or `"64"`).
@@ -422,6 +603,8 @@ pub struct StreamTransportOptions {
     /// HTTP header carrying base64url early data (e.g. `sec-websocket-protocol`), or `None` for URI path mode.
     pub ws_early_data_header: Option<String>,
     pub grpc_service: Option<String>,
+    /// HTTP stream transport method (`PUT`/`GET`/`POST`, empty = `PUT` per V2Ray HTTP).
+    pub http_method: Option<String>,
     pub xhttp: Option<super::XhttpOptions>,
 }
 
@@ -435,6 +618,7 @@ impl Default for StreamTransportOptions {
             ws_max_early_data: 0,
             ws_early_data_header: None,
             grpc_service: None,
+            http_method: None,
             xhttp: None,
         }
     }
@@ -507,6 +691,11 @@ impl StreamTransportOptions {
             .ws_early_data_header
             .take()
             .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty());
+        self.http_method = self
+            .http_method
+            .take()
+            .map(|value| value.trim().to_ascii_uppercase())
             .filter(|value| !value.is_empty());
         headers::normalize(&mut self.ws_headers).map_err(|message| ("ws_headers", message))?;
         self.check()
@@ -583,14 +772,25 @@ impl StreamTransportOptions {
             ));
         }
         if !self.ws_headers.is_empty() {
-            if !matches!(kind, "ws" | "httpupgrade") {
+            if !matches!(kind, "ws" | "httpupgrade" | "http") {
                 return Err((
                     "ws_headers",
-                    "WebSocket headers require WebSocket or HTTPUpgrade transport",
+                    "headers require WebSocket, HTTPUpgrade, or HTTP transport",
                 ));
             }
             headers::validate(&self.ws_headers, Self::MANAGED_WS_HEADERS)
                 .map_err(|message| ("ws_headers", message))?;
+        }
+        if let Some(method) = self.http_method.as_deref() {
+            if kind != "http" {
+                return Err(("transport", "http method requires HTTP transport"));
+            }
+            if !matches!(
+                method,
+                "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS"
+            ) {
+                return Err(("transport", "unsupported HTTP transport method"));
+            }
         }
         if self.ws_max_early_data > 0 || self.ws_early_data_header.is_some() {
             if kind != "ws" {
@@ -666,11 +866,38 @@ pub struct ShadowTlsPluginConfig {
     pub host: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V2RayPluginMode {
+    Websocket,
+    Quic,
+}
+
+impl V2RayPluginMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Websocket => "websocket",
+            Self::Quic => "quic",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V2RayPluginConfig {
+    pub mode: V2RayPluginMode,
+    pub host: Option<String>,
+    pub path: Option<String>,
+    pub tls: bool,
+    pub mux: u16,
+    pub cert_path: Option<String>,
+    pub cert_raw: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShadowsocksPlugin {
     None,
     SimpleObfs(SimpleObfsConfig),
     ShadowTls(ShadowTlsPluginConfig),
+    V2Ray(V2RayPluginConfig),
     Unsupported,
 }
 
@@ -695,6 +922,45 @@ impl MultiplexProtocol {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
+pub struct MultiplexBrutalOptions {
+    pub enabled: bool,
+    pub up_mbps: u32,
+    pub down_mbps: u32,
+}
+
+impl MultiplexBrutalOptions {
+    pub const MIN_SPEED_BPS: u64 = 65_536;
+
+    pub fn normalize(&mut self) {
+        if !self.enabled {
+            *self = Self::default();
+        }
+    }
+
+    pub fn send_bps(&self) -> u64 {
+        u64::from(self.up_mbps).saturating_mul(1_000_000)
+    }
+
+    pub fn receive_bps(&self) -> u64 {
+        u64::from(self.down_mbps).saturating_mul(1_000_000)
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !self.enabled {
+            return Ok(());
+        }
+        if self.send_bps() < Self::MIN_SPEED_BPS {
+            return Err("multiplex brutal upload speed must be at least 1 Mbps");
+        }
+        if self.receive_bps() < Self::MIN_SPEED_BPS {
+            return Err("multiplex brutal download speed must be at least 1 Mbps");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
 pub struct MultiplexOptions {
     pub enabled: bool,
     pub protocol: MultiplexProtocol,
@@ -702,12 +968,15 @@ pub struct MultiplexOptions {
     pub min_streams: u16,
     pub max_streams: u16,
     pub padding: bool,
+    pub brutal: MultiplexBrutalOptions,
 }
 
 impl MultiplexOptions {
     pub fn normalize(&mut self) {
         if !self.enabled {
             *self = Self::default();
+        } else {
+            self.brutal.normalize();
         }
     }
 
@@ -724,6 +993,7 @@ impl MultiplexOptions {
         if self.max_streams > 0 && (self.max_connections > 0 || self.min_streams > 0) {
             return Err("multiplex max_streams cannot combine with max_connections or min_streams");
         }
+        self.brutal.validate()?;
         Ok(())
     }
 
@@ -741,6 +1011,13 @@ impl MultiplexOptions {
             self.max_streams,
             u8::from(self.padding)
         );
+        if self.brutal.enabled {
+            let _ = write!(
+                out,
+                ",brutal:{}:{}",
+                self.brutal.up_mbps, self.brutal.down_mbps
+            );
+        }
     }
 }
 
@@ -865,6 +1142,108 @@ impl ShadowsocksConfig {
                 host,
             }));
         }
+        if plugin_lower == "v2ray-plugin" {
+            let mut mode: Option<V2RayPluginMode> = None;
+            let mut host: Option<String> = None;
+            let mut path: Option<String> = None;
+            let mut tls = false;
+            let mut mux: Option<u16> = None;
+            let mut cert_path: Option<String> = None;
+            let mut cert_raw: Option<String> = None;
+            if let Some(opts) = opts {
+                for part in opts
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|part| !part.is_empty())
+                {
+                    let Some((key, value)) = part.split_once('=') else {
+                        match part.to_ascii_lowercase().as_str() {
+                            "tls" => tls = true,
+                            "fast-open" | "server" => {}
+                            _ => {
+                                return Err(
+                                    "shadowsocks: invalid v2ray-plugin option; expected key=value or tls",
+                                );
+                            }
+                        }
+                        continue;
+                    };
+                    let value = value.trim();
+                    match key.trim().to_ascii_lowercase().as_str() {
+                        "mode" => {
+                            let parsed = match value.to_ascii_lowercase().as_str() {
+                                "websocket" | "ws" => V2RayPluginMode::Websocket,
+                                "quic" => V2RayPluginMode::Quic,
+                                _ => {
+                                    return Err(
+                                        "shadowsocks: v2ray-plugin mode must be websocket or quic",
+                                    );
+                                }
+                            };
+                            if mode.is_some_and(|existing| existing != parsed) {
+                                return Err("shadowsocks: conflicting v2ray-plugin modes");
+                            }
+                            mode = Some(parsed);
+                        }
+                        "host" => {
+                            if !value.is_empty() {
+                                if !is_valid_obfs_host(value) {
+                                    return Err("shadowsocks: invalid v2ray-plugin host");
+                                }
+                                if host.as_deref().is_some_and(|existing| existing != value) {
+                                    return Err("shadowsocks: conflicting v2ray-plugin hosts");
+                                }
+                                host = Some(value.to_string());
+                            }
+                        }
+                        "path" => {
+                            if !value.is_empty() {
+                                if path.as_deref().is_some_and(|existing| existing != value) {
+                                    return Err("shadowsocks: conflicting v2ray-plugin paths");
+                                }
+                                path = Some(value.to_string());
+                            }
+                        }
+                        "tls" => {
+                            tls = crate::options::vocab::verification_text(value)
+                                .map_err(|_| "shadowsocks: invalid v2ray-plugin tls boolean")?;
+                        }
+                        "mux" => {
+                            let parsed = value
+                                .parse::<u16>()
+                                .map_err(|_| "shadowsocks: invalid v2ray-plugin mux value")?;
+                            mux = Some(parsed);
+                        }
+                        "cert" => {
+                            if !value.is_empty() {
+                                cert_path = Some(value.to_string());
+                            }
+                        }
+                        "certraw" => {
+                            if !value.is_empty() {
+                                cert_raw = Some(value.to_string());
+                            }
+                        }
+                        "loglevel" | "fast-open" | "server" => {}
+                        _ => return Err("shadowsocks: unsupported v2ray-plugin option"),
+                    }
+                }
+            }
+            let mode = mode.unwrap_or(V2RayPluginMode::Websocket);
+            let mux = mux.unwrap_or(match mode {
+                V2RayPluginMode::Websocket => 1,
+                V2RayPluginMode::Quic => 0,
+            });
+            return Ok(ShadowsocksPlugin::V2Ray(V2RayPluginConfig {
+                mode,
+                host,
+                path,
+                tls,
+                mux,
+                cert_path,
+                cert_raw,
+            }));
+        }
         if !matches!(plugin_lower.as_str(), "obfs" | "obfs-local" | "simple-obfs") {
             return Ok(ShadowsocksPlugin::Unsupported);
         }
@@ -921,6 +1300,7 @@ impl ShadowsocksConfig {
             ShadowsocksPlugin::SimpleObfs(config) => Ok(Some(config)),
             ShadowsocksPlugin::None
             | ShadowsocksPlugin::ShadowTls(_)
+            | ShadowsocksPlugin::V2Ray(_)
             | ShadowsocksPlugin::Unsupported => Ok(None),
         }
     }
@@ -930,6 +1310,17 @@ impl ShadowsocksConfig {
             ShadowsocksPlugin::ShadowTls(config) => Ok(Some(config)),
             ShadowsocksPlugin::None
             | ShadowsocksPlugin::SimpleObfs(_)
+            | ShadowsocksPlugin::V2Ray(_)
+            | ShadowsocksPlugin::Unsupported => Ok(None),
+        }
+    }
+
+    pub fn v2ray_plugin(&self) -> Result<Option<V2RayPluginConfig>, &'static str> {
+        match self.resolve_plugin()? {
+            ShadowsocksPlugin::V2Ray(config) => Ok(Some(config)),
+            ShadowsocksPlugin::None
+            | ShadowsocksPlugin::SimpleObfs(_)
+            | ShadowsocksPlugin::ShadowTls(_)
             | ShadowsocksPlugin::Unsupported => Ok(None),
         }
     }
@@ -1009,6 +1400,8 @@ pub struct TrojanConfig {
 pub struct VmessConfig {
     pub uuid: Option<String>,
     pub encryption: Option<String>,
+    pub global_padding: bool,
+    pub authenticated_length: bool,
     pub network: Option<String>,
     pub udp_over_tcp: bool,
     pub packet_encoding: Option<String>,
@@ -1033,14 +1426,28 @@ impl VmessConfig {
 pub struct Hysteria2Config {
     pub auth: Option<String>,
     pub obfs: Option<String>,
+    pub obfs_type: Option<String>,
+    pub obfs_gecko_min_packet_size: Option<u16>,
+    pub obfs_gecko_max_packet_size: Option<u16>,
     pub up_mbps: Option<u32>,
     pub down_mbps: Option<u32>,
+    pub bbr_profile: Option<String>,
     pub port_hopping: Option<String>,
     pub hop_interval: Option<u64>,
     pub hop_interval_max: Option<u64>,
     pub init_stream_recv_window: Option<u64>,
     pub init_conn_recv_window: Option<u64>,
     pub quic: QuicOptions,
+}
+
+impl Hysteria2Config {
+    pub fn obfs_kind(&self) -> Option<&str> {
+        match self.obfs_type.as_deref().map(str::trim) {
+            Some(kind) if !kind.is_empty() => Some(kind),
+            _ if self.obfs.as_deref().is_some_and(|p| !p.is_empty()) => Some("salamander"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -1050,6 +1457,7 @@ pub struct TuicConfig {
     pub congestion: Option<String>,
     pub alpn: Option<String>,
     pub udp_relay_mode: Option<String>,
+    pub udp_over_stream: bool,
     pub zero_rtt: bool,
     pub heartbeat_interval: Option<u64>,
     pub init_stream_recv_window: Option<u64>,
@@ -1069,6 +1477,26 @@ pub struct AnyTlsConfig {
     pub tls: TlsOptions,
 }
 
+fn normalize_quic_congestion(
+    raw: Option<String>,
+    field: &'static str,
+    allow_bbr2: bool,
+) -> Result<Option<String>, (&'static str, &'static str)> {
+    let Some(val) = raw
+        .map(|c| c.trim().to_ascii_lowercase())
+        .filter(|c| !c.is_empty())
+    else {
+        return Ok(None);
+    };
+    match val.as_str() {
+        "cubic" => Ok(Some("cubic".to_owned())),
+        "bbr" => Ok(Some("bbr".to_owned())),
+        "bbr2" if allow_bbr2 => Ok(Some("bbr".to_owned())),
+        "new_reno" | "newreno" | "new-reno" | "reno" => Ok(Some("new_reno".to_owned())),
+        _ => Err((field, "congestion control must be cubic, bbr, or new_reno")),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct HttpConfig {
     pub username: Option<String>,
@@ -1076,6 +1504,8 @@ pub struct HttpConfig {
     pub tls: TlsOptions,
     pub headers: BTreeMap<String, String>,
     pub http_version: Option<String>,
+    pub disable_version_fallback: bool,
+    pub h3_congestion_control: Option<String>,
     pub resolve_hostname: bool,
 }
 
@@ -1088,6 +1518,11 @@ impl HttpConfig {
                 .map(str::to_owned),
             None => None,
         };
+        self.h3_congestion_control = normalize_quic_congestion(
+            self.h3_congestion_control.take(),
+            "h3_congestion_control",
+            false,
+        )?;
         Ok(())
     }
 
@@ -1105,11 +1540,22 @@ impl HttpConfig {
         )
         .map_err(|msg| ("http_headers", msg))?;
         if let Some(version) = self.http_version.as_deref()
-            && !matches!(version, "http/1.1" | "h2")
+            && !matches!(version, "http/1.1" | "h2" | "h3")
         {
             return Err((
                 "http_version",
                 "HTTP proxy version must be normalized before validation",
+            ));
+        }
+        if self.http_version.as_deref() == Some("h3") && !self.tls.enabled {
+            return Err(("tls", "HTTP/3 proxy requires enabled TLS"));
+        }
+        if let Some(cc) = self.h3_congestion_control.as_deref()
+            && !matches!(cc, "cubic" | "bbr" | "new_reno")
+        {
+            return Err((
+                "h3_congestion_control",
+                "HTTP/3 congestion control must be cubic, bbr, or new_reno",
             ));
         }
         Ok(())
@@ -1125,11 +1571,19 @@ pub struct NaiveConfig {
     pub insecure_concurrency: Option<u8>,
     pub padding: Option<bool>,
     pub udp_over_tcp: bool,
+    pub quic: bool,
+    pub quic_congestion_control: Option<String>,
 }
 
 impl NaiveConfig {
     pub fn normalize(&mut self) -> Result<(), (&'static str, &'static str)> {
-        headers::normalize(&mut self.headers).map_err(|msg| ("naive_headers", msg))
+        headers::normalize(&mut self.headers).map_err(|msg| ("naive_headers", msg))?;
+        self.quic_congestion_control = normalize_quic_congestion(
+            self.quic_congestion_control.take(),
+            "quic_congestion_control",
+            true,
+        )?;
+        Ok(())
     }
 
     pub fn padding_enabled(&self) -> bool {
@@ -1156,6 +1610,14 @@ impl NaiveConfig {
             return Err((
                 "naive_insecure_concurrency",
                 "NaiveProxy insecure_concurrency must be at least 1",
+            ));
+        }
+        if let Some(cc) = self.quic_congestion_control.as_deref()
+            && !matches!(cc, "cubic" | "bbr" | "new_reno")
+        {
+            return Err((
+                "quic_congestion_control",
+                "NaiveProxy QUIC congestion control must be bbr, cubic, or new_reno",
             ));
         }
         Ok(())
@@ -1197,6 +1659,10 @@ pub struct MasqueConfig {
     pub headers: BTreeMap<String, String>,
     pub version: Option<u8>,
     pub disable_version_fallback: bool,
+    pub http2_connect_mode: Option<String>,
+    pub capsule_include_context_id: Option<bool>,
+    pub address_mode: Option<String>,
+    pub advertise_routes: Vec<String>,
     pub mtu: Option<u16>,
     pub congestion: Option<String>,
     pub warp: bool,
@@ -1213,6 +1679,22 @@ impl MasqueConfig {
 
     pub fn effective_mtu(&self) -> u16 {
         self.mtu.unwrap_or(1280)
+    }
+
+    pub fn is_plain_h2_connect(&self) -> bool {
+        self.http2_connect_mode.as_deref() == Some("plain")
+    }
+
+    pub fn includes_capsule_context_id(&self) -> bool {
+        self.capsule_include_context_id.unwrap_or(true)
+    }
+
+    pub fn requests_static_addresses(&self) -> bool {
+        match self.address_mode.as_deref() {
+            Some("request") => true,
+            Some("static") => false,
+            _ => !self.warp && !self.local_address.is_empty(),
+        }
     }
 
     pub fn effective_path(&self) -> String {
@@ -1244,21 +1726,40 @@ impl MasqueConfig {
             .take()
             .map(|p| p.trim().to_owned())
             .filter(|p| !p.is_empty());
-        self.congestion = match self
-            .congestion
+        self.congestion =
+            normalize_quic_congestion(self.congestion.take(), "masque_congestion", false)?;
+        self.http2_connect_mode = match self
+            .http2_connect_mode
             .take()
-            .map(|c| c.trim().to_ascii_lowercase())
-            .filter(|c| !c.is_empty())
+            .map(|m| m.trim().to_ascii_lowercase())
+            .filter(|m| !m.is_empty())
             .as_deref()
         {
-            Some("cubic") => Some("cubic".to_owned()),
-            Some("bbr") => Some("bbr".to_owned()),
-            Some("new_reno" | "newreno" | "new-reno") => Some("new_reno".to_owned()),
+            Some("extended") => Some("extended".to_owned()),
+            Some("plain") => Some("plain".to_owned()),
             Some(other) => {
-                self.congestion = Some(other.to_owned());
+                self.http2_connect_mode = Some(other.to_owned());
                 return Err((
-                    "masque_congestion",
-                    "MASQUE congestion control must be cubic, bbr, or new_reno",
+                    "http2_connect_mode",
+                    "MASQUE http2_connect_mode must be extended or plain",
+                ));
+            }
+            None => None,
+        };
+        self.address_mode = match self
+            .address_mode
+            .take()
+            .map(|m| m.trim().to_ascii_lowercase())
+            .filter(|m| !m.is_empty())
+            .as_deref()
+        {
+            Some("static") => Some("static".to_owned()),
+            Some("request") => Some("request".to_owned()),
+            Some(other) => {
+                self.address_mode = Some(other.to_owned());
+                return Err((
+                    "address_mode",
+                    "MASQUE address_mode must be static or request",
                 ));
             }
             None => None,
@@ -1335,6 +1836,35 @@ impl MasqueConfig {
             return Err((
                 "masque_private_key",
                 "WARP MASQUE requires masque_private_key (ECDSA P-256 PKCS#8 base64 or PEM)",
+            ));
+        }
+        if let Some(mode) = self.http2_connect_mode.as_deref()
+            && !matches!(mode, "extended" | "plain")
+        {
+            return Err((
+                "http2_connect_mode",
+                "MASQUE http2_connect_mode must be extended or plain",
+            ));
+        }
+        if let Some(mode) = self.address_mode.as_deref() {
+            if !matches!(mode, "static" | "request") {
+                return Err((
+                    "address_mode",
+                    "MASQUE address_mode must be static or request",
+                ));
+            }
+            if self.local_address.is_empty() {
+                return Err(("address_mode", "MASQUE address_mode requires local_address"));
+            }
+        }
+        if self
+            .advertise_routes
+            .iter()
+            .any(|cidr| cidr.trim().parse::<ipnet::IpNet>().is_err())
+        {
+            return Err((
+                "advertise_routes",
+                "MASQUE advertise_routes entries must be valid CIDR prefixes",
             ));
         }
         Ok(())
@@ -1772,6 +2302,10 @@ impl OutboundConfig {
                     fingerprint.push_str(&identity_field(header));
                 }
             }
+            if let Some(method) = &transport.http_method {
+                fingerprint.push_str("|http-method:");
+                fingerprint.push_str(&identity_field(method));
+            }
         }
         if let Self::Snell(config) = self {
             if let Some(cipher) = config.cipher.as_deref().filter(|c| *c != "aes-128-gcm") {
@@ -1863,6 +2397,12 @@ impl OutboundConfig {
                 fingerprint.push_str("|vmess-cipher:");
                 fingerprint.push_str(cipher);
             }
+            if config.global_padding {
+                fingerprint.push_str("|vmess-gpad:1");
+            }
+            if config.authenticated_length {
+                fingerprint.push_str("|vmess-authlen:1");
+            }
             if config.udp_over_tcp {
                 fingerprint.push_str("|uot:v2");
                 if !config.udp_enabled() {
@@ -1876,7 +2416,26 @@ impl OutboundConfig {
                 }
             }
         }
+        if let Self::Hysteria2(config) = self {
+            if config
+                .obfs_kind()
+                .is_some_and(|k| k.eq_ignore_ascii_case("gecko"))
+            {
+                fingerprint.push_str(&format!(
+                    "|hy2-obfs:gecko:{}:{}",
+                    config.obfs_gecko_min_packet_size.unwrap_or(512),
+                    config.obfs_gecko_max_packet_size.unwrap_or(1200)
+                ));
+            }
+            if let Some(profile) = config.bbr_profile.as_deref() {
+                fingerprint.push_str("|hy2-bbr:");
+                fingerprint.push_str(profile);
+            }
+        }
         if let Self::Tuic(config) = self {
+            if config.udp_over_stream {
+                fingerprint.push_str("|tuic-uos:1");
+            }
             if config.udp_relay_mode.as_deref() == Some("quic") {
                 fingerprint.push_str("|tuic-udp:quic");
             }
@@ -1906,6 +2465,13 @@ impl OutboundConfig {
             if config.resolve_hostname {
                 fingerprint.push_str("|http-resolve:1");
             }
+            if config.disable_version_fallback {
+                fingerprint.push_str("|http-nofb:1");
+            }
+            if let Some(cc) = config.h3_congestion_control.as_deref() {
+                fingerprint.push_str("|http-h3cc:");
+                fingerprint.push_str(cc);
+            }
         }
         if let Self::Naive(config) = self {
             if !config.headers.is_empty() {
@@ -1920,6 +2486,13 @@ impl OutboundConfig {
             }
             if !config.padding_enabled() {
                 fingerprint.push_str("|naive-pad:0");
+            }
+            if config.quic {
+                fingerprint.push_str("|naive-quic:1");
+            }
+            if let Some(cc) = config.quic_congestion_control.as_deref() {
+                fingerprint.push_str("|naive-qcc:");
+                fingerprint.push_str(cc);
             }
         }
         if let Self::ShadowTls(config) = self {
@@ -1984,6 +2557,21 @@ impl OutboundConfig {
             if let Some(network) = config.network.as_deref() {
                 fingerprint.push_str("|masque-net:");
                 fingerprint.push_str(network);
+            }
+            if let Some(mode) = config.http2_connect_mode.as_deref() {
+                fingerprint.push_str("|masque-h2mode:");
+                fingerprint.push_str(mode);
+            }
+            if !config.includes_capsule_context_id() {
+                fingerprint.push_str("|masque-ctxid:0");
+            }
+            if let Some(mode) = config.address_mode.as_deref() {
+                fingerprint.push_str("|masque-addrmode:");
+                fingerprint.push_str(mode);
+            }
+            if !config.advertise_routes.is_empty() {
+                fingerprint.push_str("|masque-advroutes:");
+                fingerprint.push_str(&config.advertise_routes.join(","));
             }
             if !config.headers.is_empty() {
                 fingerprint.push_str("|masque-headers:");

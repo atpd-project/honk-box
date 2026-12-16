@@ -92,9 +92,13 @@ pub mod codec {
     pub use super::h3::{
         h3_headers_frame, qpack_decode_field_section, qpack_encode_response_fields,
     };
+    pub use super::salamander::{Hy2ObfsMode, Hy2UdpSocket};
     pub use super::wire::{
-        encode_udp_message, random_padding, read_varint_stream, skip_bytes, write_varint,
+        MAX_UDP_SIZE, RawUdpDatagram, encode_udp_message, plan_udp_message, random_padding,
+        read_varint_stream, skip_bytes, write_varint,
     };
+    pub use crate::quic::BrutalConfig;
+    pub use crate::quic::defrag::{Defragmenter, PacketPayload};
 }
 
 use h3::*;
@@ -244,6 +248,38 @@ struct Hy2TcpStream {
     response: Vec<u8>,
     body_offset: Option<usize>,
     observer: Option<crate::runtime::flow_observation::FlowObserver>,
+    #[cfg(windows)]
+    read_defer: ReadDefer,
+}
+
+/// Defers a read once after a small one. Each relay read becomes one
+/// loopback `send`, which is expensive on Windows; yielding past the I/O
+/// driver first lets the QUIC endpoint queue more packets per read.
+#[cfg(any(windows, test))]
+#[derive(Debug, Default)]
+struct ReadDefer {
+    last_read: usize,
+    deferred: bool,
+}
+
+#[cfg(any(windows, test))]
+impl ReadDefer {
+    const SMALL_READ: usize = 16 * 1024;
+
+    fn should_defer(&mut self) -> bool {
+        let defer = !self.deferred && self.last_read < Self::SMALL_READ;
+        self.deferred = defer;
+        defer
+    }
+
+    fn record(&mut self, n: usize) {
+        self.last_read = n;
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn is_tcp_stream(stream: &dyn super::AsyncReadWrite) -> bool {
+    stream.as_any().is::<Hy2TcpStream>()
 }
 
 impl Hy2TcpStream {
@@ -254,6 +290,8 @@ impl Hy2TcpStream {
             response: Vec::new(),
             body_offset: None,
             observer: crate::runtime::flow_observation::current(),
+            #[cfg(windows)]
+            read_defer: ReadDefer::default(),
         }
     }
 
@@ -342,6 +380,22 @@ impl AsyncRead for Hy2TcpStream {
                     return Poll::Ready(Ok(()));
                 }
                 self.response.clear();
+                #[cfg(windows)]
+                {
+                    if self.read_defer.should_defer() {
+                        // `yield_now` re-wakes only after the I/O driver runs.
+                        let mut yield_now = std::pin::pin!(tokio::task::yield_now());
+                        let _ = std::future::Future::poll(yield_now.as_mut(), cx);
+                        return Poll::Pending;
+                    }
+                    let before = output.filled().len();
+                    let res = AsyncRead::poll_read(Pin::new(&mut self.inner), cx, output);
+                    if res.is_ready() {
+                        self.read_defer.record(output.filled().len() - before);
+                    }
+                    return res;
+                }
+                #[cfg(not(windows))]
                 return AsyncRead::poll_read(Pin::new(&mut self.inner), cx, output);
             }
             if let Some(header_end) = self.parse_response()? {
@@ -648,14 +702,29 @@ impl Hysteria2Handler {
     ) -> anyhow::Result<Arc<Hy2Client>> {
         let hy2 = node.hysteria2().unwrap();
         let password = hy2.auth.as_deref().unwrap_or("");
-        let obfs = hy2.obfs.as_deref().filter(|s| !s.is_empty());
-        if let Some(obfs) = obfs
-            && obfs.len() < SALAMANDER_MIN_PSK_LEN
+        let obfs_pw = hy2.obfs.as_deref().filter(|s| !s.is_empty());
+        if let Some(obfs_pw) = obfs_pw
+            && obfs_pw.len() < SALAMANDER_MIN_PSK_LEN
         {
             anyhow::bail!(
                 "Hysteria2: Salamander password must be at least {SALAMANDER_MIN_PSK_LEN} bytes"
             );
         }
+        let obfs_mode = obfs_pw.map(|pw| {
+            if hy2
+                .obfs_kind()
+                .is_some_and(|k| k.eq_ignore_ascii_case("gecko"))
+            {
+                Hy2ObfsMode::Gecko {
+                    password: pw.as_bytes(),
+                    min_packet_size: hy2.obfs_gecko_min_packet_size.unwrap_or(512),
+                    max_packet_size: hy2.obfs_gecko_max_packet_size.unwrap_or(1200),
+                }
+            } else {
+                Hy2ObfsMode::Salamander(pw.as_bytes())
+            }
+        });
+        let bbr_profile = crate::quic::BbrProfile::parse(hy2.bbr_profile.as_deref());
         // Hysteria-CC-RX is bytes/s; configuration uses decimal Mbit/s.
         let rx_bytes_per_second = u64::from(hy2.down_mbps.unwrap_or(0)) * 125_000;
         // Port hopping (`mport`/`mhop`): destination port rotates among the
@@ -697,11 +766,23 @@ impl Hysteria2Handler {
         ) = match hy2.up_mbps {
             Some(mbps) if mbps > 0 => {
                 let bps = u64::from(mbps) * 1_000_000;
-                let config = Arc::new(crate::quic::Hy2CongestionConfig::from_bps(bps));
+                let config = Arc::new(crate::quic::Hy2CongestionConfig::from_bps_with_bbr_profile(
+                    bps,
+                    bbr_profile,
+                ));
                 let factory: Arc<dyn quinn::congestion::ControllerFactory + Send + Sync> =
                     Arc::clone(&config) as _;
                 (bps / 8, Some(config), factory)
             }
+            _ if hy2.bbr_profile.is_some() => (
+                0,
+                None,
+                crate::quic::congestion_factory_with_bbr_profile(
+                    Some("bbr"),
+                    Some(256 * 1024),
+                    bbr_profile,
+                ),
+            ),
             _ => (
                 0,
                 None,
@@ -734,7 +815,7 @@ impl Hysteria2Handler {
         .await?;
         let quic = QuicClient::new(node.host().to_string(), node.port, server_name, config)
             .with_flow_control_profiles(profiles);
-        let default_mtu = if obfs.is_some() || hop.is_some() {
+        let default_mtu = if obfs_mode.is_some() || hop.is_some() {
             1252
         } else {
             1452
@@ -742,15 +823,21 @@ impl Hysteria2Handler {
         let mtu = hy2.quic.mtu.unwrap_or(default_mtu);
         let quic = quic.with_max_udp_payload_size(mtu);
         let dialer = crate::dialer::OutboundDialer::from_node(node, Duration::from_secs(5));
-        let quic = match (obfs, hop) {
+        let quic = match (obfs_mode, hop) {
+            #[cfg(windows)]
+            (None, None) if !dialer.has_custom_socket_options() => {
+                quic.with_endpoint_factory(move |ipv6| {
+                    crate::quic::on_quic_thread(|runtime| {
+                        crate::quic::client_endpoint_with_runtime(ipv6, mtu, runtime)
+                    })
+                })
+            }
+            #[cfg(not(windows))]
             (None, None) if !dialer.has_custom_socket_options() => quic,
             (None, None) => quic.with_endpoint_factory(move |ipv6| dialer.quic_endpoint(ipv6, mtu)),
-            (obfs, hop) => quic.with_endpoint_factory(hy2_endpoint_factory(
-                obfs.map(str::as_bytes),
-                hop,
-                mtu,
-                dialer,
-            )),
+            (obfs, hop) => {
+                quic.with_endpoint_factory(hy2_endpoint_factory_with_mode(obfs, hop, mtu, dialer))
+            }
         };
         Ok(Arc::new(Hy2Client {
             quic,

@@ -7,7 +7,6 @@ on:
     branches: [android]
     paths:
       - "crates/**"
-      - "!crates/honk-tool/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -86,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           common=(--locked -p honk-core --lib --no-default-features)
-          platform_tests=$(cargo test "${common[@]}" platform::tests -- --list --format terse)
+          platform_tests=$(cargo test --locked -p honk-platform --lib tests -- --list --format terse)
           grep -q ': test$' <<< "$platform_tests"
           for test in \
             dns::response::tests::accepts_case_insensitive_question_name_in_response \
@@ -99,7 +98,7 @@ jobs:
             listing=$(cargo test "${common[@]}" "$test" -- --exact --list --format terse)
             grep -qx "$test: test" <<< "$listing"
           done
-          cargo test --locked -p honk-core --lib --no-default-features platform::tests -- --test-threads=1
+          cargo test --locked -p honk-platform --lib tests -- --test-threads=1
           cargo test --locked -p honk-core --lib --no-default-features \
             dns::response::tests::accepts_case_insensitive_question_name_in_response -- --exact
           cargo test --locked -p honk-core --lib --no-default-features \
@@ -429,6 +428,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.stable }}
+          components: clippy
           targets: aarch64-linux-android
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -483,7 +483,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/honk-android-arm64
-          install -m 0755 "target/${ANDROID_TARGET}/release/honk-core" dist/honk-android-arm64/honk-core
+          install -m 0755 "target/${ANDROID_TARGET}/release/honk-box" dist/honk-android-arm64/honk-core
           cp LICENSE README.md README.zh.md dist/honk-android-arm64/
           {
             echo "source_commit=${GITHUB_SHA}"
@@ -585,7 +585,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/honk-android-arm64
-          install -m 0755 "target/${ANDROID_TARGET}/release/honk-core" dist/honk-android-arm64/honk-core
+          install -m 0755 "target/${ANDROID_TARGET}/release/honk-box" dist/honk-android-arm64/honk-core
           cp LICENSE README.md README.zh.md dist/honk-android-arm64/
           {
             echo "source_commit=${GITHUB_SHA}"

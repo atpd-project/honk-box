@@ -17,6 +17,14 @@ build:
 build-core:
     cargo build --release -p honk-core --features "ebpf"
 
+# Build all workspace crates with the max-throughput release-perf profile
+build-perf:
+    cargo build --profile release-perf
+
+# Build honk-core with eBPF and the max-throughput release-perf profile
+build-core-perf:
+    cargo build --profile release-perf -p honk-core --features "ebpf"
+
 # Build honk-core for VyOS/Debian (static musl, portable) inside Alpine 3.24.
 # The features argument adds to the crate defaults (clash-api,jemalloc,rprx),
 # so `just build-musl ebpf` is the clash-api-only shape; use build-musl-native
@@ -40,11 +48,7 @@ build-musl-embedded-ui:
 # Native-api-only musl build (no clash-api), matching the release asset.
 # Unlike build-musl, this passes --no-default-features for an exact set.
 build-musl-native: build-ebpf
-    ci/build-musl.sh honk-core --no-default-features --features "ebpf,native-api,rprx,jemalloc"
-
-# Static musl build of honk-tool for gateway deployment (requires docker or podman).
-build-musl-tool:
-    ci/build-musl.sh honk-tool
+    ci/build-musl.sh honk-box --no-default-features --features "core,ebpf,native-api,rprx,jemalloc"
 
 # Build eBPF object standalone (optional; honk-core build.rs auto-builds it)
 # NOTE: an environment RUSTFLAGS overrides crates/honk-ebpf/.cargo/config.toml

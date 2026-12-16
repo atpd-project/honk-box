@@ -1,6 +1,8 @@
 name: Weekly
 
 on:
+  schedule:
+    - cron: "23 4 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -290,3 +292,106 @@ jobs:
             fuzz/*.log
           retention-days: 30
           if-no-files-found: error
+
+  cleanup-actions-history:
+    name: Clean up old Actions runs, logs, and orphaned artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: write
+    steps:
+      - name: Delete old completed workflow runs and orphaned artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SELF_RUN_ID: ${{ github.run_id }}
+          KEEP_RECENT: "20"
+          MAX_AGE_DAYS: "14"
+        run: |
+          set -euo pipefail
+          cutoff=$(date -u -d "${MAX_AGE_DAYS} days ago" +"%Y-%m-%dT%H:%M:%SZ")
+          mapfile -t old_runs < <(
+            gh api --paginate "repos/${REPO}/actions/runs?per_page=100" | \
+              jq -r -s --arg cutoff "$cutoff" --argjson self "$SELF_RUN_ID" --argjson keep "$KEEP_RECENT" '
+                [ .[].workflow_runs[] | select(.status == "completed" and .id != $self) ]
+                | sort_by(.created_at) | reverse | .[$keep:]
+                | map(select(.created_at < $cutoff) | .id) | .[]
+              '
+          )
+          deleted_runs=0
+          for id in "${old_runs[@]}"; do
+            [ -n "$id" ] || continue
+            if gh api -X DELETE "repos/${REPO}/actions/runs/${id}" >/dev/null 2>&1; then
+              deleted_runs=$((deleted_runs + 1))
+            fi
+          done
+
+          mapfile -t orphan_artifacts < <(
+            gh api --paginate "repos/${REPO}/actions/artifacts?per_page=100" \
+              --jq --arg cutoff "$cutoff" '
+                .artifacts[]
+                | select(.workflow_run.id == null or (.expired == false and .created_at < $cutoff))
+                | .id
+              '
+          )
+          deleted_artifacts=0
+          for id in "${orphan_artifacts[@]}"; do
+            [ -n "$id" ] || continue
+            if gh api -X DELETE "repos/${REPO}/actions/artifacts/${id}" >/dev/null 2>&1; then
+              deleted_artifacts=$((deleted_artifacts + 1))
+            fi
+          done
+
+          {
+            echo "### Actions History Cleanup"
+            echo "- Cutoff: older than \`${MAX_AGE_DAYS}d\` (\`${cutoff}\`), keeping newest \`${KEEP_RECENT}\` completed runs"
+            echo "- Deleted runs (with logs & cascaded artifacts): **${deleted_runs}**"
+            echo "- Deleted orphaned/stale artifacts: **${deleted_artifacts}**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  fork-upstream-drift:
+    name: Patched fork upstream drift check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compare pinned fork crate versions against crates.io
+        run: |
+          python3 - <<'PY'
+          import json, os, tomllib, urllib.request
+
+          TRACKED = ("mio", "tokio", "quinn", "quinn-proto", "quinn-udp")
+          with open("Cargo.lock", "rb") as f:
+              lock = tomllib.load(f)
+
+          pinned = {}
+          for pkg in lock.get("package", []):
+              name = pkg.get("name")
+              src = pkg.get("source", "")
+              if name in TRACKED and src.startswith("git+https://github.com/atpd-project/honk-"):
+                  pinned[name] = (pkg["version"], src)
+
+          rows = ["| Crate | Pinned Fork Version | crates.io Latest | Status |", "| :--- | :--- | :--- | :--- |"]
+          drifted = []
+          for name in TRACKED:
+              cur, src = pinned.get(name, ("missing", ""))
+              req = urllib.request.Request(
+                  f"https://crates.io/api/v1/crates/{name}",
+                  headers={"User-Agent": "atpd-project-honk-weekly-drift-check"},
+              )
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  latest = json.loads(resp.read())["crate"]["max_stable_version"]
+              if cur != latest:
+                  status = "UPSTREAM NEWER"
+                  drifted.append(f"{name}: fork={cur}, upstream={latest}")
+                  print(f"::warning::Patched fork drift: {name} pinned at {cur}, crates.io latest is {latest}")
+              else:
+                  status = "up-to-date"
+              rows.append(f"| `{name}` | `{cur}` | `{latest}` | {status} |")
+
+          summary = "### Patched Fork Upstream Drift\n\n" + "\n".join(rows) + "\n"
+          print(summary)
+          if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
+              with open(summary_path, "a", encoding="utf-8") as f:
+                  f.write(summary)
+          PY

@@ -57,6 +57,7 @@ pub fn stream_transport(value: &str) -> Result<&'static str, &'static str> {
     match value {
         "" | "tcp" => Ok("tcp"),
         "ws" => Ok("ws"),
+        "http" => Ok("http"),
         "grpc" => Ok("grpc"),
         "httpupgrade" => Ok("httpupgrade"),
         _ => Err("unsupported stream transport"),
@@ -124,7 +125,7 @@ pub fn tuic_udp_relay_mode<'a>(
     Ok(selected.filter(|mode| *mode == "quic"))
 }
 
-/// Resolve optional VMess packet encoding claims (`native` or `xudp`).
+/// Resolve optional VMess packet encoding claims (`native`, `xudp`, or `packetaddr`).
 pub fn vmess_packet_encoding<'a>(
     values: impl IntoIterator<Item = &'a str>,
 ) -> Result<Option<&'static str>, &'static str> {
@@ -141,6 +142,8 @@ pub fn vmess_packet_encoding<'a>(
             "native"
         } else if value.eq_ignore_ascii_case("xudp") {
             "xudp"
+        } else if value.eq_ignore_ascii_case("packetaddr") {
+            "packetaddr"
         } else {
             return Err("unsupported VMess packet encoding");
         };
@@ -150,6 +153,22 @@ pub fn vmess_packet_encoding<'a>(
         selected = Some(encoding);
     }
     Ok(selected)
+}
+
+/// Resolve optional Hysteria2 BBR congestion profile (`standard`, `conservative`, or `aggressive`).
+pub fn hysteria2_bbr_profile(value: Option<&str>) -> Result<Option<&'static str>, &'static str> {
+    let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    if value.eq_ignore_ascii_case("standard") {
+        Ok(Some("standard"))
+    } else if value.eq_ignore_ascii_case("conservative") {
+        Ok(Some("conservative"))
+    } else if value.eq_ignore_ascii_case("aggressive") {
+        Ok(Some("aggressive"))
+    } else {
+        Err("hysteria2 bbr_profile must be standard, conservative, or aggressive")
+    }
 }
 
 /// Resolve optional VMess cipher claims before any alias is discarded.
@@ -213,7 +232,8 @@ pub fn http_version(value: &str) -> Result<Option<&'static str>, &'static str> {
         "" | "auto" => Ok(None),
         "1" | "1.1" | "http1" | "http/1.1" => Ok(Some("http/1.1")),
         "2" | "h2" | "http2" => Ok(Some("h2")),
-        _ => Err("HTTP proxy version must be auto, http/1.1, or h2"),
+        "3" | "h3" | "http3" => Ok(Some("h3")),
+        _ => Err("HTTP proxy version must be auto, http/1.1, h2, or h3"),
     }
 }
 

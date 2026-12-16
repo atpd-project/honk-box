@@ -33,14 +33,20 @@ pub(super) fn reuse_or_build_dns_router(
     new_config: &Config,
     current: Arc<DnsRouter>,
     dns_geo_fingerprint: [u8; 32],
+    rule_sets_unchanged: bool,
     geo_sources: &crate::routing::GeoSourceSet,
     shared: &mut crate::routing::SharedMatchers,
 ) -> Option<Arc<DnsRouter>> {
     let reuse_dns_router = dns_routing_state_reusable(current_config, new_config)
-        && current.geo_fingerprint() == dns_geo_fingerprint;
+        && current.geo_fingerprint() == dns_geo_fingerprint
+        && rule_sets_unchanged;
     if reuse_dns_router {
         Some(current)
     } else {
+        if let Err(error) = shared.load_rule_sets(&new_config.routing.rule_set) {
+            warn!(target: "honk_core::control::reload::transaction", %error, "Failed to load rule_sets for DNS router");
+            return None;
+        }
         match DnsRouter::new_sharing(
             &new_config.dns,
             &new_config.experimental.clash_api.effective_modes(),
