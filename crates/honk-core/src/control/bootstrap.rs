@@ -427,7 +427,7 @@ impl ControlPlane {
             reload_slow_path_entries: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             pre_dns_publication_hook: parking_lot::Mutex::new(None),
-            #[cfg(all(test, feature = "clash-api"))]
+            #[cfg(all(any(test, feature = "test-support"), feature = "clash-api"))]
             clash_publication_pause: parking_lot::Mutex::new(None),
             #[cfg(feature = "ebpf")]
             iface_watcher: None,
@@ -503,7 +503,7 @@ impl ControlPlane {
 
     /// Makes the engine record into `native`; runs before the engine serves traffic.
     #[cfg(feature = "native-api")]
-    pub(crate) async fn attach_observation(
+    pub async fn attach_observation(
         &mut self,
         native: Arc<crate::observe::Observation>,
         owner: Arc<dyn crate::observe::Owner>,

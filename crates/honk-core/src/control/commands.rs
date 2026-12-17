@@ -1,39 +1,18 @@
 use honk_config::{Config, node::Node};
 
+pub use honk_adapter::ReloadOutcome;
+
 use crate::subscription::AuthorizedSubscription;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ReloadOutcome {
-    Rejected,
-    Noop { generation: u64 },
-    Committed { generation: u64 },
-    CommittedDegraded { generation: u64 },
-}
-
-impl ReloadOutcome {
-    pub(crate) fn accepted(self) -> bool {
-        self.generation().is_some()
-    }
-
-    pub(crate) fn generation(self) -> Option<u64> {
-        match self {
-            Self::Rejected => None,
-            Self::Noop { generation }
-            | Self::Committed { generation }
-            | Self::CommittedDegraded { generation } => Some(generation),
-        }
-    }
-}
-
 #[derive(Debug)]
-pub(crate) struct ReloadReply {
+pub struct ReloadReply {
     pub outcome: ReloadOutcome,
     pub authorized: Vec<AuthorizedSubscription>,
 }
 
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
-pub(crate) enum ControlCommand {
+pub enum ControlCommand {
     #[cfg(any(feature = "native-api", feature = "clash-api"))]
     SetSelector {
         request: super::client::SelectionRequest,
@@ -73,4 +52,16 @@ pub(crate) enum ControlCommand {
     /// backoff after a link, address, route, or interface-role change.
     NetworkChanged,
     Shutdown,
+}
+
+impl From<crate::subscription::MergeSubscriptionCommand> for ControlCommand {
+    fn from(cmd: crate::subscription::MergeSubscriptionCommand) -> Self {
+        Self::MergeSubscription {
+            subscription_id: cmd.subscription_id,
+            revision: cmd.revision,
+            nodes: cmd.nodes,
+            diagnostics: cmd.diagnostics,
+            result: cmd.result,
+        }
+    }
 }

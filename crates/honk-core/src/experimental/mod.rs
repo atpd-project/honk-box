@@ -1,16 +1,8 @@
 //! Experimental control-plane and runtime persistence modules aligned with
-//! `sing-box/experimental/` (`clashapi`, `clashmode`, `cachefile`).
-
-#[cfg(all(unix, feature = "clash-api"))]
-pub mod clash_api;
+//! `sing-box/experimental/` (`clashmode`, `cachefile`).
 
 pub mod mode;
+pub use honk_provider::state;
 
-#[cfg(unix)]
-pub mod state;
-
-#[cfg(not(unix))]
-pub mod state {
-    #[path = "cache_stub.rs"]
-    pub mod cache;
-}
+#[cfg(all(unix, test))]
+mod state_startup_cli_tests;

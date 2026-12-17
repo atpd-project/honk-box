@@ -15,7 +15,7 @@ use super::routing::DnsRouter;
 use super::runtime::{
     DnsRuntime, DnsRuntimeParts, DnsServiceProvider, RuntimeGeneration, RuntimeTransport,
 };
-use crate::routing::Router;
+use honk_router::Router;
 
 pub struct CacheKeyBenchmarkInput {
     query: QueryContext,
@@ -179,7 +179,7 @@ pub fn validate_udp_query_profile(raw: &[u8]) -> u16 {
 }
 
 pub fn observability_snapshot_checksum() -> u64 {
-    let snapshot = crate::stats::dns::dns_snapshot();
+    let snapshot = crate::stats::dns_snapshot();
     snapshot
         .cache_hit
         .wrapping_add(snapshot.cache_miss)

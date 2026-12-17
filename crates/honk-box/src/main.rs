@@ -1,7 +1,9 @@
+#![recursion_limit = "256"]
+
 //! Unified `honk-box` cross-platform CLI entrypoint:
 //! - On Unix with `--features core`: runs the full `honk-core` eBPF/DNS/API gateway.
 //! - Otherwise (Windows client-only or Linux userspace server): runs the
-//!   unified `honk-core::userspace::UserspaceRouter` + inbound/endpoint/Wintun runner.
+//!   unified `honk-core::userspace::UserspaceRouter` + `BoxRuntime` (inbounds / endpoints / `honk-tun`).
 
 mod cli;
 #[cfg(all(unix, feature = "core"))]
@@ -36,17 +38,21 @@ mod userspace_entry {
 
     use anyhow::Context as _;
     use clap::Parser;
-    use honk_box::{WintunBridge, WintunConfig, collect_bypass_server_ips, lookup_process_name};
+    use honk_box::{
+        WindowsTunComponent, WindowsTunConfig, collect_bypass_server_ips, lookup_process_name,
+    };
+    use honk_core::box_runtime::{
+        BoxRuntime, EndpointComponent, HealthCheckComponent, InboundComponent,
+    };
     use honk_core::userspace::UserspaceRouter;
-    use honk_endpoint::EndpointServer;
-    use honk_inbound::{InboundRouter, InboundServer};
+    use honk_inbound::InboundRouter;
     use tracing::info;
 
     #[derive(Parser)]
     #[command(
         name = "honk-box",
         version,
-        about = "honk-box unified client / server / endpoint / Windows Wintun runner"
+        about = "honk-box unified client / server / endpoint / TUN runner"
     )]
     struct Cli {
         /// Path to JSON configuration file (`config.json`).
@@ -55,19 +61,19 @@ mod userspace_entry {
         /// Override default fallback outbound node name (or `direct`).
         #[arg(long)]
         outbound: Option<String>,
-        /// Enable Windows Wintun L3 TUN adapter (requires Administrator privileges on Windows).
+        /// Enable Windows TUN (`honk-tun`) L3 adapter (requires Administrator privileges on Windows).
         #[arg(long)]
         tun: bool,
-        /// Wintun adapter name.
+        /// TUN adapter name.
         #[arg(long, default_value = "honk")]
         tun_name: String,
-        /// Wintun adapter IPv4 address.
+        /// TUN adapter IPv4 address.
         #[arg(long, default_value = "198.18.0.1")]
         tun_ip: Ipv4Addr,
-        /// DNS server IPv4 address assigned to the Wintun adapter.
+        /// DNS server IPv4 address assigned to the TUN adapter.
         #[arg(long, default_value = "1.1.1.1")]
         tun_dns: Ipv4Addr,
-        /// Install default routes (0.0.0.0/1 and 128.0.0.0/1) onto the Wintun adapter.
+        /// Install default routes (0.0.0.0/1 and 128.0.0.0/1) onto the TUN adapter.
         #[arg(long)]
         auto_route: bool,
     }
@@ -117,31 +123,118 @@ mod userspace_entry {
             .await
             .context("failed to prepare remote rule_sets")?;
 
-        let router: Arc<dyn InboundRouter> = Arc::new(UserspaceRouter::from_config(
+        let has_tun = cli.tun
+            || cfg
+                .inbounds
+                .iter()
+                .any(|i| i.kind == honk_config::inbound::InboundType::Tun);
+        let _iface_watch_task = if has_tun {
+            let mut excluded_ifaces = Vec::new();
+            if cli.tun {
+                excluded_ifaces.push(cli.tun_name.clone());
+            }
+            for ib in &cfg.inbounds {
+                if ib.kind == honk_config::inbound::InboundType::Tun
+                    && let Some(name) = ib.tun.as_ref().and_then(|t| t.interface_name.as_deref())
+                    && !name.is_empty()
+                {
+                    excluded_ifaces.push(name.to_owned());
+                }
+            }
+            let iface_monitor = honk_platform::DefaultInterfaceMonitor::start(
+                excluded_ifaces,
+                std::time::Duration::from_secs(2),
+            );
+            if let Some(iface) = iface_monitor.current() {
+                honk_core::userspace::set_wan_device(Some(&iface.name));
+            }
+            let mut iface_rx = iface_monitor.subscribe();
+            Some(tokio::spawn(async move {
+                while iface_rx.changed().await.is_ok() {
+                    let name = iface_rx.borrow().as_ref().map(|i| i.name.clone());
+                    honk_core::userspace::set_wan_device(name.as_deref());
+                }
+            }))
+        } else {
+            None
+        };
+
+        let userspace = Arc::new(UserspaceRouter::from_config(
             &cfg,
             cli.outbound.as_deref(),
             Some(Arc::new(lookup_process_name)),
         )?);
+        let router: Arc<dyn InboundRouter> = Arc::clone(&userspace) as _;
 
-        let inbound_server = if cfg.inbounds.is_empty() {
-            None
-        } else {
-            Some(InboundServer::start(&cfg.inbounds, Arc::clone(&router)).await?)
-        };
-
-        let endpoint_server = if cfg.endpoints.is_empty() {
-            None
-        } else {
-            Some(EndpointServer::start(&cfg.endpoints, Arc::clone(&router)).await?)
-        };
-
-        let wintun_bridge = if cli.tun {
+        let mut box_rt = BoxRuntime::from_config(&cfg)?;
+        if !cfg.inbounds.is_empty() {
+            box_rt.register_component(Arc::new(InboundComponent::new(
+                cfg.inbounds.clone(),
+                Arc::clone(&router),
+            )));
+        }
+        if !userspace.endpoints().is_empty() {
+            box_rt.register_component(Arc::new(EndpointComponent::new(
+                Arc::clone(userspace.endpoints()),
+                Arc::clone(&router),
+            )));
+        }
+        #[cfg(feature = "tailscale")]
+        if !cfg.tailscales.is_empty() {
+            box_rt.register_component(Arc::new(honk_core::box_runtime::TailscaleComponent::new(
+                cfg.clone(),
+                userspace.state_db(),
+            )));
+        }
+        if !cfg.nodes.is_empty() {
+            let (check_interval, check_timeout) = userspace.check_schedule();
+            box_rt.register_component(Arc::new(HealthCheckComponent::new(
+                Arc::clone(userspace.alive_set()),
+                check_interval,
+                check_timeout,
+            )));
+        }
+        if !cfg.subscriptions.is_empty() {
+            box_rt.register_component(Arc::new(
+                honk_core::box_runtime::SubscriptionRefreshComponent::new(
+                    cfg.clone(),
+                    Arc::clone(&userspace),
+                ),
+            ));
+        }
+        #[cfg(feature = "clash-api")]
+        if let Some(clash_api) =
+            honk_clash_api::UserspaceClashApiComponent::from_config(&cfg, Arc::clone(&userspace))
+        {
+            box_rt.register_component(Arc::new(clash_api));
+        }
+        #[cfg(not(feature = "clash-api"))]
+        anyhow::ensure!(
+            cfg.experimental
+                .clash_api
+                .external_controller
+                .trim()
+                .is_empty(),
+            "experimental.clash_api.external_controller is configured, but this build was compiled without the clash-api feature"
+        );
+        #[cfg(feature = "native-api")]
+        if let Some(native_api) =
+            honk_native_api::UserspaceNativeApiComponent::from_config(&cfg, Arc::clone(&userspace))
+        {
+            box_rt.register_component(Arc::new(native_api));
+        }
+        #[cfg(not(feature = "native-api"))]
+        anyhow::ensure!(
+            !cfg.experimental.native_api.enabled,
+            "experimental.native_api.enabled is true, but this build was compiled without the native-api feature"
+        );
+        if cli.tun {
             let bypass_ips = if cli.auto_route {
                 collect_bypass_server_ips(&cfg).await
             } else {
                 Vec::new()
             };
-            let tun_cfg = WintunConfig {
+            let tun_cfg = WindowsTunConfig {
                 adapter_name: cli.tun_name,
                 ipv4_addr: cli.tun_ip,
                 dns_server: Some(cli.tun_dns),
@@ -149,29 +242,49 @@ mod userspace_entry {
                 bypass_ips,
                 ..Default::default()
             };
-            Some(WintunBridge::start(tun_cfg, Arc::clone(&router)).await?)
-        } else {
-            None
-        };
+            box_rt.register_component(Arc::new(WindowsTunComponent::new(
+                tun_cfg,
+                Arc::clone(&router),
+            )));
+        }
+        box_rt.start().await?;
 
         info!(
             inbounds = cfg.inbounds.len(),
             endpoints = cfg.endpoints.len(),
             tun = cli.tun,
-            "honk-box userspace runner started; press Ctrl-C to stop"
+            "honk-box unified BoxRuntime started; press Ctrl-C to stop"
         );
+        #[cfg(unix)]
+        {
+            let mut sighup =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+            loop {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => break,
+                    _ = sighup.recv() => {
+                        match honk_config::Config::from_file(cli.config.to_str().unwrap()) {
+                            Ok(mut new_cfg) => {
+                                if let Err(err) = honk_core::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg).await {
+                                    tracing::warn!(error = %err, "SIGHUP reload: failed to prepare remote rule_sets");
+                                    continue;
+                                }
+                                match userspace.reload(&new_cfg) {
+                                    Ok(()) => info!(config = %cli.config.display(), "SIGHUP configuration reloaded"),
+                                    Err(err) => tracing::warn!(error = %err, "SIGHUP reload rejected; keeping active config"),
+                                }
+                            }
+                            Err(err) => tracing::warn!(error = %err, "SIGHUP reload: failed to parse config"),
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(not(unix))]
         tokio::signal::ctrl_c().await?;
         info!("Shutting down honk-box...");
 
-        if let Some(tun) = wintun_bridge {
-            tun.shutdown().await;
-        }
-        if let Some(ep) = endpoint_server {
-            ep.shutdown();
-        }
-        if let Some(inb) = inbound_server {
-            inb.shutdown();
-        }
+        let _ = box_rt.close().await;
         Ok(())
     }
 

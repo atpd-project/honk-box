@@ -1,12 +1,17 @@
 //! `honk-inbound`: Multi-protocol proxy server listeners built on the same
 //! BoringSSL 5.2 + `quinn` stack as `honk-outbound`.
 
+#[cfg(feature = "server-inbounds")]
+mod anytls;
+mod cloudflared;
 mod direct;
 #[cfg(feature = "server-inbounds")]
 mod hysteria2;
 mod mixed;
 #[cfg(feature = "server-inbounds")]
 mod mux;
+#[cfg(feature = "server-inbounds")]
+mod naive;
 #[cfg(feature = "server-inbounds")]
 mod reality;
 mod redirect;
@@ -21,6 +26,7 @@ mod splice;
 mod ss;
 #[cfg(feature = "server-inbounds")]
 mod ss2022;
+pub mod ss_managed;
 #[cfg(feature = "server-inbounds")]
 mod tls;
 mod tproxy;
@@ -28,73 +34,22 @@ mod tproxy;
 mod transport;
 #[cfg(feature = "server-inbounds")]
 mod trojan;
+#[cfg(feature = "server-inbounds")]
+mod tuic;
 pub mod tun;
 #[cfg(feature = "server-inbounds")]
 mod vless;
+#[cfg(feature = "server-inbounds")]
+mod vmess;
 
 use std::io;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
-use async_trait::async_trait;
+pub use honk_adapter::{InboundMeta, InboundRouter, TargetAddr};
 use honk_config::inbound::{InboundConfig, InboundType};
-use honk_outbound::proxy::{AsyncReadWrite, PacketTransport};
+use honk_outbound::proxy::AsyncReadWrite;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
-
-/// Target address decoded from an inbound protocol handshake.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum TargetAddr {
-    Ip(SocketAddr),
-    Domain(String, u16),
-}
-
-impl TargetAddr {
-    pub fn port(&self) -> u16 {
-        match self {
-            Self::Ip(addr) => addr.port(),
-            Self::Domain(_, port) => *port,
-        }
-    }
-
-    pub fn host_string(&self) -> String {
-        match self {
-            Self::Ip(addr) => addr.ip().to_string(),
-            Self::Domain(host, _) => host.clone(),
-        }
-    }
-}
-
-/// Metadata attached to every accepted inbound connection/flow.
-#[derive(Debug, Clone)]
-pub struct InboundMeta {
-    pub inbound_name: String,
-    pub inbound_type: &'static str,
-    pub protocol: &'static str,
-    pub auth_user: Option<String>,
-    pub src_addr: SocketAddr,
-}
-
-/// Bridge from `honk-inbound` listeners into `honk-core`'s `Router` & outbounds.
-#[async_trait]
-pub trait InboundRouter: Send + Sync + 'static {
-    async fn open_tcp(
-        &self,
-        meta: &InboundMeta,
-        target: &TargetAddr,
-    ) -> io::Result<Box<dyn AsyncReadWrite>>;
-
-    async fn open_udp(
-        &self,
-        meta: &InboundMeta,
-        target: &TargetAddr,
-    ) -> io::Result<Arc<dyn PacketTransport>>;
-
-    /// Optionally reply directly to L3 ICMP/ICMPv6 Echo packets (e.g. FakeIP ping).
-    fn handle_l3_icmp(&self, _packet: &[u8]) -> Option<Vec<u8>> {
-        None
-    }
-}
 
 /// Manages active inbound server listeners and aborts them cleanly on drop.
 pub struct InboundServer {
@@ -141,12 +96,28 @@ impl InboundServer {
                     tasks.push(vless::spawn(cfg, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
+                InboundType::Vmess => {
+                    tasks.push(vmess::spawn(cfg, listen, router).await?);
+                }
+                #[cfg(feature = "server-inbounds")]
                 InboundType::Hysteria2 => {
                     tasks.push(hysteria2::spawn(cfg, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
                 InboundType::Trojan => {
                     tasks.push(trojan::spawn(cfg, listen, router).await?);
+                }
+                #[cfg(feature = "server-inbounds")]
+                InboundType::AnyTls => {
+                    tasks.push(anytls::spawn(cfg, listen, router).await?);
+                }
+                #[cfg(feature = "server-inbounds")]
+                InboundType::Tuic => {
+                    tasks.push(tuic::spawn(cfg, listen, router).await?);
+                }
+                #[cfg(feature = "server-inbounds")]
+                InboundType::Naive => {
+                    tasks.push(naive::spawn(cfg, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
                 InboundType::Snell => {
@@ -159,8 +130,12 @@ impl InboundServer {
                 #[cfg(not(feature = "server-inbounds"))]
                 InboundType::SS
                 | InboundType::VLess
+                | InboundType::Vmess
                 | InboundType::Hysteria2
                 | InboundType::Trojan
+                | InboundType::AnyTls
+                | InboundType::Tuic
+                | InboundType::Naive
                 | InboundType::Snell
                 | InboundType::ShadowTls => {
                     anyhow::bail!(
@@ -178,6 +153,9 @@ impl InboundServer {
                 }
                 InboundType::Direct => {
                     tasks.extend(direct::spawn(cfg, listen, router).await?);
+                }
+                InboundType::Cloudflared => {
+                    tasks.push(cloudflared::spawn(cfg, listen, router).await?);
                 }
             }
         }

@@ -1,10 +1,7 @@
-//! Safe-Rust sharded userspace TCP+BBR and direct UDP networking engine.
+//! Safe-Rust sharded userspace TCP (backed by [`crate::TcpStack`]) and direct UDP engine.
 
-pub mod bbr;
-pub mod ring;
 pub mod tcp;
 pub mod udp;
-pub mod wheel;
 pub mod wire;
 
 #[cfg(test)]
@@ -71,7 +68,7 @@ impl ShardedNetstack {
         let count = shard_count.max(1);
         let mut shards = Vec::with_capacity(count);
         for idx in 0..count {
-            shards.push(TcpShard::spawn(idx, count, mtu, sink.clone(), None));
+            shards.push(TcpShard::spawn(idx, count, mtu, Arc::clone(&sink), None));
         }
         Arc::new(Self {
             mtu,
@@ -98,7 +95,7 @@ impl ShardedNetstack {
                 idx,
                 count,
                 mtu,
-                sink.clone(),
+                Arc::clone(&sink),
                 Some(inbound_tcp_tx.clone()),
             ));
         }
@@ -188,16 +185,26 @@ impl ShardedNetstack {
             let local_port = self.shards[0].alloc_port(0);
             let shard_idx = self.select_shard(local_port, dst);
             let rx = self.shards[shard_idx].enqueue_dial(src_ip, local_port, dst);
-            let result = tokio::time::timeout_at(deadline, rx)
+            let stream = tokio::time::timeout_at(deadline, rx)
                 .await
                 .map_err(|_| {
                     io::Error::new(io::ErrorKind::TimedOut, "TCP dial handshake timed out")
                 })?
                 .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "TCP shard dropped dial"))?;
-            match result {
+            let stream = match stream {
                 Err(e) if e.kind() == io::ErrorKind::AddrInUse => continue,
-                other => return other,
-            }
+                Err(e) => return Err(e),
+                Ok(stream) => stream,
+            };
+            tokio::time::timeout_at(
+                deadline,
+                std::future::poll_fn(|cx| stream.poll_established(cx)),
+            )
+            .await
+            .map_err(|_| {
+                io::Error::new(io::ErrorKind::TimedOut, "TCP dial handshake timed out")
+            })??;
+            return Ok(NetstackTcpStream::new(stream));
         }
         Err(io::Error::new(
             io::ErrorKind::AddrInUse,
@@ -215,7 +222,7 @@ impl ShardedNetstack {
             return Err(NetstackError::AddressFamilyMismatch);
         }
         self.udp_table
-            .alloc(src_ip, dst, self.mtu, self.sink.clone())
+            .alloc(src_ip, dst, self.mtu, Arc::clone(&self.sink))
     }
 
     /// Total active TCP timer entries across all shards (for leak verification).

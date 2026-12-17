@@ -93,8 +93,23 @@ pub struct CacheFileConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     /// Store DNS cache answers across restarts.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub store_dns: bool,
+    /// Store FakeIP mappings across restarts (`sing-box` `store_fakeip`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub store_fakeip: bool,
+    /// Store rejected DNS response cache (`sing-box` `store_rdrc`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub store_rdrc: bool,
+    /// RDRC entry timeout duration (`sing-box` `rdrc_timeout`, e.g. `"7d"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rdrc_timeout: Option<String>,
+    /// Cache write buffer size (`sing-box` `buffer_size`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffer_size: Option<String>,
+    /// Cache flush interval (`sing-box` `flush_interval`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flush_interval: Option<String>,
     /// Removed from the active schema; read once to find a legacy `cache.db`.
     #[serde(rename = "path", default, skip_serializing)]
     pub(crate) legacy_path: Option<String>,
@@ -120,6 +135,10 @@ impl CacheFileConfig {
         self.enabled == Some(true) && self.store_dns
     }
 
+    pub fn stores_fakeip(&self) -> bool {
+        self.enabled == Some(true) && self.store_fakeip
+    }
+
     /// `(path, cache_id)` as written, for the one-time `cache.db` import.
     pub fn legacy_cache_file(&self) -> (Option<&str>, Option<&str>) {
         (self.legacy_path.as_deref(), self.legacy_cache_id.as_deref())
@@ -132,6 +151,246 @@ impl CacheFileConfig {
         ]
         .into_iter()
         .filter_map(|(key, present)| present.then_some(key))
+    }
+}
+
+fn default_mcp_tag() -> String {
+    "mcp".to_string()
+}
+
+fn default_mcp_path() -> String {
+    "/mcp".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Independent opt-in MCP Streamable HTTP service (`services[type="mcp"]`).
+/// All settings require a restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpServiceConfig {
+    #[serde(default = "default_mcp_tag")]
+    pub tag: String,
+    #[serde(default)]
+    pub enabled: bool,
+    /// Optional standalone listen address (`ip:port`). When empty, mounts onto the
+    /// Native API listener at `path`.
+    #[serde(default)]
+    pub listen: String,
+    #[serde(default = "default_mcp_path")]
+    pub path: String,
+    /// Bearer token for authenticating MCP requests. Required when `listen` is
+    /// non-loopback or `allow_tailscale` is true.
+    #[serde(default)]
+    pub secret: String,
+    /// When true, only read-only diagnostic tools are exposed and callable.
+    #[serde(default)]
+    pub read_only: bool,
+    /// Allow inbound WireGuard-authenticated Tailscale peers to reach this MCP listener.
+    #[serde(default)]
+    pub allow_tailscale: bool,
+    /// Reject TCP connections from globally routable public IP addresses.
+    #[serde(default = "default_true")]
+    pub deny_public: bool,
+}
+
+impl Default for McpServiceConfig {
+    fn default() -> Self {
+        Self {
+            tag: default_mcp_tag(),
+            enabled: false,
+            listen: String::new(),
+            path: default_mcp_path(),
+            secret: String::new(),
+            read_only: false,
+            allow_tailscale: false,
+            deny_public: true,
+        }
+    }
+}
+
+impl McpServiceConfig {
+    pub(crate) fn validate_detailed(
+        &self,
+        source: &crate::diagnostic::SourceRef,
+    ) -> Result<(), crate::error::DetailedConfigError> {
+        use crate::diagnostic::SettingPath;
+        use crate::error::{DetailedConfigError, ErrorCategory};
+
+        let err = |field: &'static str, msg: &'static str| {
+            DetailedConfigError::new(
+                ErrorCategory::Validation,
+                "invalid-config-value",
+                source.clone(),
+                SettingPath::new("services").field("mcp").field(field),
+                msg,
+            )
+        };
+        if !self.enabled {
+            return Ok(());
+        }
+        if self.tag.trim().is_empty() {
+            return Err(err("tag", "MCP service tag must not be empty"));
+        }
+        if !self.path.starts_with('/')
+            || self.path.len() < 2
+            || self
+                .path
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || b == b'?' || b == b'#')
+        {
+            return Err(err(
+                "path",
+                "MCP path must start with '/' and contain no whitespace, query, or fragment",
+            ));
+        }
+        if !self.listen.is_empty() {
+            let addr: std::net::SocketAddr = self.listen.parse().map_err(|_| {
+                err(
+                    "listen",
+                    "MCP listen must be a valid ip:port socket address",
+                )
+            })?;
+            if addr.port() == 0 {
+                return Err(err("listen", "MCP listen port must be nonzero"));
+            }
+            if !addr.ip().is_loopback() && self.secret.is_empty() {
+                return Err(err(
+                    "secret",
+                    "MCP non-loopback listen requires a non-empty secret",
+                ));
+            }
+        }
+        if self.allow_tailscale && self.secret.is_empty() {
+            return Err(err(
+                "secret",
+                "MCP allow_tailscale requires a non-empty secret",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Background ecosystem service entry inside top-level `"services": [...]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SystemServiceConfig {
+    /// Memory watermark watchdog (`oomkiller`).
+    OomKiller {
+        #[serde(default = "default_oomkiller_tag")]
+        tag: String,
+        /// Memory ceiling in bytes (e.g. `536870912` for 512 MiB).
+        #[serde(default)]
+        memory_limit: u64,
+        /// Polling interval in seconds (default `5`).
+        #[serde(default = "default_oomkiller_interval_secs")]
+        check_interval_secs: u64,
+        /// Exit cleanly with code 137 when RSS exceeds `memory_limit` (default `false`: pressure/warn only).
+        #[serde(default)]
+        kill_on_exceed: bool,
+    },
+    /// Shadowsocks Server Management API HTTP server (`ssmapi`).
+    SsmApi {
+        #[serde(default = "default_ssmapi_tag")]
+        tag: String,
+        /// HTTP listen address (`ip:port`, e.g. `127.0.0.1:9095`).
+        listen: String,
+        /// Optional Bearer token secret (required for non-loopback listen).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        secret: String,
+        /// Managed Shadowsocks inbound tags exposed by this API (empty = all registered managed SS inbounds).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        servers: Vec<String>,
+    },
+    /// Tailscale DERP relay server (`derp`).
+    Derp {
+        #[serde(default = "default_derp_tag")]
+        tag: String,
+        listen: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verify_client_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stun_port: Option<u16>,
+    },
+    /// `systemd-resolved` integration service (`resolved`).
+    Resolved {
+        #[serde(default = "default_resolved_tag")]
+        tag: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        listen: Option<String>,
+    },
+}
+
+impl SystemServiceConfig {
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::OomKiller { tag, .. }
+            | Self::SsmApi { tag, .. }
+            | Self::Derp { tag, .. }
+            | Self::Resolved { tag, .. } => tag,
+        }
+    }
+}
+
+fn default_oomkiller_tag() -> String {
+    "oomkiller".to_owned()
+}
+fn default_oomkiller_interval_secs() -> u64 {
+    5
+}
+fn default_ssmapi_tag() -> String {
+    "ssmapi".to_owned()
+}
+fn default_derp_tag() -> String {
+    "derp".to_owned()
+}
+fn default_resolved_tag() -> String {
+    "resolved".to_owned()
+}
+
+/// Top-level `"certificate_providers": [...]` entry (`acme` / `origin_ca`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CertificateProviderConfig {
+    /// ACME / Let's Encrypt certificate provider.
+    Acme {
+        tag: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        domain: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        email: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_directory: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        certificate_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_path: Option<String>,
+    },
+    /// Origin CA / local PEM certificate provider.
+    OriginCa {
+        tag: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        domain: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        certificate_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        certificate: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        key: Vec<String>,
+    },
+}
+
+impl CertificateProviderConfig {
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Acme { tag, .. } | Self::OriginCa { tag, .. } => tag,
+        }
     }
 }
 

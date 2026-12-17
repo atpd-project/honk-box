@@ -1,36 +1,44 @@
 # 架构概览
 
-`honk` 是 Linux eBPF 透明代理引擎，代理网关转发的流量和本机发起的流量。项目处于实验性 alpha 阶段，使用 `GPL-3.0-only` 许可证，仓库为 `daeuniverse/honk`。
+`honk-box` 是透明代理平台：Linux/Android eBPF 网关数据面、Windows Wintun 用户态 TUN 数据面与独立用户态服务器模式合为一个二进制。项目处于实验性 alpha 阶段，使用 `GPL-3.0-only` 许可证，仓库为 `atpd-project/honk-box`。下文数据面章节如无说明均指 Linux eBPF 网关路径。
 
-`honk` 的配置语法和 TC 数据路径来自 dae，在文档声明的范围内与 dae 兼容。出站 handler、代理组和 Clash API 采用 sing-box 风格的设计。它是独立实现，与两者都有明显差异。
+TC 数据路径来自 dae。配置使用 JSON（标准 `honk` JSON 与原生 `sing-box` JSON），旧 `.dae` DSL 解析器已移除。出站 handler、代理组和 Clash API 采用 sing-box 风格的设计。它是独立实现，与两者都有明显差异。
 
 ## 目标与非目标
 
 ### 目标
 
-- 在 Linux 上通过 eBPF 透明代理数据路径，代理 LAN 转发流量和本机发起的流量。
-- 以原生 `.dae` 语法作为主要配置格式，也是唯一写入文档的格式。
-- 提供多协议出站、Selector/URLTest/LoadBalance/Fallback/Score 组、健康检查，以及 Clash 兼容控制 API。
-- 只发布一个 `honk-core` 引擎，不另设 GraphQL 服务。`native-ui` 可选内嵌固定版本的 doona 客户端。
+- 在 Linux/Android 上通过 eBPF 透明代理数据路径代理 LAN 转发与本机流量，在 Windows 上通过 Wintun 用户态 TUN 数据面代理流量。
+- 以 JSON 配置（标准 `honk` JSON 与原生 `sing-box` JSON）作为唯一写入文档的配置格式。
+- 提供多协议出站与入站、Selector/URLTest/LoadBalance/Fallback/Score 组、健康检查、FakeIP DNS 服务器，以及 Clash 兼容与原生控制 API。
+- 只发布一个 `honk-box` 二进制（网关、用户态服务器、endpoint 与管理 CLI），不另设 GraphQL 服务。`native-ui` 可选内嵌固定版本的 doona 客户端。
 
 ### 非目标
 
-- 不追求与 Clash Meta/mihomo 完全对齐。honk 没有 FakeIP 引擎，也不追求远程 rule provider/rule-set 对齐。
-- 不支持在 Windows 或 macOS 上透明代理。数据路径只支持 Linux。
+- 不追求与 Clash Meta/mihomo 完全对齐。
+- 不提供 macOS 数据面或发布构建。（Windows 通过 Wintun 用户态 TUN 支持，而非 eBPF；eBPF 数据面仅支持 Linux/Android。）
 
 ## Crate 分工
 
-根 workspace 包含六个 crate。`honk-ebpf` 的目标是 `bpfel-unknown-none`，因此不在 workspace 内，单独作为一个 Cargo 项目并维护自己的 `Cargo.lock`。
+根 workspace 包含 15 个 crate，合计 16 个 crate。`honk-ebpf` 的目标是 `bpfel-unknown-none`，因此不在 workspace 内，单独作为一个 Cargo 项目并维护自己的 `Cargo.lock`。
 
 | Crate | Workspace | 职责 |
 | --- | --- | --- |
-| `honk-config` | 成员 | 共享配置模型、dae 语法解析器、include 处理、分享链接解析和订阅解码。 |
+| `honk-box` | 成员 | 统一跨平台 CLI 入口二进制（`run`/`check`/`format`/`merge`/`schema`/`rule-set`/`generate`/`geoip`/`geosite`/`api`/`tools`）。 |
+| `honk-config` | 成员 | 共享配置模型、标准/sing-box JSON 加载器、分享链接解析和订阅解码。 |
+| `honk-router` | 成员 | 路由规则编译与匹配。 |
+| `honk-inbound` | 成员 | 多协议代理服务器入站。 |
+| `honk-endpoint` | 成员 | WireGuard / MASQUE / Tailscale L3 endpoint。 |
+| `honk-tun` | 成员 | 跨平台 TUN 设备（Linux/Android、Windows Wintun）、路由与 stack driver。 |
+| `honk-netstack` | 成员 | 用户态 TCP/IP 栈。 |
+| `honk-adapter` | 成员 | sing-box/adapter 风格生命周期与服务接口。 |
+| `honk-platform` | 成员 | 平台辅助：接口检测、实例锁、运行时目录、Android 约束。 |
+| `honk-mcp` | 成员 | 用于诊断/控制实例的 MCP stdio 服务器。 |
 | `honk-ebpf-common` | 成员 | 内核程序与用户态 map 写入端共享的 `no_std`、`#[repr(C)]` 常量和 ABI 类型。 |
 | `honk-nfqueue` | 成员 | raw `NETLINK_NETFILTER` 队列 `320`、verdict 所有权和自有 nftables 事务。 |
 | `honk-outbound` | 成员 | 协议 handler、逐节点 runtime、出站组、健康状态、URLTest 探测和始终编译的 Score 评分器。 |
-| `honk-core` | 成员 | 引擎库与二进制：eBPF/NFQUEUE runtime、控制面、DNS、路由、中继和 Clash API。 |
-| `honk-tool` | 成员 | 用于订阅/节点探测、数据路径诊断、已固定 map 检查和 geo 资源查询的 CLI 工具箱。 |
-| `honk-ebpf` | 排除 | TC、`sk_lookup` 和 cgroup eBPF 程序；单独构建，并在启用真实 eBPF 时嵌入 `honk-core`。 |
+| `honk-core` | 成员 | 引擎库（无独立二进制）：eBPF/NFQUEUE runtime、控制面、DNS、路由、中继和 Clash/原生 API。 |
+| `honk-ebpf` | 排除 | TC、`sk_lookup` 和 cgroup eBPF 程序；单独构建，并在启用真实 eBPF 时嵌入。 |
 
 ```mermaid
 flowchart LR
@@ -42,7 +50,7 @@ flowchart LR
   CORE --> OUT
   CORE -->|optional ebpf feature| NFQ[honk-nfqueue]
   CORE -->|build.rs embeds object| EBPF
-  TOOL[honk-tool] --> CFG
+  BOX[honk-box] --> CFG
   TOOL --> COMMON
   TOOL --> OUT
   TOOL -->|core library| CORE
@@ -67,7 +75,7 @@ flowchart LR
 - `src/share_link.rs` 是唯一的 `Node::from_share_link` 解析器。`src/share_link/options.rs` 把 URI 报文编码和独立的复用控制项归入规范协议模型，先规范化和校验，再派生身份，不保留第二套 VLESS 模式模型。
 - `src/node/wire.rs` 是唯一的扁平 serde 适配器。VLESS 输入只要含有已移除的旧字段，即使值为 `null`，也会被拒绝。同一字段在非 VLESS 输入上仅为兼容而保留。`VlessConfig.network`、`udp_encoding` 与 `multiplex` 参与身份派生，因此切换规范模型会改变 VLESS `Node.id`，但不会改变 VMess 的行为或身份。
 - 行为概要见[出站设计](./outbound.md#vless-wire-契约)，字段语法见[节点参考](../reference/nodes.md)。
-- `src/experimental.rs`：`ExperimentalConfig` 持有 `clash_api: ClashApiConfig`、`cache_file: CacheFileConfig` 和 `native_api`。原生设置严格校验、独立启用，而且都需要重启。`native-api` 要显式编译，可用 `--features native-api` 或 `native-ui` 构建，full 与 `-native-api` 发布产物都包含它。它提供用户态观测、有界历史、由源文件管理的组 PATCH 和主文件条目管理，以及已验证 geodata 的激活。listener 仍默认关闭。`.dae` 仍是唯一的配置权威。原文披露与写入权限各自独立。带凭据的来源只读。接口返回正文时会遮蔽 listener secret 的值，而不是省略整段正文。按网络的自动策略 pin/clear 已启用；pin 归属于当前 `GroupManager`，激活后失效。原生 mode 与完整内核透明仍未开放。`native-ui` 默认关闭，打包时通过 `ci/fetch-doona.sh` 和 `.github/ci/pins.env` 获取带许可及版本记录的 doona 发行资产。`build.rs` 读取绝对路径 `HONK_DOONA_DIR`，运行时不会获取资产或构建前端。dae 解析器目前显式允许 `clash_api` 和 `cache_file` 这两个嵌套节。旧的 `udp_nfqueue` 只作为迁移输入：解析时发出 warning，且只在没有配置 `global.nfqueue_enable` 时，把 `enabled` 复制到 `GlobalConfig::nfqueue_enable`。
+- `src/experimental.rs`：`ExperimentalConfig` 持有 `clash_api: ClashApiConfig`、`cache_file: CacheFileConfig` 和 `native_api`。原生设置严格校验、独立启用，而且都需要重启。`native-api` 要显式编译，可用 `--features native-api` 或 `native-ui` 构建，full 与 `-native-api` 发布产物都包含它。它提供用户态观测、有界历史、由源文件管理的组 PATCH 和主文件条目管理，以及已验证 geodata 的激活。listener 仍默认关闭。JSON 是唯一的配置权威。原文披露与写入权限各自独立。带凭据的来源只读。接口返回正文时会遮蔽 listener secret 的值，而不是省略整段正文。按网络的自动策略 pin/clear 已启用；pin 归属于当前 `GroupManager`，激活后失效。原生 mode 与完整内核透明仍未开放。`native-ui` 默认关闭，打包时通过 `ci/fetch-doona.sh` 和 `.github/ci/pins.env` 获取带许可及版本记录的 doona 发行资产。`build.rs` 读取绝对路径 `HONK_DOONA_DIR`，运行时不会获取资产或构建前端。JSON 配置在 `experimental` 下显式允许 `clash_api` 和 `cache_file` 这两个嵌套对象。旧的 `udp_nfqueue` 只作为迁移输入：解析时发出 warning，且只在没有配置 `global.nfqueue_enable` 时，把 `enabled` 复制到 `GlobalConfig::nfqueue_enable`。
 - `src/subscription.rs`、`src/types.rs`、`src/error.rs`。`src/types.rs` 里 `NodeProtocol` 的 `Direct` 和 `Block` 留给内置节点，`Chain` 用于链式节点。`DialMode` 为 `ip`、`domain`、`domain+` 或 `domain++`。该文件还定义 `SubscriptionType`、`DnsProtocol` 以及共享的 `default_true`/`parse_duration_secs` helper。`src/error.rs` 定义 `ConfigError`。
 
 ## 高层数据路径
@@ -132,7 +140,7 @@ flowchart TB
 | `clash-api` | 是 | 引入可选 `axum` 与 `tower-http`，提供 Clash 兼容 REST/WebSocket 服务。 |
 | `native-api` | 否 | 独立的 HTTP/1.1 原生观测、可选历史、管理已接受来源的 reload API，以及本地目录 UI。连接有界并由它管理生命周期，严格校验 bearer/Host/Origin，不依赖 Clash。 |
 | `native-ui` | 否 | 隐含 `native-api`，让 `ui: embedded` 内嵌固定版本的 doona 发行资产；`ui: embedded-lite` 选择更轻量的 doona lite 预览版，同样需要这个 feature。运行时不解压、不下载、不构建前端。 |
-| `jemalloc` | 是 | 引入 `tikv-jemallocator`，把 jemalloc 安装为 `honk-core` 二进制的 allocator；该 crate 从 C 源码构建 jemalloc。在 Linux 上，程序会在启动 Tokio 之前对当前进程禁用透明大页。运行期选项使用 `_RJEM_MALLOC_CONF`，不用 `MALLOC_CONF`：crate 以 `_rjem_` 前缀构建 jemalloc，环境变量名也被加上该前缀。 |
+| `jemalloc` | 是 | 引入 `tikv-jemallocator`，把 jemalloc 安装为 `honk-box` 二进制的 allocator；该 crate 从 C 源码构建 jemalloc。在 Linux 上，程序会在启动 Tokio 之前对当前进程禁用透明大页。运行期选项使用 `_RJEM_MALLOC_CONF`，不用 `MALLOC_CONF`：crate 以 `_rjem_` 前缀构建 jemalloc，环境变量名也被加上该前缀。 |
 | `rprx` | 是 | 启用 `honk-outbound/rprx`，注册 VLESS 与 VMess handler，包括受支持的 VLESS Encryption 和 `xtls-rprx-vision` 路径。 |
 
 `mock-ebpf` 不是 Cargo feature。不带 `ebpf` 的构建使用 `MockEbpfBackend`，`--mock-ebpf` 则显式选择无特权开发路径。若请求 `global.nfqueue_enable = true`，启动会记录 warning，仅在本进程关闭 NFQUEUE 暂存，配置文件保持不变。

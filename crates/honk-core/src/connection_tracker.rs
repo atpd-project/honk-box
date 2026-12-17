@@ -12,7 +12,7 @@ use std::net::{IpAddr, SocketAddr};
 use tokio::sync::watch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CloseOutcome {
+pub enum CloseOutcome {
     Closed,
     Gone,
     NotClosable,
@@ -21,10 +21,10 @@ pub(crate) enum CloseOutcome {
 
 /// Tally of one bulk close; `failed` means some retirement could not be confirmed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CloseSummary {
-    pub(crate) closed: usize,
-    pub(crate) skipped: usize,
-    pub(crate) failed: bool,
+pub struct CloseSummary {
+    pub closed: usize,
+    pub skipped: usize,
+    pub failed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,6 +96,7 @@ impl Drop for CloseCompletion {
 
 pub(crate) enum CloseAction {
     Tcp,
+    #[cfg(unix)]
     Udp {
         pool: std::sync::Weak<crate::control::udp_endpoint::UdpEndpointPool>,
         client: SocketAddr,
@@ -228,6 +229,31 @@ pub struct ConnectionEntry {
     pub process_path: Option<String>,
 }
 
+impl Default for ConnectionEntry {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            source: String::new(),
+            destination: String::new(),
+            proxy: String::new(),
+            #[cfg(feature = "native-api")]
+            routed_outbound: None,
+            #[cfg(feature = "native-api")]
+            native_flow_id: None,
+            rule: String::new(),
+            rule_payload: String::new(),
+            chains: Vec::new(),
+            upload: Arc::new(AtomicU64::new(0)),
+            download: Arc::new(AtomicU64::new(0)),
+            start_time: Instant::now(),
+            domain: None,
+            network: String::new(),
+            process: None,
+            process_path: None,
+        }
+    }
+}
+
 impl ConnectionEntry {
     /// Create a read-only snapshot of the current entry state.
     pub fn snapshot(&self) -> ConnectionSnapshot {
@@ -278,9 +304,9 @@ impl ConnectionTracker {
         }
     }
 
-    /// Enable tracking for the Clash API.
-    #[cfg(any(feature = "clash-api", test))]
-    pub(crate) fn enable(&self) {
+    /// Enable tracking for the Clash/Native API.
+    #[cfg(any(feature = "clash-api", feature = "userspace", test))]
+    pub fn enable(&self) {
         let _transition = self.consumer_transition.lock();
         self.consumers.fetch_or(API_CONSUMER, Ordering::AcqRel);
     }
@@ -293,8 +319,8 @@ impl ConnectionTracker {
     }
 
     /// Stop API-only tracking after its server terminates.
-    #[cfg(any(feature = "clash-api", test))]
-    pub(crate) fn disable_api(&self) {
+    #[cfg(any(feature = "clash-api", feature = "userspace", test))]
+    pub fn disable_api(&self) {
         let _transition = self.consumer_transition.lock();
         let previous = self.consumers.fetch_and(!API_CONSUMER, Ordering::AcqRel);
         if previous & !API_CONSUMER == 0 {
@@ -302,7 +328,7 @@ impl ConnectionTracker {
         }
     }
 
-    pub(crate) fn is_enabled(&self) -> bool {
+    pub fn is_enabled(&self) -> bool {
         self.consumers.load(Ordering::Acquire) != 0
     }
 
@@ -311,13 +337,13 @@ impl ConnectionTracker {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn enable_native(&self) {
+    pub fn enable_native(&self) {
         let _transition = self.consumer_transition.lock();
         self.consumers.fetch_or(NATIVE_CONSUMER, Ordering::AcqRel);
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn disable_native(&self) {
+    pub fn disable_native(&self) {
         let _transition = self.consumer_transition.lock();
         let previous = self.consumers.fetch_and(!NATIVE_CONSUMER, Ordering::AcqRel);
         if previous & !NATIVE_CONSUMER == 0 {
@@ -332,7 +358,7 @@ impl ConnectionTracker {
 
     /// The visitor must not re-enter the tracker or acquire control-plane locks.
     #[cfg(feature = "native-api")]
-    pub(crate) fn visit(&self, mut visitor: impl FnMut(&ConnectionEntry, Option<u32>)) {
+    pub fn visit(&self, mut visitor: impl FnMut(&ConnectionEntry, Option<u32>)) {
         for entry in &self.entries {
             let tracked = entry.value();
             visitor(&tracked.entry, tracked.uid);
@@ -399,7 +425,8 @@ impl ConnectionTracker {
     }
 
     /// Closes every connection `snapshot_close` selects and tallies the outcomes.
-    pub(crate) async fn close_matching(
+    #[allow(clippy::result_unit_err)]
+    pub async fn close_matching(
         &self,
         network: Option<&str>,
         source: Option<IpAddr>,
@@ -444,7 +471,7 @@ impl ConnectionTracker {
     }
 
     #[cfg(any(test, feature = "native-api", feature = "clash-api"))]
-    pub(crate) async fn close_id(&self, id: &str) -> CloseOutcome {
+    pub async fn close_id(&self, id: &str) -> CloseOutcome {
         let selected = self.entries.get(id).map(|tracked| SelectedConnection {
             id: id.to_owned(),
             owner: tracked.owner.clone(),
@@ -480,6 +507,7 @@ impl ConnectionTracker {
             return CloseRequest::Immediate(CloseOutcome::Gone);
         }
         let owner = selected.owner.expect("claimed transport owner");
+        #[cfg(unix)]
         if let CloseAction::Udp {
             pool,
             client,
@@ -568,6 +596,124 @@ impl ConnectionTracker {
             .iter()
             .map(|ref_multi| ref_multi.value().entry.snapshot())
             .collect()
+    }
+
+    /// Wrap an opened TCP stream so its lifetime and live upload/download byte
+    /// counters are automatically tracked in this [`ConnectionTracker`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn track_stream(
+        self: &Arc<Self>,
+        inner: Box<dyn honk_outbound::proxy::AsyncReadWrite>,
+        src: std::net::SocketAddr,
+        destination: String,
+        domain: Option<String>,
+        proxy: String,
+        rule: String,
+        process: Option<String>,
+    ) -> Box<dyn honk_outbound::proxy::AsyncReadWrite> {
+        if !self.is_enabled() {
+            return inner;
+        }
+        let upload = Arc::new(AtomicU64::new(0));
+        let download = Arc::new(AtomicU64::new(0));
+        let entry = ConnectionEntry {
+            id: String::new(),
+            source: src.to_string(),
+            destination: destination.clone(),
+            proxy: proxy.clone(),
+            #[cfg(feature = "native-api")]
+            routed_outbound: Some(proxy.clone()),
+            #[cfg(feature = "native-api")]
+            native_flow_id: None,
+            rule,
+            rule_payload: domain.clone().unwrap_or(destination),
+            chains: vec![proxy],
+            upload: Arc::clone(&upload),
+            download: Arc::clone(&download),
+            start_time: Instant::now(),
+            domain,
+            network: "tcp".to_owned(),
+            process,
+            process_path: None,
+        };
+        let conn_id = self.register(entry);
+        Box::new(TrackedStream {
+            inner,
+            tracker: Arc::clone(self),
+            conn_id,
+            upload,
+            download,
+        })
+    }
+}
+
+struct TrackedStream {
+    inner: Box<dyn honk_outbound::proxy::AsyncReadWrite>,
+    tracker: Arc<ConnectionTracker>,
+    conn_id: String,
+    upload: Arc<AtomicU64>,
+    download: Arc<AtomicU64>,
+}
+
+impl std::fmt::Debug for TrackedStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrackedStream")
+            .field("conn_id", &self.conn_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for TrackedStream {
+    fn drop(&mut self) {
+        self.tracker.remove(&self.conn_id);
+    }
+}
+
+impl tokio::io::AsyncRead for TrackedStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let poll = std::pin::Pin::new(self.inner.as_mut()).poll_read(cx, buf);
+        if matches!(poll, std::task::Poll::Ready(Ok(()))) {
+            let delta = buf.filled().len().saturating_sub(before);
+            if delta > 0 {
+                self.download.fetch_add(delta as u64, Ordering::Relaxed);
+            }
+        }
+        poll
+    }
+}
+
+impl tokio::io::AsyncWrite for TrackedStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let poll = std::pin::Pin::new(self.inner.as_mut()).poll_write(cx, buf);
+        if let std::task::Poll::Ready(Ok(n)) = poll
+            && n > 0
+        {
+            self.upload.fetch_add(n as u64, Ordering::Relaxed);
+        }
+        poll
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(self.inner.as_mut()).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(self.inner.as_mut()).poll_shutdown(cx)
     }
 }
 

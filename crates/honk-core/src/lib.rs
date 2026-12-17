@@ -1,4 +1,5 @@
 #![recursion_limit = "256"]
+#![cfg_attr(not(unix), allow(dead_code))]
 
 //! `honk-core`: unified cross-platform proxy engine library.
 //!
@@ -11,50 +12,60 @@
 //!   eBPF TC/sk_lookup transparent proxy, isolated `daens` netns, DNS engine,
 //!   Clash/Native APIs, and control plane.
 
-#[cfg_attr(not(feature = "dns-syslog"), path = "audit/inert.rs")]
-mod audit;
-#[cfg(all(test, not(feature = "dns-syslog")))]
-#[path = "audit/inert_tests.rs"]
-mod audit_feature_tests;
+pub use honk_dns::audit;
 pub mod box_runtime;
 #[cfg(all(unix, feature = "clash-api"))]
-pub use experimental::clash_api;
-pub mod config_diagnostics;
+pub mod clash_log;
+pub use honk_provider::config_diagnostics;
 #[cfg(unix)]
-pub(crate) mod configuration;
-#[cfg(unix)]
+#[doc(hidden)]
+pub mod configuration;
 pub mod connection_tracker;
 #[cfg(unix)]
 pub mod control;
 #[cfg(unix)]
-pub mod daens;
+pub use honk_ebpf_runtime::daens;
 #[cfg(unix)]
-pub(crate) mod degradations;
-pub(crate) mod digest;
+#[doc(hidden)]
+pub use honk_ebpf_runtime::degradations;
+#[doc(hidden)]
+pub mod digest;
 pub mod dns;
 #[cfg(unix)]
-pub(crate) mod download_route;
-#[cfg(unix)]
-pub mod ebpf;
+pub use honk_ebpf_runtime::ebpf;
+pub use honk_provider::download_route;
+#[cfg(all(unix, test, feature = "ebpf"))]
+mod ebpf_routing_tests;
 pub mod experimental;
 #[cfg(all(unix, feature = "server"))]
 pub mod inbound;
 #[cfg(unix)]
-mod logging;
-pub(crate) mod marked_http;
+#[doc(hidden)]
+pub mod logging;
+#[cfg(not(unix))]
+pub(crate) mod logging {
+    macro_rules! warn_on_entry {
+        ($enter:expr, $($arg:tt)+) => {
+            if $enter {
+                tracing::warn!($($arg)+);
+            }
+        };
+    }
+    pub(crate) use warn_on_entry;
+}
+pub use honk_provider::marked_http;
 pub mod rule_set_remote;
 pub use experimental::mode;
 #[cfg(all(unix, feature = "native-api"))]
-pub use service::api as native_api;
+pub mod native_bridge;
 #[cfg(all(unix, feature = "ebpf"))]
-pub(crate) mod netlink;
+pub(crate) use honk_ebpf_runtime::netlink;
 #[cfg_attr(not(feature = "native-api"), path = "observe/inert.rs")]
-pub(crate) mod observe;
+#[doc(hidden)]
+pub mod observe;
 pub use honk_platform as platform;
-#[cfg(unix)]
 pub mod pool;
 pub mod protocol;
-#[cfg(unix)]
 pub mod relay;
 pub use honk_router as route;
 pub use honk_router as routing;
@@ -62,22 +73,20 @@ pub use honk_router as routing;
 mod routing_memory_tests;
 #[cfg(all(unix, test))]
 mod routing_tests;
-#[cfg(unix)]
 pub mod service;
 pub mod sniffing;
 pub use experimental::state;
 pub mod stats;
-#[cfg(unix)]
-pub mod subscription;
 #[cfg(all(unix, feature = "ebpf"))]
-mod sysctl;
-#[cfg(all(unix, feature = "tailscale"))]
+use honk_ebpf_runtime::sysctl;
+pub use honk_provider::subscription;
+#[cfg(feature = "tailscale")]
 pub mod tailscale;
 #[cfg(feature = "userspace")]
 pub mod userspace;
 
 #[cfg(not(unix))]
-pub use honk_outbound::proxy;
+pub use honk_outbound::{group, proxy};
 #[cfg(not(unix))]
 pub const VERSION: &str = env!("HONK_VERSION");
 

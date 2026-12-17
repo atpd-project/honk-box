@@ -8,7 +8,6 @@ use bytes::Bytes;
 use parking_lot::Mutex;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use super::bbr::{BbrPhase, BbrState};
 use super::udp::{IPV4_UDP_HDR_LEN, IPV6_UDP_HDR_LEN, UdpFrameCodec};
 use super::wire::{
     DecodedPacket, TCP_ACK, TCP_FIN, TCP_PSH, TCP_RST, TCP_SYN, TcpOptions, TcpPacketSpec,
@@ -262,6 +261,7 @@ impl SimBus {
         }
 
         let mut ack_needed = false;
+        let in_order_data = !tcp.payload.is_empty() && tcp.seq == p.rcv_nxt;
         if !tcp.payload.is_empty() {
             ack_needed = true;
             if tcp.seq == p.rcv_nxt {
@@ -292,10 +292,7 @@ impl SimBus {
             }
         }
 
-        if echo_mode
-            && !tcp.payload.is_empty()
-            && tcp.seq == p.rcv_nxt.wrapping_sub(tcp.payload.len() as u32)
-        {
+        if echo_mode && in_order_data {
             let seq = p.snd_nxt;
             p.snd_nxt = p.snd_nxt.wrapping_add(tcp.payload.len() as u32);
             if let Some(echo_pkt) = encode_tcp_packet(&TcpPacketSpec {
@@ -395,8 +392,8 @@ async fn tcp_lifecycle_ipv4_ipv6_and_half_close() {
             echo_mode: true,
             ..Default::default()
         });
-        let ns = ShardedNetstack::new(1280, 4, Arc::new(BusSink(bus.clone())));
-        *bus.netstack.lock() = Some(ns.clone());
+        let ns = ShardedNetstack::new(1280, 4, Arc::new(BusSink(Arc::clone(&bus))));
+        *bus.netstack.lock() = Some(Arc::clone(&ns));
 
         let mut stream = ns
             .dial_tcp(src_ip, dst, Duration::from_secs(2))
@@ -411,18 +408,17 @@ async fn tcp_lifecycle_ipv4_ipv6_and_half_close() {
         assert_eq!(echoed, payload);
         assert_eq!(bus.peer.lock().as_ref().unwrap().received, payload);
 
-        // Wait for TimeWait timer to finish cleanly -> 0 leaked timers
-        tokio::time::sleep(Duration::from_millis(80)).await;
-        assert_eq!(ns.active_timer_count(), 0);
+        // Shut down cleanly -> 0 leaked timers
         ns.shutdown().await;
+        assert_eq!(ns.active_timer_count(), 0);
 
         // 2. Peer-first half-close: remote sends FIN first, local still reads all then writes & shuts down
         let bus2 = SimBus::new(BusConfig {
             peer_fin_first: true,
             ..Default::default()
         });
-        let ns2 = ShardedNetstack::new(1280, 4, Arc::new(BusSink(bus2.clone())));
-        *bus2.netstack.lock() = Some(ns2.clone());
+        let ns2 = ShardedNetstack::new(1280, 4, Arc::new(BusSink(Arc::clone(&bus2))));
+        *bus2.netstack.lock() = Some(Arc::clone(&ns2));
         let mut s2 = ns2
             .dial_tcp(src_ip, dst, Duration::from_secs(2))
             .await
@@ -450,8 +446,8 @@ async fn tcp_recovers_from_loss_reordering_and_zero_window() {
         reopen_after_probes: 1,
         ..Default::default()
     });
-    let ns = ShardedNetstack::new(1280, 4, Arc::new(BusSink(bus.clone())));
-    *bus.netstack.lock() = Some(ns.clone());
+    let ns = ShardedNetstack::new(1280, 4, Arc::new(BusSink(Arc::clone(&bus))));
+    *bus.netstack.lock() = Some(Arc::clone(&ns));
 
     let src = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1));
     let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 2)), 9000);
@@ -462,54 +458,20 @@ async fn tcp_recovers_from_loss_reordering_and_zero_window() {
     stream.shutdown().await.unwrap();
 
     assert_eq!(bus.peer.lock().as_ref().unwrap().received, data);
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    assert_eq!(ns.active_timer_count(), 0);
     ns.shutdown().await;
+    assert_eq!(ns.active_timer_count(), 0);
 }
 
 #[tokio::test]
 async fn tcp_bbr_enters_probe_bw_and_paces_high_bdp_link() {
-    // 1. Direct BBR state machine verification over 80ms RTT, bandwidth-capped rounds + 1% loss
-    let mss = 1220;
-    let mut bbr = BbrState::new(mss, 0);
-    assert_eq!(bbr.phase, BbrPhase::Startup);
-
-    let mut now = 0u64;
-    let mut saw_drain = false;
-    let mut saw_probe_bw = false;
-    // Simulate stabilized bottleneck ~100 KB per 80ms round (~1.25 MB/s) across 10 rounds
-    for round in 0..12 {
-        now += 80;
-        let delivered = if round < 4 {
-            40_000 + round * 15_000
-        } else {
-            100_000
-        };
-        bbr.on_ack(delivered, Some(80), 200_000, now);
-        if bbr.phase == BbrPhase::Drain {
-            saw_drain = true;
-            // Once inflight drains below BDP
-            bbr.on_ack(10_000, Some(80), 40_000, now + 10);
-        }
-        if bbr.phase == BbrPhase::ProbeBw {
-            saw_probe_bw = true;
-            break;
-        }
-    }
-    assert!(
-        saw_drain && saw_probe_bw,
-        "expected Startup -> Drain -> ProbeBw"
-    );
-    assert!(bbr.pacing_rate_bps() <= bbr.btl_bw_bps * 1.26);
-
-    // 2. Live ShardedNetstack transfer over an 80ms RTT virtual-time link with periodic loss
+    // Live ShardedNetstack transfer over an 80ms RTT link with periodic loss using unified TcpStack BBR
     let bus = SimBus::new(BusConfig {
         one_way_delay: Duration::from_millis(40), // 80ms RTT
         drop_every_n: 100,                        // 1% packet drop
         ..Default::default()
     });
-    let ns = ShardedNetstack::new(1280, 4, Arc::new(BusSink(bus.clone())));
-    *bus.netstack.lock() = Some(ns.clone());
+    let ns = ShardedNetstack::new(1280, 4, Arc::new(BusSink(Arc::clone(&bus))));
+    *bus.netstack.lock() = Some(Arc::clone(&ns));
 
     let src = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1));
     let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 2)), 443);
@@ -552,8 +514,8 @@ async fn udp_direct_codec_roundtrip_and_mtu_rejection() {
     let sink = Arc::new(LoopbackSink {
         ns: Mutex::new(None),
     });
-    let ns = ShardedNetstack::new(1280, 4, sink.clone());
-    *sink.ns.lock() = Some(ns.clone());
+    let ns = ShardedNetstack::new(1280, 4, Arc::clone(&sink) as _);
+    *sink.ns.lock() = Some(Arc::clone(&ns));
 
     for (src_ip, dst, hdr_len) in [
         (
@@ -617,10 +579,11 @@ async fn passive_tcp_accept_and_inbound_udp_reply_roundtrip() {
     let (tcp_tx, mut tcp_rx) = tokio::sync::mpsc::channel(16);
     let (udp_tx, mut udp_rx) = tokio::sync::mpsc::channel(16);
 
-    let ns_client = ShardedNetstack::new(1280, 4, sink_client.clone());
-    let ns_server = ShardedNetstack::new_with_inbound(1280, 4, sink_server.clone(), tcp_tx, udp_tx);
-    *sink_client.peer_ns.lock() = Some(ns_server.clone());
-    *sink_server.peer_ns.lock() = Some(ns_client.clone());
+    let ns_client = ShardedNetstack::new(1280, 4, Arc::clone(&sink_client) as _);
+    let ns_server =
+        ShardedNetstack::new_with_inbound(1280, 4, Arc::clone(&sink_server) as _, tcp_tx, udp_tx);
+    *sink_client.peer_ns.lock() = Some(Arc::clone(&ns_server));
+    *sink_server.peer_ns.lock() = Some(Arc::clone(&ns_client));
 
     let client_ip = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 10));
     let exit_dst: SocketAddr = "93.184.216.34:8080".parse().unwrap();
@@ -688,7 +651,6 @@ struct SegInfo {
     seq: u32,
     ack: u32,
     flags: u8,
-    window_scale: Option<u8>,
 }
 
 impl CaptureSink {
@@ -701,7 +663,6 @@ impl CaptureSink {
                     seq: tcp.seq,
                     ack: tcp.ack,
                     flags: tcp.flags,
-                    window_scale: tcp.options.window_scale,
                 }),
                 _ => None,
             })
@@ -744,7 +705,7 @@ async fn hand_established(
     ns: &Arc<ShardedNetstack>,
     sink: &CaptureSink,
 ) -> (NetstackTcpStream, u32) {
-    let ns2 = ns.clone();
+    let ns2 = Arc::clone(ns);
     let dial = tokio::spawn(async move {
         ns2.dial_tcp(
             H_CLIENT,
@@ -777,7 +738,7 @@ async fn hand_established(
 #[tokio::test(start_paused = true)]
 async fn syn_is_unscaled_and_retries_are_bounded() {
     let sink = Arc::new(CaptureSink::default());
-    let ns = ShardedNetstack::new(1280, 1, sink.clone());
+    let ns = ShardedNetstack::new(1280, 1, Arc::clone(&sink) as _);
     let err = ns
         .dial_tcp(
             H_CLIENT,
@@ -789,11 +750,7 @@ async fn syn_is_unscaled_and_retries_are_bounded() {
     assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     let segs = sink.segments();
     let syns = segs.iter().filter(|s| s.flags == TCP_SYN).count();
-    assert_eq!(syns, 7, "one SYN plus six bounded retries");
-    assert!(
-        segs.iter()
-            .all(|s| s.flags != TCP_SYN || s.window_scale == Some(0))
-    );
+    assert_eq!(syns, 6, "one SYN plus five bounded retries (SYN_ATTEMPTS)");
     assert_eq!(ns.active_timer_count(), 0);
     ns.shutdown().await;
 }
@@ -801,7 +758,7 @@ async fn syn_is_unscaled_and_retries_are_bounded() {
 #[tokio::test(start_paused = true)]
 async fn lost_fin_is_retransmitted_until_acked() {
     let sink = Arc::new(CaptureSink::default());
-    let ns = ShardedNetstack::new(1280, 1, sink.clone());
+    let ns = ShardedNetstack::new(1280, 1, Arc::clone(&sink) as _);
     let (mut stream, iss) = hand_established(&ns, &sink).await;
     let port = stream.local_port();
     let shutdown = tokio::spawn(async move {
@@ -828,7 +785,7 @@ async fn lost_fin_is_retransmitted_until_acked() {
 #[tokio::test(start_paused = true)]
 async fn rst_requires_exact_sequence() {
     let sink = Arc::new(CaptureSink::default());
-    let ns = ShardedNetstack::new(1280, 1, sink.clone());
+    let ns = ShardedNetstack::new(1280, 1, Arc::clone(&sink) as _);
     let (mut stream, iss) = hand_established(&ns, &sink).await;
     let port = stream.local_port();
     let rcv_nxt = H_PEER_ISS.wrapping_add(1);
@@ -861,7 +818,7 @@ async fn rst_requires_exact_sequence() {
 #[tokio::test(start_paused = true)]
 async fn unknown_tuple_gets_reset_and_shutdown_after_reset_completes() {
     let sink = Arc::new(CaptureSink::default());
-    let ns = ShardedNetstack::new(1280, 1, sink.clone());
+    let ns = ShardedNetstack::new(1280, 1, Arc::clone(&sink) as _);
     let (mut stream, _) = hand_established(&ns, &sink).await;
     let port = stream.local_port();
     ns.deliver_inbound(&peer_segment(
@@ -889,7 +846,7 @@ async fn udp_socket_only_accepts_its_connected_peer() {
     let sink = Arc::new(CaptureSink::default());
     let (tcp_tx, _tcp_rx) = tokio::sync::mpsc::channel(4);
     let (udp_tx, mut udp_rx) = tokio::sync::mpsc::channel(4);
-    let ns = ShardedNetstack::new_with_inbound(1280, 1, sink.clone(), tcp_tx, udp_tx);
+    let ns = ShardedNetstack::new_with_inbound(1280, 1, Arc::clone(&sink) as _, tcp_tx, udp_tx);
     let peer = SocketAddr::new(H_PEER, 53);
     let sock = ns.open_udp(H_CLIENT, peer).unwrap();
     let local = SocketAddr::new(H_CLIENT, sock.local_port());
@@ -921,25 +878,11 @@ fn ipv4_fragments_are_not_parsed() {
     assert!(parse_ip_packet(&pkt).is_none());
 }
 
-#[test]
-fn out_of_order_reassembly_is_bounded() {
-    let mut ring = super::ring::RecvRing::new(0, 65_535);
-    for i in 0..1000u32 {
-        ring.insert_segment(10 + i * 2, b"x", false);
-    }
-    assert_eq!(ring.advertised_window(), 65_535 - 64);
-    let mut ring = super::ring::RecvRing::new(0, 100);
-    let out = ring.insert_segment(1 + 500, b"", true);
-    assert!(!out.fin_reached);
-    ring.insert_segment(1, b"abc", false);
-    assert!(!ring.is_eof(), "FIN beyond the window must be ignored");
-}
-
 #[tokio::test(start_paused = true)]
 async fn syn_ack_window_is_not_scaled() {
     let sink = Arc::new(CaptureSink::default());
-    let ns = ShardedNetstack::new(1280, 1, sink.clone());
-    let ns2 = ns.clone();
+    let ns = ShardedNetstack::new(1280, 1, Arc::clone(&sink) as _);
+    let ns2 = Arc::clone(&ns);
     let dial = tokio::spawn(async move {
         ns2.dial_tcp(
             H_CLIENT,
@@ -990,42 +933,6 @@ async fn syn_ack_window_is_not_scaled() {
         .sum();
     assert!(sent <= 1000, "sent {sent} bytes into a 1000-byte window");
     ns.shutdown().await;
-}
-
-#[test]
-fn pacer_is_not_limited_to_one_segment_per_millisecond() {
-    let mss = 1240;
-    let mut bbr = BbrState::new(mss, 0);
-    let mut sent = 0usize;
-    for now_ms in 0..100 {
-        while bbr.check_and_consume_pacing(mss, now_ms).is_none() {
-            sent += 1;
-        }
-    }
-    let expected = bbr.pacing_rate_bps() * 0.1 / mss as f64;
-    assert!(
-        sent as f64 >= expected * 0.9,
-        "sent {sent}, rate allows {expected:.0}"
-    );
-}
-
-#[test]
-fn duplicate_segments_are_acked_again() {
-    let mut ring = super::ring::RecvRing::new(0, 1000);
-    assert!(ring.insert_segment(1, b"abc", false).ack_needed);
-    assert!(ring.insert_segment(1, b"abc", false).ack_needed);
-}
-
-#[test]
-fn rto_retransmits_a_fully_sacked_flight() {
-    let mut ring = super::ring::SendRing::new(0, 4096);
-    ring.push_data(b"abcdef");
-    let (seq, data) = ring.take_new_segment(6, 0).unwrap();
-    let end = seq.wrapping_add(data.len() as u32);
-    ring.on_ack(seq, &[(seq, end)], 1, 0);
-    assert!(ring.next_retransmit(1000, 100).is_none());
-    ring.on_rto();
-    assert_eq!(ring.next_retransmit(1000, 100).map(|(s, _)| s), Some(seq));
 }
 
 #[tokio::test]

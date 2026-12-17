@@ -3,7 +3,7 @@
 mod bootstrap;
 pub(crate) use bootstrap::PreparedControlPlane;
 mod cache;
-pub(crate) mod client;
+pub mod client;
 mod connection;
 pub mod dns_control;
 mod dns_listener;
@@ -25,7 +25,7 @@ pub mod packet_sniffer;
 mod preconnect;
 mod probers;
 pub mod quic;
-pub(crate) mod reload;
+pub mod reload;
 #[cfg(test)]
 mod reload_tests;
 mod resource_budget;
@@ -39,12 +39,13 @@ use udp_ingress::{
     reserve_udp_slow_path, try_admit_udp_slow_path, udp_fast_path,
 };
 mod retirement_worker;
-pub mod routing_matcher;
+pub use honk_ebpf_runtime::routing_matcher;
 mod sockets;
 pub mod tcp_sniff;
 mod udp_dial;
 pub mod udp_endpoint;
 mod udp_ingress;
+pub mod ui_download;
 pub(crate) mod vpn_ready;
 use crate::connection_tracker::ConnectionTracker;
 use crate::control::packet_sniffer::PacketSnifferPool;
@@ -93,13 +94,13 @@ use tracing::{debug, error, info, trace, warn};
 mod commands;
 
 pub use client::ControlClient;
-pub(crate) use commands::{ControlCommand, ReloadOutcome, ReloadReply};
+pub use commands::{ControlCommand, ReloadOutcome, ReloadReply};
 use connection::*;
 use probers::*;
 #[cfg(feature = "native-api")]
-pub(crate) use reload::restart_required_fields;
+pub use reload::restart_required_fields;
 use reload::*;
-pub(crate) use reload::{LogFiles, StartupDowngrades};
+pub use reload::{LogFiles, StartupDowngrades};
 pub(crate) use resource_budget::{MAX_EFFECTIVE_NOFILE, ResourceBudget};
 use sockets::*;
 #[cfg(all(test, feature = "native-api"))]
@@ -123,13 +124,13 @@ fn spawn_network_refresh_retry(tx: mpsc::Sender<ControlCommand>) -> tokio::task:
 #[cfg(test)]
 type PreDnsPublicationHook = Box<dyn FnOnce(&Arc<GroupManager>) + Send>;
 
-#[cfg(all(test, feature = "clash-api"))]
+#[cfg(all(any(test, feature = "test-support"), feature = "clash-api"))]
 struct ClashPublicationPause {
     unlocked: Arc<tokio::sync::Notify>,
     resume: std::sync::mpsc::Receiver<()>,
 }
 
-#[cfg(all(test, feature = "clash-api"))]
+#[cfg(all(any(test, feature = "test-support"), feature = "clash-api"))]
 impl Drop for ClashPublicationPause {
     fn drop(&mut self) {
         self.unlocked.notify_one();
@@ -143,7 +144,7 @@ impl Drop for ClashPublicationPause {
 
 #[cfg(feature = "native-api")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EnginePhase {
+pub enum EnginePhase {
     Starting,
     Running,
     Draining,
@@ -243,7 +244,7 @@ pub struct ControlPlane {
     subscriptions: Option<crate::subscription::SubscriptionSupervisorHandle>,
     shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "clash-api")]
-    ui_download: Arc<tokio::sync::Mutex<Option<crate::clash_api::ui::UiDownloadTask>>>,
+    ui_download: Arc<tokio::sync::Mutex<Option<ui_download::UiDownloadTask>>>,
     #[cfg(feature = "clash-api")]
     clash_api_ready: Option<tokio::sync::oneshot::Sender<()>>,
     active_routing_plan: routing_matcher::SharedRoutingPlan,
@@ -251,7 +252,7 @@ pub struct ControlPlane {
     reload_slow_path_entries: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pre_dns_publication_hook: parking_lot::Mutex<Option<PreDnsPublicationHook>>,
-    #[cfg(all(test, feature = "clash-api"))]
+    #[cfg(all(any(test, feature = "test-support"), feature = "clash-api"))]
     clash_publication_pause: parking_lot::Mutex<Option<ClashPublicationPause>>,
     /// Interface watcher, stopped and joined before `detach_hooks` during
     /// shutdown so it cannot re-attach hooks mid-drain.
@@ -266,14 +267,14 @@ pub(in crate::control) use retirement_worker::spawn_retirement_worker;
 
 impl ControlPlane {
     #[cfg(feature = "native-api")]
-    pub(crate) fn observe_phase(&mut self) -> tokio::sync::watch::Receiver<EnginePhase> {
+    pub fn observe_phase(&mut self) -> tokio::sync::watch::Receiver<EnginePhase> {
         self.phase
             .get_or_insert_with(|| tokio::sync::watch::channel(EnginePhase::Starting).0)
             .subscribe()
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn publish_phase(&self, phase: EnginePhase) {
+    pub fn publish_phase(&self, phase: EnginePhase) {
         if let Some(native) = &self.native
             && phase == EnginePhase::Running
         {
@@ -290,17 +291,17 @@ impl ControlPlane {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn degradations_handle(&self) -> Arc<crate::degradations::Degradations> {
+    pub fn degradations_handle(&self) -> Arc<crate::degradations::Degradations> {
         Arc::clone(&self.degradations)
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn datapath_health_handle(&self) -> Arc<std::sync::atomic::AtomicBool> {
+    pub fn datapath_health_handle(&self) -> Arc<std::sync::atomic::AtomicBool> {
         Arc::clone(&self.datapath_healthy)
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn janitor_telemetry_handle(&self) -> Arc<janitor::JanitorTelemetry> {
+    pub fn janitor_telemetry_handle(&self) -> Arc<janitor::JanitorTelemetry> {
         Arc::clone(&self.janitor_telemetry)
     }
 
@@ -346,7 +347,7 @@ impl ControlPlane {
         self.datapath_flags.clone()
     }
 
-    async fn initialize_datapath_flags(
+    pub async fn initialize_datapath_flags(
         &self,
         nfqueue_enabled: bool,
         nfqueue_ready: bool,
@@ -366,10 +367,10 @@ impl ControlPlane {
         self.config.clone()
     }
     #[cfg(feature = "native-api")]
-    pub(crate) fn log_files(&self) -> LogFiles {
+    pub fn log_files(&self) -> LogFiles {
         self.log_files.clone()
     }
-    pub(crate) fn startup_downgrades(&self) -> StartupDowngrades {
+    pub fn startup_downgrades(&self) -> StartupDowngrades {
         self.startup_downgrades.clone()
     }
 
@@ -440,7 +441,7 @@ impl ControlPlane {
         self.dns_controller.dns_service()
     }
 
-    pub(crate) fn command_sender(&self) -> mpsc::Sender<ControlCommand> {
+    pub fn command_sender(&self) -> mpsc::Sender<ControlCommand> {
         self.command_tx.clone()
     }
 
@@ -451,15 +452,46 @@ impl ControlPlane {
     #[cfg(feature = "clash-api")]
     pub fn ui_download_handle(
         &self,
-    ) -> Arc<tokio::sync::Mutex<Option<crate::clash_api::ui::UiDownloadTask>>> {
+    ) -> Arc<tokio::sync::Mutex<Option<ui_download::UiDownloadTask>>> {
         Arc::clone(&self.ui_download)
     }
 
     #[cfg(feature = "clash-api")]
-    pub(crate) fn subscribe_clash_api_ready(&mut self) -> tokio::sync::oneshot::Receiver<()> {
+    pub fn subscribe_clash_api_ready(&mut self) -> tokio::sync::oneshot::Receiver<()> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.clash_api_ready = Some(tx);
         rx
+    }
+
+    #[cfg(all(any(test, feature = "test-support"), feature = "clash-api"))]
+    pub fn install_clash_publication_pause(
+        &self,
+        unlocked: Arc<tokio::sync::Notify>,
+        resume: std::sync::mpsc::Receiver<()>,
+    ) {
+        *self.clash_publication_pause.lock() = Some(ClashPublicationPause { unlocked, resume });
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn reload_group_manager_for_test(&self) -> anyhow::Result<()> {
+        self.reload_group_manager().await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn lock_udp_warm_task_for_test(&self) -> impl Drop + '_ {
+        self.udp_warm_task.lock().await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn inject_routing_fault_for_test(
+        &self,
+        phase: crate::ebpf::RoutingPushPhase,
+        countdown: usize,
+    ) -> anyhow::Result<()> {
+        self.ebpf
+            .write()
+            .await
+            .inject_routing_fault(phase, countdown)
     }
 
     #[cfg(feature = "native-api")]
@@ -491,7 +523,23 @@ impl ControlPlane {
         self.datapath_healthy
             .load(std::sync::atomic::Ordering::Acquire)
     }
+}
 
+impl honk_adapter::DatapathDiagnosticsProvider for ControlPlane {
+    fn datapath_kind(&self) -> &'static str {
+        if cfg!(feature = "ebpf") {
+            "ebpf"
+        } else {
+            "mock"
+        }
+    }
+
+    fn is_healthy(&self) -> bool {
+        self.is_datapath_healthy()
+    }
+}
+
+impl ControlPlane {
     #[cfg(feature = "reload-bench-counters")]
     #[doc(hidden)]
     pub fn reload_benchmark_dns_generation(&self) -> u64 {
@@ -503,7 +551,7 @@ impl ControlPlane {
 }
 
 impl ControlPlane {
-    pub(crate) fn compile_routing_plan(
+    pub fn compile_routing_plan(
         config: &Config,
         router: &Router,
     ) -> anyhow::Result<routing_matcher::RoutingPushPlan> {

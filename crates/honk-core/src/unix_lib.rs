@@ -1,14 +1,17 @@
-#[cfg(test)]
-pub(crate) mod test_support {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support {
+    #[cfg(test)]
     #[global_allocator]
     pub(crate) static GLOBAL: &stats_alloc::StatsAlloc<std::alloc::System> =
         &stats_alloc::INSTRUMENTED_SYSTEM;
 
-    #[cfg(feature = "ebpf")]
-    pub(crate) mod optmem;
+    #[cfg(all(test, feature = "ebpf"))]
+    pub(crate) use honk_ebpf_runtime::test_support::optmem;
+    #[cfg(test)]
     pub(crate) mod routed_udp;
 
-    pub(crate) fn run_exact_in_child(env: &str, name: &str) -> bool {
+    pub fn run_exact_in_child(env: &str, name: &str) -> bool {
         if std::env::var(env).as_deref() == Ok(name) {
             return false;
         }
@@ -35,12 +38,12 @@ pub(crate) mod test_support {
 
     /// A no-auth SOCKS5 server that relays IPv4 CONNECT requests over real
     /// sockets and records each requested target.
-    pub(crate) struct Socks5Relay {
-        pub(crate) addr: std::net::SocketAddr,
-        pub(crate) requests: std::sync::Arc<parking_lot::Mutex<Vec<std::net::SocketAddr>>>,
+    pub struct Socks5Relay {
+        pub addr: std::net::SocketAddr,
+        pub requests: std::sync::Arc<parking_lot::Mutex<Vec<std::net::SocketAddr>>>,
     }
 
-    pub(crate) async fn socks5_relay() -> Socks5Relay {
+    pub async fn socks5_relay() -> Socks5Relay {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -78,7 +81,7 @@ pub(crate) mod test_support {
     }
 
     /// A chain `via` from a SOCKS5 `front` to a SOCKS5 `land`, then its hops.
-    pub(crate) fn socks5_chain(
+    pub fn socks5_chain(
         front: &Socks5Relay,
         land: &Socks5Relay,
     ) -> [honk_config::node::Node; 3] {
@@ -102,7 +105,7 @@ pub(crate) mod test_support {
     }
 
     /// Minimal RFC 9849 (`0xfe0d`) ECHConfigList accepted by both `honk-config` and BoringSSL.
-    pub(crate) const VALID_ECH_CONFIG_B64: &str =
+    pub const VALID_ECH_CONFIG_B64: &str =
         "AD7+DQA6AQAgACBCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQgAEAAEAAUALZXhhbXBsZS5jb20AAA==";
 }
 
@@ -119,14 +122,15 @@ pub const TARGET: &str = env!("HONK_TARGET");
 
 pub use platform::configure_process_environment;
 
-use clap::Parser;
 use honk_config::Config;
-use honk_config::diagnostic::{
-    DetailedDiagnostic, DiagnosticSources, SettingPath, finish_attempt, report_detailed_diagnostics,
-};
-use honk_config::error::{DetailedConfigError, ErrorCategory};
+use honk_config::diagnostic::{DetailedDiagnostic, report_detailed_diagnostics};
+use honk_config::error::DetailedConfigError;
+pub use configuration::load_operator_config;
+#[cfg(feature = "native-api")]
+pub use configuration::{admit_operator_config, load_operator_config_captured};
+pub use logging::console_log_layer;
 use logging::{
-    LOG_FILE_LIMIT, LocalTime, QUIET_LOG_TARGETS, RotatingLogFile, console_ansi, console_log_layer,
+    LOG_FILE_LIMIT, LocalTime, QUIET_LOG_TARGETS, RotatingLogFile, console_ansi,
     resolved_log_file_path,
 };
 #[cfg(test)]
@@ -136,636 +140,21 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{error, info, warn};
 
-/// Raise the soft descriptor limit toward the hard maximum, then return the
-/// one startup snapshot used to size every control-plane descriptor owner.
-fn raise_nofile_rlimit() -> anyhow::Result<usize> {
-    use nix::sys::resource::{RLIM_INFINITY, Resource, getrlimit, setrlimit};
 
-    let (original_soft, hard) = getrlimit(Resource::RLIMIT_NOFILE)
-        .map_err(|error| anyhow::anyhow!("getrlimit(RLIMIT_NOFILE): {error}"))?;
-    let desired_soft = if hard == RLIM_INFINITY {
-        1_048_576
-    } else {
-        hard
-    };
-    let active_soft = if original_soft < desired_soft {
-        match setrlimit(Resource::RLIMIT_NOFILE, desired_soft, hard) {
-            Ok(()) => {
-                info!("Raised NOFILE rlimit to {} (hard={})", desired_soft, hard);
-                desired_soft
-            }
-            Err(error) => {
-                warn!(
-                    "Failed to raise NOFILE rlimit to {}: {}; using soft limit {}",
-                    desired_soft, error, original_soft
-                );
-                original_soft
-            }
-        }
-    } else {
-        info!(
-            "NOFILE rlimit already {} (soft) / {} (hard)",
-            original_soft, hard
-        );
-        original_soft
-    };
-
-    Ok(usize::try_from(active_soft)
-        .unwrap_or(control::MAX_EFFECTIVE_NOFILE)
-        .min(control::MAX_EFFECTIVE_NOFILE))
-}
-
-#[cfg(feature = "ebpf")]
-fn apply_memlock_rlimit<T, E, G, S>(
-    infinity: T,
-    get_limit: G,
-    mut set_limit: S,
-) -> Result<Option<String>, String>
-where
-    T: Copy + Ord + std::fmt::Display,
-    E: std::fmt::Display,
-    G: FnOnce() -> Result<(T, T), E>,
-    S: FnMut(T, T) -> Result<(), E>,
-{
-    let (soft, hard) = get_limit().map_err(|error| {
-        format!("Failed to read MEMLOCK rlimit ({error}); continuing with kernel defaults")
-    })?;
-    if soft == infinity && hard == infinity {
-        return Ok(None);
-    }
-    match set_limit(infinity, infinity) {
-        Ok(()) => Ok(Some(format!(
-            "Raised MEMLOCK rlimit to unlimited (was soft={soft}, hard={hard})"
-        ))),
-        Err(unlim_err) if soft < hard && hard != infinity => match set_limit(hard, hard) {
-            Ok(()) => Err(format!(
-                "Failed to raise MEMLOCK rlimit to unlimited ({unlim_err}); raised soft limit to hard={hard}"
-            )),
-            Err(hard_err) => Err(format!(
-                "Failed to raise MEMLOCK rlimit from soft={soft}, hard={hard} ({hard_err}); continuing with existing limit"
-            )),
-        },
-        Err(error) => Err(format!(
-            "Failed to raise MEMLOCK rlimit to unlimited ({error}; soft={soft}, hard={hard}); continuing with existing limit"
-        )),
-    }
-}
-
-/// Best-effort raise `RLIMIT_MEMLOCK` once per process before loading eBPF
-/// programs or maps so hosts with tight shell defaults (such as 64 KiB on
-/// rooted Android) do not fail map creation on kernels accounting locked pages
-/// against `RLIMIT_MEMLOCK`. Returns any warning message so callers running
-/// before tracing initialization (such as `android-check`) can surface it.
-#[cfg(feature = "ebpf")]
-pub(crate) fn raise_memlock_rlimit() -> Option<&'static str> {
-    use std::sync::OnceLock;
-
-    use nix::sys::resource::{RLIM_INFINITY, Resource, getrlimit, setrlimit};
-
-    static MEMLOCK_WARNING: OnceLock<Option<String>> = OnceLock::new();
-    MEMLOCK_WARNING
-        .get_or_init(|| {
-            match apply_memlock_rlimit(
-                RLIM_INFINITY,
-                || getrlimit(Resource::RLIMIT_MEMLOCK),
-                |soft, hard| setrlimit(Resource::RLIMIT_MEMLOCK, soft, hard),
-            ) {
-                Ok(Some(message)) => {
-                    info!("{message}");
-                    None
-                }
-                Ok(None) => None,
-                Err(warning) => {
-                    warn!("{warning}");
-                    Some(warning)
-                }
-            }
-        })
-        .as_deref()
-}
-
-// ponytail: MemTotal ignores cgroup memory.max; read it if limited containers appear.
-fn total_memory_bytes() -> Option<u64> {
-    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let kib = meminfo
-        .lines()
-        .find_map(|line| line.strip_prefix("MemTotal:"))?
-        .trim()
-        .strip_suffix("kB")?
-        .trim()
-        .parse::<u64>()
-        .ok()?;
-    Some(kib.saturating_mul(1024))
-}
-
-/// The interface `auto` resolves to; None when unresolved or unreadable.
-#[cfg(feature = "ebpf")]
-fn detect_default_interface() -> Option<String> {
-    let links = ebpf::interface::dump_links().ok()?;
-    ebpf::interface::default_route_interface(&links)
-        .ok()
-        .flatten()
-}
+mod unix_cli;
+mod unix_process;
+pub use unix_cli::{
+    AdminCommand, ClashCommand, Cli, ConfigCommand, ConfigStore, handle_clash_command,
+    handle_clash_command_with_native, preload_startup_btf,
+};
+pub(crate) use unix_process::*;
 
 /// Default eBPF object file embedded into the binary.
 /// Built-in eBPF object embedded at compile time by build.rs.
 /// `--bpf-object` CLI flag overrides this at runtime.
 #[cfg(feature = "ebpf")]
-const DEFAULT_BPF_OBJECT: &[u8] = include_bytes!(env!("HONK_EBPF_OBJECT"));
+pub use honk_ebpf_runtime::DEFAULT_BPF_OBJECT;
 
-#[derive(clap::Subcommand, Debug)]
-pub enum ClashCommand {
-    /// Check Android kernel prerequisites without attaching a datapath
-    AndroidCheck {
-        /// Bypass SO_MARK to check, expressed as a decimal integer
-        #[arg(long, default_value_t = honk_ebpf_common::DAE_BYPASS_MARK)]
-        so_mark: u32,
-    },
-    /// Set clash mode (rule / global / direct)
-    Mode {
-        /// Mode value: rule, global, or direct
-        mode: String,
-    },
-    /// Set selector group proxy choice
-    Proxy {
-        /// Selector group name
-        group: String,
-        /// Node name to select
-        node: String,
-    },
-    /// Test per-node TCP connect latency
-    Delay {
-        /// Node name to test
-        node: String,
-        /// Optional target URL (defaults to node address:port)
-        #[arg(short, long)]
-        url: Option<String>,
-    },
-    /// Ask the running instance to reload its configured file
-    Reload,
-    /// Read the configuration db
-    Config {
-        #[command(subcommand)]
-        action: ConfigCommand,
-    },
-    /// Manage the password-mode administrator
-    Admin {
-        #[command(subcommand)]
-        action: AdminCommand,
-    },
-    /// Run the built-in MCP stdio server
-    #[cfg(feature = "mcp")]
-    Mcp(honk_mcp::McpArgs),
-}
-
-#[derive(clap::Subcommand, Debug)]
-pub enum AdminCommand {
-    /// Delete the administrator record so that setup opens again; refused while honk-core runs
-    Reset,
-}
-
-#[derive(clap::Subcommand, Debug)]
-pub enum ConfigCommand {
-    /// Write the active revision as one dae file, listener secrets included
-    Export {
-        /// New file to write; an existing one is refused
-        #[arg(long, value_name = "PATH")]
-        out: PathBuf,
-        /// Leave the listener secrets out
-        #[arg(long)]
-        without_secrets: bool,
-    },
-}
-
-#[derive(Parser, Debug)]
-#[command(author, version = VERSION, about, long_about = None, disable_version_flag = true)]
-#[command(arg(clap::Arg::new("version")
-    .short('v')
-    .long("version")
-    .action(clap::ArgAction::Version)
-    .help("Print version")))]
-pub struct Cli {
-    /// Subcommand (reload, mode, proxy, delay)
-    #[command(subcommand)]
-    pub command: Option<ClashCommand>,
-
-    /// Path to configuration file
-    #[arg(short, long, default_value = "/etc/honk/config.json")]
-    pub config: PathBuf,
-
-    /// Append operational logs to this path, overriding `global.log_file`
-    #[arg(long, value_name = "PATH")]
-    pub log_file: Option<PathBuf>,
-
-    /// Path to an external eBPF object file (for real eBPF backend).
-    /// If omitted, the built-in object file is used.
-    #[arg(short = 'b', long)]
-    pub bpf_object: Option<PathBuf>,
-
-    /// BPF pin root directory
-    #[arg(long, default_value = "/sys/fs/bpf")]
-    pub bpf_pin_root: PathBuf,
-
-    /// Run in debug mode with verbose logging
-    #[arg(short, long)]
-    pub debug: bool,
-
-    /// Omit timestamps from console log lines, for journald or another
-    /// logger that stamps them itself. The log file keeps its timestamps.
-    #[arg(long)]
-    pub disable_timestamp: bool,
-
-    /// Use mock eBPF backend (for testing without kernel support)
-    #[arg(long)]
-    pub mock_ebpf: bool,
-
-    /// Where the administered configuration lives: the `-c` file tree, or the
-    /// revisions in `<data-dir>/state/honk.db`
-    #[arg(long, value_enum, default_value = "file")]
-    pub store: ConfigStore,
-
-    /// Runtime data directory holding the state db; must equal `global.data_dir`
-    #[arg(long, value_name = "PATH", default_value = honk_config::paths::DEFAULT_DATA_DIR, global = true)]
-    pub data_dir: PathBuf,
-}
-
-#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConfigStore {
-    File,
-    Db,
-}
-
-/// Starts kernel BTF parsing and embedded eBPF layout validation before Tokio
-/// worker initialization or configuration parsing runs.
-pub fn preload_startup_btf(cli: &Cli) {
-    #[cfg(feature = "ebpf")]
-    if cli.command.is_none() && !cli.mock_ebpf && cli.bpf_object.is_none() {
-        ebpf::real::preload_default_btf(DEFAULT_BPF_OBJECT, Some(&cli.data_dir));
-    }
-    #[cfg(not(feature = "ebpf"))]
-    let _ = cli;
-}
-
-pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
-    use std::time::Duration;
-
-    let cmd = cli.command.as_ref().expect("subcommand required");
-    let read_config = || -> anyhow::Result<Config> {
-        match cli.store {
-            ConfigStore::File => Ok(Config::from_file(cli.config.to_str().unwrap())?),
-            #[cfg(feature = "native-api")]
-            ConfigStore::Db => {
-                let text = native_api::store::db::export(&cli.data_dir, true)
-                    .map_err(|error| anyhow::anyhow!("configuration db: {error}"))?;
-                Ok(Config::from_json_str(&text)?)
-            }
-            #[cfg(not(feature = "native-api"))]
-            ConfigStore::Db => anyhow::bail!("--store db needs the native-api feature"),
-        }
-    };
-
-    match cmd {
-        #[cfg(feature = "mcp")]
-        ClashCommand::Mcp(args) => service::mcp::run_from_args(args.clone()).await?,
-        ClashCommand::AndroidCheck { so_mark } => android_check(cli, *so_mark)?,
-        #[cfg(feature = "native-api")]
-        ClashCommand::Config {
-            action:
-                ConfigCommand::Export {
-                    out,
-                    without_secrets,
-                },
-        } => {
-            native_api::store::db::export_to(&cli.data_dir, out, !without_secrets)?;
-            println!(
-                "Exported the active configuration revision to {}",
-                out.display()
-            );
-        }
-        #[cfg(not(feature = "native-api"))]
-        ClashCommand::Config { .. } => anyhow::bail!("config export needs the native-api feature"),
-        ClashCommand::Admin {
-            action: AdminCommand::Reset,
-        } => {
-            let deleted = state::reset_admin(&cli.data_dir)
-                .map_err(|error| anyhow::anyhow!("admin reset: {error}"))?;
-            if deleted {
-                println!("Deleted the administrator; setup is open again");
-            } else {
-                println!("No administrator was set up");
-            }
-        }
-        ClashCommand::Reload => {
-            let pid = request_reload_file(platform::open_instance_lock(false)?)?;
-            println!("Reload requested for honk-core process {pid}");
-        }
-        ClashCommand::Mode { mode } => {
-            anyhow::ensure!(
-                cli.store == ConfigStore::File,
-                "mode edits the -c file; with --store db, change default_mode through the native API"
-            );
-            let mut config = Config::from_file(cli.config.to_str().unwrap())?;
-            let modes = config.experimental.clash_api.effective_modes();
-            let Some(id) = honk_config::experimental::clash_mode_id(&modes, mode) else {
-                anyhow::bail!("Invalid mode '{}'. Valid modes: {}", mode, modes.join(", "));
-            };
-            let mode = &modes[usize::from(id)];
-            config.experimental.clash_api.default_mode = mode.clone();
-            config.validate()?;
-            config.to_file(cli.config.to_str().unwrap())?;
-            println!("Mode set to {}", mode);
-        }
-        ClashCommand::Proxy { group, node } => {
-            let config = read_config()?;
-            let group_exists = config.groups.iter().any(|g| g.name == *group);
-            if !group_exists {
-                anyhow::bail!("Group '{}' not found in configuration", group);
-            }
-            let node_exists = config.nodes.iter().any(|n| n.name == *node);
-            if !node_exists {
-                anyhow::bail!("Node '{}' not found in configuration", node);
-            }
-            println!("Proxy group '{}' set to '{}'", group, node);
-        }
-        ClashCommand::Delay { node, url } => {
-            let config = read_config()?;
-            config.validate()?;
-            honk_outbound::util::init_bypass_mark(config.global.effective_so_mark())?;
-            honk_outbound::bootstrap::set_global(
-                honk_outbound::bootstrap::BootstrapResolver::parse(
-                    &config.global.bootstrap_resolver,
-                ),
-            );
-            let target_node = config
-                .nodes
-                .iter()
-                .find(|n| n.name == *node)
-                .ok_or_else(|| anyhow::anyhow!("Node '{}' not found in configuration", node))?;
-
-            let addr = if let Some(u) = url {
-                u.clone()
-            } else if target_node.chain_hops().is_some() {
-                anyhow::bail!(
-                    "Node '{}' is a proxy chain with no address of its own; pass a URL",
-                    node
-                );
-            } else {
-                format!("{}:{}", target_node.host(), target_node.port)
-            };
-
-            let start = std::time::Instant::now();
-            let timeout = Duration::from_secs(5);
-            match honk_outbound::util::connect_outbound(&addr, timeout).await {
-                Ok(stream) => {
-                    let elapsed = start.elapsed();
-                    drop(stream);
-                    println!("{}: {}ms", node, elapsed.as_millis());
-                }
-                Err(e) => {
-                    anyhow::bail!("Failed to connect to {} ({}): {}", node, addr, e);
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn android_check(cli: &Cli, so_mark: u32) -> anyhow::Result<()> {
-    anyhow::ensure!(!cli.mock_ebpf, "android-check cannot use --mock-ebpf");
-    #[cfg(all(feature = "ebpf", target_os = "android"))]
-    {
-        let object = match &cli.bpf_object {
-            Some(path) => std::fs::read(path).map_err(|error| {
-                anyhow::anyhow!("read diagnostic eBPF object {}: {error}", path.display())
-            }),
-            None => Ok(DEFAULT_BPF_OBJECT.to_vec()),
-        };
-        if let Some(warning) = raise_memlock_rlimit() {
-            eprintln!("[warn] {warning}");
-        }
-        ebpf::real::android_check(object, so_mark)
-    }
-    #[cfg(not(all(feature = "ebpf", target_os = "android")))]
-    {
-        let _ = so_mark;
-        anyhow::bail!("android-check requires an Android build with the ebpf feature")
-    }
-}
-
-fn publish_instance_pid(file: &mut std::fs::File) -> anyhow::Result<()> {
-    use std::io::{Seek as _, Write as _};
-
-    file.set_len(0)
-        .map_err(|error| anyhow::anyhow!("truncate instance lock: {error}"))?;
-    file.rewind()
-        .map_err(|error| anyhow::anyhow!("seek truncated instance lock: {error}"))?;
-    writeln!(file, "{}", std::process::id())
-        .map_err(|error| anyhow::anyhow!("write instance PID: {error}"))
-}
-
-fn read_instance_pid(
-    mut file: std::fs::File,
-    path: &std::path::Path,
-) -> anyhow::Result<libc::pid_t> {
-    use std::io::{Read as _, Seek as _};
-
-    file.rewind()
-        .map_err(|error| anyhow::anyhow!("seek instance lock {}: {error}", path.display()))?;
-    let mut value = String::new();
-    file.read_to_string(&mut value)
-        .map_err(|error| anyhow::anyhow!("read instance lock {}: {error}", path.display()))?;
-    let value = value.trim();
-    if value.is_empty() {
-        anyhow::bail!(
-            "running honk-core instance has no PID in {}; restart it with this binary",
-            path.display()
-        );
-    }
-    let pid = value
-        .parse::<libc::pid_t>()
-        .map_err(|error| anyhow::anyhow!("invalid instance PID in {}: {error}", path.display()))?;
-    if pid <= 0 {
-        anyhow::bail!("invalid instance PID {pid} in {}", path.display());
-    }
-    Ok(pid)
-}
-
-fn running_instance_pid_file(
-    file: std::fs::File,
-    directory: Option<&std::fs::File>,
-    path: &std::path::Path,
-) -> anyhow::Result<libc::pid_t> {
-    use nix::fcntl::{Flock, FlockArg};
-
-    let file = match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
-        Ok(_) => anyhow::bail!("no running honk-core instance holds {}", path.display()),
-        Err((file, error)) if error == nix::errno::Errno::EWOULDBLOCK => {
-            if let Some(directory) = directory {
-                platform::verify_instance_lock(directory, &file, path)?;
-            }
-            file
-        }
-        Err((_, error)) => {
-            anyhow::bail!("inspect instance lock {}: {error}", path.display())
-        }
-    };
-    read_instance_pid(file, path)
-}
-
-#[cfg(test)]
-fn running_instance_pid(path: &std::path::Path) -> anyhow::Result<libc::pid_t> {
-    let file = std::fs::File::open(path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            anyhow::anyhow!(
-                "no running honk-core instance; {} does not exist",
-                path.display()
-            )
-        } else {
-            anyhow::anyhow!("open instance lock {}: {error}", path.display())
-        }
-    })?;
-    running_instance_pid_file(file, None, path)
-}
-
-fn request_reload_file(opened: platform::OpenedInstanceLock) -> anyhow::Result<libc::pid_t> {
-    let platform::OpenedInstanceLock {
-        file,
-        directory: _directory,
-        path,
-    } = opened;
-    let pid = running_instance_pid_file(file, Some(&_directory), &path)?;
-    // SAFETY: libc::kill has no pointer or lifetime requirements.
-    if unsafe { libc::kill(pid, libc::SIGHUP) } == -1 {
-        anyhow::bail!(
-            "send SIGHUP to honk-core process {pid}: {}",
-            std::io::Error::last_os_error()
-        );
-    }
-    Ok(pid)
-}
-
-/// Take the process-wide instance lock: the datapath uses fixed names
-/// (dae0, daens, TC hooks) and a stopping instance's cleanup destroys
-/// them, so a second instance must never start while the first is still
-/// draining (its late cleanup would rip the fresh datapath out from
-/// under it — the restart race that hung the lab for a day). Waits up
-/// to 240s for the previous instance to exit (busy gateways can take
-/// well over 90s to drain), then fails loudly.
-///
-/// It is taken before the configuration or the state db is opened, so a
-/// successor that fails to take it leaves nothing behind.
-#[derive(Debug)]
-struct InstanceLockGuard {
-    _lock: nix::fcntl::Flock<std::fs::File>,
-    _directory: Option<std::fs::File>,
-}
-
-#[cfg(test)]
-fn acquire_instance_lock(
-    path: &std::path::Path,
-    wait: std::time::Duration,
-) -> anyhow::Result<InstanceLockGuard> {
-    let file = std::fs::File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path)
-        .map_err(|e| anyhow::anyhow!("open instance lock {}: {}", path.display(), e))?;
-    acquire_instance_lock_file(file, None, path, wait)
-}
-
-fn acquire_instance_lock_file(
-    mut file: std::fs::File,
-    directory: Option<std::fs::File>,
-    path: &std::path::Path,
-    wait: std::time::Duration,
-) -> anyhow::Result<InstanceLockGuard> {
-    use nix::fcntl::{Flock, FlockArg};
-
-    let deadline = std::time::Instant::now() + wait;
-    let mut logged = false;
-    loop {
-        match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
-            Ok(mut flock) => {
-                if let Some(directory) = directory.as_ref() {
-                    platform::verify_instance_lock(directory, &flock, path)?;
-                }
-                publish_instance_pid(&mut flock)?;
-                return Ok(InstanceLockGuard {
-                    _lock: flock,
-                    _directory: directory,
-                });
-            }
-            Err((f, _)) if std::time::Instant::now() < deadline => {
-                file = f; // the failed lock hands the file back for the retry
-                if !logged {
-                    let holder = file.try_clone().ok().and_then(|file| {
-                        read_instance_pid(file, path)
-                            .ok()
-                            .map(|pid| format!(" (PID {pid})"))
-                    });
-                    // Logging is not set up yet.
-                    eprintln!(
-                        "honk-core: another honk-core instance{} is shutting down; \
-                         waiting up to {}s for the datapath lock at {}",
-                        holder.as_deref().unwrap_or(""),
-                        wait.as_secs(),
-                        path.display()
-                    );
-                    logged = true;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(500));
-            }
-            Err((file, e)) => {
-                let holder = file.try_clone().ok().and_then(|file| {
-                    read_instance_pid(file, path)
-                        .ok()
-                        .map(|pid| format!(" (PID {pid})"))
-                });
-                anyhow::bail!(
-                    "another honk-core instance{} did not release {} within {}s ({}); \
-                     refusing to start",
-                    holder.as_deref().unwrap_or(""),
-                    path.display(),
-                    wait.as_secs(),
-                    e
-                )
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    static TEST_INSTANCE_LOCK: std::cell::RefCell<Option<PathBuf>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Only the real datapath owns fixed dae0/daens/TC resources. Mock mode must
-/// remain usable without access to the process-global /run lock.
-fn instance_lock(mock_mode: bool) -> anyhow::Result<Option<InstanceLockGuard>> {
-    #[cfg(test)]
-    if let Some(path) = TEST_INSTANCE_LOCK.with(|path| path.borrow().clone()) {
-        return acquire_instance_lock(&path, std::time::Duration::ZERO).map(Some);
-    }
-    if mock_mode {
-        return Ok(None);
-    }
-    // /run, not the bpffs pin root, which rejects regular files.
-    let platform::OpenedInstanceLock {
-        file,
-        directory,
-        path,
-    } = platform::open_instance_lock(true)?;
-    acquire_instance_lock_file(
-        file,
-        Some(directory),
-        &path,
-        std::time::Duration::from_secs(240),
-    )
-    .map(Some)
-}
 
 /// Returns whether NFQUEUE was requested but disabled because it is unavailable.
 fn prepare_nfqueue_startup(config: &mut Config, mock_mode: bool) -> bool {
@@ -869,85 +258,6 @@ fn startup_clash_mode(
         .filter(|mode| known(mode))
         .or_else(|| known(default_mode).then(|| default_mode.to_owned()))
         .unwrap_or_else(|| "Rule".to_owned())
-}
-
-fn load_operator_config(
-    path: &str,
-    diagnostics: &mut Vec<DetailedDiagnostic>,
-) -> Result<Config, DetailedConfigError> {
-    let start = diagnostics.len();
-    // The file loader already owns parse failures; only validation finishes here.
-    let config = Config::from_file_with_detailed_diagnostics(path, diagnostics)?;
-    let source = diagnostics.get(start).map_or_else(
-        || DiagnosticSources::new(Some(path.into())).root(),
-        |diagnostic| diagnostic.source.sources().root(),
-    );
-    admit_operator_config(config, source, diagnostics)
-}
-
-fn admit_operator_config(
-    config: Config,
-    source: honk_config::diagnostic::SourceRef,
-    diagnostics: &mut Vec<DetailedDiagnostic>,
-) -> Result<Config, DetailedConfigError> {
-    config.append_diagnostics(source.clone(), diagnostics);
-    let result = config.validate_detailed().and_then(|()| {
-        subscription::validate_subscription_ids(&config.subscriptions).map_err(|_| {
-            DetailedConfigError::new(
-                ErrorCategory::Validation,
-                "invalid-subscription-id",
-                source.clone(),
-                SettingPath::new("subscriptions").field("id"),
-                "subscription IDs must be non-nil and unique",
-            )
-        })
-    });
-    let result = result.map_err(|mut error| {
-        error.diagnostic.source = source;
-        error
-    });
-    finish_attempt(result.map(|()| config), diagnostics)
-}
-
-#[cfg(feature = "native-api")]
-fn load_operator_config_captured(
-    path: &std::path::Path,
-    diagnostics: &mut Vec<DetailedDiagnostic>,
-) -> Result<(Config, Option<configuration::SourceUpdate>), DetailedConfigError> {
-    if !path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-    {
-        return load_operator_config(path.to_str().unwrap_or(""), diagnostics)
-            .map(|config| (config, None));
-    }
-    let start = diagnostics.len();
-    let loaded = match Config::from_json_file_with_sources(
-        path,
-        &std::collections::HashMap::new(),
-        honk_config::sources::SourceLimits::default(),
-        diagnostics,
-    ) {
-        Ok(loaded) => loaded,
-        Err(captured_error) => {
-            diagnostics.truncate(start);
-            let config = load_operator_config(path.to_str().unwrap_or(""), diagnostics)?;
-            if config.experimental.native_api.config_write {
-                return Err(captured_error);
-            }
-            return Ok((config, None));
-        }
-    };
-    let source = loaded.sources[0].source.clone();
-    let config = admit_operator_config(loaded.config, source, diagnostics)?;
-    Ok((
-        config,
-        Some(configuration::SourceUpdate {
-            sources: loaded.sources,
-            dependencies: Vec::new(),
-            geo_sources: None,
-        }),
-    ))
 }
 
 fn report_startup_failure(diagnostics: &[DetailedDiagnostic]) {
@@ -1136,7 +446,67 @@ async fn prepare_control_plane_inputs(
     .map_err(|error| anyhow::anyhow!("control-plane preparation blocking task panicked: {error}"))?
 }
 
+/// Runtime handles passed from `honk-core` into the external `honk-clash-api`
+/// crate so `honk-core` stays free of Clash HTTP/WebSocket server dependencies.
+#[cfg(feature = "clash-api")]
+pub struct ClashApiLaunch {
+    pub listen: std::net::SocketAddr,
+    pub ready_rx: tokio::sync::oneshot::Receiver<()>,
+    pub diagnostics: config_diagnostics::SharedDiagnostics,
+    pub config: Arc<tokio::sync::RwLock<Arc<Config>>>,
+    pub stats: Arc<stats::StatsManager>,
+    pub alive_set: Arc<outbound::AliveDialerSet>,
+    pub group_manager: group::SharedGroupManager,
+    pub cache_db: Option<Arc<state::cache::CacheDb>>,
+    pub connection_tracker: Arc<connection_tracker::ConnectionTracker>,
+    pub proxy_registry: Arc<proxy::ProxyRegistry>,
+    pub runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
+    pub mode_state: mode::SharedModeState,
+    pub datapath_flags: mode::DatapathFlagsHandle,
+    pub control: Option<control::ControlClient>,
+    pub ui_download: Arc<tokio::sync::Mutex<Option<control::ui_download::UiDownloadTask>>>,
+    pub secret: String,
+    pub connection_pool: Arc<pool::ConnectionPool>,
+    pub external_ui: String,
+    pub router: Arc<tokio::sync::RwLock<routing::Router>>,
+    pub log_handle: clash_log::ClashLogHandle,
+    pub dns_service: dns::DnsService,
+}
+
+#[cfg(feature = "clash-api")]
+pub type ClashApiFactory =
+    Box<dyn FnOnce(ClashApiLaunch) -> anyhow::Result<Arc<dyn honk_adapter::Lifecycle>> + Send>;
+
 pub async fn run(cli: Cli) -> anyhow::Result<()> {
+    #[cfg(feature = "clash-api")]
+    {
+        run_with_clash_api(cli, None).await
+    }
+    #[cfg(not(feature = "clash-api"))]
+    {
+        run_with_clash_api(cli).await
+    }
+}
+
+pub async fn run_with_clash_api(
+    cli: Cli,
+    #[cfg(feature = "clash-api")] clash_api_factory: Option<ClashApiFactory>,
+) -> anyhow::Result<()> {
+    run_with_apis(
+        cli,
+        #[cfg(feature = "clash-api")]
+        clash_api_factory,
+        #[cfg(feature = "native-api")]
+        None,
+    )
+    .await
+}
+
+pub async fn run_with_apis(
+    cli: Cli,
+    #[cfg(feature = "clash-api")] clash_api_factory: Option<ClashApiFactory>,
+    #[cfg(feature = "native-api")] native_api_bridge: Option<Box<dyn native_bridge::NativeApiBridge>>,
+) -> anyhow::Result<()> {
     #[cfg(feature = "native-api")]
     let started_at = std::time::SystemTime::now();
     #[cfg(feature = "native-api")]
@@ -1163,20 +533,21 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         )
     });
     #[cfg(feature = "native-api")]
-    let mut database = None;
+    let mut db_startup_meta: Option<(Arc<state::StateDb>, PathBuf)> = None;
     let startup = (|| -> anyhow::Result<_> {
         #[cfg(feature = "native-api")]
         let mut config = if cli.store == ConfigStore::Db {
             // DbStore needs an absolute, lexically normal entry; a missing -c
             // is fine once the db holds a revision.
+            let bridge = native_api_bridge.as_deref().ok_or_else(|| {
+                anyhow::anyhow!("--store db requires a registered native-api bridge")
+            })?;
             let entry =
                 std::fs::canonicalize(&cli.config).or_else(|_| std::path::absolute(&cli.config))?;
-            let startup =
-                native_api::store::DatabaseStartup::open(&entry, &cli.data_dir, &mut diagnostics)?;
-            native_sources = Some(startup.sources.clone());
-            let config = startup.config.clone();
-            database = Some(startup);
-            config
+            let startup = bridge.open_db(&entry, &cli.data_dir, &mut diagnostics)?;
+            native_sources = Some(startup.sources);
+            db_startup_meta = Some((startup.state, startup.entry));
+            startup.config
         } else {
             let (config, sources) = load_operator_config_captured(&cli.config, &mut diagnostics)?;
             anyhow::ensure!(
@@ -1287,14 +658,19 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     // Console, optional file, and Clash API output use independent layers.
     // With no `/logs` subscription, the API layer contributes no callsite interest.
     #[cfg(feature = "clash-api")]
-    let (clash_log_layer, clash_log_handle) = clash_api::logs::layer();
+    let (clash_log_layer, clash_log_handle) = clash_log::layer();
     #[cfg(feature = "native-api")]
-    let (native_log_layer, native_log_binding) = native_api::logs::tracing_layer();
+    let native_log_layer = native_api_bridge
+        .as_deref()
+        .map(|bridge| bridge.tracing_layer());
 
     use tracing_subscriber::prelude::*;
     let (console_filter, console_level) =
         tracing_subscriber::reload::Layer::new(env_filter.clone());
-    let registry = tracing_subscriber::registry()
+    let registry = tracing_subscriber::registry();
+    #[cfg(feature = "native-api")]
+    let registry = registry.with(native_log_layer);
+    let registry = registry
         .with(console_log_layer(
             cli.disable_timestamp,
             console_ansi(
@@ -1307,12 +683,10 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         .with(log_file_layer);
     #[cfg(feature = "clash-api")]
     let registry = registry.with(clash_log_layer);
-    #[cfg(feature = "native-api")]
-    let registry = registry.with(native_log_layer);
     registry.init();
     #[cfg(feature = "native-api")]
     let engine_level = {
-        let mut engine = native_api::logs::EngineLevel::default();
+        let mut engine = native_bridge::EngineLevel::default();
         engine.push(console_level, env_filter.clone());
         if let Some(level) = log_file_level {
             engine.push(level, env_filter);
@@ -1356,12 +730,14 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         Option<std::thread::JoinHandle<anyhow::Result<()>>>,
     ) = (None, None);
     #[cfg(feature = "native-api")]
-    let db_store_state = database.as_ref().map(|database| database.store.state());
+    let db_store_state = db_startup_meta
+        .as_ref()
+        .map(|(state, _)| Arc::clone(state));
     #[cfg(not(feature = "native-api"))]
     let db_store_state: Option<Arc<state::StateDb>> = None;
     let state_db_task = if db_store_state.is_none() {
         spawn_open_state_db(
-            &cli,
+            cli.store == ConfigStore::Db,
             &config,
             honk_config::paths::data_dir().to_path_buf(),
             Arc::clone(&degradations),
@@ -1373,9 +749,9 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         let (path, cache_id) = config.experimental.cache_file.legacy_cache_file();
         let config_dir = cli.config.parent();
         #[cfg(feature = "native-api")]
-        let config_dir = database
+        let config_dir = db_startup_meta
             .as_ref()
-            .map_or(config_dir, |database| database.store.entry().parent());
+            .map_or(config_dir, |(_, entry)| entry.parent());
         state::import::LegacyCache::locate(path, cache_id, config_dir)
     };
     if let Some(path) = log_file_path.as_ref() {
@@ -1454,8 +830,8 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     }
 
     #[cfg(feature = "native-api")]
-    if let Some(database) = database.as_mut() {
-        database.record()?;
+    if let Some(bridge) = native_api_bridge.as_deref() {
+        bridge.record_db()?;
     }
     let deferred_subscriptions = cfg!(target_os = "android") && !mock_mode;
     let strict_state_db =
@@ -1723,11 +1099,14 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             .record_nfqueue_unavailable();
     }
     #[cfg(feature = "native-api")]
-    let native_observation = if native_enabled {
-        Some(native_api::observation::NativeObservation::attach(&mut control_plane).await)
-    } else {
-        None
-    };
+    if native_enabled {
+        let bridge = native_api_bridge.as_deref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "experimental.native_api.enabled is true, but no native-api bridge was registered"
+            )
+        })?;
+        bridge.attach_observation(&mut control_plane).await;
+    }
     control_plane
         .install_startup_diagnostics(startup_diagnostics)
         .await;
@@ -1740,6 +1119,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             control_plane.ebpf_handle(),
             control_plane.config_handle(),
             control_plane.command_sender(),
+            || control::ControlCommand::NetworkChanged,
             Arc::clone(&degradations),
             handoff,
         )
@@ -1786,7 +1166,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             )
             .await?;
             manager.register_outbounds(&control_plane.proxy_registry());
-            dns_upstream_pool.sync_tailscale_manager(&manager);
+            dns_upstream_pool.sync_tailscale_handles(|host| manager.get(host));
             drop(cfg);
             control_plane.set_tailscale_manager(Arc::clone(&manager));
             Some(manager)
@@ -1796,38 +1176,111 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     // startup traffic router snapshot after that runtime retires.
     drop(dns_upstream_pool);
 
-    #[cfg(feature = "server")]
-    let (inbound_server, endpoint_server) = {
+    let box_rt = {
         let config_handle = control_plane.config_handle();
-        let (inbounds, endpoints) = {
-            let cfg = config_handle.read().await;
-            (cfg.inbounds.clone(), cfg.endpoints.clone())
+        let cfg_snapshot = config_handle.read().await.clone();
+        let has_server_work = {
+            #[cfg(feature = "server")]
+            {
+                let has_tailscale_endpoints = {
+                    #[cfg(feature = "tailscale")]
+                    {
+                        tailscale_manager.is_some() && !cfg_snapshot.tailscales.is_empty()
+                    }
+                    #[cfg(not(feature = "tailscale"))]
+                    {
+                        false
+                    }
+                };
+                !cfg_snapshot.inbounds.is_empty()
+                    || !cfg_snapshot.endpoints.is_empty()
+                    || has_tailscale_endpoints
+            }
+            #[cfg(not(feature = "server"))]
+            {
+                false
+            }
         };
-        if inbounds.is_empty() && endpoints.is_empty() {
-            (None, None)
+        if !has_server_work
+            && cfg_snapshot.subscriptions.is_empty()
+            && cfg_snapshot.services.is_empty()
+            && cfg_snapshot.certificate_providers.is_empty()
+        {
+            None
         } else {
-            let shared_outbounds = download_route::SharedOutbounds {
-                router: control_plane.traffic_router(),
-                config: Arc::clone(&config_handle),
-                group_manager: control_plane.group_manager(),
-                proxy_registry: control_plane.proxy_registry(),
-                runtime_registry: control_plane.runtime_registry(),
-            };
-            let router = Arc::new(
-                inbound::CoreInboundRouter::new(shared_outbounds)
-                    .with_dns_service(control_plane.dns_service()),
-            );
-            let inb = if inbounds.is_empty() {
-                None
-            } else {
-                Some(honk_inbound::InboundServer::start(&inbounds, Arc::clone(&router) as _).await?)
-            };
-            let ep = if endpoints.is_empty() {
-                None
-            } else {
-                Some(honk_endpoint::EndpointServer::start(&endpoints, router).await?)
-            };
-            (inb, ep)
+            let mut rt = box_runtime::BoxRuntime::from_config(&cfg_snapshot)?;
+            for sub in &cfg_snapshot.subscriptions {
+                if !sub.name.trim().is_empty() {
+                    let _ = rt.providers.register(Arc::new(
+                        box_runtime::SubscriptionProviderAdapter::new(
+                            sub.name.clone(),
+                            sub.url.clone(),
+                        ),
+                    ));
+                }
+            }
+            #[cfg(feature = "server")]
+            if has_server_work {
+                let shared_outbounds = download_route::SharedOutbounds {
+                    router: control_plane.traffic_router(),
+                    config: Arc::clone(&config_handle),
+                    group_manager: control_plane.group_manager(),
+                    proxy_registry: control_plane.proxy_registry(),
+                    runtime_registry: control_plane.runtime_registry(),
+                };
+                #[cfg_attr(not(feature = "tailscale"), allow(unused_mut))]
+                let mut ep_mgr =
+                    honk_endpoint::EndpointManager::from_configs(&cfg_snapshot.endpoints)?;
+                #[cfg(feature = "tailscale")]
+                if let Some(ts_mgr) = &tailscale_manager {
+                    for ts in &cfg_snapshot.tailscales {
+                        if let Some(handle) = ts_mgr.get(&ts.name)
+                            && ep_mgr.get(&ts.name).is_none()
+                        {
+                            let ep = honk_endpoint::TailscaleEndpoint::new(
+                                honk_config::endpoint::EndpointConfig {
+                                    name: ts.name.clone(),
+                                    kind: honk_config::endpoint::EndpointType::Tailscale,
+                                    listen: String::new(),
+                                    local_address: Vec::new(),
+                                    private_key: None,
+                                    peers: Vec::new(),
+                                    mtu: None,
+                                    advertise_routes: Vec::new(),
+                                    tls_cert: None,
+                                    tls_key: None,
+                                    path: None,
+                                    username: None,
+                                    password: None,
+                                },
+                            );
+                            ep.attach_handle(handle);
+                            let _ = ep_mgr.register(Arc::new(ep));
+                        }
+                    }
+                }
+                let ep_mgr = Arc::new(ep_mgr);
+                let router: Arc<dyn honk_inbound::InboundRouter> = Arc::new(
+                    inbound::CoreInboundRouter::new(shared_outbounds)
+                        .with_dns_service(control_plane.dns_service())
+                        .with_endpoints(Arc::clone(&ep_mgr))
+                        .with_connection_tracker(control_plane.connection_tracker()),
+                );
+                if !cfg_snapshot.inbounds.is_empty() {
+                    rt.register_component(Arc::new(box_runtime::InboundComponent::new(
+                        cfg_snapshot.inbounds.clone(),
+                        Arc::clone(&router),
+                    )));
+                }
+                if !ep_mgr.is_empty() {
+                    rt.register_component(Arc::new(box_runtime::EndpointComponent::new(
+                        Arc::clone(&ep_mgr),
+                        Arc::clone(&router),
+                    )));
+                }
+            }
+            rt.start().await?;
+            Some(rt)
         }
     };
 
@@ -1898,31 +1351,41 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     }
 
     #[cfg(feature = "native-api")]
-    let mut native = match native_observation {
-        Some(observation) => {
-            match native_api::NativeRuntime::start(
-                &mut control_plane,
-                observation,
-                started_at,
-                started,
-                engine_level,
-                &native_log_binding,
+    let native_started = if native_enabled {
+        let bridge = native_api_bridge.as_deref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "experimental.native_api.enabled is true, but no native-api bridge was registered"
             )
+        })?;
+        if let Err(error) = bridge
+            .start_listener(&mut control_plane, started_at, started, engine_level)
             .await
-            {
-                Ok(native) => Some(native),
-                Err(error) => {
-                    return Err(
-                        abort_startup(&mut control_plane, subscription_supervisor, error).await,
-                    );
-                }
-            }
+        {
+            return Err(abort_startup(&mut control_plane, subscription_supervisor, error).await);
         }
-        None => None,
+        true
+    } else {
+        false
     };
+
+    #[cfg(not(feature = "clash-api"))]
+    anyhow::ensure!(
+        control_plane
+            .config_handle()
+            .read()
+            .await
+            .experimental
+            .clash_api
+            .external_controller
+            .trim()
+            .is_empty(),
+        "experimental.clash_api.external_controller is configured, but this build was compiled without the clash-api feature"
+    );
 
     // Starts only when external_controller is configured; bind/parse
     // failures are logged and never abort startup.
+    #[cfg(feature = "clash-api")]
+    let mut clash_api_component: Option<Arc<dyn honk_adapter::Lifecycle>> = None;
     #[cfg(feature = "clash-api")]
     if !clash_cfg.external_controller.is_empty() {
         let external_ui = if clash_cfg.external_ui.is_empty() {
@@ -1940,9 +1403,16 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         };
         match listen_str.parse::<std::net::SocketAddr>() {
             Ok(listen) => {
-                let stream_samplers = std::sync::Arc::new(clash_api::StreamSamplers::new());
+                let factory = clash_api_factory.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "experimental.clash_api.external_controller is configured, but no Clash API constructor was registered"
+                    )
+                })?;
                 let connection_tracker = control_plane.connection_tracker();
-                let state = std::sync::Arc::new(clash_api::ClashState {
+                let ready_rx = control_plane.subscribe_clash_api_ready();
+                let component = factory(ClashApiLaunch {
+                    listen,
+                    ready_rx,
                     diagnostics: control_plane.diagnostics_handle(),
                     config: control_plane.config_handle(),
                     stats: control_plane.stats_handle(),
@@ -1964,10 +1434,10 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                     router: control_plane.traffic_router(),
                     log_handle: clash_log_handle.clone(),
                     dns_service: control_plane.dns_service(),
-                    stream_samplers,
-                });
-                let ready_rx = control_plane.subscribe_clash_api_ready();
-                tokio::spawn(clash_api::serve_when_ready(state, listen, ready_rx));
+                })?;
+                component.start(honk_adapter::StartStage::Initialize).await?;
+                component.start(honk_adapter::StartStage::Start).await?;
+                clash_api_component = Some(component);
             }
             Err(error) => {
                 warn!(
@@ -2000,20 +1470,23 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     control_plane.attach_subscriptions(subscription_supervisor.handle());
     let reload_subscription_supervisor = subscription_supervisor.handle();
     #[cfg(feature = "native-api")]
-    let native_configuration = match native.as_mut() {
-        Some(native) => Some(
-            native
-                .start_configuration(
-                    &mut control_plane,
-                    database.take(),
-                    native_sources,
-                    &cli.config,
-                    cmd_tx.clone(),
-                    reload_subscription_supervisor.clone(),
-                )
-                .await,
-        ),
-        None => None,
+    let native_configuration = if native_started {
+        match native_api_bridge.as_deref() {
+            Some(bridge) => Some(
+                bridge
+                    .start_configuration(
+                        &mut control_plane,
+                        native_sources,
+                        &cli.config,
+                        cmd_tx.clone(),
+                        reload_subscription_supervisor.clone(),
+                    )
+                    .await,
+            ),
+            None => None,
+        }
+    } else {
+        None
     };
 
     // SIGHUP handler: reload configuration from disk and push it to the
@@ -2124,7 +1597,11 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     }
     let control_result = control_plane.run().await;
     #[cfg(feature = "native-api")]
-    native_api::NativeRuntime::shutdown(native, &control_plane, control_result.is_err()).await;
+    if let Some(bridge) = native_api_bridge.as_deref() {
+        bridge.shutdown(&control_plane, control_result.is_err()).await;
+    } else if control_result.is_err() {
+        control_plane.publish_phase(control::EnginePhase::Failed);
+    }
 
     // Signal systemd that we're stopping (Type=notify)
     #[cfg(target_os = "linux")]
@@ -2135,13 +1612,12 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     let _ = sig_handle.await;
     let _ = sighup_handle.await;
     let subscription_result = subscription_supervisor.shutdown().await;
-    #[cfg(feature = "server")]
-    if let Some(server) = endpoint_server {
-        server.shutdown();
+    #[cfg(feature = "clash-api")]
+    if let Some(component) = clash_api_component.take() {
+        let _ = component.close().await;
     }
-    #[cfg(feature = "server")]
-    if let Some(server) = inbound_server {
-        server.shutdown();
+    if let Some(rt) = box_rt {
+        let _ = rt.close().await;
     }
     #[cfg(feature = "tailscale")]
     if let Some(manager) = &tailscale_manager {
@@ -2157,612 +1633,6 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     Ok(())
 }
 
+
 #[cfg(test)]
-mod startup_lifecycle_tests {
-    use super::{
-        ClashCommand, Cli, RotatingLogFile, acquire_instance_lock, acquire_instance_lock_file,
-        load_operator_config, prepare_nfqueue_startup, prepare_runtime_data_dir,
-        prepare_runtime_data_dir_with_fallback, publish_instance_pid, running_instance_pid,
-    };
-    use crate::logging::open_log_file;
-    use clap::Parser;
-
-    #[tokio::test]
-    async fn android_check_refuses_mock_before_reading_any_paths() {
-        let directory = tempfile::tempdir().unwrap();
-        let absent = directory.path().join("absent");
-        let cli = Cli::try_parse_from([
-            "honk-core",
-            "--mock-ebpf",
-            "--config",
-            absent.to_str().unwrap(),
-            "--bpf-object",
-            absent.to_str().unwrap(),
-            "--store",
-            "db",
-            "--data-dir",
-            absent.to_str().unwrap(),
-            "android-check",
-            "--so-mark",
-            "2097152",
-        ])
-        .unwrap();
-        assert!(matches!(
-            cli.command,
-            Some(ClashCommand::AndroidCheck { so_mark: 2097152 })
-        ));
-        let error = super::handle_clash_command(&cli).await.unwrap_err();
-        assert_eq!(error.to_string(), "android-check cannot use --mock-ebpf");
-        assert!(!absent.exists());
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
-    }
-
-    #[cfg(not(all(feature = "ebpf", target_os = "android")))]
-    #[tokio::test]
-    async fn android_check_refuses_unsupported_build_without_config_or_database() {
-        let directory = tempfile::tempdir().unwrap();
-        let absent = directory.path().join("absent");
-        let cli = Cli::try_parse_from([
-            "honk-core",
-            "--config",
-            absent.to_str().unwrap(),
-            "--store",
-            "db",
-            "--data-dir",
-            absent.to_str().unwrap(),
-            "android-check",
-        ])
-        .unwrap();
-        assert!(matches!(
-            cli.command,
-            Some(ClashCommand::AndroidCheck { so_mark: 256 })
-        ));
-        let error = super::handle_clash_command(&cli).await.unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "android-check requires an Android build with the ebpf feature"
-        );
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn a_reset_that_cannot_run_leaves_honk_running_without_persistence() {
-        let directory = tempfile::tempdir().unwrap();
-        drop(crate::state::StateDb::open(directory.path()).unwrap());
-        let held = crate::state::StateDb::open(directory.path()).unwrap();
-        let degradations = crate::degradations::Degradations::default();
-        assert!(crate::state::startup::reset_non_strict(directory.path(), &degradations).is_none());
-        let issue = degradations
-            .get(crate::degradations::Component::Persistence)
-            .expect("the failed reset is reported");
-        // The reset's own failure is the cause, not the corruption.
-        assert_eq!(issue.reason, "in_use");
-        drop(held);
-    }
-
-    #[cfg(feature = "ebpf")]
-    #[test]
-    fn memlock_rlimit_raises_android_cap_and_falls_back_on_eperm() {
-        use std::cell::Cell;
-
-        let infinity = u64::MAX;
-
-        // Already unlimited is a zero-syscall no-op.
-        let attempts = Cell::new(0usize);
-        let outcome = super::apply_memlock_rlimit(
-            infinity,
-            || Ok::<_, &str>((infinity, infinity)),
-            |_, _| {
-                attempts.set(attempts.get() + 1);
-                Ok(())
-            },
-        );
-        assert_eq!(attempts.get(), 0);
-        assert_eq!(outcome, Ok(None));
-
-        // getrlimit failure skips setrlimit and surfaces a warning.
-        let get_err_attempts = Cell::new(0usize);
-        let get_err = super::apply_memlock_rlimit(
-            infinity,
-            || Err::<(u64, u64), _>("EFAULT"),
-            |_, _| {
-                get_err_attempts.set(get_err_attempts.get() + 1);
-                Ok(())
-            },
-        );
-        assert_eq!(get_err_attempts.get(), 0);
-        assert!(get_err.is_err());
-
-        // Typical rooted Android shell 64 KiB soft/hard cap lifts to unlimited.
-        let mut recorded = Vec::new();
-        let lifted = super::apply_memlock_rlimit(
-            infinity,
-            || Ok::<_, &str>((65_536, 65_536)),
-            |soft, hard| {
-                recorded.push((soft, hard));
-                Ok(())
-            },
-        );
-        assert_eq!(recorded, vec![(infinity, infinity)]);
-        assert!(matches!(lifted, Ok(Some(_))));
-
-        // Without CAP_SYS_RESOURCE, fall back from unlimited to raising soft -> hard.
-        let mut fallback = Vec::new();
-        let raised_to_hard = super::apply_memlock_rlimit(
-            infinity,
-            || Ok::<_, &str>((65_536, 1_048_576)),
-            |soft, hard| {
-                fallback.push((soft, hard));
-                if soft == infinity {
-                    Err("EPERM")
-                } else {
-                    Ok(())
-                }
-            },
-        );
-        assert_eq!(fallback, vec![(infinity, infinity), (1_048_576, 1_048_576)]);
-        assert!(raised_to_hard.is_err());
-
-        // When raising soft -> hard also fails, report the error without retrying further.
-        let mut both_fail = Vec::new();
-        let fallback_err = super::apply_memlock_rlimit(
-            infinity,
-            || Ok::<_, &str>((65_536, 1_048_576)),
-            |soft, hard| {
-                both_fail.push((soft, hard));
-                Err("EPERM")
-            },
-        );
-        assert_eq!(
-            both_fail,
-            vec![(infinity, infinity), (1_048_576, 1_048_576)]
-        );
-        assert!(fallback_err.is_err());
-
-        // Equal non-unlimited soft/hard limits skip the redundant fallback attempt.
-        let mut equal_fail = Vec::new();
-        let equal_err = super::apply_memlock_rlimit(
-            infinity,
-            || Ok::<_, &str>((65_536, 65_536)),
-            |soft, hard| {
-                equal_fail.push((soft, hard));
-                Err("EPERM")
-            },
-        );
-        assert_eq!(equal_fail, vec![(infinity, infinity)]);
-        assert!(equal_err.is_err());
-    }
-
-    #[test]
-    fn a_failed_reopen_bounds_the_log_to_twice_the_limit() {
-        use std::io::Write as _;
-
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("honk.log");
-        let mut log = RotatingLogFile::open(&path, 100).unwrap();
-        log.fail_reopen = true;
-        for _ in 0..20 {
-            log.write_all(format!("{}\n", "x".repeat(59)).as_bytes())
-                .unwrap();
-        }
-        let rotated = std::fs::metadata(directory.path().join("honk.log.1")).unwrap();
-        assert!(
-            rotated.len() <= 200,
-            "{} bytes after a failed reopen",
-            rotated.len()
-        );
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn two_writers_sharing_the_log_rotate_it_once() {
-        use std::io::Write as _;
-
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("honk.log");
-        let mut first = RotatingLogFile::open(&path, 100).unwrap();
-        let mut second = RotatingLogFile::open(&path, 100).unwrap();
-        let line = |text: &str| format!("{}\n", text.repeat(59));
-        first.write_all(line("a").as_bytes()).unwrap();
-        second.write_all(line("b").as_bytes()).unwrap();
-        first.write_all(line("c").as_bytes()).unwrap();
-        second.write_all(line("d").as_bytes()).unwrap();
-        let rotated = std::fs::read_to_string(directory.path().join("honk.log.1")).unwrap();
-        assert_eq!(rotated, format!("{}\n{}\n", "a".repeat(59), "b".repeat(59)));
-        let current = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(current, format!("{}\n{}\n", "c".repeat(59), "d".repeat(59)));
-    }
-
-    #[test]
-    fn the_log_file_rotates_into_one_private_copy() {
-        use std::io::Write as _;
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("honk.log");
-        let rotated = directory.path().join("honk.log.1");
-        let mut log = RotatingLogFile::open(&path, 100).unwrap();
-        for line in ["a", "b", "c", "d"] {
-            log.write_all(line.repeat(59).as_bytes()).unwrap();
-            log.write_all(b"\n").unwrap();
-        }
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "d".repeat(59) + "\n"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&rotated).unwrap(),
-            "c".repeat(59) + "\n"
-        );
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
-        for file in [&path, &rotated] {
-            assert_eq!(
-                std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
-    }
-
-    #[test]
-    fn a_non_strict_state_db_that_cannot_be_used_leaves_honk_running() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let cli = Cli::parse_from(["honk-core"]);
-        let mut config = honk_config::Config::default();
-        config.experimental.cache_file.enabled = Some(true);
-
-        let unsafe_dir = tempfile::tempdir().unwrap();
-        let state = unsafe_dir.path().join(crate::state::STATE_DIR);
-        std::fs::create_dir(&state).unwrap();
-        // Only a writable directory is still refused; readable ones are tightened.
-        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o775)).unwrap();
-        let reason = |degradations: &crate::degradations::Degradations| {
-            degradations
-                .get(crate::degradations::Component::Persistence)
-                .map(|issue| issue.reason)
-        };
-        let degradations = crate::degradations::Degradations::default();
-        let (db, reset) =
-            super::open_state_db(&cli, &config, unsafe_dir.path(), &degradations).unwrap();
-        assert!(db.is_none() && !reset);
-        assert_eq!(reason(&degradations), Some("unsafe"));
-        let entry = degradations.snapshot().pop().unwrap();
-        assert_eq!(entry.rule, Some("group_or_other_bits"));
-
-        let locked_dir = tempfile::tempdir().unwrap();
-        drop(crate::state::StateDb::open(locked_dir.path()).unwrap());
-        let held = nix::fcntl::Flock::lock(
-            std::fs::File::open(locked_dir.path().join(crate::state::STATE_DIR)).unwrap(),
-            nix::fcntl::FlockArg::LockExclusiveNonblock,
-        )
-        .unwrap();
-        let degradations = crate::degradations::Degradations::default();
-        let (db, reset) =
-            super::open_state_db(&cli, &config, locked_dir.path(), &degradations).unwrap();
-        assert!(db.is_none() && !reset);
-        assert_eq!(reason(&degradations), Some("locked"));
-        drop(held);
-
-        // Password mode makes the db strict: the same unsafe directory refuses startup.
-        config.experimental.native_api.password_auth = true;
-        assert!(
-            super::open_state_db(&cli, &config, unsafe_dir.path(), &Default::default()).is_err()
-        );
-
-        // A newer schema refuses startup either way.
-        config.experimental.native_api.password_auth = false;
-        let newer_dir = tempfile::tempdir().unwrap();
-        drop(crate::state::StateDb::open(newer_dir.path()).unwrap());
-        rusqlite::Connection::open(
-            newer_dir
-                .path()
-                .join(crate::state::STATE_DIR)
-                .join(crate::state::DB_FILE),
-        )
-        .unwrap()
-        .execute_batch(&format!(
-            "PRAGMA user_version = {}",
-            crate::state::SCHEMA_VERSION + 1
-        ))
-        .unwrap();
-        assert!(
-            super::open_state_db(&cli, &config, newer_dir.path(), &Default::default()).is_err()
-        );
-    }
-
-    #[test]
-    fn nfqueue_requested_with_mock_backend_falls_back_to_disabled() {
-        let mut config = honk_config::Config::default();
-        config.global.nfqueue_enable = true;
-        assert!(prepare_nfqueue_startup(&mut config, true));
-        assert!(!config.global.nfqueue_enable);
-    }
-
-    #[cfg(not(feature = "ebpf"))]
-    #[test]
-    fn nfqueue_requested_without_ebpf_falls_back_to_disabled() {
-        let mut config = honk_config::Config::default();
-        config.global.nfqueue_enable = true;
-        assert!(prepare_nfqueue_startup(&mut config, false));
-        assert!(!config.global.nfqueue_enable);
-    }
-
-    #[test]
-    fn config_reserved_mark_mask_matches_datapath_abi() {
-        assert_eq!(
-            honk_config::routing::DATAPATH_RESERVED_MARK_MASK,
-            honk_ebpf_common::SKB_MARK_RESERVED_MASK,
-        );
-    }
-
-    #[test]
-    fn missing_runtime_data_directory_is_created() {
-        let root = tempfile::tempdir().expect("create temporary directory");
-        let data_dir = root.path().join("nested/data");
-        assert!(!data_dir.exists());
-
-        let (effective, error) =
-            prepare_runtime_data_dir(&data_dir).expect("prepare runtime data directory");
-
-        assert_eq!(effective, data_dir);
-        assert!(error.is_none());
-        assert!(effective.is_dir());
-        assert_eq!(std::fs::read_dir(&effective).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn runtime_data_directory_symlink_remains_usable() {
-        use std::os::unix::fs::symlink;
-
-        let root = tempfile::tempdir().expect("create temporary directory");
-        let target = root.path().join("data");
-        let link = root.path().join("data-link");
-        std::fs::create_dir(&target).expect("create data directory");
-        symlink(&target, &link).expect("create data directory symlink");
-
-        let (effective, error) = prepare_runtime_data_dir_with_fallback(&link, || {
-            Ok(root.path().join("unused-fallback"))
-        })
-        .expect("prepare symlinked runtime data directory");
-        assert_eq!(effective, link);
-        assert!(error.is_none());
-    }
-
-    #[test]
-    fn existing_read_only_data_directory_uses_writable_fallback() {
-        let fallback = tempfile::tempdir().expect("create fallback directory");
-
-        let (effective, error) =
-            prepare_runtime_data_dir_with_fallback(std::path::Path::new("/proc"), || {
-                Ok(fallback.path().to_path_buf())
-            })
-            .expect("prepare fallback data directory");
-
-        assert_eq!(effective, fallback.path());
-        assert!(error.is_some());
-    }
-
-    #[test]
-    fn unusable_data_directory_and_fallback_preserve_both_errors() {
-        let root = tempfile::tempdir().expect("create temporary directory");
-        let invalid = root.path().join("not-a-directory");
-        std::fs::write(&invalid, "file").expect("create blocking file");
-
-        let error = prepare_runtime_data_dir_with_fallback(&invalid, || {
-            Ok(std::path::PathBuf::from("/proc"))
-        })
-        .expect_err("reject unusable fallback");
-        let message = error.to_string();
-        assert!(message.contains(&invalid.display().to_string()));
-        assert!(message.contains("/proc"));
-        assert!(message.contains("fallback"));
-    }
-
-    #[test]
-    fn new_log_file_is_private_regular_and_existing_mode_is_preserved() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let root = tempfile::tempdir().expect("create temporary directory");
-        let path = root.path().join("logs/honk.log");
-        drop(open_log_file(&path).expect("create log file"));
-        let metadata = std::fs::metadata(&path).expect("read log metadata");
-        assert!(metadata.is_file());
-        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
-
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640))
-            .expect("set existing log permissions");
-        drop(open_log_file(&path).expect("reopen existing log file"));
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o640
-        );
-    }
-
-    #[test]
-    fn log_symlink_is_rejected_without_touching_target() {
-        use std::os::unix::fs::symlink;
-
-        let root = tempfile::tempdir().expect("create temporary directory");
-        let target = root.path().join("target.log");
-        let link = root.path().join("honk.log");
-        std::fs::write(&target, "unchanged").expect("create target");
-        symlink(&target, &link).expect("create log symlink");
-
-        assert!(open_log_file(&link).is_err());
-        assert_eq!(std::fs::read_to_string(target).unwrap(), "unchanged");
-    }
-
-    #[test]
-    fn non_regular_log_destination_is_rejected() {
-        assert!(open_log_file(std::path::Path::new("/dev/null")).is_err());
-    }
-
-    #[test]
-    fn log_file_option_parses() {
-        let cli =
-            Cli::try_parse_from(["honk-core", "--log-file", "/var/log/honk/cli.log", "reload"])
-                .expect("parse log file option");
-        assert_eq!(
-            cli.log_file.as_deref(),
-            Some(std::path::Path::new("/var/log/honk/cli.log"))
-        );
-    }
-
-    #[test]
-    fn reload_command_targets_only_a_locked_instance() {
-        let cli = Cli::try_parse_from(["honk-core", "reload"]).expect("parse reload command");
-        assert!(matches!(cli.command, Some(ClashCommand::Reload)));
-
-        let directory = tempfile::tempdir().expect("create temporary directory");
-        let path = directory.path().join("honk-core.lock");
-        let file = std::fs::File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&path)
-            .expect("open instance lock");
-        let mut lock = nix::fcntl::Flock::lock(file, nix::fcntl::FlockArg::LockExclusiveNonblock)
-            .expect("acquire instance lock");
-        publish_instance_pid(&mut lock).expect("publish instance PID");
-
-        assert_eq!(
-            running_instance_pid(&path).expect("read locked instance PID"),
-            std::process::id() as libc::pid_t
-        );
-        drop(lock);
-        assert!(running_instance_pid(&path).is_err());
-    }
-
-    #[test]
-    fn a_refused_instance_lock_names_the_holder_and_the_wait() {
-        let directory = tempfile::tempdir().expect("create temporary directory");
-        let path = directory.path().join("honk-core.lock");
-        let wait = std::time::Duration::ZERO;
-        let _held = acquire_instance_lock(&path, wait).expect("take instance lock");
-        let error = acquire_instance_lock(&path, wait).unwrap_err().to_string();
-        assert!(
-            error.contains(&format!("PID {}", std::process::id())),
-            "{error}"
-        );
-        assert!(error.contains("within 0s"), "{error}");
-    }
-
-    #[test]
-    fn waited_instance_handoff_publishes_a_parseable_pid() {
-        let directory = tempfile::tempdir().expect("create temporary directory");
-        let path = directory.path().join("honk-core.lock");
-        let file = std::fs::File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&path)
-            .expect("open old instance lock");
-        let mut old = nix::fcntl::Flock::lock(file, nix::fcntl::FlockArg::LockExclusiveNonblock)
-            .expect("lock old instance");
-        publish_instance_pid(&mut old).expect("publish old PID");
-
-        let contender_path = path.clone();
-        let contender = std::thread::spawn(move || {
-            acquire_instance_lock(&contender_path, std::time::Duration::from_secs(2))
-        });
-        std::thread::sleep(std::time::Duration::from_millis(600));
-        drop(old);
-        let new = contender.join().unwrap().expect("complete waited handoff");
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            format!("{}\n", std::process::id())
-        );
-        drop(new);
-    }
-
-    #[test]
-    fn locked_instance_rechecks_the_retained_directory_entry() {
-        let directory = tempfile::tempdir().expect("create temporary directory");
-        let path = directory.path().join("honk-core.lock");
-        let stale = directory.path().join("stale.lock");
-        let file = std::fs::File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&path)
-            .expect("open candidate lock");
-        std::fs::rename(&path, &stale).expect("replace candidate lock");
-        std::fs::write(&path, "replacement").expect("create replacement lock");
-        let directory_fd = std::fs::File::open(directory.path()).unwrap();
-
-        let error =
-            acquire_instance_lock_file(file, Some(directory_fd), &path, std::time::Duration::ZERO)
-                .unwrap_err()
-                .to_string();
-        assert!(error.contains("changed while it was opened"), "{error}");
-    }
-
-    #[test]
-    fn startup_load_reports_duplicate_node_identity() {
-        let file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
-        std::fs::write(
-            file.path(),
-            r#"{"outbounds":[{"tag":"a","type":"socks","server":"127.0.0.1","server_port":1080},{"tag":"b","type":"socks","server":"127.0.0.1","server_port":1080}]}"#,
-        )
-        .unwrap();
-
-        let mut diagnostics = Vec::new();
-        let error = load_operator_config(file.path().to_str().unwrap(), &mut diagnostics)
-            .expect_err("duplicate node IDs must reject startup");
-        assert_eq!(error.diagnostic.code, "duplicate-node-id");
-        assert_eq!(error.diagnostic.setting.to_string(), "nodes[2]");
-        assert_eq!(error.diagnostic.related_indices, [1]);
-        let rendered = error.to_string();
-        assert!(rendered.contains("node ID duplicates another node"));
-        assert!(!rendered.contains("configuration validation failed"));
-    }
-
-    #[tokio::test]
-    async fn delay_without_a_url_refuses_a_chain() {
-        let front = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        front.set_nonblocking(true).unwrap();
-        let front_addr = front.local_addr().unwrap();
-        let file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
-        let port = front_addr.port();
-        let ip = front_addr.ip();
-        std::fs::write(
-            file.path(),
-            serde_json::json!({
-                "outbounds": [
-                    {"tag":"front","type":"socks","server":ip.to_string(),"server_port":port},
-                    {"tag":"land","type":"socks","server":"127.0.0.1","server_port":1},
-                    {"tag":"via","type":"chain","hops":["front","land"]}
-                ]
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let config = file.path().to_str().unwrap();
-        let cli = Cli::try_parse_from(["honk-core", "-c", config, "delay", "via"]).unwrap();
-        let error = super::handle_clash_command(&cli)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("proxy chain") && error.contains("URL"),
-            "{error}"
-        );
-        assert_eq!(
-            front.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-
-        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = target.local_addr().unwrap().to_string();
-        let cli = Cli::try_parse_from(["honk-core", "-c", config, "delay", "via", "--url", &url])
-            .unwrap();
-        super::handle_clash_command(&cli).await.unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(1), target.accept())
-            .await
-            .unwrap()
-            .unwrap();
-    }
-}
+mod startup_lifecycle_tests;

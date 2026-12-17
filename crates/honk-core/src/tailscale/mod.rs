@@ -31,7 +31,7 @@ use crate::download_route::{Route, SharedOutbounds};
 use crate::proxy::ProxyRegistry;
 use crate::state::{StateDb, load_tailscale_identity, save_tailscale_identity};
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;
 
 struct DetourStream {
@@ -398,6 +398,7 @@ impl CoreInboundForwarder {
             inbound: None,
             inbound_type: None,
             auth_user: None,
+            ..Default::default()
         };
         let router = outbounds.router.read().await;
         let (action, _) = router.route_action(&info);
@@ -710,7 +711,7 @@ impl TailscaleManager {
     }
 
     /// Start all instances with an explicit transport factory (used by unit/loopback tests).
-    pub(crate) async fn start_all_with_transport(
+    pub async fn start_all_with_transport(
         config: &Config,
         state: Option<Arc<StateDb>>,
         outbounds: Option<SharedOutbounds>,
@@ -812,11 +813,23 @@ impl TailscaleManager {
                     })
                 })
                 .flatten();
-            let (engine, handle) = TailscaleEngine::start_with_inbound_and_identity_cb(
+            let engine_opts = honk_tailscale::engine::EngineOptions {
+                accept_routes: ctrl_cfg.accept_routes,
+                exit_node: ctrl_cfg.exit_node.clone(),
+                advertise_exit_node: ctrl_cfg.advertise_exit_node,
+                advertise_routes: ctrl_cfg.advertise_routes.clone(),
+                inbound_handler,
+                relay_server_port: ts.relay_server_port,
+                taildrop_dir: ts.taildrop_dir.as_ref().map(std::path::PathBuf::from),
+                ssh: ts.ssh,
+                system_interface: ts.system_interface,
+                system_interface_name: ts.system_interface_name.clone(),
+            };
+            let (engine, handle) = TailscaleEngine::start_with_options(
                 ctrl_cfg,
                 identity.clone(),
                 transport,
-                inbound_handler,
+                engine_opts,
                 identity_cb,
             );
 
@@ -924,7 +937,7 @@ impl TailscaleManager {
 
     /// Snapshot the loaded/generated [`NodeIdentity`] for `name`.
     #[cfg(test)]
-    pub(crate) fn identity(&self, name: &str) -> Option<&NodeIdentity> {
+    pub fn identity(&self, name: &str) -> Option<&NodeIdentity> {
         self.instances.get(name).map(|entry| &entry.identity)
     }
 

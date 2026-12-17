@@ -18,8 +18,16 @@ pub enum InboundType {
     Hysteria2,
     /// VLESS TCP/UDP (optional TLS / REALITY) server.
     VLess,
+    /// VMess AEAD (`alterId=0`) TCP/UDP server.
+    Vmess,
     /// Trojan TLS TCP/UDP server.
     Trojan,
+    /// AnyTLS v2 multiplexed TLS server.
+    AnyTls,
+    /// TUIC v5 QUIC TCP/UDP server.
+    Tuic,
+    /// NaiveProxy HTTP/2 CONNECT + Variant 1 padding server.
+    Naive,
     /// Snell v4 / v6 TCP server.
     Snell,
     /// ShadowTLS v3 handshake-relay wrapper server.
@@ -32,6 +40,8 @@ pub enum InboundType {
     TProxy,
     /// Fixed-port direct TCP/UDP forwarder inbound.
     Direct,
+    /// Cloudflare Tunnel (`cloudflared`) ingress inbound.
+    Cloudflared,
 }
 
 impl InboundType {
@@ -41,13 +51,18 @@ impl InboundType {
             "ss" | "shadowsocks" => Some(Self::SS),
             "hysteria2" | "hy2" => Some(Self::Hysteria2),
             "vless" => Some(Self::VLess),
+            "vmess" => Some(Self::Vmess),
             "trojan" => Some(Self::Trojan),
+            "anytls" => Some(Self::AnyTls),
+            "tuic" => Some(Self::Tuic),
+            "naive" => Some(Self::Naive),
             "snell" => Some(Self::Snell),
             "shadowtls" | "shadow-tls" => Some(Self::ShadowTls),
             "tun" => Some(Self::Tun),
             "redirect" => Some(Self::Redirect),
             "tproxy" => Some(Self::TProxy),
             "direct" => Some(Self::Direct),
+            "cloudflared" => Some(Self::Cloudflared),
             _ => None,
         }
     }
@@ -58,13 +73,18 @@ impl InboundType {
             Self::SS => "ss",
             Self::Hysteria2 => "hysteria2",
             Self::VLess => "vless",
+            Self::Vmess => "vmess",
             Self::Trojan => "trojan",
+            Self::AnyTls => "anytls",
+            Self::Tuic => "tuic",
+            Self::Naive => "naive",
             Self::Snell => "snell",
             Self::ShadowTls => "shadowtls",
             Self::Tun => "tun",
             Self::Redirect => "redirect",
             Self::TProxy => "tproxy",
             Self::Direct => "direct",
+            Self::Cloudflared => "cloudflared",
         }
     }
 }
@@ -72,6 +92,7 @@ impl InboundType {
 /// A named user credential entry for multi-user inbounds (modeled after sing-box `users`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboundUser {
+    #[serde(alias = "username")]
     pub name: String,
     #[serde(alias = "password", alias = "uuid")]
     pub credential: String,
@@ -85,6 +106,26 @@ impl fmt::Debug for InboundUser {
             .field("name", &self.name)
             .field("credential", &"<redacted>")
             .field("flow", &self.flow)
+            .finish()
+    }
+}
+
+/// A TUIC v5 user entry carrying both UUID and password (matches sing-box `tuic` `users`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TuicUser {
+    #[serde(default)]
+    pub name: String,
+    pub uuid: String,
+    #[serde(default)]
+    pub password: String,
+}
+
+impl fmt::Debug for TuicUser {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TuicUser")
+            .field("name", &self.name)
+            .field("uuid", &"<redacted>")
+            .field("password", &"<redacted>")
             .finish()
     }
 }
@@ -494,6 +535,7 @@ pub struct InboundConfig {
     pub username: Option<String>,
     pub password: Option<String>,
     pub method: Option<String>,
+    pub managed: bool,
     pub uuid: Option<String>,
     pub flow: Option<String>,
     pub udp: bool,
@@ -530,6 +572,51 @@ pub struct InboundConfig {
     pub wildcard_sni: WildcardSni,
     /// Snell v5/v6 raw QUIC UDP proxy listener enablement.
     pub quic_proxy: bool,
+    /// AnyTLS server padding scheme lines (`padding_scheme`).
+    pub padding_scheme: Vec<String>,
+    /// TUIC v5 multi-user credentials (`uuid` + `password`).
+    pub tuic_users: Vec<TuicUser>,
+    /// TUIC congestion control algorithm (`bbr`, `cubic`, `new_reno`).
+    pub congestion_control: Option<String>,
+    /// TUIC 0-RTT handshake enablement.
+    pub zero_rtt_handshake: bool,
+    /// TUIC heartbeat interval string (e.g. `"10s"`).
+    pub heartbeat: Option<String>,
+    /// Cloudflare Tunnel base64 token (`cloudflared` inbound).
+    pub tunnel_token: Option<String>,
+}
+
+/// Decoded Cloudflare Tunnel token payload (`{"a": account_tag, "t": tunnel_id, "s": tunnel_secret}`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct CloudflaredToken {
+    #[serde(rename = "a")]
+    pub account_tag: String,
+    #[serde(rename = "t")]
+    pub tunnel_id: String,
+    #[serde(rename = "s")]
+    pub tunnel_secret: String,
+}
+
+/// Decode and validate a base64-encoded Cloudflare Tunnel token (fail-closed).
+pub fn parse_cloudflared_token(raw: &str) -> Result<CloudflaredToken, String> {
+    use base64::Engine as _;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("cloudflared tunnel_token must not be empty".into());
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(trimmed))
+        .map_err(|e| format!("invalid cloudflared tunnel_token base64: {e}"))?;
+    let token: CloudflaredToken = serde_json::from_slice(&decoded)
+        .map_err(|e| format!("invalid cloudflared tunnel_token JSON: {e}"))?;
+    if token.account_tag.trim().is_empty()
+        || token.tunnel_id.trim().is_empty()
+        || token.tunnel_secret.trim().is_empty()
+    {
+        return Err("cloudflared tunnel_token missing required 'a'/'t'/'s' fields".into());
+    }
+    Ok(token)
 }
 
 /// Hysteria2 QUIC UDP obfuscation settings.
@@ -707,6 +794,7 @@ impl Default for InboundConfig {
             username: None,
             password: None,
             method: None,
+            managed: false,
             uuid: None,
             flow: None,
             udp: default_udp(),
@@ -731,6 +819,12 @@ impl Default for InboundConfig {
             strict_mode: false,
             wildcard_sni: WildcardSni::Off,
             quic_proxy: false,
+            padding_scheme: Vec::new(),
+            tuic_users: Vec::new(),
+            congestion_control: None,
+            zero_rtt_handshake: false,
+            heartbeat: None,
+            tunnel_token: None,
         }
     }
 }
@@ -896,6 +990,8 @@ define_inbound_wire! {
     struct SsInboundWire {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         method: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        managed: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -960,6 +1056,28 @@ define_inbound_wire! {
 }
 
 define_inbound_wire! {
+    struct VmessInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uuid: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default = "default_udp", skip_serializing_if = "is_true")]
+        udp: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireInboundTls>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::node::wire::deser_transport_wire_opt",
+            serialize_with = "crate::node::wire::ser_transport_wire_opt"
+        )]
+        transport: Option<crate::node::StreamTransportOptions>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        multiplex: Option<InboundMultiplexConfig>,
+    }
+}
+
+define_inbound_wire! {
     struct TrojanInboundWire {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<String>,
@@ -978,6 +1096,47 @@ define_inbound_wire! {
         transport: Option<crate::node::StreamTransportOptions>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         multiplex: Option<InboundMultiplexConfig>,
+    }
+}
+
+define_inbound_wire! {
+    struct AnyTlsInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        padding_scheme: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireInboundTls>,
+    }
+}
+
+define_inbound_wire! {
+    struct TuicInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uuid: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<TuicUser>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        congestion_control: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        zero_rtt_handshake: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heartbeat: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireInboundTls>,
+    }
+}
+
+define_inbound_wire! {
+    struct NaiveInboundWire {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        users: Vec<InboundUser>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<WireInboundTls>,
     }
 }
 
@@ -1071,6 +1230,17 @@ define_inbound_wire! {
     }
 }
 
+define_inbound_wire! {
+    struct CloudflaredInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tunnel_token: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        override_address: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        override_port: Option<u16>,
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type")]
 enum InboundWire {
@@ -1082,8 +1252,16 @@ enum InboundWire {
     Hysteria2(Hysteria2InboundWire),
     #[serde(rename = "vless")]
     Vless(VlessInboundWire),
+    #[serde(rename = "vmess")]
+    Vmess(VmessInboundWire),
     #[serde(rename = "trojan")]
     Trojan(TrojanInboundWire),
+    #[serde(rename = "anytls")]
+    AnyTls(AnyTlsInboundWire),
+    #[serde(rename = "tuic")]
+    Tuic(TuicInboundWire),
+    #[serde(rename = "naive")]
+    Naive(NaiveInboundWire),
     #[serde(rename = "snell")]
     Snell(SnellInboundWire),
     #[serde(rename = "shadowtls", alias = "shadow-tls")]
@@ -1096,6 +1274,8 @@ enum InboundWire {
     TProxy(TProxyInboundWire),
     #[serde(rename = "direct")]
     Direct(DirectInboundWire),
+    #[serde(rename = "cloudflared")]
+    Cloudflared(CloudflaredInboundWire),
 }
 
 fn is_true(v: &bool) -> bool {
@@ -1227,6 +1407,7 @@ impl Serialize for InboundConfig {
                 listen: Some(self.listen.clone()),
                 listen_port: None,
                 method: self.method.clone(),
+                managed: self.managed,
                 password: self.password.clone(),
                 users: self.users.clone(),
                 udp: self.udp,
@@ -1268,6 +1449,45 @@ impl Serialize for InboundConfig {
                 tls,
                 transport: self.transport.clone(),
                 multiplex: self.multiplex.clone(),
+            }),
+            InboundType::Vmess => InboundWire::Vmess(VmessInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                uuid: self.uuid.clone(),
+                users: self.users.clone(),
+                udp: self.udp,
+                tls,
+                transport: self.transport.clone(),
+                multiplex: self.multiplex.clone(),
+            }),
+            InboundType::AnyTls => InboundWire::AnyTls(AnyTlsInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                password: self.password.clone(),
+                users: self.users.clone(),
+                padding_scheme: self.padding_scheme.clone(),
+                tls,
+            }),
+            InboundType::Tuic => InboundWire::Tuic(TuicInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                uuid: self.uuid.clone(),
+                password: self.password.clone(),
+                users: self.tuic_users.clone(),
+                congestion_control: self.congestion_control.clone(),
+                zero_rtt_handshake: self.zero_rtt_handshake,
+                heartbeat: self.heartbeat.clone(),
+                tls,
+            }),
+            InboundType::Naive => InboundWire::Naive(NaiveInboundWire {
+                tag: self.name.clone(),
+                listen: Some(self.listen.clone()),
+                listen_port: None,
+                users: self.users.clone(),
+                tls,
             }),
             InboundType::Snell => InboundWire::Snell(SnellInboundWire {
                 tag: self.name.clone(),
@@ -1323,6 +1543,14 @@ impl Serialize for InboundConfig {
                 override_address: self.override_address.clone(),
                 override_port: self.override_port,
             }),
+            InboundType::Cloudflared => InboundWire::Cloudflared(CloudflaredInboundWire {
+                tag: self.name.clone(),
+                listen: (!self.listen.is_empty()).then(|| self.listen.clone()),
+                listen_port: None,
+                tunnel_token: self.tunnel_token.clone(),
+                override_address: self.override_address.clone(),
+                override_port: self.override_port,
+            }),
         };
         wire.serialize(serializer)
     }
@@ -1347,6 +1575,7 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.kind = InboundType::SS;
                 cfg.listen = resolve_listen(w.listen, w.listen_port)?;
                 cfg.method = w.method;
+                cfg.managed = w.managed;
                 cfg.password = w.password;
                 cfg.users = w.users;
                 cfg.udp = w.udp;
@@ -1388,6 +1617,45 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.udp = w.udp;
                 cfg.transport = w.transport;
                 cfg.multiplex = w.multiplex;
+                w.tls
+            }
+            InboundWire::Vmess(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Vmess;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.uuid = w.uuid;
+                cfg.users = w.users;
+                cfg.udp = w.udp;
+                cfg.transport = w.transport;
+                cfg.multiplex = w.multiplex;
+                w.tls
+            }
+            InboundWire::AnyTls(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::AnyTls;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.password = w.password;
+                cfg.users = w.users;
+                cfg.padding_scheme = w.padding_scheme;
+                w.tls
+            }
+            InboundWire::Tuic(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Tuic;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.uuid = w.uuid;
+                cfg.password = w.password;
+                cfg.tuic_users = w.users;
+                cfg.congestion_control = w.congestion_control;
+                cfg.zero_rtt_handshake = w.zero_rtt_handshake;
+                cfg.heartbeat = w.heartbeat;
+                w.tls
+            }
+            InboundWire::Naive(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Naive;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.users = w.users;
                 w.tls
             }
             InboundWire::Snell(w) => {
@@ -1462,6 +1730,15 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.override_port = w.override_port;
                 None
             }
+            InboundWire::Cloudflared(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Cloudflared;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.tunnel_token = w.tunnel_token;
+                cfg.override_address = w.override_address;
+                cfg.override_port = w.override_port;
+                None
+            }
         };
         cfg.tls = unpack_inbound_tls(tls);
         Ok(cfg)
@@ -1532,7 +1809,7 @@ impl InboundConfig {
             return self.users.clone();
         }
         let cred = match self.kind {
-            InboundType::VLess => self.uuid.as_deref(),
+            InboundType::VLess | InboundType::Vmess => self.uuid.as_deref(),
             _ => self.password.as_deref(),
         };
         if let Some(c) = cred.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1560,7 +1837,7 @@ impl InboundConfig {
         if let Some(transport) = &self.transport {
             if !matches!(
                 self.kind,
-                InboundType::VLess | InboundType::Trojan | InboundType::SS
+                InboundType::VLess | InboundType::Vmess | InboundType::Trojan | InboundType::SS
             ) {
                 return Err(format!(
                     "inbound '{}': transport is only supported on vless/trojan/ss",
@@ -1613,7 +1890,8 @@ impl InboundConfig {
                         ));
                     }
                 }
-                if self.password.as_deref().is_none_or(|p| p.trim().is_empty())
+                if !self.managed
+                    && self.password.as_deref().is_none_or(|p| p.trim().is_empty())
                     && self.users.is_empty()
                 {
                     return Err(format!(
@@ -1741,6 +2019,40 @@ impl InboundConfig {
                         "inbound '{}': trojan requires password or users",
                         self.name
                     ));
+                }
+                Ok(())
+            }
+            InboundType::Vmess => {
+                if self.effective_users().is_empty() {
+                    return Err(format!(
+                        "inbound '{}': vmess requires uuid or users",
+                        self.name
+                    ));
+                }
+                Ok(())
+            }
+            InboundType::AnyTls => {
+                if self.effective_users().is_empty() {
+                    return Err(format!(
+                        "inbound '{}': anytls requires password or users",
+                        self.name
+                    ));
+                }
+                Ok(())
+            }
+            InboundType::Tuic => {
+                let has_single = self.uuid.as_deref().is_some_and(|u| !u.trim().is_empty());
+                if !has_single && self.tuic_users.is_empty() {
+                    return Err(format!(
+                        "inbound '{}': tuic requires uuid or users",
+                        self.name
+                    ));
+                }
+                Ok(())
+            }
+            InboundType::Naive => {
+                if self.effective_users().is_empty() {
+                    return Err(format!("inbound '{}': naive requires users", self.name));
                 }
                 Ok(())
             }
@@ -1964,6 +2276,20 @@ impl InboundConfig {
                             self.name, addr
                         ));
                     }
+                }
+                Ok(())
+            }
+            InboundType::Cloudflared => {
+                let token = self.tunnel_token.as_deref().ok_or_else(|| {
+                    format!("inbound '{}': cloudflared requires tunnel_token", self.name)
+                })?;
+                parse_cloudflared_token(token)
+                    .map_err(|e| format!("inbound '{}': {e}", self.name))?;
+                if self.override_port == Some(0) {
+                    return Err(format!(
+                        "inbound '{}': cloudflared override_port must be 1..=65535",
+                        self.name
+                    ));
                 }
                 Ok(())
             }

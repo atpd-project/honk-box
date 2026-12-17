@@ -13,7 +13,7 @@ impl Drop for PreDnsPublicationHookGuard<'_> {
     }
 }
 
-pub(crate) fn rebase_subscription_nodes(
+pub fn rebase_subscription_nodes(
     current: &Config,
     candidate: &mut Config,
 ) -> std::collections::HashSet<uuid::Uuid> {
@@ -730,7 +730,7 @@ impl ControlPlane {
         #[cfg(feature = "native-api")]
         let mut mode_reset_failed = false;
         let old_registry_result = {
-            #[cfg(all(test, feature = "clash-api"))]
+            #[cfg(all(any(test, feature = "test-support"), feature = "clash-api"))]
             let _after_unlock = self.clash_publication_pause.lock().take();
             let mut router_guard = self.router.write().await;
             let mut config_guard = self.config.write().await;

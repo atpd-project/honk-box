@@ -4,6 +4,18 @@
 //! - [`Service`] & [`ServiceManager`]: pluggable system/ecosystem service contract
 //!   (`derp`, `acme`, `ssmapi`, `resolved`, etc.).
 
+pub mod contracts;
+pub mod transport;
+pub use contracts::{
+    AtomicModeProvider, CacheStoreError, DatapathDiagnosticsProvider, DnsCacheRow, DnsCacheStore,
+    DnsWriteOutcome, FakeIpMappingRow, FakeIpMetaRow, ModeProvider, ReloadOutcome,
+    global_mode_provider, publish_mode_id, published_mode_id,
+};
+pub use transport::{
+    AsyncReadWrite, InboundMeta, InboundRouter, PacketRejection, PacketTransport, QuicSendToken,
+    TargetAddr,
+};
+
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 

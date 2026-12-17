@@ -5,10 +5,11 @@ use honk_ebpf_common::OutboundStats;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
-pub(crate) mod dns;
 #[cfg(test)]
 pub(crate) use dns::dns_snapshot;
+#[cfg(unix)]
 pub(crate) use dns::{DnsStatEvent, record_dns_event};
+pub use honk_dns::stats as dns;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutboundKind {
@@ -31,7 +32,7 @@ impl OutboundKind {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Builtin => "builtin",
             Self::Node => "node",
@@ -41,14 +42,14 @@ impl OutboundKind {
 }
 
 #[cfg(feature = "native-api")]
-pub(crate) struct NativeOutboundCounters {
-    pub(crate) name: String,
-    pub(crate) kind: OutboundKind,
-    pub(crate) active_connections: u64,
-    pub(crate) total_connections: u64,
-    pub(crate) upload_bytes: u64,
-    pub(crate) download_bytes: u64,
-    pub(crate) errors: u64,
+pub struct NativeOutboundCounters {
+    pub name: String,
+    pub kind: OutboundKind,
+    pub active_connections: u64,
+    pub total_connections: u64,
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+    pub errors: u64,
 }
 
 const BYTE_COUNTER_SHARDS: usize = 8;
@@ -612,6 +613,7 @@ impl StatsManager {
     /// unmarked warm node counts as traffic-warmed) plus retained
     /// sessions/clients per session protocol. Marks of nodes that went
     /// cold are dropped here, so attribution never outlives the resource.
+    #[cfg(unix)]
     pub fn warm_snapshot(
         &self,
         generation: &honk_outbound::runtime::OutboundRuntimeRegistry,
@@ -1017,7 +1019,7 @@ impl StatsManager {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn traffic_totals(&self) -> Option<(u64, u64)> {
+    pub fn traffic_totals(&self) -> Option<(u64, u64)> {
         self.trackers
             .iter()
             .flat_map(|trackers| trackers.iter())
@@ -1030,7 +1032,7 @@ impl StatsManager {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn counter_since(&self) -> std::time::SystemTime {
+    pub fn counter_since(&self) -> std::time::SystemTime {
         self.counter_since
     }
 
@@ -1063,7 +1065,7 @@ impl StatsManager {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn native_snapshot(&self) -> Vec<NativeOutboundCounters> {
+    pub fn native_snapshot(&self) -> Vec<NativeOutboundCounters> {
         let mut snapshot = Vec::new();
         for kind in [
             OutboundKind::Builtin,
@@ -1095,7 +1097,7 @@ impl StatsManager {
         self.udp.snapshot()
     }
     #[cfg(any(feature = "clash-api", test))]
-    pub(crate) fn tcp_snapshot(&self) -> TcpStatsSnapshot {
+    pub fn tcp_snapshot(&self) -> TcpStatsSnapshot {
         TcpStatsSnapshot {
             limit: self.tcp.limit.load(Ordering::Relaxed),
             active_flows: self.tcp.active_flows.load(Ordering::Relaxed),
@@ -1110,7 +1112,7 @@ impl Default for StatsManager {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests {
     use super::*;
 

@@ -161,6 +161,7 @@ fn apply_global_opts(global: &GlobalOpts) -> Result<()> {
         if !dir.exists() {
             std::fs::create_dir_all(dir)
                 .with_context(|| format!("create working directory {}", dir.display()))?;
+            apply_sudo_ownership(dir);
         }
         std::env::set_current_dir(dir)
             .with_context(|| format!("change working directory to {}", dir.display()))?;
@@ -168,14 +169,55 @@ fn apply_global_opts(global: &GlobalOpts) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn apply_sudo_ownership(path: &Path) {
+    let uid = std::env::var("SUDO_UID")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok());
+    let gid = std::env::var("SUDO_GID")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok());
+    if let (Some(uid), Some(gid)) = (uid, gid)
+        && let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+    {
+        // SAFETY: `c_path` is a valid NUL-terminated path string.
+        unsafe {
+            let _ = libc::chown(c_path.as_ptr(), uid, gid);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn apply_sudo_ownership(_path: &Path) {}
+
+fn read_config_source(path: &Path) -> Result<String> {
+    if path == Path::new("stdin") {
+        use std::io::Read as _;
+        let mut buf = String::new();
+        std::io::stdin()
+            .read_to_string(&mut buf)
+            .context("read config from stdin")?;
+        return Ok(buf);
+    }
+    std::fs::read_to_string(path).with_context(|| format!("read config {}", path.display()))
+}
+
+fn parse_jsonc_value(raw: &str, label: &Path) -> Result<serde_json::Value> {
+    let cleaned = honk_config::strip_jsonc(raw);
+    serde_json::from_str(&cleaned).with_context(|| format!("parse JSON {}", label.display()))
+}
+
 fn build_run_args(program: &str, global: &GlobalOpts, rest: &[String]) -> Result<Vec<String>> {
     let mut out = Vec::with_capacity(rest.len() + 4);
     out.push(program.to_owned());
     let total_sources = global.config_paths.len() + global.config_dirs.len();
-    if total_sources == 1 && global.config_dirs.is_empty() {
+    let is_single_stdin = total_sources == 1
+        && global.config_dirs.is_empty()
+        && global.config_paths[0] == Path::new("stdin");
+    if total_sources == 1 && global.config_dirs.is_empty() && !is_single_stdin {
         out.push("-c".to_owned());
         out.push(global.config_paths[0].to_string_lossy().into_owned());
-    } else if total_sources > 1 || !global.config_dirs.is_empty() {
+    } else if total_sources > 1 || !global.config_dirs.is_empty() || is_single_stdin {
         let merged = merge_config_sources(&global.config_paths, &global.config_dirs)?;
         let merged_path =
             std::env::temp_dir().join(format!("honk-box-merged-{}.json", std::process::id()));
@@ -184,6 +226,9 @@ fn build_run_args(program: &str, global: &GlobalOpts, rest: &[String]) -> Result
             .with_context(|| format!("write merged config {}", merged_path.display()))?;
         out.push("-c".to_owned());
         out.push(merged_path.to_string_lossy().into_owned());
+    } else if global.directory.is_some() {
+        out.push("-c".to_owned());
+        out.push("config.json".to_owned());
     }
     out.extend(rest.iter().cloned());
     Ok(out)
@@ -221,10 +266,8 @@ pub fn merge_config_sources(paths: &[PathBuf], dirs: &[PathBuf]) -> Result<serde
     let files = collect_config_files(paths, dirs)?;
     let mut merged = serde_json::Value::Object(serde_json::Map::new());
     for file in &files {
-        let raw = std::fs::read_to_string(file)
-            .with_context(|| format!("read config {}", file.display()))?;
-        let val: serde_json::Value =
-            serde_json::from_str(&raw).with_context(|| format!("parse JSON {}", file.display()))?;
+        let raw = read_config_source(file)?;
+        let val = parse_jsonc_value(&raw, file)?;
         deep_merge(&mut merged, val);
     }
     Ok(merged)
@@ -252,7 +295,14 @@ fn deep_merge(dst: &mut serde_json::Value, src: serde_json::Value) {
 fn cmd_check(global: &GlobalOpts) -> Result<()> {
     let merged = merge_config_sources(&global.config_paths, &global.config_dirs)?;
     let text = serde_json::to_string(&merged)?;
-    let config = Config::from_json_str(&text).map_err(|e| anyhow::anyhow!("{e}"))?;
+    // `check` runs before tracing is initialized, so parse diagnostics
+    // (ignored settings, legacy keys) are printed here instead of logged.
+    let mut diagnostics = Vec::new();
+    let parsed = Config::from_json_str_with_detailed_diagnostics(&text, &mut diagnostics);
+    for line in format_check_diagnostics(&diagnostics) {
+        eprintln!("{line}");
+    }
+    let config = parsed.map_err(|e| anyhow::anyhow!("{}", e.into_legacy()))?;
     config.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
 
     // Dry-run outbound reference check (sing-box `check` parity).
@@ -268,11 +318,11 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
             || config.tailscales.iter().any(|t| t.name == trimmed)
     };
     for (idx, rule) in config.routing.rules.iter().enumerate() {
-        if !is_valid_outbound(&rule.outbound) {
+        if !is_valid_outbound(rule.outbound.as_str()) {
             bail!(
                 "route.rules[{}].outbound '{}' references an undeclared outbound, group, or endpoint",
                 idx + 1,
-                rule.outbound
+                rule.outbound.as_str()
             );
         }
     }
@@ -301,14 +351,33 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
     Ok(())
 }
 
+/// One line per non-terminal diagnostic; terminal findings are the
+/// error `check` itself returns, so they are not repeated here.
+fn format_check_diagnostics(
+    diagnostics: &[honk_config::diagnostic::DetailedDiagnostic],
+) -> Vec<String> {
+    use honk_config::diagnostic::Severity;
+    diagnostics
+        .iter()
+        .filter(|d| !d.terminal)
+        .map(|d| {
+            let severity = match d.severity {
+                Severity::Info => "info",
+                // Non-terminal: loading continues, so even error-severity
+                // findings are reported as warnings, as in the log path.
+                Severity::Warning | Severity::Error => "warning",
+            };
+            format!("{severity} [{}] {}: {}", d.code, d.setting, d.message)
+        })
+        .collect()
+}
+
 fn cmd_format(global: &GlobalOpts, args: &[String]) -> Result<()> {
     let write_in_place = args.iter().any(|a| a == "-w" || a == "--write");
     let files = collect_config_files(&global.config_paths, &global.config_dirs)?;
     for file in &files {
-        let raw =
-            std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
-        let val: serde_json::Value =
-            serde_json::from_str(&raw).with_context(|| format!("parse {}", file.display()))?;
+        let raw = read_config_source(file)?;
+        let val = parse_jsonc_value(&raw, file)?;
         let mut formatted = serde_json::to_string_pretty(&val)?;
         formatted.push('\n');
         if write_in_place {
@@ -389,6 +458,7 @@ fn cmd_schema() {
             "providers": { "type": "array" },
             "route": { "type": "object" },
             "services": { "type": "array" },
+            "include": { "type": "array" },
             "experimental": { "type": "object" }
         }
     });
@@ -433,5 +503,23 @@ mod tests {
         assert_eq!(cfg.nodes.len(), 1);
         assert_eq!(cfg.routing.rules.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_diagnostics_format_warnings_and_skip_terminal() {
+        let mut diagnostics = Vec::new();
+        Config::from_json_str_with_detailed_diagnostics(
+            r#"{"experimental":{"cache_file":{"enabled":true,"path":"cache.db"}}}"#,
+            &mut diagnostics,
+        )
+        .unwrap();
+        let lines = format_check_diagnostics(&diagnostics);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("warning [legacy-cache-file] "));
+        assert!(lines[0].contains("experimental.cache_file.path"));
+
+        let mut terminal = diagnostics[0].clone();
+        terminal.terminal = true;
+        assert!(format_check_diagnostics(&[terminal]).is_empty());
     }
 }

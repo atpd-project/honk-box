@@ -10,24 +10,25 @@ use crate::diagnostic::{
 use crate::node::{Group, Node, RawNodeSeed, quote_filter_tag};
 
 pub(crate) const CONFIG_FIELDS: &[&str] = &[
-    "$schema",
     "log",
     "global",
     "inbounds",
     "outbounds",
     "endpoints",
-    "providers",
     "route",
     "dns",
+    "subscriptions",
+    "assets",
+    "experimental",
+    "$schema",
+    "providers",
     "ntp",
     "certificate",
     "certificate_providers",
     "http_clients",
     "network_namespaces",
     "services",
-    "subscriptions",
-    "assets",
-    "experimental",
+    "include",
 ];
 
 /// Public data-only adapter. Its serde errors are always redacted.
@@ -63,6 +64,9 @@ enum Field {
     Services,
     Subscriptions,
     Assets,
+    // Expanded by the source loader before parsing; a seed that still
+    // sees it (candidate validation, export reload) ignores it.
+    Include,
     Experimental,
     #[serde(other)]
     Ignore,
@@ -126,11 +130,27 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         let mut default_interface: Option<String> = None;
         let mut ebpf_global: Option<crate::config::GlobalConfig> = None;
         let mut service_native_api: Option<crate::experimental::NativeApiConfig> = None;
+        let mut service_mcp: Option<crate::experimental::McpServiceConfig> = None;
         let mut explicit_log_level = false;
         let mut explicit_log_file = false;
-        while let Some(field) = map.next_key::<Field>()? {
+        while let Some(raw_key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+            if raw_key.starts_with('_') {
+                map.next_value::<serde::de::IgnoredAny>()?;
+                continue;
+            }
+            let field =
+                Field::deserialize(serde::de::value::StrDeserializer::<A::Error>::new(&raw_key))?;
             if matches!(field, Field::Ignore) {
                 map.next_value::<serde::de::IgnoredAny>()?;
+                // The key name is operator-supplied and stays out of the
+                // diagnostic; the warning still marks the drop as visible.
+                self.diagnostics.push(DetailedDiagnostic::warning(
+                    "unknown-config-field",
+                    self.source.clone(),
+                    SettingPath::new("config"),
+                    crate::diagnostic::SafeValue::Redacted,
+                    "unknown top-level setting is ignored; check for a misspelled or unsupported key",
+                ));
                 continue;
             }
             let bit = 1u32 << (field as u8);
@@ -139,12 +159,26 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             }
             seen |= bit;
             match field {
-                Field::Schema
-                | Field::Ntp
-                | Field::Certificate
-                | Field::CertificateProviders
-                | Field::NetworkNamespaces => {
+                Field::Schema | Field::Include => {
                     map.next_value::<serde::de::IgnoredAny>()?;
+                }
+                Field::Ntp | Field::Certificate | Field::NetworkNamespaces => {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                    let section = match field {
+                        Field::Ntp => "ntp",
+                        Field::Certificate => "certificate",
+                        _ => "network_namespaces",
+                    };
+                    self.diagnostics.push(DetailedDiagnostic::warning(
+                        "ignored-config-section",
+                        self.source.clone(),
+                        SettingPath::new(section),
+                        crate::diagnostic::SafeValue::Redacted,
+                        "section is accepted for sing-box compatibility but not implemented by honk-box; it has no effect",
+                    ));
+                }
+                Field::CertificateProviders => {
+                    config.certificate_providers = map.next_value()?;
                 }
                 Field::HttpClients => {
                     config.http_clients = map.next_value()?;
@@ -157,7 +191,10 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     explicit_log_file = config.global.log_file != default_global.log_file;
                 }
                 Field::Inbounds => {
-                    let (inbounds, ebpf) = map.next_value_seed(InboundsSeed)?;
+                    let (inbounds, ebpf) = map.next_value_seed(InboundsSeed {
+                        diagnostics: self.diagnostics,
+                        source: self.source.clone(),
+                    })?;
                     config.inbounds = inbounds;
                     ebpf_global = ebpf;
                 }
@@ -180,13 +217,28 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 }
                 Field::Route => {
                     let input: RouteInput = map.next_value()?;
+                    record_dropped_action_only_rules(
+                        &input.routing,
+                        self.diagnostics,
+                        &self.source,
+                    );
                     config.routing = input.routing;
                     auto_detect_interface = input.auto_detect_interface;
                     default_interface = input.default_interface;
                 }
                 Field::Dns => config.dns = map.next_value()?,
                 Field::Services => {
-                    service_native_api = map.next_value_seed(ServicesSeed)?;
+                    let (api, mcp, sys_services) = map.next_value_seed(ServicesSeed {
+                        diagnostics: self.diagnostics,
+                        source: self.source.clone(),
+                    })?;
+                    if api.is_some() {
+                        service_native_api = api;
+                    }
+                    if mcp.is_some() {
+                        service_mcp = mcp;
+                    }
+                    config.services.extend(sys_services);
                 }
                 Field::Subscriptions => {
                     let subs: Vec<crate::subscription::Subscription> = map.next_value()?;
@@ -205,15 +257,34 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 Field::Ignore => unreachable!(),
             }
         }
-        if let Some(ebpf) = ebpf_global
-            && seen & (1u32 << (Field::Global as u8)) == 0
-        {
-            config.global = ebpf;
+        if let Some(ebpf) = ebpf_global {
+            if seen & (1u32 << (Field::Global as u8)) == 0 {
+                config.global = ebpf;
+            } else {
+                self.diagnostics.push(DetailedDiagnostic::warning(
+                    "ignored-ebpf-inbound",
+                    self.source.clone(),
+                    SettingPath::new("inbounds"),
+                    crate::diagnostic::SafeValue::Redacted,
+                    "ebpf inbound entry is ignored because a top-level global section is present",
+                ));
+            }
         }
-        if let Some(api) = service_native_api
-            && !config.experimental.native_api.enabled
-        {
-            config.experimental.native_api = api;
+        if let Some(api) = service_native_api {
+            if config.experimental.native_api.enabled {
+                self.diagnostics.push(DetailedDiagnostic::warning(
+                    "ignored-api-service",
+                    self.source.clone(),
+                    SettingPath::new("services"),
+                    crate::diagnostic::SafeValue::Redacted,
+                    "services api entry is ignored because experimental.native_api is enabled and takes precedence",
+                ));
+            } else {
+                config.experimental.native_api = api;
+            }
+        }
+        if let Some(mcp) = service_mcp {
+            config.mcp = Some(mcp);
         }
         apply_log_and_route_hints(
             &mut config,
@@ -238,6 +309,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             .unwrap_or_default();
         let (endpoints, tailscales) = seq.next_element_seed(EndpointsSeed)?.unwrap_or_default();
         let route_input: RouteInput = seq.next_element()?.unwrap_or_default();
+        record_dropped_action_only_rules(&route_input.routing, self.diagnostics, &self.source);
         let dns = seq.next_element()?.unwrap_or_default();
         let subscriptions = seq.next_element()?.unwrap_or_default();
         let assets = seq.next_element()?.unwrap_or_default();
@@ -257,6 +329,9 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             inbounds,
             endpoints,
             http_clients: Vec::new(),
+            mcp: None,
+            services: Vec::new(),
+            certificate_providers: Vec::new(),
         };
         apply_log_and_route_hints(
             &mut config,
@@ -267,6 +342,36 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             route_input.default_interface,
         );
         Ok(config)
+    }
+}
+
+fn record_dropped_action_only_rules(
+    routing: &crate::routing::RoutingConfig,
+    diagnostics: &mut Vec<DetailedDiagnostic>,
+    source: &SourceRef,
+) {
+    for (index, action) in &routing.dropped_action_only_rules {
+        let message = match *action {
+            "sniff" => {
+                "route rule action 'sniff' is not implemented by honk-box; the rule is ignored"
+            }
+            "resolve" => {
+                "route rule action 'resolve' is not implemented by honk-box; the rule is ignored"
+            }
+            "hijack-dns" => {
+                "route rule action 'hijack-dns' is not implemented by honk-box; the rule is ignored"
+            }
+            _ => {
+                "route rule action 'route-options' is not implemented by honk-box; the rule is ignored"
+            }
+        };
+        diagnostics.push(DetailedDiagnostic::warning(
+            "ignored-action-only-rule",
+            source.clone(),
+            SettingPath::new("route").field("rules").index(*index),
+            crate::diagnostic::SafeValue::Redacted,
+            message,
+        ));
     }
 }
 
@@ -295,15 +400,16 @@ fn apply_log_and_route_hints(
     default_interface: Option<String>,
 ) {
     if let Some(log) = log {
-        if !explicit_log_level
-            && let Some(level) = log.level
-            && !log.disabled.unwrap_or(false)
-        {
-            config.global.log_level = match level.trim().to_ascii_lowercase().as_str() {
-                "warning" => "warn".to_owned(),
-                "fatal" | "panic" => "error".to_owned(),
-                other => other.to_owned(),
-            };
+        if !explicit_log_level {
+            if log.disabled.unwrap_or(false) {
+                config.global.log_level = "off".to_owned();
+            } else if let Some(level) = log.level {
+                config.global.log_level = match level.trim().to_ascii_lowercase().as_str() {
+                    "warning" => "warn".to_owned(),
+                    "fatal" | "panic" => "error".to_owned(),
+                    other => other.to_owned(),
+                };
+            }
         }
         if !explicit_log_file
             && let Some(output) = log.output
@@ -526,9 +632,12 @@ impl<'de> Visitor<'de> for EndpointsSeed {
     }
 }
 
-struct InboundsSeed;
+struct InboundsSeed<'a> {
+    diagnostics: &'a mut Vec<DetailedDiagnostic>,
+    source: SourceRef,
+}
 
-impl<'de> DeserializeSeed<'de> for InboundsSeed {
+impl<'de> DeserializeSeed<'de> for InboundsSeed<'_> {
     type Value = (
         Vec<crate::inbound::InboundConfig>,
         Option<crate::config::GlobalConfig>,
@@ -538,7 +647,7 @@ impl<'de> DeserializeSeed<'de> for InboundsSeed {
     }
 }
 
-impl<'de> Visitor<'de> for InboundsSeed {
+impl<'de> Visitor<'de> for InboundsSeed<'_> {
     type Value = (
         Vec<crate::inbound::InboundConfig>,
         Option<crate::config::GlobalConfig>,
@@ -549,12 +658,60 @@ impl<'de> Visitor<'de> for InboundsSeed {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut inbounds = Vec::new();
         let mut ebpf_global = None;
+        let mut index = 0usize;
         while let Some(item) = seq.next_element::<serde_json::Value>()? {
+            index += 1;
             let kind = item
                 .get("type")
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_ascii_lowercase());
             if kind.as_deref() == Some("ebpf") {
+                if let Some(obj) = item.as_object() {
+                    for removed in [
+                        "vpn_server_ip",
+                        "vpn_server_port",
+                        "vpn_server_l4proto",
+                        "vpn_interface_address",
+                    ] {
+                        if obj.contains_key(removed) {
+                            return Err(A::Error::custom(format!(
+                                "invalid ebpf inbound: '{removed}' was removed; use nested 'vpn_server_bypass' object"
+                            )));
+                        }
+                    }
+                    // sing-box ebpf capture settings have no honk-box
+                    // equivalent: the entry only carries global settings.
+                    for key in [
+                        "local",
+                        "shared",
+                        "cgroup_enabled",
+                        "cgroup_path",
+                        "data_plane",
+                        "include_uid",
+                        "exclude_uid",
+                        "include_package",
+                        "exclude_package",
+                    ] {
+                        if obj.contains_key(key) {
+                            self.diagnostics.push(DetailedDiagnostic::warning(
+                                "ignored-ebpf-inbound-field",
+                                self.source.clone(),
+                                SettingPath::new("inbounds").index(index).field(key),
+                                crate::diagnostic::SafeValue::Redacted,
+                                "sing-box ebpf inbound setting is not supported by honk-box; the ebpf entry only carries global settings and this key is ignored",
+                            ));
+                        }
+                    }
+                }
+                if ebpf_global.is_some() {
+                    self.diagnostics.push(DetailedDiagnostic::warning(
+                        "ignored-ebpf-inbound",
+                        self.source.clone(),
+                        SettingPath::new("inbounds").index(index),
+                        crate::diagnostic::SafeValue::Redacted,
+                        "multiple ebpf inbound entries: this entry replaces the earlier one",
+                    ));
+                }
                 let global = crate::config::GlobalConfig::deserialize(item)
                     .map_err(|e| A::Error::custom(format!("invalid ebpf inbound: {e}")))?;
                 ebpf_global = Some(global);
@@ -638,36 +795,148 @@ fn parse_duration_secs(raw: &str) -> u64 {
     if total == 0 { 86400 } else { total }
 }
 
-struct ServicesSeed;
+struct ServicesSeed<'a> {
+    diagnostics: &'a mut Vec<DetailedDiagnostic>,
+    source: SourceRef,
+}
 
-impl<'de> DeserializeSeed<'de> for ServicesSeed {
-    type Value = Option<crate::experimental::NativeApiConfig>;
+type ParsedServices = (
+    Option<crate::experimental::NativeApiConfig>,
+    Option<crate::experimental::McpServiceConfig>,
+    Vec<crate::experimental::SystemServiceConfig>,
+);
+
+impl<'de> DeserializeSeed<'de> for ServicesSeed<'_> {
+    type Value = ParsedServices;
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         deserializer.deserialize_seq(self)
     }
 }
 
-impl<'de> Visitor<'de> for ServicesSeed {
-    type Value = Option<crate::experimental::NativeApiConfig>;
+impl<'de> Visitor<'de> for ServicesSeed<'_> {
+    type Value = ParsedServices;
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("a services sequence")
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut native_api = None;
-        while let Some(item) = seq.next_element::<serde_json::Value>()? {
+        let mut mcp_service = None;
+        let mut system_services = Vec::new();
+        let mut index = 0usize;
+        while let Some(mut item) = seq.next_element::<serde_json::Value>()? {
+            index += 1;
             let kind = item
                 .get("type")
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_ascii_lowercase());
-            if matches!(kind.as_deref(), Some("api" | "native_api")) {
-                let mut api = crate::experimental::NativeApiConfig::deserialize(item)
-                    .map_err(|e| A::Error::custom(format!("invalid api service: {e}")))?;
-                api.enabled = true;
-                native_api = Some(api);
+            match kind.as_deref() {
+                Some("api" | "native_api") => {
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.remove("type");
+                        obj.remove("tag");
+                        normalize_api_listen(obj)
+                            .map_err(|e| A::Error::custom(format!("invalid api service: {e}")))?;
+                    }
+                    let explicit_enabled = item.get("enabled").is_some();
+                    let mut api = crate::experimental::NativeApiConfig::deserialize(item)
+                        .map_err(|e| A::Error::custom(format!("invalid api service: {e}")))?;
+                    if !explicit_enabled {
+                        api.enabled = true;
+                    }
+                    native_api = Some(api);
+                }
+                Some("mcp") => {
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.remove("type");
+                    }
+                    let explicit_enabled = item.get("enabled").is_some();
+                    let mut mcp = crate::experimental::McpServiceConfig::deserialize(item)
+                        .map_err(|e| A::Error::custom(format!("invalid mcp service: {e}")))?;
+                    if !explicit_enabled {
+                        mcp.enabled = true;
+                    }
+                    mcp_service = Some(mcp);
+                }
+                Some("oomkiller" | "oom_killer" | "ssmapi" | "ssm_api" | "derp" | "resolved") => {
+                    if let Some(obj) = item.as_object_mut() {
+                        let canonical = match kind.as_deref() {
+                            Some("oomkiller" | "oom_killer") => "oom_killer",
+                            Some("ssmapi" | "ssm_api") => "ssm_api",
+                            Some("derp") => "derp",
+                            Some("resolved") => "resolved",
+                            _ => unreachable!(),
+                        };
+                        obj.insert(
+                            "type".to_owned(),
+                            serde_json::Value::String(canonical.to_owned()),
+                        );
+                    }
+                    let svc = crate::experimental::SystemServiceConfig::deserialize(item)
+                        .map_err(|e| A::Error::custom(format!("invalid system service: {e}")))?;
+                    system_services.push(svc);
+                }
+                _ => {
+                    self.diagnostics.push(DetailedDiagnostic::warning(
+                        "unknown-service-type",
+                        self.source.clone(),
+                        SettingPath::new("services").index(index),
+                        crate::diagnostic::SafeValue::Redacted,
+                        "unknown service type is ignored; the entry has no effect",
+                    ));
+                }
             }
         }
-        Ok(native_api)
+        Ok((native_api, mcp_service, system_services))
     }
+}
+
+/// Accept the sing-box `listen` + `listen_port` split form in a
+/// `services` api entry and normalize it to the combined `ip:port`
+/// string `NativeApiConfig` stores, mirroring inbound `resolve_listen`.
+fn normalize_api_listen(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    let Some(raw_port) = obj.remove("listen_port") else {
+        return Ok(());
+    };
+    let port = raw_port
+        .as_u64()
+        .filter(|port| (1..=65535).contains(port))
+        .ok_or_else(|| "listen_port must be an integer in 1..=65535".to_owned())?
+        as u16;
+    match obj.get("listen") {
+        None => {
+            obj.insert(
+                "listen".to_owned(),
+                serde_json::Value::String(format!("127.0.0.1:{port}")),
+            );
+        }
+        Some(serde_json::Value::String(listen)) => {
+            let listen = listen.trim();
+            if listen.is_empty() {
+                obj.insert(
+                    "listen".to_owned(),
+                    serde_json::Value::String(format!("127.0.0.1:{port}")),
+                );
+            } else if let Ok(addr) = listen.parse::<std::net::SocketAddr>() {
+                if addr.port() != port {
+                    return Err(format!(
+                        "listen port {} conflicts with listen_port {port}",
+                        addr.port()
+                    ));
+                }
+            } else {
+                let merged = if listen.contains(':') && !listen.starts_with('[') {
+                    format!("[{listen}]:{port}")
+                } else {
+                    format!("{listen}:{port}")
+                };
+                obj.insert("listen".to_owned(), serde_json::Value::String(merged));
+            }
+        }
+        Some(_) => return Err("listen must be a string".to_owned()),
+    }
+    Ok(())
 }
 
 impl<'de> Deserialize<'de> for Config {

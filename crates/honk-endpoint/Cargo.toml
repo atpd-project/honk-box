@@ -13,7 +13,6 @@ path = "src/lib.rs"
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true
-honk-inbound = { workspace = true, default-features = false }
 honk-netstack = { workspace = true, features = ["sharded"] }
 honk-outbound.workspace = true
 honk-tailscale.workspace = true
@@ -26,3 +25,6 @@ parking_lot.workspace = true
 quinn.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+[lints]
+workspace = true

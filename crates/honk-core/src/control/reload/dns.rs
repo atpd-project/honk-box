@@ -124,7 +124,7 @@ impl ControlPlane {
         dns_upstream_pool.set_runtime_generation(runtime_generation)?;
         #[cfg(feature = "tailscale")]
         if let Some(manager) = self.tailscale_manager() {
-            dns_upstream_pool.sync_tailscale_manager(manager);
+            dns_upstream_pool.sync_tailscale_handles(|host| manager.get(host));
         }
         let fakeip_store = match &config.dns.fakeip {
             Some(fakeip_cfg) => {
@@ -133,7 +133,9 @@ impl ControlPlane {
                     Some(existing) if existing.config() == fakeip_cfg => Some(existing),
                     _ => Some(crate::dns::fakeip::FakeIpStore::open(
                         fakeip_cfg.clone(),
-                        self.cache_db.clone(),
+                        self.cache_db
+                            .as_ref()
+                            .map(|db| Arc::clone(db) as Arc<dyn honk_adapter::DnsCacheStore>),
                     )),
                 }
             }

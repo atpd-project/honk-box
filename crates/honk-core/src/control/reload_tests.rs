@@ -1252,18 +1252,13 @@ fn source_update(content: &str) -> crate::configuration::SourceUpdate {
 #[tokio::test]
 async fn native_generation_is_reloading_until_the_activation_returns() {
     let mut cp = test_cp().await;
-    let native = Arc::new(crate::native_api::observation::NativeObservation::new(
-        &Config::default(),
-    ));
-    cp.native = Some(Arc::clone(&native.core));
-    cp.native_owner = Some(Arc::clone(&native) as _);
+    let core = crate::observe::Observation::for_test(&Config::default());
+    cp.native = Some(Arc::clone(&core));
+    cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
     let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (observer, witness) = (Arc::clone(&native), Arc::clone(&seen));
+    let (observer, witness) = (Arc::clone(&core), Arc::clone(&seen));
     let _hook_guard = cp.set_pre_dns_publication_hook(move |_| {
-        witness.store(
-            observer.core.reloading(),
-            std::sync::atomic::Ordering::SeqCst,
-        );
+        witness.store(observer.reloading(), std::sync::atomic::Ordering::SeqCst);
     });
     assert!(
         cp.apply_runtime_config(
@@ -1275,9 +1270,9 @@ async fn native_generation_is_reloading_until_the_activation_returns() {
         .accepted()
     );
     assert!(seen.load(std::sync::atomic::Ordering::SeqCst));
-    assert!(!native.core.reloading());
+    assert!(!core.reloading());
     let generation = cp.diagnostics.read().generation;
-    assert!(native.core.activated_at(generation).is_some());
+    assert!(core.activated_at(generation).is_some());
 }
 
 #[cfg(feature = "native-api")]
@@ -1306,25 +1301,18 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
     )));
     cp.start_datapath_flags_coordinator().unwrap();
     cp.initialize_datapath_flags(false, false).await.unwrap();
-    let native = Arc::new(crate::native_api::observation::NativeObservation::new(
-        &config,
-    ));
-    cp.native = Some(Arc::clone(&native.core));
-    cp.native_owner = Some(Arc::clone(&native) as _);
-    native.attach_for_test();
-    cp.configuration = Some(Arc::clone(&native.configuration.sources));
+    let core = crate::observe::Observation::for_test(&config);
+    cp.native = Some(Arc::clone(&core));
+    cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
+    cp.configuration = Some(Arc::clone(&core.sources));
     let sources = source_update(
         r#"{"outbounds":[{"tag":"selected","type":"selector","outbounds":["peer"]}],"route":{"final":"direct"}}"#,
     );
-    native
-        .configuration
-        .sources
-        .accept(native.configuration.sources.prepare_accept(&sources), 0);
-    native
-        .configuration
-        .sources
+    core.sources
+        .accept(core.sources.prepare_accept(&sources), 0);
+    core.sources
         .generation_committed(&crate::observe::catalog::revision_for(&config), 0);
-    let expected = native.configuration.sources.revision().unwrap();
+    let expected = core.sources.revision().unwrap();
     let mut candidate = config.clone();
     candidate.groups[0].default = Some(first.name.clone());
     let mut authorizations =
@@ -1343,8 +1331,8 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
         .unwrap()
         .accepted()
     );
-    let before = native.configuration.snapshot().unwrap();
-    assert_ne!(before["revision"], expected);
+    let before_revision = core.sources.revision().unwrap();
+    assert_ne!(before_revision, expected);
     let (result, applied) = tokio::sync::oneshot::channel();
     assert!(
         cp.dispatch_control_command(
@@ -1364,7 +1352,7 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
         .await
     );
     assert_eq!(applied.await.unwrap().outcome, ReloadOutcome::Rejected);
-    assert_eq!(native.configuration.snapshot().unwrap(), before);
+    assert_eq!(core.sources.revision().unwrap(), before_revision);
     let current = cp.config.read().await;
     assert_eq!(current.groups[0].default, None);
     assert!(current.nodes.iter().any(|node| node.id == replacement.id));
@@ -1376,13 +1364,17 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
 async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
     let mut cp = test_cp().await;
     let config = cp.config.read().await.as_ref().clone();
-    let native = Arc::new(crate::native_api::observation::NativeObservation::new(
-        &config,
-    ));
-    cp.native = Some(Arc::clone(&native.core));
-    cp.native_owner = Some(Arc::clone(&native) as _);
-    native.attach_for_test();
-    cp.configuration = Some(Arc::clone(&native.configuration.sources));
+    let core = crate::observe::Observation::for_test(&config);
+    cp.native = Some(Arc::clone(&core));
+    cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
+    cp.configuration = Some(Arc::clone(&core.sources));
+    let snapshot_sources = || {
+        core.sources
+            .accepted
+            .read()
+            .as_ref()
+            .map(|a| (a.hashes.clone(), a.revision.clone(), a.generation))
+    };
     let mut authorizations = crate::subscription::SubscriptionAuthorizations::new(&[]).unwrap();
     let initial = source_update(r#"{"route":{"final":"direct"}}"#);
     let first = cp
@@ -1397,7 +1389,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
         .await
         .unwrap();
     let generation = first.generation().unwrap();
-    let before = native.configuration.snapshot().unwrap();
+    let before = snapshot_sources().unwrap();
     let changed = source_update(r#"{"_note":"updated comment","route":{"final":"direct"}}"#);
 
     assert_eq!(
@@ -1413,15 +1405,12 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
         .unwrap(),
         ReloadOutcome::Noop { generation },
     );
-    let accepted = native.configuration.snapshot().unwrap();
+    let accepted = snapshot_sources().unwrap();
     let hash = crate::configuration::digest(changed.sources[0].content.as_bytes());
-    assert_eq!(accepted["sources"][0]["content_sha256"], hash);
-    assert_ne!(
-        accepted["sources"][0]["content_sha256"],
-        before["sources"][0]["content_sha256"]
-    );
-    assert_ne!(accepted["revision"], before["revision"]);
-    assert_eq!(accepted["generation_id"], before["generation_id"]);
+    assert_eq!(accepted.0[0], hash);
+    assert_ne!(accepted.0[0], before.0[0]);
+    assert_ne!(accepted.1, before.1);
+    assert_eq!(accepted.2, before.2);
 
     let mut restart_required = config.clone();
     restart_required.global.tproxy_port += 1;
@@ -1438,7 +1427,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
         .unwrap(),
         ReloadOutcome::Rejected,
     );
-    assert_eq!(native.configuration.snapshot().unwrap(), accepted);
+    assert_eq!(snapshot_sources().unwrap(), accepted);
 
     let provider = uuid::Uuid::new_v4();
     cp.merge_subscription_nodes(
@@ -1452,8 +1441,8 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
         Vec::new(),
     )
     .await;
-    let derived = native.configuration.snapshot().unwrap();
-    assert_eq!(derived["sources"], accepted["sources"]);
+    let derived = snapshot_sources().unwrap();
+    assert_eq!(derived.0, accepted.0);
     assert!(
         cp.dns_controller
             .runtime_provider()
@@ -1475,10 +1464,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
         .await
         .unwrap();
     assert!(matches!(outcome, ReloadOutcome::Committed { .. }));
-    assert_eq!(
-        native.configuration.snapshot().unwrap()["sources"],
-        accepted["sources"]
-    );
+    assert_eq!(snapshot_sources().unwrap().0, accepted.0);
     drop(_reload);
 
     let programmatic = cp.config.read().await.as_ref().clone();
@@ -1486,7 +1472,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
         cp.reload_runtime_config(programmatic, Default::default())
             .await
     );
-    assert!(native.configuration.snapshot().is_none());
+    assert!(snapshot_sources().is_none());
 }
 
 #[cfg(feature = "native-api")]
@@ -1499,35 +1485,19 @@ async fn first_subscription_publication_invalidates_source_revision() {
         ..Default::default()
     });
     assert!(cp.reload_runtime_config(config, Default::default()).await);
-    let mut config = cp.config.read().await.as_ref().clone();
-    let native = Arc::new(crate::native_api::observation::NativeObservation::new(
-        &config,
-    ));
-    cp.native = Some(Arc::clone(&native.core));
-    cp.native_owner = Some(Arc::clone(&native) as _);
-    native.attach_for_test();
-    cp.configuration = Some(Arc::clone(&native.configuration.sources));
-    let mut subscriptions =
-        crate::subscription::SubscriptionSupervisor::prepare(&mut config, None, Vec::new())
-            .await
-            .unwrap();
-    subscriptions.start(cp.command_sender());
+    let config = cp.config.read().await.as_ref().clone();
+    let obs = crate::observe::Observation::for_test(&config);
+    cp.attach_observation(
+        Arc::clone(&obs),
+        crate::observe::TestOwner::for_observation(&obs),
+    );
+    let sources = Arc::new(crate::configuration::AcceptedSources::default());
     let initial = source_update(r#"{"route":{"final":"direct"}}"#);
-    let owner = native
-        .configuration
-        .start(
-            crate::native_api::store::SourceStore::File(initial.sources[0].path.clone().into()),
-            Some(initial),
-            honk_config::paths::data_dir().to_path_buf(),
-            cp.config_handle(),
-            cp.log_files(),
-            cp.startup_downgrades(),
-            cp.diagnostics_handle(),
-            cp.command_sender(),
-            subscriptions.handle(),
-        )
-        .await;
-    let before = native.configuration.snapshot().unwrap();
+    let prepared = sources.prepare_accept(&initial);
+    assert!(sources.accept(prepared, 1));
+    sources.generation_committed("initial-key", 1);
+    cp.configuration = Some(Arc::clone(&sources));
+    let before = sources.accepted.read().clone().unwrap();
     let provider = uuid::Uuid::new_v4();
     let node = canonical_socks5("first-derived-member", "127.0.0.1", 1080, Some(provider));
     let node_id = node.id;
@@ -1541,12 +1511,10 @@ async fn first_subscription_publication_invalidates_source_revision() {
             .iter()
             .any(|group| group.name == "observed" && group.nodes.contains(&node_id))
     );
-    let after = native.configuration.snapshot().unwrap();
-    assert_eq!(after["sources"], before["sources"]);
-    assert_ne!(after["revision"], before["revision"]);
-    assert_ne!(after["generation_id"], before["generation_id"]);
-    owner.shutdown().await;
-    subscriptions.shutdown().await.unwrap();
+    let after = sources.accepted.read().clone().unwrap();
+    assert_eq!(after.hashes, before.hashes);
+    assert_ne!(after.revision, before.revision);
+    assert_ne!(after.generation, before.generation);
 }
 
 fn score_reload_context() -> honk_outbound::group::ScoreSelectionContext {
@@ -1786,17 +1754,14 @@ async fn failed_reload_keeps_old_score_authority() {
 async fn post_publication_datapath_failure_is_committed_degraded() {
     let cp = test_cp_with_nfq(true).await;
     #[cfg(feature = "native-api")]
-    let (cp, native) = {
+    let (cp, core) = {
         let mut cp = cp;
         let config = cp.config.read().await.as_ref().clone();
-        let native = Arc::new(crate::native_api::observation::NativeObservation::new(
-            &config,
-        ));
-        cp.native = Some(Arc::clone(&native.core));
-        cp.native_owner = Some(Arc::clone(&native) as _);
-        native.attach_for_test();
-        cp.configuration = Some(Arc::clone(&native.core.sources));
-        (cp, native)
+        let core = crate::observe::Observation::for_test(&config);
+        cp.native = Some(Arc::clone(&core));
+        cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
+        cp.configuration = Some(Arc::clone(&core.sources));
+        (cp, core)
     };
     let first_revision = 1;
     assert!(
@@ -1841,17 +1806,13 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
     assert_ne!(provider.current_generation(), before_dns);
     #[cfg(feature = "native-api")]
     {
-        let snapshot = native.configuration.snapshot().unwrap();
+        let accepted = core.sources.accepted.read();
+        let accepted = accepted.as_ref().unwrap();
         assert_eq!(
-            snapshot["sources"][0]["content_sha256"],
+            accepted.hashes[0],
             crate::configuration::digest(sources.sources[0].content.as_bytes())
         );
-        assert!(
-            snapshot["generation_id"]
-                .as_str()
-                .unwrap()
-                .ends_with(&format!(":{}", before_dns.get() + 1))
-        );
+        assert_eq!(accepted.generation, before_dns.get() + 1);
     }
     assert_eq!(
         cp.config.read().await.routing.rules[0].name,
@@ -2909,16 +2870,14 @@ async fn reordered_groups_interrupt_only_their_captured_tcp_owner_without_native
 #[tokio::test(start_paused = true)]
 async fn native_dns_selection_keeps_catalog_ownership_across_reload_and_rejection() {
     async fn observed_selection(
-        native: &crate::native_api::observation::NativeObservation,
+        obs: &crate::observe::Observation,
         lease: &crate::dns::runtime::RuntimeLease,
         config: &Config,
         manager: &GroupManager,
         active_generation: u64,
     ) -> (u64, String) {
         let flow = Arc::new(
-            native
-                .core
-                .flows
+            obs.flows
                 .begin(
                     crate::observe::vocab::Network::Tcp,
                     "127.0.0.1:31000".parse().unwrap(),
@@ -2931,7 +2890,7 @@ async fn native_dns_selection_keeps_catalog_ownership_across_reload_and_rejectio
             .unwrap();
         observer
             .scope(crate::observe::flows::dns::scope_api(
-                Arc::downgrade(&native.dns.recorder),
+                Arc::downgrade(&obs.dns),
                 lease.run(std::pin::pin!(async {
                     let observer = honk_outbound::runtime::flow_observation::current().unwrap();
                     let plan = observer.sync_scope(|| {
@@ -2974,13 +2933,16 @@ async fn native_dns_selection_keeps_catalog_ownership_across_reload_and_rejectio
         ..Default::default()
     });
     let mut cp = control_plane(config.clone());
-    let native = crate::native_api::observation::NativeObservation::attach(&mut cp).await;
-    let native = &*native;
-    native.attach_for_test();
+    let obs = crate::observe::Observation::for_test(&config);
+    cp.attach_observation(
+        Arc::clone(&obs),
+        crate::observe::TestOwner::for_observation(&obs),
+    );
+    let native = &*obs;
     let provider = cp.dns_controller.runtime_provider();
     let old_lease = provider.try_acquire().unwrap();
     let old_manager = cp.group_manager.read().clone();
-    let old_id = native.core.catalog.snapshot().groups["catalog-root"].clone();
+    let old_id = native.catalog.snapshot().groups["catalog-root"].clone();
     assert_eq!(
         observed_selection(native, &old_lease, &config, &old_manager, 0).await,
         (0, old_id.clone()),
@@ -3015,7 +2977,7 @@ async fn native_dns_selection_keeps_catalog_ownership_across_reload_and_rejectio
     let active_generation = provider.current_generation().get();
     let current_lease = provider.try_acquire().unwrap();
     let current_manager = cp.group_manager.read().clone();
-    let current_id = native.core.catalog.snapshot().groups["catalog-root"].clone();
+    let current_id = native.catalog.snapshot().groups["catalog-root"].clone();
     assert_ne!(current_id, old_id);
     assert_eq!(
         observed_selection(native, &old_lease, &config, &old_manager, active_generation).await,
@@ -4794,7 +4756,13 @@ async fn a_trace_dictionary_over_its_bound_turns_kernel_tracing_off() {
 
     assert!(!tracing(&plane(native_config(80))), "startup");
     let mut cp = plane(native_config(1));
-    let _native = crate::native_api::observation::NativeObservation::attach(&mut cp).await;
+    let cfg = Arc::clone(&*cp.config.read().await);
+    let core = crate::observe::Observation::for_test(&cfg);
+    cp.attach_observation(
+        Arc::clone(&core),
+        crate::observe::TestOwner::for_observation(&core),
+    )
+    .await;
     assert!(tracing(&cp));
     cp.set_mode_state(Arc::new(parking_lot::RwLock::new(
         crate::mode::ModeState::new("Rule", "Proxy"),

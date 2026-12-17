@@ -11,6 +11,7 @@ default = ["server-inbounds"]
 server-inbounds = []
 
 [dependencies]
+honk-adapter.workspace = true
 honk-config.workspace = true
 honk-outbound.workspace = true
 honk-tun.workspace = true
@@ -34,6 +35,8 @@ quinn.workspace = true
 rand.workspace = true
 sha1.workspace = true
 sha2.workspace = true
+sha3.workspace = true
+shake.workspace = true
 socket2.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
