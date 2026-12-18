@@ -17,15 +17,12 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
     let data_dir = directory.path().join("data");
     let source = |cidr: &str| {
         serde_json::to_string_pretty(&serde_json::json!({
-            "global": {
-                "data_dir": data_dir.display().to_string(),
+            "inbounds": [{
+                "type": "ebpf",
+                "tag": "ebpf-in",
                 "tproxy_port": port,
-                "nfqueue_enable": false,
-                "store_subscribe": false,
-                "tcp_check_url": ["http://127.0.0.1:1/"],
-                "udp_check_dns": ["127.0.0.1:53"],
-                "preconnect_node_count": 0
-            },
+                "nfqueue_enable": false
+            }],
             "outbounds": [
                 {
                     "tag": "loopback",
@@ -42,6 +39,13 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
                 "final": "direct"
             },
             "experimental": {
+                "runtime": {
+                    "data_dir": data_dir.display().to_string(),
+                    "store_subscribe": false,
+                    "tcp_check_url": ["http://127.0.0.1:1/"],
+                    "udp_check_dns": ["127.0.0.1:53"],
+                    "preconnect_node_count": 0
+                },
                 "native_api": {
                     "probe_allowed_cidrs": [cidr],
                     "probe_allowed_ports": ["1080"]

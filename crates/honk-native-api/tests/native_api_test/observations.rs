@@ -282,8 +282,8 @@ async fn native_catalog_masks_listener_secrets_without_changing_membership_or_cu
     let app = TestApp::new(|config| {
         config.experimental.clash_api.secret = CLASH_SECRET.into();
         config.subscriptions.push(subscription.clone());
-        config.nodes.extend(nodes.clone());
-        config.groups = vec![
+        config.extend_nodes(nodes.clone());
+        config.set_groups(vec![
             Group {
                 name: parent_name.clone(),
                 groups: vec![child_name.clone()],
@@ -299,7 +299,7 @@ async fn native_catalog_masks_listener_secrets_without_changing_membership_or_cu
                 final_outbound: Some(nodes[0].name.clone()),
                 ..Default::default()
             },
-        ];
+        ]);
     })
     .await;
     let stats = app.control.stats_handle();
@@ -547,7 +547,7 @@ async fn native_sse_heartbeat_survives_connection_lifetime_and_shutdown_releases
             .expect("healthy SSE closed");
         assert!(std::str::from_utf8(&chunk).unwrap().contains(": heartbeat"));
     }
-    let weak = app.state.clone();
+    let weak = std::sync::Weak::clone(&app.state);
     app.shutdown().await;
     let ended = timeout(IO_TIMEOUT, response.chunk()).await.unwrap();
     assert!(matches!(ended, Ok(None) | Err(_)));

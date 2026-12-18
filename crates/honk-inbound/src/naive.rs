@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 
 use base64::Engine as _;
 use bytes::{Buf, Bytes};
-use honk_config::inbound::InboundConfig;
+use honk_config::inbound::NaiveInboundConfig;
 use honk_outbound::proxy::naive::{NaivePaddingStream, PaddingType, generate_padding_header};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::task::JoinHandle;
@@ -17,7 +17,7 @@ use tracing::debug;
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
 pub async fn spawn(
-    cfg: InboundConfig,
+    cfg: NaiveInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
@@ -34,9 +34,9 @@ pub async fn spawn(
     if auth_headers.is_empty() {
         anyhow::bail!("naive inbound requires at least one user");
     }
-    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_inbound_config(&cfg, "naive")?;
+    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_tls_config(cfg.tls.as_ref(), "naive")?;
     let listener = crate::bind_tcp_listener(listen).await?;
-    let name = cfg.name.clone();
+    let name = cfg.tag.clone();
 
     Ok(tokio::spawn(async move {
         loop {
@@ -53,7 +53,7 @@ pub async fn spawn(
             let router = Arc::clone(&router);
             let name = name.clone();
             tokio::spawn(async move {
-                let carrier: Box<dyn honk_outbound::proxy::AsyncReadWrite> = match tls_acceptor {
+                let carrier: Box<dyn honk_adapter::AsyncReadWrite> = match tls_acceptor {
                     Some(acceptor) => match acceptor.accept(stream).await {
                         Ok(Some(crate::tls::AcceptedTlsStream::Standard(s))) => Box::new(s),
                         Ok(Some(crate::tls::AcceptedTlsStream::Reality(s))) => Box::new(s),
@@ -331,7 +331,7 @@ mod tests {
             &self,
             _meta: &InboundMeta,
             _target: &TargetAddr,
-        ) -> io::Result<Box<dyn honk_outbound::proxy::AsyncReadWrite>> {
+        ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
             let (client, mut server) = tokio::io::duplex(8192);
             tokio::spawn(async move {
                 let mut buf = [0u8; 1024];
@@ -351,7 +351,7 @@ mod tests {
             &self,
             _meta: &InboundMeta,
             _target: &TargetAddr,
-        ) -> io::Result<Arc<dyn honk_outbound::proxy::PacketTransport>> {
+        ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
             Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
         }
     }

@@ -52,7 +52,7 @@ fn source_tree() -> (tempfile::TempDir, PathBuf, LoadedConfig) {
         &entry,
         serde_json::to_string_pretty(&json!({
             "include": ["auth.json"],
-            "global": {"nfqueue_enable": false},
+            "inbounds": [{"type": "ebpf", "tag": "ebpf-in", "nfqueue_enable": false}],
             "route": {"final": "direct"}
         }))
         .unwrap(),
@@ -90,7 +90,6 @@ fn source_and_management_admission_agree_when_the_receiver_is_closed() {
     let update = SourceUpdate {
         sources: loaded.sources,
         dependencies: vec![],
-        geo_sources: None,
     };
     service
         .sources
@@ -115,7 +114,6 @@ fn candidate_secret_refusals_precede_listener_settings_changes() {
     let update = SourceUpdate {
         sources: loaded.sources.clone(),
         dependencies: vec![],
-        geo_sources: None,
     };
     owner
         .configuration
@@ -192,7 +190,7 @@ fn db_import_secret_copy_keeps_its_status_details_and_reason() {
     let state = directory.path().join("state");
     std::fs::create_dir(&state).unwrap();
     let mut main: Value = serde_json::from_str(&std::fs::read_to_string(&entry).unwrap()).unwrap();
-    main["global"]["data_dir"] = json!(state.display().to_string());
+    main["experimental"] = json!({"runtime": {"data_dir": state.display().to_string()}});
     std::fs::write(&entry, serde_json::to_string_pretty(&main).unwrap()).unwrap();
     let mut startup =
         super::super::super::store::DatabaseStartup::open(&entry, &state, &mut Vec::new()).unwrap();
@@ -233,7 +231,7 @@ fn details_that_fit_keep_their_warnings() {
         {"level": "warning", "code": "legacy-config-warning"},
         {"level": "error", "code": "invalid-structured-config"}
     ]);
-    let mut details = json!({"diagnostics": rows.clone()});
+    let mut details = json!({"diagnostics": &rows});
     keep_error_rows_when_details_overflow(Some(&mut details));
     assert_eq!(details["diagnostics"], rows);
 }

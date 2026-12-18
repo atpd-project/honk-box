@@ -1,15 +1,7 @@
 use std::io;
 use std::sync::Arc;
 
-/// A proxy's explicit failure to open the requested target, not its carrier.
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct TargetFailure(#[source] pub anyhow::Error);
-
-/// A failure of the shared proxy carrier or its protocol, not one target.
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct NodeFailure(#[source] pub anyhow::Error);
+pub use honk_transport::error::{NodeFailure, TargetFailure};
 
 /// A routed dial failure with the location it surfaced at. A locator can
 /// refer to a target refusal or a path failure as well as a node failure.
@@ -135,11 +127,7 @@ impl HopIoFailure {
     }
 }
 
-/// A protocol or transport whose handshake cannot run over a stream tunneled
-/// through an earlier hop.
-#[derive(Debug, thiserror::Error, Clone, Copy, PartialEq, Eq)]
-#[error("{0} cannot run over a tunneled stream")]
-pub struct TunnelUnsupported(pub &'static str);
+pub use honk_adapter::{FrameInterrupted, PacketRejection, TunnelUnsupported};
 
 /// Local capability failure. Other candidates can still be tried.
 #[derive(Debug, thiserror::Error)]
@@ -178,7 +166,7 @@ fn find_cause<'a, T: std::error::Error + 'static>(
 }
 
 /// The innermost shared fan-out carrying this cause, independent of its scope.
-pub(crate) fn shared_failure_cause<'a>(
+pub fn shared_failure_cause<'a>(
     error: &'a (dyn std::error::Error + 'static),
 ) -> Option<&'a crate::SharedError> {
     std::iter::successors(Some(error), |&error| next_cause(error))
@@ -196,7 +184,7 @@ fn is_local_dial_rejection(error: &(dyn std::error::Error + 'static)) -> bool {
 /// Carrier provenance, with the episode of the innermost fanned-out failure delivering it.
 /// Recipients of one fanned-out failure must not report separate node failures, while
 /// independently constructed failures stay separate however they settle.
-pub(crate) fn node_failure_cause<'a>(
+pub fn node_failure_cause<'a>(
     mut error: &'a (dyn std::error::Error + 'static),
 ) -> Option<Option<&'a crate::SharedError>> {
     let mut episode = None;
@@ -226,9 +214,7 @@ pub(crate) fn node_failure_cause<'a>(
     }
 }
 
-pub(crate) fn node_failure_episode(
-    error: &(dyn std::error::Error + 'static),
-) -> Option<Option<u64>> {
+pub fn node_failure_episode(error: &(dyn std::error::Error + 'static)) -> Option<Option<u64>> {
     node_failure_cause(error).map(|cause| cause.and_then(crate::SharedError::episode))
 }
 
@@ -252,7 +238,7 @@ pub fn target_failure(error: &anyhow::Error) -> bool {
     is_target_failure(error.as_ref())
 }
 
-pub(crate) fn io_target_failure(error: &std::io::Error) -> bool {
+pub fn io_target_failure(error: &std::io::Error) -> bool {
     is_target_failure(error)
 }
 
@@ -319,7 +305,7 @@ pub(crate) fn io_node_failure(error: &std::io::Error) -> bool {
 }
 
 /// Recover an owned copy of a shareable typed cause from borrowed I/O.
-pub(crate) fn retain_typed_io_error(error: &io::Error) -> Option<io::Error> {
+pub fn retain_typed_io_error(error: &io::Error) -> Option<io::Error> {
     let kind = error.kind();
     let mut source: &(dyn std::error::Error + 'static) = error;
     loop {
@@ -368,29 +354,6 @@ pub(crate) fn quic_carrier_error(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
-pub(crate) fn quic_carrier_io_error(error: std::io::Error) -> std::io::Error {
-    if !io_node_failure(&error) && find_cause::<quinn::ConnectionError>(&error).is_some() {
-        std::io::Error::new(error.kind(), NodeFailure(error.into()))
-    } else {
-        error
-    }
-}
-
-pub use honk_adapter::PacketRejection;
-
-/// A frame write on a stream shared by every destination of a source was
-/// cancelled or failed partway, so the stream holds a partial frame and no
-/// further frame may follow it.
-#[derive(Debug, thiserror::Error, Clone, Copy, PartialEq, Eq)]
-#[error("shared stream frame write was interrupted")]
-pub struct FrameInterrupted;
-
-impl From<FrameInterrupted> for std::io::Error {
-    fn from(interrupted: FrameInterrupted) -> Self {
-        Self::new(std::io::ErrorKind::BrokenPipe, interrupted)
-    }
-}
-
 /// Whether an I/O error reports a stream already torn by an earlier frame.
 pub fn is_frame_interrupted(error: &std::io::Error) -> bool {
     find_cause::<FrameInterrupted>(error).is_some()
@@ -407,29 +370,14 @@ pub fn packet_rejection(error: &anyhow::Error) -> Option<PacketRejection> {
 }
 
 /// Recover a typed packet rejection retained inside an I/O error chain.
-pub(crate) fn io_packet_rejection(error: &std::io::Error) -> Option<PacketRejection> {
+pub fn io_packet_rejection(error: &std::io::Error) -> Option<PacketRejection> {
     find_cause::<PacketRejection>(error).copied()
 }
-
-#[cfg(unix)]
-const EMSGSIZE_OS_CODE: i32 = libc::EMSGSIZE;
-#[cfg(windows)]
-const EMSGSIZE_OS_CODE: i32 = 10040; // WSAEMSGSIZE
 
 #[cfg(unix)]
 const ENOBUFS_OS_CODE: i32 = libc::ENOBUFS;
 #[cfg(windows)]
 const ENOBUFS_OS_CODE: i32 = 10055; // WSAENOBUFS
-
-/// A datagram the native UDP send refuses as too large is a local size refusal
-/// that must not end a shared association or demote the node.
-pub(crate) fn send_size_refusal(error: std::io::Error) -> std::io::Error {
-    if error.raw_os_error() == Some(EMSGSIZE_OS_CODE) {
-        PacketRejection::InvalidSize.into()
-    } else {
-        error
-    }
-}
 
 /// Coarse classification for packet-send failures shared with the control plane.
 ///

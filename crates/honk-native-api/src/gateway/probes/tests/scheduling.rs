@@ -102,7 +102,7 @@ async fn deadline_drains_started_socket_and_keeps_unstarted_rows_neutral() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut config = Config::default();
-    config.global.tcp_check_url = vec![format!("http://{address}/check")];
+    config.runtime_mut().tcp_check_url = vec![format!("http://{address}/check")];
 
     let state = state(config).await;
     let input = request(
@@ -154,10 +154,10 @@ async fn four_active_jobs_bound_wire_work_and_fifth_request_is_answered_as_queue
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut config = Config::default();
-    config.global.tcp_check_url = vec![format!("http://{address}/check")];
+    config.runtime_mut().tcp_check_url = vec![format!("http://{address}/check")];
 
     for index in 0..5 {
-        config.groups.push(serde_json::from_value(json!({"tag":format!("group-{index}"),"nodes":[honk_config::config::DIRECT_NODE_ID]})).unwrap());
+        config.push_group(serde_json::from_value(json!({"tag":format!("group-{index}"),"nodes":[honk_config::config::DIRECT_NODE_ID]})).unwrap());
     }
     let state = state(config).await;
     let identity = state.observation.core.catalog.snapshot();
@@ -283,12 +283,10 @@ async fn group_plan(members: &[Node]) -> (Arc<NativeState>, PreparedPlan) {
     let hosts = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(hosts.path(), "authority.example 1.1.1.1\n").unwrap();
     config.dns.hosts = vec![hosts.path().to_string_lossy().into_owned()];
-    config.nodes.extend(members.iter().cloned());
+    config.extend_nodes(members.iter().cloned());
     let ids: Vec<_> = members.iter().map(|node| node.id).collect();
-    config
-        .groups
-        .push(serde_json::from_value(json!({"tag":"members","nodes":ids})).unwrap());
-    config.global.tcp_check_url = vec!["http://authority.example:8443/check".into()];
+    config.push_group(serde_json::from_value(json!({"tag":"members","nodes":ids})).unwrap());
+    config.runtime_mut().tcp_check_url = vec!["http://authority.example:8443/check".into()];
     let state = state(config).await;
     let identity = state.observation.core.catalog.snapshot();
     let input = request(
@@ -337,7 +335,7 @@ async fn a_slow_member_does_not_starve_later_members_of_the_deadline() {
 #[tokio::test]
 async fn members_beyond_the_concurrency_bound_still_report_deadline_or_cancelled() {
     let mut members = Vec::new();
-    for _ in 0..honk_outbound::urltest::URLTEST_MAX_CONCURRENT {
+    for _ in 0..honk_group::urltest::URLTEST_MAX_CONCURRENT {
         members.push(socks_member(true).await);
     }
     members.push(socks_member(false).await);

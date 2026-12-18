@@ -1,8 +1,10 @@
 mod diagnostics;
 mod overlong;
 mod seed;
+mod strict;
 pub use seed::ConfigSeed;
 use seed::RawConfigSeed;
+pub use strict::unknown_sing_box_keys;
 
 use crate::diagnostic::{
     DetailedDiagnostic, DiagnosticSources, SettingPath, SourceRef, finish_attempt,
@@ -15,8 +17,11 @@ use serde_path_to_error::{Deserializer as PathDeserializer, Segment, Track};
 
 use crate::ConfigDiagnostic;
 use crate::dns::DnsConfig;
-use crate::experimental::ExperimentalConfig;
+use crate::experimental::{ExperimentalConfig, ExperimentalRuntimeConfig};
 use crate::group::Group;
+pub use crate::inbound::{
+    DEFAULT_TPROXY_MARK, EbpfInboundConfig, VpnServerBypass, VpnServerBypassConfig,
+};
 use crate::node::Node;
 use crate::routing::RoutingConfig;
 use crate::subscription::Subscription;
@@ -48,530 +53,150 @@ pub struct HttpClientConfig {
     pub idle_timeout_ms: Option<u64>,
 }
 
+/// Operational logging and DNS syslog audit configuration (`log` section).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LogConfig {
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub disabled: bool,
+    #[serde(
+        default = "default_log_level",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub level: String,
+    /// Optional append-only operational log file. Relative paths resolve below
+    /// [`ExperimentalRuntimeConfig::data_dir`]; empty keeps file logging disabled.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output: String,
+    #[serde(
+        default = "crate::types::default_true",
+        skip_serializing_if = "is_true_bool"
+    )]
+    pub timestamp: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub syslog_addr: String,
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub syslog_dns_enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub syslog_cee_enabled: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub syslog_hostname: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub syslog_app_name: Option<String>,
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self {
+            disabled: false,
+            level: default_log_level(),
+            output: String::new(),
+            timestamp: true,
+            syslog_addr: String::new(),
+            syslog_dns_enabled: false,
+            syslog_cee_enabled: false,
+            syslog_hostname: String::new(),
+            syslog_app_name: None,
+        }
+    }
+}
+
+impl LogConfig {
+    /// Effective log level, respecting `disabled: true` and `"off"`.
+    pub fn effective_level(&self) -> &str {
+        if self.disabled || self.level.eq_ignore_ascii_case("off") {
+            return "off";
+        }
+        let trimmed = self.level.trim();
+        if trimmed.is_empty() { "info" } else { trimmed }
+    }
+
+    /// Effective RFC 5424 APP-NAME for DNS syslog audit (`"honk"` when unset).
+    pub fn effective_syslog_app_name(&self) -> &str {
+        self.syslog_app_name.as_deref().unwrap_or("honk")
+    }
+}
+
+/// A unified outbound entry in [`Config::outbounds`] (either a proxy node or a policy group).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum OutboundItem {
+    Node(Box<Node>),
+    Group(Box<Group>),
+}
+
+impl OutboundItem {
+    pub fn as_node(&self) -> Option<&Node> {
+        match self {
+            Self::Node(n) => Some(n),
+            Self::Group(_) => None,
+        }
+    }
+
+    pub fn as_node_mut(&mut self) -> Option<&mut Node> {
+        match self {
+            Self::Node(n) => Some(n),
+            Self::Group(_) => None,
+        }
+    }
+
+    pub fn as_group(&self) -> Option<&Group> {
+        match self {
+            Self::Group(g) => Some(g),
+            Self::Node(_) => None,
+        }
+    }
+
+    pub fn as_group_mut(&mut self) -> Option<&mut Group> {
+        match self {
+            Self::Group(g) => Some(g),
+            Self::Node(_) => None,
+        }
+    }
+}
+
+impl From<Node> for OutboundItem {
+    fn from(node: Node) -> Self {
+        Self::Node(Box::new(node))
+    }
+}
+
+impl From<Group> for OutboundItem {
+    fn from(group: Group) -> Self {
+        Self::Group(Box::new(group))
+    }
+}
+
 /// Main honk configuration.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct Config {
-    pub global: GlobalConfig,
-    pub dns: DnsConfig,
-    pub routing: RoutingConfig,
-    pub nodes: Vec<Node>,
-    pub groups: Vec<Group>,
-    pub subscriptions: Vec<Subscription>,
-    pub experimental: ExperimentalConfig,
-    pub assets: crate::assets::AssetsConfig,
-    pub tailscales: Vec<TailscaleConfig>,
+    pub log: LogConfig,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub inbounds: Vec<crate::inbound::InboundConfig>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outbounds: Vec<OutboundItem>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub endpoints: Vec<crate::endpoint::EndpointConfig>,
+    #[serde(rename = "providers", skip_serializing_if = "Vec::is_empty")]
+    pub subscriptions: Vec<Subscription>,
+    #[serde(rename = "route")]
+    pub routing: RoutingConfig,
+    pub dns: DnsConfig,
+    pub experimental: ExperimentalConfig,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub http_clients: Vec<HttpClientConfig>,
-    pub mcp: Option<crate::experimental::McpServiceConfig>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<crate::experimental::SystemServiceConfig>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub certificate_providers: Vec<crate::experimental::CertificateProviderConfig>,
 }
 
-#[derive(Serialize)]
-struct WireLog<'a> {
-    level: &'a str,
-    #[serde(skip_serializing_if = "str::is_empty")]
-    output: &'a str,
+fn is_false_bool(v: &bool) -> bool {
+    !*v
 }
 
-#[derive(Serialize)]
-#[serde(untagged)]
-enum WireOutboundItem<'a> {
-    Node(&'a Node),
-    Group(&'a Group),
-}
-
-#[derive(Serialize)]
-struct WireTailscaleEndpoint<'a> {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    #[serde(flatten)]
-    tailscale: &'a TailscaleConfig,
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum WireEndpointItem<'a> {
-    Endpoint(&'a crate::endpoint::EndpointConfig),
-    Tailscale(WireTailscaleEndpoint<'a>),
-}
-
-#[derive(Serialize)]
-struct WireMcpService<'a> {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    #[serde(flatten)]
-    mcp: &'a crate::experimental::McpServiceConfig,
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum WireServiceItem<'a> {
-    System(&'a crate::experimental::SystemServiceConfig),
-    Mcp(WireMcpService<'a>),
-}
-
-impl Serialize for Config {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct WireConfig<'a> {
-            log: WireLog<'a>,
-            global: &'a GlobalConfig,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            inbounds: &'a Vec<crate::inbound::InboundConfig>,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            outbounds: Vec<WireOutboundItem<'a>>,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            endpoints: Vec<WireEndpointItem<'a>>,
-            route: &'a RoutingConfig,
-            dns: &'a DnsConfig,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            subscriptions: &'a Vec<Subscription>,
-            assets: &'a crate::assets::AssetsConfig,
-            experimental: &'a ExperimentalConfig,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            http_clients: &'a Vec<HttpClientConfig>,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            services: Vec<WireServiceItem<'a>>,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            certificate_providers: &'a Vec<crate::experimental::CertificateProviderConfig>,
-        }
-        let mut outbounds = Vec::with_capacity(self.nodes.len() + self.groups.len());
-        outbounds.extend(self.nodes.iter().map(WireOutboundItem::Node));
-        outbounds.extend(self.groups.iter().map(WireOutboundItem::Group));
-        let mut endpoints = Vec::with_capacity(self.endpoints.len() + self.tailscales.len());
-        endpoints.extend(self.endpoints.iter().map(WireEndpointItem::Endpoint));
-        endpoints.extend(self.tailscales.iter().map(|ts| {
-            WireEndpointItem::Tailscale(WireTailscaleEndpoint {
-                kind: "tailscale",
-                tailscale: ts,
-            })
-        }));
-        let mut services =
-            Vec::with_capacity(self.services.len() + usize::from(self.mcp.is_some()));
-        if let Some(mcp) = &self.mcp {
-            services.push(WireServiceItem::Mcp(WireMcpService { kind: "mcp", mcp }));
-        }
-        services.extend(self.services.iter().map(WireServiceItem::System));
-        WireConfig {
-            log: WireLog {
-                level: &self.global.log_level,
-                output: &self.global.log_file,
-            },
-            global: &self.global,
-            inbounds: &self.inbounds,
-            outbounds,
-            endpoints,
-            route: &self.routing,
-            dns: &self.dns,
-            subscriptions: &self.subscriptions,
-            assets: &self.assets,
-            experimental: &self.experimental,
-            http_clients: &self.http_clients,
-            services,
-            certificate_providers: &self.certificate_providers,
-        }
-        .serialize(serializer)
-    }
-}
-
-/// Global configuration matching dae `global { ... }` section.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GlobalConfig {
-    #[serde(default = "default_tproxy_port")]
-    pub tproxy_port: u16,
-    #[serde(default = "default_tproxy_mark")]
-    pub tproxy_mark: u32,
-    #[serde(default = "crate::types::default_true")]
-    pub tproxy_port_protect: bool,
-    #[serde(default)]
-    pub pprof_port: u16,
-    #[serde(default)]
-    pub so_mark_from_dae: u32,
-    #[serde(default = "default_log_level")]
-    pub log_level: String,
-    /// Optional append-only operational log file. Relative paths resolve below
-    /// [`GlobalConfig::data_dir`]; empty keeps file logging disabled.
-    #[serde(default)]
-    pub log_file: String,
-    #[serde(default)]
-    pub syslog_addr: String,
-    #[serde(default)]
-    pub syslog_dns_enabled: bool,
-    #[serde(default)]
-    pub syslog_cee_enabled: bool,
-    /// Reject removed formatting controls in structured configuration.
-    #[doc(hidden)]
-    #[serde(
-        default,
-        skip_serializing,
-        deserialize_with = "removed_dns_syslog_format"
-    )]
-    pub syslog_dns_template: (),
-    #[doc(hidden)]
-    #[serde(
-        default,
-        skip_serializing,
-        deserialize_with = "removed_dns_syslog_format"
-    )]
-    pub syslog_dns_json: (),
-    #[serde(default)]
-    pub syslog_hostname: String,
-    #[serde(default = "default_syslog_app_name")]
-    pub syslog_app_name: String,
-    #[serde(default)]
-    pub disable_waiting_network: bool,
-    /// Give accepted connections up to five seconds to finish on ordinary shutdown.
-    #[serde(default)]
-    pub shutdown_wait_connections: bool,
-    #[serde(default)]
-    pub lan_interface: Vec<String>,
-    #[serde(default)]
-    pub wan_interface: Vec<String>,
-    #[serde(default)]
-    pub auto_config_kernel_parameter: bool,
-    /// Enable held-first-packet NFQUEUE staging for ambiguous LAN-forwarded UDP.
-    /// This process-scoped setting requires the real eBPF backend and a restart.
-    #[serde(default = "default_nfqueue_enable")]
-    pub nfqueue_enable: bool,
-    /// Root for generated state and relative runtime-supplied assets.
-    #[serde(default = "default_data_dir")]
-    pub data_dir: String,
-    /// Persist successfully fetched subscription bodies below the configured
-    /// runtime data directory so startup can recover without the network.
-    #[serde(default = "default_store_subscribe")]
-    pub store_subscribe: bool,
-    #[serde(default = "default_tcp_check_urls")]
-    pub tcp_check_url: Vec<String>,
-    #[serde(default = "default_tcp_check_http_method")]
-    pub tcp_check_http_method: String,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "explicit_udp_check_dns"
-    )]
-    pub udp_check_dns: Option<Vec<String>>,
-    #[serde(default = "default_check_interval_secs")]
-    pub check_interval_secs: u64,
-    #[serde(default = "default_check_tolerance_ms")]
-    pub check_tolerance_ms: u64,
-    #[serde(default = "default_dial_mode")]
-    pub dial_mode: String,
-    #[serde(default)]
-    pub allow_insecure: bool,
-    #[serde(default = "default_sniffing_timeout_ms")]
-    pub sniffing_timeout_ms: u64,
-    #[serde(default = "default_tls_impl")]
-    pub tls_implementation: String,
-    #[serde(default = "default_utls_imitate")]
-    pub utls_imitate: String,
-    #[serde(default)]
-    pub tls_fragment: bool,
-    #[serde(default)]
-    pub tls_fragment_length: String,
-    #[serde(default)]
-    pub tls_fragment_interval: String,
-    #[serde(default)]
-    pub mptcp: bool,
-    #[serde(default)]
-    pub bootstrap_resolver: String,
-    #[serde(default = "default_fallback_resolver")]
-    pub fallback_resolver: String,
-    #[serde(default)]
-    pub bandwidth_max_tx: String,
-    #[serde(default)]
-    pub bandwidth_max_rx: String,
-    #[serde(default = "default_udphop_interval_secs")]
-    pub udphop_interval_secs: u64,
-    /// Timeout for TCP connect (SYN/SYN-ACK) in milliseconds.
-    #[serde(default = "default_connect_timeout_ms")]
-    pub connect_timeout_ms: u64,
-    /// Timeout for DNS resolution in the control plane in milliseconds
-    /// (used when resolving target domains for non-domain-capable proxies).
-    #[serde(default = "default_dns_resolve_timeout_ms")]
-    pub dns_resolve_timeout_ms: u64,
-    /// Relay idle timeout: if no data flows in either direction for this
-    /// many seconds, the relay is terminated. 0 disables the timeout.
-    #[serde(default = "default_relay_idle_timeout_secs")]
-    pub relay_idle_timeout_secs: u64,
-    /// Number of proxy nodes to preconnect on startup. `0` disables the
-    /// warm-up entirely; [`PRECONNECT_NODE_COUNT_AUTO`] (dae `'auto'`) picks
-    /// `min(nodes, 8)`.
-    #[serde(default = "default_preconnect_node_count")]
-    pub preconnect_node_count: usize,
-    /// Number of selected UDP nodes to warm on startup/reload. Zero strictly
-    /// disables this independent warm-up path.
-    #[serde(default = "default_udp_warm_node_count")]
-    pub udp_warm_node_count: usize,
-    /// Process-wide cap on physical proxied connects and protocol handshakes.
-    /// Ready-pool hits, logical streams on warm generation transports, and
-    /// built-in direct/block dials are exempt.
-    #[serde(default = "default_max_concurrent_dials")]
-    pub max_concurrent_dials: usize,
-    #[serde(default, skip_serializing_if = "VpnServerBypassConfig::is_empty")]
-    pub vpn_server_bypass: VpnServerBypassConfig,
-}
-
-fn deser_listable_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
-    match serde_json::Value::deserialize(d)? {
-        serde_json::Value::Null => Ok(Vec::new()),
-        serde_json::Value::String(s) => Ok(vec![s]),
-        serde_json::Value::Array(items) => items
-            .into_iter()
-            .map(|v| {
-                v.as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| serde::de::Error::custom("expected string"))
-            })
-            .collect(),
-        _ => Err(serde::de::Error::custom(
-            "expected string or array of strings",
-        )),
-    }
-}
-
-fn deser_listable_u16<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u16>, D::Error> {
-    match serde_json::Value::deserialize(d)? {
-        serde_json::Value::Null => Ok(Vec::new()),
-        serde_json::Value::Number(n) => {
-            let v = n
-                .as_u64()
-                .and_then(|v| u16::try_from(v).ok())
-                .ok_or_else(|| serde::de::Error::custom("expected u16 port"))?;
-            Ok(vec![v])
-        }
-        serde_json::Value::Array(items) => items
-            .into_iter()
-            .map(|v| {
-                v.as_u64()
-                    .and_then(|n| u16::try_from(n).ok())
-                    .ok_or_else(|| serde::de::Error::custom("expected u16 port"))
-            })
-            .collect(),
-        _ => Err(serde::de::Error::custom(
-            "expected u16 port or array of ports",
-        )),
-    }
-}
-
-/// External VPN server bypass gate configuration (`vpn_server_bypass`),
-/// aligned with `sing-box` `EBPFVPNServerBypassOptions`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct VpnServerBypassConfig {
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub enabled: bool,
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "deser_listable_string"
-    )]
-    pub network: Vec<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "deser_listable_string"
-    )]
-    pub ip_cidr: Vec<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "deser_listable_u16"
-    )]
-    pub port: Vec<u16>,
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "deser_listable_string"
-    )]
-    pub port_range: Vec<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "deser_listable_string"
-    )]
-    pub vpn_interface_address: Vec<String>,
-}
-
-impl VpnServerBypassConfig {
-    pub fn is_empty(&self) -> bool {
-        !self.enabled
-            && self.network.is_empty()
-            && self.ip_cidr.is_empty()
-            && self.port.is_empty()
-            && self.port_range.is_empty()
-            && self.vpn_interface_address.is_empty()
-    }
-}
-
-/// Parsed `vpn_server_*` gate settings shared by validation and the datapath.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VpnServerBypass {
-    pub ip: Vec<ipnet::IpNet>,
-    /// Inclusive destination port ranges.
-    pub ports: Vec<(u16, u16)>,
-    /// IP protocol numbers (TCP 6, UDP 17).
-    pub protocols: Vec<u8>,
-    pub interface_address: Vec<ipnet::IpNet>,
-}
-
-/// Mirrors the kernel `VPN_SERVER_PORT` capacity.
-const VPN_SERVER_PORT_CAPACITY: usize = 4096;
-/// Mirrors the kernel `VPN_SERVER_IP` capacity.
-const VPN_SERVER_IP_CAPACITY: usize = 4096;
-
-impl GlobalConfig {
-    /// Ordinary node and CLI probes use the default targets when the setting is omitted.
-    pub fn effective_udp_check_dns(&self) -> &[String] {
-        static DEFAULT: std::sync::LazyLock<Vec<String>> =
-            std::sync::LazyLock::new(default_udp_check_dns);
-        self.udp_check_dns.as_deref().unwrap_or_else(|| &DEFAULT)
-    }
-
-    /// `Ok(None)` when the gate is off; errors name the offending field.
-    pub fn vpn_server_bypass(
-        &self,
-    ) -> Result<Option<VpnServerBypass>, (&'static str, &'static str)> {
-        let nets = |field: &'static str, values: &[String]| {
-            values
-                .iter()
-                .map(|value| {
-                    crate::dns::decode_ip_or_cidr(value)
-                        .map(|decoded| decoded.network)
-                        .ok_or((field, "must contain IP addresses or CIDRs"))
-                })
-                .collect::<Result<Vec<_>, _>>()
-        };
-        let cfg = &self.vpn_server_bypass;
-        if !cfg.enabled {
-            return Ok(None);
-        }
-        if self
-            .wan_interface
-            .iter()
-            .all(|iface| iface.trim().is_empty())
-        {
-            return Err((
-                "wan_interface",
-                "is required when vpn_server_bypass.enabled is true",
-            ));
-        }
-        if cfg.ip_cidr.is_empty() {
-            return Err((
-                "vpn_server_bypass.ip_cidr",
-                "is required when vpn_server_bypass.enabled is true",
-            ));
-        }
-        let ip = nets("vpn_server_bypass.ip_cidr", &cfg.ip_cidr)?;
-        if ip.iter().any(|net| net.prefix_len() == 0) {
-            return Err((
-                "vpn_server_bypass.ip_cidr",
-                "cannot be a default route (/0)",
-            ));
-        }
-        if ip.len() > VPN_SERVER_IP_CAPACITY {
-            return Err(("vpn_server_bypass.ip_cidr", "has more than 4096 entries"));
-        }
-        if cfg.port.is_empty() && cfg.port_range.is_empty() {
-            return Err((
-                "vpn_server_bypass.port",
-                "at least one port or port_range is required when vpn_server_bypass.enabled is true",
-            ));
-        }
-        let mut ports = Vec::with_capacity(cfg.port.len() + cfg.port_range.len());
-        for &p in &cfg.port {
-            if p == 0 {
-                return Err(("vpn_server_bypass.port", "must be within 1-65535"));
-            }
-            if p == 53 {
-                return Err((
-                    "vpn_server_bypass.port",
-                    "cannot include port 53 (DNS hijacking takes precedence)",
-                ));
-            }
-            ports.push((p, p));
-        }
-        for value in &cfg.port_range {
-            let value = value.trim();
-            let (start_s, end_s) = value
-                .split_once(':')
-                .or_else(|| value.split_once('-'))
-                .ok_or((
-                    "vpn_server_bypass.port_range",
-                    "must contain start:end or start-end ranges",
-                ))?;
-            let (Ok(start), Ok(end)) = (start_s.trim().parse::<u16>(), end_s.trim().parse::<u16>())
-            else {
-                return Err((
-                    "vpn_server_bypass.port_range",
-                    "must contain valid u16 start:end ranges",
-                ));
-            };
-            if start == 0 || start > end {
-                return Err((
-                    "vpn_server_bypass.port_range",
-                    "must be within 1-65535 with start <= end",
-                ));
-            }
-            if (start..=end).contains(&53) {
-                return Err((
-                    "vpn_server_bypass.port_range",
-                    "cannot include port 53 (DNS hijacking takes precedence)",
-                ));
-            }
-            ports.push((start, end));
-        }
-        let mut protocols = Vec::new();
-        for value in &cfg.network {
-            let protocol = match value.trim().to_ascii_lowercase().as_str() {
-                "tcp" => 6,
-                "udp" => 17,
-                _ => {
-                    return Err(("vpn_server_bypass.network", "only accepts tcp and udp"));
-                }
-            };
-            if !protocols.contains(&protocol) {
-                protocols.push(protocol);
-            }
-        }
-        if protocols.is_empty() {
-            protocols = vec![6, 17];
-        }
-        let distinct_ports = ports
-            .iter()
-            .flat_map(|&(start, end)| start..=end)
-            .collect::<std::collections::BTreeSet<_>>()
-            .len();
-        if distinct_ports * protocols.len() > VPN_SERVER_PORT_CAPACITY {
-            return Err((
-                "vpn_server_bypass.port",
-                "expands to more than 4096 port/protocol entries",
-            ));
-        }
-        Ok(Some(VpnServerBypass {
-            ip,
-            ports,
-            protocols,
-            interface_address: nets(
-                "vpn_server_bypass.vpn_interface_address",
-                &cfg.vpn_interface_address,
-            )?,
-        }))
-    }
-
-    /// Process socket mark; zero retains the historical bypass mark.
-    pub fn effective_so_mark(&self) -> u32 {
-        if self.so_mark_from_dae == 0 {
-            0x100
-        } else {
-            self.so_mark_from_dae
-        }
-    }
-}
-
-fn default_tproxy_port() -> u16 {
-    12345
+fn is_true_bool(v: &bool) -> bool {
+    *v
 }
 
 /// Whether a configured interface entry means "the default-route interface":
@@ -694,160 +319,8 @@ mod default_route_tests {
     }
 }
 
-fn default_tproxy_mark() -> u32 {
-    DEFAULT_TPROXY_MARK
-}
-
-/// The only valid `global.tproxy_mark`: the eBPF datapath has the mark
-/// compiled in, so userspace cannot honor any other value. honk-core pins
-/// this against `honk_ebpf_common::TPROXY_MARK` with a unit test.
-pub const DEFAULT_TPROXY_MARK: u32 = 0x0800_0000;
-fn default_syslog_app_name() -> String {
-    "honk".into()
-}
-
-fn removed_dns_syslog_format<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<(), D::Error> {
-    let _ = serde::de::IgnoredAny::deserialize(deserializer)?;
-    Err(serde::de::Error::custom(
-        "DNS syslog uses a fixed JSON schema; remove this formatting setting",
-    ))
-}
-
 fn default_log_level() -> String {
     "info".into()
-}
-fn default_tcp_check_urls() -> Vec<String> {
-    vec!["https://www.gstatic.com/generate_204".into()]
-}
-fn default_tcp_check_http_method() -> String {
-    "HEAD".into()
-}
-fn explicit_udp_check_dns<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Vec<String>>, D::Error> {
-    Vec::deserialize(deserializer).map(Some)
-}
-fn default_udp_check_dns() -> Vec<String> {
-    vec![
-        "dns.google:53".into(),
-        "8.8.8.8".into(),
-        "2001:4860:4860::8888".into(),
-    ]
-}
-fn default_check_interval_secs() -> u64 {
-    30
-}
-fn default_check_tolerance_ms() -> u64 {
-    50
-}
-fn default_dial_mode() -> String {
-    "domain".into()
-}
-fn default_sniffing_timeout_ms() -> u64 {
-    30
-}
-fn default_tls_impl() -> String {
-    "tls".into()
-}
-fn default_utls_imitate() -> String {
-    "chrome_auto".into()
-}
-fn default_fallback_resolver() -> String {
-    "8.8.8.8:53".into()
-}
-fn default_udphop_interval_secs() -> u64 {
-    30
-}
-fn default_connect_timeout_ms() -> u64 {
-    3000
-}
-fn default_dns_resolve_timeout_ms() -> u64 {
-    2000
-}
-fn default_relay_idle_timeout_secs() -> u64 {
-    300
-}
-fn default_preconnect_node_count() -> usize {
-    PRECONNECT_NODE_COUNT_AUTO
-}
-fn default_udp_warm_node_count() -> usize {
-    0
-}
-fn default_data_dir() -> String {
-    crate::paths::DEFAULT_DATA_DIR.to_string()
-}
-fn default_store_subscribe() -> bool {
-    true
-}
-const fn default_nfqueue_enable() -> bool {
-    !cfg!(target_os = "android")
-}
-
-#[cfg(target_os = "android")]
-const _: () = assert!(
-    !default_nfqueue_enable(),
-    "Android NFQUEUE must default to disabled"
-);
-
-fn default_max_concurrent_dials() -> usize {
-    64
-}
-
-impl Default for GlobalConfig {
-    fn default() -> Self {
-        Self {
-            tproxy_port: default_tproxy_port(),
-            tproxy_mark: default_tproxy_mark(),
-            tproxy_port_protect: true,
-            pprof_port: 0,
-            so_mark_from_dae: 0,
-            log_level: default_log_level(),
-            log_file: String::new(),
-            syslog_addr: String::new(),
-            syslog_dns_enabled: false,
-            syslog_cee_enabled: false,
-            syslog_dns_template: (),
-            syslog_dns_json: (),
-            syslog_hostname: String::new(),
-            syslog_app_name: default_syslog_app_name(),
-            disable_waiting_network: false,
-            shutdown_wait_connections: false,
-            lan_interface: vec![],
-            wan_interface: vec![],
-            auto_config_kernel_parameter: false,
-            nfqueue_enable: default_nfqueue_enable(),
-            data_dir: default_data_dir(),
-            store_subscribe: default_store_subscribe(),
-            tcp_check_url: default_tcp_check_urls(),
-            tcp_check_http_method: default_tcp_check_http_method(),
-            udp_check_dns: None,
-            check_interval_secs: default_check_interval_secs(),
-            check_tolerance_ms: default_check_tolerance_ms(),
-            dial_mode: default_dial_mode(),
-            allow_insecure: false,
-            sniffing_timeout_ms: default_sniffing_timeout_ms(),
-            tls_implementation: default_tls_impl(),
-            utls_imitate: default_utls_imitate(),
-            tls_fragment: false,
-            tls_fragment_length: String::new(),
-            tls_fragment_interval: String::new(),
-            mptcp: false,
-            bootstrap_resolver: String::new(),
-            fallback_resolver: default_fallback_resolver(),
-            bandwidth_max_tx: String::new(),
-            bandwidth_max_rx: String::new(),
-            udphop_interval_secs: default_udphop_interval_secs(),
-            connect_timeout_ms: default_connect_timeout_ms(),
-            dns_resolve_timeout_ms: default_dns_resolve_timeout_ms(),
-            relay_idle_timeout_secs: default_relay_idle_timeout_secs(),
-            preconnect_node_count: default_preconnect_node_count(),
-            udp_warm_node_count: default_udp_warm_node_count(),
-            max_concurrent_dials: default_max_concurrent_dials(),
-            vpn_server_bypass: VpnServerBypassConfig::default(),
-        }
-    }
 }
 
 fn config_validation_error(
@@ -865,8 +338,8 @@ fn config_validation_error(
     )
 }
 
-fn remap_group_node_ids(
-    groups: &mut [Group],
+fn remap_group_node_ids<'a>(
+    groups: impl Iterator<Item = &'a mut Group>,
     node_ids: impl Iterator<Item = (uuid::Uuid, uuid::Uuid, bool)>,
     source: &SourceRef,
 ) -> Result<(), DetailedConfigError> {
@@ -901,7 +374,7 @@ fn remap_group_node_ids(
         return Ok(());
     }
 
-    for (group_index, group) in groups.iter_mut().enumerate() {
+    for (group_index, group) in groups.enumerate() {
         let mut members = Vec::with_capacity(if changed { group.nodes.len() } else { 0 });
         for (member_index, id) in group.nodes.iter().enumerate() {
             let id = match stored.get(id) {
@@ -930,6 +403,14 @@ fn remap_group_node_ids(
         }
         if changed {
             group.nodes = members;
+            for tag in &mut group.outbounds {
+                if let Ok(parsed) = uuid::Uuid::parse_str(tag)
+                    && let Some(identity) = stored.get(&parsed)
+                    && !identity.ambiguous
+                {
+                    *tag = identity.canonical.to_string();
+                }
+            }
         }
     }
     Ok(())
@@ -942,15 +423,232 @@ impl Config {
     /// The built-in `block` node name.
     pub const BUILTIN_BLOCK_NODE: &'static str = "block";
 
+    /// Gateway eBPF configuration from the first `inbounds[type="ebpf"]` entry,
+    /// or the default [`EbpfInboundConfig`] when no eBPF inbound is configured.
+    pub fn ebpf_inbound(&self) -> &EbpfInboundConfig {
+        static DEFAULT_EBPF: std::sync::LazyLock<EbpfInboundConfig> =
+            std::sync::LazyLock::new(EbpfInboundConfig::default);
+        self.inbounds
+            .iter()
+            .find_map(|ib| ib.as_ebpf())
+            .unwrap_or(&DEFAULT_EBPF)
+    }
+
+    /// Mutable gateway eBPF configuration, lazily creating an `inbounds[type="ebpf"]`
+    /// entry if none is present.
+    pub fn ebpf_inbound_mut(&mut self) -> &mut EbpfInboundConfig {
+        if let Some(pos) = self
+            .inbounds
+            .iter()
+            .position(|ib| ib.kind() == crate::inbound::InboundType::Ebpf)
+        {
+            return self.inbounds[pos]
+                .as_ebpf_mut()
+                .expect("ebpf inbound carries EbpfInboundConfig");
+        }
+        self.inbounds.push(crate::inbound::InboundConfig::from_ebpf(
+            "ebpf-in".to_owned(),
+            EbpfInboundConfig::default(),
+        ));
+        self.inbounds
+            .last_mut()
+            .expect("just pushed ebpf inbound")
+            .as_ebpf_mut()
+            .expect("ebpf inbound carries EbpfInboundConfig")
+    }
+
+    /// Cross-platform runtime tuning under `experimental.runtime`.
+    pub fn runtime(&self) -> &ExperimentalRuntimeConfig {
+        &self.experimental.runtime
+    }
+
+    /// Mutable cross-platform runtime tuning under `experimental.runtime`.
+    pub fn runtime_mut(&mut self) -> &mut ExperimentalRuntimeConfig {
+        &mut self.experimental.runtime
+    }
+
+    /// Whether `inbounds[]` contains an explicit `type: "ebpf"` gateway entry.
+    pub fn has_ebpf_inbound(&self) -> bool {
+        self.inbounds
+            .iter()
+            .any(|ib| ib.kind() == crate::inbound::InboundType::Ebpf)
+    }
+
+    /// Configured MCP service entry inside `services[]`, if present.
+    pub fn mcp(&self) -> Option<&crate::experimental::McpServiceConfig> {
+        self.services.iter().find_map(|svc| match svc {
+            crate::experimental::SystemServiceConfig::Mcp(mcp) => Some(mcp),
+            _ => None,
+        })
+    }
+
+    /// Mutable reference to the configured MCP service entry inside `services[]`, if present.
+    pub fn mcp_mut(&mut self) -> Option<&mut crate::experimental::McpServiceConfig> {
+        self.services.iter_mut().find_map(|svc| match svc {
+            crate::experimental::SystemServiceConfig::Mcp(mcp) => Some(mcp),
+            _ => None,
+        })
+    }
+
+    /// Set or clear the MCP service entry inside `services[]`.
+    pub fn set_mcp(&mut self, mcp: Option<crate::experimental::McpServiceConfig>) {
+        self.services
+            .retain(|svc| !matches!(svc, crate::experimental::SystemServiceConfig::Mcp(_)));
+        if let Some(mcp) = mcp {
+            self.services
+                .push(crate::experimental::SystemServiceConfig::Mcp(mcp));
+        }
+    }
+
+    /// Iterate over all configured Tailscale endpoints inside `endpoints[]`.
+    pub fn tailscales(&self) -> impl Iterator<Item = &TailscaleConfig> {
+        self.endpoints
+            .iter()
+            .filter_map(crate::endpoint::EndpointConfig::as_tailscale)
+    }
+
+    /// Mutably iterate over all configured Tailscale endpoints inside `endpoints[]`.
+    pub fn tailscales_mut(&mut self) -> impl Iterator<Item = &mut TailscaleConfig> {
+        self.endpoints
+            .iter_mut()
+            .filter_map(crate::endpoint::EndpointConfig::as_tailscale_mut)
+    }
+
+    /// Whether at least one Tailscale endpoint is configured.
+    pub fn has_tailscales(&self) -> bool {
+        self.tailscales().next().is_some()
+    }
+
+    /// Append a Tailscale endpoint configuration into `endpoints[]`.
+    pub fn push_tailscale(&mut self, ts: TailscaleConfig) {
+        self.endpoints
+            .push(crate::endpoint::EndpointConfig::from_tailscale(ts));
+    }
+
+    /// Iterate over all proxy nodes in `outbounds[]`.
+    pub fn nodes(&self) -> impl Iterator<Item = &Node> {
+        self.outbounds.iter().filter_map(OutboundItem::as_node)
+    }
+
+    /// Mutably iterate over all proxy nodes in `outbounds[]`.
+    pub fn nodes_mut(&mut self) -> impl Iterator<Item = &mut Node> {
+        self.outbounds
+            .iter_mut()
+            .filter_map(OutboundItem::as_node_mut)
+    }
+
+    /// Iterate over all policy groups in `outbounds[]`.
+    pub fn groups(&self) -> impl Iterator<Item = &Group> {
+        self.outbounds.iter().filter_map(OutboundItem::as_group)
+    }
+
+    /// Mutably iterate over all policy groups in `outbounds[]`.
+    pub fn groups_mut(&mut self) -> impl Iterator<Item = &mut Group> {
+        self.outbounds
+            .iter_mut()
+            .filter_map(OutboundItem::as_group_mut)
+    }
+
+    /// Clone all proxy nodes into a `Vec<Node>`.
+    pub fn nodes_vec(&self) -> Vec<Node> {
+        self.nodes().cloned().collect()
+    }
+
+    /// Clone all policy groups into a `Vec<Group>`.
+    pub fn groups_vec(&self) -> Vec<Group> {
+        self.groups().cloned().collect()
+    }
+
+    /// Number of proxy nodes in `outbounds[]`.
+    pub fn node_count(&self) -> usize {
+        self.nodes().count()
+    }
+
+    /// Number of policy groups in `outbounds[]`.
+    pub fn group_count(&self) -> usize {
+        self.groups().count()
+    }
+
+    /// Append a proxy node to `outbounds[]`.
+    pub fn push_node(&mut self, node: Node) {
+        self.outbounds.push(OutboundItem::Node(Box::new(node)));
+    }
+
+    /// Append a policy group to `outbounds[]`.
+    pub fn push_group(&mut self, group: Group) {
+        self.outbounds.push(OutboundItem::Group(Box::new(group)));
+    }
+
+    /// Append multiple proxy nodes to `outbounds[]`.
+    pub fn extend_nodes(&mut self, nodes: impl IntoIterator<Item = Node>) {
+        self.outbounds
+            .extend(nodes.into_iter().map(|n| OutboundItem::Node(Box::new(n))));
+    }
+
+    /// Append multiple policy groups to `outbounds[]`.
+    pub fn extend_groups(&mut self, groups: impl IntoIterator<Item = Group>) {
+        self.outbounds
+            .extend(groups.into_iter().map(|g| OutboundItem::Group(Box::new(g))));
+    }
+
+    /// Retain only proxy nodes matching `f` (groups are preserved untouched).
+    pub fn retain_nodes(&mut self, mut f: impl FnMut(&Node) -> bool) {
+        self.outbounds.retain(|item| match item {
+            OutboundItem::Node(n) => f(n),
+            OutboundItem::Group(_) => true,
+        });
+    }
+
+    /// Retain only policy groups matching `f` (nodes are preserved untouched).
+    pub fn retain_groups(&mut self, mut f: impl FnMut(&Group) -> bool) {
+        self.outbounds.retain(|item| match item {
+            OutboundItem::Group(g) => f(g),
+            OutboundItem::Node(_) => true,
+        });
+    }
+
+    /// Replace all proxy nodes in `outbounds[]` while preserving groups.
+    pub fn set_nodes(&mut self, nodes: Vec<Node>) {
+        self.retain_nodes(|_| false);
+        self.extend_nodes(nodes);
+    }
+
+    /// Replace all policy groups in `outbounds[]` while preserving nodes.
+    pub fn set_groups(&mut self, groups: Vec<Group>) {
+        self.retain_groups(|_| false);
+        self.extend_groups(groups);
+    }
+
+    /// Resolve programmatic groups against the current nodes and subscriptions in-place.
+    pub fn resolve_programmatic_groups(&mut self) {
+        let nodes = self.nodes_vec();
+        let mut groups = self.groups_vec();
+        crate::group::resolve_programmatic_groups(&mut groups, &nodes, &self.subscriptions);
+        let mut group_iter = groups.into_iter();
+        for item in &mut self.outbounds {
+            if let OutboundItem::Group(g) = item
+                && let Some(updated) = group_iter.next()
+            {
+                **g = updated;
+            }
+        }
+    }
+
     /// Inject the built-in `direct`/`block` nodes and any synthesized `tailscale`
     /// instance outbounds unless already present. Idempotent.
     pub fn ensure_builtin_nodes(&mut self) {
-        for builtin in std::iter::once(Self::builtin_direct_node())
+        let builtins: Vec<Node> = std::iter::once(Self::builtin_direct_node())
             .chain(std::iter::once(Self::builtin_block_node()))
-            .chain(self.tailscales.iter().map(Self::builtin_tailscale_node))
-        {
-            if !self.nodes.iter().any(|n| n.name == builtin.name) {
-                self.nodes.push(builtin);
+            .chain(
+                self.endpoints
+                    .iter()
+                    .filter_map(crate::endpoint::EndpointConfig::as_tailscale)
+                    .map(Self::builtin_tailscale_node),
+            )
+            .collect();
+        for builtin in builtins {
+            if !self.nodes().any(|n| n.name == builtin.name) {
+                self.push_node(builtin);
             }
         }
     }
@@ -963,13 +661,12 @@ impl Config {
             Self::BUILTIN_DIRECT_NODE => Self::builtin_direct_node(),
             Self::BUILTIN_BLOCK_NODE => Self::builtin_block_node(),
             _ => {
-                let ts = self.tailscales.iter().find(|ts| ts.name == name)?;
+                let ts = self.tailscales().find(|ts| ts.name == name)?;
                 Self::builtin_tailscale_node(ts)
             }
         };
         Some(
-            self.nodes
-                .iter()
+            self.nodes()
                 .find(|n| n.name == name)
                 .cloned()
                 .unwrap_or(fresh),
@@ -1015,10 +712,11 @@ impl Config {
     /// use `default_interface`, the caller's resolution.
     pub fn local_direct_cidrs(&self, default_interface: Option<&str>) -> Vec<String> {
         let mut cidrs = Vec::new();
-        for iface in &self.global.lan_interface {
+        let ebpf = self.ebpf_inbound();
+        for iface in &ebpf.lan_interface {
             cidrs.extend(interface_host_cidrs(iface, default_interface));
         }
-        for iface in &self.global.wan_interface {
+        for iface in &ebpf.wan_interface {
             cidrs.extend(interface_host_cidrs(iface, default_interface));
         }
         cidrs.sort();
@@ -1081,7 +779,7 @@ impl Config {
     ) -> Result<Self, DetailedConfigError> {
         let source = DiagnosticSources::new(Some(path.into())).root();
         let content: std::sync::Arc<str> = std::fs::read_to_string(path)
-            .map_err(|error| DetailedConfigError::from_legacy(error.into(), source.clone()))?
+            .map_err(|error| DetailedConfigError::from_config_error(error.into(), source.clone()))?
             .into();
         let ext = std::path::Path::new(path)
             .extension()
@@ -1098,11 +796,7 @@ impl Config {
         }
         let mut config = parse_json_str_detailed(&content, diagnostics, source.clone())?;
         config.derive_physical_node_ids(&source)?;
-        crate::group_filter::resolve_programmatic_groups(
-            &mut config.groups,
-            &config.nodes,
-            &config.subscriptions,
-        );
+        config.resolve_programmatic_groups();
         Ok(config)
     }
 
@@ -1144,11 +838,7 @@ impl Config {
         let result =
             parse_json_str_detailed(s, diagnostics, source.clone()).and_then(|mut config| {
                 config.derive_physical_node_ids(&source)?;
-                crate::group_filter::resolve_programmatic_groups(
-                    &mut config.groups,
-                    &config.nodes,
-                    &config.subscriptions,
-                );
+                config.resolve_programmatic_groups();
                 Ok(config)
             });
         finish_attempt(result, diagnostics)
@@ -1156,85 +846,97 @@ impl Config {
 
     /// Keep structured chain IDs as membership aliases until their hops bind.
     fn derive_physical_node_ids(&mut self, source: &SourceRef) -> Result<(), DetailedConfigError> {
-        for group in &mut self.groups {
+        let check_tolerance_ms = self.runtime().check_tolerance_ms;
+        for group in self.groups_mut() {
             if group.policy == crate::group::GroupPolicy::URLTest && !group.own.tolerance {
-                group.tolerance = self.global.check_tolerance_ms;
+                group.tolerance = check_tolerance_ms;
             }
         }
-        for ts in &mut self.tailscales {
+        for ts in self.tailscales_mut() {
             ts.id = ts.derived_id();
         }
-        let tailscales = &self.tailscales;
-        let preserve_aliases = self.groups.iter().any(|group| !group.nodes.is_empty())
+        let preserve_aliases = self.groups().any(|group| !group.nodes.is_empty())
             && self
-                .nodes
-                .iter()
+                .nodes()
                 .any(|node| !node.id.is_nil() && node.chain_hops().is_some());
-        let identities = self.nodes.iter_mut().filter_map(|node| {
-            let previous = node.id;
-            let chain = match node.outbound {
-                crate::node::OutboundConfig::Direct | crate::node::OutboundConfig::Block => {
-                    return None;
-                }
-                crate::node::OutboundConfig::Chain(_) => true,
-                crate::node::OutboundConfig::Tailscale => {
-                    let ts = tailscales.iter().find(|ts| ts.name == node.name)?;
-                    node.id = ts.id;
-                    false
-                }
-                _ => {
-                    node.id = node.derive_id();
-                    false
-                }
-            };
-            Some((node, previous, chain))
-        });
-        let remap =
-            |(node, previous, chain): (&mut Node, uuid::Uuid, bool)| (previous, node.id, chain);
-        if !preserve_aliases {
-            return remap_group_node_ids(&mut self.groups, identities.map(remap), source);
-        }
-
-        let mut identities: Vec<_> = identities.collect();
-        let physical_ids: std::collections::HashSet<_> = identities
-            .iter()
-            .filter_map(|(node, _, chain)| (!*chain).then_some(node.id))
+        let used_group_node_ids: std::collections::HashSet<uuid::Uuid> = if preserve_aliases {
+            self.groups()
+                .flat_map(|group| group.nodes.iter())
+                .copied()
+                .collect()
+        } else {
+            std::collections::HashSet::new()
+        };
+        let endpoints = &self.endpoints;
+        let mut identities: Vec<_> = self
+            .outbounds
+            .iter_mut()
+            .filter_map(OutboundItem::as_node_mut)
+            .filter_map(|node| {
+                let previous = node.id;
+                let chain = match node.outbound {
+                    crate::node::OutboundConfig::Direct | crate::node::OutboundConfig::Block => {
+                        return None;
+                    }
+                    crate::node::OutboundConfig::Chain(_) => true,
+                    crate::node::OutboundConfig::Tailscale => {
+                        let ts = endpoints
+                            .iter()
+                            .filter_map(crate::endpoint::EndpointConfig::as_tailscale)
+                            .find(|ts| ts.name == node.name)?;
+                        node.id = ts.id;
+                        false
+                    }
+                    _ => {
+                        node.id = node.derive_id();
+                        false
+                    }
+                };
+                Some((node, previous, chain))
+            })
             .collect();
-        if identities
-            .iter()
-            .any(|(node, _, chain)| *chain && physical_ids.contains(&node.id))
-        {
-            // Keep a chain's stored alias distinct even when normalization
-            // gives a formerly different physical node that same ID.
-            let used: std::collections::HashSet<_> = identities
+        if preserve_aliases {
+            let physical_ids: std::collections::HashSet<_> = identities
                 .iter()
-                .map(|(_, previous, _)| *previous)
-                .chain(
-                    self.groups
-                        .iter()
-                        .flat_map(|group| group.nodes.iter())
-                        .copied(),
-                )
+                .filter_map(|(node, _, chain)| (!*chain).then_some(node.id))
                 .collect();
-            let mut aliases = (1..=u128::MAX)
-                .rev()
-                .map(uuid::Uuid::from_u128)
-                .filter(|id| !physical_ids.contains(id) && !used.contains(id));
-            for (node, _, chain) in &mut identities {
-                if *chain && physical_ids.contains(&node.id) {
-                    node.id = aliases.next().expect("unused stored membership alias");
+            if identities
+                .iter()
+                .any(|(node, _, chain)| *chain && physical_ids.contains(&node.id))
+            {
+                // Keep a chain's stored alias distinct even when normalization
+                // gives a formerly different physical node that same ID.
+                let used: std::collections::HashSet<_> = identities
+                    .iter()
+                    .map(|(_, previous, _)| *previous)
+                    .chain(used_group_node_ids)
+                    .collect();
+                let mut aliases = (1..=u128::MAX)
+                    .rev()
+                    .map(uuid::Uuid::from_u128)
+                    .filter(|id| !physical_ids.contains(id) && !used.contains(id));
+                for (node, _, chain) in &mut identities {
+                    if *chain && physical_ids.contains(&node.id) {
+                        node.id = aliases.next().expect("unused stored membership alias");
+                    }
                 }
             }
         }
-        remap_group_node_ids(&mut self.groups, identities.into_iter().map(remap), source)
+        let remaps: Vec<_> = identities
+            .into_iter()
+            .map(|(node, previous, chain)| (previous, node.id, chain))
+            .collect();
+        remap_group_node_ids(self.groups_mut(), remaps.into_iter(), source)
     }
 
     fn validate_globals_detailed(&self, source: &SourceRef) -> Result<(), DetailedConfigError> {
         self.experimental.native_api.validate_detailed(source)?;
         self.validate_clash_modes_detailed(source)?;
-        if self.global.syslog_dns_enabled
+        let ebpf = self.ebpf_inbound();
+        let runtime = self.runtime();
+        if self.log.syslog_dns_enabled
             && !self
-                .global
+                .log
                 .syslog_addr
                 .parse::<std::net::SocketAddr>()
                 .is_ok_and(|address| {
@@ -1255,13 +957,13 @@ impl Config {
 
         for (value, limit, field, auto) in [
             (
-                self.global.syslog_hostname.as_str(),
+                self.log.syslog_hostname.as_str(),
                 255,
                 "syslog_hostname",
                 true,
             ),
             (
-                self.global.syslog_app_name.as_str(),
+                self.log.effective_syslog_app_name(),
                 48,
                 "syslog_app_name",
                 false,
@@ -1279,12 +981,12 @@ impl Config {
         }
 
         if let Err(mut error) =
-            crate::check::validate_dns_check_targets(self.global.effective_udp_check_dns())
+            crate::check::validate_dns_check_targets(runtime.effective_udp_check_dns())
         {
             error.diagnostic.source = source.clone();
             return Err(error);
         }
-        if self.global.dial_mode.parse::<DialMode>().is_err() {
+        if ebpf.dial_mode.parse::<DialMode>().is_err() {
             return Err(config_validation_error(
                 source,
                 SettingPath::new("global").field("dial_mode"),
@@ -1292,9 +994,7 @@ impl Config {
                 "dial_mode must be ip, domain, domain+, or domain++",
             ));
         }
-        if self.global.data_dir.is_empty()
-            || !std::path::Path::new(&self.global.data_dir).is_absolute()
-        {
+        if runtime.data_dir.is_empty() || !std::path::Path::new(&runtime.data_dir).is_absolute() {
             return Err(config_validation_error(
                 source,
                 SettingPath::new("global").field("data_dir"),
@@ -1321,7 +1021,7 @@ impl Config {
         self.dns.validate_upstream_options_detailed(source)?;
         self.dns.validate_upstream_references_detailed(source)?;
         self.dns.validate_node_host_rules_detailed(source)?;
-        if self.global.check_interval_secs == 0 {
+        if runtime.check_interval_secs == 0 {
             return Err(config_validation_error(
                 source,
                 SettingPath::new("global").field("check_interval"),
@@ -1329,7 +1029,7 @@ impl Config {
                 "check_interval must be a positive duration",
             ));
         }
-        if let Err(msg) = crate::node::parse_tls_fragment_length(&self.global.tls_fragment_length) {
+        if let Err(msg) = crate::node::parse_tls_fragment_length(&runtime.tls_fragment_length) {
             return Err(config_validation_error(
                 source,
                 SettingPath::new("global").field("tls_fragment_length"),
@@ -1338,7 +1038,7 @@ impl Config {
             ));
         }
         if let Err(msg) =
-            crate::node::parse_tls_fragment_interval_ms(&self.global.tls_fragment_interval)
+            crate::node::parse_tls_fragment_interval_ms(&runtime.tls_fragment_interval)
         {
             return Err(config_validation_error(
                 source,
@@ -1347,7 +1047,7 @@ impl Config {
                 msg,
             ));
         }
-        if self.global.tproxy_mark != default_tproxy_mark() {
+        if ebpf.tproxy_mark != DEFAULT_TPROXY_MARK {
             return Err(config_validation_error(
                 source,
                 SettingPath::new("global").field("tproxy_mark"),
@@ -1357,12 +1057,12 @@ impl Config {
         }
         let reserved = crate::routing::DATAPATH_RESERVED_MARK_MASK;
         // Transparent listeners carry the global mark; daens routes the TPROXY bit to local delivery.
-        if self.global.so_mark_from_dae & (reserved | DEFAULT_TPROXY_MARK) != 0 {
+        if ebpf.routing_mark & (reserved | DEFAULT_TPROXY_MARK) != 0 {
             return Err(config_validation_error(
                 source,
-                SettingPath::new("global").field("so_mark_from_dae"),
+                SettingPath::new("global").field("routing_mark"),
                 "invalid-config-value",
-                "so_mark_from_dae overlaps datapath-reserved or TPROXY mark bits",
+                "routing_mark overlaps datapath-reserved or TPROXY mark bits",
             ));
         }
         for (index, rule) in self.routing.rules.iter().enumerate() {
@@ -1387,7 +1087,7 @@ impl Config {
             ));
         }
 
-        if let Err((field, message)) = self.global.vpn_server_bypass() {
+        if let Err((field, message)) = ebpf.vpn_server_bypass() {
             return Err(config_validation_error(
                 source,
                 SettingPath::new("global").field(field),
@@ -1403,11 +1103,10 @@ impl Config {
         &self,
         source: &SourceRef,
     ) -> Result<(), DetailedConfigError> {
-        for (index, node) in self.nodes.iter().enumerate() {
+        for (index, node) in self.nodes().enumerate() {
             if matches!(node.protocol(), crate::types::NodeProtocol::Tailscale) {
                 let matches_declared = self
-                    .tailscales
-                    .iter()
+                    .tailscales()
                     .any(|ts| ts.name == node.name && ts.id == node.id);
                 if !matches_declared {
                     return Err(config_validation_error(
@@ -1437,7 +1136,7 @@ impl Config {
                 ));
             }
         }
-        for (index, ts) in self.tailscales.iter().enumerate() {
+        for (index, ts) in self.tailscales().enumerate() {
             if ts.id.is_nil() {
                 return Err(config_validation_error(
                     source,
@@ -1465,7 +1164,7 @@ impl Config {
     /// or a group name.
     fn valid_download_detour(&self, detour: &str) -> bool {
         matches!(detour, "" | Self::BUILTIN_DIRECT_NODE | "routing")
-            || self.groups.iter().any(|group| group.name == detour)
+            || self.groups().any(|group| group.name == detour)
     }
 
     /// Custom Clash mode declarations, `default_mode`, and every mode a
@@ -1585,25 +1284,7 @@ impl Config {
 
     fn validate_references_detailed(&self, source: &SourceRef) -> Result<(), DetailedConfigError> {
         const MAX_USER_GROUPS: usize = 0xFC - 2;
-        if !self.valid_download_detour(&self.assets.route) {
-            return Err(config_validation_error(
-                source,
-                SettingPath::new("assets").field("route"),
-                "invalid-assets-route",
-                "assets route must be direct, routing or a group",
-            ));
-        }
-        if !self.valid_download_detour(&self.experimental.native_api.geodata_download_detour) {
-            return Err(config_validation_error(
-                source,
-                SettingPath::new("experimental")
-                    .field("native_api")
-                    .field("geodata_download_detour"),
-                "invalid-geodata-detour-target",
-                "geodata download detour must be direct, routing or a group",
-            ));
-        }
-        if self.groups.len() > MAX_USER_GROUPS {
+        if self.group_count() > MAX_USER_GROUPS {
             return Err(config_validation_error(
                 source,
                 SettingPath::new("groups"),
@@ -1611,7 +1292,7 @@ impl Config {
                 "too many outbound groups",
             ));
         }
-        for (index, group) in self.groups.iter().enumerate() {
+        for (index, group) in self.groups().enumerate() {
             if group
                 .icon
                 .as_deref()
@@ -1632,7 +1313,7 @@ impl Config {
                     "group name must not be empty",
                 ));
             }
-            if self.nodes.iter().any(|node| {
+            if self.nodes().any(|node| {
                 !matches!(
                     node.protocol(),
                     crate::types::NodeProtocol::Direct
@@ -1649,7 +1330,7 @@ impl Config {
             }
         }
         let is_config_node = |name: &str| {
-            self.nodes.iter().any(|node| {
+            self.nodes().any(|node| {
                 !matches!(
                     node.protocol(),
                     crate::types::NodeProtocol::Direct
@@ -1660,8 +1341,8 @@ impl Config {
         };
         let check_outbound = |target: &str, index: Option<usize>| {
             if matches!(target, Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE)
-                || self.groups.iter().any(|group| group.name == target)
-                || self.tailscales.iter().any(|ts| ts.name == target)
+                || self.groups().any(|group| group.name == target)
+                || self.tailscales().any(|ts| ts.name == target)
             {
                 return Ok(());
             }
@@ -1732,7 +1413,7 @@ impl Config {
             }
         }
         let mut seen_tailscales = std::collections::HashSet::new();
-        for (index, ts) in self.tailscales.iter().enumerate() {
+        for (index, ts) in self.tailscales().enumerate() {
             if let Err((field, message)) = ts.validate() {
                 return Err(config_validation_error(
                     source,
@@ -1753,7 +1434,7 @@ impl Config {
                 ts.name.as_str(),
                 Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE
             ) || is_config_node(&ts.name)
-                || self.groups.iter().any(|group| group.name == ts.name)
+                || self.groups().any(|group| group.name == ts.name)
             {
                 return Err(config_validation_error(
                     source,
@@ -1767,8 +1448,7 @@ impl Config {
             {
                 let valid_detour = detour == Self::BUILTIN_DIRECT_NODE
                     || (detour != ts.name
-                        && (is_config_node(detour)
-                            || self.groups.iter().any(|g| g.name == detour)));
+                        && (is_config_node(detour) || self.groups().any(|g| g.name == detour)));
                 if !valid_detour {
                     return Err(config_validation_error(
                         source,
@@ -1781,9 +1461,9 @@ impl Config {
                 }
             }
         }
-        for (index, upstream) in self.dns.upstream.iter().enumerate() {
+        for (index, upstream) in self.dns.upstreams().iter().enumerate() {
             if upstream.protocol == DnsProtocol::Tailscale
-                && !self.tailscales.iter().any(|ts| ts.name == upstream.address)
+                && !self.tailscales().any(|ts| ts.name == upstream.address)
             {
                 return Err(config_validation_error(
                     source,
@@ -1803,7 +1483,7 @@ impl Config {
                     "invalid inbound configuration",
                 ));
             }
-            if !seen_inbounds.insert(inbound.name.as_str()) {
+            if !seen_inbounds.insert(inbound.tag()) {
                 return Err(config_validation_error(
                     source,
                     SettingPath::new("inbounds").index(index + 1).field("tag"),
@@ -1822,7 +1502,7 @@ impl Config {
                     "invalid endpoint configuration",
                 ));
             }
-            if !seen_endpoints.insert(ep.name.as_str()) {
+            if !seen_endpoints.insert(ep.tag()) {
                 return Err(config_validation_error(
                     source,
                     SettingPath::new("endpoints").index(index + 1).field("tag"),
@@ -1857,7 +1537,7 @@ impl Config {
                 && !detour.is_empty()
                 && detour != Self::BUILTIN_DIRECT_NODE
                 && !is_config_node(detour)
-                && !self.groups.iter().any(|g| g.name == detour)
+                && !self.groups().any(|g| g.name == detour)
                 && !seen_endpoints.contains(detour)
             {
                 return Err(config_validation_error(
@@ -1869,6 +1549,49 @@ impl Config {
                     "http_client detour references an undeclared outbound, group, or endpoint",
                 ));
             }
+        }
+        if let Some(default_client) = self.routing.default_http_client.as_deref()
+            && !default_client.trim().is_empty()
+            && !seen_http_clients.contains(default_client)
+        {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("route").field("default_http_client"),
+                "unknown-default-http-client",
+                "route.default_http_client references an undeclared http_clients tag",
+            ));
+        }
+        if let Some(resolver) = self.routing.default_domain_resolver.as_ref() {
+            let server = resolver.server().trim();
+            let is_direct_addr = server
+                .strip_prefix("udp://")
+                .or_else(|| server.strip_prefix("tcp://"))
+                .unwrap_or(server)
+                .parse::<std::net::SocketAddr>()
+                .is_ok();
+            let exists = !server.is_empty()
+                && (is_direct_addr
+                    || self.dns.upstreams().iter().any(|u| u.name == server)
+                    || self.dns.fakeip().is_some_and(|f| f.tag == server));
+            if !exists {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("route").field("default_domain_resolver"),
+                    "unknown-default-domain-resolver",
+                    "route.default_domain_resolver references an undeclared dns server tag",
+                ));
+            }
+        }
+        if let Some(strategy) = self.routing.default_domain_match_strategy.as_deref()
+            && !strategy.is_empty()
+            && !matches!(strategy, "as_is" | "prefer_fqdn" | "prefer_sniffhost")
+        {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("route").field("default_domain_match_strategy"),
+                "invalid-config-value",
+                "route.default_domain_match_strategy must be one of as_is, prefer_fqdn, or prefer_sniffhost",
+            ));
         }
         let mut seen_rule_sets = std::collections::HashSet::new();
         for (index, rs) in self.routing.rule_set.iter().enumerate() {
@@ -1955,17 +1678,6 @@ impl Config {
                 }
             }
         }
-        if let Some(mcp) = &self.mcp {
-            mcp.validate_detailed(source)?;
-            if mcp.enabled && mcp.listen.is_empty() && !self.experimental.native_api.enabled {
-                return Err(config_validation_error(
-                    source,
-                    SettingPath::new("services").field("mcp").field("listen"),
-                    "invalid-config-value",
-                    "MCP service without listen requires services[type=api] / native_api to be enabled",
-                ));
-            }
-        }
         let mut seen_services = std::collections::HashSet::new();
         for (index, svc) in self.services.iter().enumerate() {
             let tag = svc.tag().trim();
@@ -1986,6 +1698,18 @@ impl Config {
                 ));
             }
             match svc {
+                crate::experimental::SystemServiceConfig::Mcp(mcp) => {
+                    mcp.validate_detailed(source)?;
+                    if mcp.enabled && mcp.listen.is_empty() && !self.experimental.native_api.enabled
+                    {
+                        return Err(config_validation_error(
+                            source,
+                            SettingPath::new("services").field("mcp").field("listen"),
+                            "invalid-config-value",
+                            "MCP service without listen requires services[type=api] / native_api to be enabled",
+                        ));
+                    }
+                }
                 crate::experimental::SystemServiceConfig::SsmApi { listen, .. } => {
                     if listen.parse::<std::net::SocketAddr>().is_err() {
                         return Err(config_validation_error(
@@ -2132,7 +1856,7 @@ impl Config {
     pub fn validate_detailed(&self) -> Result<(), DetailedConfigError> {
         let source = DiagnosticSources::new(None).root();
         self.validate_globals_detailed(&source)?;
-        crate::node::validate_partial_node_collection(&self.nodes)?;
+        crate::node::validate_partial_node_collection(&self.nodes_vec())?;
         self.validate_reserved_names_detailed(&source)?;
         self.validate_references_detailed(&source)
     }
@@ -2146,10 +1870,12 @@ impl Config {
     ///
     /// [`group_graph::compose`]: crate::group_graph::compose
     fn overlong_group_route(&self) -> Option<usize> {
-        if self.groups.iter().all(|group| group.exit.is_none()) {
+        if self.groups().all(|group| group.exit.is_none()) {
             return None;
         }
-        let graph = crate::group_graph::GroupGraph::new(&self.groups, &self.nodes);
+        let groups = self.groups_vec();
+        let nodes = self.nodes_vec();
+        let graph = crate::group_graph::GroupGraph::new(&groups, &nodes);
         let mut walk = overlong::Overlong::new(&graph);
         (0..graph.len()).find(|root| walk.overlong(*root))
     }
@@ -2163,19 +1889,47 @@ impl Config {
     ) -> Result<Self, DetailedConfigError> {
         let source = DiagnosticSources::new(None).root();
         self.validate_globals_detailed(&source)?;
-        let mut changed = crate::node::bind_node_collection(&mut self.nodes)?
+        let mut nodes = self.nodes_vec();
+        let mut changed = crate::node::bind_node_collection(&mut nodes)?
             .into_iter()
             .peekable();
-        if changed.peek().is_some() {
-            let identities = self.nodes.iter().enumerate().map(|(index, node)| {
-                let previous = changed
-                    .next_if(|(changed_index, _)| *changed_index == index)
-                    .map_or(node.id, |(_, id)| id);
-                (previous, node.id, node.chain_hops().is_some())
-            });
-            remap_group_node_ids(&mut self.groups, identities, &source)?;
+        let remaps: Option<Vec<_>> = if changed.peek().is_some() {
+            Some(
+                nodes
+                    .iter()
+                    .enumerate()
+                    .map(|(index, node)| {
+                        let previous = changed
+                            .next_if(|(changed_index, _)| *changed_index == index)
+                            .map_or(node.id, |(_, id)| id);
+                        (previous, node.id, node.chain_hops().is_some())
+                    })
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        let mut groups = self.groups_vec();
+        if let Some(remaps) = remaps {
+            remap_group_node_ids(groups.iter_mut(), remaps.into_iter(), &source)?;
         }
-        rebuild_membership(&mut self.groups, &self.nodes, &self.subscriptions);
+        rebuild_membership(&mut groups, &nodes, &self.subscriptions);
+        let mut node_iter = nodes.into_iter();
+        let mut group_iter = groups.into_iter();
+        for item in &mut self.outbounds {
+            match item {
+                OutboundItem::Node(n) => {
+                    if let Some(updated) = node_iter.next() {
+                        **n = updated;
+                    }
+                }
+                OutboundItem::Group(g) => {
+                    if let Some(updated) = group_iter.next() {
+                        **g = updated;
+                    }
+                }
+            }
+        }
         self.validate_assembled_references(&source)?;
         Ok(self)
     }
@@ -2186,7 +1940,7 @@ impl Config {
     pub fn validate_assembled(&self) -> Result<(), DetailedConfigError> {
         let source = DiagnosticSources::new(None).root();
         self.validate_globals_detailed(&source)?;
-        crate::node::validate_node_collection(&self.nodes)?;
+        crate::node::validate_node_collection(&self.nodes_vec())?;
         self.validate_assembled_references(&source)
     }
 
@@ -2194,18 +1948,14 @@ impl Config {
         // Provider display names are not operator declarations of reserved builtins.
         self.validate_references_detailed(source)?;
 
-        let node_ids: std::collections::HashSet<_> =
-            self.nodes.iter().map(|node| node.id).collect();
-        let group_names: std::collections::HashSet<_> = self
-            .groups
-            .iter()
-            .map(|group| group.name.as_str())
-            .collect();
+        let node_ids: std::collections::HashSet<_> = self.nodes().map(|node| node.id).collect();
+        let group_names: std::collections::HashSet<_> =
+            self.groups().map(|group| group.name.as_str()).collect();
         let target_exists = |target: &str| {
             matches!(target, Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE)
-                || self.nodes.iter().any(|node| node.name == target)
+                || self.nodes().any(|node| node.name == target)
                 || group_names.contains(target)
-                || self.tailscales.iter().any(|ts| ts.name == target)
+                || self.tailscales().any(|ts| ts.name == target)
         };
         let error = |setting, code, message, ordinal| {
             let mut error = DetailedConfigError::new(
@@ -2220,7 +1970,7 @@ impl Config {
             error
         };
 
-        for (group_index, group) in self.groups.iter().enumerate() {
+        for (group_index, group) in self.groups().enumerate() {
             for (member_index, node_id) in group.nodes.iter().enumerate() {
                 if !node_ids.contains(node_id) {
                     return Err(error(
@@ -2278,7 +2028,7 @@ impl Config {
                         "group exit must be a proxy node, not a group or builtin",
                     ));
                 }
-                let mut matches = self.nodes.iter().filter(|node| node.name == exit);
+                let mut matches = self.nodes().filter(|node| node.name == exit);
                 match (matches.next(), matches.next()) {
                     (None, _) => {
                         return Err(reject(
@@ -2318,7 +2068,7 @@ impl Config {
                 group_index + 1,
             ));
         }
-        for (upstream_index, upstream) in self.dns.upstream.iter().enumerate() {
+        for (upstream_index, upstream) in self.dns.upstreams().iter().enumerate() {
             if let Some(outbound) = upstream.outbound.as_deref()
                 && !target_exists(outbound)
             {
@@ -2428,11 +2178,7 @@ pub(crate) fn parse_json_value_detailed(
             structured_decode_error(source.clone(), track.path(), location)
         })?;
     config.derive_physical_node_ids(&source)?;
-    crate::group_filter::resolve_programmatic_groups(
-        &mut config.groups,
-        &config.nodes,
-        &config.subscriptions,
-    );
+    config.resolve_programmatic_groups();
     Ok(config)
 }
 
@@ -2508,10 +2254,7 @@ fn setting_from_decode_path(path: &serde_path_to_error::Path) -> (SettingPath, O
     for segment in segments {
         match segment {
             Segment::Seq { index }
-                if matches!(
-                    root,
-                    "outbounds" | "inbounds" | "endpoints" | "subscriptions"
-                ) =>
+                if matches!(root, "outbounds" | "inbounds" | "endpoints" | "providers") =>
             {
                 let index = index + 1;
                 setting = setting.index(index);
@@ -2520,8 +2263,10 @@ fn setting_from_decode_path(path: &serde_path_to_error::Path) -> (SettingPath, O
             Segment::Map { key } if !field_seen => {
                 let field = match root {
                     "outbounds" if entry_index.is_some() => outbound_schema_field(key),
-                    "subscriptions" if entry_index.is_some() => [
+                    "providers" if entry_index.is_some() => [
                         "id",
+                        "tag",
+                        "type",
                         "name",
                         "url",
                         "sub_type",
@@ -2537,56 +2282,16 @@ fn setting_from_decode_path(path: &serde_path_to_error::Path) -> (SettingPath, O
                     ]
                     .into_iter()
                     .find(|field| field == key),
-                    "log" => ["level", "output", "disabled", "timestamp"]
-                        .into_iter()
-                        .find(|field| field == key),
-                    "global" => [
-                        "tproxy_port",
-                        "tproxy_mark",
-                        "tproxy_port_protect",
-                        "pprof_port",
-                        "so_mark_from_dae",
-                        "log_level",
-                        "log_file",
+                    "log" => [
+                        "level",
+                        "output",
+                        "disabled",
+                        "timestamp",
                         "syslog_addr",
                         "syslog_dns_enabled",
                         "syslog_cee_enabled",
                         "syslog_hostname",
                         "syslog_app_name",
-                        "disable_waiting_network",
-                        "shutdown_wait_connections",
-                        "lan_interface",
-                        "wan_interface",
-                        "auto_config_kernel_parameter",
-                        "nfqueue_enable",
-                        "data_dir",
-                        "store_subscribe",
-                        "tcp_check_url",
-                        "tcp_check_http_method",
-                        "udp_check_dns",
-                        "check_interval_secs",
-                        "check_tolerance_ms",
-                        "dial_mode",
-                        "allow_insecure",
-                        "sniffing_timeout_ms",
-                        "tls_implementation",
-                        "utls_imitate",
-                        "tls_fragment",
-                        "tls_fragment_length",
-                        "tls_fragment_interval",
-                        "mptcp",
-                        "bootstrap_resolver",
-                        "fallback_resolver",
-                        "bandwidth_max_tx",
-                        "bandwidth_max_rx",
-                        "udphop_interval_secs",
-                        "connect_timeout_ms",
-                        "dns_resolve_timeout_ms",
-                        "relay_idle_timeout_secs",
-                        "preconnect_node_count",
-                        "udp_warm_node_count",
-                        "max_concurrent_dials",
-                        "vpn_server_bypass",
                     ]
                     .into_iter()
                     .find(|field| field == key),
@@ -2621,7 +2326,6 @@ fn outbound_schema_field(field: &str) -> Option<&'static str> {
         "security" => "security",
         "encryption" => "encryption",
         "flow" => "flow",
-        "vless_mode" => "vless_mode",
         "packet_encoding" => "packet_encoding",
         "udp_over_tcp" => "udp_over_tcp",
         "multiplex" => "multiplex",
@@ -2684,7 +2388,9 @@ fn outbound_schema_field(field: &str) -> Option<&'static str> {
         "created_at" => "created_at",
         "updated_at" => "updated_at",
         "outbounds" => "outbounds",
-        "filters" => "filters",
+        "filter" => "filter",
+        "exclude_filter" => "exclude_filter",
+        "providers" => "providers",
         "groups" => "groups",
         "default" => "default",
         "final" => "final",
@@ -2751,7 +2457,7 @@ mod builtin_nodes_tests {
     #[test]
     fn test_validate_rejects_zero_check_interval() {
         let mut config = Config::default();
-        config.global.check_interval_secs = 0;
+        config.runtime_mut().check_interval_secs = 0;
         let error = config.validate().unwrap_err();
         assert!(
             error.to_string().contains("global.check_interval"),
@@ -2762,7 +2468,7 @@ mod builtin_nodes_tests {
     #[test]
     fn test_validate_rejects_unknown_dial_mode() {
         let mut config = Config::default();
-        config.global.dial_mode = "domain???".into();
+        config.ebpf_inbound_mut().dial_mode = "domain???".into();
         let error = config.validate().unwrap_err();
         assert!(error.to_string().contains("global.dial_mode"));
     }
@@ -2770,18 +2476,18 @@ mod builtin_nodes_tests {
     #[test]
     fn test_validate_tls_fragment_globals() {
         let mut ok = Config::default();
-        ok.global.tls_fragment = true;
-        ok.global.tls_fragment_length = "50-100".into();
-        ok.global.tls_fragment_interval = "10ms-20ms".into();
+        ok.runtime_mut().tls_fragment = true;
+        ok.runtime_mut().tls_fragment_length = "50-100".into();
+        ok.runtime_mut().tls_fragment_interval = "10ms-20ms".into();
         ok.validate().unwrap();
 
         let mut bad_len = Config::default();
-        bad_len.global.tls_fragment_length = "100-50".into();
+        bad_len.runtime_mut().tls_fragment_length = "100-50".into();
         let err = bad_len.validate().unwrap_err();
         assert!(err.to_string().contains("global.tls_fragment_length"));
 
         let mut bad_interval = Config::default();
-        bad_interval.global.tls_fragment_interval = "bogus".into();
+        bad_interval.runtime_mut().tls_fragment_interval = "bogus".into();
         let err = bad_interval.validate().unwrap_err();
         assert!(err.to_string().contains("global.tls_fragment_interval"));
     }
@@ -2832,11 +2538,11 @@ mod builtin_nodes_tests {
     #[test]
     fn test_validate_requires_absolute_data_dir() {
         let mut config = Config::default();
-        assert_eq!(config.global.data_dir, crate::paths::DEFAULT_DATA_DIR);
+        assert_eq!(config.runtime().data_dir, crate::paths::DEFAULT_DATA_DIR);
         config.validate().unwrap();
 
         for invalid in ["", "relative/data"] {
-            config.global.data_dir = invalid.into();
+            config.runtime_mut().data_dir = invalid.into();
             let error = config.validate().unwrap_err();
             assert!(error.to_string().contains("global.data_dir"));
         }
@@ -2873,14 +2579,11 @@ mod builtin_nodes_tests {
             DEFAULT_TPROXY_MARK,
             DEFAULT_TPROXY_MARK | 0x100,
         ] {
-            config.global.so_mark_from_dae = global;
+            config.ebpf_inbound_mut().routing_mark = global;
             let error = config.validate_detailed().unwrap_err();
-            assert_eq!(
-                error.diagnostic.setting.to_string(),
-                "global.so_mark_from_dae"
-            );
+            assert_eq!(error.diagnostic.setting.to_string(), "global.routing_mark");
         }
-        config.global.so_mark_from_dae = 0x37ff_ffff;
+        config.ebpf_inbound_mut().routing_mark = 0x37ff_ffff;
         assert!(config.validate().is_ok());
     }
 
@@ -2888,7 +2591,7 @@ mod builtin_nodes_tests {
     fn test_validate_rejects_reserved_group_ordinal_overflow() {
         let mut config = Config::default();
         for index in 0..=250 {
-            config.groups.push(crate::group::Group {
+            config.push_group(crate::group::Group {
                 name: format!("group-{index}"),
                 ..Default::default()
             });
@@ -2898,7 +2601,7 @@ mod builtin_nodes_tests {
             .expect_err("reserved user-group ordinal must fail validation");
         assert!(error.to_string().contains("too many outbound groups"));
 
-        config.groups.pop();
+        config.outbounds.pop();
         assert!(
             config.validate().is_ok(),
             "the last valid group ordinal must pass"
@@ -2908,15 +2611,21 @@ mod builtin_nodes_tests {
     #[test]
     fn test_validate_rejects_unknown_transport() {
         let mut config = Config::default();
-        config
-            .nodes
-            .push(crate::node::Node::from_share_link("trojan://secret@1.2.3.4:443#bad").unwrap());
-        config.nodes[0].transport_mut().unwrap().transport = "kcp".into();
-        config.nodes[0].id = config.nodes[0].derive_id();
+        config.push_node(
+            crate::node::Node::from_share_link("trojan://secret@1.2.3.4:443#bad").unwrap(),
+        );
+        {
+            let node = config.nodes_mut().next().unwrap();
+            node.transport_mut().unwrap().transport = "kcp".into();
+            node.id = node.derive_id();
+        }
         assert!(config.validate().is_err());
         for ok in ["", "tcp", "ws", "grpc"] {
-            config.nodes[0].transport_mut().unwrap().transport = ok.into();
-            config.nodes[0].id = config.nodes[0].derive_id();
+            {
+                let node = config.nodes_mut().next().unwrap();
+                node.transport_mut().unwrap().transport = ok.into();
+                node.id = node.derive_id();
+            }
             assert!(config.validate().is_ok(), "transport '{ok}' must pass");
         }
     }
@@ -2930,7 +2639,7 @@ mod builtin_nodes_tests {
         )
         .unwrap();
         let mut config = Config::default();
-        config.nodes.push(base.clone());
+        config.push_node(base.clone());
 
         for configure in [
             |vless: &mut crate::node::VlessConfig| {
@@ -2943,19 +2652,25 @@ mod builtin_nodes_tests {
                 vless.multiplex = VlessMultiplex::xray(8, 0, Udp443Policy::Allow);
             },
         ] {
-            config.nodes[0] = base.clone();
-            let vless = config.nodes[0].vless_mut().unwrap();
-            vless.flow = Some("xtls-rprx-vision".into());
-            configure(vless);
-            config.nodes[0].id = config.nodes[0].derive_id();
+            {
+                let node = config.nodes_mut().next().unwrap();
+                *node = base.clone();
+                let vless = node.vless_mut().unwrap();
+                vless.flow = Some("xtls-rprx-vision".into());
+                configure(vless);
+                node.id = node.derive_id();
+            }
             assert!(config.validate().is_err());
         }
 
-        config.nodes[0] = base;
-        let vless = config.nodes[0].vless_mut().unwrap();
-        vless.flow = Some("xtls-rprx-vision".into());
-        vless.multiplex = VlessMultiplex::xray(-1, 8, Udp443Policy::Allow);
-        config.nodes[0].id = config.nodes[0].derive_id();
+        {
+            let node = config.nodes_mut().next().unwrap();
+            *node = base;
+            let vless = node.vless_mut().unwrap();
+            vless.flow = Some("xtls-rprx-vision".into());
+            vless.multiplex = VlessMultiplex::xray(-1, 8, Udp443Policy::Allow);
+            node.id = node.derive_id();
+        }
         assert!(config.validate().is_ok());
     }
 
@@ -2980,7 +2695,7 @@ mod builtin_nodes_tests {
                 crate::node::Node::from_share_link("socks5://1.2.3.4:8080#web-proxy").unwrap();
             node.name = name.into();
             node.outbound = outbound;
-            config.nodes.push(node);
+            config.push_node(node);
             assert!(config.validate().is_err(), "{name}/{protocol:?}");
         }
     }
@@ -2988,23 +2703,18 @@ mod builtin_nodes_tests {
     #[test]
     fn test_ensure_builtin_nodes_injects_direct_and_block_once() {
         let mut config = Config::default();
-        assert!(!config.nodes.iter().any(|n| n.name == "direct"));
+        assert!(!config.nodes().any(|n| n.name == "direct"));
         config.ensure_builtin_nodes();
-        assert_eq!(config.nodes.len(), 2);
-        assert_eq!(config.nodes[0].name, "direct");
-        assert_eq!(config.nodes[0].id, DIRECT_NODE_ID);
-        assert_eq!(
-            config.nodes[0].protocol(),
-            crate::types::NodeProtocol::Direct
-        );
-        assert_eq!(config.nodes[1].name, "block");
-        assert_eq!(config.nodes[1].id, BLOCK_NODE_ID);
-        assert_eq!(
-            config.nodes[1].protocol(),
-            crate::types::NodeProtocol::Block
-        );
+        let nodes = config.nodes_vec();
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0].name, "direct");
+        assert_eq!(nodes[0].id, DIRECT_NODE_ID);
+        assert_eq!(nodes[0].protocol(), crate::types::NodeProtocol::Direct);
+        assert_eq!(nodes[1].name, "block");
+        assert_eq!(nodes[1].id, BLOCK_NODE_ID);
+        assert_eq!(nodes[1].protocol(), crate::types::NodeProtocol::Block);
         config.ensure_builtin_nodes();
-        assert_eq!(config.nodes.len(), 2);
+        assert_eq!(config.node_count(), 2);
         assert!(config.validate().is_ok(), "built-ins stay valid");
     }
 
@@ -3016,7 +2726,7 @@ mod builtin_nodes_tests {
         assert!(config.builtin_node("proxy").is_none());
         let mut registered = Config::builtin_block_node();
         registered.subscription_id = Some(uuid::Uuid::new_v4());
-        config.nodes.push(registered.clone());
+        config.push_node(registered.clone());
         assert_eq!(
             config.builtin_node("block").unwrap().subscription_id,
             registered.subscription_id,
@@ -3045,7 +2755,7 @@ mod builtin_nodes_tests {
     #[test]
     fn test_validate_rejects_bare_node_outbounds() {
         let mut config = Config::default();
-        config.nodes.push(test_node("vn"));
+        config.push_node(test_node("vn"));
 
         config.routing.rules.push(rule_to("vn"));
         let error = config.validate_detailed().unwrap_err();
@@ -3065,8 +2775,8 @@ mod builtin_nodes_tests {
     #[test]
     fn test_validate_accepts_group_and_builtin_outbounds() {
         let mut config = Config::default();
-        config.nodes.push(test_node("vn"));
-        config.groups.push(crate::group::Group {
+        config.push_node(test_node("vn"));
+        config.push_group(crate::group::Group {
             name: "proxy".into(),
             ..Default::default()
         });
@@ -3098,8 +2808,8 @@ mod builtin_nodes_tests {
     #[test]
     fn test_validate_rejects_node_group_name_collision() {
         let mut config = Config::default();
-        config.nodes.push(test_node("dup"));
-        config.groups.push(crate::group::Group {
+        config.push_node(test_node("dup"));
+        config.push_group(crate::group::Group {
             name: "dup".into(),
             ..Default::default()
         });
@@ -3111,8 +2821,8 @@ mod builtin_nodes_tests {
     #[test]
     fn test_vpn_bypass_validation() {
         let mut config = Config::default();
-        config.global.wan_interface = vec!["eth0".into()];
-        config.global.vpn_server_bypass = VpnServerBypassConfig {
+        config.ebpf_inbound_mut().wan_interface = vec!["eth0".into()];
+        config.ebpf_inbound_mut().vpn_server_bypass = VpnServerBypassConfig {
             enabled: true,
             network: vec!["udp".into(), "tcp".into()],
             ip_cidr: vec!["198.51.100.1".into(), "2001:db8::/32".into()],
@@ -3141,7 +2851,7 @@ mod builtin_nodes_tests {
             }"#,
         )
         .expect("vpn_server_bypass parses");
-        assert!(parsed.global.vpn_server_bypass.enabled);
+        assert!(parsed.ebpf_inbound().vpn_server_bypass.enabled);
         assert!(parsed.validate_detailed().is_ok());
 
         // Removed flat keys must be strictly rejected
@@ -3160,69 +2870,87 @@ mod builtin_nodes_tests {
 
         // Disabled gate returns Ok(None) even with fields present
         let mut disabled = config.clone();
-        disabled.global.vpn_server_bypass.enabled = false;
-        assert!(disabled.global.vpn_server_bypass().unwrap().is_none());
+        disabled.ebpf_inbound_mut().vpn_server_bypass.enabled = false;
+        assert!(
+            disabled
+                .ebpf_inbound()
+                .vpn_server_bypass()
+                .unwrap()
+                .is_none()
+        );
 
         // Default route rejected
         let mut bad_ip = config.clone();
-        bad_ip.global.vpn_server_bypass.ip_cidr = vec!["0.0.0.0/0".into()];
+        bad_ip.ebpf_inbound_mut().vpn_server_bypass.ip_cidr = vec!["0.0.0.0/0".into()];
         assert!(bad_ip.validate_detailed().is_err());
-        bad_ip.global.vpn_server_bypass.ip_cidr = vec!["::/0".into()];
+        bad_ip.ebpf_inbound_mut().vpn_server_bypass.ip_cidr = vec!["::/0".into()];
         assert!(bad_ip.validate_detailed().is_err());
 
         // Invalid IP rejected
         let mut bad_ip2 = config.clone();
-        bad_ip2.global.vpn_server_bypass.ip_cidr = vec!["not_an_ip".into()];
+        bad_ip2.ebpf_inbound_mut().vpn_server_bypass.ip_cidr = vec!["not_an_ip".into()];
         assert!(bad_ip2.validate_detailed().is_err());
 
         // Port 53 rejected
         let mut bad_port = config.clone();
-        bad_port.global.vpn_server_bypass.port = vec![53];
-        bad_port.global.vpn_server_bypass.port_range.clear();
+        bad_port.ebpf_inbound_mut().vpn_server_bypass.port = vec![53];
+        bad_port
+            .ebpf_inbound_mut()
+            .vpn_server_bypass
+            .port_range
+            .clear();
         assert!(bad_port.validate_detailed().is_err());
-        bad_port.global.vpn_server_bypass.port.clear();
-        bad_port.global.vpn_server_bypass.port_range = vec!["50:60".into()];
+        bad_port.ebpf_inbound_mut().vpn_server_bypass.port.clear();
+        bad_port.ebpf_inbound_mut().vpn_server_bypass.port_range = vec!["50:60".into()];
         assert!(bad_port.validate_detailed().is_err());
 
         // Port 0 rejected
-        bad_port.global.vpn_server_bypass.port = vec![0];
-        bad_port.global.vpn_server_bypass.port_range.clear();
+        bad_port.ebpf_inbound_mut().vpn_server_bypass.port = vec![0];
+        bad_port
+            .ebpf_inbound_mut()
+            .vpn_server_bypass
+            .port_range
+            .clear();
         assert!(bad_port.validate_detailed().is_err());
 
         // Port range start > end rejected
-        bad_port.global.vpn_server_bypass.port.clear();
-        bad_port.global.vpn_server_bypass.port_range = vec!["100:50".into()];
+        bad_port.ebpf_inbound_mut().vpn_server_bypass.port.clear();
+        bad_port.ebpf_inbound_mut().vpn_server_bypass.port_range = vec!["100:50".into()];
         assert!(bad_port.validate_detailed().is_err());
 
         // Missing wan_interface rejected
         let mut bad_wan = config.clone();
-        bad_wan.global.wan_interface.clear();
+        bad_wan.ebpf_inbound_mut().wan_interface.clear();
         assert!(bad_wan.validate_detailed().is_err());
 
         // Missing port & port_range rejected
         let mut no_port = config.clone();
-        no_port.global.vpn_server_bypass.port.clear();
-        no_port.global.vpn_server_bypass.port_range.clear();
+        no_port.ebpf_inbound_mut().vpn_server_bypass.port.clear();
+        no_port
+            .ebpf_inbound_mut()
+            .vpn_server_bypass
+            .port_range
+            .clear();
         assert!(no_port.validate_detailed().is_err());
 
         // Invalid network rejected
         let mut bad_proto = config.clone();
-        bad_proto.global.vpn_server_bypass.network = vec!["icmp".into()];
+        bad_proto.ebpf_inbound_mut().vpn_server_bypass.network = vec!["icmp".into()];
         assert!(bad_proto.validate_detailed().is_err());
 
         // Over 4096 entries rejected
         let mut big = config.clone();
-        big.global.vpn_server_bypass.network.clear(); // default: both tcp and udp = 2
-        big.global.vpn_server_bypass.port.clear();
-        big.global.vpn_server_bypass.port_range = vec!["1:2049".into()]; // 2049 * 2 = 4098 > 4096
+        big.ebpf_inbound_mut().vpn_server_bypass.network.clear(); // default: both tcp and udp = 2
+        big.ebpf_inbound_mut().vpn_server_bypass.port.clear();
+        big.ebpf_inbound_mut().vpn_server_bypass.port_range = vec!["1:2049".into()]; // 2049 * 2 = 4098 > 4096
         assert!(big.validate_detailed().is_err());
 
         let mut many_ips = config.clone();
-        many_ips.global.vpn_server_bypass.ip_cidr = (0..4097u32)
+        many_ips.ebpf_inbound_mut().vpn_server_bypass.ip_cidr = (0..4097u32)
             .map(|i| std::net::Ipv4Addr::from(0x0a00_0000 + i).to_string())
             .collect();
         assert!(many_ips.validate_detailed().is_err());
-        many_ips.global.vpn_server_bypass.ip_cidr.pop();
+        many_ips.ebpf_inbound_mut().vpn_server_bypass.ip_cidr.pop();
         assert!(many_ips.validate_detailed().is_ok());
     }
 
@@ -3230,17 +2958,21 @@ mod builtin_nodes_tests {
     fn nfqueue_defaults_follow_the_platform_and_preserve_explicit_intent() {
         let default_cfg = Config::from_json_str("{}").expect("empty config parses");
         assert_eq!(
-            default_cfg.global.nfqueue_enable,
+            default_cfg.ebpf_inbound().nfqueue_enable,
             !cfg!(target_os = "android")
         );
 
-        let explicit_on = Config::from_json_str(r#"{"global":{"nfqueue_enable":true}}"#)
-            .expect("explicit true parses");
-        assert!(explicit_on.global.nfqueue_enable);
+        let explicit_on = Config::from_json_str(
+            r#"{"inbounds":[{"type":"ebpf","tag":"ebpf-in","nfqueue_enable":true}]}"#,
+        )
+        .expect("explicit true parses");
+        assert!(explicit_on.ebpf_inbound().nfqueue_enable);
 
-        let explicit_off = Config::from_json_str(r#"{"global":{"nfqueue_enable":false}}"#)
-            .expect("explicit false parses");
-        assert!(!explicit_off.global.nfqueue_enable);
+        let explicit_off = Config::from_json_str(
+            r#"{"inbounds":[{"type":"ebpf","tag":"ebpf-in","nfqueue_enable":false}]}"#,
+        )
+        .expect("explicit false parses");
+        assert!(!explicit_off.ebpf_inbound().nfqueue_enable);
 
         assert!(
             Config::from_json_str(r#"{"experimental":{"udp_nfqueue":{"enabled":true}}}"#).is_err(),
@@ -3309,7 +3041,7 @@ mod builtin_nodes_tests {
             }"#,
         )
         .unwrap();
-        let mcp = mcp_ok.mcp.as_ref().expect("mcp parsed");
+        let mcp = mcp_ok.mcp().expect("mcp parsed");
         assert!(mcp.enabled);
         assert!(mcp.read_only);
         assert!(mcp.deny_public);

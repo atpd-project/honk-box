@@ -71,7 +71,7 @@ use honk_config::{
     types::{DialMode, NodeProtocol},
 };
 use honk_ebpf_common::*;
-use honk_outbound::alive::{AliveDialerSet, IpVersion, ProbeDomain};
+use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
 use janitor::BpfJanitor;
 use socket2::{Domain, Socket, Type};
 use std::io;
@@ -103,8 +103,11 @@ use reload::*;
 pub use reload::{LogFiles, StartupDowngrades};
 pub(crate) use resource_budget::{MAX_EFFECTIVE_NOFILE, ResourceBudget};
 use sockets::*;
-#[cfg(all(test, feature = "native-api"))]
-pub(crate) use tests::reload_harness::ReloadBehavior;
+#[cfg(all(any(test, feature = "test-support"), feature = "native-api"))]
+#[path = "tests/reload_harness.rs"]
+mod reload_harness;
+#[cfg(all(any(test, feature = "test-support"), feature = "native-api"))]
+pub use reload_harness::ReloadBehavior;
 
 /// Re-send `NetworkChanged` with bounded backoff after a rejected refresh.
 /// Duplicate deliveries after the interface-dependent state converges are
@@ -352,7 +355,13 @@ impl ControlPlane {
         nfqueue_enabled: bool,
         nfqueue_ready: bool,
     ) -> anyhow::Result<()> {
-        let vpn_gate = self.config.read().await.global.vpn_server_bypass.enabled;
+        let vpn_gate = self
+            .config
+            .read()
+            .await
+            .ebpf_inbound()
+            .vpn_server_bypass
+            .enabled;
         self.datapath_flags
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("datapath flags writer is not running"))?
@@ -374,7 +383,7 @@ impl ControlPlane {
         self.startup_downgrades.clone()
     }
 
-    pub(crate) async fn install_startup_diagnostics(
+    pub async fn install_startup_diagnostics(
         &self,
         buckets: crate::config_diagnostics::DiagnosticBuckets,
     ) {
@@ -495,7 +504,7 @@ impl ControlPlane {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn attach_subscriptions(
+    pub fn attach_subscriptions(
         &mut self,
         subscriptions: crate::subscription::SubscriptionSupervisorHandle,
     ) {
@@ -559,29 +568,28 @@ impl ControlPlane {
         outbound_name_to_id.insert("direct".into(), OutboundIndex::Direct as u8);
         outbound_name_to_id.insert("block".into(), OutboundIndex::Block as u8);
         // A Tailscale instance is a node, not a group slot; userspace resolves it.
-        for ts in &config.tailscales {
+        for ts in config.tailscales() {
             outbound_name_to_id.insert(ts.name.clone(), OutboundIndex::ControlPlaneRouting as u8);
         }
         anyhow::ensure!(
-            config.groups.len()
+            config.group_count()
                 <= (OutboundIndex::MustRules as usize - OutboundIndex::UserBase as usize),
             "too many routing groups for the outbound index namespace"
         );
-        for (i, group) in config.groups.iter().enumerate() {
+        for (i, group) in config.groups().enumerate() {
             let id = OutboundIndex::UserBase as u8 + i as u8;
             outbound_name_to_id.insert(group.name.clone(), id);
         }
 
         let dial_mode = config
-            .global
+            .ebpf_inbound()
             .dial_mode
             .parse::<DialMode>()
             .map_err(|_| anyhow::anyhow!("invalid global.dial_mode"))?;
         let mut plan =
             routing_matcher::RoutingPushPlan::compile(router, &outbound_name_to_id, dial_mode)?;
         plan.group_slots = config
-            .groups
-            .iter()
+            .groups()
             .enumerate()
             .map(|(index, group)| {
                 let name = outbound_name_to_id
@@ -598,7 +606,7 @@ impl ControlPlane {
         // Witnesses of a policy without a dictionary could not be decoded.
         #[cfg(feature = "native-api")]
         if plan.trace_enabled()
-            && !crate::observe::flows::kernel::KernelTraceDictionary::fits(router, config, &plan)
+            && !honk_ebpf_runtime::kernel::KernelTraceDictionary::fits(router, config, &plan)
         {
             tracing::warn!(
                 "routing policy too large for its kernel trace dictionary; kernel route tracing is off"

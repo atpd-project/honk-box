@@ -41,7 +41,7 @@ impl Dae0Setup {
         self.link_kind
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn new(ifindex: u32, peer_ifindex: u32, peer_mac: [u8; 6]) -> anyhow::Result<Self> {
         Self::with_kind(ifindex, peer_ifindex, peer_mac, None)
     }
@@ -65,7 +65,7 @@ impl Dae0Setup {
 
     /// Read through the netlink socket's own namespace, never sysfs (whose
     /// view is per-mount and ignores a scoped setns).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn read_links(nl: &mut netlink::NlSock, dae0: &str, peer: &str) -> anyhow::Result<Self> {
         use anyhow::Context as _;
         let (ifindex, _) = nl.get_link(dae0).with_context(|| format!("read {dae0}"))?;
@@ -73,7 +73,7 @@ impl Dae0Setup {
         Self::new(ifindex, peer_ifindex, peer_mac)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn read(nl: &mut netlink::NlSock) -> anyhow::Result<Self> {
         Self::read_links(nl, "dae0", "dae0peer")
     }
@@ -776,16 +776,16 @@ fn cleanup_dae0_interface(recorded_ifindex: Option<u32>) {
 /// Link-local addresses (169.254.0.0/16) are used instead of a private
 /// subnet so that the kernel treats daens-originated traffic as local — no
 /// iptables MASQUERADE or TCP MSS clamping is needed.
-#[cfg(any(feature = "ebpf", test))]
+#[cfg(any(feature = "ebpf", test, feature = "test-support"))]
 pub const DAENS_HOST_IP: &str = "169.254.0.1";
-#[cfg(any(feature = "ebpf", test))]
+#[cfg(any(feature = "ebpf", test, feature = "test-support"))]
 pub const DAENS_PEER_IP: &str = "169.254.0.11";
 /// IPv6 ULA addresses of the dae0/dae0peer link pair (fd00:686f:6e6b::/64).
 /// The middle hextets are ASCII "honk" (`68 6f 6e 6b`) so the mnemonic
 /// stays readable while remaining a valid IPv6 ULA prefix.
-#[cfg(any(feature = "ebpf", test))]
+#[cfg(any(feature = "ebpf", test, feature = "test-support"))]
 pub const DAENS_HOST_IPV6: &str = "fd00:686f:6e6b::1";
-#[cfg(any(feature = "ebpf", test))]
+#[cfg(any(feature = "ebpf", test, feature = "test-support"))]
 pub const DAENS_PEER_IPV6: &str = "fd00:686f:6e6b::2";
 
 /// Whether `path` is a mountpoint (appears in /proc/mounts).
@@ -798,7 +798,7 @@ fn is_mountpoint(path: &str) -> bool {
 
 /// Fixture for production-load tests: a real `dae0`/`dae0peer` pair in the
 /// caller's (disposable) network namespace, validated as at startup. Dropping the guard deletes the pair.
-#[cfg(all(test, feature = "ebpf"))]
+#[cfg(all(any(test, feature = "test-support"), feature = "ebpf"))]
 pub fn create_test_dae0_pair() -> anyhow::Result<(Dae0Guard, Dae0Setup)> {
     let mut nl = netlink::NlSock::new()?;
     if let Ok((stale, _)) = nl.get_link("dae0") {

@@ -10,7 +10,6 @@ mod datapath;
 pub(crate) mod dns;
 pub(crate) mod events;
 pub(crate) mod flows;
-pub(crate) mod geodata;
 mod groups;
 mod handlers;
 mod hashed_asset;
@@ -64,8 +63,6 @@ pub struct NativeState {
     security: security::Security,
     /// Present only in password mode: the administrator record, the live sessions and login admission.
     pub(crate) auth: Option<Arc<auth::Auth>>,
-    /// Stored geodata sources and the update schedule; absent without a state db.
-    pub(crate) geodata: Option<Arc<geodata::Sources>>,
     ui: Option<ui::Ui>,
     instance_id: String,
     started_at: SystemTime,
@@ -75,8 +72,8 @@ pub struct NativeState {
     stats: Arc<StatsManager>,
     tracker: Arc<ConnectionTracker>,
     pub(crate) observation: Arc<observation::NativeObservation>,
-    alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
-    group_manager: honk_outbound::group::SharedGroupManager,
+    alive_set: Arc<honk_group::alive::AliveDialerSet>,
+    group_manager: honk_group::group::SharedGroupManager,
     dns: honk_core::dns::DnsService,
     traffic_router: Arc<RwLock<honk_core::routing::Router>>,
     backend: Arc<RwLock<Box<dyn honk_core::ebpf::EbpfBackend>>>,
@@ -164,14 +161,13 @@ impl NativeState {
         started: Instant,
     ) -> anyhow::Result<Self> {
         let config = control.config_handle();
-        let (settings, mcp, geodata_file, clash_secret, data_dir) = {
+        let (settings, mcp, clash_secret, data_dir) = {
             let config = config.read().await;
             (
                 config.experimental.native_api.clone(),
-                config.mcp.clone(),
-                config.assets.geodata.clone(),
+                config.mcp().cloned(),
                 config.experimental.clash_api.secret.clone(),
-                std::path::PathBuf::from(&config.global.data_dir),
+                std::path::PathBuf::from(&config.runtime().data_dir),
             )
         };
         for (api, secret) in [
@@ -212,27 +208,12 @@ impl NativeState {
         } else {
             None
         };
-        let geodata = match control.state_db() {
-            Some(db) => match geodata::Sources::open(db, &settings, &geodata_file) {
-                Ok(sources) => Some(Arc::new(sources)),
-                Err(error @ geodata::SourcesError::ScheduleUnavailable) => return Err(error.into()),
-                Err(geodata::SourcesError::Storage(error)) => {
-                    tracing::warn!(
-                        %error,
-                        "geodata settings cannot be stored; geodata sources are not configurable"
-                    );
-                    None
-                }
-            },
-            None => None,
-        };
         observation.telemetry.discover().await;
         let phase = control.observe_phase();
         observation.configuration.attach_phase(phase.clone());
         Ok(Self {
             security: security::Security::new(&settings, listen),
             auth,
-            geodata,
             ui: ui::load(&settings.ui).await?,
             settings,
             mcp,
@@ -1009,32 +990,9 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    pub(crate) fn run_local_schedule_test(name: &str) -> bool {
-        let (_, name) = name
-            .split_once("::")
-            .expect("test module path includes its crate");
-        const CHILD: &str = "HONK_LOCAL_SCHEDULE_TEST";
-        if std::env::var(CHILD).as_deref() == Ok(name) {
-            return false;
-        }
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture"])
-            .env(CHILD, name)
-            .env("TZ", "EST5EDT,M3.2.0/2,M11.1.0/2")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        true
-    }
-
     pub(super) async fn state() -> Arc<NativeState> {
         let mut config = Config::default();
-        config.global.nfqueue_enable = false;
+        config.ebpf_inbound_mut().nfqueue_enable = false;
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.allow_anonymous_loopback = true;
         config.ensure_builtin_nodes();
@@ -1215,7 +1173,7 @@ mod tests {
             .byte_counters("first", honk_core::stats::OutboundKind::Node);
         upload.store_for_test(100);
         let (stop, receiver) = watch::channel(false);
-        let sampler = tokio::spawn(sample_traffic(state.clone(), receiver));
+        let sampler = tokio::spawn(sample_traffic(Arc::clone(&state), receiver));
         while state.sample.read().is_none() {
             tokio::task::yield_now().await;
         }
@@ -1281,7 +1239,7 @@ mod tests {
     async fn native_sampler_measures_cpu_after_two_samples() {
         let state = state().await;
         let (stop, receiver) = watch::channel(false);
-        let sampler = tokio::spawn(sample_traffic(state.clone(), receiver));
+        let sampler = tokio::spawn(sample_traffic(Arc::clone(&state), receiver));
         while state.sample.read().is_none() {
             tokio::task::yield_now().await;
         }
@@ -1403,31 +1361,30 @@ mod tests {
         use tower::ServiceExt as _;
 
         let mut cfg = Config::default();
-        cfg.global.nfqueue_enable = false;
+        cfg.ebpf_inbound_mut().nfqueue_enable = false;
         cfg.experimental.native_api.enabled = true;
         cfg.experimental.native_api.allow_anonymous_loopback = true;
-        cfg.tailscales
-            .push(honk_config::tailscale::TailscaleConfig {
-                name: "ts0".into(),
-                control_url: "http://127.0.0.1:9".into(),
-                auth_key: None,
-                ephemeral: true,
-                hostname: Some("honk-api-test".into()),
-                accept_routes: false,
-                exit_node: Some("old-exit".into()),
-                advertise_exit_node: false,
-                advertise_routes: Vec::new(),
-                advertise_tags: vec!["tag:api".into()],
-                detour: None,
-                id: honk_config::tailscale::TailscaleConfig::derive_id(
-                    "ts0",
-                    "http://127.0.0.1:9",
-                    Some("honk-api-test"),
-                    true,
-                    None,
-                ),
-                ..Default::default()
-            });
+        cfg.push_tailscale(honk_config::tailscale::TailscaleConfig {
+            name: "ts0".into(),
+            control_url: "http://127.0.0.1:9".into(),
+            auth_key: None,
+            ephemeral: true,
+            hostname: Some("honk-api-test".into()),
+            accept_routes: false,
+            exit_node: Some("old-exit".into()),
+            advertise_exit_node: false,
+            advertise_routes: Vec::new(),
+            advertise_tags: vec!["tag:api".into()],
+            detour: None,
+            id: honk_config::tailscale::TailscaleConfig::derive_id(
+                "ts0",
+                "http://127.0.0.1:9",
+                Some("honk-api-test"),
+                true,
+                None,
+            ),
+            ..Default::default()
+        });
         cfg.ensure_builtin_nodes();
         let manager = honk_core::tailscale::TailscaleManager::start_all_with_transport(
             &cfg,
@@ -1551,8 +1508,8 @@ mod tests {
         use tower::ServiceExt as _;
 
         let mut cfg = Config::default();
-        cfg.global.nfqueue_enable = false;
-        cfg.global.store_subscribe = false;
+        cfg.ebpf_inbound_mut().nfqueue_enable = false;
+        cfg.runtime_mut().store_subscribe = false;
         cfg.experimental.native_api.enabled = true;
         cfg.experimental.native_api.allow_anonymous_loopback = true;
         cfg.ensure_builtin_nodes();
@@ -1709,8 +1666,8 @@ mod tests {
         use tower::ServiceExt as _;
 
         let mut cfg = Config::default();
-        cfg.global.nfqueue_enable = false;
-        cfg.global.store_subscribe = false;
+        cfg.ebpf_inbound_mut().nfqueue_enable = false;
+        cfg.runtime_mut().store_subscribe = false;
         cfg.experimental.native_api.enabled = true;
         cfg.experimental.native_api.listen = "0.0.0.0:9080".into();
         cfg.experimental.native_api.allow_anonymous = true;

@@ -5,8 +5,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
-use honk_config::inbound::InboundConfig;
-use honk_outbound::proxy::PacketTransport;
+use honk_adapter::PacketTransport;
+use honk_config::inbound::VlessInboundConfig;
 use rand::RngExt as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::Mutex;
@@ -44,7 +44,7 @@ struct VlessUser {
 }
 
 pub async fn spawn(
-    cfg: InboundConfig,
+    cfg: VlessInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
@@ -65,12 +65,12 @@ pub async fn spawn(
     }
     let users = Arc::new(parsed_users);
 
-    let tls_acceptor = ServerTlsAcceptor::from_inbound_config(&cfg, "vless")?;
+    let tls_acceptor = ServerTlsAcceptor::from_tls_config(cfg.tls.as_ref(), "vless")?;
     let server_transport = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
     let mux_enabled = cfg.multiplex.as_ref().is_some_and(|m| m.enabled);
 
     let listener = crate::bind_tcp_listener(listen).await?;
-    let name = cfg.name.clone();
+    let name = cfg.tag.clone();
     Ok(tokio::spawn(async move {
         loop {
             let (stream, peer) = match listener.accept().await {
@@ -114,7 +114,7 @@ pub async fn spawn(
                     return;
                 }
 
-                let carrier: Box<dyn honk_outbound::proxy::AsyncReadWrite> = match tls_acceptor {
+                let carrier: Box<dyn honk_adapter::AsyncReadWrite> = match tls_acceptor {
                     Some(acceptor) => match acceptor.accept(stream).await {
                         Ok(Some(AcceptedTlsStream::Standard(s))) => Box::new(s),
                         Ok(Some(AcceptedTlsStream::Reality(s))) => Box::new(s),
@@ -354,7 +354,7 @@ where
     });
     let mut sessions: std::collections::HashMap<
         TargetAddr,
-        Arc<dyn honk_outbound::proxy::PacketTransport>,
+        Arc<dyn honk_adapter::PacketTransport>,
     > = std::collections::HashMap::new();
     let mut reply_tasks = Vec::new();
     let mut len_buf = [0u8; 2];
@@ -501,7 +501,7 @@ fn parse_addons_flow(addons: &[u8]) -> Option<String> {
 
 fn as_fast_tls_mut<S: 'static>(
     stream: &mut S,
-) -> Option<&mut honk_outbound::tls::FastTlsStream<tokio::net::TcpStream>> {
+) -> Option<&mut honk_transport::tls::FastTlsStream<tokio::net::TcpStream>> {
     (stream as &mut dyn std::any::Any).downcast_mut()
 }
 
@@ -1564,7 +1564,7 @@ where
 
     match handoff {
         Ok(VisionHandoff::Bidi) => {
-            use honk_outbound::proxy::AsyncReadWrite;
+            use honk_adapter::AsyncReadWrite;
             use std::any::{Any, TypeId};
 
             let is_fast_tls = as_fast_tls_mut(&mut client).is_some_and(|tls| tls.can_direct_tcp());
@@ -1595,7 +1595,7 @@ where
                 match unwrapped_upstream {
                     Ok((mut upstream_tcp, _upstream_guard)) => {
                         let fast_tls = *(Box::new(client) as Box<dyn Any>)
-                            .downcast::<honk_outbound::tls::FastTlsStream<tokio::net::TcpStream>>()
+                            .downcast::<honk_transport::tls::FastTlsStream<tokio::net::TcpStream>>()
                             .expect("checked FastTlsStream<TcpStream>");
                         match fast_tls.try_into_direct_tcp() {
                             Ok((client_tcp, prefix)) => {
@@ -2026,7 +2026,7 @@ mod tests {
         acc.set_certificate(&cert).unwrap();
         acc.set_private_key(&pkey).unwrap();
         acc.set_max_proto_version(Some(max_version)).unwrap();
-        acc.set_keylog_callback(honk_outbound::tls::capture_tls13_keylog);
+        acc.set_keylog_callback(honk_transport::tls::capture_tls13_keylog);
 
         let mut conn = SslConnector::builder(SslMethod::tls()).unwrap();
         conn.set_verify(SslVerifyMode::NONE);
@@ -2082,7 +2082,7 @@ mod tests {
 
         let server_task = tokio::spawn(async move {
             let (tcp, _) = client_listener.accept().await.unwrap();
-            let mut fast = honk_outbound::tls::accept_fast_tcp(&acceptor, tcp)
+            let mut fast = honk_transport::tls::accept_fast_tcp(&acceptor, tcp)
                 .await
                 .unwrap();
             assert!(fast.is_record13());
@@ -2188,7 +2188,7 @@ mod tests {
         let (server_upstream, mut upstream) = tokio::io::duplex(64 * 1024);
         let server_task = tokio::spawn(async move {
             let (tcp, _) = listener.accept().await.unwrap();
-            let mut fast = honk_outbound::tls::accept_fast_tcp(&acceptor, tcp)
+            let mut fast = honk_transport::tls::accept_fast_tcp(&acceptor, tcp)
                 .await
                 .unwrap();
             fast.set_one_record_per_read(true);
@@ -2240,7 +2240,7 @@ mod tests {
         let (srv_u12, _u12) = tokio::io::duplex(4096);
         let srv12 = tokio::spawn(async move {
             let (tcp, _) = l12.accept().await.unwrap();
-            let fast = honk_outbound::tls::accept_fast_tcp(&acc12, tcp)
+            let fast = honk_transport::tls::accept_fast_tcp(&acc12, tcp)
                 .await
                 .unwrap();
             assert!(!fast.is_record13());

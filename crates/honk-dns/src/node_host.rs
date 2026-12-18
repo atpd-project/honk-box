@@ -23,7 +23,7 @@ pub fn index(config: &Config) -> NodeHosts {
     }) {
         return hosts;
     }
-    for node in &config.nodes {
+    for node in config.nodes() {
         let tags: Vec<&String> = config
             .subscriptions
             .iter()
@@ -99,9 +99,9 @@ mod tests {
     fn indexes_named_hosts_of_subscription_nodes_under_a_subtag_rule() {
         let mut config = honk_config::Config::from_json_str(
             r#"{
-                "subscriptions": [
-                    { "name": "MyAirport", "url": "https://sub.invalid/" },
-                    { "name": "Other", "url": "https://other.invalid/" }
+                "providers": [
+                    { "type": "remote", "tag": "MyAirport", "url": "https://sub.invalid/" },
+                    { "type": "remote", "tag": "Other", "url": "https://other.invalid/" }
                 ],
                 "dns": {
                     "servers": [{ "tag": "providerdoh", "type": "udp", "server": "192.0.2.53", "server_port": 53, "detour": "direct" }],
@@ -117,7 +117,7 @@ mod tests {
             ("manual.example:443", None),
             ("192.0.2.1:443", Some(airport)),
         ] {
-            config.nodes.push(Node {
+            config.push_node(Node {
                 address: address.into(),
                 subscription_id,
                 ..Default::default()
@@ -140,7 +140,7 @@ mod tests {
     fn indexes_the_xhttp_download_host_of_a_subscription_node() {
         let mut config = honk_config::Config::from_json_str(
             r#"{
-                "subscriptions": [{ "name": "MyAirport", "url": "https://sub.invalid/" }],
+                "providers": [{ "type": "remote", "tag": "MyAirport", "url": "https://sub.invalid/" }],
                 "dns": {
                     "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "server": "providerdoh" }]
                 }
@@ -158,7 +158,7 @@ mod tests {
             );
         let mut node = Node::from_share_link(link.as_str()).unwrap();
         node.subscription_id = Some(config.subscriptions[0].id);
-        config.nodes.push(node);
+        config.push_node(node);
 
         let mut hosts: Vec<_> = index(&config).into_keys().collect();
         hosts.sort();
@@ -255,7 +255,7 @@ mod tests {
         dns.hosts = vec![file.path().to_string_lossy().into_owned()];
         let pool = Arc::new(AnswerPool::default());
         let forwarder = crate::forwarder::DnsForwarder::new(
-            pool.clone(),
+            Arc::clone(&pool) as _,
             Arc::new(tokio::sync::Mutex::new(crate::cache::DnsCache::new(8))),
             Arc::new(crate::routing::DnsRouter::new_from_dns_config(&dns).unwrap()),
         )

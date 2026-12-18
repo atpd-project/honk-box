@@ -446,12 +446,7 @@ impl honk_outbound::proxy::PacketOutbound for UdpTestHandler {
 
 pub(in crate::control) fn udp_test_forwarder() -> Arc<crate::dns::forwarder::DnsForwarder> {
     let router = Arc::new(
-        crate::dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting {
-            rules: vec![],
-            fallback: "default".into(),
-            ..Default::default()
-        })
-        .unwrap(),
+        crate::dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting::default()).unwrap(),
     );
     Arc::new(
         crate::dns::forwarder::DnsForwarder::new(
@@ -467,21 +462,19 @@ pub(super) fn udp_test_config(
     nodes: Vec<Node>,
     groups: Vec<Group>,
 ) -> Config {
-    let mut config = Config {
-        nodes,
-        groups,
-        ..Default::default()
-    };
-    config.routing.default_outbound = if let Some(node) = config
-        .nodes
-        .iter()
+    let mut config = Config::default();
+    config.set_nodes(nodes);
+    config.set_groups(groups);
+    let route_node_id = config
+        .nodes()
         .find(|node| node.name == default_outbound)
-        && !matches!(default_outbound, "direct" | "block")
-    {
+        .filter(|_| !matches!(default_outbound, "direct" | "block"))
+        .map(|node| node.id);
+    config.routing.default_outbound = if let Some(node_id) = route_node_id {
         let name = format!("{default_outbound}-route");
-        config.groups.push(Group {
+        config.push_group(Group {
             name: name.clone(),
-            nodes: vec![node.id],
+            nodes: vec![node_id],
             ..Default::default()
         });
         name
@@ -661,14 +654,8 @@ pub(in crate::control) fn control_plane(config: Config) -> ControlPlane {
 
 pub(in crate::control) fn test_dns_forwarder() -> Arc<dns::forwarder::DnsForwarder> {
     let cache = Arc::new(tokio::sync::Mutex::new(dns::cache::DnsCache::new(100)));
-    let router = Arc::new(
-        dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting {
-            rules: vec![],
-            fallback: "default".into(),
-            ..Default::default()
-        })
-        .unwrap(),
-    );
+    let router =
+        Arc::new(dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting::default()).unwrap());
     let upstream_pool = Arc::new(
         dns::upstream_pool::UpstreamPool::new(
             &[honk_config::dns::DnsUpstream {
@@ -735,13 +722,13 @@ pub(in crate::control) fn score_reload_config(revision: u64) -> Config {
             must: false,
             mark: 0,
         });
-    config.nodes = nodes.to_vec();
-    config.groups = vec![Group {
+    config.set_nodes(nodes.to_vec());
+    config.set_groups(vec![Group {
         name: "score".into(),
         policy: GroupPolicy::Score,
         nodes: nodes.iter().map(|node| node.id).collect(),
         ..Default::default()
-    }];
+    }]);
     config
 }
 
@@ -754,8 +741,8 @@ pub(in crate::control) struct NativeFlowApi {
 impl NativeFlowApi {
     pub(in crate::control) async fn new() -> Self {
         let mut config = Config::default();
-        config.global.nfqueue_enable = false;
-        config.global.store_subscribe = false;
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        config.runtime_mut().store_subscribe = false;
         config.experimental.native_api.enabled = true;
         config.ensure_builtin_nodes();
         let obs = crate::observe::Observation::for_test(&config);

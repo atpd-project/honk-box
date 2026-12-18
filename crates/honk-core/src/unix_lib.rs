@@ -29,6 +29,7 @@ pub mod test_support {
             std::process::Command::new(executable)
                 .args(["--exact", name, "--test-threads=1", "--nocapture"])
                 .env(env, name)
+                .env("RUST_MIN_STACK", "8388608")
                 .status()
                 .unwrap()
                 .success()
@@ -109,8 +110,8 @@ pub mod test_support {
         "AD7+DQA6AQAgACBCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQgAEAAEAAUALZXhhbXBsZS5jb20AAA==";
 }
 
-pub use honk_outbound::alive as outbound;
-pub use honk_outbound::group;
+pub use honk_group::alive as outbound;
+pub use honk_group::group;
 pub use honk_outbound::proxy;
 
 /// Build-time release tag or Git description; package version without Git metadata.
@@ -158,7 +159,7 @@ pub use honk_ebpf_runtime::DEFAULT_BPF_OBJECT;
 
 /// Returns whether NFQUEUE was requested but disabled because it is unavailable.
 fn prepare_nfqueue_startup(config: &mut Config, mock_mode: bool) -> bool {
-    if !config.global.nfqueue_enable {
+    if !config.ebpf_inbound().nfqueue_enable {
         return false;
     }
 
@@ -185,7 +186,7 @@ fn prepare_nfqueue_startup(config: &mut Config, mock_mode: bool) -> bool {
             %reason,
             "NFQUEUE is unavailable at startup; continuing with NFQUEUE staging disabled"
         );
-        config.global.nfqueue_enable = false;
+        config.ebpf_inbound_mut().nfqueue_enable = false;
         return true;
     }
     false
@@ -314,7 +315,7 @@ async fn prepare_startup_subscriptions(
         .clone()
         .assemble(honk_config::resolve_group_filters)
         .map_err(|error| anyhow::anyhow!("invalid assembled configuration: {error}"))?;
-    for group in &config.groups {
+    for group in config.groups() {
         info!(
             "Group '{}' resolved {} node(s)",
             group.name,
@@ -323,8 +324,8 @@ async fn prepare_startup_subscriptions(
     }
     info!(
         "Loaded {} nodes, {} groups, {} routing rules",
-        config.nodes.len(),
-        config.groups.len(),
+        config.node_count(),
+        config.group_count(),
         config.routing.rules.len()
     );
     Ok((supervisor, diagnostics))
@@ -344,14 +345,10 @@ async fn prepare_control_plane_inputs(
             .dns
             .effective_client_subnet()
             .map_err(anyhow::Error::new)?;
-        let traffic_geo = routing::GeoRequirements::for_traffic(&config.routing.rules);
-        let dns_geo = dns::routing::DnsRouter::geo_requirements(&config.dns);
-        let geo_sources = routing::GeoSourceSet::load(&traffic_geo.union(&dns_geo));
         let mut shared = routing::SharedMatchers::default();
         let router = routing::Router::from_config_sharing(
             &config.routing,
             &config.experimental.clash_api.effective_modes(),
-            &geo_sources,
             &mut shared,
         )?;
         info!(
@@ -373,31 +370,31 @@ async fn prepare_control_plane_inputs(
         let dns_router = std::sync::Arc::new(dns::routing::DnsRouter::new_sharing(
             &config.dns,
             &config.experimental.clash_api.effective_modes(),
-            &geo_sources,
             &mut shared,
         )?);
-        drop((geo_sources, shared));
+        drop(shared);
         platform::reclaim_heap_pages();
+        let dns_upstreams = config.dns.upstreams();
         let dns_upstream_pool = std::sync::Arc::new(
             dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
-                &config.dns.upstream,
+                &dns_upstreams,
                 dns_router.clone(),
                 Some(proxy_registry.clone()),
-                config.nodes.clone(),
-                config.groups.clone(),
+                config.nodes_vec(),
+                config.groups_vec(),
                 honk_outbound::bootstrap::BootstrapResolver::parse(
-                    &config.global.bootstrap_resolver,
+                    config.routing.default_domain_resolver_server(),
                 ),
                 config.dns.strategy,
             )?
             .with_socket_budget(dns_socket_budget.clone())
             .with_client_subnet(dns_client_subnet)
             .with_timeouts(
-                std::time::Duration::from_millis(config.global.dns_resolve_timeout_ms),
-                std::time::Duration::from_millis(config.global.connect_timeout_ms),
+                std::time::Duration::from_millis(config.runtime().dns_resolve_timeout_ms),
+                std::time::Duration::from_millis(config.runtime().connect_timeout_ms),
             ),
         );
-        for u in &config.dns.upstream {
+        for u in &dns_upstreams {
             info!(
                 "DNS upstream config: name={} addr={} proto={:?} outbound={:?}",
                 u.name, u.address, u.protocol, u.outbound
@@ -407,7 +404,6 @@ async fn prepare_control_plane_inputs(
         let dns_policy = dns::policy::PolicyId::from_config_with_artifacts(
             &config.dns,
             &hosts_sources.fingerprint(),
-            &dns_router.geo_fingerprint(),
         )?;
         let hosts_snapshot = hosts_sources.parse()?;
         let dns_forwarder = std::sync::Arc::new(
@@ -419,14 +415,14 @@ async fn prepare_control_plane_inputs(
             .with_socket_budget(dns_socket_budget)
             .with_configured_upstreams(&config.dns)
             .with_timeouts(
-                std::time::Duration::from_millis(config.global.dns_resolve_timeout_ms),
-                std::time::Duration::from_millis(config.global.connect_timeout_ms),
+                std::time::Duration::from_millis(config.runtime().dns_resolve_timeout_ms),
+                std::time::Duration::from_millis(config.runtime().connect_timeout_ms),
             )
             .with_strategy(config.dns.strategy)
             .with_cache_enabled(config.dns.cache.enabled)
             .with_cache_ttl(config.dns.cache.ttl.min(u64::from(u32::MAX)) as u32)
             .with_stale_reply_ttl(config.dns.cache.stale_reply_ttl)
-            .with_fakeip_config(config.dns.fakeip.as_ref(), None)
+            .with_fakeip_config(config.dns.fakeip(), None)
             .with_policy_id(dns_policy)
             .with_hosts_snapshot(hosts_snapshot)
             .with_node_hosts(dns::node_host::index(&config)),
@@ -565,12 +561,12 @@ pub async fn run_with_apis(
             "native-api feature is required"
         );
         #[cfg(not(feature = "dns-syslog"))]
-        audit::validate_config(&config.global)?;
+        audit::validate_config(&config.log)?;
         platform::validate_android_datapath_config(
             &config,
             cfg!(target_os = "android") && !mock_mode,
         )?;
-        let requested_data_dir = PathBuf::from(&config.global.data_dir);
+        let requested_data_dir = PathBuf::from(&config.runtime().data_dir);
         let (runtime_data_dir, data_dir_creation_error) =
             prepare_runtime_data_dir(&requested_data_dir)?;
         #[cfg(feature = "native-api")]
@@ -600,12 +596,9 @@ pub async fn run_with_apis(
         // in the config (Direct/Block protocols → DirectHandler/BlockHandler).
         config.ensure_builtin_nodes();
 
-        // Effective log level: --debug flag > RUST_LOG env > config log_level >
+        // Effective log level: --debug flag > RUST_LOG env > config log.level >
         // "info".
-        let config_level = match config.global.log_level.trim() {
-            "" => "info",
-            other => other,
-        };
+        let config_level = config.log.effective_level();
         let default_level = if cli.debug { "debug" } else { config_level };
         let env_filter =
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -746,13 +739,12 @@ pub async fn run_with_apis(
         None
     };
     let legacy_cache = {
-        let (path, cache_id) = config.experimental.cache_file.legacy_cache_file();
         let config_dir = cli.config.parent();
         #[cfg(feature = "native-api")]
         let config_dir = db_startup_meta
             .as_ref()
             .map_or(config_dir, |(_, entry)| entry.parent());
-        state::import::LegacyCache::locate(path, cache_id, config_dir)
+        state::import::LegacyCache::locate(None, None, config_dir)
     };
     if let Some(path) = log_file_path.as_ref() {
         info!(path = %path.display(), "File logging enabled");
@@ -783,7 +775,7 @@ pub async fn run_with_apis(
         );
     }
 
-    honk_outbound::util::init_bypass_mark(config.global.effective_so_mark())?;
+    honk_outbound::util::init_bypass_mark(config.ebpf_inbound().effective_so_mark())?;
     #[cfg(all(target_os = "android", feature = "ebpf"))]
     honk_outbound::util::set_wan_device(detect_default_interface().as_deref());
 
@@ -812,7 +804,7 @@ pub async fn run_with_apis(
 
     #[cfg(all(feature = "ebpf", target_os = "android"))]
     if let Some(object) = bpf_object_bytes.as_deref() {
-        ebpf::real::android_preflight(object, config.global.effective_so_mark())
+        ebpf::real::android_preflight(object, config.ebpf_inbound().effective_so_mark())
             .map_err(|error| error.context("Android eBPF phase-0 preflight"))?;
         info!("Android eBPF phase-0 preflight passed without network mutations");
     }
@@ -822,11 +814,12 @@ pub async fn run_with_apis(
     // DNS path — without it a restart can deadlock: nodes are unreachable
     // because their hostnames do not resolve, and the hostnames do not
     // resolve because no node is reachable yet.
+    let bootstrap_server = config.routing.default_domain_resolver_server();
     honk_outbound::bootstrap::set_global(honk_outbound::bootstrap::BootstrapResolver::parse(
-        &config.global.bootstrap_resolver,
+        bootstrap_server,
     ));
-    if !config.global.bootstrap_resolver.is_empty() {
-        info!("Bootstrap resolver: {}", config.global.bootstrap_resolver);
+    if !bootstrap_server.is_empty() {
+        info!("Bootstrap resolver: {}", bootstrap_server);
     }
 
     #[cfg(feature = "native-api")]
@@ -880,7 +873,7 @@ pub async fn run_with_apis(
     let nfqueue_unavailable = prepare_nfqueue_startup(&mut config, mock_mode);
     #[cfg(feature = "ebpf")]
     let nfqueue_prebind =
-        (!mock_mode && !platform::is_android_host() && config.global.nfqueue_enable)
+        (!mock_mode && !platform::is_android_host() && config.ebpf_inbound().nfqueue_enable)
             .then(|| {
                 std::thread::Builder::new()
                     .name("honk-nfq-prep".into())
@@ -892,11 +885,11 @@ pub async fn run_with_apis(
     let native_enabled = config.experimental.native_api.enabled;
     #[cfg(feature = "ebpf")]
     let (startup_tproxy_port, startup_lan_interface, startup_wan_interface) = (
-        config.global.tproxy_port,
-        config.global.lan_interface.clone(),
-        config.global.wan_interface.clone(),
+        config.ebpf_inbound().tproxy_port,
+        config.ebpf_inbound().lan_interface.clone(),
+        config.ebpf_inbound().wan_interface.clone(),
     );
-    let startup_tproxy_mark = config.global.tproxy_mark;
+    let startup_tproxy_mark = config.ebpf_inbound().tproxy_mark;
     #[cfg(all(feature = "ebpf", not(target_os = "android")))]
     if let Some(tx) = daens_cfg_tx {
         let _ = tx.send((startup_tproxy_mark, startup_tproxy_port));
@@ -1145,7 +1138,7 @@ pub async fn run_with_apis(
     let tailscale_manager = {
         let config_handle = control_plane.config_handle();
         let cfg = config_handle.read().await;
-        if cfg.tailscales.is_empty() {
+        if !cfg.has_tailscales() {
             None
         } else {
             let alive = control_plane.alive_set();
@@ -1185,15 +1178,23 @@ pub async fn run_with_apis(
                 let has_tailscale_endpoints = {
                     #[cfg(feature = "tailscale")]
                     {
-                        tailscale_manager.is_some() && !cfg_snapshot.tailscales.is_empty()
+                        tailscale_manager.is_some() && cfg_snapshot.has_tailscales()
                     }
                     #[cfg(not(feature = "tailscale"))]
                     {
                         false
                     }
                 };
-                !cfg_snapshot.inbounds.is_empty()
-                    || !cfg_snapshot.endpoints.is_empty()
+                let has_non_ts_endpoints = cfg_snapshot
+                    .endpoints
+                    .iter()
+                    .any(|e| e.kind() != honk_config::endpoint::EndpointType::Tailscale);
+                let has_userspace_inbounds = cfg_snapshot
+                    .inbounds
+                    .iter()
+                    .any(|i| i.kind() != honk_config::inbound::InboundType::Ebpf);
+                has_userspace_inbounds
+                    || has_non_ts_endpoints
                     || has_tailscale_endpoints
             }
             #[cfg(not(feature = "server"))]
@@ -1228,32 +1229,22 @@ pub async fn run_with_apis(
                     proxy_registry: control_plane.proxy_registry(),
                     runtime_registry: control_plane.runtime_registry(),
                 };
+                let non_ts_endpoints: Vec<_> = cfg_snapshot
+                    .endpoints
+                    .iter()
+                    .filter(|e| e.kind() != honk_config::endpoint::EndpointType::Tailscale)
+                    .cloned()
+                    .collect();
                 #[cfg_attr(not(feature = "tailscale"), allow(unused_mut))]
                 let mut ep_mgr =
-                    honk_endpoint::EndpointManager::from_configs(&cfg_snapshot.endpoints)?;
+                    honk_endpoint::EndpointManager::from_configs(&non_ts_endpoints)?;
                 #[cfg(feature = "tailscale")]
                 if let Some(ts_mgr) = &tailscale_manager {
-                    for ts in &cfg_snapshot.tailscales {
+                    for ts in cfg_snapshot.tailscales() {
                         if let Some(handle) = ts_mgr.get(&ts.name)
                             && ep_mgr.get(&ts.name).is_none()
                         {
-                            let ep = honk_endpoint::TailscaleEndpoint::new(
-                                honk_config::endpoint::EndpointConfig {
-                                    name: ts.name.clone(),
-                                    kind: honk_config::endpoint::EndpointType::Tailscale,
-                                    listen: String::new(),
-                                    local_address: Vec::new(),
-                                    private_key: None,
-                                    peers: Vec::new(),
-                                    mtu: None,
-                                    advertise_routes: Vec::new(),
-                                    tls_cert: None,
-                                    tls_key: None,
-                                    path: None,
-                                    username: None,
-                                    password: None,
-                                },
-                            );
+                            let ep = honk_endpoint::TailscaleEndpoint::new(ts.clone());
                             ep.attach_handle(handle);
                             let _ = ep_mgr.register(Arc::new(ep));
                         }
@@ -1266,9 +1257,15 @@ pub async fn run_with_apis(
                         .with_endpoints(Arc::clone(&ep_mgr))
                         .with_connection_tracker(control_plane.connection_tracker()),
                 );
-                if !cfg_snapshot.inbounds.is_empty() {
+                let userspace_inbounds: Vec<_> = cfg_snapshot
+                    .inbounds
+                    .iter()
+                    .filter(|i| i.kind() != honk_config::inbound::InboundType::Ebpf)
+                    .cloned()
+                    .collect();
+                if !userspace_inbounds.is_empty() {
                     rt.register_component(Arc::new(box_runtime::InboundComponent::new(
-                        cfg_snapshot.inbounds.clone(),
+                        userspace_inbounds,
                         Arc::clone(&router),
                     )));
                 }
@@ -1324,10 +1321,9 @@ pub async fn run_with_apis(
                 let config = control_plane.config_handle();
                 let config = config.read().await;
                 let selections = config
-                    .groups
-                    .iter()
+                    .groups()
                     .map(|group| group.name.clone())
-                    .chain(config.nodes.iter().map(|node| node.name.clone()))
+                    .chain(config.nodes().map(|node| node.name.clone()))
                     .collect::<Vec<_>>();
                 (selections.first().cloned().unwrap_or_default(), selections)
             };

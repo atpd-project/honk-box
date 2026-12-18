@@ -163,7 +163,7 @@ pub fn append_node_source(
     node.id = node.derive_id();
 
     let validation_cfg = crate::Config {
-        nodes: vec![node.clone()],
+        outbounds: vec![crate::OutboundItem::Node(Box::new(node.clone()))],
         ..Default::default()
     };
     if let Err(err) = validation_cfg.validate_detailed() {
@@ -176,8 +176,7 @@ pub fn append_node_source(
         serde_json::from_str(&source.content).map_err(|_| SourceEditError::default())?;
     if let Ok(existing_cfg) = crate::Config::from_json_str(&source.content)
         && existing_cfg
-            .nodes
-            .iter()
+            .nodes()
             .any(|existing| existing.name == name || existing.id == node.id)
     {
         return Err(SourceEditError::default());
@@ -206,7 +205,7 @@ pub fn remove_node_source(
     let cfg =
         crate::Config::from_json_str(&source.content).map_err(|_| SourceEditError::default())?;
     let mut matching_names = Vec::new();
-    for node in &cfg.nodes {
+    for node in cfg.nodes() {
         if node.id == id {
             matching_names.push(node.name.clone());
         }
@@ -318,15 +317,18 @@ pub fn append_subscription_source(
         serde_json::from_str(&source.content).map_err(|_| SourceEditError::default())?;
     let root_obj = root.as_object_mut().ok_or_else(SourceEditError::default)?;
     let subs = root_obj
-        .entry("subscriptions")
+        .entry("providers")
         .or_insert_with(|| Value::Array(Vec::new()))
         .as_array_mut()
         .ok_or_else(SourceEditError::default)?;
 
-    if subs
-        .iter()
-        .any(|existing| existing.get("name").and_then(Value::as_str) == Some(name))
-    {
+    if subs.iter().any(|existing| {
+        existing
+            .get("tag")
+            .or_else(|| existing.get("name"))
+            .and_then(Value::as_str)
+            == Some(name)
+    }) {
         return Err(SourceEditError::default());
     }
 
@@ -339,15 +341,11 @@ pub fn append_subscription_source(
 pub fn remove_subscription_source(
     source: &SourceSnapshot,
     subscription: &Subscription,
-    _assets: &crate::assets::AssetsConfig,
 ) -> Result<Option<String>, SourceEditError> {
     let mut root: Value =
         serde_json::from_str(&source.content).map_err(|_| SourceEditError::default())?;
     let root_obj = root.as_object_mut().ok_or_else(SourceEditError::default)?;
-    let Some(subs) = root_obj
-        .get_mut("subscriptions")
-        .and_then(Value::as_array_mut)
-    else {
+    let Some(subs) = root_obj.get_mut("providers").and_then(Value::as_array_mut) else {
         return Ok(None);
     };
 

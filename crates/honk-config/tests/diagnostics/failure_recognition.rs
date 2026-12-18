@@ -19,7 +19,7 @@ fn extensionless_config_defaults_to_json() {
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
         file.path(),
-        r#"{"global":{"tproxy_port":12345,"nfqueue_enable":false}}"#,
+        r#"{"inbounds":[{"type":"ebpf","tag":"ebpf-in","tproxy_port":12345,"nfqueue_enable":false}]}"#,
     )
     .unwrap();
     let mut diagnostics = Vec::new();
@@ -28,7 +28,7 @@ fn extensionless_config_defaults_to_json() {
         &mut diagnostics,
     )
     .unwrap();
-    assert_eq!(config.global.tproxy_port, 12345);
-    assert!(!config.global.nfqueue_enable);
+    assert_eq!(config.ebpf_inbound().tproxy_port, 12345);
+    assert!(!config.ebpf_inbound().nfqueue_enable);
     assert!(diagnostics.is_empty());
 }

@@ -7,9 +7,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use honk_adapter::InboundRouter;
+use honk_adapter::{InboundRouter, PacketTransport};
 use honk_config::endpoint::{EndpointConfig, EndpointType};
-use honk_outbound::proxy::{PacketTransport, ProxyStream};
+use honk_transport::ProxyStream;
 
 mod bridge;
 pub mod masque;
@@ -60,10 +60,10 @@ impl EndpointManager {
     pub fn from_configs(endpoints: &[EndpointConfig]) -> anyhow::Result<Self> {
         let mut manager = Self::new();
         for cfg in endpoints {
-            let endpoint: Arc<dyn Endpoint> = match cfg.kind {
-                EndpointType::WireGuard => Arc::new(WireGuardEndpoint::new(cfg.clone())),
-                EndpointType::Masque => Arc::new(MasqueEndpoint::new(cfg.clone())),
-                EndpointType::Tailscale => Arc::new(TailscaleEndpoint::new(cfg.clone())),
+            let endpoint: Arc<dyn Endpoint> = match cfg {
+                EndpointConfig::WireGuard(wg) => Arc::new(WireGuardEndpoint::new(wg.clone())),
+                EndpointConfig::Masque(mq) => Arc::new(MasqueEndpoint::new(mq.clone())),
+                EndpointConfig::Tailscale(ts) => Arc::new(TailscaleEndpoint::new((**ts).clone())),
             };
             manager.register(endpoint)?;
         }
@@ -155,7 +155,7 @@ mod tests {
 
     use base64::{Engine as _, engine::general_purpose};
     use honk_adapter::{InboundMeta, TargetAddr};
-    use honk_config::endpoint::EndpointPeer;
+    use honk_config::endpoint::{EndpointPeer, WireGuardEndpointConfig};
     use parking_lot::Mutex;
 
     struct DummyRouter;
@@ -166,7 +166,7 @@ mod tests {
             &self,
             _meta: &InboundMeta,
             _target: &TargetAddr,
-        ) -> std::io::Result<Box<dyn honk_outbound::proxy::AsyncReadWrite>> {
+        ) -> std::io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
             Err(std::io::Error::other("dummy router"))
         }
 
@@ -334,11 +334,11 @@ mod tests {
     async fn wireguard_endpoint_starts_on_ephemeral_port_and_closes_cleanly() {
         let priv_key = general_purpose::STANDARD.encode([7u8; 32]);
         let peer_pub = general_purpose::STANDARD.encode([9u8; 32]);
-        let cfg = EndpointConfig {
-            name: "wg-test".into(),
-            kind: EndpointType::WireGuard,
-            listen: "127.0.0.1:0".into(),
-            local_address: vec!["10.66.0.1/24".into()],
+        let cfg = EndpointConfig::WireGuard(WireGuardEndpointConfig {
+            tag: "wg-test".into(),
+            listen: Some("127.0.0.1:0".into()),
+            listen_port: None,
+            address: vec!["10.66.0.1/24".into()],
             private_key: Some(priv_key),
             peers: vec![EndpointPeer {
                 public_key: peer_pub,
@@ -349,12 +349,7 @@ mod tests {
             }],
             mtu: Some(1280),
             advertise_routes: Vec::new(),
-            tls_cert: None,
-            tls_key: None,
-            path: None,
-            username: None,
-            password: None,
-        };
+        });
         let server = EndpointServer::start(&[cfg], Arc::new(DummyRouter))
             .await
             .unwrap();

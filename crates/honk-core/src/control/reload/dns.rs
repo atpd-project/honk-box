@@ -3,10 +3,7 @@ use crate::dns::forwarder::{HostsSnapshot, HostsSourceSet};
 use crate::dns::policy::PolicyId;
 use crate::dns::routing::DnsRouter;
 
-pub(super) fn load_hosts_and_policy(
-    config: &Config,
-    dns_geo_fingerprint: &[u8; 32],
-) -> Option<(HostsSourceSet, PolicyId)> {
+pub(super) fn load_hosts_and_policy(config: &Config) -> Option<(HostsSourceSet, PolicyId)> {
     let hosts_sources = match HostsSourceSet::load(&config.dns) {
         Ok(sources) => sources,
         Err(error) => {
@@ -17,7 +14,6 @@ pub(super) fn load_hosts_and_policy(
     let policy = match PolicyId::from_config_with_artifacts(
         &config.dns,
         &hosts_sources.fingerprint(),
-        dns_geo_fingerprint,
     ) {
         Ok(policy) => policy,
         Err(error) => {
@@ -32,14 +28,11 @@ pub(super) fn reuse_or_build_dns_router(
     current_config: &Config,
     new_config: &Config,
     current: Arc<DnsRouter>,
-    dns_geo_fingerprint: [u8; 32],
     rule_sets_unchanged: bool,
-    geo_sources: &crate::routing::GeoSourceSet,
     shared: &mut crate::routing::SharedMatchers,
 ) -> Option<Arc<DnsRouter>> {
-    let reuse_dns_router = dns_routing_state_reusable(current_config, new_config)
-        && current.geo_fingerprint() == dns_geo_fingerprint
-        && rule_sets_unchanged;
+    let reuse_dns_router =
+        dns_routing_state_reusable(current_config, new_config) && rule_sets_unchanged;
     if reuse_dns_router {
         Some(current)
     } else {
@@ -50,7 +43,6 @@ pub(super) fn reuse_or_build_dns_router(
         match DnsRouter::new_sharing(
             &new_config.dns,
             &new_config.experimental.clash_api.effective_modes(),
-            geo_sources,
             shared,
         ) {
             Ok(router) => Some(Arc::new(router)),
@@ -98,23 +90,24 @@ impl ControlPlane {
         Arc<crate::dns::forwarder::DnsForwarder>,
         Arc<crate::dns::upstream_pool::UpstreamPool>,
     )> {
+        let dns_upstreams = config.dns.upstreams();
         let dns_upstream_pool = Arc::new(
             crate::dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
-                &config.dns.upstream,
+                &dns_upstreams,
                 dns_router.clone(),
                 Some(self.proxy_registry.clone()),
-                config.nodes.clone(),
-                config.groups.clone(),
+                config.nodes_vec(),
+                config.groups_vec(),
                 honk_outbound::bootstrap::BootstrapResolver::parse(
-                    &config.global.bootstrap_resolver,
+                    config.routing.default_domain_resolver_server(),
                 ),
                 config.dns.strategy,
             )?
             .with_socket_budget(self.dns_socket_budget.clone())
             .with_client_subnet(config.dns.effective_client_subnet()?)
             .with_timeouts(
-                std::time::Duration::from_millis(config.global.dns_resolve_timeout_ms),
-                std::time::Duration::from_millis(config.global.connect_timeout_ms),
+                std::time::Duration::from_millis(config.runtime().dns_resolve_timeout_ms),
+                std::time::Duration::from_millis(config.runtime().connect_timeout_ms),
             )
             // Same SharedGroupManager + traffic Router cells as the data path
             // (dae: Route DNS server IP; explicit `-> tag` still forces a group).
@@ -126,7 +119,7 @@ impl ControlPlane {
         if let Some(manager) = self.tailscale_manager() {
             dns_upstream_pool.sync_tailscale_handles(|host| manager.get(host));
         }
-        let fakeip_store = match &config.dns.fakeip {
+        let fakeip_store = match config.dns.fakeip() {
             Some(fakeip_cfg) => {
                 let current_store = self.dns_resolver.forwarder().fakeip_store();
                 match current_store {
@@ -150,8 +143,8 @@ impl ControlPlane {
             .with_socket_budget(self.dns_socket_budget.clone())
             .with_configured_upstreams(&config.dns)
             .with_timeouts(
-                std::time::Duration::from_millis(config.global.dns_resolve_timeout_ms),
-                std::time::Duration::from_millis(config.global.connect_timeout_ms),
+                std::time::Duration::from_millis(config.runtime().dns_resolve_timeout_ms),
+                std::time::Duration::from_millis(config.runtime().connect_timeout_ms),
             )
             .with_strategy(config.dns.strategy)
             .with_cache_enabled(config.dns.cache.enabled)
@@ -192,16 +185,14 @@ mod tests {
         anytls.tls.ech_config_path = Some(ech_path.to_string_lossy().into_owned());
         node.id = node.derive_id();
 
-        let config = Config {
-            nodes: vec![node],
-            ..Default::default()
-        };
+        let mut config = Config::default();
+        config.push_node(node);
 
         let dns_router =
             Arc::new(crate::dns::routing::DnsRouter::new_from_dns_config(&config.dns).unwrap());
         let initial_pool = Arc::new(
             crate::dns::upstream_pool::UpstreamPool::new(
-                &config.dns.upstream,
+                &config.dns.upstreams(),
                 Arc::clone(&dns_router),
             )
             .unwrap(),
@@ -225,10 +216,11 @@ mod tests {
         )
         .unwrap();
 
+        let config_nodes = config.nodes_vec();
         let source_registry = Arc::new(
-            honk_outbound::runtime::OutboundRuntimeRegistry::build(&config.nodes).unwrap(),
+            honk_outbound::runtime::OutboundRuntimeRegistry::build(&config_nodes).unwrap(),
         );
-        let group_manager = Arc::new(GroupManager::new(&config.groups, &config.nodes));
+        let group_manager = Arc::new(GroupManager::new(&config.groups_vec(), &config_nodes));
         let hosts_snapshot = crate::dns::forwarder::HostsSourceSet::load(&config.dns)
             .unwrap()
             .parse()
@@ -236,7 +228,6 @@ mod tests {
         let dns_policy = crate::dns::policy::PolicyId::from_config_with_artifacts(
             &config.dns,
             &hosts_snapshot.fingerprint(),
-            &dns_router.geo_fingerprint(),
         )
         .unwrap();
 
@@ -281,19 +272,21 @@ mod tests {
             }
         });
         let mut config = Config::default();
-        config.dns.upstream = vec![honk_config::dns::DnsUpstream {
-            name: "default".into(),
-            address: address.to_string(),
-            protocol: honk_config::types::DnsProtocol::Udp,
-            tls_server_name: None,
-            outbound: None,
-            ..Default::default()
-        }];
+        config
+            .dns
+            .set_upstreams(vec![honk_config::dns::DnsUpstream {
+                name: "default".into(),
+                address: address.to_string(),
+                protocol: honk_config::types::DnsProtocol::Udp,
+                tls_server_name: None,
+                outbound: None,
+                ..Default::default()
+            }]);
         let dns_router =
             Arc::new(crate::dns::routing::DnsRouter::new_from_dns_config(&config.dns).unwrap());
         let budget = DnsSocketBudget::new(1);
         let initial_pool = Arc::new(
-            UpstreamPool::new(&config.dns.upstream, Arc::clone(&dns_router))
+            UpstreamPool::new(&config.dns.upstreams(), Arc::clone(&dns_router))
                 .unwrap()
                 .with_socket_budget(budget.clone()),
         );
@@ -321,19 +314,16 @@ mod tests {
         initial_pool.query("default", &query).await.unwrap();
         assert_eq!(budget.available_sockets(), 0);
         let hosts = HostsSourceSet::load(&config.dns).unwrap().parse().unwrap();
-        let policy = PolicyId::from_config_with_artifacts(
-            &config.dns,
-            &hosts.fingerprint(),
-            &dns_router.geo_fingerprint(),
-        )
-        .unwrap();
+        let policy =
+            PolicyId::from_config_with_artifacts(&config.dns, &hosts.fingerprint()).unwrap();
         let (_forwarder, rebuilt) = control
             .build_dns_forwarder(
                 &config,
                 Arc::new(router),
-                Arc::new(GroupManager::new(&config.groups, &config.nodes)),
+                Arc::new(GroupManager::new(&config.groups_vec(), &config.nodes_vec())),
                 Arc::new(
-                    honk_outbound::runtime::OutboundRuntimeRegistry::build(&config.nodes).unwrap(),
+                    honk_outbound::runtime::OutboundRuntimeRegistry::build(&config.nodes_vec())
+                        .unwrap(),
                 ),
                 policy,
                 dns_router,

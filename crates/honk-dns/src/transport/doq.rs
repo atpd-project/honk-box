@@ -59,7 +59,7 @@ impl DoqClient {
     pub async fn exchange(
         self: &Arc<Self>,
         raw_query: &[u8],
-        feedback: Option<honk_outbound::group::ScoreBusinessGuard>,
+        feedback: Option<honk_group::group::ScoreBusinessGuard>,
     ) -> anyhow::Result<Vec<u8>> {
         self.exchange_routed(raw_query, feedback, None).await
     }
@@ -67,7 +67,7 @@ impl DoqClient {
     pub async fn exchange_routed(
         self: &Arc<Self>,
         raw_query: &[u8],
-        feedback: Option<honk_outbound::group::ScoreBusinessGuard>,
+        feedback: Option<honk_group::group::ScoreBusinessGuard>,
         route: Option<RouteExchange<'_>>,
     ) -> anyhow::Result<Vec<u8>> {
         super::retry::exchange_with_route_retry(
@@ -91,7 +91,7 @@ impl DoqClient {
     async fn exchange_once(
         &self,
         raw_query: &[u8],
-        reporter: Option<&honk_outbound::group::ScoreReporter>,
+        reporter: Option<&honk_group::group::ScoreReporter>,
     ) -> anyhow::Result<Vec<u8>> {
         let conn = self.get_conn().await?;
         if let Some(reporter) = reporter {
@@ -364,13 +364,13 @@ mod tests {
                     .iter()
                     .find(|step| step["stage"] == "dns" && step["data"]["status"] == "succeeded")
                     .unwrap();
-                let physical: Vec<_> = steps
+                let physical_count = steps
                     .iter()
                     .filter(|step| {
                         step["stage"] == "outbound" && step["data"]["kind"] == "transport"
                     })
-                    .collect();
-                assert_eq!(physical.len(), if index == 0 { 2 } else { 0 }, "{view:#}");
+                    .count();
+                assert_eq!(physical_count, if index == 0 { 2 } else { 0 }, "{view:#}");
                 let attached: Vec<_> = steps
                     .iter()
                     .filter(|step| step["data"]["reason"] == "dns_transport_attached")

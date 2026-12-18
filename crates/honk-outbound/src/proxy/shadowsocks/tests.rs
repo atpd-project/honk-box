@@ -2,7 +2,13 @@ use super::*;
 use crate::test_support::{
     TCP_TARGET, TCP_TARGET_HEADER, assert_legacy_bulk_echo, mock_legacy_tcp_server,
 };
+use hkdf::Hkdf;
+use honk_proto_shadowsocks::SsUdpCrypto;
+use rand::Rng;
+use sha1::Sha1;
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::io::AsyncWriteExt;
 
 #[test]
 fn test_evp_bytes_to_key() {

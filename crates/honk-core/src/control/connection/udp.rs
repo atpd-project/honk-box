@@ -169,7 +169,7 @@ impl ControlPlaneHandle {
         } else {
             let config = self.config.read().await;
             config
-                .global
+                .ebpf_inbound()
                 .dial_mode
                 .parse::<DialMode>()
                 .map_err(|_| anyhow::anyhow!("invalid global.dial_mode"))?
@@ -544,10 +544,9 @@ impl ControlPlaneHandle {
                                     .map(|id| (name.clone(), id.clone()));
                             }
                             config
-                                .groups
-                                .iter()
-                                .rev()
-                                .find(|group| group.name == *name)
+                                .groups()
+                                .filter(|group| group.name == *name)
+                                .last()
                                 .map(|group| (name.clone(), group.id.to_string()))
                         })
                         .collect()
@@ -561,7 +560,7 @@ impl ControlPlaneHandle {
                 kind,
                 gm,
                 self.runtime_registry.read().clone(),
-                Duration::from_millis(config.global.connect_timeout_ms),
+                Duration::from_millis(config.runtime().connect_timeout_ms),
             )
         };
         let outbound_tracker = self.stats.outbound_tracker(&outbound_name, outbound_kind);
@@ -943,7 +942,7 @@ impl ControlPlaneHandle {
                             selection_chain,
                             node,
                             target.hop_names(),
-                            target.collapse == honk_outbound::group::ExitCollapse::Direct,
+                            target.collapse == honk_group::group::ExitCollapse::Direct,
                         ),
                         upload,
                         download,

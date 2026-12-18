@@ -30,7 +30,7 @@ use terminal::{wait_for_close, write_sniff_prefix};
 struct TcpDnsRoute {
     decision: super::routing::RoutingDecision,
     config: Arc<Config>,
-    group_manager: Arc<honk_outbound::group::GroupManager>,
+    group_manager: Arc<honk_group::group::GroupManager>,
     runtime: Arc<honk_outbound::runtime::OutboundRuntimeRegistry>,
     #[cfg(feature = "native-api")]
     native: Option<(u64, Arc<CatalogIdentity>)>,
@@ -85,7 +85,7 @@ impl ControlPlaneHandle {
                 .outbound
                 .checked_sub(OutboundIndex::UserBase as u8)
                 .filter(|_| handoff.outbound < OutboundIndex::MustRules as u8)
-                .and_then(|index| config.groups.get(index as usize))
+                .and_then(|index| config.groups().nth(index as usize))
                 .ok_or_else(|| anyhow::anyhow!("invalid terminal TCP DNS outbound"))?
                 .name
                 .clone()
@@ -244,10 +244,11 @@ impl ControlPlaneHandle {
                                 .then(|| self.diagnostics.read().generation)
                         });
                     }
-                    let connect_timeout = Duration::from_millis(config.global.connect_timeout_ms);
+                    let connect_timeout =
+                        Duration::from_millis(config.runtime().connect_timeout_ms);
                     (
                         config
-                            .global
+                            .ebpf_inbound()
                             .dial_mode
                             .parse::<DialMode>()
                             .map_err(|_| anyhow::anyhow!("invalid global.dial_mode"))?,

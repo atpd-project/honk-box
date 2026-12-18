@@ -286,12 +286,8 @@ impl DnsForwarder {
         #[cfg(not(feature = "native-api"))]
         let this = self;
         let sources = hosts::HostsSourceSet::load(config)?;
-        let policy_id = PolicyId::from_config_with_artifacts(
-            config,
-            &sources.fingerprint(),
-            &this.routing.geo_fingerprint(),
-        )
-        .context("failed to derive effective DNS policy identity")?;
+        let policy_id = PolicyId::from_config_with_artifacts(config, &sources.fingerprint())
+            .context("failed to derive effective DNS policy identity")?;
         let snapshot = sources.parse().map_err(anyhow::Error::new)?;
         Ok(this.with_policy_id(policy_id).with_hosts_snapshot(snapshot))
     }
@@ -301,9 +297,9 @@ impl DnsForwarder {
         {
             let mut this = self;
             this.configured_upstreams = _config
-                .upstream
-                .iter()
-                .map(|upstream| upstream.name.clone())
+                .upstreams()
+                .into_iter()
+                .map(|upstream| upstream.name)
                 .collect();
             this
         }
@@ -815,7 +811,7 @@ pub fn validate_dns_probe_response(query: &[u8], response: &[u8]) -> anyhow::Res
 /// come from the relay's own address.
 pub async fn udp_dns_probe(
     transport: &dyn honk_outbound::proxy::PacketTransport,
-) -> anyhow::Result<honk_outbound::alive::ProbeMeasurement> {
+) -> anyhow::Result<honk_group::alive::ProbeMeasurement> {
     udp_dns_probe_exchange(transport, UdpProbeSend::Ordinary).await
 }
 
@@ -843,7 +839,7 @@ impl<'a> UdpProbeSend<'a> {
 pub async fn udp_dns_probe_exchange(
     transport: &dyn honk_outbound::proxy::PacketTransport,
     send: UdpProbeSend<'_>,
-) -> anyhow::Result<honk_outbound::alive::ProbeMeasurement> {
+) -> anyhow::Result<honk_group::alive::ProbeMeasurement> {
     let query = dns_probe_query();
     let start = std::time::Instant::now();
     match send {
@@ -874,14 +870,14 @@ pub async fn udp_dns_probe_exchange(
         "DNS response peer mismatch"
     );
     validate_dns_probe_response(&query, &response[..length])?;
-    Ok(honk_outbound::alive::ProbeMeasurement {
+    Ok(honk_group::alive::ProbeMeasurement {
         latency: start.elapsed(),
         observed_at: std::time::SystemTime::now(),
     })
 }
 
 #[cfg(all(unix, test))]
-pub use tests::make_nxdomain_response;
+pub(crate) use tests::make_nxdomain_response;
 
 #[cfg(all(unix, test))]
 mod tests;

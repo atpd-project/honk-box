@@ -121,8 +121,9 @@ pub(super) fn encode(config: &DnsConfig) -> Result<Vec<u8>, PolicyError> {
     } else {
         FORMAT_VERSION
     });
-    writer.len(config.upstream.len())?;
-    for upstream in &config.upstream {
+    let upstreams = config.upstreams();
+    writer.len(upstreams.len())?;
+    for upstream in &upstreams {
         writer.string(&exact(&upstream.name, "upstream name")?)?;
         writer.byte(protocol(upstream.protocol));
         let endpoint = DnsEndpoint::parse(
@@ -185,14 +186,13 @@ pub(super) fn encode(config: &DnsConfig) -> Result<Vec<u8>, PolicyError> {
             writer.byte(octet);
         }
     }
-    if config
-        .upstream
+    if upstreams
         .iter()
         .any(|upstream| upstream.method != DohMethod::Post || !upstream.headers.is_empty())
     {
         writer.byte(1);
-        writer.len(config.upstream.len())?;
-        for upstream in &config.upstream {
+        writer.len(upstreams.len())?;
+        for upstream in &upstreams {
             writer.byte(match upstream.method {
                 DohMethod::Post => 0,
                 DohMethod::Get => 1,
@@ -204,7 +204,7 @@ pub(super) fn encode(config: &DnsConfig) -> Result<Vec<u8>, PolicyError> {
             }
         }
     }
-    if let Some(fakeip) = &config.fakeip {
+    if let Some(fakeip) = config.fakeip() {
         writer.byte(1);
         writer.string(&fakeip.tag)?;
         writer.string(
@@ -296,7 +296,7 @@ fn conditions(writer: &mut Writer, values: &[DnsCond]) -> Result<(), PolicyError
                     writer.string(&exact(name, "condition upstream")?)?;
                 }
             }
-            DnsCond::Ip { not, cidrs, geoip } => {
+            DnsCond::Ip { not, cidrs } => {
                 writer.byte(3);
                 writer.byte(u8::from(*not));
                 writer.len(cidrs.len())?;
@@ -306,10 +306,6 @@ fn conditions(writer: &mut Writer, values: &[DnsCond]) -> Result<(), PolicyError
                             value: "<redacted>".into(),
                         })?;
                     writer.string(&network.to_string())?;
-                }
-                writer.len(geoip.len())?;
-                for value in geoip {
-                    writer.string(&exact(value, "GeoIP code")?)?;
                 }
             }
             DnsCond::RuleSet {
@@ -345,7 +341,6 @@ fn domain_matcher(writer: &mut Writer, matcher: &DnsDomainMatcher) -> Result<(),
             })?;
             (3, value.clone())
         }
-        DnsDomainMatcher::Geosite(value) => (4, exact(value, "geosite code")?),
     };
     writer.byte(kind);
     writer.string(&value)

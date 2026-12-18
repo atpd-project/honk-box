@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use aes_gcm::aes::cipher::{BlockCipherDecrypt as _, BlockCipherEncrypt as _, KeyInit as _};
 use base64::Engine as _;
 use boring::aead::{AeadCtx, Algorithm};
-use honk_config::inbound::InboundConfig;
+use honk_config::inbound::SsInboundConfig;
 use parking_lot::Mutex;
 use rand::RngExt as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -36,9 +36,9 @@ pub(super) const CHUNK_HDR: usize = 2 + TAG_LEN;
 /// One chunk in wire order: sealed length, payload, payload tag.
 #[cfg_attr(windows, allow(dead_code))]
 const CHUNK_SLOT: usize = CHUNK_HDR + MAX_CHUNK + TAG_LEN;
-/// 2 × 64 KiB chunks (131,138 bytes wire) keeps working set inside per-core L2
-/// cache and aligns 1:1 with the honk-core 144 KiB relay buffer.
-const READ_SLOTS: usize = 2;
+/// 4 × 64 KiB chunks (256 KiB plaintext batch) amortizes vectored reads and
+/// AEAD seals under bulk downloads.
+const READ_SLOTS: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ss2022Cipher {
@@ -86,7 +86,7 @@ struct Ss2022ServerKey {
 }
 
 impl Ss2022ServerKey {
-    fn from_config(cfg: &InboundConfig, cipher: Ss2022Cipher) -> anyhow::Result<Self> {
+    fn from_config(cfg: &SsInboundConfig, cipher: Ss2022Cipher) -> anyhow::Result<Self> {
         let key_len = cipher.key_len();
         let server_psk_str = cfg
             .password
@@ -94,7 +94,7 @@ impl Ss2022ServerKey {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                anyhow::anyhow!("SS-2022 inbound '{}' requires password (PSK)", cfg.name)
+                anyhow::anyhow!("SS-2022 inbound '{}' requires password (PSK)", cfg.tag)
             })?;
         let server_psk = decode_psk(server_psk_str, key_len)?;
 
@@ -148,7 +148,7 @@ impl Ss2022ServerKey {
 }
 
 pub(crate) async fn spawn(
-    cfg: InboundConfig,
+    cfg: SsInboundConfig,
     listen: SocketAddr,
     cipher: Ss2022Cipher,
     router: Arc<dyn InboundRouter>,
@@ -161,7 +161,7 @@ pub(crate) async fn spawn(
     let tcp_listener = crate::bind_tcp_listener(listen).await?;
     let tcp_key = Arc::clone(&key);
     let tcp_router = Arc::clone(&router);
-    let tcp_name = cfg.name.clone();
+    let tcp_name = cfg.tag.clone();
     handles.push(tokio::spawn(async move {
         loop {
             let (stream, peer) = match tcp_listener.accept().await {
@@ -204,11 +204,11 @@ pub(crate) async fn spawn(
         }
     }));
 
-    if cfg.udp && cipher.is_aes() {
+    if cfg.udp_enabled() && cipher.is_aes() {
         let udp_sock = Arc::new(UdpSocket::bind(listen).await?);
         let udp_key = Arc::clone(&key);
         let udp_router = router;
-        let udp_name = cfg.name.clone();
+        let udp_name = cfg.tag.clone();
         handles.push(tokio::spawn(async move {
             run_udp_loop(udp_sock, udp_key, udp_name, udp_router).await;
         }));
@@ -217,17 +217,14 @@ pub(crate) async fn spawn(
     Ok(handles)
 }
 
-async fn handle_tcp<S>(
+async fn handle_tcp<S: ClientSplit>(
     mut stream: S,
     peer: SocketAddr,
     key: &Ss2022ServerKey,
     inbound_name: &str,
     mux_enabled: bool,
     router: Arc<dyn InboundRouter>,
-) -> io::Result<()>
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
+) -> io::Result<()> {
     let key_len = key.cipher.key_len();
     let mut client_salt = vec![0u8; key_len];
     stream.read_exact(&mut client_salt).await?;
@@ -394,7 +391,7 @@ async fn relay_ss2022_tcp<S, R, W>(
     key_len: usize,
 ) -> io::Result<()>
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    S: ClientSplit,
     R: tokio::io::AsyncRead + ChunkSource + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
@@ -402,7 +399,7 @@ where
         u_write.write_all(initial_payload).await?;
     }
 
-    let (c_r, mut c_write) = tokio::io::split(stream);
+    let (c_r, mut c_write) = stream.split_client();
 
     let c2u = crate::ss::relay_aead_c2u(c_r, u_write, req_aead, req_nonce, MAX_CHUNK, false);
 
@@ -482,7 +479,7 @@ async fn run_udp_loop(
     router: Arc<dyn InboundRouter>,
 ) {
     struct UdpSession {
-        transport: Arc<dyn honk_outbound::proxy::PacketTransport>,
+        transport: Arc<dyn honk_adapter::PacketTransport>,
         last_active: Arc<Mutex<Instant>>,
         reply_task: JoinHandle<()>,
     }
@@ -753,6 +750,36 @@ fn aead_seal(ctx: &AeadCtx, nonce: &mut [u8; NONCE_LEN], plaintext: &[u8]) -> io
         .map_err(io::Error::other)?;
     increment_nonce(nonce);
     Ok(out)
+}
+
+/// Splits an inbound client stream into independent read/write halves.
+/// `TcpStream` uses lock-free `into_split()`, while boxed transports fall back
+/// to `tokio::io::split`.
+pub(super) trait ClientSplit:
+    tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
+{
+    type Read: tokio::io::AsyncRead + Unpin + Send;
+    type Write: tokio::io::AsyncWrite + Unpin + Send;
+
+    fn split_client(self) -> (Self::Read, Self::Write);
+}
+
+impl ClientSplit for TcpStream {
+    type Read = tokio::net::tcp::OwnedReadHalf;
+    type Write = tokio::net::tcp::OwnedWriteHalf;
+
+    fn split_client(self) -> (Self::Read, Self::Write) {
+        self.into_split()
+    }
+}
+
+impl<'a> ClientSplit for Box<dyn honk_adapter::AsyncReadWrite + 'a> {
+    type Read = tokio::io::ReadHalf<Self>;
+    type Write = tokio::io::WriteHalf<Self>;
+
+    fn split_client(self) -> (Self::Read, Self::Write) {
+        tokio::io::split(self)
+    }
 }
 
 /// Target reads that fill the payload areas of consecutive chunk slots.

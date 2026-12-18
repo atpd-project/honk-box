@@ -1,5 +1,5 @@
 //! Unified cross-platform userspace [`InboundRouter`] backed by
-//! `honk_router::Router`, `honk_outbound::group::GroupManager`, and
+//! `honk_router::Router`, `honk_group::group::GroupManager`, and
 //! `honk_outbound::runtime::OutboundRuntimeRegistry`.
 //!
 //! Shared identically by Windows Wintun (`honk-box.exe`) and Linux/Unix
@@ -17,9 +17,9 @@ use honk_config::Config;
 use honk_config::node::Node;
 use honk_config::types::NodeProtocol;
 use honk_endpoint::{Endpoint, EndpointManager};
+use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
+use honk_group::group::{GroupManager, SelectionNetwork, SelectorNetworks};
 use honk_inbound::{InboundMeta, InboundRouter, TargetAddr};
-use honk_outbound::alive::{AliveDialerSet, IpVersion, ProbeDomain};
-use honk_outbound::group::{GroupManager, SelectionNetwork, SelectorNetworks};
 use honk_outbound::proxy::{AsyncReadWrite, PacketTransport, ProxyRegistry, UdpSocketTransport};
 use honk_outbound::runtime::OutboundRuntimeRegistry;
 use honk_router::{ConnectionInfo, Router};
@@ -81,35 +81,36 @@ impl UserspaceState {
         alive: &Arc<AliveDialerSet>,
         fakeip: &Option<Arc<FakeIpStore>>,
     ) -> anyhow::Result<Self> {
-        let mut nodes_map = HashMap::with_capacity(cfg.nodes.len());
-        for node in &cfg.nodes {
+        let cfg_nodes = cfg.nodes_vec();
+        let cfg_groups = cfg.groups_vec();
+        let mut nodes_map = HashMap::with_capacity(cfg_nodes.len());
+        for node in &cfg_nodes {
             nodes_map.insert(node.name.clone(), node.clone());
         }
         let nodes = Arc::new(nodes_map);
 
-        let health_targets: HashMap<uuid::Uuid, (&str, Option<&str>)> = cfg
-            .nodes
+        let health_targets: HashMap<uuid::Uuid, (&str, Option<&str>)> = cfg_nodes
             .iter()
             .map(|n| (n.id, (n.name.as_str(), Some(n.address.as_str()))))
             .collect();
         alive.sync_registrations(health_targets);
 
-        let group_urls: Vec<(String, String)> = cfg
-            .groups
+        let group_urls: Vec<(String, String)> = cfg_groups
             .iter()
             .filter_map(|g| g.check_url.as_ref().map(|u| (g.name.clone(), u.clone())))
             .collect();
         alive.sync_group_check_urls(&group_urls);
 
         let groups = Arc::new(GroupManager::with_alive_set(
-            &cfg.groups,
-            &cfg.nodes,
+            &cfg_groups,
+            &cfg_nodes,
             Some(Arc::clone(alive)),
         ));
         groups.publish_selected_probe_nodes();
 
-        let check_interval = Duration::from_secs(cfg.global.check_interval_secs.max(10));
-        let check_timeout = Duration::from_millis(cfg.global.connect_timeout_ms.clamp(1000, 10000));
+        let check_interval = Duration::from_secs(cfg.runtime().check_interval_secs.max(10));
+        let check_timeout =
+            Duration::from_millis(cfg.runtime().connect_timeout_ms.clamp(1000, 10000));
         {
             let gm = Arc::clone(&groups);
             alive.set_score_feedback_factory(move |node_id, context| {
@@ -118,7 +119,7 @@ impl UserspaceState {
             });
         }
 
-        let group_names: Vec<String> = cfg.groups.iter().map(|g| g.name.clone()).collect();
+        let group_names: Vec<String> = cfg_groups.iter().map(|g| g.name.clone()).collect();
         let rule_summaries: Vec<(String, String, String)> = cfg
             .routing
             .rules
@@ -160,10 +161,10 @@ impl UserspaceState {
             tracing::warn!(error = %err, "failed to compile honk_router::Router; falling back to default outbound");
             Router::new(&[], &cfg.routing.default_outbound).expect("empty router")
         });
-        let runtimes = Arc::new(OutboundRuntimeRegistry::build(&cfg.nodes)?);
+        let runtimes = Arc::new(OutboundRuntimeRegistry::build(&cfg_nodes)?);
         groups.bind_transport_quality(&runtimes);
 
-        let dns_resolver = if !cfg.dns.upstream.is_empty() || cfg.dns.fakeip.is_some() {
+        let dns_resolver = if cfg.dns.has_upstreams() || cfg.dns.fakeip().is_some() {
             match DnsResolver::new(&cfg.dns) {
                 Ok(resolver) => {
                     if let Some(store) = fakeip {
@@ -192,7 +193,7 @@ impl UserspaceState {
             needs_process_lookup,
             runtimes,
             dns_resolver,
-            connect_timeout: Duration::from_millis(cfg.global.connect_timeout_ms.max(1000)),
+            connect_timeout: Duration::from_millis(cfg.runtime().connect_timeout_ms.max(1000)),
             check_interval,
             check_timeout,
         })
@@ -225,7 +226,7 @@ impl UserspaceRouter {
         let endpoints = Arc::new(EndpointManager::from_configs(&cfg.endpoints)?);
         let alive = Arc::new(AliveDialerSet::new());
         let registry = Arc::new(ProxyRegistry::default_resolver()?);
-        let state_db = (!cfg.global.data_dir.trim().is_empty()).then_some(cfg.global.data_dir.as_str()).and_then(|dir| {
+        let state_db = (!cfg.runtime().data_dir.trim().is_empty()).then_some(cfg.runtime().data_dir.as_str()).and_then(|dir| {
             match StateDb::open(std::path::Path::new(dir)) {
                 Ok(db) => Some(Arc::new(db)),
                 Err(err) => {
@@ -243,7 +244,7 @@ impl UserspaceRouter {
                     None
                 }
             });
-        let fakeip = cfg.dns.fakeip.as_ref().map(|fakeip_cfg| {
+        let fakeip = cfg.dns.fakeip().map(|fakeip_cfg| {
             FakeIpStore::open(
                 fakeip_cfg.clone(),
                 cache_db.map(|db| db as Arc<dyn honk_adapter::DnsCacheStore>),

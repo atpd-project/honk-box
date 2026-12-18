@@ -44,7 +44,7 @@ async fn tcp_urltest_retries_the_same_leaf_through_the_remaining_exit() -> anyho
         groups,
     );
     config.ensure_builtin_nodes();
-    config.global.dial_mode = "ip".into();
+    config.ebpf_inbound_mut().dial_mode = "ip".into();
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
     let handle = ControlPlane::new(
         config,
@@ -145,7 +145,7 @@ async fn cold_urltest_refunds_unscheduled_score_work_before_relay_closes() -> an
         });
         let selections: Vec<_> = nodes.iter().step_by(2).map(|node| node.id).collect();
         let mut config = udp_test_config("cold", nodes, groups);
-        config.global.dial_mode = "ip".into();
+        config.ebpf_inbound_mut().dial_mode = "ip".into();
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
         let handle = udp_test_handle(
@@ -367,7 +367,7 @@ async fn loopback_recovery(
     };
     let mut config = udp_test_config("proxy", vec![node_a.clone(), node_b.clone()], vec![group]);
     if through_final {
-        config.groups.extend([
+        config.extend_groups([
             Group {
                 name: "via-final".into(),
                 final_outbound: Some("proxy".into()),
@@ -381,8 +381,8 @@ async fn loopback_recovery(
         ]);
         config.routing.default_outbound = "outer".into();
     }
-    config.global.dial_mode = "ip".into();
-    config.global.max_concurrent_dials = 1;
+    config.ebpf_inbound_mut().dial_mode = "ip".into();
+    config.runtime_mut().max_concurrent_dials = 1;
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound).unwrap();
     let handle = ControlPlane::new(
         config,
@@ -496,7 +496,7 @@ async fn loopback_recovery(
 }
 
 fn train_score_setup(
-    manager: &honk_outbound::group::GroupManager,
+    manager: &honk_group::group::GroupManager,
     preferred: &Node,
     alternate: &Node,
     target: SocketAddr,
@@ -599,13 +599,13 @@ fn held_score_handle(
     }
     let mut config = udp_test_config("proxy", nodes.clone(), groups);
     if urltest {
-        config.groups.push(Group {
+        config.push_group(Group {
             name: "alternate".into(),
             policy: GroupPolicy::Score,
             nodes: vec![nodes[1].id],
             ..Default::default()
         });
-        config.groups.push(Group {
+        config.push_group(Group {
             name: "outer".into(),
             policy: GroupPolicy::URLTest,
             groups: vec!["proxy".into(), "alternate".into()],
@@ -614,9 +614,9 @@ fn held_score_handle(
         config.routing.default_outbound = "outer".into();
     }
     config.ensure_builtin_nodes();
-    config.global.dial_mode = "ip".into();
-    config.global.connect_timeout_ms = 4000;
-    config.global.max_concurrent_dials = 1;
+    config.ebpf_inbound_mut().dial_mode = "ip".into();
+    config.runtime_mut().connect_timeout_ms = 4000;
+    config.runtime_mut().max_concurrent_dials = 1;
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound).unwrap();
     let (attempts, receiver) = tokio::sync::mpsc::unbounded_channel();
     let release = Arc::new(tokio::sync::Notify::new());
@@ -800,8 +800,8 @@ async fn tcp_urltest_retry_after_score_reload_requires_committed_pool() -> anyho
     let replacement = {
         let config = handle.config.read().await;
         GroupManager::with_alive_set_and_score_state(
-            &config.groups,
-            &config.nodes,
+            &config.groups_vec(),
+            &config.nodes_vec(),
             Some(Arc::clone(&handle.alive_set)),
             manager.score_state(),
         )

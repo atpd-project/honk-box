@@ -106,7 +106,7 @@ impl NativeRuntime {
     ) -> Arc<ConfigService> {
         let observation = &self.observation;
         observation.providers.attach(subscriptions.clone());
-        let service = observation.configuration.clone();
+        let service = Arc::clone(&observation.configuration);
         remove_stale_temporaries(sources.as_ref(), config_path);
         let store = match database {
             Some(database) => SourceStore::Db(database.store),
@@ -160,7 +160,7 @@ impl NativeRuntime {
     }
 }
 
-/// Sweeps every directory a configuration or geodata write stages into; runs before the
+/// Sweeps every directory a configuration write stages into; runs before the
 /// coordinator exists, so no temporary file of this process can be caught.
 fn remove_stale_temporaries(sources: Option<&SourceUpdate>, config_path: &Path) {
     let files = sources.into_iter().flat_map(|sources| {

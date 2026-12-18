@@ -50,7 +50,7 @@ fn pragmas_read_back_on_a_fresh_and_a_reopened_file() {
         ("page_size", "Integer(4096)"),
         ("auto_vacuum", "Integer(2)"),
         ("application_id", "Integer(1752133227)"),
-        ("user_version", "Integer(5)"),
+        ("user_version", "Integer(6)"),
     ]
     .into_iter()
     .map(|(name, value)| (name, value.to_owned()))
@@ -73,7 +73,7 @@ fn page_cache_stays_within_cache_size() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "experimental::state::tests::page_cache_stays_within_cache_size",
+                "state::tests::page_cache_stays_within_cache_size",
                 "--test-threads=1",
                 "--nocapture",
             ])
@@ -358,7 +358,7 @@ fn another_process_closing_the_db_keeps_the_wal_of_an_open_one() {
     let state = StateDb::open(directory.path()).unwrap();
     let wal = written_wal(&state, directory.path());
     let stdout = lock_probe(
-        "experimental::state::tests::another_process_closing_the_db_keeps_the_wal_of_an_open_one",
+        "state::tests::another_process_closing_the_db_keeps_the_wal_of_an_open_one",
         directory.path(),
     );
     assert!(
@@ -381,7 +381,7 @@ fn a_reader_inside_the_daemon_keeps_its_locks() {
     let wal = written_wal(&state, directory.path());
     drop(open_read_only(directory.path()).unwrap());
     let stdout = lock_probe(
-        "experimental::state::tests::a_reader_inside_the_daemon_keeps_its_locks",
+        "state::tests::a_reader_inside_the_daemon_keeps_its_locks",
         directory.path(),
     );
     assert!(
@@ -651,6 +651,27 @@ fn migrates_v4_database_to_v5_and_persists_fakeip_state() {
         .strict()
         .execute(
             "INSERT INTO fakeip_entry (ip, domain, is_v6, updated_at) VALUES ('198.18.0.1', 'example.com', 0, 1)",
+            [],
+        )
+        .unwrap();
+}
+
+#[test]
+fn migrates_v5_database_to_v6_and_persists_rule_set_cache() {
+    let directory = tempfile::tempdir().unwrap();
+    drop(StateDb::open(directory.path()).unwrap());
+    let connection = Connection::open(db_path(directory.path())).unwrap();
+    connection
+        .execute_batch("DROP TABLE IF EXISTS rule_set_cache; PRAGMA user_version = 5;")
+        .unwrap();
+    drop(connection);
+
+    let state = StateDb::open(directory.path()).unwrap();
+    assert_eq!(pragma(&state.strict(), "user_version"), Ok(SCHEMA_VERSION));
+    state
+        .strict()
+        .execute(
+            "INSERT INTO rule_set_cache (tag, url_hash, etag, updated_at, body) VALUES ('geosite', 'abc', '\"v1\"', 1234, X'53525303')",
             [],
         )
         .unwrap();

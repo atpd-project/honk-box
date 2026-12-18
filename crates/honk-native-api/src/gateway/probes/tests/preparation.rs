@@ -49,7 +49,7 @@ async fn family_preparation(refusal: bool, response_code: u8) {
     .unwrap();
     let node_id = node.id;
     let mut config = Config::default();
-    config.nodes.push(node);
+    config.push_node(node);
     let state = state(config).await;
     let pool = Arc::new(FamilyPool {
         refusal,
@@ -58,7 +58,7 @@ async fn family_preparation(refusal: bool, response_code: u8) {
     });
     publish_dns(
         &state,
-        pool.clone(),
+        Arc::clone(&pool),
         &honk_config::dns::DnsConfig::default(),
     );
     let (stop, receiver) = watch::channel(false);
@@ -165,7 +165,7 @@ async fn asis_dns_routing_falls_back_to_bootstrap_for_probe_targets() {
     .unwrap();
     let node_id = node.id;
     let mut config = Config::default();
-    config.nodes.push(node);
+    config.push_node(node);
     let state = state(config).await;
     let mut dns = honk_config::dns::DnsConfig::default();
     dns.routing.request.fallback = honk_config::dns::DnsRequestAction::AsIs;
@@ -174,7 +174,7 @@ async fn asis_dns_routing_falls_back_to_bootstrap_for_probe_targets() {
         response_code: 0,
         ipv6_queries: AtomicUsize::new(0),
     });
-    publish_dns(&state, pool.clone(), &dns);
+    publish_dns(&state, Arc::clone(&pool), &dns);
     let (stop, receiver) = watch::channel(false);
     let worker = state.observation.probes.start(Arc::clone(&state), receiver);
     let input = request(

@@ -311,9 +311,9 @@ fn split_config(
     let via = Node::chain_from_nodes("via", &[&front, &land]).unwrap();
     let (front_id, via_id) = (front.id, via.id);
     let mut config = Config::default();
-    config.nodes.extend([front, land, via]);
-    config.global.tcp_check_url = vec![format!("http://{CHECK}:{APP_PORT}/probe")];
-    config.global.tcp_check_http_method = "GET".into();
+    config.extend_nodes([front, land, via]);
+    config.runtime_mut().tcp_check_url = vec![format!("http://{CHECK}:{APP_PORT}/probe")];
+    config.runtime_mut().tcp_check_http_method = "GET".into();
     (config, front_id, via_id)
 }
 
@@ -340,14 +340,14 @@ async fn split_probe(warmth: &str, cancelled: bool, test: &str) {
     )));
     state.dns = DnsService::with_provider(Arc::clone(&probe_dns));
     let bootstrap = Arc::new(SplitBootstrap::default());
-    honk_outbound::bootstrap::set_node_host_resolver(Some(bootstrap.clone()));
+    honk_outbound::bootstrap::set_node_host_resolver(Some(Arc::clone(&bootstrap) as _));
 
     let (prod_post, mut production_uploads) = mpsc::unbounded_channel();
     let (prod_get, mut production_downloads) = mpsc::unbounded_channel();
     let live_upload = tokio::spawn(upload_peer(Arc::clone(&upload), prod_post));
     let live_download = tokio::spawn(download_peer(
         Arc::clone(&replacement),
-        tls.clone(),
+        Arc::clone(&tls),
         prod_get,
         trusted,
         None,
@@ -364,7 +364,7 @@ async fn split_probe(warmth: &str, cancelled: bool, test: &str) {
     let warm_result = tokio::time::timeout(
         TIMEOUT,
         registry.scope_dials(live.scope_tasks(warmable.warm(
-            live.clone(),
+            Arc::clone(&live),
             TIMEOUT,
             honk_outbound::proxy::WarmRequirement::Session,
         ))),
@@ -497,10 +497,13 @@ async fn ordinary_and_split_probes_keep_the_admitted_bootstrap() {
         config.dns.hosts = vec![aliases.path().to_str().unwrap().into()];
         let leaf = Node::from_share_link(&format!("socks5://plain.chain.test:{}#plain", plain.local_addr().unwrap().port())).unwrap();
         let id = leaf.id;
-        config.nodes.push(leaf);
-        config.global.bootstrap_resolver = admitted.local_addr().unwrap().to_string();
-        config.global.tcp_check_url = vec![format!("http://127.0.0.1:{APP_PORT}/probe")];
-        config.global.udp_warm_node_count = 0;
+        config.push_node(leaf);
+        config.routing.default_domain_resolver =
+            Some(honk_config::routing::DomainResolverConfig::Server(
+                admitted.local_addr().unwrap().to_string(),
+            ));
+        config.runtime_mut().tcp_check_url = vec![format!("http://127.0.0.1:{APP_PORT}/probe")];
+        config.runtime_mut().udp_warm_node_count = 0;
         config.dns.routing.request.fallback = honk_config::dns::DnsRequestAction::AsIs;
         let (state, control) = state_with_control(config).await;
         let new_resolver = successor.local_addr().unwrap().to_string();
@@ -513,7 +516,10 @@ async fn ordinary_and_split_probes_keep_the_admitted_bootstrap() {
             plans.push(capture(&state, serde_json::from_value(input).unwrap()).await.unwrap());
         }
         let mut replacement = state.config.read().await.as_ref().clone();
-        replacement.global.bootstrap_resolver = new_resolver;
+        replacement.routing.default_domain_resolver =
+            Some(honk_config::routing::DomainResolverConfig::Server(
+                new_resolver,
+            ));
         assert!(control.reload_runtime_config(replacement, Default::default()).await);
 
         let serve = async {
@@ -591,7 +597,7 @@ fn install_alias_dns(
     dns.hosts = vec![file.path().to_str().unwrap().to_owned()];
     let pool = Arc::new(AliasDns::default());
     let forwarder = DnsForwarder::new(
-        pool.clone(),
+        Arc::clone(&pool) as _,
         Arc::new(tokio::sync::Mutex::new(DnsCache::new(8))),
         Arc::new(DnsRouter::new_from_dns_config(&dns).unwrap()),
     )
@@ -612,7 +618,7 @@ fn install_alias_dns(
             Arc::new(honk_core::routing::Router::new(&[], "direct").unwrap()),
         )),
         outbound_runtime: None,
-        transport: pool.clone(),
+        transport: Arc::clone(&pool) as _,
     });
     state.dns = DnsService::with_provider(Arc::new(DnsServiceProvider::new(runtime)));
     pool
@@ -662,9 +668,12 @@ async fn physical_aliases_pin_captured_target_upstreams_independently_of_the_che
         DOWNLOAD,
         download.local_addr().unwrap().port(),
     );
-    config.global.tcp_check_url = vec![format!("http://{DOWNLOAD}:{APP_PORT}/probe")];
-    config.global.bootstrap_resolver = bootstrap.local_addr().unwrap().to_string();
-    config.global.udp_warm_node_count = 0;
+    config.runtime_mut().tcp_check_url = vec![format!("http://{DOWNLOAD}:{APP_PORT}/probe")];
+    config.routing.default_domain_resolver =
+        Some(honk_config::routing::DomainResolverConfig::Server(
+            bootstrap.local_addr().unwrap().to_string(),
+        ));
+    config.runtime_mut().udp_warm_node_count = 0;
     let (mut state, control) = state_with_control(config).await;
     let dns = Config::from_json_str(
         &serde_json::json!({
@@ -724,7 +733,7 @@ async fn physical_aliases_pin_captured_target_upstreams_independently_of_the_che
         let plan = capture(&state, serde_json::from_value(input).unwrap())
             .await
             .unwrap();
-        publish_dns(&state, successor.clone(), &Default::default());
+        publish_dns(&state, Arc::clone(&successor) as _, &Default::default());
 
         let mut plan = prepare(plan).await.unwrap();
         assert_eq!(*captured.0.lock(), expected_queries);
@@ -787,8 +796,11 @@ async fn check_url_alias_request_rejection_has_no_bootstrap_or_dial() {
         "127.0.0.1",
         download.local_addr().unwrap().port(),
     );
-    config.global.bootstrap_resolver = bootstrap.local_addr().unwrap().to_string();
-    config.global.udp_warm_node_count = 0;
+    config.routing.default_domain_resolver =
+        Some(honk_config::routing::DomainResolverConfig::Server(
+            bootstrap.local_addr().unwrap().to_string(),
+        ));
+    config.runtime_mut().udp_warm_node_count = 0;
     let (mut state, control) = state_with_control(config).await;
     let mut dns = honk_config::dns::DnsConfig::default();
     dns.routing.request.fallback = honk_config::dns::DnsRequestAction::Reject;
@@ -871,7 +883,7 @@ async fn dotted_literal_split_download_reaches_the_pinned_peer_without_dns() {
         &honk_config::dns::DnsConfig::default(),
     );
     let bootstrap = Arc::new(SplitBootstrap::default());
-    honk_outbound::bootstrap::set_node_host_resolver(Some(bootstrap.clone()));
+    honk_outbound::bootstrap::set_node_host_resolver(Some(Arc::clone(&bootstrap) as _));
     let input = request(
         json!({"type":"node","node_id":via_id.to_string()}),
         "http",

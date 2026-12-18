@@ -15,18 +15,8 @@
       "wan_interface": ["bond0"],
       "lan_interface": ["podman0"],
       "dial_mode": "domain++",
-      "allow_insecure": false,
       "auto_config_kernel_parameter": true,
-      "data_dir": "/var/lib/honk-box",
-      "tcp_check_url": ["https://www.gstatic.com/generate_204"],
-      "tcp_check_http_method": "HEAD",
-      "udp_check_dns": ["dns.google.com:53", "8.8.8.8", "2001:4860:4860::8888"],
-      "check_interval_secs": 300,
-      "bootstrap_resolver": "1.1.1.1:53",
-      "store_subscribe": true,
-      "nfqueue_enable": true,
-      "udp_warm_node_count": 0,
-      "preconnect_node_count": 0
+      "nfqueue_enable": true
     }
   ],
   "outbounds": [
@@ -39,48 +29,48 @@
     {
       "tag": "iris",
       "type": "selector",
-      "filters": ["name('iris-1')"]
+      "outbounds": ["iris-1"]
     },
     {
       "tag": "hk",
       "type": "score",
-      "filters": ["name(keyword: '🇭🇰')"],
+      "filter": "🇭🇰",
       "final": "iris"
     },
     {
       "tag": "jp",
       "type": "score",
-      "filters": ["name(keyword: '🇯🇵')", "name('tokyo')"],
+      "filter": "🇯🇵|^tokyo$",
       "final": "iris"
     },
     {
       "tag": "kr",
       "type": "score",
-      "filters": ["name(keyword: '🇰🇷')"],
+      "filter": "🇰🇷",
       "final": "iris"
     },
     {
       "tag": "tw",
       "type": "score",
-      "filters": ["name(keyword: '🇹🇼')"],
+      "filter": "🇹🇼",
       "final": "iris"
     },
     {
       "tag": "sgp",
       "type": "score",
-      "filters": ["name(keyword: '🇸🇬')"],
+      "filter": "🇸🇬",
       "final": "iris"
     },
     {
       "tag": "us",
       "type": "score",
-      "filters": ["name(keyword: '🇺🇸')"],
+      "filter": "🇺🇸",
       "final": "iris"
     },
     {
       "tag": "omg",
       "type": "score",
-      "filters": ["name(regex: '.*')"],
+      "filter": ".*",
       "final": "iris"
     },
     {
@@ -124,7 +114,7 @@
         "action": "reject"
       },
       {
-        "geosite": ["gfw"],
+        "rule_set": ["geosite-gfw"],
         "server": "remote"
       }
     ],
@@ -139,13 +129,13 @@
         },
         {
           "conditions": [
-            { "type": "qname", "matchers": [{ "geosite": "private" }] }
+            { "type": "rule_set", "tags": ["geosite-private"] }
           ],
           "action": "accept"
         },
         {
           "conditions": [
-            { "type": "ip", "geoip": ["cn"] }
+            { "type": "rule_set", "tags": ["geoip-cn"] }
           ],
           "action": "accept"
         }
@@ -154,6 +144,14 @@
     }
   },
   "route": {
+    "rule_set": [
+      { "tag": "geosite-gfw", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geosite-gfw.srs" },
+      { "tag": "geosite-private", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geosite-private.srs" },
+      { "tag": "geoip-cn", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geoip-cn.srs" },
+      { "tag": "geosite-cn", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geosite-cn.srs" },
+      { "tag": "geosite-google", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geosite-google.srs" },
+      { "tag": "geoip-telegram", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geoip-telegram.srs" }
+    ],
     "rules": [
       {
         "process_name": ["dnsmasq", "systemd-resolved"],
@@ -245,21 +243,17 @@
         "outbound": "direct"
       },
       {
-        "geoip": ["private"],
+        "ip_is_private": true,
         "outbound": "direct",
         "must": true
       },
       {
-        "geoip": ["cn"],
+        "rule_set": ["geoip-cn"],
         "outbound": "direct",
         "must": true
       },
       {
-        "geosite": ["private"],
-        "outbound": "direct"
-      },
-      {
-        "geosite": ["apple-cn"],
+        "rule_set": ["geosite-private"],
         "outbound": "direct"
       },
       {
@@ -267,52 +261,12 @@
         "outbound": "direct"
       },
       {
-        "geosite": ["geolocation-cn"],
-        "outbound": "direct"
-      },
-      {
-        "geosite": ["category-games@cn"],
-        "outbound": "direct"
-      },
-      {
-        "geosite": ["category-ai-cn"],
-        "outbound": "direct"
-      },
-      {
-        "geosite": ["onedrive"],
-        "outbound": "direct"
-      },
-      {
-        "geosite": ["steam@cn"],
+        "rule_set": ["geosite-cn"],
         "outbound": "direct"
       },
       {
         "domain_keyword": ["m-team"],
         "outbound": "direct"
-      },
-      {
-        "geosite": ["category-ai-!cn"],
-        "outbound": "sgp"
-      },
-      {
-        "geosite": ["netflix"],
-        "outbound": "sgp"
-      },
-      {
-        "geosite": ["category-media", "youtube"],
-        "outbound": "sgp"
-      },
-      {
-        "geosite": ["bahamut"],
-        "outbound": "hk"
-      },
-      {
-        "geosite": ["pixiv"],
-        "outbound": "hk"
-      },
-      {
-        "geosite": ["nintendo"],
-        "outbound": "hk"
       },
       {
         "domain_keyword": ["paradox"],
@@ -323,37 +277,32 @@
         "outbound": "hk"
       },
       {
-        "geosite": ["category-games"],
+        "rule_set": ["geosite-google"],
         "outbound": "hk"
       },
       {
-        "geosite": ["google"],
-        "outbound": "hk"
-      },
-      {
-        "geosite": ["category-dev"],
-        "outbound": "hk"
-      },
-      {
-        "geoip": ["jp"],
-        "outbound": "jp"
-      },
-      {
-        "geoip": ["telegram"],
+        "rule_set": ["geoip-telegram"],
         "outbound": "sgp"
-      },
-      {
-        "geosite": ["google"],
-        "outbound": "hk"
       },
       {
         "port": ["22", "80", "443", "8080", "6443", "9090"],
         "outbound": "omg"
       }
     ],
+    "default_domain_resolver": "1.1.1.1:53",
     "final": "direct"
   },
   "experimental": {
+    "runtime": {
+      "data_dir": "/var/lib/honk-box",
+      "store_subscribe": true,
+      "tcp_check_url": ["https://www.gstatic.com/generate_204"],
+      "tcp_check_http_method": "HEAD",
+      "udp_check_dns": ["dns.google.com:53", "8.8.8.8", "2001:4860:4860::8888"],
+      "check_interval_secs": 300,
+      "udp_warm_node_count": 0,
+      "preconnect_node_count": 0
+    },
     "clash_api": {
       "external_controller": "127.0.0.1:9090",
       "external_ui": "yacd",

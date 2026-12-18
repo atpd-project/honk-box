@@ -1892,6 +1892,7 @@ dependencies = [
  "honk-config",
  "honk-core",
  "honk-ebpf-common",
+ "honk-group",
  "honk-outbound",
  "http",
  "libc",
@@ -1947,6 +1948,7 @@ dependencies = [
  "aho-corasick",
  "anyhow",
  "async-trait",
+ "aya",
  "aya-ebpf-bindings",
  "aya-obj",
  "base64 0.23.1",
@@ -1969,6 +1971,7 @@ dependencies = [
  "honk-ebpf-common",
  "honk-ebpf-runtime",
  "honk-endpoint",
+ "honk-group",
  "honk-inbound",
  "honk-mcp",
  "honk-nfqueue",
@@ -2036,6 +2039,7 @@ dependencies = [
  "h3-quinn",
  "honk-adapter",
  "honk-config",
+ "honk-group",
  "honk-outbound",
  "honk-router",
  "honk-tailscale",
@@ -2064,6 +2068,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
  "webpki-root-certs",
@@ -2090,10 +2095,13 @@ dependencies = [
  "aya-log",
  "aya-obj",
  "bytes",
+ "dashmap",
+ "futures",
  "honk-adapter",
  "honk-config",
  "honk-dns",
  "honk-ebpf-common",
+ "honk-group",
  "honk-outbound",
  "honk-platform",
  "honk-router",
@@ -2105,10 +2113,12 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "socket2",
+ "stats_alloc",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -2122,13 +2132,50 @@ dependencies = [
  "honk-adapter",
  "honk-config",
  "honk-netstack",
- "honk-outbound",
  "honk-tailscale",
+ "honk-transport",
  "ipnet",
  "parking_lot 0.13.0",
  "quinn",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "honk-group"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "boring",
+ "bytes",
+ "chrono",
+ "criterion",
+ "futures-util",
+ "h2",
+ "honk-config",
+ "honk-outbound",
+ "honk-transport",
+ "http",
+ "libc",
+ "lru",
+ "parking_lot 0.13.0",
+ "quinn",
+ "rand 0.10.4",
+ "rcgen",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "socket2",
+ "stats_alloc",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -2149,6 +2196,7 @@ dependencies = [
  "honk-adapter",
  "honk-config",
  "honk-outbound",
+ "honk-transport",
  "honk-tun",
  "http",
  "ipnet",
@@ -2197,6 +2245,7 @@ dependencies = [
  "chrono",
  "flate2",
  "futures",
+ "h2",
  "hkdf",
  "hmac 0.13.0",
  "honk-adapter",
@@ -2204,6 +2253,7 @@ dependencies = [
  "honk-config",
  "honk-core",
  "honk-ebpf-common",
+ "honk-group",
  "honk-outbound",
  "http",
  "hyper",
@@ -2291,7 +2341,23 @@ dependencies = [
  "honk-adapter",
  "honk-config",
  "honk-ebpf-common",
- "honk-tailscale",
+ "honk-proto-anytls",
+ "honk-proto-direct",
+ "honk-proto-http",
+ "honk-proto-hysteria2",
+ "honk-proto-masque",
+ "honk-proto-naive",
+ "honk-proto-shadowsocks",
+ "honk-proto-shadowtls",
+ "honk-proto-snell",
+ "honk-proto-socks",
+ "honk-proto-tailscale",
+ "honk-proto-trojan",
+ "honk-proto-tuic",
+ "honk-proto-vless",
+ "honk-proto-vmess",
+ "honk-proto-wireguard",
+ "honk-transport",
  "http",
  "hyper",
  "hyper-util",
@@ -2338,17 +2404,301 @@ dependencies = [
 ]
 
 [[package]]
-name = "honk-provider"
+name = "honk-proto-anytls"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "md-5",
+ "parking_lot 0.13.0",
+ "rand 0.10.4",
+ "sha2 0.11.3",
+ "tokio",
+]
+
+[[package]]
+name = "honk-proto-direct"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "honk-adapter",
+ "honk-config",
+ "honk-ebpf-common",
+ "honk-transport",
+ "tracing",
+]
+
+[[package]]
+name = "honk-proto-http"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "h2",
+ "honk-adapter",
+ "honk-config",
+ "honk-transport",
+ "http",
+ "parking_lot 0.13.0",
+ "quinn",
+ "rcgen",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "honk-proto-hysteria2"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "honk-transport",
+ "parking_lot 0.13.0",
+ "quinn",
+ "rand 0.10.4",
+ "socket2",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "honk-proto-masque"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "boring",
+ "bytes",
+ "h2",
+ "honk-adapter",
+ "honk-config",
+ "honk-proto-tailscale",
+ "honk-tailscale",
+ "honk-transport",
+ "http",
+ "parking_lot 0.13.0",
+ "quinn",
+ "rand 0.10.4",
+ "rcgen",
+ "sha2 0.11.3",
+ "tokio",
+ "tokio-boring",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "honk-proto-naive"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "h2",
+ "honk-adapter",
+ "honk-config",
+ "honk-proto-http",
+ "honk-transport",
+ "http",
+ "parking_lot 0.13.0",
+ "rand 0.10.4",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "honk-proto-shadowsocks"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "blake3",
+ "boring",
+ "boring-sys",
+ "chacha20poly1305 0.11.0",
+ "foreign-types",
+ "hkdf",
+ "honk-adapter",
+ "honk-config",
+ "honk-transport",
+ "libc",
+ "md-5",
+ "rand 0.10.4",
+ "sha1 0.11.0",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "honk-proto-shadowtls"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "boring",
+ "boring-sys",
+ "foreign-types",
+ "hmac 0.13.0",
+ "honk-adapter",
+ "honk-config",
+ "honk-transport",
+ "parking_lot 0.13.0",
+ "rand 0.10.4",
+ "rcgen",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
+ "tokio",
+ "tokio-boring",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "honk-proto-snell"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "async-trait",
+ "blake2",
+ "boring",
+ "honk-adapter",
+ "honk-config",
+ "honk-transport",
+ "parking_lot 0.13.0",
+ "rand 0.10.4",
+ "sha2 0.11.3",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "honk-proto-socks"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "honk-adapter",
+ "honk-config",
+ "honk-transport",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "honk-proto-tailscale"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "honk-adapter",
+ "honk-config",
+ "honk-tailscale",
+ "honk-transport",
+ "parking_lot 0.13.0",
+ "tokio",
+]
+
+[[package]]
+name = "honk-proto-trojan"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "honk-adapter",
+ "honk-config",
+ "honk-proto-shadowsocks",
+ "honk-transport",
+ "sha2 0.11.3",
+ "tokio",
+]
+
+[[package]]
+name = "honk-proto-tuic"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "honk-transport",
+ "quinn",
+]
+
+[[package]]
+name = "honk-proto-vless"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "anyhow",
+ "base64 0.23.1",
+ "blake3",
+ "boring",
+ "boring-sys",
+ "bytes",
+ "honk-adapter",
+ "honk-proto-shadowsocks",
+ "parking_lot 0.13.0",
+ "rand 0.10.4",
+ "stats_alloc",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "honk-proto-vmess"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "boring",
+ "hmac 0.13.0",
+ "honk-transport",
+ "md-5",
+ "rand 0.10.4",
+ "sha2 0.11.3",
+ "sha3",
+ "shake",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "honk-proto-wireguard"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "boring",
+ "bytes",
+ "honk-adapter",
+ "honk-config",
+ "honk-proto-tailscale",
+ "honk-tailscale",
+ "honk-transport",
+ "parking_lot 0.13.0",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "honk-provider"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "boring",
  "bytes",
  "futures",
  "honk-adapter",
  "honk-config",
  "honk-dns",
  "honk-ebpf-runtime",
+ "honk-group",
  "honk-outbound",
  "honk-router",
  "http",
@@ -2357,7 +2707,9 @@ dependencies = [
  "libc",
  "nix 0.32.0",
  "parking_lot 0.13.0",
+ "percent-encoding",
  "rcgen",
+ "reqwest",
  "rusqlite",
  "rustls-pemfile",
  "serde",
@@ -2368,7 +2720,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-rustls",
+ "tokio-boring",
  "tracing",
  "url",
  "uuid",
@@ -2380,13 +2732,14 @@ dependencies = [
 name = "honk-router"
 version = "0.1.0"
 dependencies = [
- "aho-corasick",
  "anyhow",
  "flate2",
+ "honk-adapter",
  "honk-config",
  "honk-ebpf-common",
- "honk-outbound",
  "ipnet",
+ "libc",
+ "parking_lot 0.13.0",
  "regex",
  "serde_json",
  "sha2 0.11.3",
@@ -2451,6 +2804,55 @@ dependencies = [
  "url",
  "webpki-root-certs",
  "x25519-dalek",
+]
+
+[[package]]
+name = "honk-transport"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "boring",
+ "boring-sys",
+ "brotli",
+ "bytes",
+ "chacha20 0.10.2",
+ "foreign-types",
+ "futures-util",
+ "h2",
+ "h3",
+ "h3-quinn",
+ "hkdf",
+ "hmac 0.13.0",
+ "honk-adapter",
+ "honk-config",
+ "honk-ebpf-common",
+ "http",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "lru",
+ "parking_lot 0.13.0",
+ "percent-encoding",
+ "quinn",
+ "quinn-proto",
+ "rand 0.10.4",
+ "rcgen",
+ "serde",
+ "sha2 0.11.3",
+ "socket2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-boring",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "webpki-root-certs",
 ]
 
 [[package]]

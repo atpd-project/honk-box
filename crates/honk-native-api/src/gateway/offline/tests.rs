@@ -4,13 +4,19 @@ use std::collections::HashMap;
 pub(super) fn fixture(directory: &Path, extra: serde_json::Value) -> LoadedConfig {
     let path = directory.join("config.json");
     let mut root = serde_json::json!({
-        "global": {
-            "data_dir": directory.join("state").display().to_string(),
+        "inbounds": [{
+            "type": "ebpf",
+            "tag": "ebpf-in",
             "nfqueue_enable": false,
             "dial_mode": "ip"
-        },
+        }],
         "route": {
             "final": "direct"
+        },
+        "experimental": {
+            "runtime": {
+                "data_dir": directory.join("state").display().to_string()
+            }
         }
     });
     merge_json_patch(&mut root, extra);
@@ -50,7 +56,7 @@ fn admit_with_limits(
     validate_with_data_dir(
         loaded,
         active,
-        Path::new(&active.global.data_dir),
+        Path::new(&active.runtime().data_dir),
         limits,
         &mut Vec::new(),
     )
@@ -65,7 +71,7 @@ fn effective_root_overrides_requested_data_directory() {
         serde_json::json!({"dns": {"use_host": "hosts.rules"}}),
     );
     let active = loaded.config.clone();
-    let requested = Path::new(&active.global.data_dir);
+    let requested = Path::new(&active.runtime().data_dir);
     fs::create_dir(requested).unwrap();
     fs::write(
         requested.join("hosts.rules"),
@@ -97,13 +103,7 @@ fn offline_admission_does_not_create_runtime_state_or_connect() {
     let active = loaded.config.clone();
     let sources = loaded.sources.clone();
     let admitted = admit(loaded.clone(), &active).unwrap();
-    assert!(
-        admitted
-            .config
-            .nodes
-            .iter()
-            .any(|node| node.name == "direct")
-    );
+    assert!(admitted.config.nodes().any(|node| node.name == "direct"));
     assert!(admitted.dependencies.is_empty());
     assert!(!temp.path().join("state").exists());
     loaded
@@ -123,7 +123,7 @@ fn offline_admission_does_not_create_runtime_state_or_connect() {
     let admitted = validate_with_data_dir(
         loaded,
         &active,
-        Path::new(&active.global.data_dir),
+        Path::new(&active.runtime().data_dir),
         SourceLimits::default(),
         &mut notices,
     )
@@ -178,7 +178,7 @@ fn hosts_admission_charges_each_materialized_reference() {
     assert_eq!(
         admitted.dependencies,
         admitted
-            .recapture_dependencies(&active, Path::new(&active.global.data_dir), exact, &[],)
+            .recapture_dependencies(&active, Path::new(&active.runtime().data_dir), exact, &[],)
             .unwrap()
     );
     let short = SourceLimits {
@@ -236,7 +236,7 @@ fn unused_submissions_share_exact_materialization_byte_and_count_limits() {
     let submitted = [
         (
             loaded.sources[0].path.clone(),
-            loaded.sources[0].content.clone(),
+            Arc::clone(&loaded.sources[0].content),
         ),
         (temp.path().join("unused.json"), Arc::from(unused)),
     ];
@@ -249,11 +249,10 @@ fn unused_submissions_share_exact_materialization_byte_and_count_limits() {
             loaded.clone(),
             loaded.sources[0].path.parent(),
             &active,
-            Path::new(&active.global.data_dir),
+            Path::new(&active.runtime().data_dir),
             limits,
             &mut Vec::new(),
             &[],
-            None,
             &submitted,
         )
     };
@@ -261,7 +260,7 @@ fn unused_submissions_share_exact_materialization_byte_and_count_limits() {
     assert_eq!(
         admitted.dependencies,
         admitted
-            .recapture_dependencies(&active, Path::new(&active.global.data_dir), exact, &[])
+            .recapture_dependencies(&active, Path::new(&active.runtime().data_dir), exact, &[])
             .unwrap()
     );
     for (limits, code) in [
@@ -307,7 +306,7 @@ fn revalidation_binds_ordered_host_aliases_to_their_targets() {
         }),
     );
     let active = loaded.config.clone();
-    let data_dir = Path::new(&active.global.data_dir);
+    let data_dir = Path::new(&active.runtime().data_dir);
     let admitted = admit(loaded, &active).unwrap();
     assert_eq!(
         admitted.dependencies,
@@ -324,91 +323,6 @@ fn revalidation_binds_ordered_host_aliases_to_their_targets() {
         admitted
             .recapture_dependencies(&active, data_dir, SourceLimits::default(), &[])
             .unwrap()
-    );
-}
-
-// A minimal geoip.dat: one country code with `count` /24 networks, in the
-// v2fly protobuf wire format the runtime reads.
-fn geoip_dat(code: &str, count: u32) -> Vec<u8> {
-    fn varint(mut value: u64, out: &mut Vec<u8>) {
-        loop {
-            let byte = (value & 0x7f) as u8;
-            value >>= 7;
-            if value == 0 {
-                out.push(byte);
-                return;
-            }
-            out.push(byte | 0x80);
-        }
-    }
-    fn delimited(tag: u8, payload: &[u8], out: &mut Vec<u8>) {
-        out.push(tag << 3 | 2);
-        varint(payload.len() as u64, out);
-        out.extend_from_slice(payload);
-    }
-    let mut entry = Vec::new();
-    delimited(1, code.as_bytes(), &mut entry);
-    for index in 0..count {
-        let mut cidr = Vec::new();
-        delimited(1, &[10, (index >> 8) as u8, index as u8, 0], &mut cidr);
-        cidr.push(2 << 3);
-        varint(24, &mut cidr);
-        delimited(2, &cidr, &mut entry);
-    }
-    let mut dat = Vec::new();
-    delimited(1, &entry, &mut dat);
-    dat
-}
-
-#[test]
-fn geodata_assets_are_hashed_but_stay_outside_the_source_budget() {
-    let temp = tempfile::tempdir().unwrap();
-    // The fixture's routing has no geo rule; validation must need geoip.dat.
-    fixture(temp.path(), serde_json::json!({}));
-    let loaded = fixture(
-        temp.path(),
-        serde_json::json!({
-            "route": {
-                "rules": [{ "geoip": ["lab"], "outbound": "direct" }]
-            }
-        }),
-    );
-    let active = loaded.config.clone();
-    let data_dir = PathBuf::from(&active.global.data_dir);
-    fs::create_dir_all(&data_dir).unwrap();
-    let dat = geoip_dat("lab", 2000);
-    fs::write(data_dir.join("geoip.dat"), &dat).unwrap();
-    let source_bytes = loaded
-        .sources
-        .iter()
-        .map(|source| source.content.len())
-        .sum::<usize>();
-    assert!(dat.len() > source_bytes);
-    // Exactly the sources fit: the asset is larger than the whole budget and must not count.
-    let exact = SourceLimits {
-        max_bytes: source_bytes,
-        max_sources: 1,
-    };
-    let admitted = admit_with_limits(loaded.clone(), &active, exact).unwrap();
-    let asset = admitted
-        .dependencies
-        .iter()
-        .find(|dependency| dependency.asset)
-        .expect("geoip.dat is a recorded dependency");
-    assert_eq!(asset.bytes, dat.len());
-    assert_eq!(asset.sha256, honk_core::configuration::digest(&dat));
-    // The source budget itself still applies.
-    let short = SourceLimits {
-        max_bytes: source_bytes - 1,
-        max_sources: 1,
-    };
-    assert_eq!(
-        admit_with_limits(loaded, &active, short)
-            .err()
-            .unwrap()
-            .diagnostic
-            .code,
-        "config-byte-limit"
     );
 }
 
@@ -454,7 +368,7 @@ fn repeated_aliases_cannot_retain_bodies_beyond_byte_or_source_limits() {
             &loaded.sources,
             loaded.sources[0].path.parent(),
             &loaded.config,
-            Path::new(&loaded.config.global.data_dir),
+            Path::new(&loaded.config.runtime().data_dir),
             limits,
             &[],
         )
@@ -529,7 +443,7 @@ fn cached_subscriptions_remain_inside_source_budgets() {
     };
     let body = "socks5://127.0.0.1:1080#cached";
     cache_body(
-        Path::new(&loaded.config.global.data_dir),
+        Path::new(&loaded.config.runtime().data_dir),
         &subscription,
         body,
     );
@@ -539,19 +453,13 @@ fn cached_subscriptions_remain_inside_source_budgets() {
         max_bytes: loaded.sources[0].content.len() + body.len(),
     };
     let admitted = admit_with_limits(loaded.clone(), &loaded.config, exact).unwrap();
-    assert!(
-        admitted
-            .config
-            .nodes
-            .iter()
-            .any(|node| node.name == "cached")
-    );
+    assert!(admitted.config.nodes().any(|node| node.name == "cached"));
     assert_eq!(
         admitted.dependencies,
         admitted
             .recapture_dependencies(
                 &loaded.config,
-                Path::new(&loaded.config.global.data_dir),
+                Path::new(&loaded.config.runtime().data_dir),
                 exact,
                 &[],
             )
@@ -591,7 +499,7 @@ fn subscription_notices_name_the_file_that_declares_the_subscription() {
     fs::write(
         temp.path().join("config.d/providers.json"),
         serde_json::to_string_pretty(&serde_json::json!({
-            "subscriptions": [{ "name": "included", "url": "https://example.invalid/included" }]
+            "providers": [{ "type": "remote", "tag": "included", "url": "https://example.invalid/included" }]
         }))
         .unwrap(),
     )
@@ -600,7 +508,7 @@ fn subscription_notices_name_the_file_that_declares_the_subscription() {
         temp.path(),
         serde_json::json!({
             "include": ["config.d/providers.json"],
-            "subscriptions": [{ "name": "entry", "url": "https://example.invalid/entry" }]
+            "providers": [{ "type": "remote", "tag": "entry", "url": "https://example.invalid/entry" }]
         }),
     );
     for sub in &mut loaded.config.subscriptions {
@@ -618,7 +526,7 @@ fn subscription_notices_name_the_file_that_declares_the_subscription() {
         .find(|subscription| subscription.name == "included")
         .unwrap();
     cache_body(
-        Path::new(&loaded.config.global.data_dir),
+        Path::new(&loaded.config.runtime().data_dir),
         included,
         "socks5://127.0.0.1:1080#first\nsocks5://127.0.0.1:1080#duplicate\n",
     );
@@ -631,7 +539,7 @@ fn subscription_notices_name_the_file_that_declares_the_subscription() {
     validate_with_data_dir(
         loaded.clone(),
         &loaded.config,
-        Path::new(&loaded.config.global.data_dir),
+        Path::new(&loaded.config.runtime().data_dir),
         SourceLimits::default(),
         &mut notices,
     )
@@ -656,7 +564,7 @@ fn an_invalid_included_subscription_names_its_file() {
     fs::write(
         temp.path().join("config.d/providers.json"),
         serde_json::to_string_pretty(&serde_json::json!({
-            "subscriptions": [{ "name": "included", "url": "ftp://example.invalid/nodes" }]
+            "providers": [{ "type": "remote", "tag": "included", "url": "ftp://example.invalid/nodes" }]
         }))
         .unwrap(),
     )
@@ -688,28 +596,27 @@ fn cached_presence_and_rebased_active_semantics_are_both_required() {
     };
     loaded.config.subscriptions.push(subscription.clone());
     let mut active = loaded.config.clone();
-    active.nodes = parse_subscription_content_with_diagnostics(
-        &subscription,
-        "trojan://password@127.0.0.1:443#active",
-        &mut Vec::new(),
-    )
-    .unwrap();
-    active.nodes[0].tls_mut().unwrap().pin_sha256 = Some("invalid-pin".into());
-    active.nodes[0].id = active.nodes[0].derive_id();
+    active.set_nodes(
+        parse_subscription_content_with_diagnostics(
+            &subscription,
+            "trojan://password@127.0.0.1:443#active",
+            &mut Vec::new(),
+        )
+        .unwrap(),
+    );
+    {
+        let node = active.nodes_mut().next().unwrap();
+        node.tls_mut().unwrap().pin_sha256 = Some("invalid-pin".into());
+        node.id = node.derive_id();
+    }
     loaded.config.subscriptions[0].id = uuid::Uuid::new_v4();
     let cache = cache_body(
-        Path::new(&active.global.data_dir),
+        Path::new(&active.runtime().data_dir),
         &subscription,
         "socks5://127.0.0.1:1080#cached",
     );
     let cached_only = admit(loaded.clone(), &loaded.config).unwrap();
-    assert!(
-        cached_only
-            .config
-            .nodes
-            .iter()
-            .any(|node| node.name == "cached")
-    );
+    assert!(cached_only.config.nodes().any(|node| node.name == "cached"));
     assert_eq!(
         admit(loaded.clone(), &active)
             .err()
@@ -718,26 +625,17 @@ fn cached_presence_and_rebased_active_semantics_are_both_required() {
             .code,
         "invalid-tls-config"
     );
-    active.nodes[0].tls_mut().unwrap().pin_sha256 = None;
-    active.nodes[0].id = active.nodes[0].derive_id();
+    {
+        let node = active.nodes_mut().next().unwrap();
+        node.tls_mut().unwrap().pin_sha256 = None;
+        node.id = node.derive_id();
+    }
     let admitted = admit(loaded.clone(), &active).unwrap();
-    assert!(
-        admitted
-            .config
-            .nodes
-            .iter()
-            .any(|node| node.name == "active")
-    );
-    assert!(
-        !admitted
-            .config
-            .nodes
-            .iter()
-            .any(|node| node.name == "cached")
-    );
+    assert!(admitted.config.nodes().any(|node| node.name == "active"));
+    assert!(!admitted.config.nodes().any(|node| node.name == "cached"));
     assert_eq!(
         admitted.dependencies[0].path,
-        Path::new(&active.global.data_dir).join(format!(
+        Path::new(&active.runtime().data_dir).join(format!(
             "state/honk.db#subscription/{}",
             honk_core::subscription::SubscriptionStore::key(&subscription)
         ))
@@ -746,7 +644,7 @@ fn cached_presence_and_rebased_active_semantics_are_both_required() {
         admitted
             .recapture_dependencies(
                 &active,
-                Path::new(&active.global.data_dir),
+                Path::new(&active.runtime().data_dir),
                 SourceLimits::default(),
                 &[],
             )
@@ -762,8 +660,7 @@ fn cached_presence_and_rebased_active_semantics_are_both_required() {
     assert!(admitted.dependencies.is_empty());
     let names: Vec<_> = admitted
         .config
-        .nodes
-        .iter()
+        .nodes()
         .map(|node| node.name.as_str())
         .collect();
     assert!(names.contains(&"active"));
@@ -776,7 +673,7 @@ fn offline_chain_admission_binds_the_effective_provider_snapshot() {
     let loaded = fixture(
         temp.path(),
         serde_json::json!({
-            "subscriptions": [{ "name": "provider", "url": "https://example.invalid/feed" }],
+            "providers": [{ "type": "remote", "tag": "provider", "url": "https://example.invalid/feed" }],
             "outbounds": [
                 { "tag": "via", "type": "chain", "hops": ["front", "land"] },
                 { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
@@ -791,19 +688,19 @@ fn offline_chain_admission_binds_the_effective_provider_snapshot() {
 
     const CACHED: &str = "socks5://127.0.0.1:1081#land";
     const LIVE: &str = "socks5://127.0.0.1:1082#land";
-    let _cache = cache_body(Path::new(&active.global.data_dir), &sub, CACHED);
+    let _cache = cache_body(Path::new(&active.runtime().data_dir), &sub, CACHED);
     let cached = admit(loaded.clone(), &active).unwrap().config;
-    active
-        .nodes
-        .extend(parse_subscription_content_with_diagnostics(&sub, LIVE, &mut Vec::new()).unwrap());
+    active.extend_nodes(
+        parse_subscription_content_with_diagnostics(&sub, LIVE, &mut Vec::new()).unwrap(),
+    );
     let live = admit(loaded, &active).unwrap().config;
 
-    let cached_id = cached.groups[0].nodes[0];
-    let live_id = live.groups[0].nodes[0];
+    let cached_id = cached.groups().next().unwrap().nodes[0];
+    let live_id = live.groups().next().unwrap().nodes[0];
     assert_ne!(cached_id, live_id);
     for (config, via, body) in [(cached, cached_id, CACHED), (live, live_id, LIVE)] {
         let expected_land = honk_config::node::Node::from_share_link(body).unwrap().id;
-        let via = config.nodes.iter().find(|node| node.id == via).unwrap();
+        let via = config.nodes().find(|node| node.id == via).unwrap();
         assert_eq!(via.name, "via");
         assert_eq!(via.resolved_chain_hops().unwrap()[1], expected_land);
         config.validate_assembled().unwrap();
@@ -815,7 +712,7 @@ fn revalidation_detects_a_new_higher_priority_dependency() {
     let working = std::env::current_dir().unwrap();
     let temp = tempfile::tempdir_in(&working).unwrap();
     let mut loaded = fixture(temp.path(), serde_json::json!({}));
-    let data_dir = PathBuf::from(&loaded.config.global.data_dir);
+    let data_dir = PathBuf::from(&loaded.config.runtime().data_dir);
     fs::create_dir(&data_dir).unwrap();
     let lower = temp.path().join("hosts.rules");
     fs::write(&lower, "full:old.test 192.0.2.1\n").unwrap();
@@ -838,57 +735,6 @@ fn revalidation_detects_a_new_higher_priority_dependency() {
 }
 
 #[test]
-fn geodata_overlay_compiles_and_retains_verified_bytes_instead_of_disk() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut loaded = fixture(directory.path(), serde_json::json!({}));
-    loaded.config.routing = Config::from_json_str(
-        r#"{"route":{"rules":[{"geoip":["lab"],"outbound":"block"}],"final":"direct"}}"#,
-    )
-    .unwrap()
-    .routing;
-    let active = loaded.config.clone();
-    let data_dir = Path::new(&active.global.data_dir);
-    fs::create_dir_all(data_dir).unwrap();
-    let path = data_dir.join("geoip.dat");
-    fs::write(&path, b"invalid live disk").unwrap();
-    let requirements = GeoRequirements::for_traffic(&active.routing.rules);
-    let bytes = geoip_dat("lab", 2);
-    let expected = honk_core::routing::GeoAssetSnapshot {
-        kind: "geoip",
-        path: Some(path),
-        sha256: honk_core::configuration::digest(&bytes),
-        size_bytes: bytes.len() as u64,
-        modified_at: None,
-    };
-    let geo =
-        GeoSourceSet::from_assets(&requirements, vec![(expected.clone(), bytes.into())]).unwrap();
-    assert!(admit(loaded.clone(), &active).is_err());
-    let admitted = validate_for_coordinator(
-        loaded.clone(),
-        loaded.sources[0].path.parent(),
-        &active,
-        data_dir,
-        SourceLimits::default(),
-        &mut Vec::new(),
-        &[],
-        Some(&geo),
-        &[],
-    )
-    .unwrap();
-    assert_eq!(admitted.dependencies[0].sha256, expected.sha256);
-    assert_eq!(
-        admitted.dependencies,
-        admitted
-            .recapture_dependencies(&active, data_dir, SourceLimits::default(), &[])
-            .unwrap()
-    );
-    assert_eq!(
-        admitted.geo_sources.unwrap().snapshots(&requirements),
-        vec![expected]
-    );
-}
-
-#[test]
 fn a_stored_body_over_the_budget_is_refused_before_it_is_read() {
     let temp = tempfile::tempdir().unwrap();
     let loaded = fixture(temp.path(), serde_json::json!({}));
@@ -896,7 +742,7 @@ fn a_stored_body_over_the_budget_is_refused_before_it_is_read() {
         &loaded.sources,
         loaded.sources[0].path.parent(),
         &loaded.config,
-        Path::new(&loaded.config.global.data_dir),
+        Path::new(&loaded.config.runtime().data_dir),
         SourceLimits::default(),
         &[],
     )
@@ -914,7 +760,7 @@ fn a_stored_body_over_the_budget_is_refused_before_it_is_read() {
 
 #[test]
 fn a_sized_read_keeps_whatever_the_file_holds_when_its_length_changed() {
-    let bytes = b"geodata bytes";
+    let bytes = b"binary asset bytes";
     assert_eq!(&*read_sized(&bytes[..], bytes.len()).unwrap(), bytes);
     assert_eq!(&*read_sized(&bytes[..], 4).unwrap(), bytes);
     assert_eq!(&*read_sized(&bytes[..], 64).unwrap(), bytes);

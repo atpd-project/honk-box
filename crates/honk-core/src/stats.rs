@@ -5,8 +5,6 @@ use honk_ebpf_common::OutboundStats;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
-#[cfg(test)]
-pub(crate) use dns::dns_snapshot;
 #[cfg(unix)]
 pub(crate) use dns::{DnsStatEvent, record_dns_event};
 pub use honk_dns::stats as dns;
@@ -103,8 +101,8 @@ impl ShardedCounter {
             .try_fold(0u64, |acc, s| acc.checked_add(s.0.load(Ordering::Relaxed)))
     }
 
-    #[cfg(test)]
-    pub(crate) fn store_for_test(&self, bytes: u64) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn store_for_test(&self, bytes: u64) {
         self.shards[0].0.store(bytes, Ordering::Relaxed);
         for shard in &self.shards[1..] {
             shard.0.store(0, Ordering::Relaxed);
@@ -1005,7 +1003,7 @@ impl StatsManager {
             .add_bytes(tx, rx);
     }
 
-    pub(crate) fn byte_counters(
+    pub fn byte_counters(
         &self,
         outbound: &str,
         kind: OutboundKind,

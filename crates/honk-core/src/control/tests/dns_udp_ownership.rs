@@ -91,23 +91,21 @@ fn fixture(
 ) {
     let alpha = node("alpha-node", 10001);
     let beta = node("beta-node", 10002);
-    let mut config = Config {
-        nodes: vec![alpha.clone(), beta.clone()],
-        groups: vec![
-            Group {
-                name: "alpha".into(),
-                nodes: vec![alpha.id],
-                ..Default::default()
-            },
-            Group {
-                name: "beta".into(),
-                nodes: vec![beta.id],
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
-    config.global.dial_mode = "ip".into();
+    let mut config = Config::default();
+    config.set_nodes(vec![alpha.clone(), beta.clone()]);
+    config.set_groups(vec![
+        Group {
+            name: "alpha".into(),
+            nodes: vec![alpha.id],
+            ..Default::default()
+        },
+        Group {
+            name: "beta".into(),
+            nodes: vec![beta.id],
+            ..Default::default()
+        },
+    ]);
+    config.ebpf_inbound_mut().dial_mode = "ip".into();
     config.routing.default_outbound = "alpha".into();
     config.routing.rules.push(RoutingRule {
         name: "stale-dscp-must-not-route".into(),
@@ -685,7 +683,7 @@ async fn direct_dns_carrier_pins_packet_mark_not_latest_tuple_handoff() {
 
     let mut config = Config::default();
     config.ensure_builtin_nodes();
-    config.global.nfqueue_enable = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     config.routing.rules = [("8", 0x200), ("16", 0x300)]
         .into_iter()
         .map(|(dscp, mark)| RoutingRule {

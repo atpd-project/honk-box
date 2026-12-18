@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 
-use honk_outbound::group::{SelectionNetwork, SelectorMember};
+use honk_group::group::{SelectionNetwork, SelectorMember};
 use rusqlite::{Connection, params};
 
 use super::{Class, StateDb, StateError};
@@ -73,6 +73,16 @@ pub type FakeIpEntryRow = (String, String, bool);
 /// Snapshot loaded from `fakeip_meta` and `fakeip_entry`.
 pub type LoadedFakeIpState = (Option<FakeIpMetaRow>, Vec<FakeIpEntryRow>);
 
+/// Persisted remote rule-set payload and HTTP cache metadata (`rule_set_cache`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleSetCacheRow {
+    pub tag: String,
+    pub url_hash: String,
+    pub etag: Option<String>,
+    pub updated_at: u64,
+    pub body: Vec<u8>,
+}
+
 /// What became of a DNS batch that did not fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DnsWrite {
@@ -115,9 +125,15 @@ enum Write {
         mpsc::Sender<Result<(), CacheDbError>>,
     ),
     DeleteDns(Vec<String>, mpsc::Sender<Result<(), CacheDbError>>),
-    #[cfg(test)]
+    SaveRuleSetCache(RuleSetCacheRow, mpsc::Sender<Result<(), CacheDbError>>),
+    TouchRuleSetCache {
+        tag: String,
+        updated_at: u64,
+        ack: mpsc::Sender<Result<(), CacheDbError>>,
+    },
+    #[cfg(any(test, feature = "test-support"))]
     SetQueryOnly(bool, mpsc::Sender<Result<(), CacheDbError>>),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Block(mpsc::Sender<()>, mpsc::Receiver<()>),
 }
 
@@ -482,7 +498,40 @@ fn run_writer(mut writer: Writer, receiver: mpsc::Receiver<Write>) {
                 .map_err(CacheDbError::from);
                 let _ = ack.send(result);
             }
-            #[cfg(test)]
+            Write::SaveRuleSetCache(row, ack) => {
+                let result = writer
+                    .connection
+                    .execute(
+                        "INSERT OR REPLACE INTO rule_set_cache (tag, url_hash, etag, updated_at, body)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![
+                            row.tag,
+                            row.url_hash,
+                            row.etag,
+                            unix(row.updated_at),
+                            row.body
+                        ],
+                    )
+                    .map(|_| ())
+                    .map_err(CacheDbError::from);
+                let _ = ack.send(result);
+            }
+            Write::TouchRuleSetCache {
+                tag,
+                updated_at,
+                ack,
+            } => {
+                let result = writer
+                    .connection
+                    .execute(
+                        "UPDATE rule_set_cache SET updated_at = ?2 WHERE tag = ?1",
+                        params![tag, unix(updated_at)],
+                    )
+                    .map(|_| ())
+                    .map_err(CacheDbError::from);
+                let _ = ack.send(result);
+            }
+            #[cfg(any(test, feature = "test-support"))]
             Write::SetQueryOnly(enabled, ack) => {
                 let result = writer
                     .connection
@@ -490,7 +539,7 @@ fn run_writer(mut writer: Writer, receiver: mpsc::Receiver<Write>) {
                     .map_err(CacheDbError::from);
                 let _ = ack.send(result);
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Write::Block(entered, release) => {
                 let _ = entered.send(());
                 let _ = release.recv();
@@ -503,12 +552,12 @@ fn run_writer(mut writer: Writer, receiver: mpsc::Receiver<Write>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub struct CacheDbWriterGuard {
     release: mpsc::Sender<()>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for CacheDbWriterGuard {
     fn drop(&mut self) {
         let _ = self.release.send(());
@@ -526,7 +575,7 @@ pub struct CacheDb {
     writer_lost: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     timer_wakeups: Arc<std::sync::atomic::AtomicU64>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     write_attempted: std::sync::atomic::AtomicBool,
     _state: Arc<StateDb>,
 }
@@ -571,7 +620,7 @@ impl CacheDb {
             writer_lost: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             timer_wakeups,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             write_attempted: std::sync::atomic::AtomicBool::new(false),
         })
     }
@@ -733,7 +782,7 @@ impl CacheDb {
         if entries.is_empty() {
             return Ok(DnsWrite::Written);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.write_attempted
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let (ack, result) = mpsc::channel();
@@ -764,7 +813,7 @@ impl CacheDb {
     }
 
     /// Every DNS row as `(key, entry)`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn load_dns(&self) -> Result<Vec<(String, Vec<u8>)>, CacheDbError> {
         let mut rows = Vec::new();
         self.for_each_dns(|key, entry| rows.push((key.to_owned(), entry.to_vec())))?;
@@ -850,6 +899,43 @@ impl CacheDb {
 
     pub fn flush_fakeip(&self) -> Result<(), CacheDbError> {
         self.request(|ack| Write::ResetFakeIp(None, ack))
+    }
+
+    /// Load a cached remote rule-set row by `tag`.
+    pub fn load_rule_set_cache(&self, tag: &str) -> Result<Option<RuleSetCacheRow>, CacheDbError> {
+        use rusqlite::OptionalExtension as _;
+        let conn = self.conn.lock().map_err(|_| CacheDbError::Closed)?;
+        let row = conn
+            .query_row(
+                "SELECT tag, url_hash, etag, updated_at, body FROM rule_set_cache WHERE tag = ?1",
+                [tag],
+                |row| {
+                    Ok(RuleSetCacheRow {
+                        tag: row.get(0)?,
+                        url_hash: row.get(1)?,
+                        etag: row.get(2)?,
+                        updated_at: row.get::<_, i64>(3)?.unsigned_abs(),
+                        body: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Persist a validated remote rule-set payload and its ETag.
+    pub fn save_rule_set_cache(&self, row: RuleSetCacheRow) -> Result<(), CacheDbError> {
+        self.request(|ack| Write::SaveRuleSetCache(row, ack))
+    }
+
+    /// Refresh `updated_at` for an unchanged (`304 Not Modified`) rule-set row.
+    pub fn touch_rule_set_cache(&self, tag: &str, updated_at: u64) -> Result<(), CacheDbError> {
+        let tag = tag.to_owned();
+        self.request(|ack| Write::TouchRuleSetCache {
+            tag,
+            updated_at,
+            ack,
+        })
     }
 }
 
@@ -958,12 +1044,12 @@ impl CacheDb {
     }
 
     /// A cache over a new state db in `directory`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn in_dir(directory: &std::path::Path) -> Self {
         Self::open(Arc::new(StateDb::open(directory).expect("state db"))).expect("state cache")
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_query_only_for_test(&self, enabled: bool) {
         if let Ok(conn) = self.conn.lock() {
             let _ = conn.pragma_update(None, "query_only", enabled);
@@ -971,7 +1057,7 @@ impl CacheDb {
         let _ = self.request(|ack| Write::SetQueryOnly(enabled, ack));
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn lock_for_test(&self) -> CacheDbWriterGuard {
         let (entered, ready) = mpsc::channel();
         let (release, released) = mpsc::channel();
@@ -982,7 +1068,7 @@ impl CacheDb {
         CacheDbWriterGuard { release }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn write_attempted_for_test(&self) -> bool {
         self.write_attempted
             .load(std::sync::atomic::Ordering::SeqCst)
@@ -1002,12 +1088,11 @@ impl Live {
     pub fn of(config: &honk_config::Config) -> Self {
         Self {
             selector_groups: config
-                .groups
-                .iter()
+                .groups()
                 .filter(|group| group.policy == honk_config::group::GroupPolicy::Selector)
                 .map(|group| group.name.clone())
                 .collect(),
-            nodes: config.nodes.iter().map(|node| node.name.clone()).collect(),
+            nodes: config.nodes().map(|node| node.name.clone()).collect(),
         }
     }
 }

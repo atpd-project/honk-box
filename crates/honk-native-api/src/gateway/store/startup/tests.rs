@@ -10,8 +10,16 @@ fn tree(data_dir: &Path) -> (tempfile::TempDir, PathBuf) {
         root.join("config.json"),
         serde_json::to_string_pretty(&serde_json::json!({
             "include": ["auth.json"],
-            "global": { "data_dir": data_dir.display().to_string() },
-            "route": { "final": "direct" }
+            "inbounds": [{
+                "type": "ebpf",
+                "tag": "ebpf-in"
+            }],
+            "route": { "final": "direct" },
+            "experimental": {
+                "runtime": {
+                    "data_dir": data_dir.display().to_string()
+                }
+            }
         }))
         .unwrap(),
     )
@@ -34,18 +42,11 @@ fn tree(data_dir: &Path) -> (tempfile::TempDir, PathBuf) {
 }
 
 fn assert_removed_warnings(diagnostics: &[DetailedDiagnostic]) {
-    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
-    for (notice, key) in diagnostics
-        .iter()
-        .zip(["probe_allowed_cidrs", "probe_allowed_ports"])
-    {
-        assert_eq!(
-            notice.setting.to_string(),
-            format!("experimental.native_api.{key}")
-        );
-        assert_eq!(notice.code, "legacy-config-warning");
-        assert_eq!(notice.severity, honk_config::diagnostic::Severity::Warning);
-    }
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let notice = &diagnostics[0];
+    assert_eq!(notice.setting.to_string(), "ntp");
+    assert_eq!(notice.code, "ignored-config-section");
+    assert_eq!(notice.severity, honk_config::diagnostic::Severity::Warning);
 }
 
 #[test]
@@ -53,14 +54,12 @@ fn import_strips_secrets_and_a_later_start_reads_only_the_head() {
     let state = tempfile::tempdir().unwrap();
     let data_dir = state.path().canonicalize().unwrap();
     let (directory, entry) = tree(&data_dir);
-    let removed = "\"probe_allowed_cidrs\"";
+    let removed = "\"ntp\"";
     let mut parsed: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&entry).unwrap()).unwrap();
-    parsed["experimental"] = serde_json::json!({
-        "native_api": {
-            "probe_allowed_cidrs": ["PRIVATE"],
-            "probe_allowed_ports": ["0", "65536", "invalid"]
-        }
+    parsed["ntp"] = serde_json::json!({
+        "enabled": true,
+        "server": "PRIVATE.ntp.example"
     });
     fs::write(&entry, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
     let mut diagnostics = Vec::new();
@@ -108,11 +107,12 @@ fn import_preserves_declared_nodes_groups_and_subscriptions() {
         {
             "tag": "proxy",
             "type": "selector",
-            "filters": ["name(edge)"]
+            "outbounds": ["edge"]
         }
     ]);
-    parsed["subscriptions"] = serde_json::json!([{
-        "name": "feed",
+    parsed["providers"] = serde_json::json!([{
+        "type": "remote",
+        "tag": "feed",
         "url": "http://127.0.0.1:9/feed"
     }]);
     fs::write(&entry, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
@@ -124,13 +124,15 @@ fn import_preserves_declared_nodes_groups_and_subscriptions() {
     let reopened = DatabaseStartup::open(&entry, &data_dir, &mut Vec::new()).unwrap();
     let edge = reopened
         .config
-        .nodes
-        .iter()
+        .nodes()
         .find(|node| node.name == "edge")
         .unwrap();
     assert_eq!(edge.address, "127.0.0.1:1080");
-    assert_eq!(reopened.config.groups[0].name, "proxy");
-    assert_eq!(reopened.config.groups[0].nodes, vec![edge.id]);
+    assert_eq!(reopened.config.groups().next().unwrap().name, "proxy");
+    assert_eq!(
+        reopened.config.groups().next().unwrap().nodes,
+        vec![edge.id]
+    );
     assert_eq!(reopened.config.subscriptions[0].name, "feed");
     assert_eq!(
         reopened.config.subscriptions[0].url,
@@ -154,22 +156,22 @@ fn stripped_roundtrip_keeps_declared_values_and_derived_node_identity() {
     let text = r#"{
         "outbounds": [
             { "tag": "edge", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
-            { "tag": "proxy", "type": "selector", "filters": ["name(edge)"] }
+            { "tag": "proxy", "type": "selector", "outbounds": ["edge"] }
         ],
-        "subscriptions": [{ "name": "feed", "url": "http://127.0.0.1:9/feed" }]
+        "providers": [{ "type": "remote", "tag": "feed", "url": "http://127.0.0.1:9/feed" }]
     }"#;
     let original = honk_config::Config::from_json_str(text).unwrap();
     let mut reparsed = honk_config::Config::from_json_str(text).unwrap();
     assert!(stripped_config_matches(&original, &mut reparsed));
 
     let mut changed = reparsed.clone();
-    changed.nodes[0].address = "127.0.0.1:1081".into();
+    changed.nodes_mut().next().unwrap().address = "127.0.0.1:1081".into();
     assert!(!stripped_config_matches(&original, &mut changed));
     let mut changed = reparsed.clone();
-    changed.nodes[0].id = uuid::Uuid::new_v4();
+    changed.nodes_mut().next().unwrap().id = uuid::Uuid::new_v4();
     assert!(!stripped_config_matches(&original, &mut changed));
     let mut changed = reparsed.clone();
-    changed.groups[0].name = "different".into();
+    changed.groups_mut().next().unwrap().name = "different".into();
     assert!(!stripped_config_matches(&original, &mut changed));
     reparsed.subscriptions[0].url = "http://127.0.0.1:9/changed".into();
     assert!(!stripped_config_matches(&original, &mut reparsed));

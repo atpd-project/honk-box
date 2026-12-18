@@ -10,7 +10,23 @@ authors.workspace = true
 honk-adapter.workspace = true
 honk-config.workspace = true
 honk-ebpf-common.workspace = true
-honk-tailscale = { workspace = true, optional = true }
+honk-transport.workspace = true
+honk-proto-anytls.workspace = true
+honk-proto-direct.workspace = true
+honk-proto-http.workspace = true
+honk-proto-hysteria2 = { workspace = true, optional = true }
+honk-proto-naive = { workspace = true, optional = true }
+honk-proto-shadowsocks.workspace = true
+honk-proto-shadowtls.workspace = true
+honk-proto-snell.workspace = true
+honk-proto-socks.workspace = true
+honk-proto-tailscale.workspace = true
+honk-proto-trojan.workspace = true
+honk-proto-tuic = { workspace = true, optional = true }
+honk-proto-vless = { workspace = true, optional = true }
+honk-proto-vmess = { workspace = true, optional = true }
+honk-proto-wireguard = { workspace = true, optional = true }
+honk-proto-masque = { workspace = true, optional = true }
 tokio.workspace = true
 async-trait.workspace = true
 tracing.workspace = true
@@ -60,6 +76,13 @@ h3.workspace = true
 h3-quinn.workspace = true
 
 [dev-dependencies]
+honk-proto-anytls = { workspace = true, features = ["test-util"] }
+honk-proto-hysteria2 = { workspace = true, features = ["test-util"] }
+honk-proto-shadowtls = { workspace = true, features = ["test-util"] }
+honk-proto-snell = { workspace = true, features = ["test-util"] }
+honk-proto-vless = { workspace = true, features = ["test-util"] }
+honk-proto-vmess = { workspace = true, features = ["test-util"] }
+honk-transport = { workspace = true, features = ["test-util"] }
 chrono.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true
@@ -73,13 +96,21 @@ stats_alloc = "0.1.10"
 tokio-rustls.workspace = true
 
 [features]
-tailscale = ["dep:honk-tailscale"]
+default = ["with-naive-outbound", "with-quic"]
+with-naive-outbound = ["dep:honk-proto-naive"]
+with-quic = ["dep:honk-proto-hysteria2", "dep:honk-proto-tuic"]
+tailscale = [
+    "honk-proto-tailscale/tailscale",
+    "dep:honk-proto-wireguard",
+    "dep:honk-proto-masque",
+]
 # VLESS (xtls-rprx-vision flow) / VMess proxy handlers. Off by default:
 # descriptor facts stay unconditional; normal feature-off builds have neither
 # handlers nor VLESS runtime pools/carrier semaphores. Unit backend tests remain.
-rprx = []
-flow-observation = []
-owned-tasks = []
+rprx = ["honk-transport/rprx", "dep:honk-proto-vless", "dep:honk-proto-vmess"]
+flow-observation = ["honk-transport/flow-observation"]
+owned-tasks = ["honk-transport/owned-tasks"]
+test-util = ["honk-transport/test-util"]
 
 [[bench]]
 name = "ss_aead"
@@ -100,10 +131,6 @@ required-features = ["rprx"]
 [[example]]
 name = "vless_transports"
 required-features = ["rprx"]
-
-[[bench]]
-name = "group_selection"
-harness = false
 
 [[bench]]
 name = "vless_vision"

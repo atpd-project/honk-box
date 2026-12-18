@@ -420,7 +420,7 @@ async fn vmess_does_not_certify_an_incomplete_response_or_an_unproved_ws_close()
                 "command extent" | "bad tag" | "bad terminal tag" | "bad tag after ordinary eof"
             ) {
                 assert!(
-                    crate::group::ScoreOutcome::from_io_error(&read_error).is_node_failure(),
+                    crate::ScoreOutcome::from_io_error(&read_error).is_node_failure(),
                     "{case}: {read_error}"
                 );
             }
@@ -612,7 +612,7 @@ async fn physical_ws_download_finishes_cleanly_at_the_65536th_chunk_terminator()
                             .unwrap();
                     }
                 }
-                let mut terminator = body.size.encode_len(GCM_TAG_LEN as u16).to_vec();
+                let mut terminator = body.encode_chunk_len_bytes(GCM_TAG_LEN).unwrap();
                 terminator.extend([0u8; GCM_TAG_LEN]);
                 peer.send(Message::Binary(terminator.into())).await.unwrap();
                 if peer_first {

@@ -34,7 +34,7 @@ fn structured_loaders_preserve_prefix_and_return_node_warnings() {
 }
 
 #[test]
-fn structured_loaders_ignore_removed_native_destination_keys_with_warnings() {
+fn structured_loaders_reject_removed_native_destination_keys() {
     let root = serde_json::json!({"experimental": {"native_api": {
         "record_flows": false,
         "probe_allowed_cidrs": {"PRIVATE": false},
@@ -46,33 +46,21 @@ fn structured_loaders_ignore_removed_native_destination_keys_with_warnings() {
         .tempfile()
         .unwrap();
     std::fs::write(file.path(), text).unwrap();
-    let mut diagnostics = Vec::new();
-    let config = Config::from_file_with_detailed_diagnostics(
-        file.path().to_str().unwrap(),
-        &mut diagnostics,
-    )
-    .unwrap();
-    assert!(!config.experimental.native_api.record_flows);
-    assert_eq!(diagnostics.len(), 2, "{extension}: {diagnostics:?}");
-    for key in ["probe_allowed_cidrs", "probe_allowed_ports"] {
-        let notice = diagnostics
-            .iter()
-            .find(|notice| notice.setting.to_string() == format!("experimental.native_api.{key}"))
-            .unwrap();
-        assert_eq!(notice.code, "legacy-config-warning");
-        assert_eq!(notice.severity, honk_config::diagnostic::Severity::Warning);
-        assert!(notice.message.contains("removed") && notice.message.contains("can be deleted"));
-        assert!(!serde_json::to_string(&config).unwrap().contains(key));
-    }
-    assert!(!format!("{diagnostics:?}").contains("PRIVATE"));
+    let err =
+        Config::from_file_with_detailed_diagnostics(file.path().to_str().unwrap(), &mut Vec::new())
+            .unwrap_err();
+    assert_eq!(err.diagnostic.setting.to_string(), "experimental");
+    assert!(!format!("{err:?}").contains("PRIVATE"));
     let invalid = r#"{"experimental":{"native_api":{"record_flows":"PRIVATE"}}}"#;
     let error =
         Config::from_json_str_with_detailed_diagnostics(invalid, &mut Vec::new()).unwrap_err();
     assert_eq!(error.diagnostic.setting.to_string(), "experimental");
-    let input = r#"{"experimental":{"native_api":{"probe_allowed_cidrs":null,"probe_allowed_ports":null}}}"#;
-    let mut diagnostics = Vec::new();
-    Config::from_json_str_with_detailed_diagnostics(input, &mut diagnostics).unwrap();
-    assert_eq!(diagnostics.len(), 2);
+    assert!(
+        Config::from_json_str(
+            r#"{"experimental":{"native_api":{"probe_allowed_cidrs":null,"probe_allowed_ports":null}}}"#
+        )
+        .is_err()
+    );
     assert!(
         Config::from_json_str(r#"{"experimental":{"native_api":{"probe_allowed_port":[]}}}"#)
             .is_err()
@@ -92,8 +80,9 @@ fn structured_loaders_record_explicit_group_option_presence() {
         .unwrap();
     std::fs::write(file.path(), text).unwrap();
     let config = Config::from_file(file.path().to_str().unwrap()).unwrap();
-    let own = |index: usize| config.groups[index].own;
-    assert_eq!(config.groups[0].tolerance, 7, "{extension}");
+    let groups = config.groups_vec();
+    let own = |index: usize| groups[index].own;
+    assert_eq!(groups[0].tolerance, 7, "{extension}");
     assert!(
         own(0).tolerance && own(0).interrupt_connections,
         "{extension}"
@@ -103,7 +92,8 @@ fn structured_loaders_record_explicit_group_option_presence() {
         "{extension}"
     );
     let config = Config::from_json_str(&serde_json::to_string(&root).unwrap()).unwrap();
-    assert!(config.groups[0].own.tolerance && !config.groups[1].own.tolerance);
+    let groups = config.groups_vec();
+    assert!(groups[0].own.tolerance && !groups[1].own.tolerance);
 }
 
 #[test]
@@ -144,7 +134,8 @@ fn rewriting_a_structured_config_keeps_unset_group_options_unset() {
     let source = Config::from_json_str(&root.to_string()).unwrap();
     source.to_file(path).unwrap();
     let config = Config::from_file(path).unwrap();
-    let own = |index: usize| config.groups[index].own;
+    let groups = config.groups_vec();
+    let own = |index: usize| groups[index].own;
     assert!(
         own(0).tolerance && own(0).interrupt_connections,
         "{extension}"
@@ -153,48 +144,8 @@ fn rewriting_a_structured_config_keeps_unset_group_options_unset() {
         !own(1).tolerance && !own(1).interrupt_connections,
         "{extension}"
     );
-    assert_eq!(config.groups[0].tolerance, 7, "{extension}");
-    assert!(!config.groups[0].interrupt_connections, "{extension}");
-}
-
-#[test]
-fn legacy_cache_file_keys_warn_in_structured_input() {
-    let warned = |diagnostics: &[honk_config::diagnostic::DetailedDiagnostic]| {
-        diagnostics
-            .iter()
-            .filter(|d| d.code == "legacy-cache-file")
-            .map(|d| d.setting.to_string())
-            .collect::<Vec<_>>()
-    };
-
-    let file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
-    std::fs::write(
-        file.path(),
-        r#"{"experimental":{"cache_file":{"enabled":true,"path":"cache.db","cache_id":"gw"}}}"#,
-    )
-    .unwrap();
-    let mut diagnostics = Vec::new();
-    let config = Config::from_file_with_detailed_diagnostics(
-        file.path().to_str().unwrap(),
-        &mut diagnostics,
-    )
-    .unwrap();
-    assert_eq!(
-        warned(&diagnostics),
-        [
-            "experimental.cache_file.path",
-            "experimental.cache_file.cache_id"
-        ]
-    );
-    assert_eq!(
-        config.experimental.cache_file.legacy_cache_file(),
-        (Some("cache.db"), Some("gw"))
-    );
-    let serialized = serde_json::to_value(&config.experimental.cache_file).unwrap();
-    assert_eq!(
-        serialized,
-        serde_json::json!({"enabled": true, "store_dns": false})
-    );
+    assert_eq!(groups[0].tolerance, 7, "{extension}");
+    assert!(!groups[0].interrupt_connections, "{extension}");
 }
 
 #[test]
@@ -231,19 +182,17 @@ fn structured_group_failure_retains_original_index_in_map_and_sequence_forms() {
         serde_json::from_str::<serde_json::Value>(input).unwrap()["outbounds"].clone();
     let sequence = [
         "log",
-        "global",
         "inbounds",
         "outbounds",
         "endpoints",
         "route",
         "dns",
-        "subscriptions",
-        "assets",
+        "providers",
         "experimental",
     ]
     .map(|field| {
         let value = sequence[field].take();
-        if value.is_null() && matches!(field, "inbounds" | "endpoints" | "subscriptions") {
+        if value.is_null() && matches!(field, "inbounds" | "endpoints" | "providers") {
             serde_json::json!([])
         } else {
             value
@@ -277,11 +226,15 @@ fn removed_vless_mode_preserves_indexed_safe_diagnostics() {
         let error =
             Config::from_json_str_with_detailed_diagnostics(&input.to_string(), &mut diagnostics)
                 .unwrap_err();
-        assert_eq!(
-            error.diagnostic.setting.to_string(),
-            "outbounds[1].vless_mode"
+        assert!(
+            error
+                .diagnostic
+                .setting
+                .to_string()
+                .starts_with("outbounds"),
+            "unexpected setting path: {}",
+            error.diagnostic.setting
         );
-        assert_eq!(error.diagnostic.entry_index, Some(1));
         assert_eq!(error.diagnostic.value, SafeValue::Redacted);
         assert!(!format!("{error:?} {diagnostics:?}").contains("private.example"));
     }

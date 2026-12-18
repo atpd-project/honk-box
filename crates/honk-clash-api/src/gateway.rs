@@ -30,12 +30,10 @@ use honk_config::Config;
 use honk_config::group::GroupPolicy;
 use honk_config::node::{Group, Node};
 use honk_config::types::NodeProtocol;
-use honk_outbound::alive::{AliveDialerSet, HealthCheckError, IpVersion, ProbeDomain, ProbeTicket};
-use honk_outbound::group::SelectionNetwork;
-use honk_outbound::group::{GroupManager, SharedGroupManager};
-use honk_outbound::urltest::{
-    urltest_group_with_feedback, urltest_node_in_generation_with_feedback,
-};
+use honk_group::alive::{AliveDialerSet, HealthCheckError, IpVersion, ProbeDomain, ProbeTicket};
+use honk_group::group::SelectionNetwork;
+use honk_group::group::{GroupManager, SharedGroupManager};
+use honk_group::urltest::{urltest_group_with_feedback, urltest_node_in_generation_with_feedback};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -487,7 +485,7 @@ async fn get_configs(State(s): State<Arc<ClashState>>) -> Json<serde_json::Value
         "allow-lan": false,
         "ipv6": false,
         "bind-address": "*",
-        "log-level": config.global.log_level,
+        "log-level": config.log.effective_level(),
         "tun": {"enable": false},
         "honk-diagnostics": diagnostics,
     }))
@@ -688,10 +686,10 @@ fn build_global_proxy_info(config: &Config, global_selection: &str) -> serde_jso
             all.push(name.to_string());
         }
     };
-    for group in &config.groups {
+    for group in config.groups() {
         push_unique(&group.name);
     }
-    for node in &config.nodes {
+    for node in config.nodes() {
         push_unique(&node.name);
     }
     let now = all
@@ -718,15 +716,16 @@ async fn get_proxies(State(s): State<Arc<ClashState>>) -> Json<serde_json::Value
     // dashboards resolve group members through these entries to display node
     // names and per-node delay history (real Clash behaves the same way).
     let registry = s.runtime_registry.read();
-    for node in &config.nodes {
+    let nodes = config.nodes_vec();
+    for node in &nodes {
         proxies.insert(
             node.name.clone(),
-            build_node_proxy_info(node, &config.nodes, &s.alive_set, &registry),
+            build_node_proxy_info(node, &nodes, &s.alive_set, &registry),
         );
     }
     drop(registry);
 
-    for group in &config.groups {
+    for group in config.groups() {
         proxies.insert(
             group.name.clone(),
             build_group_proxy_info(group, &group_manager, &s.alive_set),
@@ -750,14 +749,15 @@ async fn get_proxy(State(s): State<Arc<ClashState>>, Path(name): Path<String>) -
         return Json(build_global_proxy_info(&config, &global_selection)).into_response();
     }
 
-    if let Some(group) = config.groups.iter().find(|g| g.name == name) {
+    if let Some(group) = config.groups().find(|g| g.name == name) {
         return Json(build_group_proxy_info(group, &group_manager, &s.alive_set)).into_response();
     }
 
-    if let Some(node) = config.nodes.iter().find(|n| n.name == name) {
+    if let Some(node) = config.nodes().find(|n| n.name == name) {
+        let nodes = config.nodes_vec();
         return Json(build_node_proxy_info(
             node,
-            &config.nodes,
+            &nodes,
             &s.alive_set,
             &s.runtime_registry.read(),
         ))
@@ -812,8 +812,8 @@ async fn put_proxy(
             };
         }
         let config = s.config.read().await;
-        let valid = config.groups.iter().any(|g| g.name == body.name)
-            || config.nodes.iter().any(|n| n.name == body.name);
+        let valid = config.groups().any(|g| g.name == body.name)
+            || config.nodes().any(|n| n.name == body.name);
         drop(config);
         if !valid {
             return error_response(StatusCode::BAD_REQUEST, "unknown proxy name");
@@ -926,11 +926,12 @@ async fn proxy_delay(
     s: Arc<ClashState>,
     name: String,
     query: DelayQuery,
-    cancel: honk_outbound::alive::ProbeCancellation,
+    cancel: honk_group::alive::ProbeCancellation,
 ) -> Response {
     let config = s.config.read().await;
 
-    if let Some(node) = config.nodes.iter().find(|n| n.name == name).cloned() {
+    let found_node = config.nodes().find(|n| n.name == name).cloned();
+    if let Some(node) = found_node {
         let (group_manager, generation, ticket) = {
             let manager = s.group_manager.read();
             let (generation, ticket) = s.alive_set.clash_node_ticket(&node, &s.runtime_registry);
@@ -1006,10 +1007,10 @@ async fn group_delay(
     config: tokio::sync::RwLockReadGuard<'_, Arc<Config>>,
     name: &str,
     query: &DelayQuery,
-    cancel: honk_outbound::alive::ProbeCancellation,
+    cancel: honk_group::alive::ProbeCancellation,
     view: GroupDelayView,
 ) -> Response {
-    if !config.groups.iter().any(|group| group.name == name) {
+    if !config.groups().any(|group| group.name == name) {
         let reason = match view {
             GroupDelayView::Selected => "proxy not found",
             GroupDelayView::Members => "group not found",
@@ -1114,7 +1115,7 @@ async fn get_outbound_stats(State(s): State<Arc<ClashState>>) -> Json<serde_json
         .score_reason_snapshot()
         .into_iter()
         .map(|group| {
-            let counters = |counters: honk_outbound::group::ScoreReasonCounters| {
+            let counters = |counters: honk_group::group::ScoreReasonCounters| {
                 serde_json::json!({
                     "coldExplore": counters.cold_explore,
                     "periodicExplore": counters.periodic_explore,
@@ -1902,7 +1903,8 @@ async fn get_proxy_providers(State(s): State<Arc<ClashState>>) -> Json<serde_jso
     let mut providers = serde_json::Map::new();
     let registry = s.runtime_registry.read();
 
-    for group in &config.groups {
+    let nodes = config.nodes_vec();
+    for group in config.groups() {
         let members = gm.delay_test_members(&group.name);
         // Skip empty groups (e.g. subscription-less groups at startup).
         if members.is_empty() {
@@ -1911,7 +1913,7 @@ async fn get_proxy_providers(State(s): State<Arc<ClashState>>) -> Json<serde_jso
         let proxies: Vec<serde_json::Value> = members
             .iter()
             .map(|(tag, leaf)| {
-                let mut info = build_node_proxy_info(leaf, &config.nodes, &s.alive_set, &registry);
+                let mut info = build_node_proxy_info(leaf, &nodes, &s.alive_set, &registry);
                 info["name"] = serde_json::Value::String(tag.clone());
                 info
             })

@@ -20,15 +20,15 @@ async fn relay_outcome_is_settled_once_even_when_retirement_fails() -> anyhow::R
                 ];
                 let mut config = Config::default();
                 config.ensure_builtin_nodes();
-                config.nodes.extend(nodes.iter().cloned());
-                config.groups = vec![Group {
+                config.extend_nodes(nodes.iter().cloned());
+                config.set_groups(vec![Group {
                     name: "score".into(),
                     policy: GroupPolicy::Score,
                     nodes: nodes.iter().map(|node| node.id).collect(),
                     ..Default::default()
-                }];
+                }]);
                 config.routing.default_outbound = "score".into();
-                config.global.dial_mode = "ip".into();
+                config.ebpf_inbound_mut().dial_mode = "ip".into();
                 let router = Router::from_config(&config.routing)?;
                 let plane = ControlPlane::new(
                     config,
@@ -362,7 +362,7 @@ fn tcp_score_context_uses_target_family_not_health_family() {
 #[test]
 fn unpack_tcp_score_plan_deduplicates_shared_leaf_metadata() {
     use crate::control::reload::{OutboundConstraint, resolve_outbound_plan_for_target};
-    use honk_outbound::group::{DialKey, ScoreAttribution};
+    use honk_group::group::{DialKey, ScoreAttribution};
 
     let node = Node::from_share_link("socks5://127.0.0.1:1080#shared").unwrap();
     let exit = Node::from_share_link("socks5://127.0.0.1:1081#exit").unwrap();
@@ -381,12 +381,10 @@ fn unpack_tcp_score_plan_deduplicates_shared_leaf_metadata() {
         nodes: vec![node.id],
         ..Default::default()
     });
-    let config = Config {
-        nodes: vec![node.clone(), exit.clone()],
-        groups,
-        ..Default::default()
-    };
-    let manager = GroupManager::new(&config.groups, &config.nodes);
+    let mut config = Config::default();
+    config.extend_nodes([node.clone(), exit.clone()]);
+    config.extend_groups(groups);
+    let manager = GroupManager::new(&config.groups_vec(), &config.nodes_vec());
     let context = tcp_score_context("192.0.2.1:443".parse().unwrap(), None, IpVersion::V4);
     let resolve = |name| {
         resolve_outbound_plan_for_target(&config, &manager, name, &context, OutboundConstraint::Any)

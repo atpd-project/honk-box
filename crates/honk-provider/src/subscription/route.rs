@@ -3,7 +3,7 @@
 //! group it names, like every other download honk makes itself.
 
 use honk_config::subscription::Subscription;
-use honk_outbound::group::ScoreContinuation;
+use honk_group::group::ScoreContinuation;
 use tokio::time::Instant;
 
 use crate::download_route::{Detour, Failed, NoUsableNode, Request, Via};
@@ -51,7 +51,7 @@ impl DownloadFailed {
     }
 
     /// The server answered with a client or server error, as an expired
-    /// subscription token does. Geodata stages the same statuses alike.
+    /// subscription token does.
     pub fn status(subscription: &Subscription, status: http::StatusCode, via: Option<Via>) -> Self {
         Self {
             status: Some(status),

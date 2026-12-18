@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use honk_config::inbound::InboundConfig;
-use honk_outbound::proxy::PacketTransport;
+use honk_adapter::PacketTransport;
+use honk_config::inbound::TuicInboundConfig;
 use quinn::{Endpoint, EndpointConfig, ServerConfig, TransportConfig};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -207,12 +207,12 @@ fn encode_tuic_packet(assoc_id: u16, pkt_id: u16, target: &TargetAddr, payload: 
 }
 
 pub async fn spawn(
-    cfg: InboundConfig,
+    cfg: TuicInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
     let mut creds = Vec::new();
-    for u in &cfg.tuic_users {
+    for u in &cfg.users {
         creds.push(TuicCredential {
             name: if u.name.is_empty() {
                 u.uuid.clone()
@@ -238,7 +238,7 @@ pub async fn spawn(
     }
     let creds = Arc::new(creds);
 
-    let crypto = crate::tls::build_quic_server_config(&cfg, "tuic", &[b"h3", b"tuic"])?;
+    let crypto = crate::tls::build_quic_server_config(cfg.tls.as_ref(), "tuic", &[b"h3", b"tuic"])?;
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
     transport.keep_alive_interval(Some(Duration::from_secs(10)));
@@ -254,7 +254,7 @@ pub async fn spawn(
     transport.max_concurrent_uni_streams(256u32.into());
     transport.datagram_receive_buffer_size(Some(1024 * 1024));
     transport.datagram_send_buffer_size(1024 * 1024);
-    transport.congestion_controller_factory(honk_outbound::quic::congestion_factory(
+    transport.congestion_controller_factory(honk_transport::quic::congestion_factory(
         cfg.congestion_control.as_deref(),
     ));
 
@@ -282,7 +282,7 @@ pub async fn spawn(
         Arc::new(quinn::TokioRuntime),
     )?;
 
-    let name = cfg.name.clone();
+    let name = cfg.tag.clone();
     Ok(tokio::spawn(async move {
         debug!(inbound = %name, %listen, "tuic QUIC endpoint listening");
         while let Some(incoming) = endpoint.accept().await {
@@ -638,7 +638,7 @@ mod tests {
             &self,
             _meta: &InboundMeta,
             _target: &TargetAddr,
-        ) -> io::Result<Box<dyn honk_outbound::proxy::AsyncReadWrite>> {
+        ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
             let (client, mut server) = tokio::io::duplex(8192);
             tokio::spawn(async move {
                 let mut buf = [0u8; 1024];
@@ -655,7 +655,7 @@ mod tests {
             &self,
             _meta: &InboundMeta,
             _target: &TargetAddr,
-        ) -> io::Result<Arc<dyn honk_outbound::proxy::PacketTransport>> {
+        ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
             Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
         }
     }
@@ -694,19 +694,18 @@ mod tests {
         drop(probe);
 
         let uuid_str = "550e8400-e29b-41d4-a716-446655440000";
-        let cfg = InboundConfig {
-            name: "tuic-test".into(),
-            kind: honk_config::inbound::InboundType::Tuic,
-            listen: listen.to_string(),
+        let cfg = TuicInboundConfig {
+            tag: "tuic-test".into(),
+            listen: Some(listen.to_string()),
             uuid: Some(uuid_str.into()),
             password: Some("secret-pw".into()),
             congestion_control: Some("bbr".into()),
-            tls: honk_config::inbound::InboundTlsConfig {
-                enabled: true,
+            tls: Some(honk_config::inbound::InboundTlsConfig {
+                enabled: Some(true),
                 certificate: vec![cert_pem],
                 key: vec![key_pem],
                 ..Default::default()
-            },
+            }),
             ..Default::default()
         };
 

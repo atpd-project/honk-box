@@ -123,7 +123,7 @@ pub(in crate::control) struct HandoffResult {
     #[cfg(feature = "native-api")]
     pub(super) trace_id: u32,
     #[cfg(feature = "native-api")]
-    pub(super) capture: Option<crate::observe::flows::kernel::CapturedKernelRoute>,
+    pub(super) capture: Option<honk_ebpf_runtime::kernel::CapturedKernelRoute>,
     #[cfg(feature = "native-api")]
     pub(super) capture_gap: Option<&'static str>,
 }
@@ -656,7 +656,7 @@ impl ControlPlaneHandle {
                 "block" => return Ok(OutboundIndex::Block as u8),
                 "must_rules" => return Ok(OutboundIndex::MustRules as u8),
                 "control_plane_routing" => return Ok(OutboundIndex::ControlPlaneRouting as u8),
-                _ if config.nodes.iter().any(|node| node.name == name) => {
+                _ if config.nodes().any(|node| node.name == name) => {
                     return Ok(OutboundIndex::ControlPlaneRouting as u8);
                 }
                 _ => {}
@@ -779,8 +779,8 @@ impl ControlPlaneHandle {
                 // outbound_name_to_id above).
                 let user_idx = index.saturating_sub(OutboundIndex::UserBase as u8);
                 config
-                    .groups
-                    .get(user_idx as usize)
+                    .groups()
+                    .nth(user_idx as usize)
                     .map(|g| g.name.clone())
                     .unwrap_or_else(|| config.routing.default_outbound.clone())
             }
@@ -870,8 +870,7 @@ impl ControlPlaneHandle {
                 }
                 crate::mode::ModeOverride::Node(id) => {
                     result.name = config
-                        .nodes
-                        .iter()
+                        .nodes()
                         .find(|node| node.id == id)
                         .expect("validated mode target")
                         .name
@@ -891,8 +890,8 @@ impl ControlPlaneHandle {
         let selection_resolvable = if state.is_global() && !selection.is_empty() {
             let config = self.config.read().await;
             matches!(selection, "direct" | "block")
-                || config.groups.iter().any(|group| group.name == selection)
-                || config.nodes.iter().any(|node| node.name == selection)
+                || config.groups().any(|group| group.name == selection)
+                || config.nodes().any(|node| node.name == selection)
         } else {
             false
         };

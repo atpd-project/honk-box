@@ -110,12 +110,6 @@ pub struct CacheFileConfig {
     /// Cache flush interval (`sing-box` `flush_interval`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flush_interval: Option<String>,
-    /// Removed from the active schema; read once to find a legacy `cache.db`.
-    #[serde(rename = "path", default, skip_serializing)]
-    pub(crate) legacy_path: Option<String>,
-    /// Removed from the active schema; read once to select the imported key prefix.
-    #[serde(rename = "cache_id", default, skip_serializing)]
-    pub(crate) legacy_cache_id: Option<String>,
 }
 
 impl CacheFileConfig {
@@ -137,20 +131,6 @@ impl CacheFileConfig {
 
     pub fn stores_fakeip(&self) -> bool {
         self.enabled == Some(true) && self.store_fakeip
-    }
-
-    /// `(path, cache_id)` as written, for the one-time `cache.db` import.
-    pub fn legacy_cache_file(&self) -> (Option<&str>, Option<&str>) {
-        (self.legacy_path.as_deref(), self.legacy_cache_id.as_deref())
-    }
-
-    pub(crate) fn legacy_keys(&self) -> impl Iterator<Item = &'static str> {
-        [
-            ("path", self.legacy_path.is_some()),
-            ("cache_id", self.legacy_cache_id.is_some()),
-        ]
-        .into_iter()
-        .filter_map(|(key, present)| present.then_some(key))
     }
 }
 
@@ -277,6 +257,8 @@ impl McpServiceConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SystemServiceConfig {
+    /// Independent opt-in MCP Streamable HTTP service (`mcp`).
+    Mcp(McpServiceConfig),
     /// Memory watermark watchdog (`oomkiller`).
     OomKiller {
         #[serde(default = "default_oomkiller_tag")]
@@ -326,6 +308,7 @@ pub enum SystemServiceConfig {
 impl SystemServiceConfig {
     pub fn tag(&self) -> &str {
         match self {
+            Self::Mcp(cfg) => &cfg.tag,
             Self::OomKiller { tag, .. }
             | Self::SsmApi { tag, .. }
             | Self::Derp { tag, .. }
@@ -420,12 +403,6 @@ pub struct NativeApiConfig {
     pub record_logs: bool,
     pub record_dns_log: bool,
     pub config_write: bool,
-    pub geosite_download_url: String,
-    pub geoip_download_url: String,
-    /// How geodata downloads leave: `direct`, `routing` or a group name.
-    /// Empty follows routing, like `external_ui_download_detour`, unless a
-    /// route is stored.
-    pub geodata_download_detour: String,
 }
 
 impl Default for NativeApiConfig {
@@ -448,9 +425,6 @@ impl Default for NativeApiConfig {
             record_logs: true,
             record_dns_log: true,
             config_write: false,
-            geosite_download_url: String::new(),
-            geoip_download_url: String::new(),
-            geodata_download_detour: String::new(),
         }
     }
 }
@@ -500,23 +474,6 @@ impl NativeApiConfig {
                 "password login cannot be combined with anonymous access",
             ));
         }
-        for (field, value) in [
-            ("geosite_download_url", &self.geosite_download_url),
-            ("geoip_download_url", &self.geoip_download_url),
-        ] {
-            if !value.is_empty() && parse_geodata_url(value).is_none() {
-                return Err(invalid(
-                    field,
-                    "geodata source requires a credential-free HTTP(S) URL without a fragment",
-                ));
-            }
-            if value.len() > MAX_GEODATA_URL_BYTES {
-                return Err(invalid(
-                    field,
-                    "geodata source URL must not exceed 4096 bytes",
-                ));
-            }
-        }
         if self.enabled {
             let listen = self
                 .listen
@@ -563,31 +520,6 @@ impl NativeApiConfig {
         }
         Ok(())
     }
-}
-
-/// The longest geodata source URL the configuration or the state db accepts.
-pub const MAX_GEODATA_URL_BYTES: usize = 4096;
-
-/// Parse an administrator-configured direct geodata source without credentials.
-pub fn parse_geodata_url(value: &str) -> Option<url::Url> {
-    if value
-        .bytes()
-        .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
-        || value.contains('\\')
-    {
-        return None;
-    }
-    let (scheme, rest) = value.split_once("://")?;
-    if !matches!(scheme, "http" | "https") || rest.split(['/', '?', '#']).next()?.contains('@') {
-        return None;
-    }
-    let url = url::Url::parse(value).ok()?;
-    (url.has_host()
-        && url.port_or_known_default()? != 0
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.fragment().is_none())
-    .then_some(url)
 }
 
 /// Credential syntax shared by configuration admission and HTTP authentication.
@@ -654,6 +586,186 @@ pub fn parse_native_origin(value: &str) -> Option<(String, String, u16)> {
     Some((scheme, host, port))
 }
 
+fn default_data_dir() -> String {
+    crate::paths::DEFAULT_DATA_DIR.to_string()
+}
+
+fn default_store_subscribe() -> bool {
+    true
+}
+
+fn default_fallback_resolver() -> String {
+    "8.8.8.8:53".into()
+}
+
+fn default_tcp_check_urls() -> Vec<String> {
+    vec!["https://www.gstatic.com/generate_204".into()]
+}
+
+fn default_tcp_check_http_method() -> String {
+    "HEAD".into()
+}
+
+fn explicit_udp_check_dns<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    Vec::deserialize(deserializer).map(Some)
+}
+
+fn default_udp_check_dns() -> Vec<String> {
+    vec![
+        "dns.google:53".into(),
+        "8.8.8.8".into(),
+        "2001:4860:4860::8888".into(),
+    ]
+}
+
+fn default_check_interval_secs() -> u64 {
+    30
+}
+
+fn default_check_tolerance_ms() -> u64 {
+    50
+}
+
+fn default_connect_timeout_ms() -> u64 {
+    3000
+}
+
+fn default_dns_resolve_timeout_ms() -> u64 {
+    2000
+}
+
+fn default_relay_idle_timeout_secs() -> u64 {
+    300
+}
+
+fn default_preconnect_node_count() -> usize {
+    crate::config::PRECONNECT_NODE_COUNT_AUTO
+}
+
+fn default_udp_warm_node_count() -> usize {
+    0
+}
+
+fn default_max_concurrent_dials() -> usize {
+    64
+}
+
+/// Cross-platform runtime tuning under `experimental.runtime`.
+///
+/// Omitted during serialization when equal to [`ExperimentalRuntimeConfig::default`]
+/// so standard `sing-box` JSON without `experimental.runtime` stays untouched.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExperimentalRuntimeConfig {
+    /// Root for generated state and relative runtime-supplied assets.
+    #[serde(default = "default_data_dir")]
+    pub data_dir: String,
+    /// Persist successfully fetched subscription bodies below the configured
+    /// runtime data directory so startup can recover without the network.
+    #[serde(default = "default_store_subscribe")]
+    pub store_subscribe: bool,
+    /// Fallback DNS resolver address (`ip:port`).
+    #[serde(default = "default_fallback_resolver")]
+    pub fallback_resolver: String,
+    /// URLs used for TCP/HTTP health checks.
+    #[serde(default = "default_tcp_check_urls")]
+    pub tcp_check_url: Vec<String>,
+    /// HTTP method used for TCP/HTTP health checks.
+    #[serde(default = "default_tcp_check_http_method")]
+    pub tcp_check_http_method: String,
+    /// Optional explicit DNS targets for UDP health checks.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "explicit_udp_check_dns"
+    )]
+    pub udp_check_dns: Option<Vec<String>>,
+    /// Health check interval in seconds.
+    #[serde(default = "default_check_interval_secs")]
+    pub check_interval_secs: u64,
+    /// Health check latency tolerance in milliseconds.
+    #[serde(default = "default_check_tolerance_ms")]
+    pub check_tolerance_ms: u64,
+    /// Timeout for TCP connect (SYN/SYN-ACK) in milliseconds.
+    #[serde(default = "default_connect_timeout_ms")]
+    pub connect_timeout_ms: u64,
+    /// Timeout for DNS resolution in the control plane in milliseconds
+    /// (used when resolving target domains for non-domain-capable proxies).
+    #[serde(default = "default_dns_resolve_timeout_ms")]
+    pub dns_resolve_timeout_ms: u64,
+    /// Relay idle timeout: if no data flows in either direction for this
+    /// many seconds, the relay is terminated. 0 disables the timeout.
+    #[serde(default = "default_relay_idle_timeout_secs")]
+    pub relay_idle_timeout_secs: u64,
+    /// Number of proxy nodes to preconnect on startup. `0` disables the
+    /// warm-up entirely; [`crate::config::PRECONNECT_NODE_COUNT_AUTO`] picks
+    /// `min(nodes, 8)`.
+    #[serde(default = "default_preconnect_node_count")]
+    pub preconnect_node_count: usize,
+    /// Number of selected UDP nodes to warm on startup/reload. Zero strictly
+    /// disables this independent warm-up path.
+    #[serde(default = "default_udp_warm_node_count")]
+    pub udp_warm_node_count: usize,
+    /// Process-wide cap on physical proxied connects and protocol handshakes.
+    /// Ready-pool hits, logical streams on warm generation transports, and
+    /// built-in direct/block dials are exempt.
+    #[serde(default = "default_max_concurrent_dials")]
+    pub max_concurrent_dials: usize,
+    /// Give accepted connections up to five seconds to finish on ordinary shutdown.
+    #[serde(default)]
+    pub shutdown_wait_connections: bool,
+    /// Enable global TLS ClientHello fragmentation default.
+    #[serde(default)]
+    pub tls_fragment: bool,
+    /// Global TLS ClientHello fragment length range (e.g. `"50-100"`).
+    #[serde(default)]
+    pub tls_fragment_length: String,
+    /// Global TLS ClientHello fragment interval range (e.g. `"10ms-20ms"`).
+    #[serde(default)]
+    pub tls_fragment_interval: String,
+}
+
+impl Default for ExperimentalRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            data_dir: default_data_dir(),
+            store_subscribe: default_store_subscribe(),
+            fallback_resolver: default_fallback_resolver(),
+            tcp_check_url: default_tcp_check_urls(),
+            tcp_check_http_method: default_tcp_check_http_method(),
+            udp_check_dns: None,
+            check_interval_secs: default_check_interval_secs(),
+            check_tolerance_ms: default_check_tolerance_ms(),
+            connect_timeout_ms: default_connect_timeout_ms(),
+            dns_resolve_timeout_ms: default_dns_resolve_timeout_ms(),
+            relay_idle_timeout_secs: default_relay_idle_timeout_secs(),
+            preconnect_node_count: default_preconnect_node_count(),
+            udp_warm_node_count: default_udp_warm_node_count(),
+            max_concurrent_dials: default_max_concurrent_dials(),
+            shutdown_wait_connections: false,
+            tls_fragment: false,
+            tls_fragment_length: String::new(),
+            tls_fragment_interval: String::new(),
+        }
+    }
+}
+
+impl ExperimentalRuntimeConfig {
+    /// Returns `true` when all fields match their defaults.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Ordinary node and CLI probes use the default targets when the setting is omitted.
+    pub fn effective_udp_check_dns(&self) -> &[String] {
+        static DEFAULT: std::sync::LazyLock<Vec<String>> =
+            std::sync::LazyLock::new(default_udp_check_dns);
+        self.udp_check_dns.as_deref().unwrap_or_else(|| &DEFAULT)
+    }
+}
+
 /// Experimental features configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -664,6 +776,8 @@ pub struct ExperimentalConfig {
     pub cache_file: CacheFileConfig,
     #[serde(default)]
     pub native_api: NativeApiConfig,
+    #[serde(default, skip_serializing_if = "ExperimentalRuntimeConfig::is_default")]
+    pub runtime: ExperimentalRuntimeConfig,
 }
 
 /// Whether `ip` is a Tailscale-assigned address (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`).

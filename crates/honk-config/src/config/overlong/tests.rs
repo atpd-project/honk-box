@@ -1,19 +1,15 @@
 use uuid::Uuid;
 
 use crate::Config;
-use crate::group_filter::resolve_group_filters;
+use crate::group::resolve_group_filters;
 use crate::node::Node;
 
 // Build the same canonical nodes and members as runtime admission. Restore
 // the exits afterward so the length checker can see invalid routes too.
 fn bind_members(mut config: Config) -> Config {
-    let exits: Vec<_> = config
-        .groups
-        .iter_mut()
-        .map(|group| group.exit.take())
-        .collect();
+    let exits: Vec<_> = config.groups_mut().map(|group| group.exit.take()).collect();
     let mut bound = config.assemble(resolve_group_filters).unwrap();
-    for (group, exit) in bound.groups.iter_mut().zip(exits) {
+    for (group, exit) in bound.groups_mut().zip(exits) {
         group.exit = exit;
     }
     bound
@@ -81,25 +77,23 @@ fn oracle(config: &Config) -> Option<usize> {
             inner + usize::from(exit.is_some() && exit != next)
         }
     }
-    if config.groups.iter().all(|group| group.exit.is_none()) {
+    if config.groups().all(|group| group.exit.is_none()) {
         return None;
     }
     let mut by_name: HashMap<&str, Vec<&Node>> = HashMap::new();
-    for node in &config.nodes {
+    for node in config.nodes() {
         by_name.entry(node.name.as_str()).or_default().push(node);
     }
     let walk = Walk {
-        by_id: config.nodes.iter().map(|node| (node.id, node)).collect(),
+        by_id: config.nodes().map(|node| (node.id, node)).collect(),
         by_name,
         groups: config
-            .groups
-            .iter()
+            .groups()
             .map(|group| (group.name.as_str(), group))
             .collect(),
     };
     config
-        .groups
-        .iter()
+        .groups()
         .position(|group| walk.longest(group, &[], None) > crate::node::MAX_CHAIN_HOPS)
 }
 
@@ -156,21 +150,21 @@ fn random_config(rng: &mut Rng) -> String {
         .collect();
     let groups_count = 1 + rng.below(6);
     for group in 0..groups_count {
-        let mut filters = Vec::new();
+        let mut group_outbounds = Vec::new();
         let mut subgroups = Vec::new();
         for _ in 0..rng.below(3) {
-            filters.push(format!("name({})", leaves[rng.below(leaves.len())]));
+            group_outbounds.push(leaves[rng.below(leaves.len())].clone());
         }
         for _ in 0..rng.below(3) {
             subgroups.push(format!("g{}", rng.below(groups_count)));
         }
-        if filters.is_empty() && subgroups.is_empty() {
-            filters.push("name(nothing)".to_string());
+        if group_outbounds.is_empty() && subgroups.is_empty() {
+            group_outbounds.push("nothing".to_string());
         }
         let mut entry = serde_json::json!({
             "tag": format!("g{group}"),
             "type": "selector",
-            "filters": filters,
+            "outbounds": group_outbounds,
             "groups": subgroups,
         });
         let obj = entry.as_object_mut().unwrap();
@@ -244,20 +238,20 @@ fn two_level(exits: [&str; 9], leaf_group: usize) -> Config {
     ];
     for (level, exit) in exits.iter().enumerate() {
         let mut subgroups = Vec::new();
-        let mut filters = Vec::new();
+        let mut group_outbounds = Vec::new();
         if level < 8 {
             subgroups.push(format!("g{}", level + 1));
         }
         if level == leaf_group {
-            filters.push("name(m)".to_string());
+            group_outbounds.push("m".to_string());
         }
-        if subgroups.is_empty() && filters.is_empty() {
-            filters.push("name(nothing)".to_string());
+        if subgroups.is_empty() && group_outbounds.is_empty() {
+            group_outbounds.push("nothing".to_string());
         }
         let mut obj = serde_json::json!({
             "tag": format!("g{level}"),
             "type": "selector",
-            "filters": filters,
+            "outbounds": group_outbounds,
             "groups": subgroups,
         });
         if !exit.is_empty() {
@@ -273,7 +267,10 @@ fn two_level(exits: [&str; 9], leaf_group: usize) -> Config {
     })
     .to_string();
     let mut cfg = Config::from_json_str(&text).unwrap();
-    resolve_group_filters(&mut cfg.groups, &cfg.nodes, &cfg.subscriptions);
+    let nodes = cfg.nodes_vec();
+    let mut groups = cfg.groups_vec();
+    resolve_group_filters(&mut groups, &nodes, &cfg.subscriptions);
+    cfg.set_groups(groups);
     cfg
 }
 
@@ -314,7 +311,7 @@ fn a_final_names_the_first_declared_namesake_everywhere() {
                 {
                     "tag": "g",
                     "type": "selector",
-                    "filters": ["name(a)"],
+                    "outbounds": ["a"],
                     "final": "twin",
                     "exit": "x"
                 }
@@ -339,13 +336,16 @@ fn a_cycle_through_exit_groups_counts_each_group_once() {
             {"tag":"m","type":"socks","server":"127.0.0.1","server_port":1000},
             {"tag":"x","type":"socks","server":"127.0.0.1","server_port":1001},
             {"tag":"y","type":"socks","server":"127.0.0.1","server_port":1002},
-            {"tag": "g0", "type": "selector", "filters": ["name(m)"], "groups": ["g1"], "exit": "x"},
+            {"tag": "g0", "type": "selector", "outbounds": ["m"], "groups": ["g1"], "exit": "x"},
             {"tag": "g1", "type": "selector", "groups": ["g0"], "exit": "y"}
         ],
         "route": {"final": "direct"}
     })
     .to_string();
     let mut config = Config::from_json_str(&text).unwrap();
-    resolve_group_filters(&mut config.groups, &config.nodes, &config.subscriptions);
+    let nodes = config.nodes_vec();
+    let mut groups = config.groups_vec();
+    resolve_group_filters(&mut groups, &nodes, &config.subscriptions);
+    config.set_groups(groups);
     assert_eq!(config.overlong_group_route(), None);
 }

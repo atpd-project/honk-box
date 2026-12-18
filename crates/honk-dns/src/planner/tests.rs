@@ -24,7 +24,6 @@ fn planner() -> Planner {
             ],
             fallback: DnsResponseAction::Accept,
         },
-        ..DnsRouting::default()
     };
     let router = DnsRouter::new(&routing).expect("valid router");
     let upstreams = BTreeSet::from([
@@ -111,7 +110,7 @@ fn nested_response_requery_rejects_cycles() {
     // When
     let cycle = planner.plan_response(
         response,
-        ResponseTraversal::from_path([second.clone(), default.clone()]).expect("path"),
+        ResponseTraversal::from_path([second, default]).expect("path"),
     );
 
     // Then

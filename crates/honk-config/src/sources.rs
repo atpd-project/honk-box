@@ -202,8 +202,9 @@ fn load_tree(
     } else if root_path.is_absolute() {
         canonical_overlay_path(root_path).unwrap_or_else(|_| lexical_normalize(root_path))
     } else {
-        std::fs::canonicalize(root_path)
-            .map_err(|err| DetailedConfigError::from_legacy(err.into(), root_source.clone()))?
+        std::fs::canonicalize(root_path).map_err(|err| {
+            DetailedConfigError::from_config_error(err.into(), root_source.clone())
+        })?
     };
 
     let base_dir = root_canon
@@ -521,7 +522,7 @@ fn resolve_include_paths(
 fn collect_subscription_sources(values: &[Value], sources: &[SourceSnapshot]) -> Vec<SourceRef> {
     let mut sub_sources = Vec::new();
     for (value, snapshot) in values.iter().zip(sources) {
-        if let Some(arr) = value.get("subscriptions").and_then(Value::as_array) {
+        if let Some(arr) = value.get("providers").and_then(Value::as_array) {
             for _ in arr {
                 sub_sources.push(snapshot.source.clone());
             }
@@ -628,8 +629,9 @@ fn read_source(
     remaining: usize,
     source: &SourceRef,
 ) -> Result<Arc<str>, DetailedConfigError> {
-    let io_error =
-        |error: std::io::Error| DetailedConfigError::from_legacy(error.into(), source.clone());
+    let io_error = |error: std::io::Error| {
+        DetailedConfigError::from_config_error(error.into(), source.clone())
+    };
     if !std::fs::metadata(path).map_err(io_error)?.is_file() {
         return Err(source_error(
             source.clone(),

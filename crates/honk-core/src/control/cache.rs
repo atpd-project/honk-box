@@ -65,12 +65,11 @@ impl ControlPlane {
                 let config = self.config.read().await;
                 crate::state::import::ImportScope {
                     selector_groups: config
-                        .groups
-                        .iter()
+                        .groups()
                         .filter(|group| group.policy == GroupPolicy::Selector)
                         .map(|group| group.name.clone())
                         .collect(),
-                    nodes: config.nodes.iter().map(|node| node.name.clone()).collect(),
+                    nodes: config.nodes().map(|node| node.name.clone()).collect(),
                     clash: crate::state::startup::clash_owner_active(&config),
                 }
             };
@@ -96,15 +95,15 @@ impl ControlPlane {
         // Restore persisted selector choices before wiring the persist
         // callback so restoration does not rewrite the same values.
         {
-            let groups = self.config.read().await.groups.clone();
+            let groups = self.config.read().await.groups_vec();
             let group_manager = self.group_manager.read().clone();
             for group in groups
                 .iter()
                 .filter(|group| group.policy == GroupPolicy::Selector)
             {
                 for network in [
-                    honk_outbound::group::SelectionNetwork::Tcp,
-                    honk_outbound::group::SelectionNetwork::Udp,
+                    honk_group::group::SelectionNetwork::Tcp,
+                    honk_group::group::SelectionNetwork::Udp,
                 ] {
                     if let Some(Ok(member)) = db.load_network_selector(&group.name, network)
                         && let Ok(update) = group_manager.publish_selector_choice(
@@ -141,11 +140,7 @@ impl ControlPlane {
             // are dropped.
             let id_by_name: std::collections::HashMap<String, uuid::Uuid> = {
                 let config = self.config.read().await;
-                config
-                    .nodes
-                    .iter()
-                    .map(|n| (n.name.clone(), n.id))
-                    .collect()
+                config.nodes().map(|n| (n.name.clone(), n.id)).collect()
             };
             let mut restored = 0usize;
             for (node, delay_ms, measured_at) in samples {
@@ -190,7 +185,7 @@ impl ControlPlane {
         }) {
             warn!(%error, "state db startup prune failed");
         }
-        if let Some(fakeip_cfg) = self.config.read().await.dns.fakeip.clone() {
+        if let Some(fakeip_cfg) = self.config.read().await.dns.fakeip().cloned() {
             let store = crate::dns::fakeip::FakeIpStore::open(
                 fakeip_cfg,
                 Some(Arc::clone(&db) as Arc<dyn honk_adapter::DnsCacheStore>),
@@ -220,11 +215,10 @@ impl ControlPlane {
                         Live::of(&config),
                         TickOwners {
                             store_dns: config.experimental.cache_file.stores_dns(),
-                            store_subscribe: config.global.store_subscribe,
+                            store_subscribe: config.runtime().store_subscribe,
                         },
                         config
-                            .nodes
-                            .iter()
+                            .nodes()
                             .map(|n| (n.id, n.name.clone()))
                             .collect::<std::collections::HashMap<uuid::Uuid, String>>(),
                     )
@@ -294,7 +288,7 @@ impl ControlPlane {
 mod tests {
     use super::*;
     use crate::control::tests::support::{canonical_socks5, control_plane};
-    use honk_outbound::alive::{IpVersion, ProbeDomain};
+    use honk_group::alive::{IpVersion, ProbeDomain};
 
     #[tokio::test(start_paused = true)]
     async fn blocking_tick_survives_cancelled_join_and_owner_drop() {
@@ -353,13 +347,13 @@ mod tests {
                 .iter()
                 .map(|&(name, port)| canonical_socks5(name, "127.0.0.1", port, None))
                 .collect();
-            config.groups = vec![Group {
+            config.set_groups(vec![Group {
                 name: "proxy".into(),
                 nodes: nodes.iter().map(|node| node.id).collect(),
                 policy: GroupPolicy::Selector,
                 ..Default::default()
-            }];
-            config.nodes.extend(nodes);
+            }]);
+            config.extend_nodes(nodes);
             config
         };
         let restart = |config| {
@@ -388,7 +382,7 @@ mod tests {
         plane
             .group_manager
             .read()
-            .set_selector_choice("proxy", "b", honk_outbound::group::SelectorNetworks::Both)
+            .set_selector_choice("proxy", "b", honk_group::group::SelectorNetworks::Both)
             .unwrap();
         stop(plane);
 
@@ -486,7 +480,7 @@ mod tests {
     async fn shutdown_waits_for_a_blocked_maintenance_write() {
         let mut config = Config::default();
         config.ensure_builtin_nodes();
-        config.global.store_subscribe = true;
+        config.runtime_mut().store_subscribe = true;
         let directory = tempfile::tempdir().unwrap();
         let state = Arc::new(StateDb::open(directory.path()).unwrap());
         let connection = state.strict();
@@ -515,7 +509,7 @@ mod tests {
             let node_id = node.id;
             let mut config = Config::default();
             config.ensure_builtin_nodes();
-            config.nodes.push(node);
+            config.push_node(node);
             config.dns.bind = format!("tcp://{}", occupied.local_addr()?);
             config.experimental.cache_file.enabled = Some(true);
             let state = Arc::new(crate::state::StateDb::open(directory.path())?);

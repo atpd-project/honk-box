@@ -16,14 +16,7 @@ use super::*;
 use crate::routing::DnsRouter;
 
 fn make_router() -> Arc<DnsRouter> {
-    Arc::new(
-        DnsRouter::new(&honk_config::dns::DnsRouting {
-            rules: vec![],
-            fallback: "default".into(),
-            ..Default::default()
-        })
-        .unwrap(),
-    )
+    Arc::new(DnsRouter::new(&honk_config::dns::DnsRouting::default()).unwrap())
 }
 
 fn make_upstream(name: &str, address: &str, protocol: DnsProtocol) -> DnsUpstream {
@@ -119,7 +112,10 @@ fn test_group(
         icon: None,
         policy,
         nodes: node_ids,
-        filters: vec![],
+        outbounds: vec![],
+        filter: None,
+        exclude_filter: None,
+        providers: vec![],
         groups: vec![],
         default: None,
         final_outbound: None,

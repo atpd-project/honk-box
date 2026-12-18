@@ -12,12 +12,12 @@ impl ControlPlane {
     ) -> anyhow::Result<(Self, impl Future<Output = anyhow::Result<()>>)> {
         let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
         let udp_recovery = config
-            .global
+            .runtime()
             .udp_check_dns
             .as_ref()
             .is_some_and(|targets| !targets.is_empty());
         // The program-only test loader skips the real loader's default-alive initialization.
-        open_group_connectivity(&mut backend, config.groups.len())?;
+        open_group_connectivity(&mut backend, config.group_count())?;
         let plane = Self::new(
             config,
             Box::new(backend),
@@ -66,63 +66,53 @@ impl Fixture {
         let mut config = Config::default();
         config.ensure_builtin_nodes();
         let node = canonical_socks5("peer", "127.0.0.1", peer.local_addr()?.port(), None);
-        config.groups = vec![Group {
+        config.set_groups(vec![Group {
             name: "target".into(),
             nodes: vec![node.id],
             policy: honk_config::node::GroupPolicy::Fallback,
             ..Default::default()
-        }];
-        config.nodes.push(node);
+        }]);
+        config.push_node(node);
         config.routing.default_outbound = "target".into();
-        config.global.tproxy_port = free_port();
-        config.global.nfqueue_enable = false;
-        config.global.store_subscribe = false;
+        config.ebpf_inbound_mut().tproxy_port = free_port();
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        config.runtime_mut().store_subscribe = false;
         config.experimental.cache_file.enabled = Some(false);
-        config.global.dial_mode = "ip".into();
-        config.global.connect_timeout_ms = 30_000;
-        config.global.preconnect_node_count = 0;
-        config.global.udp_warm_node_count = 0;
-        config.global.check_interval_secs = 3600;
-        config.global.bootstrap_resolver = "127.0.0.1:9".into();
-        config.global.tcp_check_url.clear();
-        config.global.udp_check_dns = Some(vec!["127.0.0.1:9".into()]);
-        let tproxy = SocketAddr::from(([127, 0, 0, 1], config.global.tproxy_port));
+        config.ebpf_inbound_mut().dial_mode = "ip".into();
+        config.runtime_mut().connect_timeout_ms = 30_000;
+        config.runtime_mut().preconnect_node_count = 0;
+        config.runtime_mut().udp_warm_node_count = 0;
+        config.runtime_mut().check_interval_secs = 3600;
+        config.routing.default_domain_resolver = Some(
+            honk_config::routing::DomainResolverConfig::Server("127.0.0.1:9".into()),
+        );
+        config.runtime_mut().tcp_check_url.clear();
+        config.runtime_mut().udp_check_dns = Some(vec!["127.0.0.1:9".into()]);
+        let tproxy = SocketAddr::from(([127, 0, 0, 1], config.ebpf_inbound().tproxy_port));
         let dns = SocketAddr::from(([127, 0, 0, 1], free_port()));
         config.dns.bind = format!("tcp://{dns}");
-        config.dns.upstream[0].address = "127.0.0.1:9".into();
-        config.dns.upstream[0].outbound = Some("direct".into());
+        let mut upstreams = config.dns.upstreams();
+        upstreams[0].address = "127.0.0.1:9".into();
+        upstreams[0].outbound = Some("direct".into());
+        config.dns.set_upstreams(upstreams);
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.allow_anonymous_loopback = true;
         configure(&mut config, peer.local_addr()?);
-        let traffic_geo = crate::routing::GeoRequirements::for_traffic(&config.routing.rules);
-        let dns_geo = crate::dns::routing::DnsRouter::geo_requirements(&config.dns);
-        let sources = crate::routing::GeoSourceSet::load_captured(
-            &traffic_geo.union(&dns_geo),
-            std::path::Path::new(&config.global.data_dir),
-            // Pin test inputs, not a developer's ambient DAE_LOCATION_ASSET directory.
-            |path| {
-                std::fs::read(
-                    std::path::Path::new(&config.global.data_dir).join(path.file_name().unwrap()),
-                )
-                .map(Arc::from)
-            },
-        )?;
-        let router = Router::from_config_with_geo_sources(&config.routing, &sources)?;
-        let dns_router = Arc::new(crate::dns::routing::DnsRouter::new_with_geo_sources(
+        let router = Router::from_config(&config.routing)?;
+        let dns_router = Arc::new(crate::dns::routing::DnsRouter::new_with_modes(
             &config.dns,
             &crate::routing::builtin_clash_modes(),
-            &sources,
         )?);
         let proxy = Arc::new(ProxyRegistry::default_resolver()?);
         let upstream = Arc::new(
             crate::dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
-                &config.dns.upstream,
+                &config.dns.upstreams(),
                 dns_router.clone(),
                 Some(proxy.clone()),
-                config.nodes.clone(),
-                config.groups.clone(),
+                config.nodes_vec(),
+                config.groups_vec(),
                 honk_outbound::bootstrap::BootstrapResolver::parse(
-                    &config.global.bootstrap_resolver,
+                    config.routing.default_domain_resolver_server(),
                 ),
                 config.dns.strategy,
             )?,
@@ -131,7 +121,6 @@ impl Fixture {
         let policy = crate::dns::policy::PolicyId::from_config_with_artifacts(
             &config.dns,
             &hosts.fingerprint(),
-            &dns_router.geo_fingerprint(),
         )?;
         let forwarder = Arc::new(
             crate::dns::forwarder::DnsForwarder::new(
@@ -150,9 +139,10 @@ impl Fixture {
             .experimental
             .cache_file
             .stores_selections()
-            .then(|| crate::state::StateDb::open(std::path::Path::new(&config.global.data_dir)))
+            .then(|| crate::state::StateDb::open(std::path::Path::new(&config.runtime().data_dir)))
             .transpose()?
             .map(Arc::new);
+        let obs = crate::observe::Observation::for_test(&config);
         let mut plane = ControlPlane::new_with_upstream_pool(
             config,
             Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
@@ -161,6 +151,12 @@ impl Fixture {
             forwarder,
             upstream,
         )?;
+        plane
+            .attach_observation(
+                Arc::clone(&obs),
+                crate::observe::TestOwner::for_observation(&obs),
+            )
+            .await;
         plane.init_cache_db(state, None).await;
         plane.set_mode_state(Arc::new(parking_lot::RwLock::new(
             crate::mode::ModeState::native(crate::routing::builtin_clash_modes().into()),
@@ -299,7 +295,7 @@ async fn complete_socks(stream: &mut TcpStream) {
 #[ignore = "requires transparent-listener permissions; run in the isolated lifecycle gate"]
 async fn ordinary_shutdown_preserves_live_tcp_until_graceful_completion() -> anyhow::Result<()> {
     let mut fixture = Fixture::start_with(|config, _| {
-        config.global.shutdown_wait_connections = true;
+        config.runtime_mut().shutdown_wait_connections = true;
     })
     .await?;
     let mut client = fixture.connect_tcp().await?;

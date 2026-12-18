@@ -181,8 +181,8 @@ fn fixture(lan: &[&str], wan: &[&str]) -> Fixture {
     let backend = crate::ebpf::mock::MockEbpfBackend::new();
     let commits = backend.binding_commits.clone();
     let mut config = honk_config::Config::default();
-    config.global.lan_interface = lan.iter().map(|name| name.to_string()).collect();
-    config.global.wan_interface = wan.iter().map(|name| name.to_string()).collect();
+    config.ebpf_inbound_mut().lan_interface = lan.iter().map(|name| name.to_string()).collect();
+    config.ebpf_inbound_mut().wan_interface = wan.iter().map(|name| name.to_string()).collect();
     Fixture {
         ebpf: Arc::new(RwLock::new(Box::new(backend))),
         config: Arc::new(RwLock::new(Arc::new(config))),
@@ -204,6 +204,7 @@ impl Fixture {
             self.ebpf.clone(),
             self.config.clone(),
             tx,
+            || TestNetworkChanged,
             self.stub.reconciler(),
             self.degradations.clone(),
             InterfaceState::default(),
@@ -235,9 +236,9 @@ impl Fixture {
 
     async fn set_interfaces(&self, lan: &[&str], wan: &[&str]) {
         let mut config = self.config.write().await;
-        let global = &mut Arc::make_mut(&mut config).global;
-        global.lan_interface = lan.iter().map(|name| name.to_string()).collect();
-        global.wan_interface = wan.iter().map(|name| name.to_string()).collect();
+        let ebpf = Arc::make_mut(&mut config).ebpf_inbound_mut();
+        ebpf.lan_interface = lan.iter().map(|name| name.to_string()).collect();
+        ebpf.wan_interface = wan.iter().map(|name| name.to_string()).collect();
     }
 }
 
@@ -302,6 +303,7 @@ async fn a_watcher_without_a_working_subscription_keeps_reconciling_on_its_ticke
             f.ebpf.clone(),
             f.config.clone(),
             commands,
+            || TestNetworkChanged,
             rx,
             f.degradations.clone(),
             InterfaceState::default(),
@@ -390,6 +392,7 @@ async fn sysctl_is_written_again_after_udev_without_waiting_for_the_ticker() {
         f.ebpf.clone(),
         f.config.clone(),
         commands,
+        || TestNetworkChanged,
         rx,
         f.degradations.clone(),
         InterfaceState::default(),
@@ -657,6 +660,7 @@ fn watcher_fixture(
         f.ebpf.clone(),
         f.config.clone(),
         commands,
+        || TestNetworkChanged,
         rx,
         Arc::default(),
         InterfaceState::default(),

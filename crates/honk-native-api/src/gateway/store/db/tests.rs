@@ -78,7 +78,7 @@ fn an_open_db_keeps_the_entry_of_its_active_revision() {
     assert_eq!(store.entry(), fixture.entry);
     let loaded = store.load(&HashMap::new(), &mut Vec::new()).unwrap();
     assert_eq!(loaded.config.experimental.native_api.secret, "native-token");
-    assert_eq!(loaded.config.global.log_level, "info");
+    assert_eq!(loaded.config.log.effective_level(), "info");
 }
 
 #[test]
@@ -164,7 +164,10 @@ fn retention_keeps_fifty_revisions_and_the_active_one() {
         let number = store
             .promote(write(
                 &store,
-                &format!("{{\"global\":{{\"tproxy_port\":{}}}}}\n", 20000 + index),
+                &format!(
+                    "{{\"inbounds\":[{{\"type\":\"ebpf\",\"tag\":\"ebpf-in\",\"tproxy_port\":{}}}]}}\n",
+                    20000 + index
+                ),
             ))
             .unwrap();
         assert_eq!(number, index + 2);
@@ -185,7 +188,7 @@ fn retention_keeps_fifty_revisions_and_the_active_one() {
     assert_eq!(head(&connection), Ok(Some(56)));
     drop(connection);
     let loaded = store.load(&HashMap::new(), &mut Vec::new()).unwrap();
-    assert_eq!(loaded.config.global.tproxy_port, 20054);
+    assert_eq!(loaded.config.ebpf_inbound().tproxy_port, 20054);
 }
 
 #[test]
@@ -382,7 +385,6 @@ fn export_closing_last_leaves_the_wal_in_place() {
 
 #[test]
 fn cache_writes_stop_at_the_budget_so_a_large_revision_still_commits() {
-    use honk_adapter::DnsCacheStore as _;
     use honk_config::sources::{SourceLimits, parse_json_sources};
 
     let directory = tempfile::tempdir().unwrap();

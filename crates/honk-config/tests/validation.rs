@@ -2,27 +2,6 @@ mod empty_subgroups {
     use honk_config::{Config, resolve_group_filters};
 
     #[test]
-    fn structured_configs_keep_the_assets_block() {
-        let json = serde_json::json!({
-            "outbounds": [{ "tag": "proxy", "type": "urltest" }],
-            "assets": {
-                "route": "proxy",
-                "geodata": { "auto_update": true, "cron": "0 4 * * *", "checksum": false },
-                "subscription": { "ua": "clash.meta", "interval": 3600, "cache": false }
-            }
-        })
-        .to_string();
-        let config =
-            Config::from_json_str_with_detailed_diagnostics(&json, &mut Vec::new()).unwrap();
-        assert_eq!(config.assets.route, "proxy");
-        assert!(config.assets.geodata.cron.is_some());
-        let restored: Config =
-            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
-        assert_eq!(restored.assets, config.assets);
-        assert!(serde_json::from_str::<Config>(r#"{"assets": {"routes": "direct"}}"#).is_err());
-    }
-
-    #[test]
     fn explicit_empty_contributions_survive_roundtrip_and_refresh() {
         let mut node = honk_config::Node::from_share_link("socks5://127.0.0.1:1080").unwrap();
         node.name = "edge".into();
@@ -30,40 +9,51 @@ mod empty_subgroups {
         let json = serde_json::json!({
             "outbounds": [
                 serde_json::to_value(&node).unwrap(),
-                { "tag": "empty", "type": "selector", "filters": ["group()"] },
-                { "tag": "blank", "type": "selector", "filters": [""] },
+                { "tag": "empty", "type": "selector", "outbounds": ["missing"] },
+                { "tag": "blank", "type": "selector", "filter": "^$" },
                 { "tag": "nested", "type": "selector", "groups": ["empty"] },
-                { "tag": "late", "type": "selector", "filters": ["subtag(paid)"] },
-                { "tag": "sibling", "type": "selector", "filters": ["group()", "name(edge)"], "final": "direct" }
+                { "tag": "late", "type": "selector", "providers": ["paid"] },
+                { "tag": "sibling", "type": "selector", "outbounds": ["edge"], "final": "direct" }
             ],
-            "subscriptions": [{ "name": "paid", "url": "https://example.test/sub" }]
+            "providers": [{ "type": "remote", "tag": "paid", "url": "https://example.test/sub" }]
         })
         .to_string();
         let config =
             Config::from_json_str_with_detailed_diagnostics(&json, &mut Vec::new()).unwrap();
-        assert!(config.groups[..4].iter().all(|g| g.nodes.is_empty()));
-        assert_eq!(config.groups[4].nodes, [config.nodes[0].id]);
-        assert_eq!(config.groups[4].final_outbound.as_deref(), Some("direct"));
-        assert_eq!(config.groups[0].filters, ["group()"]);
+        let groups = config.groups_vec();
+        let nodes = config.nodes_vec();
+        assert!(groups[..4].iter().all(|g| g.nodes.is_empty()));
+        assert_eq!(groups[4].nodes, [nodes[0].id]);
+        assert_eq!(groups[4].final_outbound.as_deref(), Some("direct"));
+        assert_eq!(groups[0].outbounds, ["missing"]);
         let mut restored: Config =
             serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
-        restored.nodes[0].subscription_id = Some(restored.subscriptions[0].id);
+        let sub_id = restored.subscriptions[0].id;
+        restored.nodes_mut().next().unwrap().subscription_id = Some(sub_id);
+        let restored_nodes = restored.nodes_vec();
+        let mut restored_groups = restored.groups_vec();
         resolve_group_filters(
-            &mut restored.groups,
-            &restored.nodes,
+            &mut restored_groups,
+            &restored_nodes,
             &restored.subscriptions,
         );
-        assert!(restored.groups[..3].iter().all(|g| g.nodes.is_empty()));
-        assert_eq!(restored.groups[2].groups, ["empty"]);
-        assert_eq!(restored.groups[3].nodes, [restored.nodes[0].id]);
-        restored.nodes[0].subscription_id = None;
+        restored.set_groups(restored_groups);
+        let groups = restored.groups_vec();
+        assert!(groups[..3].iter().all(|g| g.nodes.is_empty()));
+        assert_eq!(groups[2].groups, ["empty"]);
+        assert_eq!(groups[3].nodes, [restored_nodes[0].id]);
+        restored.nodes_mut().next().unwrap().subscription_id = None;
+        let restored_nodes = restored.nodes_vec();
+        let mut restored_groups = restored.groups_vec();
         resolve_group_filters(
-            &mut restored.groups,
-            &restored.nodes,
+            &mut restored_groups,
+            &restored_nodes,
             &restored.subscriptions,
         );
-        assert!(restored.groups[..4].iter().all(|g| g.nodes.is_empty()));
-        assert_eq!(restored.groups[4].nodes, [restored.nodes[0].id]);
+        restored.set_groups(restored_groups);
+        let groups = restored.groups_vec();
+        assert!(groups[..4].iter().all(|g| g.nodes.is_empty()));
+        assert_eq!(groups[4].nodes, [restored_nodes[0].id]);
     }
 }
 
@@ -76,26 +66,39 @@ mod check_targets {
         let cases = [
             (serde_json::json!({}), None),
             (
-                serde_json::json!({"udp_check_dns": defaults}),
+                serde_json::json!({
+                    "experimental": {"runtime": {"udp_check_dns": defaults}}
+                }),
                 Some(serde_json::json!(defaults)),
             ),
         ];
         for (structured, expected) in cases {
-            let structured = serde_json::json!({"global": structured}).to_string();
+            let structured = structured.to_string();
             let config = Config::from_json_str(&structured).unwrap();
             let saved = serde_json::to_value(&config).unwrap();
-            assert_eq!(saved["global"].get("udp_check_dns"), expected.as_ref());
+            assert!(saved.get("global").is_none());
             assert_eq!(
-                Config::from_json_str(&saved.to_string()).unwrap().global,
-                config.global
+                saved
+                    .get("experimental")
+                    .and_then(|v| v.get("runtime"))
+                    .and_then(|v| v.get("udp_check_dns")),
+                expected.as_ref()
             );
+            let reparsed = Config::from_json_str(&saved.to_string()).unwrap();
+            assert_eq!(reparsed.ebpf_inbound(), config.ebpf_inbound());
+            assert_eq!(reparsed.runtime(), config.runtime());
         }
-        let empty = Config::from_json_str(r#"{"global":{"udp_check_dns":[]}}"#).unwrap();
+        let empty =
+            Config::from_json_str(r#"{"experimental":{"runtime":{"udp_check_dns":[]}}}"#).unwrap();
+        let saved_empty = serde_json::to_value(empty).unwrap();
         assert_eq!(
-            serde_json::to_value(empty).unwrap()["global"]["udp_check_dns"],
+            saved_empty["experimental"]["runtime"]["udp_check_dns"],
             serde_json::json!([])
         );
-        assert!(Config::from_json_str(r#"{"global":{"udp_check_dns":null}}"#).is_err());
+        assert!(
+            Config::from_json_str(r#"{"experimental":{"runtime":{"udp_check_dns":null}}}"#)
+                .is_err()
+        );
     }
 
     #[test]
@@ -110,7 +113,7 @@ mod check_targets {
             "resolver.test:",
         ] {
             let mut config = Config::default();
-            config.global.udp_check_dns = Some(vec![value.into()]);
+            config.runtime_mut().udp_check_dns = Some(vec![value.into()]);
             assert!(config.validate().is_err(), "{value}");
             let error = config.validate_detailed().unwrap_err();
             assert_eq!(error.diagnostic.code, "invalid-dns-check-target");
@@ -241,10 +244,9 @@ mod node_collection_admission {
     }
 
     fn config_with_node(node: Node) -> Config {
-        Config {
-            nodes: vec![node],
-            ..Default::default()
-        }
+        let mut config = Config::default();
+        config.push_node(node);
+        config
     }
 
     #[test]
@@ -449,14 +451,12 @@ mod node_collection_admission {
     #[test]
     fn c20_config_admission_preserves_canonical_identity() {
         let canonical = canonical_socks5_node();
-        let config = Config {
-            nodes: vec![
-                canonical.clone(),
-                Config::builtin_direct_node(),
-                Config::builtin_block_node(),
-            ],
-            ..Default::default()
-        };
+        let mut config = Config::default();
+        config.extend_nodes([
+            canonical.clone(),
+            Config::builtin_direct_node(),
+            Config::builtin_block_node(),
+        ]);
         config.validate().unwrap();
 
         let mut stale = canonical.clone();
@@ -475,14 +475,9 @@ mod node_collection_admission {
             vec![canonical.clone(), canonical],
             vec![wrong_builtin],
         ] {
-            assert!(
-                Config {
-                    nodes,
-                    ..Default::default()
-                }
-                .validate()
-                .is_err()
-            );
+            let mut cfg = Config::default();
+            cfg.extend_nodes(nodes);
+            assert!(cfg.validate().is_err());
         }
     }
 
@@ -604,32 +599,14 @@ mod native_api {
     use honk_config::Config;
 
     #[test]
-    fn removed_destination_settings_warn_and_are_not_serialized() {
-        let mut diagnostics = Vec::new();
-        let config = Config::from_json_str_with_detailed_diagnostics(
+    fn removed_destination_settings_are_rejected() {
+        let error = Config::from_json_str_with_detailed_diagnostics(
             r#"{"experimental":{"native_api":{"probe_allowed_cidrs":"PRIVATE","probe_allowed_ports":[0,65536]}}}"#,
-            &mut diagnostics,
+            &mut Vec::new(),
         )
-        .unwrap();
-        config.validate_detailed().unwrap();
-        assert_eq!(config.experimental.native_api, Default::default());
-        assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
-        for (notice, key) in [
-            (&diagnostics[0], "probe_allowed_cidrs"),
-            (&diagnostics[1], "probe_allowed_ports"),
-        ] {
-            assert_eq!(notice.code, "legacy-config-warning");
-            assert_eq!(
-                notice.setting.to_string(),
-                format!("experimental.native_api.{key}")
-            );
-            assert_eq!(notice.severity, honk_config::diagnostic::Severity::Warning);
-            assert!(
-                notice.message.contains("removed") && notice.message.contains("can be deleted")
-            );
-            assert!(!format!("{notice:?}").contains("PRIVATE"));
-            assert!(!serde_json::to_string(&config).unwrap().contains(key));
-        }
+        .unwrap_err();
+        assert_eq!(error.diagnostic.setting.to_string(), "experimental");
+        assert!(!format!("{error:?}").contains("PRIVATE"));
     }
 
     #[test]
@@ -672,12 +649,6 @@ mod native_api {
             serde_json::json!({"allow_origins":["https://panel.example/"]}),
             serde_json::json!({"allow_origins":["https://panel.example?secret=PRIVATE"]}),
             serde_json::json!({"allow_origins":["https://user:PRIVATE@panel.example"]}),
-            serde_json::json!({"geosite_download_url":"https://user:PRIVATE@example.test/data"}),
-            serde_json::json!({"geoip_download_url":"file:///PRIVATE"}),
-            serde_json::json!({"geoip_download_url":"https://example.test/#PRIVATE"}),
-            serde_json::json!({"geosite_download_url":"https://@example.test/data"}),
-            serde_json::json!({"geosite_download_url":"https://example.test:0/data"}),
-            serde_json::json!({"geoip_download_url":format!("https://example.test/{}", "a".repeat(4076))}),
         ] {
             let config: Config =
                 serde_json::from_value(serde_json::json!({"experimental":{"native_api":native}}))
@@ -703,8 +674,6 @@ mod native_api {
             serde_json::json!({"enabled":true,"listen":"[::1]:9080","allow_anonymous_loopback":true}),
             serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","allow_anonymous":true}),
             serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","secret":"PRIVATE"}),
-            serde_json::json!({"geosite_download_url":"https://example.test/data?token=PRIVATE","geoip_download_url":"http://[::1]:8080/data"}),
-            serde_json::json!({"geoip_download_url":format!("https://example.test/{}", "a".repeat(4075))}),
         ] {
             let config: Config =
                 serde_json::from_value(serde_json::json!({"experimental":{"native_api":native}}))
@@ -712,54 +681,6 @@ mod native_api {
             config.validate_detailed().unwrap();
             config.validate_assembled().unwrap();
         }
-        for (detour, valid) in [
-            ("", true),
-            ("direct", true),
-            ("routing", true),
-            ("proxy", true),
-            ("missing", false),
-        ] {
-            let config: Config = serde_json::from_value(serde_json::json!({
-                "outbounds": [{"tag": "proxy", "type": "selector"}],
-                "experimental": {"native_api": {"geodata_download_detour": detour}},
-            }))
-            .unwrap();
-            for result in [config.validate_detailed(), config.validate_assembled()] {
-                match result {
-                    Ok(()) => assert!(valid, "{detour}"),
-                    Err(error) => {
-                        assert!(!valid, "{detour}: {error:?}");
-                        assert_eq!(
-                            error.diagnostic.setting.to_string(),
-                            "experimental.native_api.geodata_download_detour"
-                        );
-                    }
-                }
-            }
-        }
-        let config = Config::from_json_str_with_detailed_diagnostics(
-            r#"{"experimental":{"native_api":{"geosite_download_url":"https://example.test/site?token=PRIVATE","geoip_download_url":"http://[::1]:8080/ip"}}}"#,
-            &mut Vec::new(),
-        )
-        .unwrap();
-        config.validate_detailed().unwrap();
-        assert_eq!(
-            config.experimental.native_api.geosite_download_url,
-            "https://example.test/site?token=PRIVATE"
-        );
-        assert_eq!(
-            config.experimental.native_api.geoip_download_url,
-            "http://[::1]:8080/ip"
-        );
-        let config = Config::from_json_str_with_detailed_diagnostics(
-            r#"{"experimental":{"native_api":{"geodata_download_detour":"routing"}}}"#,
-            &mut Vec::new(),
-        )
-        .unwrap();
-        assert_eq!(
-            config.experimental.native_api.geodata_download_detour,
-            "routing"
-        );
     }
 }
 
@@ -778,12 +699,12 @@ mod routing_marks {
         for reserved in [0x4000_0000, 0x8000_0000, 0xc000_0000] {
             for setting in [
                 "routing.rules[1].mark",
-                "global.so_mark_from_dae",
+                "global.routing_mark",
                 "routing.fallback",
             ] {
                 let value = |owner: &str| if setting == owner { reserved } else { 0 };
                 config.routing.rules[0].mark = value("routing.rules[1].mark");
-                config.global.so_mark_from_dae = value("global.so_mark_from_dae");
+                config.ebpf_inbound_mut().routing_mark = value("global.routing_mark");
                 config.routing.default_mark = value("routing.fallback");
                 let body = serde_json::to_string(&config).unwrap();
                 let path = dir.path().join("config.json");
@@ -800,12 +721,14 @@ mod routing_marks {
     fn global_marks_keep_effective_default() {
         for (raw, effective) in [(0u32, 0x100u32), (16, 16), (512, 512)] {
             let config = Config::from_json_str_with_detailed_diagnostics(
-                &format!(r#"{{"global":{{"so_mark_from_dae":{raw}}}}}"#),
+                &format!(
+                    r#"{{"inbounds":[{{"type":"ebpf","tag":"ebpf-in","routing_mark":{raw}}}]}}"#
+                ),
                 &mut Vec::new(),
             )
             .unwrap();
-            assert_eq!(config.global.so_mark_from_dae, raw);
-            assert_eq!(config.global.effective_so_mark(), effective);
+            assert_eq!(config.ebpf_inbound().routing_mark, raw);
+            assert_eq!(config.ebpf_inbound().effective_so_mark(), effective);
         }
     }
 }
@@ -822,7 +745,7 @@ fn subscription_download_detour_names_direct_routing_or_a_group() {
     ] {
         let config: Config = serde_json::from_value(serde_json::json!({
             "outbounds": [{"tag": "proxy", "type": "selector"}],
-            "subscriptions": [{"name": "sub", "url": "https://example.test/sub", "download_detour": detour}],
+            "providers": [{"type": "remote", "tag": "sub", "url": "https://example.test/sub", "download_detour": detour}],
         }))
         .unwrap();
         for result in [config.validate_detailed(), config.validate_assembled()] {
@@ -839,7 +762,7 @@ fn subscription_download_detour_names_direct_routing_or_a_group() {
         }
     }
     let config = Config::from_json_str_with_detailed_diagnostics(
-        r#"{"subscriptions":[{"name":"own","url":"https://example.test/sub","download_detour":"direct"},{"name":"other","url":"https://example.test/other"}]}"#,
+        r#"{"providers":[{"type":"remote","tag":"own","url":"https://example.test/sub","download_detour":"direct"},{"type":"remote","tag":"other","url":"https://example.test/other"}]}"#,
         &mut Vec::new(),
     )
     .unwrap();
@@ -857,7 +780,7 @@ fn subscription_entry_route_is_validated_as_download_detour() {
         Config::from_json_str_with_detailed_diagnostics(
             &serde_json::json!({
                 "outbounds": [{ "tag": "proxy", "type": "urltest" }],
-                "subscriptions": [{ "name": "own", "url": "https://example.test/sub", "download_detour": route }]
+                "providers": [{ "type": "remote", "tag": "own", "url": "https://example.test/sub", "download_detour": route }]
             })
             .to_string(),
             &mut Vec::new(),

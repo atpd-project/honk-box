@@ -6,8 +6,9 @@ async fn validation_is_offline_readonly_and_distinguishes_syntax_from_full_admis
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let mut candidate_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
-    candidate_val["subscriptions"] = json!([{
-        "name": "private",
+    candidate_val["providers"] = json!([{
+        "type": "remote",
+        "tag": "private",
         "url": format!("http://{}/private-candidate-token", listener.local_addr().unwrap())
     }]);
     let candidate = serde_json::to_string_pretty(&candidate_val).unwrap();
@@ -55,16 +56,11 @@ async fn validation_is_offline_readonly_and_distinguishes_syntax_from_full_admis
 #[tokio::test]
 async fn full_validation_applies_include_overrides_before_semantic_admission() {
     let fixture = Fixture::new_custom(Access::Admin, false, |_, sources| {
-        sources.insert(
-            "editable.json",
-            r#"{"global":{"nfqueue_enable":false}}"#.into(),
-        );
+        sources.insert("editable.json", r#"{"route":{"final":"direct"}}"#.into());
     })
     .await;
-    let candidate = fixture.originals["main.json"].replace(
-        "\"nfqueue_enable\": false",
-        "\"nfqueue_enable\": \"invalid\"",
-    );
+    let candidate =
+        fixture.originals["main.json"].replace("\"final\": \"direct\"", "\"final\": 123");
     let syntax = ok(fixture.validate("syntax", &candidate).send().await.unwrap()).await;
     assert_eq!(syntax["valid"], false);
     let full = ok(fixture.validate("full", &candidate).send().await.unwrap()).await;
@@ -96,12 +92,13 @@ async fn full_validation_checks_unused_structure_without_applying_unused_setting
             ]
         }))
     };
-    let unused = r#"{"global":{"nfqueue_enable":"invalid"},"unknown":{}}"#;
+    let unused =
+        r#"{"inbounds":[{"type":"ebpf","tag":"ebpf-in","nfqueue_enable":"invalid"}],"unknown":{}}"#;
     let valid = ok(request(unused).send().await.unwrap()).await;
     assert_eq!(valid["valid"], true, "{valid}");
     assert_eq!(valid["diagnostics"], baseline["diagnostics"]);
     for malformed in [
-        "{\"global\": ",
+        "{\"log\": ",
         "{\"include\":[\"../nested.json\"]}",
         "\"not-an-object\"",
     ] {
@@ -127,7 +124,7 @@ async fn full_validation_counts_unused_sources_with_every_host_materialization()
             })
             .collect();
         json!({
-            "global": {"nfqueue_enable": false},
+            "inbounds": [{"type": "ebpf", "tag": "ebpf-in", "nfqueue_enable": false}],
             "route": {"final": "direct"},
             "dns": {"use_host": hosts}
         })

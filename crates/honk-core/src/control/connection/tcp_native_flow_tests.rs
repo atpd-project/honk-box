@@ -55,18 +55,19 @@ impl Fixture {
         let (accepted, source) = listener.accept().await?;
         let mut config = Config::default();
         config.ensure_builtin_nodes();
-        config.nodes.push(canonical_socks5(
+        config.push_node(canonical_socks5(
             "peer",
             "127.0.0.1",
             destination.port(),
             None,
         ));
-        config.global.dial_mode = dial_mode.into();
-        config.global.nfqueue_enable = false;
-        config.global.store_subscribe = false;
-        config.global.connect_timeout_ms = 5_000;
+        config.ebpf_inbound_mut().dial_mode = dial_mode.into();
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        config.runtime_mut().store_subscribe = false;
+        config.runtime_mut().connect_timeout_ms = 5_000;
         config.routing.default_outbound = "outer".into();
-        config.groups = vec![
+        let node_ids: Vec<_> = config.nodes().map(|node| node.id).collect();
+        config.set_groups(vec![
             Group {
                 name: "outer".into(),
                 groups: vec!["inner".into()],
@@ -74,11 +75,11 @@ impl Fixture {
             },
             Group {
                 name: "inner".into(),
-                nodes: config.nodes.iter().map(|node| node.id).collect(),
+                nodes: node_ids,
                 default: Some(selected.into()),
                 ..Default::default()
             },
-        ];
+        ]);
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.record_flows = recording;
         config.experimental.native_api.allow_anonymous_loopback = true;
@@ -94,12 +95,15 @@ impl Fixture {
             DnsResolver::new(&honk_config::dns::DnsConfig::default())?,
             test_dns_forwarder(),
         )?;
-        plane.attach_observation(
-            Arc::clone(&obs),
-            crate::observe::TestOwner::for_observation(&obs),
-        );
+        plane
+            .attach_observation(
+                Arc::clone(&obs),
+                crate::observe::TestOwner::for_observation(&obs),
+            )
+            .await;
         let handle = plane.spawn_handle();
         handle.connection_tracker.disable_api();
+        handle.connection_tracker.enable_native();
         store_active_tcp_flow(&handle, destination, source).await?;
         let (fatal_tx, removal_errors) = mpsc::unbounded_channel();
         let removals = spawn_retirement_worker(

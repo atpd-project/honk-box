@@ -237,11 +237,11 @@ pub async fn handle_clash_command_with_native(
         }
         ClashCommand::Proxy { group, node } => {
             let config = read_config()?;
-            let group_exists = config.groups.iter().any(|g| g.name == *group);
+            let group_exists = config.groups().any(|g| g.name == *group);
             if !group_exists {
                 anyhow::bail!("Group '{}' not found in configuration", group);
             }
-            let node_exists = config.nodes.iter().any(|n| n.name == *node);
+            let node_exists = config.nodes().any(|n| n.name == *node);
             if !node_exists {
                 anyhow::bail!("Node '{}' not found in configuration", node);
             }
@@ -250,15 +250,14 @@ pub async fn handle_clash_command_with_native(
         ClashCommand::Delay { node, url } => {
             let config = read_config()?;
             config.validate()?;
-            honk_outbound::util::init_bypass_mark(config.global.effective_so_mark())?;
+            honk_outbound::util::init_bypass_mark(config.ebpf_inbound().effective_so_mark())?;
             honk_outbound::bootstrap::set_global(
                 honk_outbound::bootstrap::BootstrapResolver::parse(
-                    &config.global.bootstrap_resolver,
+                    config.routing.default_domain_resolver_server(),
                 ),
             );
             let target_node = config
-                .nodes
-                .iter()
+                .nodes()
                 .find(|n| n.name == *node)
                 .ok_or_else(|| anyhow::anyhow!("Node '{}' not found in configuration", node))?;
 

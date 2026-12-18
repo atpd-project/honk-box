@@ -58,6 +58,7 @@ impl BoxRuntime {
         }
         for svc in &cfg.services {
             match svc {
+                honk_config::experimental::SystemServiceConfig::Mcp(_) => {}
                 honk_config::experimental::SystemServiceConfig::OomKiller {
                     tag,
                     memory_limit,
@@ -198,12 +199,16 @@ impl Lifecycle for InboundComponent {
                 Ok(())
             }
             StartStage::Start => {
-                if !self.inbounds.is_empty() {
-                    let srv = honk_inbound::InboundServer::start(
-                        &self.inbounds,
-                        Arc::clone(&self.router),
-                    )
-                    .await?;
+                let userspace: Vec<_> = self
+                    .inbounds
+                    .iter()
+                    .filter(|c| c.kind() != honk_config::inbound::InboundType::Ebpf)
+                    .cloned()
+                    .collect();
+                if !userspace.is_empty() {
+                    let srv =
+                        honk_inbound::InboundServer::start(&userspace, Arc::clone(&self.router))
+                            .await?;
                     *self.server.lock() = Some(srv);
                 }
                 Ok(())
@@ -305,7 +310,7 @@ impl honk_adapter::Provider for SubscriptionProviderAdapter {
 /// Cross-platform background URLTest/Score health-check lifecycle component.
 #[cfg(feature = "userspace")]
 pub struct HealthCheckComponent {
-    alive: Arc<honk_outbound::alive::AliveDialerSet>,
+    alive: Arc<honk_group::alive::AliveDialerSet>,
     interval: std::time::Duration,
     timeout: std::time::Duration,
     task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -314,7 +319,7 @@ pub struct HealthCheckComponent {
 #[cfg(feature = "userspace")]
 impl HealthCheckComponent {
     pub fn new(
-        alive: Arc<honk_outbound::alive::AliveDialerSet>,
+        alive: Arc<honk_group::alive::AliveDialerSet>,
         interval: std::time::Duration,
         timeout: std::time::Duration,
     ) -> Self {
@@ -379,7 +384,7 @@ impl Lifecycle for TailscaleComponent {
     }
 
     async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
-        if stage == StartStage::Start && !self.config.tailscales.is_empty() {
+        if stage == StartStage::Start && self.config.has_tailscales() {
             let mgr = crate::tailscale::TailscaleManager::start_all(
                 &self.config,
                 self.state_db.clone(),
@@ -426,14 +431,14 @@ impl SubscriptionRefreshComponent {
         let mgr = crate::subscription::SubscriptionManager::new()?;
         let mut merged = base_config.clone();
         let mut existing_names: std::collections::HashSet<String> =
-            merged.nodes.iter().map(|n| n.name.clone()).collect();
+            merged.nodes().map(|n| n.name.clone()).collect();
         let mut added = 0usize;
         for sub in base_config.subscriptions.iter().filter(|s| s.enabled) {
             match mgr.fetch(sub).await {
                 Ok(nodes) => {
                     for node in nodes {
                         if existing_names.insert(node.name.clone()) {
-                            merged.nodes.push(node);
+                            merged.push_node(node);
                             added += 1;
                         }
                     }

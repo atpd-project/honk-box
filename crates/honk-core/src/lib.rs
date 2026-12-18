@@ -42,17 +42,6 @@ pub mod inbound;
 #[cfg(unix)]
 #[doc(hidden)]
 pub mod logging;
-#[cfg(not(unix))]
-pub(crate) mod logging {
-    macro_rules! warn_on_entry {
-        ($enter:expr, $($arg:tt)+) => {
-            if $enter {
-                tracing::warn!($($arg)+);
-            }
-        };
-    }
-    pub(crate) use warn_on_entry;
-}
 pub use honk_provider::marked_http;
 pub mod rule_set_remote;
 pub use experimental::mode;
@@ -77,8 +66,6 @@ pub mod service;
 pub mod sniffing;
 pub use experimental::state;
 pub mod stats;
-#[cfg(all(unix, feature = "ebpf"))]
-use honk_ebpf_runtime::sysctl;
 pub use honk_provider::subscription;
 #[cfg(feature = "tailscale")]
 pub mod tailscale;
@@ -86,7 +73,9 @@ pub mod tailscale;
 pub mod userspace;
 
 #[cfg(not(unix))]
-pub use honk_outbound::{group, proxy};
+pub use honk_group::group;
+#[cfg(not(unix))]
+pub use honk_outbound::proxy;
 #[cfg(not(unix))]
 pub const VERSION: &str = env!("HONK_VERSION");
 

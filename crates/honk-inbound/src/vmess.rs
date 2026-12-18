@@ -10,7 +10,7 @@ use aes_gcm::Aes128Gcm;
 use aes_gcm::aead::{AeadInOut, KeyInit};
 use aes_gcm::aes::cipher::BlockCipherDecrypt;
 use boring::aead::{AeadCtx, Algorithm as BoringAeadAlgorithm};
-use honk_config::inbound::InboundConfig;
+use honk_config::inbound::VmessInboundConfig;
 use md5::Md5;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -467,7 +467,7 @@ async fn read_aead_request<R: AsyncRead + Unpin>(
 }
 
 pub async fn spawn(
-    cfg: InboundConfig,
+    cfg: VmessInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
@@ -486,10 +486,10 @@ pub async fn spawn(
         anyhow::bail!("vmess inbound requires at least one uuid/user");
     }
     let users = Arc::new(users);
-    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_inbound_config(&cfg, "vmess")?;
+    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_tls_config(cfg.tls.as_ref(), "vmess")?;
     let server_transport = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
     let listener = crate::bind_tcp_listener(listen).await?;
-    let name = cfg.name.clone();
+    let name = cfg.tag.clone();
 
     Ok(tokio::spawn(async move {
         loop {
@@ -507,7 +507,7 @@ pub async fn spawn(
             let users = Arc::clone(&users);
             let name = name.clone();
             tokio::spawn(async move {
-                let carrier: Box<dyn honk_outbound::proxy::AsyncReadWrite> = match tls_acceptor {
+                let carrier: Box<dyn honk_adapter::AsyncReadWrite> = match tls_acceptor {
                     Some(acceptor) => match acceptor.accept(stream).await {
                         Ok(Some(crate::tls::AcceptedTlsStream::Standard(s))) => Box::new(s),
                         Ok(Some(crate::tls::AcceptedTlsStream::Reality(s))) => Box::new(s),
@@ -722,7 +722,7 @@ mod tests {
             &self,
             _meta: &InboundMeta,
             _target: &TargetAddr,
-        ) -> io::Result<Box<dyn honk_outbound::proxy::AsyncReadWrite>> {
+        ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
             let (client, mut server) = tokio::io::duplex(8192);
             tokio::spawn(async move {
                 let mut buf = [0u8; 1024];
@@ -742,7 +742,7 @@ mod tests {
             &self,
             _meta: &InboundMeta,
             _target: &TargetAddr,
-        ) -> io::Result<Arc<dyn honk_outbound::proxy::PacketTransport>> {
+        ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
             Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
         }
     }

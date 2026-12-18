@@ -51,15 +51,13 @@ pub(in crate::control) fn selector_warm_candidates(
         return Vec::new();
     }
     let configured: std::collections::HashSet<uuid::Uuid> =
-        config.nodes.iter().map(|node| node.id).collect();
+        config.nodes().map(|node| node.id).collect();
     let mut seen = std::collections::HashSet::new();
     config
-        .groups
-        .iter()
+        .groups()
         .filter(|group| group.policy == GroupPolicy::Selector)
         .filter_map(|group| {
-            group_manager
-                .selector_warm_node(&group.name, honk_outbound::group::SelectionNetwork::Tcp)
+            group_manager.selector_warm_node(&group.name, honk_group::group::SelectionNetwork::Tcp)
         })
         .filter(|node| {
             !matches!(node.protocol(), NodeProtocol::Direct | NodeProtocol::Block)
@@ -90,7 +88,7 @@ pub(super) async fn run_selector_warm_coordinator(context: SelectorWarmCoordinat
             let config = config.read().await;
             let manager = group_manager.read().clone();
             (
-                Duration::from_millis(config.global.connect_timeout_ms),
+                Duration::from_millis(config.runtime().connect_timeout_ms),
                 selector_warm_candidates(&config, &manager, &resources.generation),
             )
         };
@@ -368,9 +366,9 @@ pub(in crate::control) fn udp_warm_candidates(
     let per_group = count.min(3);
     let total_cap = count.saturating_mul(4);
     let configured_ids: std::collections::HashSet<uuid::Uuid> =
-        config.nodes.iter().map(|node| node.id).collect();
+        config.nodes().map(|node| node.id).collect();
     let mut selected: Vec<(uuid::Uuid, Duration)> = Vec::new();
-    for group in &config.groups {
+    for group in config.groups() {
         for ipver in [IpVersion::V4, IpVersion::V6] {
             let leaves = group_manager.ranked_udp_leaves(&group.name, ipver, per_group);
             for node in leaves {
@@ -457,8 +455,8 @@ pub(super) async fn run_udp_warm_coordinator<F, Fut>(
         }
         let (interval, has_work, candidates) = {
             let cfg = config.read().await.clone();
-            let count = cfg.global.udp_warm_node_count;
-            let interval = Duration::from_secs(cfg.global.check_interval_secs.max(10));
+            let count = cfg.runtime().udp_warm_node_count;
+            let interval = Duration::from_secs(cfg.runtime().check_interval_secs.max(10));
             let manager = group_manager.read().clone();
             let candidates = udp_warm_candidates(&cfg, &manager, &generation, count);
             (interval, count != 0, candidates)
@@ -579,14 +577,14 @@ impl ControlPlane {
         if generation.is_shutdown() {
             return;
         }
-        let has_work = self.config.read().await.global.udp_warm_node_count != 0;
+        let has_work = self.config.read().await.runtime().udp_warm_node_count != 0;
         if !has_work {
             reconcile_udp_warm_retention(&[], &generation, &self.stats, &self.udp_warm_ids).await;
             return;
         }
         let connect_timeout = {
             let config = self.config.read().await;
-            Duration::from_millis(config.global.connect_timeout_ms)
+            Duration::from_millis(config.runtime().connect_timeout_ms)
         };
         let proxy_registry = self.proxy_registry.clone();
         let group_manager = self.group_manager.clone();

@@ -21,6 +21,7 @@ pub mod digest {
     }
 }
 
+#[allow(unused_macros, unused_imports)]
 pub(crate) mod logging {
     macro_rules! warn_on_entry {
         ($enter:expr, $($arg:tt)+) => {
@@ -91,6 +92,7 @@ pub(crate) mod test_support {
     pub(crate) mod routed_udp;
 
     pub(crate) fn run_exact_in_child(env: &str, name: &str) -> bool {
+        let name = name.strip_prefix("dns::").unwrap_or(name);
         if std::env::var(env).as_deref() == Ok(name) {
             return false;
         }

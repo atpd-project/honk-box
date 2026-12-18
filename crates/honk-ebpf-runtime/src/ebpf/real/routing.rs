@@ -1,12 +1,12 @@
 use super::*;
 use crate::ebpf::DomainRouteWriteError;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::ebpf::interface::TcProgram;
 use crate::ebpf::maps::DOMAIN_MAP_CAPACITY;
 use anyhow::Context as _;
 use aya::maps::{ArrayOfMaps as AyaArrayOfMaps, IterableMap};
 use aya::programs::{ProgramFd, SchedClassifier};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use aya::programs::{TestRun, TestRunOptions};
 use aya_obj::btf::{Btf, BtfKind};
 use aya_obj::generated::{
@@ -19,11 +19,11 @@ use std::os::fd::{FromRawFd, OwnedFd};
 const FACT_MAP_CAPACITY: u32 = 2_048_000;
 const BPF_F_NO_PREALLOC: u32 = 1;
 const VERIFIER_LOG_SIZE: usize = 1 << 20;
-pub(super) const ROUTING_GENERATION_SEQUENCE_MAP: &str = "ROUTING_GENERATION_SEQUENCE";
+pub const ROUTING_GENERATION_SEQUENCE_MAP: &str = "ROUTING_GENERATION_SEQUENCE";
 
 type RoutingLpm = AyaLpmTrie<AyaMapData, [u32; 4], DomainRouting>;
 type RoutingDomain = AyaHashMap<AyaMapData, [u32; 4], DomainRouting>;
-type RoutingDescriptor = AyaArray<AyaMapData, RoutingPolicyDescriptor>;
+pub type RoutingDescriptor = AyaArray<AyaMapData, RoutingPolicyDescriptor>;
 
 pub(super) struct RoutingGeneration {
     pub(super) domain: RoutingDomain,
@@ -41,7 +41,7 @@ pub(super) struct RoutingGeneration {
     links: Vec<OwnedFd>,
 }
 
-struct RoutingMaps {
+pub struct RoutingMaps {
     destination_v4: RoutingLpm,
     destination_v6: RoutingLpm,
     source_v4: RoutingLpm,
@@ -50,9 +50,9 @@ struct RoutingMaps {
     domain: RoutingDomain,
 }
 
-pub(super) struct Target {
+pub struct Target {
     fd: ProgramFd,
-    function_id: u32,
+    pub function_id: u32,
     btf: Btf,
 }
 
@@ -66,7 +66,7 @@ impl Target {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn prepare_targets(program: &SchedClassifier) -> anyhow::Result<[Target; 2]> {
     let cache = parking_lot::Mutex::new(None);
     prepare_targets_cached(program, &cache)
@@ -120,7 +120,7 @@ pub(super) fn prepare_targets_cached(
     ])
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn prepare_test_target(bpf: &mut Ebpf) -> anyhow::Result<Option<[Target; 2]>> {
     let Some(program) = bpf.program_mut("routing_test") else {
         return Ok(None);
@@ -130,7 +130,7 @@ pub(super) fn prepare_test_target(bpf: &mut Ebpf) -> anyhow::Result<Option<[Targ
     prepare_targets(program).map(Some)
 }
 
-fn bpf_syscall(cmd: bpf_cmd, attr: &mut bpf_attr) -> io::Result<i64> {
+pub fn bpf_syscall(cmd: bpf_cmd, attr: &mut bpf_attr) -> io::Result<i64> {
     let result = unsafe {
         libc::syscall(
             libc::SYS_bpf,
@@ -185,8 +185,8 @@ fn btf_bytes(fd: &OwnedFd) -> anyhow::Result<Vec<u8>> {
 }
 
 /// Validate the freplace input and output before reading or writing generated fields.
-#[cfg(test)]
-fn validate_routing_decision_abi(data: &[u8], slot: &str) -> anyhow::Result<()> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn validate_routing_decision_abi(data: &[u8], slot: &str) -> anyhow::Result<()> {
     let parsed = btf::Btf::parse(data).ok_or_else(|| {
         anyhow::anyhow!("incompatible RoutingDecision ABI for {slot}; rebuild the eBPF object")
     })?;
@@ -361,7 +361,7 @@ fn line_info(
     Ok(records)
 }
 
-fn load_extension(
+pub fn load_extension(
     target: &Target,
     slot_name: &str,
     bytecode: &crate::routing_matcher::codegen::RoutingBytecode,
@@ -413,7 +413,7 @@ fn load_extension(
     Ok((btf_fd, program))
 }
 
-fn attach_extension(program: &OwnedFd, target: &Target) -> anyhow::Result<OwnedFd> {
+pub fn attach_extension(program: &OwnedFd, target: &Target) -> anyhow::Result<OwnedFd> {
     let mut attr: bpf_attr = unsafe { core::mem::zeroed() };
     attr.link_create.__bindgen_anon_1.prog_fd = program.as_raw_fd() as u32;
     attr.link_create.__bindgen_anon_2.target_fd = target.fd.as_fd().as_raw_fd() as u32;
@@ -435,7 +435,7 @@ fn create_lpm(entries: &[(LpmKey, DomainRouting)]) -> anyhow::Result<RoutingLpm>
     Ok(map)
 }
 
-fn create_maps(
+pub fn create_maps(
     facts: &crate::routing_matcher::RoutingFactMaps,
     domain_entries: &[(LpmKey, DomainRouting)],
 ) -> anyhow::Result<RoutingMaps> {
@@ -454,7 +454,7 @@ fn create_maps(
 }
 
 impl RoutingMaps {
-    fn fds(&self) -> crate::routing_matcher::codegen::RoutingMapFds {
+    pub fn fds(&self) -> crate::routing_matcher::codegen::RoutingMapFds {
         crate::routing_matcher::codegen::RoutingMapFds {
             destination_v4: lpm_fd(&self.destination_v4),
             destination_v6: lpm_fd(&self.destination_v6),
@@ -474,7 +474,7 @@ fn lpm_fd(map: &RoutingLpm) -> RawFd {
     map.map().fd().as_fd().as_raw_fd()
 }
 
-fn routing_descriptor_btf_bytes() -> Vec<u8> {
+pub fn routing_descriptor_btf_bytes() -> Vec<u8> {
     let mut strings = vec![0u8];
     let mut add_string = |value: &str| -> u32 {
         let offset = strings.len() as u32;
@@ -665,9 +665,9 @@ impl RealEbpfBackend {
         Ok(())
     }
 
-    fn routing_targets(&self, slot: usize) -> anyhow::Result<Vec<Target>> {
+    pub fn routing_targets(&self, slot: usize) -> anyhow::Result<Vec<Target>> {
         let targets = self.bindings.routing_targets(slot);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let targets = targets.chain(
             self.routing_test_targets
                 .as_ref()
@@ -766,7 +766,7 @@ impl RealEbpfBackend {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl RealEbpfBackend {
     /// Load the production object without attaching any network or cgroup hook.
     /// The resulting backend can publish a real generated policy and exercise

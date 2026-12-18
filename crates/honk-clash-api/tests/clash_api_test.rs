@@ -20,7 +20,7 @@ use honk_core::dns::routing::DnsRouter;
 use honk_core::mode::ModeState;
 use honk_core::state::StateDb;
 use honk_core::state::cache::CacheDb;
-use honk_outbound::alive::{IpVersion, ProbeDomain};
+use honk_group::alive::{IpVersion, ProbeDomain};
 use honk_outbound::proxy::ProxyRegistry;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -55,11 +55,10 @@ fn test_config() -> Config {
         nodes: vec![a.id, b.id],
         ..Default::default()
     };
-    Config {
-        nodes: vec![a, b],
-        groups: vec![group],
-        ..Default::default()
-    }
+    let mut config = Config::default();
+    config.extend_nodes([a, b]);
+    config.push_group(group);
+    config
 }
 
 struct TestApp {
@@ -120,14 +119,7 @@ fn nxdomain_response() -> Vec<u8> {
 }
 
 fn test_dns_forwarder(cache: Arc<tokio::sync::Mutex<DnsCache>>, response: Vec<u8>) -> DnsForwarder {
-    let router = Arc::new(
-        DnsRouter::new(&DnsRouting {
-            rules: vec![],
-            fallback: "default".into(),
-            ..Default::default()
-        })
-        .unwrap(),
-    );
+    let router = Arc::new(DnsRouter::new(&DnsRouting::default()).unwrap());
     DnsForwarder::new(Arc::new(StaticUpstream(response)), cache, router)
 }
 
@@ -139,7 +131,7 @@ async fn spawn_app_with_config(mut config: Config, secret: &str, external_ui: &s
     let tmp = tempfile::tempdir().unwrap();
     let data_dir = tmp.path().to_path_buf();
     config.experimental.cache_file.enabled = Some(true);
-    config.global.nfqueue_enable = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     let (log_layer, log_handle) = clash_api::logs::layer();
     let log_dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(log_layer));
     let dns_cache = Arc::new(tokio::sync::Mutex::new(DnsCache::new(16)));
@@ -292,7 +284,7 @@ async fn test_rules_aggregate_simple_and_preserve_complex() {
                     { "port": ["80", "443"], "outbound": "proxy" },
                     { "domain_suffix": ["example.com"], "domain_keyword": ["tracker"], "outbound": "proxy" },
                     { "not": { "port": ["53"] }, "outbound": "block" },
-                    { "geoip": ["private"], "outbound": "direct", "must": true }
+                    { "ip_cidr": ["10.0.0.0/8"], "outbound": "direct", "must": true }
                 ],
                 "final": "direct"
             }
@@ -339,8 +331,8 @@ async fn test_rules_aggregate_simple_and_preserve_complex() {
                 "proxy": "block"
             },
             {
-                "type": "geoip",
-                "payload": "private",
+                "type": "ip-cidr",
+                "payload": "10.0.0.0/8",
                 "proxy": "direct"
             }
         ])
@@ -486,9 +478,7 @@ async fn test_proxies_report_node_alive_from_measured_tcp_families() {
 
 #[tokio::test]
 async fn test_score_proxy_contract_and_put_rejection() {
-    use honk_outbound::group::{
-        ScoreOutcome, ScoreSelectionContext, ScoreTarget, SelectionNetwork,
-    };
+    use honk_group::group::{ScoreOutcome, ScoreSelectionContext, ScoreTarget, SelectionNetwork};
 
     let (a, b) = (make_node("node-a"), make_node("node-b"));
     let group = Group {
@@ -497,16 +487,10 @@ async fn test_score_proxy_contract_and_put_rejection() {
         nodes: vec![a.id, b.id],
         ..Default::default()
     };
-    let app = spawn_app_with_config(
-        Config {
-            nodes: vec![a.clone(), b.clone()],
-            groups: vec![group],
-            ..Default::default()
-        },
-        "",
-        "",
-    )
-    .await;
+    let mut cfg = Config::default();
+    cfg.extend_nodes([a.clone(), b.clone()]);
+    cfg.push_group(group);
+    let app = spawn_app_with_config(cfg, "", "").await;
     let context = ScoreSelectionContext {
         network: SelectionNetwork::Tcp,
         probe_domain: ProbeDomain::Tcp,
@@ -567,7 +551,7 @@ async fn test_score_proxy_contract_and_put_rejection() {
             .cache_db
             .as_ref()
             .unwrap()
-            .load_network_selector("auto", honk_outbound::group::SelectionNetwork::Tcp)
+            .load_network_selector("auto", honk_group::group::SelectionNetwork::Tcp)
             .is_none()
     );
     let body: serde_json::Value = client
@@ -583,7 +567,7 @@ async fn test_score_proxy_contract_and_put_rejection() {
 
 #[tokio::test]
 async fn test_automatic_group_pin_is_reported_as_now() {
-    use honk_outbound::group::{SelectorMember, SelectorNetworks};
+    use honk_group::group::{SelectorMember, SelectorNetworks};
 
     let (a, b) = (make_node("node-a"), make_node("node-b"));
     for policy in [
@@ -592,21 +576,15 @@ async fn test_automatic_group_pin_is_reported_as_now() {
         GroupPolicy::LoadBalance,
         GroupPolicy::Score,
     ] {
-        let app = spawn_app_with_config(
-            Config {
-                nodes: vec![a.clone(), b.clone()],
-                groups: vec![Group {
-                    name: "auto".into(),
-                    policy,
-                    nodes: vec![a.id, b.id],
-                    ..Default::default()
-                }],
-                ..Default::default()
-            },
-            "",
-            "",
-        )
-        .await;
+        let mut cfg = Config::default();
+        cfg.extend_nodes([a.clone(), b.clone()]);
+        cfg.push_group(Group {
+            name: "auto".into(),
+            policy,
+            nodes: vec![a.id, b.id],
+            ..Default::default()
+        });
+        let app = spawn_app_with_config(cfg, "", "").await;
         let client = http_client();
         let now = || async {
             let body: serde_json::Value = client
@@ -645,20 +623,21 @@ async fn test_automatic_group_pin_is_reported_as_now() {
 
 #[tokio::test]
 async fn score_stats_are_authenticated_deterministic_and_private() {
-    use honk_outbound::group::{ScoreSelectionContext, ScoreTarget, SelectionNetwork};
+    use honk_group::group::{ScoreSelectionContext, ScoreTarget, SelectionNetwork};
 
     let data_dir = tempfile::tempdir().unwrap();
     let fixture = serde_json::json!({
         "log": {
             "level": "info"
         },
-        "global": {
+        "inbounds": [{
+            "type": "ebpf",
+            "tag": "ebpf-in",
             "wan_interface": ["lo"],
             "lan_interface": ["lo"],
             "auto_config_kernel_parameter": false,
-            "nfqueue_enable": false,
-            "data_dir": data_dir.path().to_str().unwrap()
-        },
+            "nfqueue_enable": false
+        }],
         "outbounds": [
             {
                 "tag": "private-node-alpha",
@@ -679,18 +658,21 @@ async fn score_stats_are_authenticated_deterministic_and_private() {
             {
                 "tag": "z-score",
                 "type": "score",
-                "filters": ["name('private-node-alpha','private-node-beta')"]
+                "outbounds": ["private-node-alpha", "private-node-beta"]
             },
             {
                 "tag": "a-score",
                 "type": "score",
-                "filters": ["name('private-node-alpha','private-node-beta')"]
+                "outbounds": ["private-node-alpha", "private-node-beta"]
             }
         ],
         "route": {
             "final": "direct"
         },
         "experimental": {
+            "runtime": {
+                "data_dir": data_dir.path().to_str().unwrap()
+            },
             "clash_api": {
                 "external_controller": "127.0.0.1:19090",
                 "secret": "score-review-secret"
@@ -704,30 +686,27 @@ async fn score_stats_are_authenticated_deterministic_and_private() {
         "127.0.0.1:19090"
     );
     assert_eq!(config.experimental.clash_api.secret, "score-review-secret");
-    assert_eq!(config.global.lan_interface, ["lo"]);
-    assert_eq!(config.global.wan_interface, ["lo"]);
-    assert_eq!(config.global.log_level, "info");
-    assert!(!config.global.auto_config_kernel_parameter);
-    assert!(!config.global.nfqueue_enable);
+    assert_eq!(config.ebpf_inbound().lan_interface, ["lo"]);
+    assert_eq!(config.ebpf_inbound().wan_interface, ["lo"]);
+    assert_eq!(config.log.effective_level(), "info");
+    assert!(!config.ebpf_inbound().auto_config_kernel_parameter);
+    assert!(!config.ebpf_inbound().nfqueue_enable);
     assert_eq!(config.routing.default_outbound, "direct");
     assert_eq!(
         config
-            .groups
-            .iter()
+            .groups()
             .map(|group| group.name.as_str())
             .collect::<Vec<_>>(),
         ["z-score", "a-score"]
     );
     assert!(
         config
-            .groups
-            .iter()
+            .groups()
             .all(|group| group.policy == GroupPolicy::Score)
     );
     assert_eq!(
         config
-            .nodes
-            .iter()
+            .nodes()
             .map(|node| {
                 let socks = node.socks5().unwrap();
                 (
@@ -760,8 +739,8 @@ async fn score_stats_are_authenticated_deterministic_and_private() {
         ]
     );
     let expected_members: std::collections::HashSet<_> =
-        config.nodes.iter().map(|node| node.id).collect();
-    for group in &config.groups {
+        config.nodes().map(|node| node.id).collect();
+    for group in config.groups() {
         assert_eq!(
             group
                 .nodes
@@ -1005,7 +984,7 @@ async fn score_stats_are_authenticated_deterministic_and_private() {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    private_values.extend(config.nodes.iter().map(|node| node.id.to_string()));
+    private_values.extend(config.nodes().map(|node| node.id.to_string()));
     let encoded_score = score.to_string();
     assert!(
         private_values
@@ -1072,11 +1051,7 @@ async fn test_put_and_patch_without_content_type() {
 async fn test_configs_additive_safe_diagnostics_snapshot() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("private-input.json");
-    std::fs::write(
-        &path,
-        r#"{"experimental":{"native_api":{"probe_allowed_cidrs":["private-raw-scalar"]}}}"#,
-    )
-    .unwrap();
+    std::fs::write(&path, r#"{"unknown_private_key":"private-raw-scalar"}"#).unwrap();
     let mut file_diagnostics = Vec::new();
     let mut config =
         Config::from_file_with_detailed_diagnostics(path.to_str().unwrap(), &mut file_diagnostics)
@@ -1087,12 +1062,14 @@ async fn test_configs_additive_safe_diagnostics_snapshot() {
         ..Default::default()
     };
     let mut provider_diagnostics = Vec::new();
-    config.nodes = honk_core::subscription::parse_subscription_content_with_diagnostics(
-        &provider,
-        "socks5://127.0.0.1:1080#private-node-name\nprivate-raw-provider-line",
-        &mut provider_diagnostics,
-    )
-    .unwrap();
+    config.set_nodes(
+        honk_core::subscription::parse_subscription_content_with_diagnostics(
+            &provider,
+            "socks5://127.0.0.1:1080#private-node-name\nprivate-raw-provider-line",
+            &mut provider_diagnostics,
+        )
+        .unwrap(),
+    );
     config.subscriptions.push(provider.clone());
     let app = spawn_app_with_config(config, "", "").await;
     {
@@ -1118,11 +1095,7 @@ async fn test_configs_additive_safe_diagnostics_snapshot() {
     let snapshot = &body["honk-diagnostics"];
     assert_eq!(snapshot["generation"], 7);
     let diagnostics = snapshot["diagnostics"].as_array().unwrap();
-    assert!(
-        diagnostics
-            .iter()
-            .any(|row| row["setting"] == "experimental.native_api.probe_allowed_cidrs")
-    );
+    assert!(diagnostics.iter().any(|row| row["setting"] == "config"));
     let sources = snapshot["sources"].as_array().unwrap();
     assert_eq!(sources.len(), 2);
     assert!(diagnostics.iter().any(|row| row["source"] == 1));
@@ -1159,11 +1132,9 @@ async fn test_nested_group_selector_via_api() {
         groups: vec!["sub".into()],
         ..Default::default()
     };
-    let config = Config {
-        nodes: vec![a, b, c],
-        groups: vec![parent, sub],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_nodes([a, b, c]);
+    config.extend_groups([parent, sub]);
     let app = spawn_app_with_config(config.clone(), "", "").await;
     let client = http_client();
 
@@ -1638,7 +1609,7 @@ async fn test_group_delay_omits_failed_members() {
 
 #[tokio::test]
 async fn delay_owner_errors_distinguish_saturation_stop_and_failure() {
-    use honk_outbound::alive::HealthCheckError;
+    use honk_group::alive::HealthCheckError;
 
     // State-db setup fsyncs; under disk pressure it alone can exceed the owner deadline.
     let app = spawn_app("", "").await;
@@ -1695,7 +1666,7 @@ async fn delay_owner_errors_distinguish_saturation_stop_and_failure() {
 
 #[tokio::test]
 async fn test_score_group_delay_returns_current_winner_latency() {
-    use honk_outbound::group::{ScoreOutcome, ScoreSelectionContext, SelectionNetwork};
+    use honk_group::group::{ScoreOutcome, ScoreSelectionContext, SelectionNetwork};
 
     let direct = Config::builtin_direct_node();
     let unreachable = make_node("unreachable");
@@ -1705,16 +1676,10 @@ async fn test_score_group_delay_returns_current_winner_latency() {
         nodes: vec![unreachable.id, direct.id],
         ..Default::default()
     };
-    let app = spawn_app_with_config(
-        Config {
-            nodes: vec![unreachable.clone(), direct.clone()],
-            groups: vec![group],
-            ..Default::default()
-        },
-        "",
-        "",
-    )
-    .await;
+    let mut cfg = Config::default();
+    cfg.extend_nodes([unreachable.clone(), direct.clone()]);
+    cfg.push_group(group);
+    let app = spawn_app_with_config(cfg, "", "").await;
     let manager = app.state.group_manager.read().clone();
     let aggregate =
         ScoreSelectionContext::aggregate(SelectionNetwork::Tcp, ProbeDomain::Tcp, IpVersion::V4);
@@ -1760,16 +1725,10 @@ async fn test_group_delay_returns_member_results_for_zashboard_core_mode() {
         nodes: vec![direct.id],
         ..Default::default()
     };
-    let app = spawn_app_with_config(
-        Config {
-            nodes: vec![direct],
-            groups: vec![group],
-            ..Default::default()
-        },
-        "",
-        "",
-    )
-    .await;
+    let mut cfg = Config::default();
+    cfg.push_node(direct);
+    cfg.push_group(group);
+    let app = spawn_app_with_config(cfg, "", "").await;
     let http_addr = spawn_mock_http_server().await;
 
     let response = http_client()
@@ -1871,7 +1830,7 @@ async fn node_delay_resolver_refusal_does_not_demote_node() {
         return;
     }
     let app = spawn_app("", "").await;
-    honk_outbound::urltest::set_urltest_resolver(Arc::new(|host, port| {
+    honk_group::urltest::set_urltest_resolver(Arc::new(|host, port| {
         Box::pin(async move {
             if host == "packet-refusal.invalid" {
                 return Err(honk_outbound::proxy::PacketRejection::Policy.into());
@@ -1920,11 +1879,9 @@ async fn test_nested_group_delay_endpoints() {
         groups: vec!["sub".into()],
         ..Default::default()
     };
-    let config = Config {
-        nodes: vec![a, b],
-        groups: vec![parent, sub],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_nodes([a, b]);
+    config.extend_groups([parent, sub]);
     let app = spawn_app_with_config(config, "", "").await;
     let client = http_client();
 
@@ -2529,11 +2486,9 @@ async fn test_proxy_udp_reflects_node_capability() {
         ],
         ..Default::default()
     };
-    let config = Config {
-        nodes: vec![ss_tcp, ss_udp, vmess_node, vless_tcp, socks_udp],
-        groups: vec![group],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_nodes([ss_tcp, ss_udp, vmess_node, vless_tcp, socks_udp]);
+    config.push_group(group);
 
     let app = spawn_app_with_config(config, "", "").await;
     let client = http_client();

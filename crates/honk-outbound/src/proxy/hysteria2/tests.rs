@@ -6,12 +6,14 @@ use super::wire::{
 };
 use super::*;
 use crate::quic::{recv_read_exact as read_exact, testutil};
-use quinn::EndpointConfig;
+use quinn::{AsyncUdpSocket, Endpoint, EndpointConfig, UdpPoller};
+use std::io::IoSliceMut;
 use std::time::Instant;
 
 use std::sync::atomic::AtomicBool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[path = "tests/chain_failure.rs"]
 mod chain_failure;
 
 const TEST_PASSWORD: &str = "hy2-test-password";
@@ -921,8 +923,8 @@ async fn test_first_read_sends_tcp_request_and_reports_response_error() {
         .unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::ConnectionRefused);
     assert_eq!(
-        crate::group::ScoreOutcome::from_io_error(&error),
-        crate::group::ScoreOutcome::TargetFailure
+        crate::ScoreOutcome::from_io_error(&error),
+        crate::ScoreOutcome::TargetFailure
     );
 }
 
@@ -1089,8 +1091,8 @@ async fn udp_carrier_close_is_node_failure() {
     conn.close(quinn::VarInt::from_u32(0), b"carrier closed");
     let error = transport.send_packet(b"query").await.unwrap_err();
     assert_eq!(
-        crate::group::ScoreOutcome::from_io_error(&error),
-        crate::group::ScoreOutcome::NodeFailure
+        crate::ScoreOutcome::from_io_error(&error),
+        crate::ScoreOutcome::NodeFailure
     );
     let error = tokio::time::timeout(timeout, async {
         loop {
@@ -1102,7 +1104,7 @@ async fn udp_carrier_close_is_node_failure() {
     })
     .await
     .unwrap();
-    assert!(crate::group::ScoreOutcome::from_io_error(&error).is_node_failure());
+    assert!(crate::ScoreOutcome::from_io_error(&error).is_node_failure());
     assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
     endpoint.close(Duration::ZERO).await;
 }
@@ -1932,5 +1934,7 @@ fn read_defer_yields_once_after_a_small_read() {
     assert!(!defer.should_defer());
 }
 
+#[path = "tests/quic_submission.rs"]
 mod quic_submission;
+#[path = "tests/source_udp.rs"]
 mod source_udp;

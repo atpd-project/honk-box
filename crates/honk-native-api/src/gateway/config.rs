@@ -87,15 +87,11 @@ enum RecordState {
 }
 
 enum Work {
-    GeoUpdate {
-        plan: Box<super::geodata::GeoUpdatePlan>,
-        reservation: Reservation,
-    },
     Manage {
         mutation: super::management::Mutation,
         catalog: Arc<honk_core::observe::catalog::Catalog>,
-        group_manager: honk_outbound::group::SharedGroupManager,
-        alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+        group_manager: honk_group::group::SharedGroupManager,
+        alive_set: Arc<honk_group::alive::AliveDialerSet>,
         response: oneshot::Sender<Result<super::management::Completion, ApiError>>,
     },
     GroupPatch {
@@ -252,8 +248,8 @@ impl ConfigService {
         &self,
         mutation: super::management::Mutation,
         catalog: Arc<honk_core::observe::catalog::Catalog>,
-        group_manager: honk_outbound::group::SharedGroupManager,
-        alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+        group_manager: honk_group::group::SharedGroupManager,
+        alive_set: Arc<honk_group::alive::AliveDialerSet>,
     ) -> Result<super::management::Completion, ApiError> {
         let (response, wait) = oneshot::channel();
         self.enqueue(Work::Manage {
@@ -266,17 +262,6 @@ impl ConfigService {
         wait.await.map_err(|_| {
             super::management::activation_error("coordinator_stopped", None, None, None, None)
         })?
-    }
-
-    pub(super) fn queue_geodata(
-        &self,
-        plan: super::geodata::GeoUpdatePlan,
-        reservation: Reservation,
-    ) -> Result<(), ApiError> {
-        self.enqueue(Work::GeoUpdate {
-            plan: Box::new(plan),
-            reservation,
-        })
     }
     pub(crate) fn running(&self) -> bool {
         self.sources.available() && self.sender.lock().is_some()

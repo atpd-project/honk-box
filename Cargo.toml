@@ -8,7 +8,10 @@ members = [
     "crates/honk-netstack",
     "crates/honk-tun",
     "crates/honk-nfqueue",
+    "crates/honk-transport",
+    "crates/protocol/*",
     "crates/honk-outbound",
+    "crates/honk-group",
     "crates/honk-inbound",
     "crates/honk-endpoint",
     "crates/honk-platform",
@@ -48,6 +51,7 @@ honk-dns = { path = "crates/honk-dns" }
 honk-ebpf-common = { path = "crates/honk-ebpf-common" }
 honk-ebpf-runtime = { path = "crates/honk-ebpf-runtime" }
 honk-endpoint = { path = "crates/honk-endpoint" }
+honk-group = { path = "crates/honk-group" }
 honk-inbound = { path = "crates/honk-inbound" }
 honk-mcp = { path = "crates/honk-mcp" }
 honk-netstack = { path = "crates/honk-netstack" }
@@ -55,10 +59,27 @@ honk-tun = { path = "crates/honk-tun" }
 honk-nfqueue = { path = "crates/honk-nfqueue" }
 honk-outbound = { path = "crates/honk-outbound" }
 honk-platform = { path = "crates/honk-platform" }
+honk-proto-anytls = { path = "crates/protocol/honk-proto-anytls" }
+honk-proto-direct = { path = "crates/protocol/honk-proto-direct" }
+honk-proto-http = { path = "crates/protocol/honk-proto-http" }
+honk-proto-hysteria2 = { path = "crates/protocol/honk-proto-hysteria2" }
+honk-proto-masque = { path = "crates/protocol/honk-proto-masque" }
+honk-proto-naive = { path = "crates/protocol/honk-proto-naive" }
+honk-proto-shadowsocks = { path = "crates/protocol/honk-proto-shadowsocks" }
+honk-proto-shadowtls = { path = "crates/protocol/honk-proto-shadowtls" }
+honk-proto-snell = { path = "crates/protocol/honk-proto-snell" }
+honk-proto-socks = { path = "crates/protocol/honk-proto-socks" }
+honk-proto-tailscale = { path = "crates/protocol/honk-proto-tailscale" }
+honk-proto-trojan = { path = "crates/protocol/honk-proto-trojan" }
+honk-proto-tuic = { path = "crates/protocol/honk-proto-tuic" }
+honk-proto-vless = { path = "crates/protocol/honk-proto-vless" }
+honk-proto-vmess = { path = "crates/protocol/honk-proto-vmess" }
+honk-proto-wireguard = { path = "crates/protocol/honk-proto-wireguard" }
 honk-provider = { path = "crates/honk-provider" }
 honk-router = { path = "crates/honk-router" }
 honk-service = { path = "crates/honk-service" }
 honk-tailscale = { path = "crates/honk-tailscale" }
+honk-transport = { path = "crates/honk-transport" }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
@@ -209,9 +230,27 @@ boring-sys = { opt-level = 3 }
 chacha20 = { opt-level = 3 }
 chacha20poly1305 = { opt-level = 3 }
 ghash = { opt-level = 3 }
+honk-group = { opt-level = 2 }
 honk-inbound = { opt-level = 2 }
 honk-netstack = { opt-level = 3 }
 honk-outbound = { opt-level = 2 }
+honk-proto-anytls = { opt-level = 2 }
+honk-proto-direct = { opt-level = 2 }
+honk-proto-http = { opt-level = 2 }
+honk-proto-hysteria2 = { opt-level = 2 }
+honk-proto-masque = { opt-level = 2 }
+honk-proto-naive = { opt-level = 2 }
+honk-proto-shadowsocks = { opt-level = 2 }
+honk-proto-shadowtls = { opt-level = 2 }
+honk-proto-snell = { opt-level = 2 }
+honk-proto-socks = { opt-level = 2 }
+honk-proto-tailscale = { opt-level = 2 }
+honk-proto-trojan = { opt-level = 2 }
+honk-proto-tuic = { opt-level = 2 }
+honk-proto-vless = { opt-level = 2 }
+honk-proto-vmess = { opt-level = 2 }
+honk-proto-wireguard = { opt-level = 2 }
+honk-transport = { opt-level = 2 }
 honk-tun = { opt-level = 2 }
 poly1305 = { opt-level = 3 }
 polyval = { opt-level = 3 }
@@ -248,6 +287,23 @@ strip = true
 [profile.release-perf.package]
 honk-inbound = { opt-level = 3 }
 honk-outbound = { opt-level = 3 }
+honk-proto-anytls = { opt-level = 3 }
+honk-proto-direct = { opt-level = 3 }
+honk-proto-http = { opt-level = 3 }
+honk-proto-hysteria2 = { opt-level = 3 }
+honk-proto-masque = { opt-level = 3 }
+honk-proto-naive = { opt-level = 3 }
+honk-proto-shadowsocks = { opt-level = 3 }
+honk-proto-shadowtls = { opt-level = 3 }
+honk-proto-snell = { opt-level = 3 }
+honk-proto-socks = { opt-level = 3 }
+honk-proto-tailscale = { opt-level = 3 }
+honk-proto-trojan = { opt-level = 3 }
+honk-proto-tuic = { opt-level = 3 }
+honk-proto-vless = { opt-level = 3 }
+honk-proto-vmess = { opt-level = 3 }
+honk-proto-wireguard = { opt-level = 3 }
+honk-transport = { opt-level = 3 }
 
 # Static musl build for portable deployment (VyOS/Debian/etc.)
 [profile.release-musl]

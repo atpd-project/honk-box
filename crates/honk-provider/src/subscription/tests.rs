@@ -497,7 +497,7 @@ async fn configured_subscription_user_agent_reaches_fetch_request() {
             .unwrap();
     });
     let config = honk_config::Config::from_json_str(&format!(
-        r#"{{"subscriptions":[{{"name":"provider","url":"http://{address}/sub","user_agent":"provider/2.0","update_interval":0,"download_detour":"direct"}}]}}"#
+        r#"{{"providers":[{{"type":"remote","tag":"provider","url":"http://{address}/sub","user_agent":"provider/2.0","update_interval":0,"download_detour":"direct"}}]}}"#
     ))
     .unwrap();
 
@@ -546,7 +546,7 @@ async fn subscription_store_loads_pre_default_user_agent_key() {
     let restored = store.load_nodes(&sub).await.unwrap().unwrap();
     assert_eq!(restored[0].name, "stored");
 
-    let mut explicit_empty = sub.clone();
+    let mut explicit_empty = sub;
     explicit_empty.user_agent = Some(String::new());
     assert!(store.load_nodes(&explicit_empty).await.unwrap().is_some());
 }

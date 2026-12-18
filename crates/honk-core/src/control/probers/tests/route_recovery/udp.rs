@@ -9,7 +9,7 @@ use honk_config::{
     node::{OutboundConfig, TlsOptions, TrojanConfig},
     routing::{RoutingCondition, RoutingOutbound, RoutingRule},
 };
-use honk_outbound::{alive::UdpRouteAdmission, group::SelectorNetworks};
+use honk_group::{alive::UdpRouteAdmission, group::SelectorNetworks};
 use std::io::ErrorKind;
 use tokio::{
     net::UdpSocket,
@@ -268,30 +268,28 @@ async fn check_recovery(response: Recovery) {
         exit: tunnel.then(|| exit.name.clone()),
         ..Default::default()
     };
-    let mut config = Config {
-        groups: vec![
-            group("main", vec![a.id, b.id], true),
-            if response == Recovery::OtherSelector {
-                Group {
-                    policy: GroupPolicy::Selector,
-                    default: Some(a.name.clone()),
-                    ..group("only-a", vec![a.id, b.id], true)
-                }
-            } else {
-                group("only-a", vec![a.id], true)
-            },
-            group("bare", vec![exit.id], false),
-        ],
-        nodes: vec![a.clone(), b.clone(), exit.clone()],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_groups([
+        group("main", vec![a.id, b.id], true),
+        if response == Recovery::OtherSelector {
+            Group {
+                policy: GroupPolicy::Selector,
+                default: Some(a.name.clone()),
+                ..group("only-a", vec![a.id, b.id], true)
+            }
+        } else {
+            group("only-a", vec![a.id], true)
+        },
+        group("bare", vec![exit.id], false),
+    ]);
+    config.extend_nodes([a.clone(), b.clone(), exit.clone()]);
     config.ensure_builtin_nodes();
-    config.global.tcp_check_url.clear();
-    config.global.udp_check_dns = response.targets(dns);
-    config.global.dial_mode = "ip".into();
-    config.global.nfqueue_enable = false;
-    config.global.preconnect_node_count = 0;
-    config.global.udp_warm_node_count = 0;
+    config.runtime_mut().tcp_check_url.clear();
+    config.runtime_mut().udp_check_dns = response.targets(dns);
+    config.ebpf_inbound_mut().dial_mode = "ip".into();
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.runtime_mut().preconnect_node_count = 0;
+    config.runtime_mut().udp_warm_node_count = 0;
     config.routing.default_outbound = "main".into();
     config.routing.rules = vec![
         routing_rule("only-a", targets[1]),
@@ -456,7 +454,8 @@ async fn check_recovery(response: Recovery) {
             Recovery::OtherGeneration => {
                 // Leave the manager and ticket valid. Only the registry identity changes.
                 let runtimes = plane.runtime_registry();
-                let replacement = Arc::new(OutboundRuntimeRegistry::build(&config.nodes).unwrap());
+                let replacement =
+                    Arc::new(OutboundRuntimeRegistry::build(&config.nodes_vec()).unwrap());
                 let current_manager = plane.group_manager().read().clone();
                 let original = std::mem::replace(&mut *runtimes.write(), replacement);
                 assert!(!original.is_shutdown());
@@ -600,8 +599,8 @@ async fn stale_or_cancelled_routed_udp_recovery_keeps_the_prefix_down() {
 
 #[tokio::test]
 async fn collapsed_udp_recovery_rechecks_a_pending_native_send() {
-    use honk_outbound::alive::{ProbeCancellation, RouteHttpProber};
-    use honk_outbound::group::{DialKey, ExitCollapse};
+    use honk_group::alive::{ProbeCancellation, RouteHttpProber};
+    use honk_group::group::{DialKey, ExitCollapse};
     use honk_outbound::proxy::NodeFailure;
 
     for (withdraw, hold_reply) in [(false, false), (true, false), (true, true)] {
@@ -615,19 +614,17 @@ async fn collapsed_udp_recovery_rechecks_a_pending_native_send() {
             exit: Some(node.name.clone()),
             ..Default::default()
         };
-        let mut config = Config {
-            nodes: vec![node.clone(), block],
-            groups: vec![group],
-            ..Default::default()
-        };
-        config.global.udp_check_dns = Some(vec!["127.0.0.1:5300".into()]);
+        let mut config = Config::default();
+        config.extend_nodes([node.clone(), block]);
+        config.push_group(group);
+        config.runtime_mut().udp_check_dns = Some(vec!["127.0.0.1:5300".into()]);
         let alive = Arc::new(AliveDialerSet::new());
         let manager = Arc::new(GroupManager::with_alive_set(
-            &config.groups,
-            &config.nodes,
+            &config.groups_vec(),
+            &config.nodes_vec(),
             Some(Arc::clone(&alive)),
         ));
-        manager.publish_route_health_with_udp(config.global.udp_check_dns.as_deref());
+        manager.publish_route_health_with_udp(config.runtime().udp_check_dns.as_deref());
         let failure = NodeFailure(anyhow::anyhow!("invalid native response record"));
         for _ in 0..STRIKES {
             let (target, token) = capture_in_flight(&manager);
@@ -655,7 +652,7 @@ async fn collapsed_udp_recovery_rechecks_a_pending_native_send() {
         });
         let mut registry = ProxyRegistry::new();
         registry.register(ProtocolEntry::new(node.protocol(), native.clone()).with_packet(native));
-        let generation = OutboundRuntimeRegistry::build(&config.nodes).unwrap();
+        let generation = OutboundRuntimeRegistry::build(&config.nodes_vec()).unwrap();
         let prober = ProxyHttpProber::new(
             Arc::new(RwLock::new(Arc::new(config))),
             Arc::new(registry),
@@ -728,7 +725,7 @@ impl honk_outbound::proxy::PacketTransport for QueuedDnsProbe {
 #[tokio::test]
 async fn composed_udp_recovery_rechecks_its_ticket_at_queue_admission() {
     use crate::dns::forwarder::{UdpProbeSend, udp_dns_probe_exchange};
-    use honk_outbound::group::DialKey;
+    use honk_group::group::DialKey;
     use honk_outbound::proxy::{
         ChainHopFailure, DialRef, NodeFailure, PacketRejection, packet_rejection,
     };
@@ -811,7 +808,7 @@ async fn composed_udp_recovery_rechecks_its_ticket_at_queue_admission() {
                 .settle_udp(
                     true,
                     tokio::time::Instant::now() + Duration::from_secs(1),
-                    &honk_outbound::alive::ProbeCancellation::default(),
+                    &honk_group::alive::ProbeCancellation::default(),
                 )
                 .notify();
         }

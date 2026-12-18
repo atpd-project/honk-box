@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 //! Transactional Windows system routing & DNS management for Wintun.
 //!
 //! Uses `iphlpapi.dll` (`GetBestRoute`) to discover the active physical default
@@ -43,7 +45,7 @@ pub fn prefix_to_ipv4_mask(prefix: u8) -> Ipv4Addr {
 /// gateway to avoid proxy traffic looping back into Wintun.
 pub async fn collect_bypass_server_ips(cfg: &Config) -> Vec<Ipv4Addr> {
     let mut ips = BTreeSet::new();
-    for node in &cfg.nodes {
+    for node in cfg.nodes() {
         let host = if !node.host.is_empty() {
             node.host.as_str()
         } else {
@@ -442,6 +444,7 @@ mod platform {
     }
 }
 
+#[allow(unused_imports)]
 pub use platform::RouteGuard;
 
 #[cfg(test)]

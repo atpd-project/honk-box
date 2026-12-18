@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use bytes::{Buf, Bytes};
-use honk_config::inbound::InboundConfig;
+use honk_config::inbound::AnyTlsInboundConfig;
 use md5::Md5;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -72,7 +72,7 @@ impl ServerPaddingScheme {
 }
 
 pub async fn spawn(
-    cfg: InboundConfig,
+    cfg: AnyTlsInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
@@ -86,9 +86,9 @@ pub async fn spawn(
         anyhow::bail!("anytls inbound requires at least one password/user");
     }
     let padding_scheme = ServerPaddingScheme::from_lines(&cfg.padding_scheme);
-    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_inbound_config(&cfg, "anytls")?;
+    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_tls_config(cfg.tls.as_ref(), "anytls")?;
     let listener = crate::bind_tcp_listener(listen).await?;
-    let name = cfg.name.clone();
+    let name = cfg.tag.clone();
 
     Ok(tokio::spawn(async move {
         loop {
@@ -106,7 +106,7 @@ pub async fn spawn(
             let padding_scheme = padding_scheme.clone();
             let name = name.clone();
             tokio::spawn(async move {
-                let carrier: Box<dyn honk_outbound::proxy::AsyncReadWrite> = match tls_acceptor {
+                let carrier: Box<dyn honk_adapter::AsyncReadWrite> = match tls_acceptor {
                     Some(acceptor) => match acceptor.accept(stream).await {
                         Ok(Some(crate::tls::AcceptedTlsStream::Standard(s))) => Box::new(s),
                         Ok(Some(crate::tls::AcceptedTlsStream::Reality(s))) => Box::new(s),
@@ -459,13 +459,13 @@ where
     } else {
         // Non-connect UoT: each packet carries `[UoT v1 ATYP addr][u16 BE len][payload]`
         // where UoT v1 ATYP is IPv4=0x00, IPv6=0x01, Domain=0x02.
-        let mut transport_opt: Option<Arc<dyn honk_outbound::proxy::PacketTransport>> =
-            match initial_target {
-                Some(ref dst) if !matches!(dst, TargetAddr::Ip(s) if s.ip().is_unspecified() && s.port() == 0) => {
-                    Some(router.open_udp(meta, dst).await?)
-                }
-                _ => None,
-            };
+        let mut transport_opt: Option<Arc<dyn honk_adapter::PacketTransport>> = match initial_target
+        {
+            Some(ref dst) if !matches!(dst, TargetAddr::Ip(s) if s.ip().is_unspecified() && s.port() == 0) => {
+                Some(router.open_udp(meta, dst).await?)
+            }
+            _ => None,
+        };
         let mut buf = vec![0u8; 65535];
         loop {
             let dst = match read_uot_v1_addr(stream).await {
@@ -665,7 +665,7 @@ mod tests {
             &self,
             _meta: &InboundMeta,
             _target: &TargetAddr,
-        ) -> io::Result<Box<dyn honk_outbound::proxy::AsyncReadWrite>> {
+        ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
             let (client, mut server) = tokio::io::duplex(8192);
             tokio::spawn(async move {
                 let mut buf = [0u8; 1024];
@@ -685,7 +685,7 @@ mod tests {
             &self,
             _meta: &InboundMeta,
             _target: &TargetAddr,
-        ) -> io::Result<Arc<dyn honk_outbound::proxy::PacketTransport>> {
+        ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
             Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
         }
     }

@@ -182,12 +182,12 @@ fn build_offline_report(config_path: &Path) -> anyhow::Result<OfflineReport> {
         .with_context(|| format!("failed to read config {}", config_path.display()))?;
     let cfg = Config::from_json_str(&raw)
         .with_context(|| format!("failed to parse config {}", config_path.display()))?;
-    let data_dir = Path::new(&cfg.global.data_dir);
+    let data_dir = Path::new(&cfg.runtime().data_dir);
     let persisted = inspect_tailscale_state(data_dir)
         .with_context(|| format!("failed to inspect state in {}", data_dir.display()))?;
 
-    let mut instances = Vec::with_capacity(cfg.tailscales.len());
-    for ts in &cfg.tailscales {
+    let mut instances = Vec::new();
+    for ts in cfg.tailscales() {
         let state_entry = persisted.iter().find(|item| item.name == ts.name).cloned();
         instances.push(OfflineInstanceReport {
             name: ts.name.clone(),
@@ -210,7 +210,7 @@ fn build_offline_report(config_path: &Path) -> anyhow::Result<OfflineReport> {
 
     Ok(OfflineReport {
         config: config_path.display().to_string(),
-        data_dir: cfg.global.data_dir,
+        data_dir: cfg.runtime().data_dir.clone(),
         instances,
     })
 }
@@ -526,7 +526,10 @@ mod tests {
         std::fs::write(
             &cfg_path,
             serde_json::json!({
-                "global": { "data_dir": state_dir.display().to_string() },
+                "inbounds": [{
+                    "type": "ebpf",
+                    "tag": "ebpf-in"
+                }],
                 "endpoints": [{
                     "type": "tailscale",
                     "tag": "ts-work",
@@ -535,7 +538,12 @@ mod tests {
                     "hostname": "honk-work",
                     "advertise_tags": ["tag:work", "tag:exit"]
                 }],
-                "route": { "final": "direct" }
+                "route": { "final": "direct" },
+                "experimental": {
+                    "runtime": {
+                        "data_dir": state_dir.display().to_string()
+                    }
+                }
             })
             .to_string(),
         )

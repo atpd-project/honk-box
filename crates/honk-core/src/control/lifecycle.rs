@@ -123,9 +123,9 @@ impl HealthUpdates {
 impl ControlPlane {
     async fn bind_runtime_listeners(&self) -> anyhow::Result<BoundListeners> {
         let config = self.config.read().await;
-        let tproxy_port = config.global.tproxy_port;
-        let tproxy_mark = config.global.tproxy_mark;
-        let udp_nfqueue_enabled = config.global.nfqueue_enable
+        let tproxy_port = config.ebpf_inbound().tproxy_port;
+        let tproxy_mark = config.ebpf_inbound().tproxy_mark;
+        let udp_nfqueue_enabled = config.ebpf_inbound().nfqueue_enable
             && self.ebpf.read().await.observe_datapath().kind == crate::ebpf::DatapathKind::Real;
         let dns_bind_endpoint = config
             .dns
@@ -233,29 +233,32 @@ impl ControlPlane {
         let alive_set = self.alive_set.clone();
         let interval_secs = {
             let c = self.config.read().await;
-            c.global.check_interval_secs
+            c.runtime().check_interval_secs
         };
         let check_timeout = std::time::Duration::from_secs(5);
 
         {
             let c = self.config.read().await;
-            honk_outbound::tls::set_tls_mode(&c.global.tls_implementation);
-            honk_outbound::tls::set_utls_imitate(&c.global.utls_imitate);
             honk_outbound::tls::set_tls_fragment(
-                c.global.tls_fragment,
-                &c.global.tls_fragment_length,
-                &c.global.tls_fragment_interval,
+                c.runtime().tls_fragment,
+                &c.runtime().tls_fragment_length,
+                &c.runtime().tls_fragment_interval,
             );
         }
 
         // Configure HTTP-based health checks from config (Go: TcpCheckOption).
         {
             let c = self.config.read().await;
-            let check_url = c.global.tcp_check_url.first().cloned().unwrap_or_default();
-            let check_method = if c.global.tcp_check_http_method.is_empty() {
+            let check_url = c
+                .runtime()
+                .tcp_check_url
+                .first()
+                .cloned()
+                .unwrap_or_default();
+            let check_method = if c.runtime().tcp_check_http_method.is_empty() {
                 "HEAD".to_string()
             } else {
-                c.global.tcp_check_http_method.clone()
+                c.runtime().tcp_check_http_method.clone()
             };
             let service = self.dns_controller.dns_service();
             let recovery_resolver: crate::outbound::ResolveHook = Arc::new(move |host, port| {
@@ -300,7 +303,7 @@ impl ControlPlane {
         {
             let dns_raw = {
                 let c = self.config.read().await;
-                c.global.effective_udp_check_dns().to_vec()
+                c.runtime().effective_udp_check_dns().to_vec()
             };
             let quic_url = super::probers::quic_probe_url(&*self.config.read().await);
             let resolver: crate::outbound::ResolveHook = {
@@ -571,7 +574,7 @@ impl ControlPlane {
             .is_some_and(|queue| queue.sequence_ready);
         #[cfg(not(feature = "ebpf"))]
         let queue_ready = false;
-        let vpn_gate = self.config.read().await.global.vpn_server_bypass();
+        let vpn_gate = self.config.read().await.ebpf_inbound().vpn_server_bypass();
         let parsed_gate =
             vpn_gate.map_err(|(field, message)| anyhow::anyhow!("{field} {message}"))?;
         if let Some(gate) = &parsed_gate {
@@ -961,7 +964,7 @@ mod tests;
 async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -> anyhow::Result<()>
 {
     use crate::control::tests::support::{canonical_socks5, control_plane};
-    use honk_outbound::group::{ScoreSelectionContext, SelectionNetwork, SelectorNetworks, Target};
+    use honk_group::group::{ScoreSelectionContext, SelectionNetwork, SelectorNetworks, Target};
     use honk_outbound::proxy::{DialFailureScope, DialRef, dial_failure_scope};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -971,72 +974,70 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
     let near = canonical_socks5("near", "127.0.0.1", 11082, None);
     let far = canonical_socks5("far", "127.0.0.1", 11083, None);
     let spare = canonical_socks5("spare", "127.0.0.1", 11084, None);
-    let mut config = Config {
-        nodes: vec![
-            first.clone(),
-            other.clone(),
-            near.clone(),
-            far.clone(),
-            spare.clone(),
-        ],
-        groups: vec![
-            Group {
-                name: "root".into(),
-                policy: GroupPolicy::Selector,
-                nodes: vec![spare.id],
-                groups: vec!["middle".into(), "deny".into()],
-                default: Some("middle".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "middle".into(),
-                policy: GroupPolicy::Score,
-                groups: vec!["choices".into()],
-                exit: Some("far".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "choices".into(),
-                policy: GroupPolicy::URLTest,
-                nodes: vec![first.id, other.id],
-                exit: Some("near".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "deny".into(),
-                exit: Some("near".into()),
-                final_outbound: Some("block".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "via-final".into(),
-                final_outbound: Some("middle".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "first-only".into(),
-                nodes: vec![first.id],
-                exit: Some("near".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "gated".into(),
-                exit: Some("far".into()),
-                final_outbound: Some("first-only".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "fallback".into(),
-                policy: GroupPolicy::Score,
-                groups: vec!["choices".into()],
-                exit: Some("far".into()),
-                final_outbound: Some("block".into()),
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
-    config.global.nfqueue_enable = false;
+    let mut config = Config::default();
+    config.extend_nodes([
+        first.clone(),
+        other.clone(),
+        near.clone(),
+        far.clone(),
+        spare.clone(),
+    ]);
+    config.extend_groups([
+        Group {
+            name: "root".into(),
+            policy: GroupPolicy::Selector,
+            nodes: vec![spare.id],
+            groups: vec!["middle".into(), "deny".into()],
+            default: Some("middle".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "middle".into(),
+            policy: GroupPolicy::Score,
+            groups: vec!["choices".into()],
+            exit: Some("far".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "choices".into(),
+            policy: GroupPolicy::URLTest,
+            nodes: vec![first.id, other.id],
+            exit: Some("near".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "deny".into(),
+            exit: Some("near".into()),
+            final_outbound: Some("block".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "via-final".into(),
+            final_outbound: Some("middle".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "first-only".into(),
+            nodes: vec![first.id],
+            exit: Some("near".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "gated".into(),
+            exit: Some("far".into()),
+            final_outbound: Some("first-only".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "fallback".into(),
+            policy: GroupPolicy::Score,
+            groups: vec!["choices".into()],
+            exit: Some("far".into()),
+            final_outbound: Some("block".into()),
+            ..Default::default()
+        },
+    ]);
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     config.ensure_builtin_nodes();
     let cp = control_plane(config);
     for family in [IpVersion::V4, IpVersion::V6] {
@@ -1204,7 +1205,7 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
     let provider = cp.dns_controller.runtime_provider();
     let before = provider.current_generation();
     let mut successor = (**cp.config.read().await).clone();
-    successor.groups[6].name = "gated-successor".into();
+    successor.groups_mut().nth(6).unwrap().name = "gated-successor".into();
     assert!(
         cp.reload_runtime_config(successor, Default::default())
             .await
@@ -1229,8 +1230,8 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     use crate::test_support::routed_udp::{
         PASSWORD, Peer, dns_reply, front as serve_front, trojan_peer,
     };
-    use honk_outbound::alive::{ProbeCancellation, RouteHttpProber};
-    use honk_outbound::group::{DialKey, ScoreSelectionContext, SelectionNetwork};
+    use honk_group::alive::{ProbeCancellation, RouteHttpProber};
+    use honk_group::group::{DialKey, ScoreSelectionContext, SelectionNetwork};
     use honk_outbound::proxy::{ChainHopFailure, NodeFailure};
 
     let entry = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1246,24 +1247,22 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     let land_id = land.id;
     let chain_id = chain.id;
     let chain_key = DialKey::Node(chain_id);
-    let mut config = Config {
-        groups: vec![
-            Group {
-                name: "chosen".into(),
-                nodes: vec![front.id],
-                ..Default::default()
-            },
-            Group {
-                name: "unrelated".into(),
-                nodes: vec![front.id],
-                ..Default::default()
-            },
-        ],
-        nodes: vec![front, land, chain],
-        ..Default::default()
-    };
-    config.global.nfqueue_enable = false;
-    config.global.udp_check_dns = Some(vec![dns.to_string()]);
+    let mut config = Config::default();
+    config.extend_groups([
+        Group {
+            name: "chosen".into(),
+            nodes: vec![front.id],
+            ..Default::default()
+        },
+        Group {
+            name: "unrelated".into(),
+            nodes: vec![front.id],
+            ..Default::default()
+        },
+    ]);
+    config.extend_nodes([front, land, chain]);
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.runtime_mut().udp_check_dns = Some(vec![dns.to_string()]);
     config.ensure_builtin_nodes();
     let cp = control_plane(config.clone());
     let compiled = cp.active_routing_plan.read().plan.clone();
@@ -1273,8 +1272,10 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     assert!(!cp.outbound_id_map.read().contains_key(&land_id));
     let mut updates = HealthUpdates::start(&cp);
 
-    config.groups[0].nodes[0] = chain_id;
-    config.groups.swap(0, 1);
+    let mut groups = config.groups_vec();
+    groups[0].nodes[0] = chain_id;
+    groups.swap(0, 1);
+    config.set_groups(groups);
     *cp.config.write().await = Arc::new(config);
     cp.reload_group_manager().await?;
     assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));

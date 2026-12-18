@@ -244,9 +244,10 @@ async fn captured_chain_probes_use_and_close_private_physical_entry_sessions() {
     let via = Node::chain_from_nodes("via", &[&front, &land]).unwrap();
     let (front_id, via_id) = (front.id, via.id);
     let mut config = Config::default();
-    config.nodes.extend([front, land, via]);
-    config.global.tcp_check_url = vec![format!("http://{CHECK}:{}/probe", origin_addr.port())];
-    config.global.tcp_check_http_method = "GET".into();
+    config.extend_nodes([front, land, via]);
+    config.runtime_mut().tcp_check_url =
+        vec![format!("http://{CHECK}:{}/probe", origin_addr.port())];
+    config.runtime_mut().tcp_check_http_method = "GET".into();
     let (mut state, control) = state_with_control(config).await;
     let control_dns = control.dns_service().provider().unwrap();
     let old_control_dns = control_dns.current();
@@ -349,7 +350,7 @@ async fn captured_chain_probes_use_and_close_private_physical_entry_sessions() {
                     }
                     Completion::Obsolete => {
                         let mut updated = state.config.read().await.as_ref().clone();
-                        let land = updated.nodes.iter_mut().find(|node| node.id == land_id);
+                        let land = updated.nodes_mut().find(|node| node.id == land_id);
                         *land.unwrap() = replacement_land.clone();
                         assert!(
                             control
@@ -405,8 +406,7 @@ async fn captured_chain_probes_use_and_close_private_physical_entry_sessions() {
         .config
         .read()
         .await
-        .nodes
-        .iter()
+        .nodes()
         .find(|node| node.name == "via")
         .unwrap()
         .id;

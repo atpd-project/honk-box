@@ -78,24 +78,23 @@ async fn a_fetch_through_a_chain_crosses_every_hop() {
         } else {
             (vec![chain, leaf, exit], None)
         };
-        let config = Config {
-            groups: vec![Group {
-                name: "proxy".into(),
-                nodes: vec![nodes[0].id],
-                exit,
-                ..Default::default()
-            }],
-            nodes,
+        let mut config = Config::default();
+        config.push_group(Group {
+            name: "proxy".into(),
+            nodes: vec![nodes[0].id],
+            exit,
             ..Default::default()
-        };
+        });
+        config.extend_nodes(nodes);
+        let config_nodes = config.nodes_vec();
         let routing = SharedOutbounds {
             router: Arc::new(RwLock::new(Router::new(&[], "direct").unwrap())),
             group_manager: Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
-                &config.groups,
-                &config.nodes,
+                &config.groups_vec(),
+                &config_nodes,
             )))),
             runtime_registry: Arc::new(parking_lot::RwLock::new(Arc::new(
-                honk_outbound::runtime::OutboundRuntimeRegistry::build(&config.nodes).unwrap(),
+                honk_outbound::runtime::OutboundRuntimeRegistry::build(&config_nodes).unwrap(),
             ))),
             config: Arc::new(RwLock::new(Arc::new(config))),
             proxy_registry: Arc::new(ProxyRegistry::default_resolver().unwrap()),
@@ -139,7 +138,7 @@ async fn dns_and_downloads_share_current_prefix_failures_without_double_charging
     use honk_dns::forwarder::{DnsUpstreamPool, build_dns_query};
     use honk_dns::routing::DnsRouter;
     use honk_dns::upstream_pool::UpstreamPool;
-    use honk_outbound::alive::AliveDialerSet;
+    use honk_group::alive::AliveDialerSet;
     use honk_outbound::runtime::OutboundRuntimeRegistry;
 
     const REFUSED: [u8; 10] = [5, 5, 0, 1, 0, 0, 0, 0, 0, 0];
@@ -150,32 +149,32 @@ async fn dns_and_downloads_share_current_prefix_failures_without_double_charging
         let [_, good_node, exit_node] = socks5_chain(&good, &exit);
         let bad_node =
             Node::from_share_link(&format!("socks5://{}#bad", bad.local_addr().unwrap())).unwrap();
-        let mut config = Config {
-            groups: vec![Group {
-                name: "control".into(),
-                policy: GroupPolicy::Fallback,
-                nodes: vec![bad_node.id, good_node.id],
-                exit: Some(exit_node.name.clone()),
-                final_outbound: Some("block".into()),
-                ..Default::default()
-            }],
-            nodes: vec![bad_node, good_node, exit_node],
+        let mut config = Config::default();
+        config.push_group(Group {
+            name: "control".into(),
+            policy: GroupPolicy::Fallback,
+            nodes: vec![bad_node.id, good_node.id],
+            exit: Some(exit_node.name.clone()),
+            final_outbound: Some("block".into()),
             ..Default::default()
-        };
+        });
+        config.extend_nodes([bad_node, good_node, exit_node]);
         config.ensure_builtin_nodes();
         let config = Arc::new(config);
         let alive = Arc::new(AliveDialerSet::new());
+        let config_nodes = config.nodes_vec();
+        let config_groups = config.groups_vec();
         let publish = || {
             let manager = Arc::new(GroupManager::with_alive_set(
-                &config.groups,
-                &config.nodes,
+                &config_groups,
+                &config_nodes,
                 Some(Arc::clone(&alive)),
             ));
             manager.publish_route_health();
             manager
         };
         let registry = Arc::new(ProxyRegistry::default_resolver().unwrap());
-        let generation = Arc::new(OutboundRuntimeRegistry::build(&config.nodes).unwrap());
+        let generation = Arc::new(OutboundRuntimeRegistry::build(&config_nodes).unwrap());
         let routing = SharedOutbounds {
             router: Arc::new(RwLock::new(Router::new(&[], "direct").unwrap())),
             group_manager: Arc::new(parking_lot::RwLock::new(publish())),
@@ -221,11 +220,11 @@ async fn dns_and_downloads_share_current_prefix_failures_without_double_charging
             }],
             Arc::new(DnsRouter::new(&DnsRouting::default()).unwrap()),
             Some(registry),
-            config.nodes.clone(),
-            config.groups.clone(),
+            config.nodes_vec(),
+            config.groups_vec(),
         )
         .unwrap()
-        .with_group_manager_snapshot(routing.group_manager.read().clone());
+        .with_group_manager_snapshot(Arc::clone(&routing.group_manager.read()));
         dns.set_runtime_generation(generation).unwrap();
         let query = build_dns_query("control.example", 1);
         let (answer, ()) = tokio::join!(dns.query("dns", &query), async {
@@ -287,16 +286,14 @@ fn scored_routing() -> (SharedOutbounds, Arc<AtomicUsize>, [Node; 2]) {
         node.id = node.derive_id();
         node
     });
-    let config = Config {
-        groups: vec![Group {
-            name: "score".into(),
-            policy: honk_config::group::GroupPolicy::Score,
-            nodes: nodes.iter().map(|node| node.id).collect(),
-            ..Default::default()
-        }],
-        nodes: nodes.to_vec(),
+    let mut config = Config::default();
+    config.push_group(Group {
+        name: "score".into(),
+        policy: honk_config::group::GroupPolicy::Score,
+        nodes: nodes.iter().map(|node| node.id).collect(),
         ..Default::default()
-    };
+    });
+    config.extend_nodes(nodes.to_vec());
     let dials = Arc::new(AtomicUsize::new(0));
     let mut proxy_registry = ProxyRegistry::new();
     proxy_registry.register(ProtocolEntry::new(
@@ -309,8 +306,8 @@ fn scored_routing() -> (SharedOutbounds, Arc<AtomicUsize>, [Node; 2]) {
     let routing = SharedOutbounds {
         router: Arc::new(RwLock::new(Router::new(&[], "direct").unwrap())),
         group_manager: Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
-            &config.groups,
-            &config.nodes,
+            &config.groups_vec(),
+            &config.nodes_vec(),
         )))),
         config: Arc::new(RwLock::new(Arc::new(config))),
         proxy_registry: Arc::new(proxy_registry),
@@ -442,7 +439,7 @@ async fn a_refused_score_admission_leaves_no_usable_node() {
 #[test]
 fn a_failed_download_settles_as_failure_not_cancellation() {
     use crate::download_route::settlement;
-    use honk_outbound::group::ScoreOutcome;
+    use honk_group::group::ScoreOutcome;
     assert_eq!(settlement(&Err("connection_failed")), ScoreOutcome::Other);
     assert_eq!(settlement(&Err("tls_failed")), ScoreOutcome::Other);
     assert_eq!(settlement(&Err("download_timeout")), ScoreOutcome::Timeout);
@@ -522,17 +519,15 @@ async fn cached_content_keeps_working_while_the_route_cannot_carry_the_fetch() {
             .await
             .unwrap();
     assert!(
-        config
-            .nodes
-            .iter()
-            .any(|node| node.name.ends_with("cached")),
+        config.nodes().any(|node| node.name.ends_with("cached")),
         "the cache is restored at startup"
     );
     assert!(requests.lock().is_empty(), "the fetch waits for routing");
 
     let (routing, _) = routing("own");
     supervisor.route_through(routing);
-    let (merge_tx, _merges) = tokio::sync::mpsc::channel(4);
+    let (merge_tx, _merges) =
+        tokio::sync::mpsc::channel::<crate::subscription::supervisor::MergeSubscriptionCommand>(4);
     supervisor.start(merge_tx);
     let handle = supervisor.handle();
     let load = tokio::time::timeout(Duration::from_secs(5), async {

@@ -4,7 +4,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use honk_config::inbound::InboundConfig;
+use honk_config::inbound::TrojanInboundConfig;
 use sha2::{Digest as _, Sha224};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::task::JoinHandle;
@@ -17,7 +17,7 @@ const CMD_CONNECT: u8 = 0x01;
 const CMD_UDP_ASSOCIATE: u8 = 0x03;
 
 pub async fn spawn(
-    cfg: InboundConfig,
+    cfg: TrojanInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
@@ -30,12 +30,12 @@ pub async fn spawn(
     if user_hashes.is_empty() {
         anyhow::bail!("trojan inbound requires at least one password/user");
     }
-    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_inbound_config(&cfg, "trojan")?;
+    let tls_acceptor = crate::tls::ServerTlsAcceptor::from_tls_config(cfg.tls.as_ref(), "trojan")?;
     let server_transport = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
     let mux_enabled = cfg.multiplex.as_ref().is_some_and(|m| m.enabled);
 
     let listener = crate::bind_tcp_listener(listen).await?;
-    let name = cfg.name.clone();
+    let name = cfg.tag.clone();
     Ok(tokio::spawn(async move {
         loop {
             let (stream, peer) = match listener.accept().await {
@@ -52,7 +52,7 @@ pub async fn spawn(
             let user_hashes = Arc::clone(&user_hashes);
             let name = name.clone();
             tokio::spawn(async move {
-                let carrier: Box<dyn honk_outbound::proxy::AsyncReadWrite> = match tls_acceptor {
+                let carrier: Box<dyn honk_adapter::AsyncReadWrite> = match tls_acceptor {
                     Some(acceptor) => match acceptor.accept(stream).await {
                         Ok(Some(crate::tls::AcceptedTlsStream::Standard(s))) => Box::new(s),
                         Ok(Some(crate::tls::AcceptedTlsStream::Reality(s))) => Box::new(s),

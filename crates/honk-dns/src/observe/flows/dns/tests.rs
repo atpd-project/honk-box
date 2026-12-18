@@ -30,7 +30,7 @@ async fn fixture() -> (
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let address = socket.local_addr().unwrap();
     let gate = Arc::new(Semaphore::new(0));
-    let send_gate = gate.clone();
+    let send_gate = Arc::clone(&gate);
     let (calls, received) = mpsc::unbounded_channel();
     let server = tokio::spawn(async move {
         let mut wire = [0; 512];
@@ -45,17 +45,15 @@ async fn fixture() -> (
             socket.send_to(&response, peer).await.unwrap();
         }
     });
-    let mut config = DnsConfig {
-        upstream: vec![DnsUpstream {
-            name: "loopback".into(),
-            address: address.to_string(),
-            protocol: DnsProtocol::Udp,
-            tls_server_name: None,
-            outbound: None,
-            ..Default::default()
-        }],
+    let mut config = DnsConfig::default();
+    config.set_upstreams(vec![DnsUpstream {
+        name: "loopback".into(),
+        address: address.to_string(),
+        protocol: DnsProtocol::Udp,
+        tls_server_name: None,
+        outbound: None,
         ..Default::default()
-    };
+    }]);
     config.routing.request.rules = vec![
         DnsRequestRule {
             conditions: vec![DnsCond::Qtype {
@@ -74,7 +72,7 @@ async fn fixture() -> (
     ];
     config.routing.request.fallback = DnsRequestAction::Upstream("loopback".into());
     let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
-    let pool = Arc::new(UpstreamPool::new(&config.upstream, router.clone()).unwrap());
+    let pool = Arc::new(UpstreamPool::new(&config.upstreams(), Arc::clone(&router)).unwrap());
     let forwarder = Arc::new(DnsForwarder::new(
         pool,
         Arc::new(tokio::sync::Mutex::new(DnsCache::new(64))),
@@ -136,12 +134,12 @@ async fn node_subtag_selection_marks_only_executed_predicates_partial() {
     .unwrap()
     .dns;
     let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
-    let pool = Arc::new(UpstreamPool::new(&[], router.clone()).unwrap());
+    let pool = Arc::new(UpstreamPool::new(&[], Arc::clone(&router)).unwrap());
     let (compile_flow, compile_observation) = observer(&store);
     let forwarder = compile_observation.sync_scope(|| {
         Arc::new(
             DnsForwarder::new(
-                pool.clone(),
+                Arc::clone(&pool) as _,
                 Arc::new(tokio::sync::Mutex::new(DnsCache::new(8))),
                 router,
             )
@@ -168,7 +166,7 @@ async fn node_subtag_selection_marks_only_executed_predicates_partial() {
         transport: pool,
     });
     let provider = Arc::new(DnsServiceProvider::new(runtime));
-    let service = DnsService::with_provider(provider.clone());
+    let service = DnsService::with_provider(Arc::clone(&provider));
     let pinned = service.pin_name_resolution(None).unwrap();
     let hook = crate::node_host::resolver(&service);
 
@@ -243,7 +241,7 @@ async fn node_hosts_without_subtag_rules_keep_complete_evidence() {
             let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
             DnsService::with_forwarder(Arc::new(
                 DnsForwarder::new(
-                    Arc::new(UpstreamPool::new(&[], router.clone()).unwrap()),
+                    Arc::new(UpstreamPool::new(&[], Arc::clone(&router)).unwrap()),
                     Arc::new(tokio::sync::Mutex::new(DnsCache::new(8))),
                     router,
                 )
@@ -544,13 +542,13 @@ async fn suppressed_resolution_cannot_mutate_the_parent_lookup() {
 
 #[tokio::test]
 async fn selection_evidence_keeps_the_consumed_catalog_after_group_recreation() {
-    use honk_outbound::{
+    use honk_group::{
         alive::{IpVersion, ProbeDomain},
         group::{GroupManager, ScoreSelectionContext, SelectionNetwork},
     };
     let mut config = honk_config::Config::default();
     config.ensure_builtin_nodes();
-    config.groups.push(honk_config::group::Group {
+    config.push_group(honk_config::group::Group {
         name: "dns-root".into(),
         nodes: vec![
             honk_config::config::DIRECT_NODE_ID,
@@ -560,9 +558,9 @@ async fn selection_evidence_keeps_the_consumed_catalog_after_group_recreation() 
     });
     let catalog = crate::observe::catalog::Catalog::new(&config);
     let consumed = catalog.snapshot();
-    let manager = GroupManager::new(&config.groups, &config.nodes);
+    let manager = GroupManager::new(&config.groups_vec(), &config.nodes_vec());
     let mut removed = config.clone();
-    removed.groups.clear();
+    removed.retain_groups(|_| false);
     catalog.install_prepared(catalog.prepare(&removed));
     catalog.install_prepared(catalog.prepare(&config));
     assert_ne!(
@@ -579,7 +577,7 @@ async fn selection_evidence_keeps_the_consumed_catalog_after_group_recreation() 
     scope_api(
         Arc::downgrade(&api),
         scope_catalog(
-            Some(consumed.clone()),
+            Some(Arc::clone(&consumed)),
             observer.scope(async {
                 let plan = observer.sync_scope(|| {
                     manager.selection_plan_for_target_with_health_fallback(
@@ -597,7 +595,7 @@ async fn selection_evidence_keeps_the_consumed_catalog_after_group_recreation() 
                 let rows = selection_evaluated(plan.observation.as_deref());
                 assert_eq!(rows[0].group_id, consumed.groups["dns-root"]);
                 let picked = plan.entries.first().unwrap();
-                let dialed = honk_outbound::group::OwnedTarget::node(picked.node.clone());
+                let dialed = honk_group::group::OwnedTarget::node(picked.node.clone());
                 let path =
                     selection_path(&rows, &picked.selection_chain, &dialed, plan.health_family);
                 assert_eq!(
@@ -657,26 +655,24 @@ async fn tcp_wire_retry_keeps_distinct_lookup_ids_and_physical_parentage() {
             }
             (first_query, second_query)
         });
-        let mut config = DnsConfig {
-            upstream: vec![DnsUpstream {
-                name: "retry".into(),
-                address: address.to_string(),
-                protocol: DnsProtocol::Tcp,
-                tls_server_name: None,
-                outbound: None,
-                ..Default::default()
-            }],
+        let mut config = DnsConfig::default();
+        config.set_upstreams(vec![DnsUpstream {
+            name: "retry".into(),
+            address: address.to_string(),
+            protocol: DnsProtocol::Tcp,
+            tls_server_name: None,
+            outbound: None,
             ..Default::default()
-        };
+        }]);
         config.routing.request.fallback = DnsRequestAction::Upstream("retry".into());
         let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
         let pool = Arc::new(
-            UpstreamPool::new(&config.upstream, router.clone())
+            UpstreamPool::new(&config.upstreams(), Arc::clone(&router))
                 .unwrap()
                 .with_timeouts(Duration::from_secs(2), Duration::from_secs(2)),
         );
         let service = DnsService::with_forwarder(Arc::new(DnsForwarder::new(
-            pool.clone(),
+            Arc::clone(&pool) as _,
             Arc::new(tokio::sync::Mutex::new(DnsCache::new(64))),
             router,
         )));
@@ -858,15 +854,13 @@ async fn dns_proxy_hostname_and_warm_tcp_keep_query_purpose_and_lineage() {
         } else {
             Vec::new()
         };
-        let outbound_config = honk_config::Config {
-            groups: groups.clone(),
-            nodes: vec![node.clone()],
-            ..Default::default()
-        };
+        let mut outbound_config = honk_config::Config::default();
+        outbound_config.extend_groups(groups.clone());
+        outbound_config.push_node(node.clone());
         let catalogs = crate::observe::catalog::Catalog::new(&outbound_config);
         let catalog = catalogs.snapshot();
         let manager = collapsed.then(|| {
-            let manager = Arc::new(honk_outbound::group::GroupManager::new(
+            let manager = Arc::new(honk_group::group::GroupManager::new(
                 &groups,
                 std::slice::from_ref(&node),
             ));
@@ -878,33 +872,31 @@ async fn dns_proxy_hostname_and_warm_tcp_keep_query_purpose_and_lineage() {
             );
             manager
         });
-        let mut config = DnsConfig {
-            upstream: vec![DnsUpstream {
-                name: "wire".into(),
-                address: if proxied {
-                    "192.0.2.53:53".into()
+        let mut config = DnsConfig::default();
+        config.set_upstreams(vec![DnsUpstream {
+            name: "wire".into(),
+            address: if proxied {
+                "192.0.2.53:53".into()
+            } else {
+                address.to_string()
+            },
+            protocol: DnsProtocol::Tcp,
+            tls_server_name: None,
+            outbound: proxied.then(|| {
+                if collapsed {
+                    group_name.to_owned()
                 } else {
-                    address.to_string()
-                },
-                protocol: DnsProtocol::Tcp,
-                tls_server_name: None,
-                outbound: proxied.then(|| {
-                    if collapsed {
-                        group_name.to_owned()
-                    } else {
-                        node.name.clone()
-                    }
-                }),
-                ..Default::default()
-            }],
+                    node.name.clone()
+                }
+            }),
             ..Default::default()
-        };
+        }]);
         config.routing.request.fallback = DnsRequestAction::Upstream("wire".into());
         let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
         let pool = Arc::new(
             UpstreamPool::new_with_proxy(
-                &config.upstream,
-                router.clone(),
+                &config.upstreams(),
+                Arc::clone(&router),
                 Some(Arc::new(
                     honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap(),
                 )),
@@ -917,7 +909,7 @@ async fn dns_proxy_hostname_and_warm_tcp_keep_query_purpose_and_lineage() {
             pool.set_group_manager_snapshot(manager);
         }
         let service = DnsService::with_forwarder(Arc::new(DnsForwarder::new(
-            pool.clone(),
+            Arc::clone(&pool) as _,
             Arc::new(tokio::sync::Mutex::new(DnsCache::new(64))),
             router,
         )));
@@ -935,7 +927,7 @@ async fn dns_proxy_hostname_and_warm_tcp_keep_query_purpose_and_lineage() {
             let response = tokio::time::timeout(
                 Duration::from_secs(3),
                 scope_catalog(
-                    Some(catalog.clone()),
+                    Some(Arc::clone(&catalog)),
                     observation.scope(service.resolve(&query, IngressProfile::Internal)),
                 ),
             )
@@ -1072,22 +1064,20 @@ async fn truncated_udp_keeps_both_wire_lookups_and_tcp_fallback_reason() {
             stream.write_u16(answer.len() as u16).await.unwrap();
             stream.write_all(&answer).await.unwrap();
         });
-        let mut config = DnsConfig {
-            upstream: vec![DnsUpstream {
-                name: "truncated".into(),
-                address: address.to_string(),
-                protocol: DnsProtocol::Udp,
-                tls_server_name: None,
-                outbound: None,
-                ..Default::default()
-            }],
+        let mut config = DnsConfig::default();
+        config.set_upstreams(vec![DnsUpstream {
+            name: "truncated".into(),
+            address: address.to_string(),
+            protocol: DnsProtocol::Udp,
+            tls_server_name: None,
+            outbound: None,
             ..Default::default()
-        };
+        }]);
         config.routing.request.fallback = DnsRequestAction::Upstream("truncated".into());
         let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
-        let pool = Arc::new(UpstreamPool::new(&config.upstream, router.clone()).unwrap());
+        let pool = Arc::new(UpstreamPool::new(&config.upstreams(), Arc::clone(&router)).unwrap());
         let service = DnsService::with_forwarder(Arc::new(DnsForwarder::new(
-            pool.clone(),
+            Arc::clone(&pool) as _,
             Arc::new(tokio::sync::Mutex::new(DnsCache::new(64))),
             router,
         )));
@@ -1199,7 +1189,7 @@ async fn truncated_udp_keeps_both_wire_lookups_and_tcp_fallback_reason() {
 /// address of the target's own.
 #[tokio::test]
 async fn a_routed_dns_flow_reports_the_leaf_not_the_route() {
-    use honk_outbound::{
+    use honk_group::{
         alive::{IpVersion, ProbeDomain},
         group::{GroupManager, ScoreSelectionContext, SelectionNetwork, Target},
     };
@@ -1219,22 +1209,20 @@ async fn a_routed_dns_flow_reports_the_leaf_not_the_route() {
         node.id = node.derive_id();
         node
     };
-    config
-        .nodes
-        .extend([socks5("inner-exit", 1080), socks5("outer-exit", 1081)]);
-    config.groups.push(honk_config::group::Group {
+    config.extend_nodes([socks5("inner-exit", 1080), socks5("outer-exit", 1081)]);
+    config.push_group(honk_config::group::Group {
         name: "inner".into(),
         nodes: vec![honk_config::config::DIRECT_NODE_ID],
         exit: Some("inner-exit".into()),
         ..Default::default()
     });
-    config.groups.push(honk_config::group::Group {
+    config.push_group(honk_config::group::Group {
         name: "dns-root".into(),
         groups: vec!["inner".into()],
         exit: Some("outer-exit".into()),
         ..Default::default()
     });
-    let manager = GroupManager::new(&config.groups, &config.nodes);
+    let manager = GroupManager::new(&config.groups_vec(), &config.nodes_vec());
     let instance = Uuid::new_v4().to_string();
     let store = Arc::new(FlowStore::new(
         instance.clone(),
@@ -1290,8 +1278,7 @@ async fn a_routed_direct_leaf_dials_as_a_proxy_server() {
     let mut config = honk_config::Config::default();
     config.ensure_builtin_nodes();
     let direct = config
-        .nodes
-        .iter()
+        .nodes()
         .find(|node| node.id == honk_config::config::DIRECT_NODE_ID)
         .unwrap()
         .clone();

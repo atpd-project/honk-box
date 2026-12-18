@@ -34,7 +34,7 @@ impl DotPool {
     pub async fn exchange(
         self: &Arc<Self>,
         raw_query: &[u8],
-        feedback: Option<honk_outbound::group::ScoreBusinessGuard>,
+        feedback: Option<honk_group::group::ScoreBusinessGuard>,
     ) -> anyhow::Result<Vec<u8>> {
         self.exchange_routed(raw_query, feedback, None).await
     }
@@ -42,7 +42,7 @@ impl DotPool {
     pub async fn exchange_routed(
         self: &Arc<Self>,
         raw_query: &[u8],
-        feedback: Option<honk_outbound::group::ScoreBusinessGuard>,
+        feedback: Option<honk_group::group::ScoreBusinessGuard>,
         route: Option<RouteExchange<'_>>,
     ) -> anyhow::Result<Vec<u8>> {
         let routed = route.is_some();
@@ -63,7 +63,7 @@ impl DotPool {
     async fn exchange_once(
         &self,
         raw_query: &[u8],
-        reporter: Option<&honk_outbound::group::ScoreReporter>,
+        reporter: Option<&honk_group::group::ScoreReporter>,
         routed: bool,
     ) -> anyhow::Result<Vec<u8>> {
         idle_pool_exchange(
@@ -90,23 +90,30 @@ impl DotPool {
                 .as_ref()
                 .is_some_and(|proxy| proxy.route.is_none());
         let (tcp, _) = CarrierIo::capture(tcp, retain);
-        tokio::time::timeout_at(deadline, self.connector.connect(&server_name, tcp))
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!(
-                    "DoT dial and TLS handshake timed out after {:?}",
-                    self.dial.dial_timeout
-                )
-            })?
-            .map_err(|error| {
-                let route = if via_proxy { " (via proxy)" } else { "" };
-                let context = format!("DoT TLS handshake{route}: {error}");
-                if routed {
-                    error.context(context)
-                } else {
-                    anyhow::Error::msg(context)
-                }
-            })
+        tokio::time::timeout_at(
+            deadline,
+            self.connector.connect_with_error_retainer(
+                &server_name,
+                tcp,
+                honk_outbound::proxy::retain_typed_io_error,
+            ),
+        )
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "DoT dial and TLS handshake timed out after {:?}",
+                self.dial.dial_timeout
+            )
+        })?
+        .map_err(|error| {
+            let route = if via_proxy { " (via proxy)" } else { "" };
+            let context = format!("DoT TLS handshake{route}: {error}");
+            if routed {
+                error.context(context)
+            } else {
+                anyhow::Error::msg(context)
+            }
+        })
     }
 
     pub fn is_empty(&self) -> bool {

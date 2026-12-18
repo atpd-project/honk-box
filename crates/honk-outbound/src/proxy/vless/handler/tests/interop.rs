@@ -448,12 +448,13 @@ async fn official_vision_peers_switch_inner_tls_to_direct() {
         tls.skip_cert_verify = true;
         tls.sni = Some("localhost".into());
         let timeout = std::time::Duration::from_secs(5);
-        let vision = VLessHandler::new()
-            .dial(&node, target, None, timeout)
-            .await
-            .unwrap()
-            .into_vision_splice()
-            .unwrap();
+        let vision = crate::proxy::vless::VisionSplice::from_proxy_stream(
+            VLessHandler::new()
+                .dial(&node, target, None, timeout)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         let raw_ready = vision.ready_signal();
         let mut connector = SslConnector::builder(SslMethod::tls()).unwrap();
         connector.set_verify(SslVerifyMode::NONE);
@@ -503,4 +504,58 @@ async fn official_vision_peers_switch_inner_tls_to_direct() {
     }
     target_task.abort();
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires HONK_VLESS_ENCRYPTION_SERVER and an Xray VLESS Encryption server"]
+async fn xray_interop_covers_1rtt_then_0rtt() {
+    use honk_config::node::Node;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    use crate::proxy::TcpOutbound as _;
+
+    let server: std::net::SocketAddr = std::env::var("HONK_VLESS_ENCRYPTION_SERVER")
+        .expect("HONK_VLESS_ENCRYPTION_SERVER")
+        .parse()
+        .unwrap();
+    let target: std::net::SocketAddr = std::env::var("HONK_VLESS_ENCRYPTION_TARGET")
+        .expect("HONK_VLESS_ENCRYPTION_TARGET")
+        .parse()
+        .unwrap();
+    let encryption =
+        std::env::var("HONK_VLESS_ENCRYPTION_CONFIG").expect("HONK_VLESS_ENCRYPTION_CONFIG");
+    let node = Node {
+        name: "xray-vless-encryption".into(),
+        address: server.to_string(),
+        host: server.ip().to_string(),
+        port: server.port(),
+        outbound: honk_config::node::OutboundConfig::Vless(honk_config::node::VlessConfig {
+            uuid: Some("b5bc10a6-5c72-4fd0-9f62-15c2b9f8a7d3".into()),
+            encryption: Some(encryption),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let handler = crate::proxy::vless::VLessHandler::new();
+    for payload in [b"first-1rtt".as_slice(), b"second-0rtt".as_slice()] {
+        let mut stream = tokio::time::timeout(
+            Duration::from_secs(10),
+            handler.dial(&node, target, None, Duration::from_secs(3)),
+        )
+        .await
+        .expect("VLESS Encryption dial timed out")
+        .unwrap();
+        let echoed = tokio::time::timeout(Duration::from_secs(10), async {
+            stream.stream.write_all(payload).await?;
+            stream.stream.flush().await?;
+            let mut echoed = vec![0; payload.len()];
+            stream.stream.read_exact(&mut echoed).await?;
+            Ok::<_, std::io::Error>(echoed)
+        })
+        .await
+        .expect("VLESS Encryption relay timed out")
+        .unwrap();
+        assert_eq!(echoed, payload);
+    }
 }

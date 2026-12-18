@@ -19,7 +19,7 @@ use honk_config::{
     Config,
     group::{Group, GroupPolicy},
 };
-use honk_outbound::{
+use honk_group::{
     alive::{AliveDialerSet, HealthAverages, HealthObservation},
     group::{GroupManager, GroupMember, SelectionNetwork},
 };
@@ -197,7 +197,7 @@ pub(super) fn node_value(
     node_id: Uuid,
     secrets: &ListenerSecrets,
 ) -> Option<Value> {
-    let node = config.nodes.iter().find(|node| node.id == node_id)?;
+    let node = config.nodes().find(|node| node.id == node_id)?;
     let mut groups: Vec<_> = identity
         .groups
         .iter()
@@ -243,8 +243,7 @@ fn node_snapshot(
             .collect()
     });
     let mut nodes: Vec<_> = config
-        .nodes
-        .iter()
+        .nodes()
         .filter(|node| {
             filter_nodes
                 .as_ref()
@@ -506,9 +505,10 @@ pub(super) async fn groups(
     // Declaration order; a redefined group sits where its winning last definition is.
     let mut seen = HashSet::new();
     let mut names: Vec<_> = config
-        .groups
+        .outbounds
         .iter()
         .rev()
+        .filter_map(honk_config::OutboundItem::as_group)
         .map(|group| &group.name)
         .filter(|name| identity.groups.contains_key(*name) && seen.insert(*name))
         .collect();

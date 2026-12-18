@@ -1,12 +1,10 @@
 //! Frozen source-owned dictionaries; decoding never evaluates a router or reads current policy.
 
-use crate::{
-    honk_router::Router,
-    routing_matcher::{KernelTraceDisposition, KernelTraceLayout, RoutingPushPlan},
-};
+use crate::routing_matcher::{KernelTraceDisposition, KernelTraceLayout, RoutingPushPlan};
 use honk_dns::observe::flows::record::RouteInput;
 use honk_dns::observe::rules::{RuleCondition, RuleEvaluation, rule_id};
 use honk_ebpf_common::*;
+use honk_router::Router;
 use std::{
     collections::VecDeque,
     mem::size_of,
@@ -117,7 +115,7 @@ impl KernelTraceDictionary {
             (0xfc, "must_rules".into()),
             (0xfd, "control_plane_routing".into()),
         ];
-        for (index, group) in config.groups.iter().enumerate() {
+        for (index, group) in config.groups().enumerate() {
             let index = u8::try_from(index).ok()?.checked_add(2)?;
             if index >= 0xfc {
                 break;

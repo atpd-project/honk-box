@@ -20,22 +20,25 @@ fn test_config_json_parses() {
     let config = load("config.json");
     config.validate().expect("config.json invalid");
 
-    assert_eq!(config.global.lan_interface, vec!["podman0".to_string()]);
-    assert!(config.global.auto_config_kernel_parameter);
+    assert_eq!(
+        config.ebpf_inbound().lan_interface,
+        vec!["podman0".to_string()]
+    );
+    assert!(config.ebpf_inbound().auto_config_kernel_parameter);
 
     // One socks5 node plus at least one group. (config.json is a live example:
     // assert shape, not exact rule counts.)
-    assert_eq!(config.nodes.len(), 1);
-    assert_eq!(config.nodes[0].name, "iris-1");
-    assert!(!config.groups.is_empty());
-    assert_eq!(config.groups[0].name, "iris");
+    assert_eq!(config.node_count(), 1);
+    assert_eq!(config.nodes().next().unwrap().name, "iris-1");
+    assert!(config.group_count() > 0);
+    assert_eq!(config.groups().next().unwrap().name, "iris");
 
     // Routing ends in a direct fallback.
     assert!(!config.routing.rules.is_empty());
     assert_eq!(config.routing.default_outbound, "direct");
 
     // DNS section with local and remote upstreams.
-    assert_eq!(config.dns.upstream.len(), 2);
+    assert_eq!(config.dns.upstreams().len(), 2);
 
     let controller = config
         .experimental
@@ -52,11 +55,14 @@ fn test_config_min_json_parses() {
     let config = load("config.min.json");
     config.validate().expect("config.min.json invalid");
 
-    assert_eq!(config.global.lan_interface, vec!["veth0".to_string()]);
-    assert_eq!(config.nodes.len(), 1);
-    assert_eq!(config.nodes[0].name, "iris-1");
-    assert_eq!(config.groups.len(), 1);
-    assert_eq!(config.groups[0].name, "iris");
+    assert_eq!(
+        config.ebpf_inbound().lan_interface,
+        vec!["veth0".to_string()]
+    );
+    assert_eq!(config.node_count(), 1);
+    assert_eq!(config.nodes().next().unwrap().name, "iris-1");
+    assert_eq!(config.group_count(), 1);
+    assert_eq!(config.groups().next().unwrap().name, "iris");
     assert_eq!(config.routing.rules.len(), 1);
     assert_eq!(config.routing.default_outbound, "direct");
     assert!(config.experimental.cache_file.stores_selections());
@@ -120,12 +126,15 @@ fn test_pure_sing_box_schema_a_without_global_or_subscriptions() {
         }
     }"#;
     let config = Config::from_json_str(json).expect("parse pure sing-box Schema A config");
-    assert_eq!(config.global.wan_interface, vec!["eth0".to_string()]);
-    assert_eq!(config.global.lan_interface, vec!["br0".to_string()]);
-    assert!(config.global.auto_config_kernel_parameter);
-    assert!(config.global.nfqueue_enable);
-    assert_eq!(config.global.log_file, "honk-box.log");
-    assert_eq!(config.global.syslog_app_name, "honk-box");
+    assert_eq!(
+        config.ebpf_inbound().wan_interface,
+        vec!["eth0".to_string()]
+    );
+    assert_eq!(config.ebpf_inbound().lan_interface, vec!["br0".to_string()]);
+    assert!(config.ebpf_inbound().auto_config_kernel_parameter);
+    assert!(config.ebpf_inbound().nfqueue_enable);
+    assert_eq!(config.log.output, "honk-box.log");
+    assert_eq!(config.log.effective_syslog_app_name(), "honk-box");
     assert_eq!(config.subscriptions.len(), 1);
     assert_eq!(config.subscriptions[0].name, "main-sub");
     assert_eq!(config.subscriptions[0].update_interval, 43_200);

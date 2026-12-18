@@ -455,11 +455,6 @@ const TOOLS: &[ToolSpec] = &[
         schema: empty_schema,
     },
     ToolSpec {
-        name: "update_geodata",
-        description: "Trigger a geodata (geosite/geoip) update check in honk.",
-        schema: empty_schema,
-    },
-    ToolSpec {
         name: "update_config_source",
         description: "Validate and atomically replace a config source file (defaults to the primary config.json). Automatically supplies If-Match from the current revision if omitted.",
         schema: || {
@@ -659,7 +654,7 @@ const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "get_operation",
-        description: "Poll the status and result of an asynchronous honk operation (probe, provider refresh, geodata update, reload).",
+        description: "Poll the status and result of an asynchronous honk operation (probe, provider refresh, reload).",
         schema: || {
             json!({
                 "type": "object",
@@ -828,7 +823,8 @@ async fn dispatch_tool(
         "get_dns_logs" => {
             let mut path = "/api/v1/dns/log".to_owned();
             if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
-                path.push_str(&format!("?limit={}", limit.clamp(1, 500)));
+                use std::fmt::Write as _;
+                let _ = write!(path, "?limit={}", limit.clamp(1, 500));
             }
             call_internal(state, req_id, Method::GET, &path, None).await
         }
@@ -1038,9 +1034,6 @@ async fn dispatch_tool(
                 None,
             )
             .await
-        }
-        "update_geodata" => {
-            call_internal(state, req_id, Method::POST, "/api/v1/geodata/update", None).await
         }
         "update_config_source" => {
             let content = required_str(args, "content")?;
@@ -1281,7 +1274,8 @@ async fn dispatch_tool(
             };
             let mut path = format!("/api/v1/dns/cache?detail={detail}");
             if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
-                path.push_str(&format!("&limit={}", limit.clamp(1, 500)));
+                use std::fmt::Write as _;
+                let _ = write!(path, "&limit={}", limit.clamp(1, 500));
             }
             call_internal(state, req_id, Method::GET, &path, None).await
         }

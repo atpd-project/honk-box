@@ -1,6 +1,5 @@
 //! The outbound a control-plane download leaves through, chosen and dialed
-//! the way user traffic is: the external UI archive, geodata updates and
-//! subscriptions.
+//! the way user traffic is: the external UI archive and subscriptions.
 //!
 //! A configured detour forces the node or group it names. Otherwise the
 //! target follows the routing rules: `direct` and `block` are returned for the
@@ -12,8 +11,8 @@ use std::time::Duration;
 
 use honk_config::Config;
 use honk_config::types::NodeProtocol;
-use honk_outbound::alive::{IpVersion, ProbeDomain, RouteHealthRevision, RouteHealthStamp};
-use honk_outbound::group::{
+use honk_group::alive::{IpVersion, ProbeDomain, RouteHealthRevision, RouteHealthStamp};
+use honk_group::group::{
     GroupManager, OwnedTarget, ScoreAttempt, ScoreBusinessGuard, ScoreContinuation, ScoreOutcome,
     ScoreSelectionContext, ScoreTarget, SelectionNetwork, SharedGroupManager, Target,
 };
@@ -274,8 +273,7 @@ impl Outbounds<'_> {
         let group_manager = self.group_manager.read().clone();
         let (node, feedback, group, health_family, revision) = {
             let group = config
-                .groups
-                .iter()
+                .groups()
                 .any(|group| group.name == outbound)
                 .then(|| outbound.clone());
             if group.is_some() {
@@ -305,22 +303,17 @@ impl Outbounds<'_> {
                     None => (None, None, group, health_family, revision),
                 }
             } else {
-                let node = config.builtin_node(&outbound).or_else(|| {
-                    config
-                        .nodes
-                        .iter()
-                        .find(|node| node.name == outbound)
-                        .cloned()
-                });
+                let node = config
+                    .builtin_node(&outbound)
+                    .or_else(|| config.nodes().find(|node| node.name == outbound).cloned());
                 let node = match node {
                     Some(node) => node,
                     None if detour.is_some() => {
                         anyhow::bail!("{purpose}: detour outbound '{outbound}' not found");
                     }
                     None => {
-                        let is_endpoint = has_inbound_ctx
-                            && (config.endpoints.iter().any(|e| e.name == outbound)
-                                || config.tailscales.iter().any(|t| t.name == outbound));
+                        let is_endpoint =
+                            has_inbound_ctx && config.endpoints.iter().any(|e| e.tag() == outbound);
                         if !is_endpoint {
                             warn!("Outbound '{}' not found, falling back to direct", outbound);
                         }
@@ -355,7 +348,7 @@ impl Outbounds<'_> {
                         }),
                     target: node,
                     generation: self.runtime_registry.read().clone(),
-                    connect_timeout: Duration::from_millis(config.global.connect_timeout_ms),
+                    connect_timeout: Duration::from_millis(config.runtime().connect_timeout_ms),
                 }),
                 feedback,
             },
@@ -443,7 +436,7 @@ impl DownloadProxy {
                 let entry = registry
                     .find(protocol)
                     .ok_or(honk_outbound::proxy::MissingProtocolHandler(protocol))?;
-                let (runtime, guard) = honk_outbound::urltest::try_probe_runtime(
+                let (runtime, guard) = honk_group::urltest::try_probe_runtime(
                     &self.generation,
                     node,
                     honk_outbound::proxy::WarmRequirement::Session,
@@ -456,7 +449,7 @@ impl DownloadProxy {
             }
         };
         Ok(Tunnel {
-            generation: self.generation.clone(),
+            generation: std::sync::Arc::clone(&self.generation),
             via,
             connect_timeout: self.connect_timeout,
             addr,

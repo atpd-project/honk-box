@@ -54,7 +54,7 @@ impl ReceiveTraceOffsets {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn detect(data: &[u8]) -> Option<ReceiveTraceOffsets> {
     let btf = OffsetBtf::parse(data)?;
     detect_from_btf(&btf)
@@ -79,7 +79,7 @@ pub(super) fn detect_from_cursors(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn detect_from_btf(btf: &OffsetBtf<'_>) -> Option<ReceiveTraceOffsets> {
     let [sock, sock_common, sk_buff] = btf.find_structs(["sock", "sock_common", "sk_buff"]);
     detect_from_cursors(btf, sock, sock_common, sk_buff)
@@ -292,7 +292,7 @@ fn attach_kprobes(
 }
 
 impl ReceiveTrace {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn load_unattached_for_test() -> anyhow::Result<(Ebpf, Vec<u8>, Btf)> {
         crate::raise_memlock_rlimit();
         let (data, kernel_btf) = super::btf::load_kernel()?;
@@ -306,7 +306,7 @@ impl ReceiveTrace {
         Ok((bpf, data, kernel_btf))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn load_for_test() -> anyhow::Result<(Ebpf, Arc<Self>)> {
         let (mut bpf, _, kernel_btf) = Self::load_unattached_for_test()?;
         let map = bpf.take_map("RECEIVE_TRACE");
@@ -449,7 +449,7 @@ impl ReceiveTrace {
             .map_err(io::Error::other)?;
         self.registered_sockets.fetch_add(1, Ordering::Relaxed);
         Ok(ReceiveRegistration {
-            _trace: self.clone(),
+            _trace: Arc::clone(self),
             map,
             fd,
             cookie,

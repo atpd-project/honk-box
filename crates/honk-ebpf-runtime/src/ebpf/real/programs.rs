@@ -13,11 +13,11 @@ pub(super) type KernelMaps = HashMap<String, Map>;
 pub type TcProgramBatch = Vec<(TcProgram, anyhow::Result<PreparedTcProgram>)>;
 pub type TcProgramPreparation = Box<dyn FnOnce() -> TcProgramBatch + Send>;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct TcProgramPreparationFixture(pub Mutex<Option<TcProgramPreparation>>);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl std::fmt::Debug for TcProgramPreparationFixture {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -31,7 +31,7 @@ pub type ReceiveTracePreparation =
     Box<dyn FnOnce() -> Option<Arc<super::receive_trace::ReceiveTrace>> + Send>;
 
 /// Owns the original relocation FDs even when a blocking load outlives its caller.
-pub(super) struct ProgramLoader {
+pub struct ProgramLoader {
     object: Mutex<Ebpf>,
     _maps: KernelMaps,
     #[cfg(feature = "native-api")]
@@ -105,8 +105,8 @@ impl ProgramLoader {
         self.object.try_lock()
     }
 
-    #[cfg(test)]
-    pub(super) fn object(&self) -> parking_lot::MutexGuard<'_, Ebpf> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn object(&self) -> parking_lot::MutexGuard<'_, Ebpf> {
         self.object.lock()
     }
 

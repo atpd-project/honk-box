@@ -1,6 +1,6 @@
 use super::{
     DnsCond, DnsConfig, DnsRequestAction, DnsResponseAction, DnsTagMatcher, DohMethod,
-    MANAGED_DOH_HEADERS, RequestSource,
+    MANAGED_DOH_HEADERS,
 };
 use crate::diagnostic::{SettingPath, SourceRef};
 use crate::error::{DetailedConfigError, ErrorCategory};
@@ -11,7 +11,8 @@ impl DnsConfig {
         &self,
         source: &SourceRef,
     ) -> Result<(), DetailedConfigError> {
-        if let Some(fakeip) = &self.fakeip {
+        let fakeip = self.fakeip();
+        if let Some(fakeip) = fakeip {
             if fakeip.inet4_range.is_none() && fakeip.inet6_range.is_none() {
                 return Err(DetailedConfigError::new(
                     ErrorCategory::Validation,
@@ -40,12 +41,9 @@ impl DnsConfig {
                 ));
             }
         }
-        for (index, upstream) in self.upstream.iter().enumerate() {
-            if self
-                .fakeip
-                .as_ref()
-                .is_some_and(|fp| fp.tag == upstream.name)
-            {
+        let upstreams = self.upstreams();
+        for (index, upstream) in upstreams.iter().enumerate() {
+            if fakeip.is_some_and(|fp| fp.tag == upstream.name) {
                 let mut error = DetailedConfigError::new(
                     ErrorCategory::Validation,
                     "duplicate-dns-upstream",
@@ -136,7 +134,7 @@ impl DnsConfig {
                         error.diagnostic.entry_index = Some(index + 1);
                         return Err(error);
                     }
-                    if !self.upstream.iter().any(|u| u.name == member) {
+                    if !upstreams.iter().any(|u| u.name == member) {
                         let mut error = DetailedConfigError::new(
                             ErrorCategory::Validation,
                             "unknown-dns-upstream",
@@ -162,7 +160,11 @@ impl DnsConfig {
         index: Option<usize>,
         setting: impl FnOnce() -> SettingPath,
     ) -> Result<(), DetailedConfigError> {
-        if self.upstream.iter().any(|upstream| upstream.name == target) {
+        if self
+            .upstreams()
+            .iter()
+            .any(|upstream| upstream.name == target)
+        {
             return Ok(());
         }
         let mut error = DetailedConfigError::new(
@@ -181,93 +183,59 @@ impl DnsConfig {
         source: &SourceRef,
     ) -> Result<(), DetailedConfigError> {
         let routing = &self.routing;
-        match routing.request_source() {
-            RequestSource::Current => {
-                for (index, rule) in routing.request.rules.iter().enumerate() {
-                    match &rule.action {
-                        DnsRequestAction::Upstream(target) => {
-                            self.check_upstream_reference(target, source, Some(index), || {
-                                SettingPath::new("dns")
-                                    .field("routing")
-                                    .field("request")
-                                    .field("rules")
-                                    .index(index + 1)
-                                    .field("action")
-                            })?;
-                        }
-                        DnsRequestAction::FakeIp if self.fakeip.is_none() => {
-                            let mut error = DetailedConfigError::new(
-                                ErrorCategory::Validation,
-                                "unknown-dns-upstream",
-                                source.clone(),
-                                SettingPath::new("dns")
-                                    .field("routing")
-                                    .field("request")
-                                    .field("rules")
-                                    .index(index + 1)
-                                    .field("action"),
-                                "DNS routing references fakeip without a configured fakeip server",
-                            );
-                            error.diagnostic.entry_index = Some(index + 1);
-                            return Err(error);
-                        }
-                        _ => {}
-                    }
-                }
-                match &routing.request.fallback {
-                    DnsRequestAction::Upstream(target) => {
-                        self.check_upstream_reference(target, source, None, || {
-                            SettingPath::new("dns")
-                                .field("routing")
-                                .field("request")
-                                .field("fallback")
-                        })?;
-                    }
-                    DnsRequestAction::FakeIp if self.fakeip.is_none() => {
-                        return Err(DetailedConfigError::new(
-                            ErrorCategory::Validation,
-                            "unknown-dns-upstream",
-                            source.clone(),
-                            SettingPath::new("dns")
-                                .field("routing")
-                                .field("request")
-                                .field("fallback"),
-                            "DNS routing references fakeip without a configured fakeip server",
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-            RequestSource::Legacy => {
-                for (index, rule) in routing.rules.iter().enumerate() {
-                    self.check_upstream_reference(&rule.upstream, source, Some(index), || {
+        for (index, rule) in routing.request.rules.iter().enumerate() {
+            match &rule.action {
+                DnsRequestAction::Upstream(target) => {
+                    self.check_upstream_reference(target, source, Some(index), || {
                         SettingPath::new("dns")
                             .field("routing")
+                            .field("request")
                             .field("rules")
                             .index(index + 1)
-                            .field("upstream")
+                            .field("action")
                     })?;
                 }
-                self.check_upstream_reference(&routing.fallback, source, None, || {
-                    SettingPath::new("dns").field("routing").field("fallback")
-                })
-                .map_err(|mut error| {
-                    let (code, message) = match routing.fallback.as_str() {
-                        "" => (
-                            "empty-dns-fallback",
-                            "empty legacy DNS fallback has no matching upstream declaration",
-                        ),
-                        "upstream" => (
-                            "missing-dns-fallback",
-                            "legacy default fallback 'upstream' requires an upstream declaration",
-                        ),
-                        _ => return error,
-                    };
-                    error.diagnostic.code = code;
-                    error.diagnostic.message = message;
-                    error
+                DnsRequestAction::FakeIp if self.fakeip().is_none() => {
+                    let mut error = DetailedConfigError::new(
+                        ErrorCategory::Validation,
+                        "unknown-dns-upstream",
+                        source.clone(),
+                        SettingPath::new("dns")
+                            .field("routing")
+                            .field("request")
+                            .field("rules")
+                            .index(index + 1)
+                            .field("action"),
+                        "DNS routing references fakeip without a configured fakeip server",
+                    );
+                    error.diagnostic.entry_index = Some(index + 1);
+                    return Err(error);
+                }
+                _ => {}
+            }
+        }
+        match &routing.request.fallback {
+            DnsRequestAction::Upstream(target) => {
+                self.check_upstream_reference(target, source, None, || {
+                    SettingPath::new("dns")
+                        .field("routing")
+                        .field("request")
+                        .field("fallback")
                 })?;
             }
+            DnsRequestAction::FakeIp if self.fakeip().is_none() => {
+                return Err(DetailedConfigError::new(
+                    ErrorCategory::Validation,
+                    "unknown-dns-upstream",
+                    source.clone(),
+                    SettingPath::new("dns")
+                        .field("routing")
+                        .field("request")
+                        .field("fallback"),
+                    "DNS routing references fakeip without a configured fakeip server",
+                ));
+            }
+            _ => {}
         }
         for (index, rule) in routing.response.rules.iter().enumerate() {
             if let DnsResponseAction::Upstream(target) = &rule.action {
@@ -329,7 +297,7 @@ impl DnsConfig {
                 match &rule.action {
                     // Every declaration counts: the runtime keeps the last one.
                     DnsRequestAction::Upstream(name) => {
-                        self.upstream
+                        self.upstreams()
                             .iter()
                             .any(|upstream| {
                                 upstream.name == *name

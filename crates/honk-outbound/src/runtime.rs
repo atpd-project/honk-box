@@ -11,11 +11,11 @@
 //! AnyTLS, VLESS H2MUX, and VLESS Mux.Cool own node-local session pools here;
 //! QUIC protocols own their per-node client (and shared connection) here.
 
-mod admission;
+use honk_transport::admission;
 pub mod flow_observation;
 mod pooled;
 mod route;
-mod tasks;
+use honk_transport::tasks;
 pub use route::{MAX_ROUTE_RUNTIMES, RouteRuntime};
 pub use tasks::TaskOwner;
 pub use tasks::TaskScope;
@@ -27,12 +27,10 @@ mod vless;
 
 #[cfg(feature = "owned-tasks")]
 pub use admission::PinnedServers;
-pub(crate) use admission::pinned_server_address;
-pub(crate) use admission::{
-    CapturedDialAdmission, admit_physical_dial, admit_replacement_dial, capture_dial_admission,
-    capture_dial_scope, start_scoped_dial, try_capture_dial_admission,
-};
-pub use admission::{DialPermit, DialScope};
+pub use admission::{CapturedDialAdmission, DialPermit, DialScope, capture_dial_admission};
+#[cfg(test)]
+pub(crate) use admission::{admit_physical_dial, admit_replacement_dial};
+pub(crate) use admission::{capture_dial_scope, start_scoped_dial};
 #[cfg(any(feature = "rprx", test))]
 pub use vless::VlessRuntime;
 
@@ -168,6 +166,7 @@ pub trait QuicRuntimeClient: Send + Sync + 'static {
 /// slot rather than a type-indexed map. The mutex deliberately covers
 /// construction and promotion: first traffic, warm-up, and a finalized
 /// speculative transport must converge on one reusable client.
+#[cfg_attr(not(feature = "with-quic"), allow(dead_code))]
 pub struct QuicRuntime {
     state: tokio::sync::Mutex<QuicRuntimeState>,
     flow_control_profiles: Arc<crate::quic::AdaptiveFlowProfiles>,
@@ -186,6 +185,7 @@ impl std::fmt::Debug for QuicRuntime {
         f.debug_struct("QuicRuntime").finish_non_exhaustive()
     }
 }
+#[cfg_attr(not(feature = "with-quic"), allow(dead_code))]
 impl QuicRuntime {
     pub(crate) fn new(
         metrics_enabled: bool,
@@ -442,7 +442,7 @@ where
 }
 
 impl NodeRuntime {
-    pub(crate) fn matches_config(&self, node: &Node) -> bool {
+    pub fn matches_config(&self, node: &Node) -> bool {
         same_node_config(&self.node, node)
     }
 
@@ -528,12 +528,12 @@ impl NodeRuntime {
     }
 
     /// Validate a node before any one-shot runtime state is cloned or built.
-    pub(crate) fn validate_for_ephemeral(node: &Node) -> Result<(), RuntimeRegistryError> {
+    pub fn validate_for_ephemeral(node: &Node) -> Result<(), RuntimeRegistryError> {
         honk_config::node::validate_node_collection(std::slice::from_ref(node))
             .map_err(RuntimeRegistryError::Admission)
     }
 
-    pub(crate) fn validate_for_probe(&self) -> Result<(), RuntimeRegistryError> {
+    pub fn validate_for_probe(&self) -> Result<(), RuntimeRegistryError> {
         let ProtocolRuntime::Chain(chain) = &self.runtime else {
             return Self::validate_for_ephemeral(&self.node);
         };
@@ -574,13 +574,13 @@ impl NodeRuntime {
         Ok(Self::ephemeral_guarded_after_admission(node))
     }
 
-    pub(crate) fn ephemeral_guarded_after_admission(node: &Node) -> EphemeralRuntimeGuard {
+    pub fn ephemeral_guarded_after_admission(node: &Node) -> EphemeralRuntimeGuard {
         EphemeralRuntimeGuard {
             runtime: Some(Self::build_ephemeral(node)),
         }
     }
 
-    pub(crate) fn is_ephemeral(&self) -> bool {
+    pub fn is_ephemeral(&self) -> bool {
         self.ephemeral
     }
 
@@ -605,6 +605,11 @@ impl NodeRuntime {
             return owner.task_scope();
         }
         TaskScope::default()
+    }
+
+    #[cfg(feature = "owned-tasks")]
+    pub(crate) fn task_owner_arc(&self) -> Option<Arc<tasks::TaskOwner>> {
+        self.task_owner.as_ref().map(Arc::clone)
     }
 
     /// A proxy chain's hop runtimes, entry first; empty for other nodes.
@@ -698,9 +703,7 @@ impl NodeRuntime {
     }
 
     #[cfg(any(feature = "rprx", test))]
-    pub(crate) fn acquire_vless_carrier(
-        &self,
-    ) -> anyhow::Result<tokio::sync::OwnedSemaphorePermit> {
+    pub fn acquire_vless_carrier(&self) -> anyhow::Result<tokio::sync::OwnedSemaphorePermit> {
         Arc::clone(&self.vless_carriers)
             .try_acquire_owned()
             .map_err(|_| anyhow::Error::new(crate::proxy::PacketRejection::Capacity))
@@ -718,6 +721,7 @@ impl NodeRuntime {
         Ok(None)
     }
 
+    #[cfg_attr(not(feature = "with-quic"), allow(dead_code))]
     pub(crate) async fn quic_client<T, F, Fut>(&self, build: F) -> anyhow::Result<Arc<T>>
     where
         T: QuicRuntimeClient,
@@ -730,6 +734,7 @@ impl NodeRuntime {
         self.scope_tasks(runtime.client(build)).await
     }
 
+    #[cfg_attr(not(feature = "with-quic"), allow(dead_code))]
     pub(crate) fn quic_flow_control_profiles(
         &self,
     ) -> anyhow::Result<Arc<crate::quic::AdaptiveFlowProfiles>> {
@@ -945,13 +950,13 @@ impl OutboundRuntimeRegistry {
     pub fn build(nodes: &[Node]) -> Result<Self, RuntimeRegistryError> {
         Self::build_reusing(
             nodes,
-            honk_config::config::GlobalConfig::default().max_concurrent_dials,
+            honk_config::experimental::ExperimentalRuntimeConfig::default().max_concurrent_dials,
             None,
         )
         .map(|(registry, _)| registry)
     }
 
-    pub(crate) fn admitted_chain_runtime(
+    pub fn admitted_chain_runtime(
         &self,
         node: &Node,
     ) -> Result<Arc<NodeRuntime>, RuntimeRegistryError> {
@@ -1005,7 +1010,7 @@ impl OutboundRuntimeRegistry {
         Ok(self.ephemeral_guarded_after_admission(node))
     }
 
-    pub(crate) fn ephemeral_guarded_after_admission(&self, node: &Node) -> EphemeralRuntimeGuard {
+    pub fn ephemeral_guarded_after_admission(&self, node: &Node) -> EphemeralRuntimeGuard {
         EphemeralRuntimeGuard {
             runtime: Some(NodeRuntime::build_ephemeral_with_vless_carriers(
                 node,
@@ -1249,13 +1254,13 @@ impl OutboundRuntimeRegistry {
         self.get_ref(id).cloned()
     }
 
-    pub(crate) fn get_ref(&self, id: &uuid::Uuid) -> Option<&Arc<NodeRuntime>> {
+    pub fn get_ref(&self, id: &uuid::Uuid) -> Option<&Arc<NodeRuntime>> {
         self.nodes.get(id)
     }
 
     /// Chains rebuild their wrapper at every publication. Their physical owners
     /// survive only when every hop is the same runtime, in the same order.
-    pub(crate) fn retains_dial_path(&self, previous: &Self, id: &uuid::Uuid) -> bool {
+    pub fn retains_dial_path(&self, previous: &Self, id: &uuid::Uuid) -> bool {
         let (Some(current), Some(captured)) = (self.nodes.get(id), previous.nodes.get(id)) else {
             return false;
         };
@@ -1403,6 +1408,83 @@ impl OutboundRuntimeRegistry {
                 continue;
             }
             runtime.close().await;
+        }
+    }
+
+    /// Configured admission ceiling for this immutable generation.
+    pub fn dial_limit(&self) -> usize {
+        self.dial_limit
+    }
+
+    /// Acquire generation-local admission before the shared process gate so
+    /// low configured limits cannot hoard process capacity while waiting.
+    pub async fn acquire_dial_permit(&self) -> DialPermit {
+        admission::acquire_dial_permit_for_gates(&self.dial_semaphore, &self.dial_ceiling_semaphore)
+            .await
+    }
+
+    /// Pin one configured server while keeping its TLS and request authority.
+    #[cfg(feature = "owned-tasks")]
+    pub async fn scope_pinned_dials<F>(
+        &self,
+        host: &str,
+        ip: std::net::IpAddr,
+        future: F,
+    ) -> F::Output
+    where
+        F: Future,
+    {
+        self.scope_server_pins(PinnedServers::new((host, ip), None), future)
+            .await
+    }
+
+    /// Bind pre-resolved entry addresses to this operation and its session factories.
+    #[cfg(feature = "owned-tasks")]
+    pub async fn scope_server_pins<F>(&self, pins: PinnedServers, future: F) -> F::Output
+    where
+        F: Future,
+    {
+        admission::scope_server_pins_for_gates(
+            &self.dial_semaphore,
+            &self.dial_ceiling_semaphore,
+            pins,
+            future,
+        )
+        .await
+    }
+
+    /// Bind physical attempts made by `future` to this generation's gates.
+    /// Nested dispatch through the same registry keeps the existing scope.
+    pub async fn scope_dials<F>(&self, future: F) -> F::Output
+    where
+        F: Future,
+    {
+        admission::scope_dials_for_gates(&self.dial_semaphore, &self.dial_ceiling_semaphore, future)
+            .await
+    }
+
+    /// Create a logical dial scope whose start callback fires only once.
+    pub fn dial_scope<C>(&self, on_start: C) -> Arc<DialScope>
+    where
+        C: FnOnce() + Send + 'static,
+    {
+        admission::dial_scope_for_gates(
+            &self.dial_semaphore,
+            &self.dial_ceiling_semaphore,
+            on_start,
+        )
+    }
+
+    /// Rebind autonomous pooled replacement dials after this generation is
+    /// published. Reused pools must stop consulting the predecessor's gate.
+    pub fn activate_background_dial_admission(&self) {
+        for runtime in self.nodes.values() {
+            runtime.bind_dial_admission(&admission::captured_dial_admission_for_gates(
+                &self.dial_semaphore,
+                &self.dial_ceiling_semaphore,
+                #[cfg(feature = "owned-tasks")]
+                runtime.task_owner.as_ref().map(Arc::downgrade),
+            ));
         }
     }
 }

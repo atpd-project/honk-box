@@ -13,19 +13,19 @@ path = "src/lib.rs"
 
 [features]
 default = []
-ebpf = ["dep:aya", "dep:aya-obj", "dep:aya-log", "honk-router/ebpf"]
-native-api = ["honk-dns/native-api", "honk-router/native-api"]
+ebpf = ["dep:aya", "dep:aya-obj", "dep:aya-log", "dep:honk-platform", "honk-router/ebpf"]
+native-api = ["dep:uuid", "honk-dns/native-api", "honk-router/native-api"]
 dns-bench = []
 reload-bench-counters = []
-test-support = ["honk-dns/test-support"]
+test-support = ["dep:honk-platform", "honk-dns/test-support"]
 
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true
 honk-dns.workspace = true
 honk-ebpf-common.workspace = true
+honk-group = { workspace = true, default-features = false }
 honk-outbound = { workspace = true, default-features = false }
-honk-platform.workspace = true
 honk-router.workspace = true
 
 anyhow.workspace = true
@@ -40,21 +40,28 @@ socket2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+uuid = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 aya = { workspace = true, optional = true }
 aya-log = { workspace = true, optional = true }
 aya-obj = { workspace = true, optional = true }
+dashmap.workspace = true
+honk-platform = { workspace = true, optional = true }
 libc.workspace = true
 nix.workspace = true
 
 [dev-dependencies]
+honk-dns = { workspace = true, features = ["test-support"] }
 honk-router = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
+futures.workspace = true
+stats_alloc = "0.1.10"
 
 [target.'cfg(unix)'.dev-dependencies]
 aya-ebpf-bindings.workspace = true
+honk-platform.workspace = true
 
 [lints]
 workspace = true

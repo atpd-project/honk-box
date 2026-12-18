@@ -14,6 +14,7 @@ honk-adapter.workspace = true
 honk-config.workspace = true
 honk-dns.workspace = true
 honk-ebpf-common.workspace = true
+honk-group.workspace = true
 honk-outbound.workspace = true
 honk-platform.workspace = true
 honk-provider.workspace = true
@@ -59,9 +60,6 @@ tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 
-# Global jemalloc allocator lives in `crates/honk-box/src/main.rs`; `honk-core`
-# retains these feature names as no-ops for build-script compatibility.
-
 # HTTP control-plane APIs (`honk-clash-api`, `honk-native-api`, `honk-mcp`) live
 # in dedicated sibling crates above `honk-core`.
 
@@ -84,29 +82,23 @@ libsystemd.workspace = true
 webpki-root-certs.workspace = true
 
 [features]
-default = ["clash-api", "jemalloc", "native-api", "rprx", "tailscale"]
+default = ["clash-api", "native-api", "rprx", "tailscale"]
 # Enable pure-Rust Tailscale/Headscale tailnet support
-tailscale = ["honk-dns/tailscale", "honk-outbound/tailscale", "dep:honk-tailscale"]
+tailscale = ["honk-dns/tailscale", "honk-outbound/tailscale", "honk-provider/tailscale", "dep:honk-tailscale"]
 # Cross-platform userspace InboundRouter (Router + GroupManager + OutboundRuntimeRegistry)
 userspace = ["dep:honk-inbound", "dep:honk-endpoint", "honk-service/ssmapi"]
 # Enable multi-protocol proxy server inbounds (mixed, ss, vless, hysteria2)
-server = ["userspace", "honk-inbound/server-inbounds"]
+server = ["userspace", "honk-inbound/server-inbounds", "honk-provider/server"]
 # Enable built-in MCP stdio service (`service/mcp` and `mcp` CLI subcommand)
 mcp = ["dep:honk-mcp"]
 # Enable real eBPF support (requires Linux kernel 6.12+)
 ebpf = ["honk-ebpf-runtime/ebpf", "dep:honk-nfqueue", "honk-router/ebpf"]
 # Enable Clash API runtime hooks (HTTP/WS server lives in `crates/honk-clash-api`)
-clash-api = []
+clash-api = ["honk-provider/clash-api"]
 # Enable Native API observation hooks (HTTP server & embedded UI live in `crates/honk-native-api`)
-native-api = ["honk-dns/native-api", "honk-ebpf-runtime/native-api", "honk-provider/native-api", "honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
-# Compatibility alias; embedded Doona UI lives in `crates/honk-native-api` (`honk-native-api/native-ui`).
-native-ui = ["native-api"]
-# Compatibility no-op; global allocator lives in `crates/honk-box`.
-jemalloc = []
-# Compatibility no-op; global allocator lives in `crates/honk-box`.
-jemalloc-stats = ["jemalloc"]
+native-api = ["honk-dns/native-api", "honk-ebpf-runtime/native-api", "honk-provider/native-api", "honk-group/flow-observation", "honk-group/owned-tasks", "honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
 # VLESS / VMess proxy handlers (xtls-rprx-vision flow support)
-rprx = ["honk-outbound/rprx"]
+rprx = ["honk-group/rprx", "honk-outbound/rprx"]
 # Compile optional client DNS syslog auditing.
 dns-syslog = ["honk-dns/dns-syslog"]
 dns-bench = ["honk-dns/dns-bench", "honk-ebpf-runtime/dns-bench"]
@@ -119,6 +111,7 @@ test-support = ["honk-dns/test-support", "honk-ebpf-runtime/test-support", "honk
 
 [dev-dependencies]
 honk-dns = { workspace = true, features = ["test-support"] }
+honk-provider = { workspace = true, features = ["test-support"] }
 honk-router = { workspace = true, features = ["test-support"] }
 # Test utilities
 tokio = { workspace = true, features = ["test-util"] }
@@ -128,6 +121,7 @@ tempfile.workspace = true
 chrono.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
+aya.workspace = true
 aya-obj.workspace = true
 honk-clash-api.workspace = true
 honk-ebpf-runtime = { workspace = true, features = ["test-support"] }

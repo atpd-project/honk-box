@@ -8,6 +8,14 @@
 mod cli;
 #[cfg(all(unix, feature = "core"))]
 mod core_entry;
+#[cfg(all(not(all(unix, feature = "core")), any(windows, test)))]
+mod dll;
+#[cfg(not(all(unix, feature = "core")))]
+mod process;
+#[cfg(not(all(unix, feature = "core")))]
+mod route;
+#[cfg(not(all(unix, feature = "core")))]
+mod tun;
 
 /// musl's stock malloc is slow under contention, and QUIC servers allocate per
 /// packet; route Rust allocations through jemalloc when enabled on Unix.
@@ -36,11 +44,11 @@ mod userspace_entry {
     use std::path::PathBuf;
     use std::sync::Arc;
 
+    use crate::process::lookup_process_name;
+    use crate::route::collect_bypass_server_ips;
+    use crate::tun::{WindowsTunComponent, WindowsTunConfig};
     use anyhow::Context as _;
     use clap::Parser;
-    use honk_box::{
-        WindowsTunComponent, WindowsTunConfig, collect_bypass_server_ips, lookup_process_name,
-    };
     use honk_core::box_runtime::{
         BoxRuntime, EndpointComponent, HealthCheckComponent, InboundComponent,
     };
@@ -127,15 +135,14 @@ mod userspace_entry {
             || cfg
                 .inbounds
                 .iter()
-                .any(|i| i.kind == honk_config::inbound::InboundType::Tun);
+                .any(|i| i.kind() == honk_config::inbound::InboundType::Tun);
         let _iface_watch_task = if has_tun {
             let mut excluded_ifaces = Vec::new();
             if cli.tun {
                 excluded_ifaces.push(cli.tun_name.clone());
             }
             for ib in &cfg.inbounds {
-                if ib.kind == honk_config::inbound::InboundType::Tun
-                    && let Some(name) = ib.tun.as_ref().and_then(|t| t.interface_name.as_deref())
+                if let Some(name) = ib.as_tun().and_then(|t| t.interface_name.as_deref())
                     && !name.is_empty()
                 {
                     excluded_ifaces.push(name.to_owned());
@@ -167,9 +174,15 @@ mod userspace_entry {
         let router: Arc<dyn InboundRouter> = Arc::clone(&userspace) as _;
 
         let mut box_rt = BoxRuntime::from_config(&cfg)?;
-        if !cfg.inbounds.is_empty() {
+        let userspace_inbounds: Vec<_> = cfg
+            .inbounds
+            .iter()
+            .filter(|i| i.kind() != honk_config::inbound::InboundType::Ebpf)
+            .cloned()
+            .collect();
+        if !userspace_inbounds.is_empty() {
             box_rt.register_component(Arc::new(InboundComponent::new(
-                cfg.inbounds.clone(),
+                userspace_inbounds,
                 Arc::clone(&router),
             )));
         }
@@ -180,13 +193,13 @@ mod userspace_entry {
             )));
         }
         #[cfg(feature = "tailscale")]
-        if !cfg.tailscales.is_empty() {
+        if cfg.has_tailscales() {
             box_rt.register_component(Arc::new(honk_core::box_runtime::TailscaleComponent::new(
                 cfg.clone(),
                 userspace.state_db(),
             )));
         }
-        if !cfg.nodes.is_empty() {
+        if cfg.nodes().next().is_some() {
             let (check_interval, check_timeout) = userspace.check_schedule();
             box_rt.register_component(Arc::new(HealthCheckComponent::new(
                 Arc::clone(userspace.alive_set()),

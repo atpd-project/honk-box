@@ -172,11 +172,7 @@ impl Provider {
         subscription: &Subscription,
         group_id: impl Fn(&str) -> Option<String>,
     ) -> Self {
-        self.download = Some(
-            super::geodata::Route::from_detour(&subscription.download_detour)
-                .unwrap_or_default()
-                .json(group_id),
-        );
+        self.download = Some(download_route_json(&subscription.download_detour, group_id));
         self
     }
 
@@ -280,10 +276,9 @@ impl ProviderApi {
         *self.supervisor.write() = Some(supervisor);
     }
 
-    /// `create_options` gives the value an omitted field takes, so it reports
-    /// the `assets.subscription` defaults over the built-in ones.
-    pub(crate) fn capability(&self, assets: &honk_config::assets::AssetsConfig) -> Value {
-        let base = assets.subscription_base();
+    /// `create_options` gives the value an omitted field takes.
+    pub(crate) fn capability(&self) -> Value {
+        let base = Subscription::default();
         let mut create_options = json!({
             "update_interval": base.update_interval,
             "user_agent": honk_core::subscription::effective_subscription_user_agent(&base),
@@ -343,7 +338,7 @@ pub(super) async fn list(
     }
     let mut counts: HashMap<_, usize> = config.subscriptions.iter().map(|s| (s.id, 0)).collect();
     let mut inline_count = 0;
-    for node in &config.nodes {
+    for node in config.nodes() {
         if let Some(count) = node.subscription_id.and_then(|id| counts.get_mut(&id)) {
             *count += 1;
         } else if super::catalog::is_inline_node(node) {
@@ -392,8 +387,7 @@ pub(super) async fn detail(
     if provider_id == "inline" {
         let config = state.config.read().await;
         let count = config
-            .nodes
-            .iter()
+            .nodes()
             .filter(|node| super::catalog::is_inline_node(node))
             .count();
         return Ok(Json(Provider::inline(count)).into_response());
@@ -405,7 +399,7 @@ pub(super) async fn detail(
         state.observation.providers.supervisor.read().as_ref(),
         provider_id,
         Some(&state.observation.configuration),
-        |name| super::geodata::group_id(&state.observation.core.catalog, name),
+        |name| group_id(&state.observation.core.catalog, name),
     )
     .map(|value| Json(value).into_response())
     .ok_or_else(not_found)
@@ -423,8 +417,7 @@ pub(super) fn provider_value(
         .map(|s| s.observation(subscription))
         .unwrap_or_default();
     let count = config
-        .nodes
-        .iter()
+        .nodes()
         .filter(|node| node.subscription_id == Some(provider_id))
         .count();
     serde_json::to_value(
@@ -495,8 +488,7 @@ pub(super) async fn refresh(
                 .read()
                 .clone()
                 .ok_or_else(not_refreshable)?;
-            let group_id =
-                |name: &str| super::geodata::group_id(&state.observation.core.catalog, name);
+            let group_id = |name: &str| group_id(&state.observation.core.catalog, name);
             let display = Provider::observed(&subscription, ProviderLoad::default(), 0, group_id)
                 .routed(&subscription, group_id)
                 .mask_listener_secrets(&config, Some(&state.observation.configuration));
@@ -626,6 +618,28 @@ fn not_found() -> ApiError {
         "Provider was not found.",
         None,
     )
+}
+
+/// The API id of the group named `name`, while it exists.
+pub(crate) fn group_id(
+    catalog: &honk_core::observe::catalog::Catalog,
+    name: &str,
+) -> Option<String> {
+    catalog.snapshot().groups.get(name).cloned()
+}
+
+fn download_route_json(detour: &str, group_id: impl Fn(&str) -> Option<String>) -> Value {
+    use honk_core::download_route::Detour;
+    let (route, group) = if detour.is_empty() {
+        ("routing", None)
+    } else {
+        match Detour::parse(detour) {
+            Detour::Direct => ("direct", None),
+            Detour::Routing => ("routing", None),
+            Detour::Group(name) => ("group", group_id(name)),
+        }
+    };
+    json!({"route": route, "group_id": group})
 }
 
 #[cfg(test)]

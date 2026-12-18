@@ -151,8 +151,8 @@ async fn check_routed_tcp_health() {
     use honk_config::Config;
     use honk_config::node::{Group, GroupPolicy, Node, OutboundConfig};
     use honk_config::types::NodeProtocol;
-    use honk_outbound::alive::{IpVersion, ProbeDomain};
-    use honk_outbound::group::{ScoreSelectionContext, SelectionNetwork, Target};
+    use honk_group::alive::{IpVersion, ProbeDomain};
+    use honk_group::group::{ScoreSelectionContext, SelectionNetwork, Target};
     use honk_outbound::proxy::{DialFailureScope, dial_failure_scope};
     use tokio::net::TcpListener;
 
@@ -190,25 +190,23 @@ async fn check_routed_tcp_health() {
         exit: Some("exit".into()),
         ..Default::default()
     };
-    let mut config = Config {
-        nodes: vec![first, second, exit],
-        groups: vec![
-            Group {
-                name: "gated".into(),
-                final_outbound: Some("via".into()),
-                ..Default::default()
-            },
-            via("alternate", vec![first_id, second_id]),
-            Group {
-                final_outbound: Some("block".into()),
-                ..via("denied", vec![first_id])
-            },
-            via("via", vec![first_id]),
-        ],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_nodes([first, second, exit]);
+    config.extend_groups([
+        Group {
+            name: "gated".into(),
+            final_outbound: Some("via".into()),
+            ..Default::default()
+        },
+        via("alternate", vec![first_id, second_id]),
+        Group {
+            final_outbound: Some("block".into()),
+            ..via("denied", vec![first_id])
+        },
+        via("via", vec![first_id]),
+    ]);
     config.ensure_builtin_nodes();
-    config.global.dial_mode = "ip".into();
+    config.ebpf_inbound_mut().dial_mode = "ip".into();
     config.routing.default_outbound = "block".into();
     config.routing.rules = [
         ("gated", vec!["53".into(), "443".into()]),
@@ -428,8 +426,8 @@ async fn check_routed_udp_health() {
     use honk_config::Config;
     use honk_config::node::{Group, GroupPolicy, Node, OutboundConfig, TrojanConfig};
     use honk_config::types::NodeProtocol;
-    use honk_outbound::alive::{IpVersion, ProbeDomain};
-    use honk_outbound::group::{ScoreSelectionContext, SelectionNetwork, SelectorNetworks, Target};
+    use honk_group::alive::{IpVersion, ProbeDomain};
+    use honk_group::group::{ScoreSelectionContext, SelectionNetwork, SelectorNetworks, Target};
     use honk_outbound::proxy::{DialFailureScope, dial_failure_scope};
     use tokio::net::{TcpListener, UdpSocket};
 
@@ -518,15 +516,13 @@ async fn check_routed_udp_health() {
             ..Default::default()
         },
     ];
-    let mut config = Config {
-        nodes: vec![first, second, middle, land, chain],
-        groups,
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_nodes([first, second, middle, land, chain]);
+    config.extend_groups(groups);
     config.ensure_builtin_nodes();
-    config.global.dial_mode = "ip".into();
-    config.global.nfqueue_enable = false;
-    config.global.udp_check_dns = Some(vec![dns_addr.to_string()]);
+    config.ebpf_inbound_mut().dial_mode = "ip".into();
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.runtime_mut().udp_check_dns = Some(vec![dns_addr.to_string()]);
     config.routing.default_outbound = "block".into();
     config.routing.rules = [
         ("gated", vec!["53".into(), "443".into()]),
@@ -718,13 +714,13 @@ async fn check_routed_udp_health() {
     // consume the scripted peers' accepts. Every raw node is a selector pick
     // or a final here, and held nodes keep probing while idle, so the
     // exemption is cleared as well.
-    alive.sync_idle_groups(&[honk_outbound::alive::IdleGroupRegistration {
+    alive.sync_idle_groups(&[honk_group::alive::IdleGroupRegistration {
         name: "ordinary health probes".into(),
         tcp_recovery_members: raw_nodes.clone(),
         udp_recovery_members: raw_nodes.clone(),
         members: raw_nodes,
         idle_timeout: Some(WAIT),
-        kind: honk_outbound::alive::IdleGroupKind::Automatic,
+        kind: honk_group::alive::IdleGroupKind::Automatic,
     }]);
     alive.set_selected_nodes(Default::default());
     let cycle = tokio::spawn({

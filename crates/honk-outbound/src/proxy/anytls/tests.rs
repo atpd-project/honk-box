@@ -1,8 +1,10 @@
 use super::overflow::{OverflowAction, SESSION_OVERFLOW_HARD_CAP};
-use super::padding::write_padded;
+use super::padding::{PaddingInstruction, write_padded};
 use super::writer::{WRITER_BATCH_MAX_BYTES, WRITER_BATCH_MAX_FRAMES, write_batch};
 use super::*;
 use crate::session::ManagedSession as _;
+use sha2::{Digest as _, Sha256};
+use tokio::io::AsyncReadExt;
 mod overflow_runtime;
 mod overflow_state;
 mod payload_budget;
@@ -365,9 +367,7 @@ const TEST_STREAM_BURST_BYTES: usize = 2 * 1024 * 1024;
 const TEST_SESSION_BURST_BYTES: usize = 8 * 1024 * 1024;
 
 fn test_padding() -> Arc<PaddingState> {
-    Arc::new(PaddingState {
-        current: parking_lot::RwLock::new(Arc::new(PaddingScheme::parse(b"stop=0").unwrap())),
-    })
+    Arc::new(PaddingState::from_optional_scheme(Some("stop=0")).unwrap())
 }
 
 fn test_inbound_payload_budget() -> Arc<InboundPayloadBudget> {

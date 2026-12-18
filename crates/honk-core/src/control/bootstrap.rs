@@ -38,7 +38,7 @@ impl PreparedControlPlane {
         resource_budget: ResourceBudget,
     ) -> anyhow::Result<Self> {
         #[cfg(not(feature = "dns-syslog"))]
-        crate::audit::validate_config(&config.global)?;
+        crate::audit::validate_config(&config.log)?;
         config.validate_assembled()?;
         let dns_socket_budget = dns_upstream_pool.socket_budget().clone();
         anyhow::ensure!(
@@ -49,27 +49,34 @@ impl PreparedControlPlane {
             dns_socket_budget.limit() <= resource_budget.dns_sockets,
             "DNS socket admission exceeds its descriptor partition"
         );
-        honk_outbound::util::init_bypass_mark(config.global.effective_so_mark())?;
+        honk_outbound::util::init_bypass_mark(config.ebpf_inbound().effective_so_mark())?;
         let (tx, rx) = mpsc::channel(256);
         let effective_log_file = crate::resolved_log_file_path(&config, None);
 
         let alive_set = Arc::new(
-            crate::outbound::AliveDialerSet::new().with_so_mark(config.global.effective_so_mark()),
+            crate::outbound::AliveDialerSet::new()
+                .with_so_mark(config.ebpf_inbound().effective_so_mark()),
         );
-        let direct_target = direct_check_addr(&config.global.bootstrap_resolver);
+        let direct_target = direct_check_addr(config.routing.default_domain_resolver_server());
         alive_set.set_direct_check_addr(direct_target.clone());
         let mut reachable = build_outbound_id_map(&config);
         let (added, _) = alive_set.sync_registrations(health_registrations(&config, &reachable));
+        let node_count = config.node_count();
         info!(
             "Registered {}/{} nodes for health check ({} skipped: not in any group)",
             added,
-            config.nodes.len(),
-            config.nodes.len().saturating_sub(added),
+            node_count,
+            node_count.saturating_sub(added),
         );
         alive_set.sync_idle_groups(&idle_group_registrations(&config));
         alive_set.sync_group_check_urls(&group_check_url_registrations(&config));
-        let group_manager =
-            GroupManager::with_alive_set(&config.groups, &config.nodes, Some(alive_set.clone()));
+        let config_nodes = config.nodes_vec();
+        let config_groups = config.groups_vec();
+        let group_manager = GroupManager::with_alive_set(
+            &config_groups,
+            &config_nodes,
+            Some(Arc::clone(&alive_set)),
+        );
         extend_route_health_dependencies(&config, &group_manager, &mut reachable);
         let outbound_id_map = Arc::new(parking_lot::RwLock::new(reachable));
         {
@@ -82,7 +89,7 @@ impl PreparedControlPlane {
         let group_manager = group_manager.into_shared();
         {
             let group_manager = group_manager.clone();
-            let probe_interval = Duration::from_secs(config.global.check_interval_secs);
+            let probe_interval = Duration::from_secs(config.runtime().check_interval_secs);
             alive_set.set_score_feedback_factory(move |node_id, context| {
                 group_manager
                     .read()
@@ -90,10 +97,10 @@ impl PreparedControlPlane {
                     .map(|feedback| feedback.with_probe_interval(probe_interval))
             });
         }
-        let dial_limit = resource_budget.clamp_dials(config.global.max_concurrent_dials);
+        let dial_limit = resource_budget.clamp_dials(config.runtime().max_concurrent_dials);
         let (runtime_registry, _) =
             honk_outbound::runtime::OutboundRuntimeRegistry::build_reusing_with_dial_ceiling(
-                &config.nodes,
+                &config_nodes,
                 dial_limit,
                 resource_budget.transient_dials,
                 resource_budget.vless_carriers,
@@ -167,21 +174,22 @@ impl ControlPlane {
         dns_forwarder: std::sync::Arc<crate::dns::forwarder::DnsForwarder>,
     ) -> anyhow::Result<Self> {
         drop(dns_resolver);
-        let config = if config.nodes.iter().any(|node| node.chain_hops().is_some()) {
+        let config = if config.nodes().any(|node| node.chain_hops().is_some()) {
             config.assemble(honk_config::resolve_programmatic_groups)?
         } else {
             config
         };
         let dns_router = dns_forwarder.routing_snapshot();
+        let dns_upstreams = config.dns.upstreams();
         let dns_upstream_pool = Arc::new(
             crate::dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
-                &config.dns.upstream,
+                &dns_upstreams,
                 dns_router,
                 Some(Arc::clone(&proxy_registry)),
-                config.nodes.clone(),
-                config.groups.clone(),
+                config.nodes_vec(),
+                config.groups_vec(),
                 honk_outbound::bootstrap::BootstrapResolver::parse(
-                    &config.global.bootstrap_resolver,
+                    config.routing.default_domain_resolver_server(),
                 ),
                 config.dns.strategy,
             )?
@@ -267,16 +275,16 @@ impl ControlPlane {
         } = prepared;
         ebpf.validate_runtime_config(&config)?;
         let dns_socket_budget = dns_upstream_pool.socket_budget().clone();
-        let (dns_audit, dns_audit_worker) = crate::audit::DnsAuditWorker::start(&config.global)?;
+        let (dns_audit, dns_audit_worker) = crate::audit::DnsAuditWorker::start(&config)?;
         ebpf.publish_routing_plan(&initial_routing_plan, &[])
             .map_err(|error| anyhow::anyhow!("publish initial routing policy: {error:#}"))?;
-        pinned_groups.publish_route_health_with_udp(config.global.udp_check_dns.as_deref());
+        pinned_groups.publish_route_health_with_udp(config.runtime().udp_check_dns.as_deref());
         let snapshot = initial_route_connectivity(&initial_routing_plan, &pinned_groups);
         publish_group_connectivity(ebpf.as_mut(), &snapshot)?;
         let initial_generation = ebpf.routing_policy_generation();
         let ebpf_arc = Arc::new(RwLock::new(ebpf));
         let router_arc = Arc::new(RwLock::new(router));
-        let interrupt_groups = config.groups.clone();
+        let interrupt_groups = config.groups_vec();
         let config = Arc::new(config);
         let initial_routing_plan = routing_matcher::ActiveRoutingPlan::new(
             initial_routing_plan,
@@ -334,7 +342,7 @@ impl ControlPlane {
                     hook
                 };
             alive_set.set_resolver(make_hook(controller.clone()));
-            honk_outbound::urltest::set_urltest_resolver(make_hook(controller));
+            honk_group::urltest::set_urltest_resolver(make_hook(controller));
         }
 
         let control_plane = Self {
@@ -483,8 +491,7 @@ impl ControlPlane {
                 udp_pool.remove_by_node(node_id);
                 let generation = runtime_registry.read().generation();
                 let node_addr = config_for_purge.try_read().ok().and_then(|c| {
-                    c.nodes
-                        .iter()
+                    c.nodes()
                         .find(|n| n.id == node_id)
                         .map(|n| format!("{}:{}", n.host(), n.port))
                 });
@@ -516,7 +523,7 @@ impl ControlPlane {
         );
         let config = Arc::clone(&*self.config.read().await);
         let provider = self.dns_controller.runtime_provider();
-        let dictionary = crate::observe::flows::kernel::KernelTraceDictionary::prepare(
+        let dictionary = honk_ebpf_runtime::kernel::KernelTraceDictionary::prepare(
             &native.instance_id,
             provider.current_generation().get(),
             &*self.router.read().await,
@@ -538,7 +545,7 @@ impl ControlPlane {
             .attach_observer(Arc::downgrade(&native.dns));
         install_interrupt_callback(
             &self.group_manager.read(),
-            &config.groups,
+            &config.groups_vec(),
             &self.connection_tracker,
             &self.diagnostics,
             self.diagnostics.read().generation,
@@ -569,10 +576,10 @@ fn install_url_member_resolver(
                 .into_iter()
                 .map(|(member, node)| {
                     let (tag, member_id) = match member {
-                        honk_outbound::group::GroupMember::Node(member) => {
+                        honk_group::group::GroupMember::Node(member) => {
                             (member.name.clone(), Some(member.id))
                         }
-                        honk_outbound::group::GroupMember::Group(member) => (
+                        honk_group::group::GroupMember::Group(member) => (
                             member.name.clone(),
                             identity
                                 .groups
@@ -580,11 +587,11 @@ fn install_url_member_resolver(
                                 .and_then(|id| uuid::Uuid::parse_str(id).ok()),
                         ),
                     };
-                    honk_outbound::alive::UrlProbeMember {
+                    honk_group::alive::UrlProbeMember {
                         tag,
                         leaf: node.id,
                         native: group_id.zip(member_id).map(|(group_id, member_id)| {
-                            honk_outbound::alive::GroupProbeContext {
+                            honk_group::alive::GroupProbeContext {
                                 group_id,
                                 member_id,
                             }
@@ -596,7 +603,7 @@ fn install_url_member_resolver(
         manager
             .delay_test_members(group)
             .into_iter()
-            .map(|(tag, node)| honk_outbound::alive::UrlProbeMember {
+            .map(|(tag, node)| honk_group::alive::UrlProbeMember {
                 tag,
                 leaf: node.id,
                 native: None,

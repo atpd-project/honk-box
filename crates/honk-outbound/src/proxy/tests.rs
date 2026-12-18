@@ -28,6 +28,7 @@ fn registry_test_node(name: &str, protocol: NodeProtocol) -> Node {
 use super::*;
 
 /// Closes the QUIC carrier under an open UDP relay and requires both directions to report node failure.
+#[cfg(feature = "with-quic")]
 pub(super) async fn assert_udp_carrier_close_is_node_failure(
     conn: quinn::Connection,
     transport: &dyn PacketTransport,
@@ -36,19 +37,20 @@ pub(super) async fn assert_udp_carrier_close_is_node_failure(
     conn.close(quinn::VarInt::from_u32(0), b"carrier closed");
     let error = transport.send_packet(b"query").await.unwrap_err();
     assert_eq!(
-        crate::group::ScoreOutcome::from_io_error(&error),
-        crate::group::ScoreOutcome::NodeFailure
+        crate::ScoreOutcome::from_io_error(&error),
+        crate::ScoreOutcome::NodeFailure
     );
     let error = tokio::time::timeout(timeout, transport.recv_packet(&mut [0; 64]))
         .await
         .unwrap()
         .unwrap_err();
     assert_eq!(
-        crate::group::ScoreOutcome::from_io_error(&error),
-        crate::group::ScoreOutcome::NodeFailure
+        crate::ScoreOutcome::from_io_error(&error),
+        crate::ScoreOutcome::NodeFailure
     );
 }
 
+#[cfg(feature = "with-quic")]
 pub(super) async fn assert_pmtud_after_echo(
     conn: &quinn::Connection,
     mut stream: ProxyStream,
@@ -195,7 +197,7 @@ fn typed_packet_rejections_survive_io_and_anyhow_context() {
 
 #[test]
 fn failure_provenance_survives_shared_io_context_without_losing_cause() {
-    use crate::group::ScoreOutcome;
+    use crate::ScoreOutcome;
     let failure = TargetFailure(anyhow::Error::new(std::io::Error::from_raw_os_error(
         libc::ECONNREFUSED,
     )));

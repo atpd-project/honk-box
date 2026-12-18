@@ -159,10 +159,7 @@ fn ignored_sing_box_settings_warn_instead_of_dropping_silently() {
         ["ntp", "certificate", "network_namespaces"]
     );
     assert_eq!(by_code("unknown-config-field").len(), 1);
-    assert_eq!(
-        by_code("ignored-ebpf-inbound-field"),
-        ["inbounds[1].local", "inbounds[1].shared"]
-    );
+    assert_eq!(by_code("ignored-ebpf-inbound-field"), ["inbounds[1].local"]);
     assert_eq!(by_code("unknown-service-type"), ["services[1]"]);
     assert_eq!(
         by_code("ignored-action-only-rule"),
@@ -179,8 +176,10 @@ fn ignored_sing_box_settings_warn_instead_of_dropping_silently() {
 #[test]
 fn ebpf_entry_and_api_service_shadowed_by_explicit_sections_warn() {
     let input = r#"{
-        "global": { "wan_interface": ["eth0"] },
-        "inbounds": [{ "type": "ebpf", "tag": "ebpf-in", "wan_interface": ["eth1"] }],
+        "inbounds": [
+            { "type": "ebpf", "tag": "ebpf-1", "wan_interface": ["eth0"] },
+            { "type": "ebpf", "tag": "ebpf-2", "wan_interface": ["eth1"] }
+        ],
         "services": [{ "type": "api", "listen": "127.0.0.1", "listen_port": 9091 }],
         "experimental": {
             "native_api": { "enabled": true, "listen": "127.0.0.1:9080" }
@@ -189,7 +188,7 @@ fn ebpf_entry_and_api_service_shadowed_by_explicit_sections_warn() {
     let mut diagnostics = Vec::new();
     let config = Config::from_json_str_with_detailed_diagnostics(input, &mut diagnostics)
         .expect("shadowed entries still parse");
-    assert_eq!(config.global.wan_interface, ["eth0"]);
+    assert_eq!(config.ebpf_inbound().wan_interface, ["eth1"]);
     assert_eq!(config.experimental.native_api.listen, "127.0.0.1:9080");
     let codes = diagnostics.iter().map(|d| d.code).collect::<Vec<_>>();
     assert!(codes.contains(&"ignored-ebpf-inbound"), "{codes:?}");

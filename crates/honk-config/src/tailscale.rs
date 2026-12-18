@@ -263,7 +263,7 @@ mod tests {
             r#"{"endpoints":[{"type":"tailscale","tag":"ts0","auth_key":"tskey-secret"}]}"#,
         )
         .expect("parse tailscale config");
-        let shown = format!("{:?}", cfg.tailscales[0]);
+        let shown = format!("{:?}", cfg.tailscales().next().unwrap());
         assert!(!shown.contains("tskey-secret"), "{shown}");
     }
 
@@ -274,7 +274,7 @@ mod tests {
         )
         .expect("parse tailscale config");
         cfg.ensure_builtin_nodes();
-        crate::node::validate_node_collection(&cfg.nodes)
+        crate::node::validate_node_collection(&cfg.nodes_vec())
             .expect("the runtime registry admits configured tailscale instances");
     }
 
@@ -301,8 +301,9 @@ mod tests {
             }
         }"#;
         let cfg = Config::from_json_str(input).expect("parse tailscale config");
-        assert_eq!(cfg.tailscales.len(), 1);
-        let ts = &cfg.tailscales[0];
+        let tailscales: Vec<_> = cfg.tailscales().collect();
+        assert_eq!(tailscales.len(), 1);
+        let ts = tailscales[0];
         assert_eq!(ts.name, "ts-home");
         assert_eq!(ts.control_url, "https://controlplane.tailscale.com");
         assert_eq!(ts.auth_key.as_deref(), Some("tskey-auth-123"));
@@ -312,7 +313,8 @@ mod tests {
         assert_eq!(ts.detour.as_deref(), Some("direct"));
         assert_ne!(ts.id, uuid::Uuid::nil());
 
-        let up = cfg.dns.upstream.iter().find(|u| u.name == "ts").unwrap();
+        let upstreams = cfg.dns.upstreams();
+        let up = upstreams.iter().find(|u| u.name == "ts").unwrap();
         assert_eq!(up.protocol, DnsProtocol::Tailscale);
         assert_eq!(up.address, "ts-home");
     }
@@ -348,7 +350,7 @@ mod tests {
         }"#;
         let cfg = Config::from_json_str(input).unwrap();
         cfg.validate().unwrap();
-        let ts = &cfg.tailscales[0];
+        let ts = cfg.tailscales().next().unwrap();
         assert_eq!(ts.exit_node.as_deref(), Some("exit-jp"));
         assert_eq!(
             ts.advertise_routes,
@@ -405,7 +407,7 @@ mod tests {
         let cfg = Config::from_json_str(input).unwrap();
         cfg.validate().unwrap();
         assert_eq!(
-            cfg.tailscales[0].advertise_tags,
+            cfg.tailscales().next().unwrap().advertise_tags,
             vec!["tag:router".to_owned(), "tag:exit-jp".to_owned()]
         );
 
@@ -426,7 +428,8 @@ mod tests {
             r#"{"endpoints":[{"type":"tailscale","tag":"ts0"},{"type":"tailscale","tag":"ts1"}]}"#,
         )
         .expect("parse json config");
-        let [ts0, ts1] = &cfg.tailscales[..] else {
+        let tailscales: Vec<_> = cfg.tailscales().collect();
+        let [ts0, ts1] = tailscales.as_slice() else {
             panic!("two instances");
         };
         assert_eq!(ts0.id, ts0.derived_id());
@@ -434,7 +437,7 @@ mod tests {
         assert_ne!(ts0.id, ts1.id);
         cfg.ensure_builtin_nodes();
         cfg.validate().expect("derived instances validate");
-        crate::node::validate_node_collection(&cfg.nodes)
+        crate::node::validate_node_collection(&cfg.nodes_vec())
             .expect("the runtime registry admits structured tailscale instances");
     }
 }

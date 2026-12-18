@@ -8,7 +8,7 @@
 //!
 //! Subcommands:
 //! `run`, `check`, `format`, `merge`, `version`, `schema`,
-//! `rule-set`, `generate`, `geoip`, `geosite`, `api`, `tools`.
+//! `rule-set`, `generate`, `api`, `tools`.
 
 mod api;
 mod generate;
@@ -38,8 +38,7 @@ struct GlobalOpts {
 }
 
 const KNOWN_SUBCOMMANDS: &[&str] = &[
-    "run", "check", "format", "merge", "version", "schema", "rule-set", "generate", "geoip",
-    "geosite", "api", "tools",
+    "run", "check", "format", "merge", "version", "schema", "rule-set", "generate", "api", "tools",
 ];
 
 pub fn dispatch_from_env() -> Dispatch {
@@ -135,8 +134,6 @@ fn dispatch_args(args: &[String]) -> Dispatch {
             Dispatch::Handled(Ok(()))
         }
         Some("rule-set") => Dispatch::Handled(rule_set::run_rule_set(&rest)),
-        Some("geoip") => Dispatch::Handled(rule_set::run_geoip(&rest)),
-        Some("geosite") => Dispatch::Handled(rule_set::run_geosite(&rest)),
         Some("generate") => Dispatch::Handled(generate::run(&rest)),
         Some("api") => Dispatch::Handled(api::run_api(&rest)),
         Some("tools") => Dispatch::Handled(api::run_tools(&rest)),
@@ -295,15 +292,23 @@ fn deep_merge(dst: &mut serde_json::Value, src: serde_json::Value) {
 fn cmd_check(global: &GlobalOpts) -> Result<()> {
     let merged = merge_config_sources(&global.config_paths, &global.config_dirs)?;
     let text = serde_json::to_string(&merged)?;
-    // `check` runs before tracing is initialized, so parse diagnostics
-    // (ignored settings, legacy keys) are printed here instead of logged.
+    // Single strict pass: fail closed on legacy dae sections and unknown keys,
+    // then parse and validate once. `check` runs before tracing is initialized,
+    // so non-terminal parse diagnostics are printed here instead of logged.
     let mut diagnostics = Vec::new();
-    let parsed = Config::from_json_str_with_detailed_diagnostics(&text, &mut diagnostics);
+    let parsed = Config::check_sing_box_strict_with_diagnostics(&text, &mut diagnostics);
     for line in format_check_diagnostics(&diagnostics) {
         eprintln!("{line}");
     }
-    let config = parsed.map_err(|e| anyhow::anyhow!("{}", e.into_legacy()))?;
-    config.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
+    let config = parsed.map_err(|e| {
+        // The operator's own keys are safe to echo in the local CLI.
+        let unknown = honk_config::config::unknown_sing_box_keys(&merged);
+        if unknown.is_empty() {
+            anyhow::anyhow!("{}", e.into_legacy())
+        } else {
+            anyhow::anyhow!("{} (keys: {})", e.into_legacy(), unknown.join(", "))
+        }
+    })?;
 
     // Dry-run outbound reference check (sing-box `check` parity).
     let is_valid_outbound = |name: &str| {
@@ -312,10 +317,9 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
             || trimmed.eq_ignore_ascii_case("direct")
             || trimmed.eq_ignore_ascii_case("must_direct")
             || trimmed.eq_ignore_ascii_case("block")
-            || config.nodes.iter().any(|n| n.name == trimmed)
-            || config.groups.iter().any(|g| g.name == trimmed)
-            || config.endpoints.iter().any(|e| e.name == trimmed)
-            || config.tailscales.iter().any(|t| t.name == trimmed)
+            || config.nodes().any(|n| n.name == trimmed)
+            || config.groups().any(|g| g.name == trimmed)
+            || config.endpoints.iter().any(|e| e.tag() == trimmed)
     };
     for (idx, rule) in config.routing.rules.iter().enumerate() {
         if !is_valid_outbound(rule.outbound.as_str()) {
@@ -342,8 +346,8 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
     println!(
         "OK: {} inbound(s), {} outbound node(s), {} group(s), {} endpoint(s), {} route rule(s), {} rule_set(s)",
         config.inbounds.len(),
-        config.nodes.len(),
-        config.groups.len(),
+        config.node_count(),
+        config.group_count(),
         config.endpoints.len(),
         config.routing.rules.len(),
         config.routing.rule_set.len()
@@ -499,26 +503,28 @@ mod tests {
         .unwrap();
         let merged = merge_config_sources(&[], std::slice::from_ref(&dir)).unwrap();
         let cfg = Config::from_json_str(&serde_json::to_string(&merged).unwrap()).unwrap();
-        assert_eq!(cfg.global.log_level, "debug");
-        assert_eq!(cfg.nodes.len(), 1);
+        assert_eq!(cfg.log.effective_level(), "debug");
+        assert_eq!(cfg.node_count(), 1);
         assert_eq!(cfg.routing.rules.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn check_diagnostics_format_warnings_and_skip_terminal() {
-        let mut diagnostics = Vec::new();
-        Config::from_json_str_with_detailed_diagnostics(
-            r#"{"experimental":{"cache_file":{"enabled":true,"path":"cache.db"}}}"#,
-            &mut diagnostics,
-        )
-        .unwrap();
-        let lines = format_check_diagnostics(&diagnostics);
+        let sources = honk_config::diagnostic::DiagnosticSources::new(None);
+        let warning = honk_config::diagnostic::DetailedDiagnostic::warning(
+            "sample-warning",
+            sources.root(),
+            honk_config::diagnostic::SettingPath::new("experimental").field("runtime"),
+            honk_config::diagnostic::SafeValue::Empty,
+            "sample warning message",
+        );
+        let lines = format_check_diagnostics(std::slice::from_ref(&warning));
         assert_eq!(lines.len(), 1);
-        assert!(lines[0].starts_with("warning [legacy-cache-file] "));
-        assert!(lines[0].contains("experimental.cache_file.path"));
+        assert!(lines[0].starts_with("warning [sample-warning] "));
+        assert!(lines[0].contains("experimental.runtime"));
 
-        let mut terminal = diagnostics[0].clone();
+        let mut terminal = warning;
         terminal.terminal = true;
         assert!(format_check_diagnostics(&[terminal]).is_empty());
     }

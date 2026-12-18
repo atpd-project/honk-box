@@ -54,7 +54,7 @@ async fn native_udp_terminal_evidence_survives_retirement_and_tuple_reuse() {
         let mut endpoint = UdpEndpoint::new(transport, dst, TEST_NODE_ID);
         endpoint.native.set_flow(Some(flow), &pool, None);
         let endpoint = Arc::new(endpoint);
-        let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+        let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
         let death_called = Arc::new(AtomicBool::new(false));
         if reason == "transport_error" {
             let callback_pool = Arc::clone(&pool);
@@ -66,8 +66,8 @@ async fn native_udp_terminal_evidence_survives_retirement_and_tuple_reuse() {
             for _ in 0..49 {
                 alive.report_unavailable_traffic(
                     TEST_NODE_ID,
-                    honk_outbound::alive::ProbeDomain::DataUdp,
-                    honk_outbound::alive::IpVersion::V4,
+                    honk_group::alive::ProbeDomain::DataUdp,
+                    honk_group::alive::IpVersion::V4,
                 );
             }
         }
@@ -195,25 +195,19 @@ async fn assert_native_udp_builtin_plan(selector_block: bool) {
     let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let client_addr = client.local_addr().unwrap();
     let mut config = honk_config::Config::default();
-    config.global.nfqueue_enable = false;
-    config.global.store_subscribe = false;
-    config.global.dial_mode = "domain+".into();
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.runtime_mut().store_subscribe = false;
+    config.ebpf_inbound_mut().dial_mode = "domain+".into();
     config.experimental.native_api.enabled = true;
     config.experimental.native_api.allow_anonymous_loopback = true;
     config.ensure_builtin_nodes();
-    let block = config
-        .nodes
-        .iter()
-        .find(|node| node.name == "block")
-        .unwrap()
-        .id;
+    let block = config.nodes().find(|node| node.name == "block").unwrap().id;
     let direct = config
-        .nodes
-        .iter()
+        .nodes()
         .find(|node| node.name == "direct")
         .unwrap()
         .id;
-    config.groups.push(honk_config::group::Group {
+    config.push_group(honk_config::group::Group {
         name: "cold".into(),
         policy: if selector_block {
             honk_config::group::GroupPolicy::Selector
@@ -442,7 +436,7 @@ async fn native_udp_received_reply_survives_client_send_failure_until_cleanup() 
             Arc::clone(&endpoint),
             lease.take_queue_receiver().unwrap(),
             test_reply_socket().await,
-            Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+            Arc::new(honk_group::alive::AliveDialerSet::new()),
             Arc::clone(&stats),
             stats.outbound_tracker("loopback", crate::stats::OutboundKind::Node),
         );
@@ -528,9 +522,9 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
         let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let client_addr = client.local_addr().unwrap();
         let mut config = honk_config::Config::default();
-        config.global.nfqueue_enable = false;
-        config.global.store_subscribe = false;
-        config.global.dial_mode = "ip".into();
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        config.runtime_mut().store_subscribe = false;
+        config.ebpf_inbound_mut().dial_mode = "ip".into();
         config.routing.default_outbound = "direct".into();
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.allow_anonymous_loopback = true;
@@ -567,7 +561,7 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
         let mut backend = MockEbpfBackend::new();
         backend.publish_routing_plan(&plan, &[]).unwrap();
         backend.bind_kernel_trace_dictionary(
-            crate::observe::flows::kernel::KernelTraceDictionary::prepare(
+            honk_ebpf_runtime::kernel::KernelTraceDictionary::prepare(
                 &core.instance_id,
                 17,
                 &router,
@@ -597,7 +591,7 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
         witness.output.input.dscp = 8;
         witness.output.outcomes[0] = ROUTE_TRACE_MATCHED;
         let first_id = backend.capture_route_witness(witness);
-        let reference = crate::observe::flows::kernel::KernelRouteReference {
+        let reference = honk_ebpf_runtime::kernel::KernelRouteReference {
             trace_id: first_id,
             decision_token: 0,
             routing_generation: descriptor.generation,
@@ -609,7 +603,7 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
             backend
                 .capture_kernel_route(
                     &tuples,
-                    crate::observe::flows::kernel::KernelRouteReference {
+                    honk_ebpf_runtime::kernel::KernelRouteReference {
                         effective_outbound: OutboundIndex::Block as u8,
                         ..reference
                     },

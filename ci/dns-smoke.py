@@ -380,21 +380,16 @@ def _udp_exchange(port: int, query: bytes) -> bytes:
 def _write_config(path: Path, dns_port: int, tproxy_port: int, upstream_port: int) -> None:
     payload = {
         "log": {"level": "info"},
-        "global": {
-            "data_dir": str(path.parent / "state"),
-            "tproxy_port": tproxy_port,
-            "tproxy_port_protect": False,
-            "disable_waiting_network": True,
-            "auto_config_kernel_parameter": False,
-            "nfqueue_enable": False,
-            "store_subscribe": False,
-            "tcp_check_url": [f"http://127.0.0.1:{upstream_port}"],
-            "udp_check_dns": [f"127.0.0.1:{upstream_port}"],
-            "fallback_resolver": f"127.0.0.1:{upstream_port}",
-            "check_interval_secs": 86400,
-            "preconnect_node_count": 0,
-            "udp_warm_node_count": 0,
-        },
+        "inbounds": [
+            {
+                "type": "ebpf",
+                "tag": "ebpf-in",
+                "tproxy_port": tproxy_port,
+                "disable_waiting_network": True,
+                "auto_config_kernel_parameter": False,
+                "nfqueue_enable": False,
+            }
+        ],
         "dns": {
             "bind": f"tcp+udp://127.0.0.1:{dns_port}",
             "cache": {"enabled": False},
@@ -411,6 +406,18 @@ def _write_config(path: Path, dns_port: int, tproxy_port: int, upstream_port: in
         "outbounds": [{"type": "direct", "tag": "direct"}],
         "route": {
             "final": "direct",
+        },
+        "experimental": {
+            "runtime": {
+                "data_dir": str(path.parent / "state"),
+                "store_subscribe": False,
+                "tcp_check_url": [f"http://127.0.0.1:{upstream_port}"],
+                "udp_check_dns": [f"127.0.0.1:{upstream_port}"],
+                "fallback_resolver": f"127.0.0.1:{upstream_port}",
+                "check_interval_secs": 86400,
+                "preconnect_node_count": 0,
+                "udp_warm_node_count": 0,
+            }
         },
     }
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")

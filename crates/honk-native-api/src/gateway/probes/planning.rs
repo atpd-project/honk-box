@@ -105,7 +105,7 @@ pub(super) async fn capture(state: &NativeState, request: ProbeRequest) -> Resul
     let dns = state
         .dns
         .pin_name_resolution(honk_outbound::bootstrap::BootstrapResolver::parse(
-            &config.global.bootstrap_resolver,
+            config.routing.default_domain_resolver_server(),
         ))
         .map_err(|_| state.require_running().err().unwrap_or_else(unavailable))?;
     let result = plan(state, request, config, manager, registry, identity, dns);
@@ -174,8 +174,7 @@ fn plan(
         };
         vec![GroupMember::Node(
             config
-                .nodes
-                .iter()
+                .nodes()
                 .find(|node| node.id.to_string() == *node_id)
                 .ok_or_else(not_found)?,
         )]
@@ -295,12 +294,12 @@ fn plan(
                 .as_ref()
                 .and_then(|name| manager.group(name))
                 .and_then(|group| group.check_url.as_deref())
-                .or_else(|| config.global.tcp_check_url.first().map(String::as_str))
+                .or_else(|| config.runtime().tcp_check_url.first().map(String::as_str))
                 .ok_or_else(|| configured("No HTTP check URL is configured", &URLS))?;
-            let method = &config.global.tcp_check_http_method;
+            let method = &config.runtime().tcp_check_http_method;
             let http =
-                honk_outbound::urltest::health_http_probe_request(url, method).map_err(|_| {
-                    if honk_outbound::urltest::probe_method(method).is_err() {
+                honk_group::urltest::health_http_probe_request(url, method).map_err(|_| {
+                    if honk_group::urltest::probe_method(method).is_err() {
                         configured(
                             "The configured HTTP check method is not usable",
                             &["tcp_check_http_method"],
@@ -333,7 +332,7 @@ fn plan(
                 )
             };
             match honk_config::check::select_dns_check_target(
-                config.global.effective_udp_check_dns(),
+                config.runtime().effective_udp_check_dns(),
             )
             .map_err(|_| dns_check_target())?
             .ok_or_else(dns_check_target)?

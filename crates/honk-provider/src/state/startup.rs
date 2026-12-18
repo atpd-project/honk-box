@@ -21,7 +21,7 @@ fn state_db_requirement(db_store: bool, config: &Config) -> (bool, bool) {
     let strict = db_store || config.experimental.native_api.password_auth;
     let needed = !db_store
         && (config.experimental.cache_file.stores_selections()
-            || config.global.store_subscribe
+            || config.runtime().store_subscribe
             || config.experimental.native_api.enabled
             || config.experimental.native_api.password_auth);
     (strict, needed)
@@ -55,7 +55,7 @@ fn open_state_db_inner(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn open_state_db(
     db_store: bool,
     config: &Config,
@@ -163,9 +163,9 @@ impl DeferredClaimSpec {
                 cache: experimental.cache_file.stores_selections(),
                 dns: experimental.cache_file.stores_dns(),
                 clash: clash_owner_active(config),
-                subscriptions: config.global.store_subscribe,
+                subscriptions: config.runtime().store_subscribe,
             },
-            store_subscribe: config.global.store_subscribe,
+            store_subscribe: config.runtime().store_subscribe,
             subscriptions: config.subscriptions.clone(),
         }
     }
@@ -235,36 +235,5 @@ pub fn claim_state_with_spec(
     ClaimedState {
         state_db,
         subscriptions,
-    }
-}
-
-#[cfg(test)]
-mod state_claim_tests {
-    use std::path::PathBuf;
-
-    use clap::Parser as _;
-
-    fn legacy_store(
-        root: &std::path::Path,
-        subscriptions: &[&honk_config::subscription::Subscription],
-    ) {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        if !root.exists() {
-            std::fs::create_dir(root).unwrap();
-            std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        for sub in subscriptions {
-            let path = root.join(crate::subscription::SubscriptionStore::key(sub));
-            std::fs::write(&path, format!("socks5://127.0.0.1:1080#{}", sub.url)).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
-    }
-
-    fn subscription(name: &str) -> honk_config::subscription::Subscription {
-        honk_config::subscription::Subscription {
-            url: format!("https://example.invalid/{name}"),
-            ..Default::default()
-        }
     }
 }

@@ -25,6 +25,7 @@ ebpf = ["honk-core/ebpf"]
 honk-adapter.workspace = true
 honk-config.workspace = true
 honk-core = { workspace = true, default-features = false, features = ["userspace"] }
+honk-group.workspace = true
 honk-outbound.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
@@ -68,6 +69,8 @@ brotli = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 
 [dev-dependencies]
+honk-core = { workspace = true, features = ["test-support"] }
+h2.workspace = true
 tower.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]

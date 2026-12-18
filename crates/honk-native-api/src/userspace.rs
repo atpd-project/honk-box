@@ -17,7 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use honk_adapter::{Lifecycle, StartStage};
 use honk_config::Config;
-use honk_outbound::group::{SelectionNetwork, SelectorNetworks};
+use honk_group::group::{SelectionNetwork, SelectorNetworks};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_http::cors::CorsLayer;
@@ -42,7 +42,7 @@ pub struct UserspaceNativeApiComponent {
 impl UserspaceNativeApiComponent {
     pub fn from_config(cfg: &Config, userspace: Arc<UserspaceRouter>) -> Option<Self> {
         let native = &cfg.experimental.native_api;
-        let mcp = cfg.mcp.as_ref().filter(|m| m.enabled);
+        let mcp = cfg.mcp().filter(|m| m.enabled);
         if !native.enabled && mcp.is_none() {
             return None;
         }

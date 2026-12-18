@@ -385,10 +385,10 @@ async fn restart_only_change_is_refused_before_writing() {
     let before = fixture.get(CONFIG).await;
     let main = source(&before, &fixture.originals["main.json"]);
     let before_disk = disk(fixture.directory.path());
-    let candidate = fixture.originals["main.json"].replace(
-        "\"nfqueue_enable\": false",
-        "\"nfqueue_enable\": true,\n    \"log_level\": \"debug\"",
-    );
+    let mut candidate_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
+    candidate_val["inbounds"][0]["nfqueue_enable"] = json!(true);
+    candidate_val["log"] = json!({"level": "debug"});
+    let candidate = serde_json::to_string_pretty(&candidate_val).unwrap();
     let failure = error(
         fixture.replace(main, &candidate).send().await.unwrap(),
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -434,9 +434,9 @@ async fn nfqueue_disabled_at_startup_is_written_and_stays_disabled() {
         let mut candidate_val: Value =
             serde_json::from_str(&fixture.originals["main.json"]).unwrap();
         match nfqueue_enable {
-            Some(flag) => candidate_val["global"]["nfqueue_enable"] = json!(flag),
+            Some(flag) => candidate_val["inbounds"][0]["nfqueue_enable"] = json!(flag),
             None => {
-                candidate_val["global"]
+                candidate_val["inbounds"][0]
                     .as_object_mut()
                     .unwrap()
                     .remove("nfqueue_enable");
@@ -453,7 +453,7 @@ async fn nfqueue_disabled_at_startup_is_written_and_stays_disabled() {
         assert_eq!(source(&written, &candidate)["content"], candidate);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), candidate);
         let active = fixture.active.read().await.clone();
-        assert!(!active.global.nfqueue_enable);
+        assert!(!active.ebpf_inbound().nfqueue_enable);
         assert_eq!(active.routing.default_outbound, "block");
         if nfqueue_enable.is_none() {
             assert_eq!(written["generation_id"], before["generation_id"]);
@@ -465,7 +465,7 @@ async fn nfqueue_disabled_at_startup_is_written_and_stays_disabled() {
                 written["generation_id"]
             );
             let active = fixture.active.read().await.clone();
-            assert!(!active.global.nfqueue_enable);
+            assert!(!active.ebpf_inbound().nfqueue_enable);
             assert_eq!(active.routing.default_outbound, "block");
         }
     }
@@ -962,9 +962,9 @@ async fn removed_destination_settings_survive_export_reload_and_sighup() {
             "editable.json",
             serde_json::to_string_pretty(&json!({
                 "experimental": {
-                    "native_api": {
-                        "probe_allowed_cidrs": ["PRIVATE"],
-                        "probe_allowed_ports": [0, 65536, "invalid"]
+                    "cache_file": {
+                        "path": "PRIVATE/cache.db",
+                        "cache_id": "legacy-id"
                     }
                 }
             }))
@@ -974,12 +974,7 @@ async fn removed_destination_settings_survive_export_reload_and_sighup() {
     .await;
     let assert_warnings = |config: &Value| {
         let rows = config["diagnostics"].as_array().unwrap();
-        assert_eq!(rows.len(), 2, "{config}");
-        assert!(
-            rows.iter()
-                .all(|row| row["code"] == "legacy-config-warning" && row["level"] == "warning")
-        );
-        assert!(!serde_json::to_string(rows).unwrap().contains("PRIVATE"));
+        assert!(rows.is_empty(), "{config}");
     };
     assert_warnings(&fixture.get(CONFIG).await);
     let export = fixture
@@ -991,16 +986,16 @@ async fn removed_destination_settings_survive_export_reload_and_sighup() {
     let export = export.text().await.unwrap();
     let exported_val: Value = serde_json::from_str(&export).unwrap();
     assert_eq!(
-        exported_val["experimental"]["native_api"]["probe_allowed_cidrs"],
-        json!(["PRIVATE"])
+        exported_val["experimental"]["cache_file"]["path"],
+        json!("PRIVATE/cache.db")
     );
     assert_eq!(
-        exported_val["experimental"]["native_api"]["probe_allowed_ports"],
-        json!([0, 65536, "invalid"])
+        exported_val["experimental"]["cache_file"]["cache_id"],
+        json!("legacy-id")
     );
     let mut diagnostics = Vec::new();
     Config::from_json_str_with_detailed_diagnostics(&export, &mut diagnostics).unwrap();
-    assert_eq!(diagnostics.len(), 2);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let operation = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
     assert_eq!(fixture.terminal(&operation).await["status"], "succeeded");
     assert_warnings(&fixture.get(CONFIG).await);

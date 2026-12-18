@@ -1,6 +1,6 @@
 //! Native HTTP boundary regressions using owned loopback servers, not UI conformance.
 
-#![cfg(feature = "native-api")]
+#![cfg(feature = "gateway")]
 
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicU64;
@@ -72,8 +72,8 @@ impl TestApp {
         let listener = TcpListener::bind(bind).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let mut config = Config::default();
-        config.global.nfqueue_enable = false;
-        config.global.store_subscribe = false;
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        config.runtime_mut().store_subscribe = false;
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.listen = addr.to_string();
         config.experimental.native_api.secret = SECRET.into();
@@ -446,7 +446,7 @@ async fn disabled_actions_unknown_resources_and_methods_are_distinct_json_errors
 #[tokio::test]
 async fn encoded_resource_segments_are_not_decoded_into_other_ids() {
     let app = TestApp::new(|config| {
-        config.groups.push(honk_config::node::Group {
+        config.push_group(honk_config::node::Group {
             name: "route-identity".into(),
             ..Default::default()
         });
@@ -655,7 +655,7 @@ async fn shutdown_reclaims_an_authenticated_incomplete_body_and_state() {
         .unwrap();
     assert_eq!(&continued, b"HTTP/1.1 100 Continue\r\n\r\n");
     stream.write_all(b"x").await.unwrap();
-    let weak = app.state.clone();
+    let weak = std::sync::Weak::clone(&app.state);
     app.shutdown().await;
     let mut remaining = Vec::new();
     timeout(IO_TIMEOUT, stream.read_to_end(&mut remaining))

@@ -6,7 +6,7 @@ use honk_config::{
     Config,
     group::{Group, GroupPolicy},
 };
-use honk_outbound::group::{GroupManager, GroupMember, SelectionNetwork};
+use honk_group::group::{GroupManager, GroupMember, SelectionNetwork};
 use parking_lot::RwLock;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -47,7 +47,7 @@ impl Catalog {
     }
 
     fn prepare_identity(config: &Config, identity: &Arc<CatalogIdentity>) -> Arc<CatalogIdentity> {
-        let effective = GroupManager::effective_groups(&config.groups);
+        let effective = GroupManager::effective_groups(&config.groups_vec());
         let revision = config_revision(config, &effective);
         if identity.revision == revision {
             return Arc::clone(identity);
@@ -111,11 +111,14 @@ pub fn interrupt_connections(group: &Group) -> Option<bool> {
 }
 
 pub fn revision_for(config: &Config) -> String {
-    config_revision(config, &GroupManager::effective_groups(&config.groups))
+    config_revision(
+        config,
+        &GroupManager::effective_groups(&config.groups_vec()),
+    )
 }
 
 fn config_revision(config: &Config, groups: &HashMap<String, Group>) -> String {
-    let nodes: HashMap<_, _> = config.nodes.iter().map(|node| (node.id, node)).collect();
+    let nodes: HashMap<_, _> = config.nodes().map(|node| (node.id, node)).collect();
     let mut ordered: Vec<_> = groups.values().collect();
     ordered.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     let canonical: Vec<_> = ordered
@@ -132,16 +135,22 @@ fn config_revision(config: &Config, groups: &HashMap<String, Group>) -> String {
                 .iter()
                 .filter(|name| groups.contains_key(*name))
                 .collect();
-            let mut filters: Vec<_> = group.filters.iter().collect();
-            filters.sort_unstable();
-            filters.dedup();
+            let mut outbounds: Vec<_> = group.outbounds.iter().collect();
+            outbounds.sort_unstable();
+            outbounds.dedup();
+            let mut providers: Vec<_> = group.providers.iter().collect();
+            providers.sort_unstable();
+            providers.dedup();
             json!([
                 group.name,
                 group.icon,
                 group.policy.as_str(),
                 nodes,
                 children,
-                filters,
+                outbounds,
+                group.filter,
+                group.exclude_filter,
+                providers,
                 group.default,
                 group.final_outbound,
                 check_url(group),

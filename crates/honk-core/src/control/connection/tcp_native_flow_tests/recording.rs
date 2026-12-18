@@ -21,8 +21,7 @@ async fn native_tcp_success_keeps_decision_path_after_selector_change() -> anyho
             .config
             .read()
             .await
-            .nodes
-            .iter()
+            .nodes()
             .find(|node| node.name == "peer")
             .unwrap()
             .id
@@ -163,11 +162,7 @@ async fn native_tcp_success_keeps_decision_path_after_selector_change() -> anyho
             .handle
             .group_manager
             .read()
-            .set_selector_choice(
-                "inner",
-                "block",
-                honk_outbound::group::SelectorNetworks::Both,
-            )
+            .set_selector_choice("inner", "block", honk_group::group::SelectorNetworks::Both)
             .unwrap();
         let after = fixture.flow("active").await?;
         assert_eq!(leaf_attempts(&after), attempts);
@@ -214,8 +209,8 @@ async fn native_tcp_records_collapsed_direct_and_dialed_exit() -> anyhow::Result
         let relay = crate::test_support::socks5_relay().await;
         let exit = canonical_socks5("land", "127.0.0.1", relay.addr.port(), None);
         let mut fixture = Fixture::with_config("peer", "ip", true, |config| {
-            config.nodes.push(exit.clone());
-            let group = &mut config.groups[1];
+            config.push_node(exit.clone());
+            let group = config.groups_mut().nth(1).unwrap();
             group.nodes.clear();
             group.final_outbound = Some("direct".into());
             group.exit = Some(exit.name.clone());
@@ -280,17 +275,17 @@ async fn native_tcp_lost_leaf_capture_does_not_invent_physical_routing_provenanc
                     10_000 + index,
                     None,
                 );
-                config.nodes.push(node);
+                config.push_node(node);
             }
-            let outer = &mut config.groups[0];
-            outer.policy = honk_config::node::GroupPolicy::URLTest;
-            outer.groups.clear();
-            outer.nodes = config
-                .nodes
-                .iter()
+            let socks_ids: Vec<_> = config
+                .nodes()
                 .filter(|node| node.protocol() == honk_config::types::NodeProtocol::Socks5)
                 .map(|node| node.id)
                 .collect();
+            let outer = config.groups_mut().next().unwrap();
+            outer.policy = honk_config::node::GroupPolicy::URLTest;
+            outer.groups.clear();
+            outer.nodes = socks_ids;
         })
         .await?;
         let (mut upstream, _) = fixture.listener.accept().await?;
@@ -339,15 +334,11 @@ async fn native_tcp_proxy_hostname_resolution_is_not_business_target_resolution(
 -> anyhow::Result<()> {
     tokio::time::timeout(Duration::from_secs(15), async {
         let mut fixture = Fixture::with_config("peer", "ip", true, |config| {
-            let peer = config
-                .nodes
-                .iter_mut()
-                .find(|node| node.name == "peer")
-                .unwrap();
+            let peer = config.nodes_mut().find(|node| node.name == "peer").unwrap();
             let old = peer.id;
             *peer = canonical_socks5("peer", "localhost", peer.port, None);
             let replacement = peer.id;
-            for group in &mut config.groups {
+            for group in config.groups_mut() {
                 for member in &mut group.nodes {
                     if *member == old {
                         *member = replacement;
@@ -462,14 +453,12 @@ async fn native_tcp_cancelled_attempt_keeps_pre_reload_generation_and_name() -> 
         assert_eq!(attempt["data"]["status"], "started");
         let mut replacement = fixture.handle.config.read().await.as_ref().clone();
         replacement
-            .nodes
-            .iter_mut()
+            .nodes_mut()
             .find(|node| node.name == "peer")
             .unwrap()
             .name = "renamed".into();
         replacement
-            .groups
-            .iter_mut()
+            .groups_mut()
             .find(|group| group.name == "inner")
             .unwrap()
             .default = Some("renamed".into());
@@ -572,21 +561,21 @@ async fn native_tcp_race_links_only_actual_winner_and_cancels_loser() -> anyhow:
         let backup = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let backup_addr = backup.local_addr()?;
         let mut fixture = Fixture::with_config("peer", "ip", true, |config| {
-            config.nodes.push(canonical_socks5(
+            config.push_node(canonical_socks5(
                 "winner",
                 "127.0.0.1",
                 backup_addr.port(),
                 None,
             ));
-            let outer = &mut config.groups[0];
-            outer.policy = honk_config::node::GroupPolicy::URLTest;
-            outer.groups.clear();
-            outer.nodes = config
-                .nodes
-                .iter()
+            let socks_ids: Vec<_> = config
+                .nodes()
                 .filter(|node| node.protocol() == honk_config::types::NodeProtocol::Socks5)
                 .map(|node| node.id)
                 .collect();
+            let outer = config.groups_mut().next().unwrap();
+            outer.policy = honk_config::node::GroupPolicy::URLTest;
+            outer.groups.clear();
+            outer.nodes = socks_ids;
         })
         .await?;
         let (mut loser, _) = fixture.listener.accept().await?;
@@ -682,8 +671,9 @@ async fn native_tcp_race_links_only_actual_winner_and_cancels_loser() -> anyhow:
 #[tokio::test]
 async fn native_tcp_empty_plan_records_selection_without_dial() -> anyhow::Result<()> {
     let mut fixture = Fixture::with_config("peer", "ip", true, |config| {
-        config.groups[1].nodes.clear();
-        config.groups[1].default = None;
+        let group = config.groups_mut().nth(1).unwrap();
+        group.nodes.clear();
+        group.default = None;
     })
     .await?;
     (&mut fixture.task).await??;
@@ -715,11 +705,7 @@ async fn native_tcp_overall_deadline_retains_cancelled_started_attempt() -> anyh
         (&mut fixture.task).await??;
         let config = fixture.handle.config.read().await.clone();
         let native = fixture.handle.native.as_ref().unwrap();
-        let node = config
-            .nodes
-            .iter()
-            .find(|node| node.name == "peer")
-            .unwrap();
+        let node = config.nodes().find(|node| node.name == "peer").unwrap();
         let target = fixture.listener.local_addr()?;
         let mut observation = ConnectionObservation::begin(
             Some(native),
@@ -734,7 +720,7 @@ async fn native_tcp_overall_deadline_retains_cancelled_started_attempt() -> anyh
         );
         let generation = fixture.handle.runtime_registry.read().clone();
         let manager = fixture.handle.group_manager.read().clone();
-        let candidate = honk_outbound::group::OwnedTarget::node(node.clone());
+        let candidate = honk_group::group::OwnedTarget::node(node.clone());
         let candidates = [&candidate];
         let feedback = HashMap::new();
         let chains = HashMap::new();
@@ -806,20 +792,16 @@ async fn a_routed_flow_reports_the_captured_leaf() -> anyhow::Result<()> {
         (&mut fixture.task).await??;
         let config = fixture.handle.config.read().await.clone();
         let native = fixture.handle.native.as_ref().unwrap();
-        let peer = config
-            .nodes
-            .iter()
-            .find(|node| node.name == "peer")
-            .unwrap();
+        let peer = config.nodes().find(|node| node.name == "peer").unwrap();
         let direct = honk_config::Config::builtin_direct_node();
         let absent = uuid::Uuid::from_u128(7);
         let route = match honk_config::group_graph::compose(direct.id, &[], [peer.id, absent]) {
             honk_config::group_graph::Composed::Routed(route) => route,
             other => panic!("expected a route, got {other:?}"),
         };
-        let candidate = honk_outbound::group::OwnedTarget {
+        let candidate = honk_group::group::OwnedTarget {
             node: direct.clone(),
-            route: Some(Box::new(honk_outbound::group::RoutedTarget {
+            route: Some(Box::new(honk_group::group::RoutedTarget {
                 route,
                 hop_names: ["peer".to_owned(), "absent".to_owned()].into(),
             })),

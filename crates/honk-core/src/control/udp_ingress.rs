@@ -6,7 +6,7 @@ use crate::ebpf::UdpFlowOwner;
 
 #[cfg(feature = "native-api")]
 pub(in crate::control) type PacketRoute =
-    Result<crate::observe::flows::kernel::CapturedKernelRoute, &'static str>;
+    Result<honk_ebpf_runtime::kernel::CapturedKernelRoute, &'static str>;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct UdpOriginalDst {
@@ -243,12 +243,25 @@ impl UdpLoopState {
         }
     }
 
+    #[cfg(test)]
     pub(super) async fn dispatch_datagram_at(
         &self,
         data: &[u8],
         src_addr: SocketAddr,
         recv_meta: &UdpRecvMeta,
         enqueued_at: u32,
+    ) {
+        self.dispatch_datagram_with_reply_socket(data, src_addr, recv_meta, enqueued_at, None)
+            .await;
+    }
+
+    async fn dispatch_datagram_with_reply_socket(
+        &self,
+        data: &[u8],
+        src_addr: SocketAddr,
+        recv_meta: &UdpRecvMeta,
+        enqueued_at: u32,
+        dns_reply_socket: Option<&mut LocalDnsReplySocket>,
     ) {
         let destination = if self.requires_dns_route_mark {
             recv_meta
@@ -355,10 +368,11 @@ impl UdpLoopState {
                         audit.finish(response.wire(), response.outcome());
                     }
                     let delivery = admission
-                        .run_reply(send_udp_reply_from_orig_dst(
+                        .run_reply(send_udp_reply_from_orig_dst_with_cache(
                             response.wire(),
                             src_addr,
                             original_dst,
+                            dns_reply_socket,
                         ))
                         .await;
                     crate::observe::flows::dns::reply_delivery(
@@ -470,7 +484,7 @@ impl UdpLoopState {
                         src_addr.port(),
                         17,
                     ),
-                    crate::observe::flows::kernel::KernelRouteReference {
+                    honk_ebpf_runtime::kernel::KernelRouteReference {
                         trace_id,
                         decision_token: 0,
                         routing_generation: u64::from(route.generation()),
@@ -842,6 +856,7 @@ pub(super) async fn udp_listener_loop(
     };
     // A persistent receive error repeats every iteration; warn once per episode.
     let mut receive_failing = false;
+    let mut dns_reply_socket = LocalDnsReplySocket::default();
     loop {
         if let Err(error) = recv_batch_from_with_orig_dst(&socket, local_addr, &mut batch).await {
             crate::logging::warn_on_entry!(
@@ -865,7 +880,13 @@ pub(super) async fn udp_listener_loop(
                 }
             };
             state
-                .dispatch_datagram_at(data, src_addr, &metadata, enqueued_at)
+                .dispatch_datagram_with_reply_socket(
+                    data,
+                    src_addr,
+                    &metadata,
+                    enqueued_at,
+                    Some(&mut dns_reply_socket),
+                )
                 .await;
         }
     }

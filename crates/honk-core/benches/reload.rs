@@ -4,7 +4,9 @@ use std::time::Instant;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use honk_config::Config;
-use honk_config::dns::{DnsLegacyRule, DnsRouting};
+use honk_config::dns::{
+    DnsCond, DnsDomainMatcher, DnsRequestAction, DnsRequestRouting, DnsRequestRule, DnsRouting,
+};
 use honk_config::node::{Group, GroupPolicy, Node};
 use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
 use honk_core::control::ControlPlane;
@@ -30,7 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[global_allocator]
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
-#[cfg(all(feature = "jemalloc", not(feature = "reload-alloc-bench")))]
+#[cfg(all(unix, not(feature = "reload-alloc-bench")))]
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
@@ -116,7 +118,7 @@ impl Fixture {
         let dns_router =
             Arc::new(DnsRouter::new_from_dns_config(&config.dns).expect("benchmark DNS router"));
         let upstream_pool = Arc::new(
-            UpstreamPool::new(&config.dns.upstream, Arc::clone(&dns_router))
+            UpstreamPool::new(&config.dns.upstreams(), Arc::clone(&dns_router))
                 .expect("benchmark upstream pool"),
         );
         let forwarder = Arc::new(
@@ -323,11 +325,13 @@ fn large_config(hosts_path: String) -> Config {
                     ..Default::default()
                 },
                 3 => RoutingCondition {
-                    geosite: vec![["google", "youtube", "geolocation-!cn"][index % 3].into()],
+                    domain_suffix: vec![
+                        ["google.com", "youtube.com", "example.org"][index % 3].into(),
+                    ],
                     ..Default::default()
                 },
                 _ => RoutingCondition {
-                    geo_ip: vec![["private", "cn", "us"][index % 3].into()],
+                    ip: vec![["10.0.0.0/8", "192.168.0.0/16", "172.16.0.0/12"][index % 3].into()],
                     ..Default::default()
                 },
             };
@@ -342,24 +346,31 @@ fn large_config(hosts_path: String) -> Config {
         })
         .collect();
     let dns_rules = (0..256)
-        .map(|index| DnsLegacyRule {
-            domain: format!("regex:^dns-{index:03}\\.bench\\.invalid$"),
-            upstream: "default".into(),
+        .map(|index| DnsRequestRule {
+            conditions: vec![DnsCond::Qname {
+                not: false,
+                matchers: vec![DnsDomainMatcher::Regex(format!(
+                    "^dns-{index:03}\\.bench\\.invalid$"
+                ))],
+            }],
+            action: DnsRequestAction::Upstream("default".into()),
         })
         .collect();
 
     let mut config = Config::default();
-    config.global.nfqueue_enable = false;
-    config.global.preconnect_node_count = 0;
-    config.global.udp_warm_node_count = 0;
-    config.nodes = nodes;
-    config.groups = groups;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.runtime_mut().preconnect_node_count = 0;
+    config.runtime_mut().udp_warm_node_count = 0;
+    config.extend_nodes(nodes);
+    config.extend_groups(groups);
     config.routing.rules = routing_rules;
     config.routing.default_outbound = "direct".into();
     config.dns.hosts = vec![hosts_path];
     config.dns.routing = DnsRouting {
-        rules: dns_rules,
-        fallback: "default".into(),
+        request: DnsRequestRouting {
+            rules: dns_rules,
+            fallback: DnsRequestAction::Upstream("default".into()),
+        },
         ..Default::default()
     };
     config

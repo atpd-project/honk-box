@@ -1,4 +1,7 @@
-use super::{RealityConfig, reality_connect_with_key_shares, reality_fixup_cb, setup_reality_ssl};
+use crate::reality::{
+    RealityConfig, reality_connect, reality_connect_with_key_shares, reality_fixup_cb,
+    setup_reality_ssl,
+};
 use std::io::Cursor;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -337,7 +340,7 @@ async fn mask_retries_fresh_classical_and_only_authenticated_stream_carries_data
 
 #[tokio::test]
 async fn refused_reality_replacement_counts_as_a_pinned_proxy_connect() {
-    use crate::group::ScoreOutcome;
+    use crate::ScoreOutcome;
     use crate::proxy::{DialFailureScope, dial_failure_scope};
     use std::io;
 
@@ -506,9 +509,17 @@ async fn chain_reality_mask_retries_through_socks5_at_dial_limit_one() {
                 let error = result.unwrap_err();
                 let stage = crate::proxy::failed_hop(&error).unwrap();
                 assert_eq!(stage.hop, 1);
-                assert!(stage.error.is::<super::RealityMaskCertificate>());
+                assert!(
+                    stage
+                        .error
+                        .is::<honk_transport::reality::RealityMaskCertificate>()
+                );
             } else {
-                assert!(result.unwrap_err().is::<super::RealityMaskCertificate>());
+                assert!(
+                    result
+                        .unwrap_err()
+                        .is::<honk_transport::reality::RealityMaskCertificate>()
+                );
             }
             assert_fresh_classical_retry(&captured);
             assert_eq!(relay.requests(), [addr.to_string(), addr.to_string()]);
@@ -744,7 +755,7 @@ async fn targeted_h2_and_raw_reality_profiles_negotiate_and_authenticate() {
                     };
                     let client = async {
                         let result = if !targeted && hybrid {
-                            super::reality_connect(client, &config, chrome).await
+                            reality_connect(client, &config, chrome).await
                         } else {
                             reality_connect_with_key_shares(
                                 client,
@@ -863,7 +874,7 @@ async fn reality_cipher_suites_enforces_negotiated_suite() {
                     let acceptor = acceptor(Reply::Authenticated, &auth_key, None);
                     let _ = tokio_boring::accept(&acceptor, replay).await;
                 };
-                let client = super::reality_connect(client, &config, false);
+                let client = reality_connect(client, &config, false);
                 let (client_res, ()) = tokio::join!(client, server);
                 client_res
             }

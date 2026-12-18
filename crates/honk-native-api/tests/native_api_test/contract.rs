@@ -11,7 +11,7 @@ use serde_json::Value;
 
 // Derived from api-standardize e6b0dbab5599689d965bc18a71be67c809d99d0f via
 // doona contract/api-standardize/openapi.yaml, with local extensions including
-// read_only_reason and geodata cron schedules.
+// read_only_reason.
 // Local fixture SHA-256: 444a9e4f6c8d35617cc36590e9d3fb985a164c8fb898cc70696ad1de66b1d0ab.
 const CONTRACT: &str = include_str!("../fixtures/native_api_openapi.yaml");
 const CONTRACT_URL: &str = "https://contract.honk.invalid/openapi.json";
@@ -324,24 +324,25 @@ fn check_json(label: &str, pointer: &str, bytes: &[u8]) {
 }
 
 fn check_value(label: &str, pointer: &str, instance: &Value) {
-    let validator = VALIDATORS
-        .lock()
-        .unwrap()
-        .entry(pointer.to_owned())
-        .or_insert_with(|| {
-            // JSON pointers in a URI fragment are percent-encoded.
-            let fragment = pointer.replace('{', "%7B").replace('}', "%7D");
-            let schema = serde_json::json!({ "$ref": format!("{CONTRACT_URL}#{fragment}") });
-            let validator = jsonschema::options()
-                .with_draft(Draft::Draft202012)
-                // 2020-12 treats `format` as an annotation unless asked.
-                .should_validate_formats(true)
-                .with_registry(&REGISTRY)
-                .build(&schema)
-                .unwrap_or_else(|error| panic!("contract: {label}: {error}"));
-            Arc::new(validator)
-        })
-        .clone();
+    let validator = Arc::clone(
+        VALIDATORS
+            .lock()
+            .unwrap()
+            .entry(pointer.to_owned())
+            .or_insert_with(|| {
+                // JSON pointers in a URI fragment are percent-encoded.
+                let fragment = pointer.replace('{', "%7B").replace('}', "%7D");
+                let schema = serde_json::json!({ "$ref": format!("{CONTRACT_URL}#{fragment}") });
+                let validator = jsonschema::options()
+                    .with_draft(Draft::Draft202012)
+                    // 2020-12 treats `format` as an annotation unless asked.
+                    .should_validate_formats(true)
+                    .with_registry(&REGISTRY)
+                    .build(&schema)
+                    .unwrap_or_else(|error| panic!("contract: {label}: {error}"));
+                Arc::new(validator)
+            }),
+    );
     let errors: Vec<_> = validator
         .iter_errors(instance)
         .filter(|error| {

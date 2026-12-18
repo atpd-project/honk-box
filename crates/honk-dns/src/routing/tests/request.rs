@@ -1,8 +1,8 @@
 use std::net::IpAddr;
 
 use honk_config::dns::{
-    DnsCond, DnsDomainMatcher, DnsLegacyRule, DnsRequestAction, DnsRequestRouting, DnsRequestRule,
-    DnsRouting, DnsTagMatcher,
+    DnsCond, DnsDomainMatcher, DnsRequestAction, DnsRequestRouting, DnsRequestRule, DnsRouting,
+    DnsTagMatcher,
 };
 
 use super::{DnsRouter, router_from_request};
@@ -20,22 +20,6 @@ fn request(rules: Vec<DnsRequestRule>) -> DnsRequestRouting {
         rules,
         fallback: DnsRequestAction::Upstream("default".to_owned()),
     }
-}
-
-#[test]
-fn legacy_rules_are_converted() {
-    let router = DnsRouter::new(&DnsRouting {
-        rules: vec![DnsLegacyRule {
-            domain: "suffix:.cn".into(),
-            upstream: "alidns".into(),
-        }],
-        fallback: "default".into(),
-        ..Default::default()
-    })
-    .expect("legacy routing must compile");
-    assert_eq!(router.rule_count(), 1);
-    assert_eq!(router.select_upstream("baidu.cn"), "alidns");
-    assert_eq!(router.select_upstream("google.com"), "default");
 }
 
 #[test]
@@ -461,12 +445,7 @@ fn clash_mode_matches_the_active_mode_id_and_rejects_undeclared_names() {
     let mut dns = honk_config::dns::DnsConfig::default();
     dns.routing.request = request(rules.clone());
     let modes = ["Rule", "Global", "Direct", "Work"].map(String::from);
-    let router = DnsRouter::new_with_geo_sources(
-        &dns,
-        &modes,
-        &honk_router::GeoSourceSet::load(&Default::default()),
-    )
-    .unwrap();
+    let router = DnsRouter::new_with_modes(&dns, &modes).unwrap();
     let select = |mode| {
         router
             .select_request_with_source("example.test", 1, None, mode)
@@ -572,8 +551,8 @@ fn dns_rule_set_shares_loaded_srs_with_traffic_router() {
     let json = r#"{
         "dns": {
             "servers": [
-                { "tag": "direct-dns", "address": "223.5.5.5" },
-                { "tag": "remote-dns", "address": "1.1.1.1" }
+                { "tag": "direct-dns", "type": "udp", "server": "223.5.5.5" },
+                { "tag": "remote-dns", "type": "udp", "server": "1.1.1.1" }
             ],
             "rules": [
                 { "rule_set": "cn-inline", "server": "direct-dns" },
@@ -591,19 +570,16 @@ fn dns_rule_set_shares_loaded_srs_with_traffic_router() {
         }
     }"#;
     let config = honk_config::Config::from_json_str(json).expect("parse config");
-    let sources = honk_router::GeoSourceSet::load(&Default::default());
     let mut shared = honk_router::SharedMatchers::default();
     let _traffic = honk_router::Router::from_config_sharing(
         &config.routing,
         &honk_router::builtin_clash_modes(),
-        &sources,
         &mut shared,
     )
     .expect("compile traffic router");
     let dns_router = DnsRouter::new_sharing(
         &config.dns,
         &honk_router::builtin_clash_modes(),
-        &sources,
         &mut shared,
     )
     .expect("compile dns router");
