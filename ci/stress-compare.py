@@ -887,6 +887,7 @@ def write_honk_config(
     exact: list[str],
     suffix: list[str],
     *,
+    inbound_mode: str = "ebpf",
     port_offset: int = 0,
     snell_sub_name: str = "snell_sub.yaml",
 ) -> None:
@@ -1014,9 +1015,21 @@ def write_honk_config(
     routing_rules.extend({"domain": [d], "outbound": "block"} for d in exact[:100])
     routing_rules.append({"ip_cidr": [f"{TARGET_IP}/32"], "outbound": target_group})
 
-    payload: dict[str, object] = {
-        "log": {"level": "info"},
-        "inbounds": [
+    if inbound_mode == "tun":
+        inbounds = [
+            {
+                "type": "tun",
+                "tag": "tun-in",
+                "interface_name": "honk_tun0",
+                "address": ["172.19.0.1/30"],
+                "mtu": 9000,
+                "auto_route": True,
+                "strict_route": True,
+                "route_exclude_address": [f"{UPSTREAM_IP}/32", "10.201.1.0/24"],
+            }
+        ]
+    else:
+        inbounds = [
             {
                 "type": "ebpf",
                 "tag": "ebpf-in",
@@ -1026,7 +1039,11 @@ def write_honk_config(
                 "auto_config_kernel_parameter": True,
                 "nfqueue_enable": True,
             }
-        ],
+        ]
+
+    payload: dict[str, object] = {
+        "log": {"level": "info"},
+        "inbounds": inbounds,
         "outbounds": outbounds,
         "providers": subscriptions,
         "dns": {
@@ -2424,6 +2441,9 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
     # Pairwise Direct / VLESS / SS / SS-2022 / Snell / Hy2 delta table
     pairs = [
         ("Direct (honk eBPF vs sing-box eBPF socket_assign)", "honk_direct", "singbox_ebpf_socket_assign_direct"),
+        ("Direct (honk eBPF vs honk TUN)", "honk_direct", "honk_tun_direct"),
+        ("Direct (honk TUN vs sing-box TUN Go stack)", "honk_tun_direct", "singbox_tun_go_direct"),
+        ("Direct (honk TUN vs concord TUN system)", "honk_tun_direct", "concord_tun_system_direct"),
         ("Direct (honk eBPF vs sing-box TUN Go stack)", "honk_direct", "singbox_tun_go_direct"),
         ("Direct (honk eBPF vs sing-box TUN gvisor)", "honk_direct", "singbox_tun_gvisor_direct"),
         ("VLESS+TLS (honk eBPF vs sing-box eBPF)", "honk_vless_tls", "singbox_ebpf_vless_tls"),
@@ -2533,6 +2553,7 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
     # Mermaid charts (GitHub renders xychart-beta natively in step summaries)
     short_labels = {
         "honk_direct": "honk direct",
+        "honk_tun_direct": "honk tun direct",
         "singbox_ebpf_socket_assign_direct": "sb sock direct",
         "singbox_ebpf_packet_rewrite_direct": "sb pkt direct",
         "singbox_tun_go_direct": "sb tun direct",
@@ -2825,6 +2846,7 @@ def main() -> int:
         if not args.server_compare_only and (selected_protocols is None or "direct" in selected_protocols):
             plan.extend([
                 ("honk_direct", "honk", "ebpf", "direct", True),
+                ("honk_tun_direct", "honk", "tun", "direct", True),
                 ("singbox_ebpf_socket_assign_direct", "sing-box", "ebpf_socket_assign", "direct", True),
                 ("singbox_tun_go_direct", "sing-box", "default_go", "direct", True),
             ])
@@ -2910,17 +2932,25 @@ def main() -> int:
                     mode,
                     exact_rules,
                     suffix_rules,
+                    inbound_mode=stack,
                     port_offset=port_offset,
                     snell_sub_name=snell_sub_name,
                 )
-                mount_prefix = (
-                    "set -e; "
-                    "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
-                    "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
-                    f"rm -rf '{pin_dir}' && mkdir -p '{pin_dir}'; "
-                    f"exec '{args.honk_bin}' -c '{cfg_path}' --data-dir '{data_dir}' --bpf-pin-root '{pin_dir}'"
-                )
-                cmd = ["sh", "-c", mount_prefix]
+                if stack == "tun":
+                    cmd = [
+                        "sh",
+                        "-c",
+                        f"exec '{args.honk_bin}' -c '{cfg_path}' --data-dir '{data_dir}' --mock-ebpf",
+                    ]
+                else:
+                    mount_prefix = (
+                        "set -e; "
+                        "mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; "
+                        "mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
+                        f"rm -rf '{pin_dir}' && mkdir -p '{pin_dir}'; "
+                        f"exec '{args.honk_bin}' -c '{cfg_path}' --data-dir '{data_dir}' --bpf-pin-root '{pin_dir}'"
+                    )
+                    cmd = ["sh", "-c", mount_prefix]
             elif engine == "sing-box":
                 cfg_path = workdir / f"{sc_name}.json"
                 sb_off = SB_UPSTREAM_OFFSET if args.honk_server_bin else 0
