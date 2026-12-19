@@ -238,6 +238,7 @@ impl WinTunSession {
         let start = std::time::Instant::now();
         let timeout = std::time::Duration::from_secs(5);
         let mut backoff = std::time::Duration::from_millis(0);
+        let mut spins = 0u32;
         loop {
             return match self.try_send(buf) {
                 Ok(len) => Ok(len),
@@ -254,13 +255,20 @@ impl WinTunSession {
                             ));
                         }
                     }
-                    // Exponential backoff: 0, 1, 2, 4, 8, capped at 10ms
-                    if backoff.is_zero() {
+                    // Spin and yield briefly before sleeping so transient full-ring
+                    // bursts do not trigger a 1-15ms Windows timer stall.
+                    if spins < 8 {
                         std::hint::spin_loop();
+                        spins += 1;
+                    } else if spins < 16 {
+                        std::thread::yield_now();
+                        spins += 1;
+                    } else if backoff.is_zero() {
                         backoff = std::time::Duration::from_millis(1);
+                        std::thread::sleep(backoff);
                     } else {
                         std::thread::sleep(backoff);
-                        backoff = (backoff * 2).min(std::time::Duration::from_millis(10));
+                        backoff = (backoff * 2).min(std::time::Duration::from_millis(2));
                     }
                     continue;
                 }

@@ -310,7 +310,11 @@ impl TunDevice {
         }
         #[cfg(windows)]
         {
-            builder = builder.wintun_file(wintun_path(options)?);
+            builder = builder
+                .wintun_file(wintun_path(options)?)
+                // 8 MiB ring avoids hitting the 2 MiB default under ~1 GB/s bursts
+                // while keeping Working Set well below sing-box.
+                .ring_capacity(0x80_0000);
             if options.auto_route {
                 builder = builder.metric(0);
             }
