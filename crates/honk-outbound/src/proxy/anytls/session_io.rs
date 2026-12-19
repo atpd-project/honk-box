@@ -412,7 +412,37 @@ pub(super) async fn session_writer(
     }
 }
 
-pub(super) async fn session_demux(session: Arc<AnyTlsSession>, mut read: BoxedReader) {
+async fn read_frame_body_slab<R>(
+    reader: &mut R,
+    slab: &mut bytes::BytesMut,
+    len: usize,
+) -> std::io::Result<Bytes>
+where
+    R: tokio::io::AsyncReadExt + Unpin,
+{
+    use bytes::BufMut;
+    use tokio::io::AsyncReadExt as _;
+    const SLAB_CAP: usize = 256 * 1024;
+    if slab.capacity() < len {
+        *slab = bytes::BytesMut::with_capacity(len.max(SLAB_CAP));
+    }
+    let start = slab.len();
+    while slab.len() - start < len {
+        let remaining = len - (slab.len() - start);
+        let n = reader.read_buf(&mut (&mut *slab).limit(remaining)).await?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "AnyTLS frame body ended early",
+            ));
+        }
+    }
+    Ok(slab.split_to(len).freeze())
+}
+
+pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader) {
+    let mut read = tokio::io::BufReader::with_capacity(256 * 1024, read);
+    let mut body_slab = bytes::BytesMut::with_capacity(256 * 1024);
     let mut fail_reason: Option<anyhow::Error> = None;
     loop {
         let (cmd, sid, payload_len) = match read_frame_header(&mut read).await {
@@ -484,7 +514,7 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, mut read: BoxedRe
                     }
                     let data = match complete_frame_body(
                         budget_wait.is_some(),
-                        read_frame_body(&mut read, payload_len),
+                        read_frame_body_slab(&mut read, &mut body_slab, payload_len),
                     )
                     .await
                     {
