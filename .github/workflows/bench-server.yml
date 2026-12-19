@@ -46,9 +46,9 @@ on:
       - 'ci/unified-e2e-stress.py'
       - '.github/workflows/bench-server.yml'
       - 'crates/honk-inbound/**'
-      - 'crates/honk-outbound/src/proxy/shadowsocks/**'
-      - 'crates/honk-outbound/src/proxy/hysteria2/**'
+      - 'crates/honk-outbound/src/proxy/**'
       - 'crates/honk-outbound/src/quic.rs'
+      - 'crates/protocol/**'
 
 permissions:
   contents: write
