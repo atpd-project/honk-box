@@ -205,6 +205,35 @@ class SamplePoint:
     ctxt_nonvoluntary: int
 
 
+def classify_fds(pid: int) -> dict[str, int]:
+    """Classify open file descriptors for /proc/<pid>/fd."""
+    counts: dict[str, int] = {}
+    fd_dir = f"/proc/{pid}/fd"
+    try:
+        entries = os.listdir(fd_dir)
+    except OSError:
+        return counts
+    for fd in entries:
+        try:
+            target = os.readlink(f"{fd_dir}/{fd}")
+        except OSError:
+            continue
+        if target.startswith("socket:"):
+            kind = "socket"
+        elif target.startswith("pipe:"):
+            kind = "pipe"
+        elif target.startswith("anon_inode:"):
+            sub = target.removeprefix("anon_inode:").strip("[]")
+            kind = f"anon:{sub}"
+        elif target.startswith("/dev/"):
+            kind = "dev"
+        else:
+            kind = "file"
+        counts[kind] = counts.get(kind, 0) + 1
+    counts["total"] = sum(counts.values())
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
 class ProcSampler:
     """Samples /proc/<pid> stats every 200ms in a background thread."""
 
@@ -2225,6 +2254,7 @@ def benchmark_scenario(
         sampler.phase = "idle_startup"
         time.sleep(2.0)
         result["idle_startup"] = sampler.summarize_phase("idle_startup")
+        result["idle_fd_breakdown"] = classify_fds(proc.pid)
 
         sampler.phase = "tcp_throughput"
         result["tcp_1stream"] = run_iperf_tcp(duration, 1)
