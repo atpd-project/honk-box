@@ -1104,9 +1104,17 @@ mod tests {
 
     #[tokio::test]
     async fn ss_spawn_binds_udp_before_spawning_tcp_task() {
-        // Occupy a UDP port while leaving the same TCP port free.
-        let occupied_udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        // Pick a port where both TCP and UDP are currently free so parallel
+        // tests holding the same TCP port cannot cause a false failure.
+        let (free_tcp, occupied_udp) = loop {
+            let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = tcp.local_addr().unwrap();
+            if let Ok(udp) = std::net::UdpSocket::bind(addr) {
+                break (tcp, udp);
+            }
+        };
         let listen = occupied_udp.local_addr().unwrap();
+        drop(free_tcp);
 
         let cfg = SsInboundConfig {
             tag: "ss-bind-test".into(),
