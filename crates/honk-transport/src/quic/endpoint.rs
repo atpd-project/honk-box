@@ -61,7 +61,7 @@ pub fn clamp_quic_payload_size(mtu: u16) -> u16 {
 pub fn default_gso_enabled(_max_udp_payload_size: u16) -> bool {
     true
 }
-pub const MAX_QUIC_GSO_SEGMENTS: usize = 16;
+pub const MAX_QUIC_GSO_SEGMENTS: usize = 64;
 
 pub fn quic_gso_enabled(mtu: u16) -> bool {
     static GSO_OVERRIDE: std::sync::LazyLock<Option<bool>> = std::sync::LazyLock::new(|| {

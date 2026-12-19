@@ -553,12 +553,34 @@ pub fn marked_udp_socket_with_options(
     // clamps to 2×rmem_max and honk-core raises rmem_max/wmem_max at startup.
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))]
     {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let try_force = |opt: libc::c_int, size: usize| -> bool {
+            use std::os::fd::AsRawFd;
+            let val = size as libc::c_int;
+            unsafe {
+                libc::setsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    opt,
+                    (&val as *const libc::c_int).cast(),
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                ) == 0
+            }
+        };
         for size in [8 << 20, 4 << 20, 2 << 20, 1 << 20] {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            if try_force(libc::SO_RCVBUFFORCE, size) {
+                break;
+            }
             if socket.set_recv_buffer_size(size).is_ok() {
                 break;
             }
         }
         for size in [8 << 20, 4 << 20, 2 << 20, 1 << 20] {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            if try_force(libc::SO_SNDBUFFORCE, size) {
+                break;
+            }
             if socket.set_send_buffer_size(size).is_ok() {
                 break;
             }

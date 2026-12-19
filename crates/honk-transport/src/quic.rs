@@ -749,7 +749,9 @@ pub async fn client_config(
                 .initial_rtt
                 .unwrap_or_else(|| Duration::from_millis(50)),
         )
-        .send_window(32 * 1024 * 1024)
+        // Match concord's peer-bounded send / quic-go: let the peer's flow-control
+        // credit bound in-flight bytes instead of a fixed local send_window cap.
+        .send_window(u64::MAX)
         .max_concurrent_uni_streams(VarInt::from_u32(4096));
     if let Some(w) = options.stream_receive_window {
         transport.stream_receive_window(VarInt::from_u64(w)?);
