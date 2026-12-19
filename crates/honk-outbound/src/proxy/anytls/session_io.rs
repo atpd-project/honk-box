@@ -439,8 +439,7 @@ where
     Ok(slab.split_to(len).freeze())
 }
 
-pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader) {
-    let mut read = tokio::io::BufReader::with_capacity(256 * 1024, read);
+pub(super) async fn session_demux(session: Arc<AnyTlsSession>, mut read: BoxedReader) {
     let mut body_slab = bytes::BytesMut::with_capacity(256 * 1024);
     let mut fail_reason: Option<anyhow::Error> = None;
     loop {
