@@ -229,7 +229,7 @@ impl RealEbpfBackend {
                     pname_mode,
                     process_name::PnameCaptureMode::Argv0
                 ) as u8,
-                dae_socket_mark: honk_outbound::util::bypass_mark(),
+                dae_socket_mark: honk_transport::util::bypass_mark(),
                 control_plane_pid: std::process::id(),
                 tcp_daens_netns_id,
                 local_ip,
@@ -249,8 +249,10 @@ impl RealEbpfBackend {
             if let Some(kernel_btf) = &kernel_btf {
                 loader.btf(kernel_btf);
             }
+            let bypass_marks = honk_transport::util::bypass_marks();
             loader
                 .override_global("PARAM", &dae_param, true)
+                .override_global("BYPASS_MARKS", &bypass_marks, true)
                 .override_global("WAN_IFINDEX", &wan_ifindex, true)
                 .override_global("DAE0PEER_IFINDEX", &dae0peer_ifindex, true)
                 .override_global("TCP_DAENS_NETNS_COOKIE", &tcp_daens_netns_cookie, true)
@@ -620,7 +622,7 @@ impl RealEbpfBackend {
             receive_trace_offsets.is_some(),
         )?;
         #[cfg(target_os = "android")]
-        let socket_registration = honk_outbound::util::install_socket_registrar(
+        let socket_registration = honk_transport::util::install_socket_registrar(
             std::sync::Arc::new(socket_registration::OwnedSocketRegistrar::from_map(
                 maps.get("SOCKET_IDENTITY")
                     .ok_or_else(|| anyhow::anyhow!("SOCKET_IDENTITY unavailable"))?,

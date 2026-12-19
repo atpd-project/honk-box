@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use boring::ssl::{SslConnector, SslMethod};
 use bytes::{Bytes, BytesMut};
@@ -19,7 +19,7 @@ use quinn::{Endpoint, EndpointConfig, ServerConfig, TransportConfig};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
@@ -32,6 +32,9 @@ const MAX_FIELD_SECTION: u64 = 64 * 1024;
 const MAX_ADDRESS_LENGTH: u64 = 2048;
 const MAX_PADDING_LENGTH: u64 = 4096;
 const MAX_MASQUERADE_BODY: usize = 2 * 1024 * 1024;
+const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_UDP_SESSIONS: usize = 256;
+const UDP_SESSION_IDLE_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 struct Hy2ServerPolicy {
@@ -87,16 +90,16 @@ pub async fn spawn(
     let crypto = crate::tls::build_quic_server_config(cfg.tls.as_ref(), "hysteria2", &[b"h3"])?;
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
-    transport.keep_alive_interval(Some(Duration::from_secs(10)));
     transport.initial_rtt(Duration::from_millis(20));
     transport.initial_mtu(1252);
     let mut mtud = quinn::MtuDiscoveryConfig::default();
     mtud.upper_bound(1452);
     transport.mtu_discovery_config(Some(mtud));
-    transport.stream_receive_window((6 * 1024 * 1024u32).into());
-    transport.receive_window((12 * 1024 * 1024u32).into());
-    transport.send_window(12 * 1024 * 1024);
+    transport.stream_receive_window((8 * 1024 * 1024u32).into());
+    transport.receive_window((20 * 1024 * 1024u32).into());
+    transport.send_window(32 * 1024 * 1024);
     transport.max_concurrent_bidi_streams(256u32.into());
+    transport.max_concurrent_uni_streams(256u32.into());
     transport.datagram_receive_buffer_size(Some(1024 * 1024));
     transport.datagram_send_buffer_size(1024 * 1024);
     if let Some(down) = cfg.down_mbps.filter(|&v| v > 0) {
@@ -193,21 +196,40 @@ async fn handle_connection(
     });
 
     let authed_user: Arc<OnceLock<String>> = Arc::new(OnceLock::new());
+    let (auth_tx, mut auth_rx) = watch::channel(false);
+
+    let auth_watchdog = {
+        let conn = conn.clone();
+        let authed = Arc::clone(&authed_user);
+        let name = inbound_name.clone();
+        tokio::spawn(async move {
+            if tokio::time::timeout(AUTH_TIMEOUT, auth_rx.wait_for(|&ok| ok))
+                .await
+                .is_err()
+                && authed.get().is_none()
+            {
+                debug!(inbound = %name, %peer, "hysteria2 auth deadline exceeded");
+                conn.close(quinn::VarInt::from_u32(0), b"auth timeout");
+            }
+        })
+    };
 
     // Bidirectional streams: H3 auth / masquerade and TCP 0x401 requests.
     let bi_conn = conn.clone();
     let bi_auth = Arc::clone(&authed_user);
+    let bi_auth_tx = auth_tx.clone();
     let bi_router = Arc::clone(&router);
     let bi_name = inbound_name.clone();
     let bi_policy = policy.clone();
     let bi_task = tokio::spawn(async move {
         while let Ok((send, recv)) = bi_conn.accept_bi().await {
             let auth = Arc::clone(&bi_auth);
+            let auth_tx = bi_auth_tx.clone();
             let policy = bi_policy.clone();
             let router = Arc::clone(&bi_router);
             let name = bi_name.clone();
             tokio::spawn(async move {
-                handle_bi_stream(send, recv, peer, auth, &policy, &name, router).await;
+                handle_bi_stream(send, recv, peer, auth, auth_tx, &policy, &name, router).await;
             });
         }
     });
@@ -215,6 +237,7 @@ async fn handle_connection(
     // QUIC datagrams: Hysteria2 UDP sessions with multi-fragment reassembly.
     struct UdpSession {
         transport: Arc<dyn PacketTransport>,
+        last_active: Arc<parking_lot::Mutex<Instant>>,
         reply_task: JoinHandle<()>,
     }
     let sessions: Arc<Mutex<HashMap<u32, UdpSession>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -254,11 +277,16 @@ async fn handle_connection(
             assembled.into_vec()
         };
 
-        let transport = {
-            let mut guard = sessions.lock().await;
-            if let Some(existing) = guard.get(&session_id) {
+        let existing = {
+            let guard = sessions.lock().await;
+            guard.get(&session_id).map(|existing| {
+                *existing.last_active.lock() = Instant::now();
                 Arc::clone(&existing.transport)
-            } else {
+            })
+        };
+        let transport = match existing {
+            Some(t) => t,
+            None => {
                 let meta = InboundMeta {
                     inbound_name: inbound_name.clone(),
                     inbound_type: "hysteria2",
@@ -268,15 +296,18 @@ async fn handle_connection(
                 };
                 match router.open_udp(&meta, &target).await {
                     Ok(t) => {
+                        let last_active = Arc::new(parking_lot::Mutex::new(Instant::now()));
                         let t_recv = Arc::clone(&t);
                         let conn_reply = conn.clone();
                         let pkt_counter = Arc::clone(&next_pkt_id);
+                        let reply_active = Arc::clone(&last_active);
                         let reply_task = tokio::spawn(async move {
                             let mut buf = vec![0u8; MAX_UDP_SIZE];
                             loop {
                                 let Ok((n, src)) = t_recv.recv_packet(&mut buf).await else {
                                     break;
                                 };
+                                *reply_active.lock() = Instant::now();
                                 let addr_str = src.to_string();
                                 let pkt_id = pkt_counter.fetch_add(1, Ordering::Relaxed);
                                 let max_dg = conn_reply.max_datagram_size().unwrap_or(1200);
@@ -296,13 +327,40 @@ async fn handle_connection(
                                 }
                             }
                         });
-                        guard.insert(
+                        let mut guard = sessions.lock().await;
+                        let now = Instant::now();
+                        guard.retain(|id, s| {
+                            let alive = now.saturating_duration_since(*s.last_active.lock())
+                                < UDP_SESSION_IDLE_TTL;
+                            if !alive {
+                                s.reply_task.abort();
+                                defrags.remove(id);
+                            }
+                            alive
+                        });
+                        while guard.len() >= MAX_UDP_SESSIONS {
+                            if let Some(oldest) = guard
+                                .iter()
+                                .min_by_key(|(_, s)| *s.last_active.lock())
+                                .map(|(&k, _)| k)
+                                && let Some(evicted) = guard.remove(&oldest)
+                            {
+                                evicted.reply_task.abort();
+                                defrags.remove(&oldest);
+                            } else {
+                                break;
+                            }
+                        }
+                        if let Some(prev) = guard.insert(
                             session_id,
                             UdpSession {
                                 transport: Arc::clone(&t),
+                                last_active,
                                 reply_task,
                             },
-                        );
+                        ) {
+                            prev.reply_task.abort();
+                        }
                         t
                     }
                     Err(err) => {
@@ -318,6 +376,7 @@ async fn handle_connection(
         }
     }
 
+    auth_watchdog.abort();
     uni_task.abort();
     bi_task.abort();
     for (_, sess) in sessions.lock().await.drain() {
@@ -325,11 +384,13 @@ async fn handle_connection(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_bi_stream(
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
     peer: SocketAddr,
     authed_user: Arc<OnceLock<String>>,
+    auth_tx: watch::Sender<bool>,
     policy: &Hy2ServerPolicy,
     inbound_name: &str,
     router: Arc<dyn InboundRouter>,
@@ -339,7 +400,7 @@ async fn handle_bi_stream(
     };
     match frame_type {
         H3_FRAME_HEADERS => {
-            handle_http3_request(&mut send, &mut recv, authed_user, policy).await;
+            handle_http3_request(&mut send, &mut recv, authed_user, auth_tx, policy).await;
         }
         FRAME_TYPE_TCP_REQUEST => {
             if let Some(auth_user) = authed_user.get() {
@@ -354,6 +415,7 @@ async fn handle_http3_request(
     send: &mut quinn::SendStream,
     recv: &mut quinn::RecvStream,
     authed_user_slot: Arc<OnceLock<String>>,
+    auth_tx: watch::Sender<bool>,
     policy: &Hy2ServerPolicy,
 ) {
     let Ok(len) = read_varint_stream(recv).await else {
@@ -391,6 +453,7 @@ async fn handle_http3_request(
     {
         debug!(user = user_name, "hysteria2 user authenticated");
         let _ = authed_user_slot.set(user_name.to_owned());
+        let _ = auth_tx.send(true);
         let padding = random_padding(64, 512);
         let section = qpack_encode_response_fields(&[
             (":status", "233"),
@@ -550,6 +613,113 @@ fn guess_content_type(path: &Path) -> &'static str {
     }
 }
 
+fn is_valid_http_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+fn is_valid_http_header_value(s: &str) -> bool {
+    s.bytes().all(|b| b == b'\t' || (b >= 0x20 && b != 0x7f))
+}
+
+fn is_valid_http_vchar_nonempty(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
+fn build_masquerade_proxy_request(
+    host_header: &str,
+    rewrite_host: bool,
+    method: &str,
+    req_path: &str,
+    authority: Option<&str>,
+    req_headers: &[(String, String)],
+) -> std::io::Result<String> {
+    if !is_valid_http_vchar_nonempty(req_path) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid masquerade request path",
+        ));
+    }
+    if let Some(auth) = authority
+        && !is_valid_http_vchar_nonempty(auth)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid masquerade request authority",
+        ));
+    }
+    let effective_host = if rewrite_host {
+        host_header
+    } else {
+        authority.unwrap_or(host_header)
+    };
+    if !is_valid_http_vchar_nonempty(effective_host) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid masquerade host header",
+        ));
+    }
+    let clean_path = if req_path.starts_with('/') {
+        req_path
+    } else {
+        "/"
+    };
+    let safe_method = match method {
+        "GET" | "HEAD" | "POST" | "OPTIONS" => method,
+        _ => "GET",
+    };
+
+    let mut wire_req = format!("{safe_method} {clean_path} HTTP/1.1\r\nHost: {effective_host}\r\n");
+    for (k, v) in req_headers {
+        if k.starts_with(':') {
+            continue;
+        }
+        if !is_valid_http_token(k) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid masquerade header name",
+            ));
+        }
+        if !is_valid_http_header_value(v) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid masquerade header value",
+            ));
+        }
+        let kl = k.to_ascii_lowercase();
+        if kl.starts_with("hysteria-")
+            || matches!(
+                kl.as_str(),
+                "host" | "connection" | "transfer-encoding" | "content-length" | "accept-encoding"
+            )
+        {
+            continue;
+        }
+        wire_req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    wire_req.push_str("Accept-Encoding: identity\r\nConnection: close\r\n\r\n");
+    Ok(wire_req)
+}
+
 async fn fetch_masquerade_proxy(
     base_url: &str,
     rewrite_host: bool,
@@ -576,37 +746,14 @@ async fn fetch_masquerade_proxy(
     } else {
         host.to_owned()
     };
-    let effective_host = if rewrite_host {
-        host_header.as_str()
-    } else {
-        authority.unwrap_or(host_header.as_str())
-    };
-    let clean_path = if req_path.starts_with('/') {
-        req_path
-    } else {
-        "/"
-    };
-    let safe_method = match method {
-        "GET" | "HEAD" | "POST" | "OPTIONS" => method,
-        _ => "GET",
-    };
-
-    let mut wire_req = format!("{safe_method} {clean_path} HTTP/1.1\r\nHost: {effective_host}\r\n");
-    for (k, v) in req_headers {
-        let kl = k.to_ascii_lowercase();
-        if kl.starts_with(':')
-            || matches!(
-                kl.as_str(),
-                "host" | "connection" | "transfer-encoding" | "content-length" | "accept-encoding"
-            )
-        {
-            continue;
-        }
-        if !v.contains(['\r', '\n']) {
-            wire_req.push_str(&format!("{k}: {v}\r\n"));
-        }
-    }
-    wire_req.push_str("Accept-Encoding: identity\r\nConnection: close\r\n\r\n");
+    let wire_req = build_masquerade_proxy_request(
+        &host_header,
+        rewrite_host,
+        method,
+        req_path,
+        authority,
+        req_headers,
+    )?;
 
     let tcp = TcpStream::connect((host, port)).await?;
     let _ = tcp.set_nodelay(true);
@@ -1000,5 +1147,124 @@ mod tests {
             }
         }
         assert_eq!(assembled.as_deref(), Some(payload.as_slice()));
+    }
+
+    #[test]
+    fn masquerade_proxy_strips_hysteria_headers_and_preserves_legit() {
+        let headers = vec![
+            (":method".to_owned(), "POST".to_owned()),
+            (":path".to_owned(), "/auth".to_owned()),
+            ("Hysteria-Auth".to_owned(), "secret-password".to_owned()),
+            ("hysteria-cc-rx".to_owned(), "12500000".to_owned()),
+            ("HYSTERIA-PADDING".to_owned(), "abcdef".to_owned()),
+            ("user-agent".to_owned(), "Mozilla/5.0".to_owned()),
+            ("accept".to_owned(), "text/html".to_owned()),
+        ];
+        let req = build_masquerade_proxy_request(
+            "upstream.example",
+            false,
+            "POST",
+            "/auth",
+            Some("front.example"),
+            &headers,
+        )
+        .expect("valid masquerade request");
+
+        let lowered = req.to_ascii_lowercase();
+        assert!(!lowered.contains("hysteria-auth"));
+        assert!(!lowered.contains("secret-password"));
+        assert!(!lowered.contains("hysteria-cc-rx"));
+        assert!(!lowered.contains("hysteria-padding"));
+        assert!(req.starts_with("POST /auth HTTP/1.1\r\nHost: front.example\r\n"));
+        assert!(req.contains("user-agent: Mozilla/5.0\r\n"));
+        assert!(req.contains("accept: text/html\r\n"));
+    }
+
+    #[test]
+    fn masquerade_proxy_rejects_crlf_and_nul_injection() {
+        // Malformed path (CR, LF, NUL, space)
+        for bad_path in [
+            "/ok\r\nX-Injected: 1",
+            "/ok\nX-Injected: 1",
+            "/ok\0evil",
+            "/ok HTTP/1.1",
+            "",
+        ] {
+            assert!(
+                build_masquerade_proxy_request(
+                    "upstream.example",
+                    true,
+                    "GET",
+                    bad_path,
+                    Some("front.example"),
+                    &[],
+                )
+                .is_err(),
+                "expected path {bad_path:?} to be rejected"
+            );
+        }
+
+        // Malformed authority (CR, LF, NUL, space)
+        for bad_auth in [
+            "front.example\r\nX-Injected: 1",
+            "front.example\nX-Injected: 1",
+            "front.example\0evil",
+            "front.example evil",
+            "",
+        ] {
+            assert!(
+                build_masquerade_proxy_request(
+                    "upstream.example",
+                    false,
+                    "GET",
+                    "/",
+                    Some(bad_auth),
+                    &[],
+                )
+                .is_err(),
+                "expected authority {bad_auth:?} to be rejected"
+            );
+        }
+
+        // Malformed header name (CRLF, NUL, space, colon, empty)
+        for bad_name in [
+            "x-bad\r\nname",
+            "x-bad\nname",
+            "x-bad\0name",
+            "x-bad name",
+            "x-bad:name",
+            "",
+        ] {
+            let headers = vec![(bad_name.to_owned(), "val".to_owned())];
+            assert!(
+                build_masquerade_proxy_request(
+                    "upstream.example",
+                    true,
+                    "GET",
+                    "/",
+                    Some("front.example"),
+                    &headers,
+                )
+                .is_err(),
+                "expected header name {bad_name:?} to be rejected"
+            );
+        }
+
+        // Malformed header value (CR, LF, NUL)
+        for bad_val in ["ok\r\nX-Evil: 1", "ok\nX-Evil: 1", "ok\0evil"] {
+            let headers = vec![("user-agent".to_owned(), bad_val.to_owned())];
+            assert!(
+                build_masquerade_proxy_request(
+                    "upstream.example",
+                    true,
+                    "GET",
+                    "/",
+                    Some("front.example"),
+                    &headers,
+                )
+                .is_err(),
+                "expected header value {bad_val:?} to be rejected"
+            );
+        }
     }
 }

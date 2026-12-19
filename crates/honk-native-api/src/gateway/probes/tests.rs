@@ -1,6 +1,6 @@
 use super::*;
 use axum::body::{Body, to_bytes};
-use honk_core::dns::{
+use honk_dns::{
     cache::DnsCache,
     forwarder::{DnsForwarder, DnsUpstreamPool},
     routing::DnsRouter,
@@ -26,13 +26,13 @@ async fn state_with_control(mut config: Config) -> (NativeState, honk_core::cont
     config.experimental.native_api.allow_anonymous_loopback = true;
 
     config.ensure_builtin_nodes();
-    let resolver = honk_core::dns::DnsResolver::new(&config.dns).unwrap();
+    let resolver = honk_dns::DnsResolver::new(&config.dns).unwrap();
     let forwarder = resolver.forwarder();
     let mut control = honk_core::control::ControlPlane::new(
         config,
-        Box::new(honk_core::ebpf::mock::MockEbpfBackend::new()),
-        honk_core::routing::Router::new(&[], "direct").unwrap(),
-        Arc::new(honk_core::proxy::ProxyRegistry::default_resolver().unwrap()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+        honk_router::Router::new(&[], "direct").unwrap(),
+        Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
         resolver,
         forwarder,
     )
@@ -76,7 +76,7 @@ where
         forwarder,
         routing_projection: Arc::new(RoutingProjectionSnapshot::new(
             generation,
-            Arc::new(honk_core::routing::Router::new(&[], "direct").unwrap()),
+            Arc::new(honk_router::Router::new(&[], "direct").unwrap()),
         )),
         outbound_runtime: None,
         transport: pool,

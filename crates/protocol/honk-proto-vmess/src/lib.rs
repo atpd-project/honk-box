@@ -250,7 +250,7 @@ pub struct VmessChunkOptions {
 }
 
 /// Per-connection session material (`encoding.NewClientSession`).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Session {
     pub req_key: [u8; 16],
     pub req_iv: [u8; 16],
@@ -261,6 +261,22 @@ pub struct Session {
     pub ambiguous_header_io: bool,
     pub global_padding: bool,
     pub authenticated_length: bool,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("req_key", &"[REDACTED]")
+            .field("req_iv", &"[REDACTED]")
+            .field("resp_key", &"[REDACTED]")
+            .field("resp_iv", &"[REDACTED]")
+            .field("resp_header", &self.resp_header)
+            .field("security", &self.security)
+            .field("ambiguous_header_io", &self.ambiguous_header_io)
+            .field("global_padding", &self.global_padding)
+            .field("authenticated_length", &self.authenticated_length)
+            .finish()
+    }
 }
 
 impl Session {
@@ -613,7 +629,7 @@ impl ChunkSizeCoder {
                         "VMess authenticated length nonce budget exhausted",
                     )
                 })?;
-                *next = count.checked_add(1);
+                *next = Some(count.wrapping_add(1));
                 let data_len = payload_and_tag_len
                     .checked_add(padding_len)
                     .and_then(|n| n.checked_sub(GCM_TAG_LEN))
@@ -681,7 +697,7 @@ impl ChunkSizeCoder {
                         "VMess authenticated length nonce budget exhausted",
                     )
                 })?;
-                *next = count.checked_add(1);
+                *next = Some(count.wrapping_add(1));
                 let nonce = chunk_nonce(iv, count);
                 let mut buf = [0u8; 2 + GCM_TAG_LEN];
                 buf.copy_from_slice(encoded);
@@ -873,17 +889,14 @@ impl BodyChunks {
         }
     }
 
-    /// Seal one chunk: encoded length field + optional AEAD(payload) + optional padding.
-    pub fn seal_chunk(&mut self, payload: &[u8]) -> io::Result<Vec<u8>> {
+    /// Seal one chunk into `out`: encoded length field + optional AEAD(payload) + optional padding.
+    pub fn seal_chunk_into(&mut self, payload: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
         debug_assert!(payload.len() <= CHUNK_MAX_LEN);
         let tag_len = self.tag_len();
         let len_size = self.len_field_size();
-        let mut out = Vec::with_capacity(
-            len_size + payload.len() + tag_len + usize::from(MAX_GLOBAL_PADDING),
-        );
-        let padding_len = self
-            .size
-            .encode_chunk_len(payload.len() + tag_len, &mut out)?;
+        out.reserve(len_size + payload.len() + tag_len + usize::from(MAX_GLOBAL_PADDING));
+        let base = out.len();
+        let padding_len = self.size.encode_chunk_len(payload.len() + tag_len, out)?;
         out.extend_from_slice(payload);
         if let BodyCipher::Encrypted { ctx, iv, next } = &mut self.cipher {
             let count = next.ok_or_else(|| {
@@ -892,10 +905,10 @@ impl BodyChunks {
                     "VMess AEAD nonce budget exhausted",
                 )
             })?;
-            *next = count.checked_add(1);
+            *next = Some(count.wrapping_add(1));
             let nonce = chunk_nonce(iv, count);
             out.resize(out.len() + GCM_TAG_LEN, 0);
-            let (body, tag) = out[len_size..].split_at_mut(payload.len());
+            let (body, tag) = out[base + len_size..].split_at_mut(payload.len());
             ctx.seal_in_place(&nonce, body, tag, b"")
                 .map_err(io::Error::other)?;
         }
@@ -904,6 +917,18 @@ impl BodyChunks {
             out.resize(start + padding_len, 0);
             rand::rng().fill_bytes(&mut out[start..]);
         }
+        Ok(())
+    }
+
+    /// Seal one chunk: encoded length field + optional AEAD(payload) + optional padding.
+    pub fn seal_chunk(&mut self, payload: &[u8]) -> io::Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(
+            self.len_field_size()
+                + payload.len()
+                + self.tag_len()
+                + usize::from(MAX_GLOBAL_PADDING),
+        );
+        self.seal_chunk_into(payload, &mut out)?;
         Ok(out)
     }
 
@@ -954,7 +979,7 @@ impl BodyChunks {
                     "VMess AEAD nonce budget exhausted",
                 )
             })?;
-            *next = count.checked_add(1);
+            *next = Some(count.wrapping_add(1));
             let nonce = chunk_nonce(iv, count);
             let payload_len = length
                 .checked_sub(GCM_TAG_LEN)

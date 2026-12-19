@@ -67,7 +67,7 @@ async fn real_quic_loser_connection_closes_when_fallback_wins() {
     let mut first_connection = Some(first_connection);
     let addrs = [first_addr, second_addr];
 
-    let winner = crate::address_race::race_resolved_addrs_with_stagger(
+    let winner = honk_transport::address_race::race_resolved_addrs_with_stagger(
         &addrs,
         Duration::from_millis(20),
         |addr| {
@@ -323,7 +323,7 @@ async fn adaptive_profile_updates_live_connection_windows() {
     let stats = conn.stats().flow_control;
     assert_eq!(stats.stream_receive_window, 16 * MIB);
     assert_eq!(stats.receive_window, 16 * MIB);
-    assert_eq!(stats.send_window, 40 * MIB);
+    assert_eq!(stats.send_window, u64::MAX);
     drop(client);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(Arc::strong_count(&profiles), 2);

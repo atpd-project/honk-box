@@ -54,7 +54,7 @@ impl BoxRuntime {
         }
         for cp in &cfg.certificate_providers {
             rt.certificate_providers
-                .register(crate::service::cert_provider::build_provider(cp.clone()))?;
+                .register(honk_service::cert_provider::build_provider(cp.clone()))?;
         }
         for svc in &cfg.services {
             match svc {
@@ -66,7 +66,7 @@ impl BoxRuntime {
                     kill_on_exceed,
                 } => {
                     rt.services.register(Arc::new(
-                        crate::service::oomkiller::OomKillerService::new(
+                        honk_service::oomkiller::OomKillerService::new(
                             tag.clone(),
                             *memory_limit,
                             *check_interval_secs,
@@ -82,7 +82,7 @@ impl BoxRuntime {
                     servers,
                 } => {
                     rt.services
-                        .register(Arc::new(crate::service::ssmapi::SsmApiService::new(
+                        .register(Arc::new(honk_service::ssmapi::SsmApiService::new(
                             tag.clone(),
                             listen.clone(),
                             secret.clone(),
@@ -99,7 +99,7 @@ impl BoxRuntime {
                     ..
                 } => {
                     rt.services.register(Arc::new(
-                        crate::service::derp::DerpService::new(
+                        honk_service::derp::DerpService::new(
                             tag.clone(),
                             listen.clone(),
                             *stun_port,
@@ -109,7 +109,7 @@ impl BoxRuntime {
                 }
                 honk_config::experimental::SystemServiceConfig::Resolved { tag, listen } => {
                     rt.services.register(Arc::new(
-                        crate::service::resolved::ResolvedService::new(tag.clone(), listen.clone()),
+                        honk_service::resolved::ResolvedService::new(tag.clone(), listen.clone()),
                     ))?;
                 }
             }
@@ -267,46 +267,6 @@ impl Lifecycle for EndpointComponent {
     }
 }
 
-/// [`honk_adapter::Provider`] adapter registering configured outbound
-/// subscriptions inside [`BoxRuntime::providers`].
-pub struct SubscriptionProviderAdapter {
-    tag: String,
-    url: String,
-}
-
-impl SubscriptionProviderAdapter {
-    pub fn new(tag: String, url: String) -> Self {
-        Self { tag, url }
-    }
-
-    pub fn url(&self) -> &str {
-        &self.url
-    }
-}
-
-#[async_trait::async_trait]
-impl honk_adapter::Provider for SubscriptionProviderAdapter {
-    fn tag(&self) -> &str {
-        &self.tag
-    }
-
-    fn kind(&self) -> &'static str {
-        "remote"
-    }
-
-    async fn start(&self, _stage: StartStage) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    async fn update(&self) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    async fn close(&self) -> anyhow::Result<()> {
-        Ok(())
-    }
-}
-
 /// Cross-platform background URLTest/Score health-check lifecycle component.
 #[cfg(feature = "userspace")]
 pub struct HealthCheckComponent {
@@ -361,13 +321,13 @@ impl Lifecycle for HealthCheckComponent {
 #[cfg(all(feature = "userspace", feature = "tailscale"))]
 pub struct TailscaleComponent {
     config: Config,
-    state_db: Option<Arc<crate::state::StateDb>>,
+    state_db: Option<Arc<honk_provider::state::StateDb>>,
     manager: tokio::sync::Mutex<Option<Arc<crate::tailscale::TailscaleManager>>>,
 }
 
 #[cfg(all(feature = "userspace", feature = "tailscale"))]
 impl TailscaleComponent {
-    pub fn new(config: Config, state_db: Option<Arc<crate::state::StateDb>>) -> Self {
+    pub fn new(config: Config, state_db: Option<Arc<honk_provider::state::StateDb>>) -> Self {
         Self {
             config,
             state_db,
@@ -428,7 +388,7 @@ impl SubscriptionRefreshComponent {
         base_config: &Config,
         userspace: &crate::userspace::UserspaceRouter,
     ) -> anyhow::Result<usize> {
-        let mgr = crate::subscription::SubscriptionManager::new()?;
+        let mgr = honk_provider::subscription::SubscriptionManager::new()?;
         let mut merged = base_config.clone();
         let mut existing_names: std::collections::HashSet<String> =
             merged.nodes().map(|n| n.name.clone()).collect();

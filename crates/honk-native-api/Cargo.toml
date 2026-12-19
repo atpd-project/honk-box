@@ -25,8 +25,12 @@ ebpf = ["honk-core/ebpf"]
 honk-adapter.workspace = true
 honk-config.workspace = true
 honk-core = { workspace = true, default-features = false, features = ["userspace"] }
+honk-dns.workspace = true
 honk-group.workspace = true
 honk-outbound.workspace = true
+honk-provider.workspace = true
+honk-router.workspace = true
+honk-transport.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 axum.workspace = true
@@ -40,12 +44,13 @@ tracing.workspace = true
 [target.'cfg(unix)'.dependencies]
 base64.workspace = true
 bytes.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 flate2 = { workspace = true, optional = true }
 futures.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
 honk-ebpf-common.workspace = true
+honk-ebpf-runtime.workspace = true
 http.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
@@ -57,7 +62,6 @@ rusqlite.workspace = true
 serde_path_to_error.workspace = true
 sha2.workspace = true
 subtle.workspace = true
-tempfile.workspace = true
 thiserror.workspace = true
 tower.workspace = true
 tracing-subscriber.workspace = true
@@ -71,6 +75,7 @@ flate2 = { workspace = true, optional = true }
 [dev-dependencies]
 honk-core = { workspace = true, features = ["test-support"] }
 h2.workspace = true
+tempfile.workspace = true
 tower.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]

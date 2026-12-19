@@ -76,7 +76,7 @@ pub(super) fn restart_required_fields_with_udp_dns(
     current_udp_check_dns: &[String],
 ) -> Vec<RestartField> {
     let candidate_log_file =
-        crate::resolved_log_file_path(candidate, log_files.cli_override.as_deref());
+        crate::logging::resolved_log_file_path(candidate, log_files.cli_override.as_deref());
     let mut changed = restart_required_changes(
         current,
         candidate,
@@ -172,6 +172,9 @@ pub fn restart_required_changes(
     }
     if old_ebpf.nfqueue_enable != new_ebpf.nfqueue_enable {
         changed.push(field!("global.nfqueue_enable"));
+    }
+    if old_ebpf.bypass_mark != new_ebpf.bypass_mark {
+        changed.push(field!("global.bypass_mark"));
     }
     if old_ebpf.vpn_server_bypass != new_ebpf.vpn_server_bypass {
         changed.push(field!("global.vpn_server_bypass"));

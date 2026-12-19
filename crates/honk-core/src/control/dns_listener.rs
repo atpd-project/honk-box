@@ -7,9 +7,9 @@
 use super::ConnectionGuard;
 use crate::control::dns_control::DnsController;
 use crate::control::drain::DrainTracker;
-use crate::dns::query::{DnsRequestMeta, validate_exact_dns_query};
 use crate::stats::StatsManager;
 use honk_config::dns::DnsBindEndpoint;
+use honk_dns::query::{DnsRequestMeta, validate_exact_dns_query};
 use std::future::{Future, poll_fn};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
@@ -36,7 +36,7 @@ fn minimal_dns_error_response(query: &[u8], rcode: u8) -> [u8; 12] {
         response[..2].copy_from_slice(txid);
     }
     response[2..4]
-        .copy_from_slice(&crate::dns::response::dns_error_flags(query, rcode).to_be_bytes());
+        .copy_from_slice(&honk_dns::response::dns_error_flags(query, rcode).to_be_bytes());
     response
 }
 
@@ -125,7 +125,7 @@ impl BoundDnsListener {
         stats: Arc<StatsManager>,
         drain: Arc<DrainTracker>,
         native: Option<Arc<crate::observe::Observation>>,
-        diagnostics: crate::config_diagnostics::SharedDiagnostics,
+        diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
     ) -> io::Result<DnsListener> {
         let Self { tcp, udp, .. } = self;
         let address = match (&tcp, &udp) {
@@ -306,7 +306,7 @@ fn bind_udp_listener(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
         socket2::Domain::IPV6
     };
     let socket = socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
-    honk_outbound::util::register_socket(&socket)?;
+    honk_transport::util::register_socket(&socket)?;
     if addr.is_ipv6() && addr.ip().is_unspecified() {
         socket.set_only_v6(false)?;
     }
@@ -367,7 +367,7 @@ async fn run_udp_supervisor(
     drain: Arc<DrainTracker>,
     mut phase: watch::Receiver<ListenerPhase>,
     native: Option<Arc<crate::observe::Observation>>,
-    diagnostics: crate::config_diagnostics::SharedDiagnostics,
+    diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
 ) -> anyhow::Result<()> {
     let mut batch = super::sockets::UdpRecvBatch::new()?;
     let mut children = JoinSet::new();
@@ -443,10 +443,10 @@ async fn run_udp_supervisor(
                         #[cfg(feature = "native-api")]
                         let operation = observe_bound_error(&observation, observer, query, client_addr, "draining", operation);
                         #[cfg(not(feature = "native-api"))]
-                        let operation = async { operation.await.map_err(|_: crate::dns::runtime::RuntimeCancelled| ()) };
+                        let operation = async { operation.await.map_err(|_: honk_dns::runtime::RuntimeCancelled| ()) };
                         let _ = operation.await;
                         #[cfg(feature = "native-api")]
-                        controller.dns_service().observer.observe_client(query, crate::dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &refused, started.elapsed());
+                        controller.dns_service().observer.observe_client(query, honk_dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &refused, started.elapsed());
                         continue;
                     }
 
@@ -468,7 +468,7 @@ async fn run_udp_supervisor(
                             let operation = observe_bound_error(&observation, observer, query, client_addr, "admission_refused", operation);
                             let _ = operation.await;
                             #[cfg(feature = "native-api")]
-                            controller.dns_service().observer.observe_client(query, crate::dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &refused, started.elapsed());
+                            controller.dns_service().observer.observe_client(query, honk_dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &refused, started.elapsed());
                             continue;
                         }
                     };
@@ -484,7 +484,7 @@ async fn run_udp_supervisor(
                             debug!(error_kind = ?error.kind(), %client_addr, "standalone UDP DNS FORMERR send failed");
                         }
                         #[cfg(feature = "native-api")]
-                        controller.dns_service().observer.observe_client(query, crate::dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &response, started.elapsed());
+                        controller.dns_service().observer.observe_client(query, honk_dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &response, started.elapsed());
                         continue;
                     };
                     // All bounded admission is owned before the datagram copy and
@@ -657,8 +657,8 @@ async fn observe_bound_error(
     query: &[u8],
     client: SocketAddr,
     reason: &'static str,
-    operation: impl Future<Output = Result<io::Result<usize>, crate::dns::runtime::RuntimeCancelled>>,
-) -> Result<io::Result<usize>, crate::dns::runtime::RuntimeCancelled> {
+    operation: impl Future<Output = Result<io::Result<usize>, honk_dns::runtime::RuntimeCancelled>>,
+) -> Result<io::Result<usize>, honk_dns::runtime::RuntimeCancelled> {
     let operation = async {
         crate::observe::flows::dns::decision("rejected", Some(reason));
         let result = operation.await;
@@ -672,7 +672,7 @@ async fn observe_bound_error(
     let operation = std::pin::pin!(operation);
     let operation = crate::observe::flows::dns::client_scope(
         query,
-        crate::dns::query::IngressProfile::Udp {
+        honk_dns::query::IngressProfile::Udp {
             advertised_size: 512,
         },
         DnsRequestMeta::new(Some(client.ip()), None),
@@ -698,7 +698,8 @@ async fn run_tcp_supervisor(
     drain: Arc<DrainTracker>,
     mut phase: watch::Receiver<ListenerPhase>,
     #[cfg(feature = "native-api")] native: Option<Arc<crate::observe::Observation>>,
-    #[cfg(feature = "native-api")] diagnostics: crate::config_diagnostics::SharedDiagnostics,
+    #[cfg(feature = "native-api")]
+    diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
 ) -> anyhow::Result<()> {
     let mut children = JoinSet::new();
     let mut failure = None;

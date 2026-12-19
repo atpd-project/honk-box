@@ -2,7 +2,7 @@ use super::udp_dial::{UdpPrepare, UdpStaggerCallbacks, prepare_udp_plan};
 use super::*;
 use crate::control::retirement_worker::RetirementPort;
 use crate::control::udp_endpoint::UdpEndpoint;
-use crate::dns::query::{IngressProfile, is_exact_dns_query, validate_exact_dns_query};
+use honk_dns::query::{IngressProfile, is_exact_dns_query, validate_exact_dns_query};
 pub(super) mod support;
 #[cfg(all(feature = "ebpf", target_os = "linux"))]
 use support::KernelUdpReplySocketFactory;
@@ -72,7 +72,7 @@ async fn health_push_re_resolves_after_reload_writer() {
     let routing_plan = Arc::new(parking_lot::RwLock::new(compile(&old_config, 1)));
     let alive_set = Arc::new(AliveDialerSet::new());
     let ebpf: Arc<RwLock<Box<dyn EbpfBackend>>> = Arc::new(RwLock::new(Box::new(
-        crate::ebpf::mock::MockEbpfBackend::new(),
+        honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new(),
     )));
     let health_publisher = Arc::new(runtime::OutboundHealthPublisher::new(
         Arc::clone(&ebpf),
@@ -149,7 +149,7 @@ async fn nfqueue_startup_degradation_clears_config_and_effective_flag() {
 
     let mut config = Config::default();
     config.ebpf_inbound_mut().nfqueue_enable = true;
-    let backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     let writes = backend.datapath_flags_writes.clone();
     let mut control = ControlPlane::new(
         config,
@@ -281,7 +281,7 @@ async fn startup_failure_drops_saturated_control_receiver() {
     config.dns.bind = format!("tcp://{}", listener.local_addr().unwrap());
     let mut control_plane = ControlPlane::new(
         config,
-        Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
         Router::new(&[], "direct").unwrap(),
         Arc::new(ProxyRegistry::default_resolver().unwrap()),
         DnsResolver::new(&honk_config::dns::DnsConfig::default()).unwrap(),
@@ -367,7 +367,7 @@ async fn test_resolve_udp_check_target() {
     assert!(addr.ip().is_loopback());
 
     // A domain entry is resolved through the installed hook when present.
-    let hook: crate::outbound::ResolveHook = std::sync::Arc::new(|host, port| {
+    let hook: honk_group::alive::ResolveHook = std::sync::Arc::new(|host, port| {
         Box::pin(async move {
             assert_eq!(host, "dns.example");
             Ok(vec![std::net::SocketAddr::new(
@@ -383,7 +383,7 @@ async fn test_resolve_udp_check_target() {
         "10.9.8.7:53".parse().unwrap()
     );
 
-    let rejection: crate::outbound::ResolveHook = Arc::new(|_, _| {
+    let rejection: honk_group::alive::ResolveHook = Arc::new(|_, _| {
         Box::pin(async {
             Err(anyhow::Error::new(
                 honk_outbound::proxy::PacketRejection::Policy,
@@ -395,7 +395,7 @@ async fn test_resolve_udp_check_target() {
         .expect_err("typed target rejection");
     assert!(honk_outbound::proxy::is_packet_rejection(&error));
 
-    let failure: crate::outbound::ResolveHook =
+    let failure: honk_group::alive::ResolveHook =
         Arc::new(|_, _| Box::pin(async { anyhow::bail!("ordinary resolution failure") }));
     assert_eq!(
         resolve_udp_check_target(&["failed.example".into()], Some(failure))
@@ -414,7 +414,7 @@ async fn c24_dns_target_resolution_and_score_identity_agree() {
         ("::1", "[::1]:53"),
     ] {
         let raws = vec!["resolver.test".into(), value.into()];
-        let hook: crate::outbound::ResolveHook =
+        let hook: honk_group::alive::ResolveHook =
             Arc::new(|_, _| Box::pin(async { Ok(Vec::new()) }));
         let resolved = resolve_udp_check_target(&raws, Some(hook)).await.unwrap();
         let expected: SocketAddr = address.parse().unwrap();
@@ -425,7 +425,7 @@ async fn c24_dns_target_resolution_and_score_identity_agree() {
         );
     }
     let raws = vec!["resolver.test".into()];
-    let hook: crate::outbound::ResolveHook = Arc::new(|host, port| {
+    let hook: honk_group::alive::ResolveHook = Arc::new(|host, port| {
         Box::pin(async move {
             assert_eq!((host.as_str(), port), ("resolver.test", 53));
             Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
@@ -474,7 +474,7 @@ async fn quic_failure_trains_score_without_failing_dns_udp_health() {
             .with_packet(handler),
     );
     let runtime = cp.runtime_registry();
-    let resolver: crate::outbound::ResolveHook = Arc::new(|_host, port| {
+    let resolver: honk_group::alive::ResolveHook = Arc::new(|_host, port| {
         Box::pin(async move { Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))]) })
     });
     let quic_target = probers::QuicScoreProbeTarget::new(
@@ -570,7 +570,7 @@ async fn quic_probe_still_runs_when_dns_target_resolution_is_refused() {
         honk_outbound::runtime::OutboundRuntimeRegistry::build(std::slice::from_ref(&node))
             .unwrap(),
     )));
-    let resolver: crate::outbound::ResolveHook = Arc::new(|_host, port| {
+    let resolver: honk_group::alive::ResolveHook = Arc::new(|_host, port| {
         Box::pin(async move { Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))]) })
     });
     let quic_target = probers::QuicScoreProbeTarget::new(
@@ -638,7 +638,7 @@ async fn ready_udp_endpoint(
         Arc::clone(&endpoint),
         queue_rx,
         reply_socket,
-        Arc::new(crate::outbound::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         stats.clone(),
         stats.outbound_tracker("test-node", crate::stats::OutboundKind::Node),
     );
@@ -866,19 +866,19 @@ fn strict_dns_query_requires_forwarder_parseable_question() {
     // The wire's empty label chain is the root, not a malformed empty domain.
     let root = dns_query_with_qname(&[0x00]);
     assert_eq!(
-        crate::dns::forwarder::parse_dns_question(&root),
+        honk_dns::forwarder::parse_dns_question(&root),
         Some((".".into(), 1))
     );
     assert!(is_exact_dns_query(&root));
 
     // Non-UTF8 / binary label is wire-shaped but not consumer-parseable.
     let binary = dns_query_with_qname(&[0x01, 0xff, 0x00]);
-    assert!(crate::dns::forwarder::parse_dns_question(&binary).is_none());
+    assert!(honk_dns::forwarder::parse_dns_question(&binary).is_none());
     assert!(!is_exact_dns_query(&binary));
 
     // Ordinary UTF-8 name remains accepted by both.
     let ok = dns_query_payload();
-    assert!(crate::dns::forwarder::parse_dns_question(&ok).is_some());
+    assert!(honk_dns::forwarder::parse_dns_question(&ok).is_some());
     assert!(is_exact_dns_query(&ok));
 }
 
@@ -1230,10 +1230,10 @@ fn dae0_internal_addr_covers_real_dae0_addresses() {
     // addresses assigned by the netns setup; this pins the crate-root
     // DAENS_* strings to the DAE0_* constants in honk-ebpf-common.
     for s in [
-        crate::daens::DAENS_HOST_IPV6,
-        crate::daens::DAENS_PEER_IPV6,
-        crate::daens::DAENS_HOST_IP,
-        crate::daens::DAENS_PEER_IP,
+        honk_ebpf_runtime::daens::DAENS_HOST_IPV6,
+        honk_ebpf_runtime::daens::DAENS_PEER_IPV6,
+        honk_ebpf_runtime::daens::DAENS_HOST_IP,
+        honk_ebpf_runtime::daens::DAENS_PEER_IP,
     ] {
         let ip: std::net::IpAddr = s.parse().unwrap();
         assert!(
@@ -1385,7 +1385,7 @@ fn source_routed_dns_resolver(
     }
 
     #[async_trait::async_trait]
-    impl crate::dns::forwarder::DnsUpstreamPool for SourceRoutedUpstream {
+    impl honk_dns::forwarder::DnsUpstreamPool for SourceRoutedUpstream {
         async fn query(&self, upstream_name: &str, raw: &[u8]) -> anyhow::Result<Vec<u8>> {
             self.queries
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1422,18 +1422,16 @@ fn source_routed_dns_resolver(
         },
         ..Default::default()
     };
-    let router = Arc::new(crate::dns::routing::DnsRouter::new_from_dns_config(
-        &config,
-    )?);
+    let router = Arc::new(honk_dns::routing::DnsRouter::new_from_dns_config(&config)?);
     let queries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let forwarder = Arc::new(
-        crate::dns::forwarder::DnsForwarder::new(
+        honk_dns::forwarder::DnsForwarder::new(
             Arc::new(SourceRoutedUpstream {
                 selected_ip,
                 fallback_ip,
                 queries: Arc::clone(&queries),
             }),
-            Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(1))),
+            Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(1))),
             router,
         )
         .with_cache_enabled(false)
@@ -1669,7 +1667,7 @@ async fn tcp_proxy_protocols_pass_domain_without_local_resolution() -> anyhow::R
         let dns_forwarder = dns_resolver.forwarder();
         let plane = ControlPlane::new(
             config,
-            Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
             router,
             Arc::new(registry),
             dns_resolver,
@@ -1754,7 +1752,7 @@ async fn tcp_flow_over_a_chain_crosses_every_hop() -> anyhow::Result<()> {
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
     let plane = ControlPlane::new(
         config,
-        Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
         router,
         Arc::new(ProxyRegistry::default_resolver()?),
         DnsResolver::new(&honk_config::dns::DnsConfig::default())?,
@@ -1819,7 +1817,7 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
     let plane = ControlPlane::new(
         config,
-        Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
         router,
         Arc::new(ProxyRegistry::default_resolver()?),
         DnsResolver::new(&honk_config::dns::DnsConfig::default())?,
@@ -1979,7 +1977,7 @@ async fn tcp_idle_relay_survives_conn_state_sweep() -> anyhow::Result<()> {
         ..Default::default()
     };
 
-    let mut mock = crate::ebpf::mock::MockEbpfBackend::new();
+    let mut mock = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     mock.tcp_conn_state_store(&tuples, &stale_state)?;
     mock.redirect_track_store(&redirect_key, &stale_redirect)?;
     let raw_tuples: [u8; 40] = bytes_of(&tuples).try_into().expect("40-byte tuple key");
@@ -2080,7 +2078,7 @@ async fn tcp_dns_write_error_is_returned_without_tcp_fallthrough() -> anyhow::Re
     }
 
     #[async_trait::async_trait]
-    impl crate::dns::forwarder::DnsUpstreamPool for BlockingUpstream {
+    impl honk_dns::forwarder::DnsUpstreamPool for BlockingUpstream {
         async fn query(&self, _name: &str, _raw: &[u8]) -> anyhow::Result<Vec<u8>> {
             self.entered.notify_one();
             self.release.notified().await;
@@ -2108,7 +2106,7 @@ async fn tcp_dns_write_error_is_returned_without_tcp_fallthrough() -> anyhow::Re
         6,
     );
 
-    let backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     let raw_tuples: [u8; 40] = bytes_of(&tuples).try_into().expect("40-byte tuple key");
     backend.routing_handoffs.lock().insert(
         raw_tuples,
@@ -2187,7 +2185,7 @@ async fn tcp_marked_direct_handoff_relays_and_balances_stats() -> anyhow::Result
         6,
     );
 
-    let mut backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let mut backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     backend.tcp_conn_state_store(
         &tuples,
         &honk_ebpf_common::conn::ConnState {
@@ -2492,14 +2490,14 @@ async fn udp_tracker_uses_the_udp_selection_snapshot() -> anyhow::Result<()> {
         handle
             .group_manager
             .read()
-            .selection_chain_for_network("traffic", crate::group::SelectionNetwork::Tcp),
+            .selection_chain_for_network("traffic", honk_group::group::SelectionNetwork::Tcp),
         vec!["traffic", "tcp-node"]
     );
     assert_eq!(
         handle
             .group_manager
             .read()
-            .selection_chain_for_network("traffic", crate::group::SelectionNetwork::Udp),
+            .selection_chain_for_network("traffic", honk_group::group::SelectionNetwork::Udp),
         vec!["traffic", "udp-node"]
     );
 
@@ -2901,13 +2899,13 @@ async fn udp_node_dead_before_production_dial_has_zero_dials_and_sends() {
     );
 
     for domain in [
-        crate::outbound::ProbeDomain::DataUdp,
-        crate::outbound::ProbeDomain::DnsUdp,
+        honk_group::alive::ProbeDomain::DataUdp,
+        honk_group::alive::ProbeDomain::DnsUdp,
     ] {
         handle.alive_set.report_unavailable_forced(
             udp_test_node().id,
             domain,
-            crate::outbound::IpVersion::V4,
+            honk_group::alive::IpVersion::V4,
         );
     }
     serve_test_udp(&handle).await.unwrap();
@@ -2932,8 +2930,8 @@ async fn udp_dns_udp_liveness_keeps_explicit_node_selectable_in_production() {
 
     handle.alive_set.report_unavailable_forced(
         udp_test_node().id,
-        crate::outbound::ProbeDomain::DataUdp,
-        crate::outbound::IpVersion::V4,
+        honk_group::alive::ProbeDomain::DataUdp,
+        honk_group::alive::IpVersion::V4,
     );
     serve_test_udp(&handle).await.unwrap();
 
@@ -3031,13 +3029,13 @@ async fn udp_production_death_during_unbound_preparation_prevents_send() {
     // the transport before it can become a winner.
     handle.alive_set.report_unavailable_forced(
         udp_test_node().id,
-        crate::outbound::ProbeDomain::DataUdp,
-        crate::outbound::IpVersion::V4,
+        honk_group::alive::ProbeDomain::DataUdp,
+        honk_group::alive::IpVersion::V4,
     );
     handle.alive_set.report_unavailable_forced(
         udp_test_node().id,
-        crate::outbound::ProbeDomain::DnsUdp,
-        crate::outbound::IpVersion::V4,
+        honk_group::alive::ProbeDomain::DnsUdp,
+        honk_group::alive::IpVersion::V4,
     );
     handle.alive_set.mark_dead(udp_test_node().id);
     assert!(
@@ -3126,7 +3124,7 @@ fn production_dns_controller(
     upstream_calls: Arc<std::sync::atomic::AtomicUsize>,
     response: Vec<u8>,
 ) -> Arc<crate::control::dns_control::DnsController> {
-    use crate::dns::forwarder::{DnsForwarder, DnsUpstreamPool};
+    use honk_dns::forwarder::{DnsForwarder, DnsUpstreamPool};
 
     struct CountingUpstream {
         calls: Arc<std::sync::atomic::AtomicUsize>,
@@ -3145,19 +3143,14 @@ fn production_dns_controller(
         calls: upstream_calls,
         response,
     });
-    let router =
-        Arc::new(
-            crate::dns::routing::DnsRouter::new_from_dns_config(
-                &honk_config::dns::DnsConfig::default(),
-            )
+    let router = Arc::new(
+        honk_dns::routing::DnsRouter::new_from_dns_config(&honk_config::dns::DnsConfig::default())
             .unwrap(),
-        );
+    );
     let forwarder = Arc::new(
         DnsForwarder::new(
             upstream,
-            Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(
-                16,
-            ))),
+            Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(16))),
             router,
         )
         .with_cache_enabled(false),
@@ -3165,7 +3158,7 @@ fn production_dns_controller(
     Arc::new(crate::control::dns_control::DnsController::new(
         forwarder,
         Arc::new(tokio::sync::RwLock::new(Box::new(
-            crate::ebpf::mock::MockEbpfBackend::new(),
+            honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new(),
         ))),
         Arc::new(tokio::sync::RwLock::new(
             Router::new(&[], "direct").unwrap(),
@@ -3182,21 +3175,16 @@ fn dns_response_payload() -> Vec<u8> {
 }
 
 fn production_dns_controller_with_upstream(
-    upstream: Arc<dyn crate::dns::forwarder::DnsUpstreamPool>,
+    upstream: Arc<dyn honk_dns::forwarder::DnsUpstreamPool>,
 ) -> Arc<crate::control::dns_control::DnsController> {
-    let router =
-        Arc::new(
-            crate::dns::routing::DnsRouter::new_from_dns_config(
-                &honk_config::dns::DnsConfig::default(),
-            )
+    let router = Arc::new(
+        honk_dns::routing::DnsRouter::new_from_dns_config(&honk_config::dns::DnsConfig::default())
             .unwrap(),
-        );
+    );
     let forwarder = Arc::new(
-        crate::dns::forwarder::DnsForwarder::new(
+        honk_dns::forwarder::DnsForwarder::new(
             upstream,
-            Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(
-                16,
-            ))),
+            Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(16))),
             router,
         )
         .with_cache_enabled(false),
@@ -3204,7 +3192,7 @@ fn production_dns_controller_with_upstream(
     Arc::new(crate::control::dns_control::DnsController::new(
         forwarder,
         Arc::new(tokio::sync::RwLock::new(Box::new(
-            crate::ebpf::mock::MockEbpfBackend::new(),
+            honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new(),
         ))),
         Arc::new(tokio::sync::RwLock::new(
             Router::new(&[], "direct").unwrap(),
@@ -3221,7 +3209,7 @@ async fn udp_dns_dispatch_registers_connection_guard_before_task_poll() {
     }
 
     #[async_trait::async_trait]
-    impl crate::dns::forwarder::DnsUpstreamPool for BlockingUpstream {
+    impl honk_dns::forwarder::DnsUpstreamPool for BlockingUpstream {
         async fn query(&self, _name: &str, _raw: &[u8]) -> anyhow::Result<Vec<u8>> {
             self.entered.notify_one();
             self.release.notified().await;
@@ -3246,7 +3234,7 @@ async fn udp_dns_dispatch_registers_connection_guard_before_task_poll() {
     );
     let mut plane = ControlPlane::new(
         config,
-        Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
         router,
         Arc::new(registry),
         DnsResolver::new(&honk_config::dns::DnsConfig::default()).unwrap(),
@@ -3387,7 +3375,7 @@ async fn udp_dns_with_ready_endpoint_uses_controller_not_queue() {
         dst,
         &query,
         None,
-        crate::ebpf::UdpFlowOwner::new(0, None).unwrap(),
+        honk_ebpf_runtime::ebpf::UdpFlowOwner::new(0, None).unwrap(),
         pool.initialization_epoch(),
         received_at,
     ) {
@@ -3545,8 +3533,8 @@ fn resolve_udp_score_plan(
         config,
         manager,
         outbound,
-        &crate::group::ScoreSelectionContext::aggregate(
-            crate::group::SelectionNetwork::Udp,
+        &honk_group::group::ScoreSelectionContext::aggregate(
+            honk_group::group::SelectionNetwork::Udp,
             ProbeDomain::DataUdp,
             ipver,
         ),
@@ -3592,11 +3580,14 @@ fn resolve_selector_refusal_uses_only_explicit_final() {
     let manager =
         GroupManager::with_alive_set(&config.groups_vec(), &config.nodes_vec(), Some(alive));
     for (network, domain) in [
-        (crate::group::SelectionNetwork::Tcp, ProbeDomain::Tcp),
-        (crate::group::SelectionNetwork::Udp, ProbeDomain::DataUdp),
+        (honk_group::group::SelectionNetwork::Tcp, ProbeDomain::Tcp),
+        (
+            honk_group::group::SelectionNetwork::Udp,
+            ProbeDomain::DataUdp,
+        ),
     ] {
         let context =
-            crate::group::ScoreSelectionContext::aggregate(network, domain, IpVersion::V6);
+            honk_group::group::ScoreSelectionContext::aggregate(network, domain, IpVersion::V6);
         assert!(
             resolve_outbound_plan_for_target(
                 &config,
@@ -3615,7 +3606,10 @@ fn resolve_selector_refusal_uses_only_explicit_final() {
             &context,
             OutboundConstraint::Any,
         );
-        assert_eq!(plan.mode, crate::group::SelectionPlanMode::Authoritative);
+        assert_eq!(
+            plan.mode,
+            honk_group::group::SelectionPlanMode::Authoritative
+        );
         assert_eq!(
             plan.targets
                 .iter()
@@ -3665,7 +3659,10 @@ fn resolve_udp_score_plan_preserves_terminal_provenance() {
     let manager = GroupManager::new(&config.groups_vec(), &config.nodes_vec());
 
     let direct = resolve_udp_score_plan(&config, &manager, "direct", IpVersion::V4);
-    assert_eq!(direct.mode, crate::group::SelectionPlanMode::Authoritative);
+    assert_eq!(
+        direct.mode,
+        honk_group::group::SelectionPlanMode::Authoritative
+    );
     assert_eq!(
         direct
             .targets
@@ -3676,7 +3673,10 @@ fn resolve_udp_score_plan_preserves_terminal_provenance() {
     );
 
     let node = resolve_udp_score_plan(&config, &manager, "first", IpVersion::V4);
-    assert_eq!(node.mode, crate::group::SelectionPlanMode::Authoritative);
+    assert_eq!(
+        node.mode,
+        honk_group::group::SelectionPlanMode::Authoritative
+    );
     assert_eq!(
         node.targets
             .iter()
@@ -3686,7 +3686,10 @@ fn resolve_udp_score_plan_preserves_terminal_provenance() {
     );
 
     let nested = resolve_udp_score_plan(&config, &manager, "nested-parent", IpVersion::V4);
-    assert_eq!(nested.mode, crate::group::SelectionPlanMode::Authoritative);
+    assert_eq!(
+        nested.mode,
+        honk_group::group::SelectionPlanMode::Authoritative
+    );
     assert_eq!(
         nested
             .targets
@@ -3699,7 +3702,7 @@ fn resolve_udp_score_plan_preserves_terminal_provenance() {
     let final_plan = resolve_udp_score_plan(&config, &manager, "empty-final", IpVersion::V4);
     assert_eq!(
         final_plan.mode,
-        crate::group::SelectionPlanMode::ColdUrlTest
+        honk_group::group::SelectionPlanMode::ColdUrlTest
     );
     assert_eq!(
         final_plan
@@ -3760,7 +3763,7 @@ fn resolve_udp_score_plan_tracks_v4_fallback_and_final_resolution_guards() {
     let v4_fallback = resolve_udp_score_plan(&config, &manager, "v4-group", IpVersion::V6);
     assert_eq!(
         v4_fallback.mode,
-        crate::group::SelectionPlanMode::ColdUrlTest
+        honk_group::group::SelectionPlanMode::ColdUrlTest
     );
     assert_eq!(v4_fallback.health_family, IpVersion::V4);
     assert_eq!(
@@ -3774,7 +3777,10 @@ fn resolve_udp_score_plan_tracks_v4_fallback_and_final_resolution_guards() {
 
     let empty = resolve_udp_score_plan(&config, &manager, "empty", IpVersion::V4);
     assert!(empty.targets.is_empty());
-    assert_eq!(empty.mode, crate::group::SelectionPlanMode::Authoritative);
+    assert_eq!(
+        empty.mode,
+        honk_group::group::SelectionPlanMode::Authoritative
+    );
 
     let missing = resolve_udp_score_plan(&config, &manager, "missing-final", IpVersion::V4);
     assert!(
@@ -3826,7 +3832,10 @@ fn resolve_udp_score_plan_explicit_node_falls_back_to_v4_through_final() {
 
     for outbound in ["v4-explicit", "final-to-explicit"] {
         let plan = resolve_udp_score_plan(&config, &manager, outbound, IpVersion::V6);
-        assert_eq!(plan.mode, crate::group::SelectionPlanMode::Authoritative);
+        assert_eq!(
+            plan.mode,
+            honk_group::group::SelectionPlanMode::Authoritative
+        );
         assert_eq!(plan.health_family, IpVersion::V4, "{outbound}");
         assert_eq!(
             plan.targets
@@ -3965,7 +3974,7 @@ async fn udp_stagger_uses_absolute_offsets_bounds_inflight_and_drains_losers() {
     })
     .collect();
     let task = tokio::spawn(prepare_udp_plan(
-        crate::group::SelectionPlanMode::ColdUrlTest,
+        honk_group::group::SelectionPlanMode::ColdUrlTest,
         candidates,
         tokio::time::Instant::now() + Duration::from_secs(10),
         prepare,
@@ -4080,7 +4089,7 @@ async fn udp_stagger_drain_counts_error_but_rejection_prevents_winner() {
         })
         .collect();
     let task = tokio::spawn(prepare_udp_plan(
-        crate::group::SelectionPlanMode::ColdUrlTest,
+        honk_group::group::SelectionPlanMode::ColdUrlTest,
         candidates,
         tokio::time::Instant::now() + Duration::from_secs(10),
         prepare,
@@ -4141,7 +4150,7 @@ async fn udp_stagger_authoritative_prepares_only_the_current_node_without_delay(
         .collect();
 
     let (winner, _) = prepare_udp_plan(
-        crate::group::SelectionPlanMode::Authoritative,
+        honk_group::group::SelectionPlanMode::Authoritative,
         candidates,
         tokio::time::Instant::now() + Duration::from_secs(10),
         prepare,
@@ -4200,7 +4209,7 @@ async fn udp_stagger_authoritative_failure_preserves_fixed_metric_zeros() {
 
     assert!(
         prepare_udp_plan(
-            crate::group::SelectionPlanMode::Authoritative,
+            honk_group::group::SelectionPlanMode::Authoritative,
             candidates,
             tokio::time::Instant::now() + Duration::from_secs(10),
             prepare,
@@ -4255,7 +4264,7 @@ async fn udp_stagger_all_dial_failures_report_health_without_cancellation() {
         })
         .collect();
     let task = tokio::spawn(prepare_udp_plan(
-        crate::group::SelectionPlanMode::ColdUrlTest,
+        honk_group::group::SelectionPlanMode::ColdUrlTest,
         candidates,
         tokio::time::Instant::now() + Duration::from_secs(10),
         prepare,
@@ -4313,7 +4322,7 @@ async fn udp_stagger_rechecks_eligibility_before_accepting_prepared_transport() 
         })
         .collect();
     let task = tokio::spawn(prepare_udp_plan(
-        crate::group::SelectionPlanMode::ColdUrlTest,
+        honk_group::group::SelectionPlanMode::ColdUrlTest,
         candidates,
         tokio::time::Instant::now() + Duration::from_secs(10),
         prepare,
@@ -4346,6 +4355,7 @@ fn preconnect_test_group(name: &str, policy: GroupPolicy, ids: Vec<uuid::Uuid>) 
         name: name.into(),
         icon: None,
         policy,
+        strategy: Default::default(),
         nodes: ids,
         outbounds: vec![],
         filter: None,
@@ -4361,7 +4371,7 @@ fn preconnect_test_group(name: &str, policy: GroupPolicy, ids: Vec<uuid::Uuid>) 
         idle_timeout: None,
         interrupt_connections: false,
         own: Default::default(),
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     }
 }
 
@@ -4462,7 +4472,7 @@ fn preconnect_candidates_auto_caps_at_eight() {
     );
 }
 
-fn link_lifecycle_cp(backend: crate::ebpf::mock::MockEbpfBackend) -> ControlPlane {
+fn link_lifecycle_cp(backend: honk_ebpf_runtime::ebpf::mock::MockEbpfBackend) -> ControlPlane {
     ControlPlane::new(
         Config::default(),
         Box::new(backend),
@@ -4479,7 +4489,7 @@ fn link_lifecycle_cp(backend: crate::ebpf::mock::MockEbpfBackend) -> ControlPlan
 async fn exhausted_udp_tokens_wait_for_a_rollback_safe_generation() {
     use honk_ebpf_common::conn::{ConnState, UdpDecisionState};
 
-    let mut backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let mut backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     backend.udp_decision_sequence_next = UDP_DECISION_SEQUENCE_MASK;
     let mut keys = Vec::new();
     for generation in 0..=UDP_DECISION_GENERATION_MASK {
@@ -4521,14 +4531,14 @@ async fn exhausted_udp_tokens_wait_for_a_rollback_safe_generation() {
             let expected = backend.conn_state_lookup(&keys[index]).unwrap().unwrap();
             backend
                 .retire_batch(
-                    &[crate::ebpf::RetireRequest {
+                    &[honk_ebpf_runtime::ebpf::RetireRequest {
                         key: keys[index],
-                        kind: crate::ebpf::RetireKind::ExpiredConn {
+                        kind: honk_ebpf_runtime::ebpf::RetireKind::ExpiredConn {
                             expected: &expected,
                             expired_before_ns: 0,
                         },
                     }],
-                    &mut [crate::ebpf::RetireOutcome::NotRun],
+                    &mut [honk_ebpf_runtime::ebpf::RetireOutcome::NotRun],
                 )
                 .unwrap();
         }
@@ -4545,7 +4555,7 @@ async fn exhausted_udp_tokens_wait_for_a_rollback_safe_generation() {
             .await
             .udp_decision_sequence_status()
             .unwrap(),
-        crate::ebpf::UdpDecisionSequenceStatus {
+        honk_ebpf_runtime::ebpf::UdpDecisionSequenceStatus {
             next: 0,
             generation: 2,
         }
@@ -4559,7 +4569,7 @@ async fn exhausted_udp_tokens_wait_for_a_rollback_safe_generation() {
 #[tokio::test]
 async fn reload_and_merge_never_touch_ebpf_hooks() {
     use std::sync::atomic::Ordering;
-    let backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     let detach = backend.detach_calls.clone();
     let commits = backend.binding_commits.clone();
     let mut cp = link_lifecycle_cp(backend);
@@ -4598,7 +4608,7 @@ async fn reload_and_merge_never_touch_ebpf_hooks() {
 #[tokio::test(start_paused = true)]
 async fn shutdown_detaches_hooks_and_stays_bounded_with_stuck_flow() {
     use std::sync::atomic::Ordering;
-    let backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     let detach = backend.detach_calls.clone();
     let mut cp = link_lifecycle_cp(backend);
     Arc::make_mut(&mut *cp.config.write().await)
@@ -4625,7 +4635,7 @@ async fn retirement_worker_retires_legacy_token_zero_conn_state() {
     let client: SocketAddr = "10.0.0.1:53000".parse().unwrap();
     let dst: SocketAddr = "203.0.113.1:443".parse().unwrap();
     let key = connection::build_tuples_key(dst.ip(), dst.port(), client.ip(), client.port(), 17);
-    let mut mock = crate::ebpf::mock::MockEbpfBackend::new();
+    let mut mock = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     mock.udp_conn_state_store(
         &key,
         &ConnState {
@@ -4690,7 +4700,7 @@ async fn retirement_worker_acknowledges_superseding_token() {
     let client: SocketAddr = "10.0.0.1:53000".parse().unwrap();
     let dst: SocketAddr = "203.0.113.1:443".parse().unwrap();
     let key = connection::build_tuples_key(dst.ip(), dst.port(), client.ip(), client.port(), 17);
-    let mut mock = crate::ebpf::mock::MockEbpfBackend::new();
+    let mut mock = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     mock.udp_conn_state_store(
         &key,
         &ConnState {
@@ -4756,7 +4766,7 @@ async fn retirement_worker_escalates_auxiliary_token_mismatch() {
     let client: SocketAddr = "10.0.0.1:53000".parse().unwrap();
     let dst: SocketAddr = "203.0.113.1:443".parse().unwrap();
     let key = connection::build_tuples_key(dst.ip(), dst.port(), client.ip(), client.port(), 17);
-    let mut mock = crate::ebpf::mock::MockEbpfBackend::new();
+    let mut mock = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     mock.seed_staged_udp_flow(
         &key,
         ConnState {
@@ -4890,7 +4900,7 @@ fn configure_test_edge(
     let address = address.into();
     let gateway = gateway.into();
     in_test_netns(netns, || {
-        let mut netlink = crate::netlink::NlSock::new().expect("edge netlink");
+        let mut netlink = honk_ebpf_runtime::netlink::NlSock::new().expect("edge netlink");
         let (loopback, _) = netlink.get_link("lo").expect("edge loopback");
         let (ifindex, _) = netlink.get_link(interface).expect("edge interface");
         netlink
@@ -4966,7 +4976,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
         nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET)?;
         let client_netns = fresh_test_netns();
         let server_netns = fresh_test_netns();
-        let mut netlink = crate::netlink::NlSock::new()?;
+        let mut netlink = honk_ebpf_runtime::netlink::NlSock::new()?;
         #[cfg(feature = "native-api")]
         {
             let (loopback, _) = netlink.get_link("lo")?;
@@ -4974,7 +4984,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
         }
         netlink.add_veth_pair("honk-lan0", "honk-c0")?;
         netlink.add_veth_pair("honk-wan0", "honk-s0")?;
-        let (_dae0, dae0_setup) = crate::daens::create_test_dae0_pair()?;
+        let (_dae0, dae0_setup) = honk_ebpf_runtime::daens::create_test_dae0_pair()?;
         let (lan, _) = netlink.get_link("honk-lan0")?;
         let (client_peer, _) = netlink.get_link("honk-c0")?;
         let (wan, _) = netlink.get_link("honk-wan0")?;
@@ -5012,15 +5022,17 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
         runtime.block_on(async move {
             let pin_root = std::path::Path::new("/sys/fs/bpf")
                 .join(format!("honk-nfq-e2e-{}", std::process::id()));
-            let local_ip =
-                crate::ebpf::real::RealEbpfBackend::test_local_ip(&["honk-lan0"], &["honk-wan0"]);
-            let mut backend = crate::ebpf::real::RealEbpfBackend::load(
-                crate::DEFAULT_BPF_OBJECT,
+            let local_ip = honk_ebpf_runtime::ebpf::real::RealEbpfBackend::test_local_ip(
+                &["honk-lan0"],
+                &["honk-wan0"],
+            );
+            let mut backend = honk_ebpf_runtime::ebpf::real::RealEbpfBackend::load(
+                honk_ebpf_runtime::DEFAULT_BPF_OBJECT,
                 &pin_root,
                 12345,
                 &dae0_setup,
                 local_ip,
-                &crate::ebpf::interface::TcProgram::ALL,
+                &honk_ebpf_runtime::ebpf::interface::TcProgram::ALL,
             )
             .await?;
             backend.bind_test_interfaces(&["honk-lan0"], &["honk-wan0"]);
@@ -5030,7 +5042,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
             backend.publish_listener_sockets(tcp_listener.as_raw_fd(), None, &udp_fds, &udp_fds)?;
 
             let proxy_socket =
-                Arc::new(honk_outbound::util::udp_marked_bind("0.0.0.0:0".parse()?).await?);
+                Arc::new(honk_transport::util::udp_marked_bind("0.0.0.0:0".parse()?).await?);
             let mut registry = honk_outbound::proxy::ProxyRegistry::new();
             let handler = Arc::new(UdpTestHandler {
                 mode: UdpTestMode::KernelSocket(proxy_socket),
@@ -5175,7 +5187,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
                 anyhow::ensure!(direct_stats.direct_accepted == 1);
                 anyhow::ensure!(direct_stats.proxy_copied == 0);
                 // Run the sentinel strictly after honk's priority-1 clsact/TCX hook.
-                crate::netlink::NlSock::new()?.tc_ensure_clsact(wan)?;
+                honk_ebpf_runtime::netlink::NlSock::new()?.tc_ensure_clsact(wan)?;
                 let tc_status = std::process::Command::new("tc")
                     .args([
                         "filter",
@@ -5305,7 +5317,9 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
             let shutdown = control.shutdown_runtime(None, None).await;
             control.retirement.sink.lock().take();
             let removed = removal_task.await;
-            let _ = std::fs::remove_file(pin_root.join(crate::ebpf::UDP_DECISION_SEQUENCE_MAP));
+            let _ = std::fs::remove_file(
+                pin_root.join(honk_ebpf_runtime::ebpf::UDP_DECISION_SEQUENCE_MAP),
+            );
             let _ = std::fs::remove_file(pin_root.join("ROUTING_GENERATION_SEQUENCE"));
             let _ = std::fs::remove_dir(&pin_root);
 
@@ -5355,7 +5369,7 @@ fn nfqueue_runtime_fixture(
 ) -> NfqueueRuntimeFixture {
     let stats = Arc::new(StatsManager::new());
     let ebpf: Arc<RwLock<Box<dyn EbpfBackend>>> = Arc::new(RwLock::new(Box::new(
-        crate::ebpf::mock::MockEbpfBackend::new(),
+        honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new(),
     )));
     let (pending, pending_fatal) = nfqueue::PendingUdpVerdicts::new(
         Arc::clone(&ebpf),

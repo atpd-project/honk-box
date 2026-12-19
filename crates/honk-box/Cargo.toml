@@ -20,8 +20,9 @@ jemalloc = ["dep:tikv-jemallocator"]
 # Full Linux/Android gateway engine backed by `honk-core`
 core = [
     "dep:honk-ebpf-common",
+    "dep:honk-ebpf-runtime",
     "dep:boring",
-    "dep:chrono",
+    "dep:jiff",
     "dep:reqwest",
     "dep:serde",
     "dep:url",
@@ -42,9 +43,9 @@ honk-clash-api = { workspace = true, optional = true }
 honk-native-api = { workspace = true, optional = true }
 honk-config.workspace = true
 honk-core = { workspace = true, default-features = false, features = ["userspace", "rprx"] }
-honk-endpoint.workspace = true
 honk-inbound = { workspace = true, default-features = false }
 honk-platform.workspace = true
+honk-provider.workspace = true
 honk-router.workspace = true
 honk-tun.workspace = true
 
@@ -68,8 +69,9 @@ mimalloc = { version = "0.1", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 boring = { workspace = true, optional = true }
-chrono = { workspace = true, optional = true }
+jiff = { workspace = true, optional = true }
 honk-ebpf-common = { workspace = true, optional = true }
+honk-ebpf-runtime = { workspace = true, optional = true }
 libc.workspace = true
 reqwest = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }

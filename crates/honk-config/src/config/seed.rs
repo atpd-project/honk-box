@@ -185,7 +185,10 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     config.routing = routing;
                 }
                 Field::Dns => {
-                    let mut dns: crate::dns::DnsConfig = map.next_value()?;
+                    let mut dns = map.next_value_seed(DnsSeed {
+                        diagnostics: self.diagnostics,
+                        source: &self.source,
+                    })?;
                     dns.normalize();
                     config.dns = dns;
                 }
@@ -200,7 +203,10 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     config.services.extend(sys_services);
                 }
                 Field::Experimental => {
-                    config.experimental = map.next_value()?;
+                    config.experimental = map.next_value_seed(ExperimentalSeed {
+                        diagnostics: self.diagnostics,
+                        source: &self.source,
+                    })?;
                     record_experimental_warnings(
                         &config.experimental,
                         self.diagnostics,
@@ -316,6 +322,125 @@ fn record_experimental_warnings(
     }
 }
 
+struct DnsSeed<'a> {
+    diagnostics: &'a mut Vec<DetailedDiagnostic>,
+    source: &'a SourceRef,
+}
+
+impl<'de> DeserializeSeed<'de> for DnsSeed<'_> {
+    type Value = crate::dns::DnsConfig;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        let mut dns_val = serde_json::Value::deserialize(deserializer)?;
+        strip_compat_dns_fields(&mut dns_val, self.diagnostics, self.source);
+        serde_json::from_value(dns_val).map_err(D::Error::custom)
+    }
+}
+
+struct ExperimentalSeed<'a> {
+    diagnostics: &'a mut Vec<DetailedDiagnostic>,
+    source: &'a SourceRef,
+}
+
+impl<'de> DeserializeSeed<'de> for ExperimentalSeed<'_> {
+    type Value = crate::experimental::ExperimentalConfig;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        let mut exp_val = serde_json::Value::deserialize(deserializer)?;
+        if exp_val
+            .as_object()
+            .is_some_and(|obj| obj.contains_key("native_api"))
+        {
+            tracing::warn!(
+                "experimental.native_api is deprecated; configure it under services with \"type\": \"api\" instead"
+            );
+        }
+        strip_compat_experimental_fields(&mut exp_val, self.diagnostics, self.source);
+        serde_json::from_value(exp_val).map_err(D::Error::custom)
+    }
+}
+
+fn strip_compat_experimental_fields(
+    value: &mut serde_json::Value,
+    diagnostics: &mut Vec<DetailedDiagnostic>,
+    source: &SourceRef,
+) {
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    for key in ["v2ray_api", "debug"] {
+        if obj.remove(key).is_some() {
+            diagnostics.push(DetailedDiagnostic::warning(
+                "ignored-experimental-field",
+                source.clone(),
+                SettingPath::new("experimental").field(key),
+                crate::diagnostic::SafeValue::Redacted,
+                "sing-box experimental setting is accepted for compatibility but not implemented by honk-box; it has no effect",
+            ));
+        }
+    }
+}
+
+fn strip_compat_dns_fields(
+    value: &mut serde_json::Value,
+    diagnostics: &mut Vec<DetailedDiagnostic>,
+    source: &SourceRef,
+) {
+    let Some(servers) = value
+        .get_mut("servers")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for (idx, server) in servers.iter_mut().enumerate() {
+        let Some(server_obj) = server.as_object_mut() else {
+            continue;
+        };
+        let index = idx + 1;
+        for key in [
+            "domain_resolver",
+            "inet4_bind_address",
+            "inet6_bind_address",
+            "bind_interface",
+            "routing_mark",
+            "connect_timeout",
+        ] {
+            if server_obj.remove(key).is_some() {
+                diagnostics.push(DetailedDiagnostic::warning(
+                    "ignored-dns-server-field",
+                    source.clone(),
+                    SettingPath::new("dns")
+                        .field("servers")
+                        .index(index)
+                        .field(key),
+                    crate::diagnostic::SafeValue::Redacted,
+                    "sing-box dns server setting is accepted for compatibility but not implemented by honk-box; it has no effect",
+                ));
+            }
+        }
+        if let Some(tls_obj) = server_obj
+            .get_mut("tls")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            for key in ["insecure", "alpn", "utls"] {
+                if tls_obj.remove(key).is_some() {
+                    diagnostics.push(DetailedDiagnostic::warning(
+                        "ignored-dns-server-field",
+                        source.clone(),
+                        SettingPath::new("dns")
+                            .field("servers")
+                            .index(index)
+                            .field("tls")
+                            .field(key),
+                        crate::diagnostic::SafeValue::Redacted,
+                        "sing-box dns server tls setting is accepted for compatibility but not implemented by honk-box; it has no effect",
+                    ));
+                }
+            }
+        }
+    }
+}
+
 fn apply_log_and_route_hints(
     config: &mut Config,
     log: Option<crate::config::LogConfig>,
@@ -338,10 +463,10 @@ fn apply_log_and_route_hints(
     }
 }
 
-fn is_group_type(kind: &str) -> bool {
+pub(super) fn is_group_type(kind: &str) -> bool {
     matches!(
         kind,
-        "selector" | "select" | "urltest" | "loadbalance" | "roundrobin" | "fallback" | "score"
+        "selector" | "urltest" | "loadbalance" | "roundrobin" | "fallback" | "score"
     )
 }
 
@@ -771,5 +896,108 @@ impl<'de> Deserialize<'de> for Config {
         .deserialize(deserializer);
         report_detailed_diagnostics(&diagnostics);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn sing_box_compat_experimental_and_dns_server_fields_warn_not_fail() {
+        let input = r#"{
+            "dns": {
+                "servers": [
+                    {
+                        "type": "https",
+                        "tag": "doh",
+                        "server": "dns.example",
+                        "domain_resolver": "local",
+                        "inet4_bind_address": "127.0.0.1",
+                        "inet6_bind_address": "::1",
+                        "bind_interface": "eth0",
+                        "routing_mark": 255,
+                        "connect_timeout": "5s",
+                        "tls": {
+                            "enabled": true,
+                            "server_name": "dns.example",
+                            "insecure": true,
+                            "alpn": ["h2"],
+                            "utls": { "enabled": true, "fingerprint": "chrome" }
+                        }
+                    },
+                    {
+                        "type": "local",
+                        "tag": "local"
+                    }
+                ]
+            },
+            "experimental": {
+                "v2ray_api": { "listen": "127.0.0.1:8080" },
+                "debug": { "listen": "127.0.0.1:6060" }
+            }
+        }"#;
+        let mut diagnostics = Vec::new();
+        Config::from_json_str_with_detailed_diagnostics(input, &mut diagnostics)
+            .expect("sing-box compat fields should parse with warnings");
+
+        let by_code = |code: &str| {
+            diagnostics
+                .iter()
+                .filter(|d| d.code == code)
+                .map(|d| d.setting.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            by_code("ignored-experimental-field"),
+            ["experimental.v2ray_api", "experimental.debug"]
+        );
+        assert_eq!(
+            by_code("ignored-dns-server-field"),
+            [
+                "dns.servers[1].domain_resolver",
+                "dns.servers[1].inet4_bind_address",
+                "dns.servers[1].inet6_bind_address",
+                "dns.servers[1].bind_interface",
+                "dns.servers[1].routing_mark",
+                "dns.servers[1].connect_timeout",
+                "dns.servers[1].tls.insecure",
+                "dns.servers[1].tls.alpn",
+                "dns.servers[1].tls.utls",
+            ]
+        );
+    }
+
+    #[test]
+    fn typos_in_experimental_and_dns_server_still_fail_closed() {
+        for raw in [
+            r#"{"experimental":{"clash_api_typo":{}}}"#,
+            r#"{"dns":{"servers":[{"type":"udp","tag":"u","server":"1.1.1.1","domain_resolvre":"local"}]}}"#,
+            r#"{"dns":{"servers":[{"type":"tls","tag":"t","server":"1.1.1.1","tls":{"enabled":true,"insecrue":true}}]}}"#,
+        ] {
+            assert!(
+                Config::from_json_str_with_detailed_diagnostics(raw, &mut Vec::new()).is_err(),
+                "expected typo config to fail closed: {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn experimental_native_api_parses_without_extra_diagnostics() {
+        for raw in [
+            r#"{"experimental":{"native_api":{"enabled":true,"listen":"127.0.0.1:9091"}}}"#,
+            r#"{"experimental":{"native_api":{"enabled":true,"listen":"127.0.0.1:9091"}},"services":[{"type":"api","listen":"127.0.0.1:9092"}]}"#,
+            r#"{"experimental":{"native_api":{"enabled":false}}}"#,
+        ] {
+            let mut diagnostics = Vec::new();
+            Config::from_json_str_with_detailed_diagnostics(raw, &mut diagnostics)
+                .expect("deprecated experimental.native_api should still parse");
+            assert!(
+                diagnostics
+                    .iter()
+                    .all(|d| d.code != "deprecated-native-api"),
+                "unexpected deprecated-native-api diagnostic for {raw}, got: {diagnostics:?}"
+            );
+        }
     }
 }

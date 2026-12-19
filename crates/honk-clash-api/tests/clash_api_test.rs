@@ -14,14 +14,14 @@ use honk_config::group::GroupPolicy;
 use honk_config::node::{Group, Node};
 use honk_config::types::NodeProtocol;
 use honk_core::connection_tracker::ConnectionEntry;
-use honk_core::dns::cache::DnsCache;
-use honk_core::dns::forwarder::{DnsForwarder, DnsUpstreamPool, build_dns_query};
-use honk_core::dns::routing::DnsRouter;
 use honk_core::mode::ModeState;
-use honk_core::state::StateDb;
-use honk_core::state::cache::CacheDb;
+use honk_dns::cache::DnsCache;
+use honk_dns::forwarder::{DnsForwarder, DnsUpstreamPool, build_dns_query};
+use honk_dns::routing::DnsRouter;
 use honk_group::alive::{IpVersion, ProbeDomain};
 use honk_outbound::proxy::ProxyRegistry;
+use honk_provider::state::StateDb;
+use honk_provider::state::cache::CacheDb;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -139,12 +139,11 @@ async fn spawn_app_with_config(mut config: Config, secret: &str, external_ui: &s
         dns_cache,
         a_record_response([93, 184, 216, 34], 300),
     ));
-    let resolver = honk_core::dns::DnsResolver::new(&config.dns).unwrap();
+    let resolver = honk_dns::DnsResolver::new(&config.dns).unwrap();
     let traffic_router =
-        honk_core::routing::Router::new(&config.routing.rules, &config.routing.default_outbound)
-            .unwrap();
+        honk_router::Router::new(&config.routing.rules, &config.routing.default_outbound).unwrap();
     let ebpf_datapath_flags_writes = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let mut mock_ebpf = honk_core::ebpf::mock::MockEbpfBackend::new();
+    let mut mock_ebpf = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     mock_ebpf.datapath_flags_writes = ebpf_datapath_flags_writes.clone();
     let mode_state = Arc::new(parking_lot::RwLock::new(ModeState::with_modes(
         config.experimental.clash_api.effective_modes().into(),
@@ -1063,7 +1062,7 @@ async fn test_configs_additive_safe_diagnostics_snapshot() {
     };
     let mut provider_diagnostics = Vec::new();
     config.set_nodes(
-        honk_core::subscription::parse_subscription_content_with_diagnostics(
+        honk_provider::subscription::parse_subscription_content_with_diagnostics(
             &provider,
             "socks5://127.0.0.1:1080#private-node-name\nprivate-raw-provider-line",
             &mut provider_diagnostics,
@@ -1450,7 +1449,7 @@ async fn test_connections_snapshot_and_delete() {
     );
     // RFC3339 start timestamp.
     let start = c["start"].as_str().unwrap();
-    assert!(chrono::DateTime::parse_from_rfc3339(start).is_ok());
+    assert!(start.parse::<jiff::Timestamp>().is_ok());
     // A flow without process attribution emits both keys with empty values
     // (mihomo semantics; zashboard reads processPath unguarded).
     let c2 = conns.iter().find(|c| c["id"] == "conn-2").unwrap();
@@ -1970,7 +1969,7 @@ async fn test_cache_flush_endpoints() {
     assert_eq!(db.load_clash_global().as_deref(), Some("node-a"));
 
     // DNS cache flush clears both the in-memory cache and persisted answers.
-    let now = honk_core::dns::persist::unix_now();
+    let now = honk_dns::persist::unix_now();
     sqlite
         .execute(
             "INSERT INTO dns_answer (key, expire_at, entry) VALUES ('k', ?1, x'00')",
@@ -2284,7 +2283,7 @@ async fn test_dns_query_upstream_and_nxdomain() {
     assert_eq!(body["Answer"][0]["data"], "93.184.216.34");
 
     // NXDOMAIN: swap in a forwarder whose upstream returns RCODE 3.
-    let nx_service = honk_core::dns::DnsService::with_forwarder(Arc::new(test_dns_forwarder(
+    let nx_service = honk_dns::DnsService::with_forwarder(Arc::new(test_dns_forwarder(
         app.state.dns_service.cache(),
         nxdomain_response(),
     )));
@@ -2550,7 +2549,7 @@ async fn test_store_dns_persister_end_to_end() {
         .with_policy_from_config(&dns_config)
         .unwrap();
     let policy = forwarder.policy_id().expect("effective DNS policy");
-    let persister = honk_core::dns::persist::DnsCachePersister::spawn(db.clone());
+    let persister = honk_dns::persist::DnsCachePersister::spawn(db.clone());
     assert_eq!(
         persister
             .restore_cache(&dns_cache, Some(policy.clone()))
@@ -2571,7 +2570,7 @@ async fn test_store_dns_persister_end_to_end() {
     assert_eq!(persister.counters().written, 1);
 
     let fresh_cache = Arc::new(tokio::sync::Mutex::new(DnsCache::new(16)));
-    let restart = honk_core::dns::persist::DnsCachePersister::spawn(db.clone());
+    let restart = honk_dns::persist::DnsCachePersister::spawn(db.clone());
     assert_eq!(
         restart
             .restore_cache(&fresh_cache, Some(policy))

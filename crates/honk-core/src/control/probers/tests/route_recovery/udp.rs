@@ -193,13 +193,13 @@ fn extended_rcode(query: &[u8], reply: &mut Vec<u8>) {
     reply[11] = 1;
     // OPT with extended RCODE 1 and header RCODE 0 is BADVERS (16).
     reply.extend_from_slice(&[0, 0, 41, 4, 208, 1, 0, 0, 0, 0, 0]);
-    assert_eq!(crate::dns::response::response_rcode(reply).unwrap(), 16);
-    let context = crate::dns::query::QueryContext::parse_with_profile(
+    assert_eq!(honk_dns::response::response_rcode(reply).unwrap(), 16);
+    let context = honk_dns::query::QueryContext::parse_with_profile(
         query,
-        crate::dns::query::IngressProfile::Tcp,
+        honk_dns::query::IngressProfile::Tcp,
     )
     .unwrap();
-    crate::dns::response::ResponseTemplate::check(&context, reply).unwrap();
+    honk_dns::response::ResponseTemplate::check(&context, reply).unwrap();
 }
 
 async fn check_recovery(response: Recovery) {
@@ -274,6 +274,7 @@ async fn check_recovery(response: Recovery) {
         if response == Recovery::OtherSelector {
             Group {
                 policy: GroupPolicy::Selector,
+                strategy: Default::default(),
                 default: Some(a.name.clone()),
                 ..group("only-a", vec![a.id, b.id], true)
             }
@@ -297,7 +298,7 @@ async fn check_recovery(response: Recovery) {
     ];
     let mut plane = ControlPlane::new(
         config.clone(),
-        Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
         Router::from_config(&config.routing).unwrap(),
         Arc::new(ProxyRegistry::default_resolver().unwrap()),
         DnsResolver::new(&config.dns).unwrap(),
@@ -321,7 +322,7 @@ async fn check_recovery(response: Recovery) {
     );
     let resolutions = Arc::new(AtomicUsize::new(0));
     let requests = Arc::clone(&resolutions);
-    let resolver: crate::outbound::ResolveHook = Arc::new(move |host, port| {
+    let resolver: honk_group::alive::ResolveHook = Arc::new(move |host, port| {
         let requests = Arc::clone(&requests);
         Box::pin(async move {
             assert_eq!(host, DNS_HOST);
@@ -724,7 +725,7 @@ impl honk_outbound::proxy::PacketTransport for QueuedDnsProbe {
 
 #[tokio::test]
 async fn composed_udp_recovery_rechecks_its_ticket_at_queue_admission() {
-    use crate::dns::forwarder::{UdpProbeSend, udp_dns_probe_exchange};
+    use honk_dns::forwarder::{UdpProbeSend, udp_dns_probe_exchange};
     use honk_group::group::DialKey;
     use honk_outbound::proxy::{
         ChainHopFailure, DialRef, NodeFailure, PacketRejection, packet_rejection,

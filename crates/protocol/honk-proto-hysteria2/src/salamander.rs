@@ -960,10 +960,10 @@ mod linux_tests {
         let env_override = std::env::var_os("HONK_QUIC_GSO").is_some();
 
         for (mtu, obfs, full_gso_expected) in [
-            (1252u16, false, 16usize),
-            (1252, true, 16),
-            (1253, false, 16),
-            (1253, true, 16),
+            (1252u16, false, 52usize),
+            (1252, true, 51),
+            (1253, false, 52),
+            (1253, true, 51),
             (4086, false, 16),
             (4086, true, 16),
             (4087, false, 16),

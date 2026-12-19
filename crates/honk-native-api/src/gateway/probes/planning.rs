@@ -1,7 +1,7 @@
 use super::*;
 use honk_config::group::GroupPolicy;
-use honk_core::dns::PinnedNameResolver;
 use honk_core::observe::catalog::member_id;
+use honk_dns::PinnedNameResolver;
 use honk_outbound::runtime::PinnedServers;
 
 pub(super) struct Specification {
@@ -104,7 +104,7 @@ pub(super) async fn capture(state: &NativeState, request: ProbeRequest) -> Resul
     let identity = state.observation.core.catalog.snapshot();
     let dns = state
         .dns
-        .pin_name_resolution(honk_outbound::bootstrap::BootstrapResolver::parse(
+        .pin_name_resolution(honk_transport::bootstrap::BootstrapResolver::parse(
             config.routing.default_domain_resolver_server(),
         ))
         .map_err(|_| state.require_running().err().unwrap_or_else(unavailable))?;

@@ -65,14 +65,12 @@ const DNS: &[&str] = &[
     "rules",
     "final",
     "reverse_mapping",
-    "default_reject_rcode",
     "strategy",
     "timeout",
     "disable_cache",
     "disable_expire",
     "independent_cache",
     "cache_capacity",
-    "optimistic",
     "client_subnet",
     // honk extensions
     "bind",
@@ -88,8 +86,6 @@ const ROUTE: &[&str] = &[
     "rule_set",
     "final",
     "find_process",
-    "find_neighbor",
-    "dhcp_lease_files",
     "auto_detect_interface",
     "override_android_vpn",
     "default_interface",
@@ -109,21 +105,9 @@ const PROVIDER: &[&str] = &[
     "type",
     "tag",
     "url",
-    "path",
-    "initial_path",
     "user_agent",
-    "http_client",
     "update_interval",
-    "exclude",
-    "include",
-    "health_check",
-    "override_dialer",
-    "override_endpoint",
-    "override_tls",
-    "override_anytls",
     "download_detour",
-    "outbounds",
-    "endpoints",
     // honk extensions (persisted subscription state)
     "id",
     "name",
@@ -138,37 +122,34 @@ const PROVIDER: &[&str] = &[
 
 const HTTP_CLIENT: &[&str] = &[
     "tag",
-    "engine",
-    "version",
-    "disable_version_fallback",
-    "headers",
-    "tls",
     "detour",
-    "bind_interface",
-    "inet4_bind_address",
-    "inet6_bind_address",
-    "bind_address_no_port",
-    "protect_path",
-    "routing_mark",
-    "reuse_addr",
-    "netns",
-    "connect_timeout",
-    "tcp_fast_open",
-    "tcp_multi_path",
-    "disable_tcp_keep_alive",
-    "tcp_keep_alive",
-    "tcp_keep_alive_interval",
-    "udp_fragment",
-    "domain_resolver",
-    "network_strategy",
-    "network_type",
-    "fallback_network_type",
-    "fallback_delay",
-    "domain_strategy",
     // honk extensions
     "disable_http3",
     "timeout_ms",
     "idle_timeout_ms",
+];
+
+const GROUP: &[&str] = &[
+    "id",
+    "tag",
+    "icon",
+    "type",
+    "strategy",
+    "nodes",
+    "outbounds",
+    "filter",
+    "exclude_filter",
+    "providers",
+    "groups",
+    "default",
+    "final",
+    "exit",
+    "url",
+    "interval",
+    "tolerance",
+    "idle_timeout",
+    "interrupt_exist_connections",
+    "created_at",
 ];
 
 /// Every key the strict schema rejects, as `block.key` or `block[n].key`
@@ -189,6 +170,7 @@ pub fn unknown_sing_box_keys(root: &Value) -> Vec<String> {
             "route" => object_keys(&mut out, "route", value, ROUTE),
             "providers" => array_keys(&mut out, "providers", value, PROVIDER),
             "http_clients" => array_keys(&mut out, "http_clients", value, HTTP_CLIENT),
+            "outbounds" => group_keys(&mut out, value),
             other if !TOP_LEVEL.contains(&other) => out.push(other.to_owned()),
             _ => {}
         }
@@ -203,6 +185,21 @@ fn object_keys(out: &mut Vec<String>, path: &str, value: &Value, allowed: &[&str
                 .filter(|key| !key.starts_with('_') && !allowed.contains(&key.as_str()))
                 .map(|key| format!("{path}.{key}")),
         );
+    }
+}
+
+fn group_keys(out: &mut Vec<String>, value: &Value) {
+    if let Some(items) = value.as_array() {
+        for (index, item) in items.iter().enumerate() {
+            let is_group = item
+                .get("type")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .is_some_and(|kind| super::seed::is_group_type(&kind));
+            if is_group {
+                object_keys(out, &format!("outbounds[{}]", index + 1), item, GROUP);
+            }
+        }
     }
 }
 
@@ -271,7 +268,9 @@ impl Config {
                 "unknown configuration field; `honk-box check` lists the exact key",
             ));
         }
-        let config = Self::from_json_str_with_detailed_diagnostics(&stripped, diagnostics)?;
+        drop(value);
+        let mut config = super::parse_json_str_detailed(&stripped, diagnostics, source.clone())?;
+        config.derive_physical_node_ids(&source)?;
         config.validate_detailed()?;
         Ok(config)
     }
@@ -290,6 +289,10 @@ mod tests {
             "route": {"auto_detect_interfce": true},
             "providers": [{"tag": "a", "url": "u"}, {"tag": "b", "bogus": 1}],
             "http_clients": [{"tag": "h", "detour": "direct", "nope": 1}],
+            "outbounds": [
+                {"type": "selector", "tag": "g1", "filters": ["hk"], "_note": "ok"},
+                {"type": "direct", "tag": "direct", "extra": true}
+            ],
             "mystery": {}
         });
         let mut keys = unknown_sing_box_keys(&value);
@@ -301,11 +304,13 @@ mod tests {
                 "http_clients[1].nope",
                 "log.levl",
                 "mystery",
+                "outbounds[1].filters",
                 "providers[2].bogus",
                 "route.auto_detect_interfce",
             ]
         );
         assert_eq!(block_of("log.levl"), "log");
+        assert_eq!(block_of("outbounds[1].filters"), "outbounds");
         assert_eq!(block_of("providers[2].bogus"), "providers");
         assert_eq!(block_of("mystery"), "config");
     }
@@ -316,11 +321,18 @@ mod tests {
             r#"{"log":{"levl":"info"}}"#,
             r#"{"dns":{"disabel_cache":true}}"#,
             r#"{"route":{"auto_detect_interfce":true}}"#,
+            r#"{"outbounds":[{"type":"selector","tag":"g1","filters":["hk"]}]}"#,
             r#"{"include":["a.json"]}"#,
             r#"{"assets":{}}"#,
         ] {
             assert!(Config::check_sing_box_strict(raw).is_err(), "{raw}");
         }
         assert!(Config::check_sing_box_strict(r#"{"log":{"level":"info"}}"#).is_ok());
+        assert!(
+            Config::check_sing_box_strict(
+                r#"{"outbounds":[{"type":"selector","tag":"g1","filter":"hk","_note":"ok"}]}"#
+            )
+            .is_ok()
+        );
     }
 }

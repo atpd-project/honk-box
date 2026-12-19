@@ -2,7 +2,7 @@
 
 use super::udp_endpoint::{DatagramPayload, RawDnsRoute};
 use super::*;
-use crate::ebpf::UdpFlowOwner;
+use honk_ebpf_runtime::ebpf::UdpFlowOwner;
 
 #[cfg(feature = "native-api")]
 pub(in crate::control) type PacketRoute =
@@ -56,19 +56,19 @@ pub(super) enum UdpSlowPathWork {
         admission: crate::control::dns_control::AdmittedDnsQuery,
         data: Bytes,
         validated: ValidatedDnsQuery,
-        audit: Option<crate::audit::DnsAuditQuery>,
+        audit: Option<honk_dns::audit::DnsAuditQuery>,
         #[cfg(feature = "native-api")]
         packet_route: Option<PacketRoute>,
     },
     DnsRefused {
-        runtime: crate::dns::runtime::RuntimeLease,
+        runtime: honk_dns::runtime::RuntimeLease,
         udp_permit: tokio::sync::OwnedSemaphorePermit,
         response: Vec<u8>,
-        audit: Option<crate::audit::DnsAuditQuery>,
+        audit: Option<honk_dns::audit::DnsAuditQuery>,
         #[cfg(feature = "native-api")]
         query: Bytes,
         #[cfg(feature = "native-api")]
-        ingress: crate::dns::query::IngressProfile,
+        ingress: honk_dns::query::IngressProfile,
         #[cfg(feature = "native-api")]
         packet_route: Option<PacketRoute>,
     },
@@ -192,7 +192,7 @@ fn begin_udp_dns_query(
                 return UdpSlowPathWork::DnsRefused {
                     runtime,
                     udp_permit,
-                    response: crate::dns::response::build_dns_refused(data.as_slice()),
+                    response: honk_dns::response::build_dns_refused(data.as_slice()),
                     audit,
                     #[cfg(feature = "native-api")]
                     query: data.into_bytes(),
@@ -358,7 +358,7 @@ impl UdpLoopState {
                 #[cfg(feature = "native-api")]
                 let started = std::time::Instant::now();
                 let metadata =
-                    crate::dns::query::DnsRequestMeta::new(Some(src_addr.ip()), Some(original_dst));
+                    honk_dns::query::DnsRequestMeta::new(Some(src_addr.ip()), Some(original_dst));
                 if let Some(response) = self
                     .dns_controller
                     .try_answer_local(&admission, &data, metadata, validated.ingress())
@@ -810,7 +810,7 @@ impl UdpLoopState {
                         let operation = crate::observe::flows::dns::client_scope(
                             &query,
                             ingress,
-                            crate::dns::query::DnsRequestMeta::new(
+                            honk_dns::query::DnsRequestMeta::new(
                                 Some(src_addr.ip()),
                                 Some(original_dst),
                             ),

@@ -65,7 +65,7 @@ use tracing::debug;
 
 use crate::quic::defrag::Defragmenter;
 use crate::quic::{QuicClient, QuicConnState, now_secs};
-use crate::transport_quality::TransportQuality;
+use honk_transport::transport_quality::TransportQuality;
 
 use crate::proxy::{
     PacketOutbound, PacketTransport, ProbeableOutbound, ProxyStream, QuicSendToken, TcpOutbound,
@@ -245,7 +245,7 @@ struct Hy2TcpStream {
 /// driver first lets the QUIC endpoint queue more packets per read.
 #[cfg(any(windows, test))]
 #[derive(Debug, Default)]
-struct ReadDefer {
+pub(crate) struct ReadDefer {
     last_read: usize,
     deferred: bool,
 }
@@ -254,13 +254,13 @@ struct ReadDefer {
 impl ReadDefer {
     const SMALL_READ: usize = 16 * 1024;
 
-    fn should_defer(&mut self) -> bool {
+    pub(crate) fn should_defer(&mut self) -> bool {
         let defer = !self.deferred && self.last_read < Self::SMALL_READ;
         self.deferred = defer;
         defer
     }
 
-    fn record(&mut self, n: usize) {
+    pub(crate) fn record(&mut self, n: usize) {
         self.last_read = n;
     }
 }
@@ -805,7 +805,8 @@ impl Hysteria2Handler {
         };
         let mtu = hy2.quic.mtu.unwrap_or(default_mtu);
         let quic = quic.with_max_udp_payload_size(mtu);
-        let dialer = crate::dialer::OutboundDialer::from_node(node, Duration::from_secs(5));
+        let dialer =
+            honk_transport::dialer::OutboundDialer::from_node(node, Duration::from_secs(5));
         let quic = match (obfs_mode, hop) {
             #[cfg(windows)]
             (None, None) if !dialer.has_custom_socket_options() => {

@@ -122,7 +122,11 @@ async fn concurrent_retries_share_pending_admission_and_the_original_operation()
     );
     assert_eq!(terminal["error"], Value::Null);
     for field in ["created_at", "started_at", "finished_at"] {
-        chrono::DateTime::parse_from_rfc3339(terminal[field].as_str().unwrap()).unwrap();
+        terminal[field]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .unwrap();
     }
 }
 
@@ -413,13 +417,13 @@ async fn events_describe_only_accepted_transitions_in_order() {
     config.experimental.native_api.enabled = true;
     config.experimental.native_api.allow_anonymous_loopback = true;
     config.ensure_builtin_nodes();
-    let resolver = honk_core::dns::DnsResolver::new(&config.dns).unwrap();
+    let resolver = honk_dns::DnsResolver::new(&config.dns).unwrap();
     let forwarder = resolver.forwarder();
     let mut control = honk_core::control::ControlPlane::new(
         config,
-        Box::new(honk_core::ebpf::mock::MockEbpfBackend::new()),
-        honk_core::routing::Router::new(&[], "direct").unwrap(),
-        Arc::new(honk_core::proxy::ProxyRegistry::default_resolver().unwrap()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+        honk_router::Router::new(&[], "direct").unwrap(),
+        Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
         resolver,
         forwarder,
     )

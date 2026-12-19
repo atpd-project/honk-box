@@ -1,28 +1,12 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use reqwest::{Client, Method, RequestBuilder};
 use serde_json::Value;
 
 use crate::config::DeviceProfile;
-
-const PATH_SEGMENT_ENCODE_SET: &AsciiSet = &CONTROLS
-    .add(b' ')
-    .add(b'"')
-    .add(b'#')
-    .add(b'%')
-    .add(b'/')
-    .add(b'<')
-    .add(b'>')
-    .add(b'?')
-    .add(b'`')
-    .add(b'{')
-    .add(b'}');
-
-pub fn encode_path_segment(segment: &str) -> String {
-    utf8_percent_encode(segment, PATH_SEGMENT_ENCODE_SET).to_string()
-}
+pub use honk_adapter::encode_path_segment;
+use honk_adapter::redact_sensitive_lines;
 
 pub struct HonkApiClient {
     http: Client,
@@ -95,51 +79,6 @@ impl HonkApiClient {
         serde_json::from_str::<Value>(&text)
             .or_else(|_| Ok(serde_json::json!({ "raw": redact_sensitive_lines(&text) })))
     }
-}
-
-/// Redact secrets, Tailscale auth keys, passwords, and subscription URLs before exposing
-/// raw configuration text or error snippets to an AI agent.
-pub fn redact_sensitive_lines(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for (idx, line) in input.lines().enumerate() {
-        if idx > 0 {
-            out.push('\n');
-        }
-        let trimmed = line.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        let is_secret_kv = ["auth_key:", "secret:", "password:", "token:", "tskey-"]
-            .iter()
-            .any(|needle| lower.contains(needle));
-
-        if is_secret_kv {
-            if let Some((lhs, _)) = line.split_once(':') {
-                out.push_str(lhs);
-                out.push_str(": '<redacted>'");
-            } else {
-                out.push_str("<redacted>");
-            }
-            continue;
-        }
-
-        // Redact subscription URLs containing query tokens or userinfo.
-        if (lower.contains("http://") || lower.contains("https://"))
-            && (lower.contains("token=")
-                || lower.contains("key=")
-                || lower.contains("subscribe")
-                || lower.contains("substore"))
-        {
-            if let Some((lhs, _)) = line.split_once(':') {
-                out.push_str(lhs);
-                out.push_str(": '<redacted-url>'");
-            } else {
-                out.push_str("<redacted-url>");
-            }
-            continue;
-        }
-
-        out.push_str(line);
-    }
-    out
 }
 
 #[cfg(test)]

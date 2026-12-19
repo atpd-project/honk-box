@@ -68,20 +68,20 @@ pub struct NativeState {
     started_at: SystemTime,
     started: Instant,
     config: Arc<RwLock<Arc<Config>>>,
-    diagnostics: honk_core::config_diagnostics::SharedDiagnostics,
+    diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
     stats: Arc<StatsManager>,
     tracker: Arc<ConnectionTracker>,
     pub(crate) observation: Arc<observation::NativeObservation>,
     alive_set: Arc<honk_group::alive::AliveDialerSet>,
     group_manager: honk_group::group::SharedGroupManager,
-    dns: honk_core::dns::DnsService,
-    traffic_router: Arc<RwLock<honk_core::routing::Router>>,
-    backend: Arc<RwLock<Box<dyn honk_core::ebpf::EbpfBackend>>>,
+    dns: honk_dns::DnsService,
+    traffic_router: Arc<RwLock<honk_router::Router>>,
+    backend: Arc<RwLock<Box<dyn honk_ebpf_runtime::ebpf::EbpfBackend>>>,
     janitor_telemetry: Arc<honk_core::control::janitor::JanitorTelemetry>,
     datapath_flags: Option<honk_core::mode::DatapathFlagsHandle>,
     control_tx: tokio::sync::mpsc::Sender<honk_core::control::ControlCommand>,
     runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
-    proxy_registry: Arc<honk_core::proxy::ProxyRegistry>,
+    proxy_registry: Arc<honk_outbound::proxy::ProxyRegistry>,
     #[cfg(feature = "tailscale")]
     tailscale_manager: Option<Arc<honk_core::tailscale::TailscaleManager>>,
     phase: watch::Receiver<EnginePhase>,
@@ -189,7 +189,7 @@ impl NativeState {
                 tokio::task::spawn_blocking(move || {
                     let db = match db {
                         Some(db) => db,
-                        None => Arc::new(honk_core::state::StateDb::open(&data_dir).map_err(
+                        None => Arc::new(honk_provider::state::StateDb::open(&data_dir).map_err(
                             |error| {
                                 anyhow::anyhow!(
                                     "native API password login needs the state db: {error}"
@@ -996,13 +996,13 @@ mod tests {
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.allow_anonymous_loopback = true;
         config.ensure_builtin_nodes();
-        let resolver = honk_core::dns::DnsResolver::new(&config.dns).unwrap();
+        let resolver = honk_dns::DnsResolver::new(&config.dns).unwrap();
         let forwarder = resolver.forwarder();
         let mut control = ControlPlane::new(
             config,
-            Box::new(honk_core::ebpf::mock::MockEbpfBackend::new()),
-            honk_core::routing::Router::new(&[], "direct").unwrap(),
-            Arc::new(honk_core::proxy::ProxyRegistry::default_resolver().unwrap()),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+            honk_router::Router::new(&[], "direct").unwrap(),
+            Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
             resolver,
             forwarder,
         )
@@ -1068,7 +1068,7 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_lists_degradations_and_announces_changes() {
-        use honk_core::degradations::{Component, Issue};
+        use honk_ebpf_runtime::degradations::{Component, Issue};
         let state = state().await;
         state.observation.attach_for_test();
         assert_eq!(
@@ -1100,7 +1100,13 @@ mod tests {
         assert_eq!(entry["code"], "persistence_unavailable");
         assert_eq!(entry["message"], "Lost.");
         assert_eq!(entry["details"]["reason"], "unsafe");
-        assert!(chrono::DateTime::parse_from_rfc3339(entry["since"].as_str().unwrap()).is_ok());
+        assert!(
+            entry["since"]
+                .as_str()
+                .unwrap()
+                .parse::<jiff::Timestamp>()
+                .is_ok()
+        );
         assert_eq!(body["lifecycle"]["state"], "running");
     }
 
@@ -1110,9 +1116,9 @@ mod tests {
     async fn runtime_projects_the_interface_binding_degradation() {
         let state = state().await;
         state.observation.attach_for_test();
-        honk_core::ebpf::interface::status::publish(
+        honk_ebpf_runtime::ebpf::interface::status::publish(
             &state.observation.degradations,
-            Some(honk_core::ebpf::interface::status::EntryState::Unsupported),
+            Some(honk_ebpf_runtime::ebpf::interface::status::EntryState::Unsupported),
         );
         let body = runtime_body(&state).await;
         let entry = &body["degradations"][0];
@@ -1121,14 +1127,16 @@ mod tests {
         assert_eq!(entry["details"]["reason"], "unsupported_type");
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn native_snapshot_fences_generation_and_health() {
         let state = state().await;
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         *state.after_generation.lock() = Some(Box::new(move || {
-            entered_tx.send(()).unwrap();
-            release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            tokio::task::block_in_place(|| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            });
         }));
         let read_state = Arc::clone(&state);
         let reader = tokio::spawn(async move { runtime_body(&read_state).await });
@@ -1324,8 +1332,13 @@ mod tests {
             &settings["observed_at"],
         ] {
             let observed = observed.as_str().unwrap();
-            let parsed = chrono::DateTime::parse_from_rfc3339(observed).unwrap();
-            assert_eq!(observed, timestamp(parsed.into()));
+            let parsed: jiff::Timestamp = observed.parse().unwrap();
+            let parsed_sys = std::time::UNIX_EPOCH
+                + std::time::Duration::new(
+                    parsed.as_second() as u64,
+                    parsed.subsec_nanosecond() as u32,
+                );
+            assert_eq!(observed, timestamp(parsed_sys));
         }
     }
 
@@ -1400,13 +1413,13 @@ mod tests {
         .await
         .unwrap();
 
-        let resolver = honk_core::dns::DnsResolver::new(&cfg.dns).unwrap();
+        let resolver = honk_dns::DnsResolver::new(&cfg.dns).unwrap();
         let forwarder = resolver.forwarder();
         let mut control = ControlPlane::new(
             cfg,
-            Box::new(honk_core::ebpf::mock::MockEbpfBackend::new()),
-            honk_core::routing::Router::new(&[], "direct").unwrap(),
-            Arc::new(honk_core::proxy::ProxyRegistry::default_resolver().unwrap()),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+            honk_router::Router::new(&[], "direct").unwrap(),
+            Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
             resolver,
             forwarder,
         )
@@ -1514,18 +1527,18 @@ mod tests {
         cfg.experimental.native_api.allow_anonymous_loopback = true;
         cfg.ensure_builtin_nodes();
 
-        let resolver = honk_core::dns::DnsResolver::new(&cfg.dns).unwrap();
+        let resolver = honk_dns::DnsResolver::new(&cfg.dns).unwrap();
         let forwarder = resolver.forwarder();
         let mut control = ControlPlane::new(
             cfg,
-            Box::new(honk_core::ebpf::mock::MockEbpfBackend::new()),
-            honk_core::routing::Router::new(&[], "direct").unwrap(),
-            Arc::new(honk_core::proxy::ProxyRegistry::default_resolver().unwrap()),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+            honk_router::Router::new(&[], "direct").unwrap(),
+            Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
             resolver,
             forwarder,
         )
         .unwrap();
-        let modes: Arc<[String]> = honk_core::routing::builtin_clash_modes().into();
+        let modes: Arc<[String]> = honk_router::builtin_clash_modes().into();
         let mode_state = Arc::new(parking_lot::RwLock::new(
             honk_core::mode::ModeState::native(modes),
         ));
@@ -1673,13 +1686,13 @@ mod tests {
         cfg.experimental.native_api.allow_anonymous = true;
         cfg.ensure_builtin_nodes();
 
-        let resolver = honk_core::dns::DnsResolver::new(&cfg.dns).unwrap();
+        let resolver = honk_dns::DnsResolver::new(&cfg.dns).unwrap();
         let forwarder = resolver.forwarder();
         let mut control = ControlPlane::new(
             cfg,
-            Box::new(honk_core::ebpf::mock::MockEbpfBackend::new()),
-            honk_core::routing::Router::new(&[], "direct").unwrap(),
-            Arc::new(honk_core::proxy::ProxyRegistry::default_resolver().unwrap()),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+            honk_router::Router::new(&[], "direct").unwrap(),
+            Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
             resolver,
             forwarder,
         )

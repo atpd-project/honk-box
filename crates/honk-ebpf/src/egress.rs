@@ -120,7 +120,9 @@ pub fn is_control_plane(ctx: &TcContext) -> bool {
     let param = PARAM.load();
     let mark = skb_mark(ctx);
 
-    if param.dae_socket_mark != 0 && mark == param.dae_socket_mark {
+    if (param.dae_socket_mark != 0 && mark == param.dae_socket_mark)
+        || crate::maps::matches_bypass_marks(mark)
+    {
         return true;
     }
 
@@ -1065,8 +1067,15 @@ fn wan_egress_prelude_body(ctx: &TcContext, link_h_len: u32) -> Verdict {
     let mark = skb_mark(ctx);
     if (param.dae_socket_mark != 0 && mark == param.dae_socket_mark)
         || mark & SKB_MARK_RESERVED_MASK == CLASSIFIED_MARK
+        || crate::maps::matches_bypass_marks(mark)
     {
         return Err(TC_ACT_OK);
+    }
+    // Qualcomm's `qcom_qos_reset_POSTROUTING` clears `skb->mark` on `rmnet_data+`
+    // before TC egress; fall back to `sk->sk_mark` (untouched by iptables MARK).
+    let sk = unsafe { (*raw_skb(ctx)).__bindgen_anon_2.sk };
+    if crate::routing::bpf_sock_is_honk_bypass(sk) {
+        return Err(TC_ACT_UNSPEC);
     }
     if crate::maps::ANDROID_SOCKET_OWNERSHIP.load() != 0
         && socket_identity::lookup(ctx).is_some_and(|identity| {

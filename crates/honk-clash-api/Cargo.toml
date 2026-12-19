@@ -19,8 +19,11 @@ native-api = ["honk-core/native-api"]
 honk-adapter.workspace = true
 honk-config.workspace = true
 honk-core = { workspace = true, default-features = false, features = ["clash-api", "userspace"] }
+honk-dns.workspace = true
 honk-group.workspace = true
 honk-outbound.workspace = true
+honk-provider.workspace = true
+honk-router.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 axum = { workspace = true, features = ["ws"] }
@@ -33,7 +36,7 @@ tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 bytes.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 dashmap.workspace = true
 futures.workspace = true
 http.workspace = true
@@ -45,6 +48,7 @@ zip.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 honk-core = { workspace = true, features = ["test-support"] }
+honk-ebpf-runtime.workspace = true
 boring.workspace = true
 honk-ebpf-common.workspace = true
 nix.workspace = true

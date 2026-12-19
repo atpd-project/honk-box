@@ -23,7 +23,125 @@ pub use transport::{
 };
 
 use std::collections::{BTreeSet, HashMap};
+use std::net::IpAddr;
 use std::sync::Arc;
+
+/// Constant-time byte-slice equality for comparing credentials and auth tags.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// Normalize IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) to [`IpAddr::V4`].
+pub fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        v4 => v4,
+    }
+}
+
+/// Redact secrets, Tailscale auth keys, passwords, and subscription URLs before exposing
+/// raw configuration text or error snippets to an AI agent.
+pub fn redact_sensitive_lines(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for (idx, line) in input.lines().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let lower = line.trim().to_ascii_lowercase();
+        let is_secret_kv = ["auth_key:", "secret:", "password:", "token:", "tskey-"]
+            .iter()
+            .any(|needle| lower.contains(needle));
+
+        if is_secret_kv {
+            if let Some((lhs, _)) = line.split_once(':') {
+                out.push_str(lhs);
+                out.push_str(": '<redacted>'");
+            } else {
+                out.push_str("<redacted>");
+            }
+            continue;
+        }
+
+        // Redact subscription URLs containing query tokens or userinfo.
+        if (lower.contains("http://") || lower.contains("https://"))
+            && (lower.contains("token=")
+                || lower.contains("key=")
+                || lower.contains("subscribe")
+                || lower.contains("substore"))
+        {
+            if let Some((lhs, _)) = line.split_once(':') {
+                out.push_str(lhs);
+                out.push_str(": '<redacted-url>'");
+            } else {
+                out.push_str("<redacted-url>");
+            }
+            continue;
+        }
+
+        out.push_str(line);
+    }
+    out
+}
+
+/// Percent-encode a single URL path segment using the same control + delimiter
+/// set shared by `honk-native-api` and `honk-mcp` (`percent_encoding::CONTROLS`
+/// plus ` " # % / < > ? ` { }`).
+pub fn encode_path_segment(segment: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(segment.len());
+    for b in segment.bytes() {
+        if b <= 0x1F
+            || b >= 0x7F
+            || matches!(
+                b,
+                b' ' | b'"' | b'#' | b'%' | b'/' | b'<' | b'>' | b'?' | b'`' | b'{' | b'}'
+            )
+        {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0F) as usize] as char);
+        } else {
+            out.push(b as char);
+        }
+    }
+    out
+}
+
+/// Fail-closed allowlist of read-only diagnostic MCP tools permitted when
+/// `read_only` mode is enabled (`services[type="mcp"].read_only` or `--read-only`).
+pub fn is_read_only_mcp_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "get_status"
+            | "get_datapath_diagnostics"
+            | "get_tailscale_status"
+            | "list_groups"
+            | "get_group"
+            | "list_connections"
+            | "get_dns_logs"
+            | "trace_route"
+            | "get_logs"
+            | "get_config"
+            | "validate_config"
+            | "list_config_revisions"
+            | "list_providers"
+            | "list_nodes"
+            | "get_node"
+            | "list_rules"
+            | "list_dns_rules"
+            | "query_dns"
+            | "list_dns_cache"
+            | "list_flows"
+            | "get_flow"
+            | "get_memory"
+            | "get_outbounds"
+            | "get_runtime_settings"
+            | "get_operation"
+    )
+}
 
 /// Orthogonal component category mirroring `sing-box/adapter/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

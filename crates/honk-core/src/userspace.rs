@@ -26,15 +26,15 @@ use honk_router::{ConnectionInfo, Router};
 use tokio::net::UdpSocket;
 
 use crate::connection_tracker::ConnectionTracker;
-use crate::dns::DnsResolver;
-use crate::dns::fakeip::FakeIpStore;
 use crate::mode::{ModeState, SharedModeState};
-use crate::state::StateDb;
-use crate::state::cache::CacheDb;
 use crate::stats::StatsManager;
+use honk_dns::DnsResolver;
+use honk_dns::fakeip::FakeIpStore;
+use honk_provider::state::StateDb;
+use honk_provider::state::cache::CacheDb;
 
 /// Update the global WAN egress interface used by bypass-marked outbound sockets.
-pub use honk_outbound::util::set_wan_device;
+pub use honk_transport::util::set_wan_device;
 
 /// Optional platform hook resolving a client socket's owning process name.
 pub type ProcessLookupFn = Arc<dyn Fn(SocketAddr, bool) -> Option<String> + Send + Sync>;
@@ -81,8 +81,10 @@ impl UserspaceState {
         alive: &Arc<AliveDialerSet>,
         fakeip: &Option<Arc<FakeIpStore>>,
     ) -> anyhow::Result<Self> {
-        let cfg_nodes = cfg.nodes_vec();
-        let cfg_groups = cfg.groups_vec();
+        let mut cfg_nodes = cfg.nodes_vec();
+        let _ = honk_config::node::bind_node_collection(&mut cfg_nodes)?;
+        let mut cfg_groups = cfg.groups_vec();
+        honk_config::resolve_group_filters(&mut cfg_groups, &cfg_nodes, &cfg.subscriptions);
         let mut nodes_map = HashMap::with_capacity(cfg_nodes.len());
         for node in &cfg_nodes {
             nodes_map.insert(node.name.clone(), node.clone());
@@ -580,7 +582,14 @@ impl InboundRouter for UserspaceRouter {
                 #[cfg(not(target_os = "windows"))]
                 let stream = {
                     let stream = match effective_target {
-                        TargetAddr::Ip(addr) => tokio::net::TcpStream::connect(*addr).await?,
+                        TargetAddr::Ip(addr) => tokio::time::timeout(
+                            state.connect_timeout,
+                            tokio::net::TcpStream::connect(*addr),
+                        )
+                        .await
+                        .map_err(|_| {
+                            io::Error::new(io::ErrorKind::TimedOut, "direct TCP connect timed out")
+                        })??,
                         TargetAddr::Domain(host, port) => {
                             let addrs =
                                 Self::resolve_domain_addrs(&state, host, *port, meta.src_addr)
@@ -588,7 +597,17 @@ impl InboundRouter for UserspaceRouter {
                             let addr = addrs.first().copied().ok_or_else(|| {
                                 io::Error::new(io::ErrorKind::AddrNotAvailable, "DNS lookup empty")
                             })?;
-                            tokio::net::TcpStream::connect(addr).await?
+                            tokio::time::timeout(
+                                state.connect_timeout,
+                                tokio::net::TcpStream::connect(addr),
+                            )
+                            .await
+                            .map_err(|_| {
+                                io::Error::new(
+                                    io::ErrorKind::TimedOut,
+                                    "direct TCP connect timed out",
+                                )
+                            })??
                         }
                     };
                     let _ = stream.set_nodelay(true);
@@ -597,13 +616,17 @@ impl InboundRouter for UserspaceRouter {
                 #[cfg(target_os = "windows")]
                 let stream = match effective_target {
                     TargetAddr::Ip(addr) => {
-                        honk_outbound::util::connect_marked_addr(*addr, None, state.connect_timeout)
-                            .await?
+                        honk_transport::util::connect_marked_addr(
+                            *addr,
+                            None,
+                            state.connect_timeout,
+                        )
+                        .await?
                     }
                     TargetAddr::Domain(host, port) => {
                         let addrs =
                             Self::resolve_domain_addrs(&state, host, *port, meta.src_addr).await?;
-                        honk_outbound::util::connect_marked_resolved(
+                        honk_transport::util::connect_marked_resolved(
                             &addrs,
                             None,
                             state.connect_timeout,

@@ -14,8 +14,66 @@ use tokio::sync::mpsc;
 use tracing::debug;
 
 use crate::quic::defrag::Defragmenter;
+
+#[cfg(windows)]
+#[derive(Debug)]
+struct TuicTcpStream {
+    inner: crate::quic::QuicBiStream,
+    read_defer: crate::proxy::hysteria2::ReadDefer,
+}
+
+#[cfg(windows)]
+pub(crate) fn is_tcp_stream(stream: &dyn crate::proxy::AsyncReadWrite) -> bool {
+    stream.as_any().is::<TuicTcpStream>()
+}
+
+#[cfg(windows)]
+impl tokio::io::AsyncRead for TuicTcpStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        output: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        if self.read_defer.should_defer() {
+            let mut yield_now = std::pin::pin!(tokio::task::yield_now());
+            let _ = std::future::Future::poll(yield_now.as_mut(), cx);
+            return std::task::Poll::Pending;
+        }
+        let before = output.filled().len();
+        let res = tokio::io::AsyncRead::poll_read(std::pin::Pin::new(&mut self.inner), cx, output);
+        if res.is_ready() {
+            self.read_defer.record(output.filled().len() - before);
+        }
+        res
+    }
+}
+
+#[cfg(windows)]
+impl tokio::io::AsyncWrite for TuicTcpStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        tokio::io::AsyncWrite::poll_write(std::pin::Pin::new(&mut self.inner), cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        tokio::io::AsyncWrite::poll_flush(std::pin::Pin::new(&mut self.inner), cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        tokio::io::AsyncWrite::poll_shutdown(std::pin::Pin::new(&mut self.inner), cx)
+    }
+}
 use crate::quic::{QuicClient, QuicConnState, now_secs, recv_read_exact as read_exact};
-use crate::transport_quality::TransportQuality;
+use honk_transport::transport_quality::TransportQuality;
 
 use crate::proxy::addr::SocksAddr;
 use crate::proxy::{
@@ -321,18 +379,23 @@ impl TuicHandler {
                 .max(1),
         );
         let options = crate::quic::QuicClientOptions {
-            congestion: Some(crate::quic::congestion_factory(tuic.congestion.as_deref())),
+            congestion: Some(crate::quic::congestion_factory_with_initial_window(
+                tuic.congestion.as_deref(),
+                Some(256 * 1024),
+            )),
             // Keep both protocol and QUIC PING liveness in fallback mode.
             keep_alive: Some(heartbeat_interval),
+            initial_rtt: Some(Duration::from_millis(20)),
             stream_receive_window: Some(tuic.init_stream_recv_window.unwrap_or(8 << 20)),
-            conn_receive_window: Some(tuic.init_conn_recv_window.unwrap_or(8 << 20)),
+            conn_receive_window: Some(tuic.init_conn_recv_window.unwrap_or(20 << 20)),
             disable_mtu_discovery: tuic.quic.disable_mtu_discovery,
             max_udp_payload_size: tuic.quic.mtu,
             ..Default::default()
         };
         let config = crate::quic::client_config(node, &alpn, options).await?;
-        let mtu = tuic.quic.mtu.unwrap_or(1252);
-        let dialer = crate::dialer::OutboundDialer::from_node(node, Duration::from_secs(5));
+        let mtu = tuic.quic.mtu.unwrap_or(1452);
+        let dialer =
+            honk_transport::dialer::OutboundDialer::from_node(node, Duration::from_secs(5));
         let quic = QuicClient::new(node.host().to_string(), node.port, server_name, config)
             .with_flow_control_profiles(profiles)
             .with_max_udp_payload_size(mtu)
@@ -340,7 +403,18 @@ impl TuicHandler {
         let quic = if dialer.has_custom_socket_options() {
             quic.with_endpoint_factory(move |ipv6| dialer.quic_endpoint(ipv6, mtu))
         } else {
-            quic
+            #[cfg(windows)]
+            {
+                quic.with_endpoint_factory(move |ipv6| {
+                    crate::quic::on_quic_thread(|runtime| {
+                        crate::quic::client_endpoint_with_runtime(ipv6, mtu, runtime)
+                    })
+                })
+            }
+            #[cfg(not(windows))]
+            {
+                quic
+            }
         };
         Ok(Arc::new(TuicClient {
             quic,
@@ -397,8 +471,15 @@ impl TuicHandler {
             "TUIC",
         )
         .await?;
+        #[cfg(windows)]
+        let stream: Box<dyn crate::proxy::AsyncReadWrite> = Box::new(TuicTcpStream {
+            inner: stream,
+            read_defer: crate::proxy::hysteria2::ReadDefer::default(),
+        });
+        #[cfg(not(windows))]
+        let stream: Box<dyn crate::proxy::AsyncReadWrite> = Box::new(stream);
         Ok(ProxyStream {
-            stream: Box::new(stream),
+            stream,
             target_addr: target,
             target_domain: target_domain.map(str::to_string),
         })
@@ -457,7 +538,7 @@ impl TuicHandler {
         let target_addr = TuicAddr::new(target, target_domain)?;
         loop {
             let (conn, state) = client.connection(connect_timeout).await?;
-            let observation = crate::session::ObservedSessionOpen::start();
+            let observation = honk_transport::session::ObservedSessionOpen::start();
             let Some(session_id) = state.alloc_session() else {
                 observation.finish(crate::runtime::flow_observation::SessionEvent::OpenCapacity);
                 client.quic.invalidate(&conn).await;

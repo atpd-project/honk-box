@@ -10,9 +10,9 @@ name = "honk-mcp"
 path = "src/main.rs"
 
 [dependencies]
+honk-adapter.workspace = true
 anyhow.workspace = true
 clap.workspace = true
-percent-encoding.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

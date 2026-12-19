@@ -190,6 +190,13 @@ impl WinTunAdapter {
         }
         Err(io::Error::other("The interface has been disabled"))
     }
+    fn try_send_vectored(&self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        let guard = self.session.read().unwrap();
+        if let Some(session) = guard.as_ref() {
+            return session.try_send_vectored(bufs);
+        }
+        Err(io::Error::other("The interface has been disabled"))
+    }
     fn try_recv(&self, buf: &mut [u8]) -> io::Result<usize> {
         let guard = self.session.read().unwrap();
         if let Some(session) = guard.as_ref() {
@@ -231,6 +238,7 @@ impl WinTunSession {
         let start = std::time::Instant::now();
         let timeout = std::time::Duration::from_secs(5);
         let mut backoff = std::time::Duration::from_millis(0);
+        let mut spins = 0u32;
         loop {
             return match self.try_send(buf) {
                 Ok(len) => Ok(len),
@@ -247,13 +255,20 @@ impl WinTunSession {
                             ));
                         }
                     }
-                    // Exponential backoff: 0, 1, 2, 4, 8, capped at 10ms
-                    if backoff.is_zero() {
+                    // Spin and yield briefly before sleeping so transient full-ring
+                    // bursts do not trigger a 1-15ms Windows timer stall.
+                    if spins < 8 {
                         std::hint::spin_loop();
+                        spins += 1;
+                    } else if spins < 16 {
+                        std::thread::yield_now();
+                        spins += 1;
+                    } else if backoff.is_zero() {
                         backoff = std::time::Duration::from_millis(1);
+                        std::thread::sleep(backoff);
                     } else {
                         std::thread::sleep(backoff);
-                        backoff = (backoff * 2).min(std::time::Duration::from_millis(10));
+                        backoff = (backoff * 2).min(std::time::Duration::from_millis(2));
                     }
                     continue;
                 }
@@ -307,6 +322,46 @@ impl WinTunSession {
             unsafe { ptr::copy_nonoverlapping(buf.as_ptr(), bytes_ptr, buf.len()) };
             unsafe { win_tun.WintunSendPacket(handle, bytes_ptr) };
             Ok(buf.len())
+        }
+    }
+    fn try_send_vectored(&self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        let total: usize = bufs.iter().map(|b| b.len()).sum();
+        if total > u32::MAX as usize {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "Buffer too large: {} bytes exceeds maximum size of {} bytes",
+                    total,
+                    u32::MAX
+                ),
+            ));
+        }
+        let win_tun = &self.win_tun;
+        let handle = self.handle;
+        let bytes_ptr = unsafe { win_tun.WintunAllocateSendPacket(handle, total as u32) };
+        if bytes_ptr.is_null() {
+            match unsafe { GetLastError() } {
+                ERROR_HANDLE_EOF => Err(std::io::Error::from(io::ErrorKind::WriteZero)),
+                ERROR_BUFFER_OVERFLOW => Err(std::io::Error::from(io::ErrorKind::WouldBlock)),
+                ERROR_INVALID_DATA => Err(std::io::Error::from(io::ErrorKind::InvalidData)),
+                e => Err(io::Error::from_raw_os_error(e as i32)),
+            }
+        } else {
+            let mut offset = 0usize;
+            for slice in bufs {
+                if !slice.is_empty() {
+                    unsafe {
+                        ptr::copy_nonoverlapping(
+                            slice.as_ptr(),
+                            bytes_ptr.add(offset),
+                            slice.len(),
+                        );
+                    }
+                    offset += slice.len();
+                }
+            }
+            unsafe { win_tun.WintunSendPacket(handle, bytes_ptr) };
+            Ok(total)
         }
     }
     fn try_recv(&self, buf: &mut [u8]) -> io::Result<usize> {
@@ -593,6 +648,10 @@ impl TunDevice {
     #[inline]
     pub fn try_send(&self, buf: &[u8]) -> io::Result<usize> {
         self.win_tun_adapter.try_send(buf)
+    }
+    #[inline]
+    pub fn try_send_vectored(&self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        self.win_tun_adapter.try_send_vectored(bufs)
     }
     #[inline]
     pub fn try_recv(&self, buf: &mut [u8]) -> io::Result<usize> {

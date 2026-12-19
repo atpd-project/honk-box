@@ -3,8 +3,8 @@
 
 use honk_clash_api::gateway::{self as clash_api, ClashState};
 use honk_core::control::ControlPlane;
-use honk_core::ebpf::RoutingPushPhase;
 use honk_core::mode::ModeState;
+use honk_ebpf_runtime::ebpf::RoutingPushPhase;
 
 fn canonical_socks5(
     name: &str,
@@ -26,15 +26,13 @@ fn canonical_socks5(
     node
 }
 
-fn test_dns_forwarder() -> Arc<honk_core::dns::forwarder::DnsForwarder> {
-    let cache = Arc::new(tokio::sync::Mutex::new(
-        honk_core::dns::cache::DnsCache::new(100),
-    ));
+fn test_dns_forwarder() -> Arc<honk_dns::forwarder::DnsForwarder> {
+    let cache = Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(100)));
     let router = Arc::new(
-        honk_core::dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting::default()).unwrap(),
+        honk_dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting::default()).unwrap(),
     );
     let upstream_pool = Arc::new(
-        honk_core::dns::upstream_pool::UpstreamPool::new(
+        honk_dns::upstream_pool::UpstreamPool::new(
             &[honk_config::dns::DnsUpstream {
                 name: "default".into(),
                 address: "8.8.8.8:53".into(),
@@ -47,7 +45,7 @@ fn test_dns_forwarder() -> Arc<honk_core::dns::forwarder::DnsForwarder> {
         )
         .unwrap(),
     );
-    honk_core::dns::forwarder::DnsForwarder::new(upstream_pool, cache, router)
+    honk_dns::forwarder::DnsForwarder::new(upstream_pool, cache, router)
         .with_cache_enabled(false)
         .into()
 }
@@ -55,10 +53,12 @@ fn test_dns_forwarder() -> Arc<honk_core::dns::forwarder::DnsForwarder> {
 fn control_plane(config: honk_config::Config) -> ControlPlane {
     ControlPlane::new(
         config,
-        Box::new(honk_core::ebpf::mock::MockEbpfBackend::new()),
-        honk_core::routing::Router::new(&[], "direct").expect("test router"),
-        Arc::new(honk_core::proxy::ProxyRegistry::default_resolver().expect("test proxy registry")),
-        honk_core::dns::DnsResolver::new(&honk_config::dns::DnsConfig::default())
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+        honk_router::Router::new(&[], "direct").expect("test router"),
+        Arc::new(
+            honk_outbound::proxy::ProxyRegistry::default_resolver().expect("test proxy registry"),
+        ),
+        honk_dns::DnsResolver::new(&honk_config::dns::DnsConfig::default())
             .expect("test DNS resolver"),
         test_dns_forwarder(),
     )
@@ -858,7 +858,7 @@ async fn clash_ungrouped_delay_survives_publications_that_retain_its_physical_le
             assert_eq!(history[0]["delay"], measured);
             assert_ne!(
                 history[0]["time"],
-                chrono::DateTime::<chrono::Utc>::from(restored_at).to_rfc3339()
+                jiff::Timestamp::try_from(restored_at).unwrap().to_string()
             );
             history
         })

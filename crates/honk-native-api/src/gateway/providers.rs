@@ -23,14 +23,12 @@ use super::{
     parse_query, timestamp,
     types::RequestId,
 };
+use honk_adapter::ReloadOutcome;
 #[cfg(test)]
-use honk_core::subscription::FetchFailure;
-use honk_core::{
-    control::ReloadOutcome,
-    subscription::{
-        ProviderLoad, RefreshRefusal, RefreshReport, SubscriptionMergeReply,
-        SubscriptionSupervisorHandle,
-    },
+use honk_provider::subscription::FetchFailure;
+use honk_provider::subscription::{
+    ProviderLoad, RefreshRefusal, RefreshReport, SubscriptionMergeReply,
+    SubscriptionSupervisorHandle,
 };
 
 #[derive(Clone, Serialize)]
@@ -122,8 +120,10 @@ impl Provider {
             expires_at: load
                 .userinfo
                 .expire
-                .and_then(|seconds| chrono::DateTime::from_timestamp(seconds.try_into().ok()?, 0))
-                .map(|expires| timestamp(expires.into())),
+                .and_then(|seconds| {
+                    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
+                })
+                .map(timestamp),
             traffic: (load.userinfo.upload.is_some()
                 || load.userinfo.download.is_some()
                 || load.userinfo.total.is_some())
@@ -281,7 +281,7 @@ impl ProviderApi {
         let base = Subscription::default();
         let mut create_options = json!({
             "update_interval": base.update_interval,
-            "user_agent": honk_core::subscription::effective_subscription_user_agent(&base),
+            "user_agent": honk_provider::subscription::effective_subscription_user_agent(&base),
         });
         if self.caches() {
             create_options["cache"] = json!(base.cache);
@@ -629,7 +629,7 @@ pub(crate) fn group_id(
 }
 
 fn download_route_json(detour: &str, group_id: impl Fn(&str) -> Option<String>) -> Value {
-    use honk_core::download_route::Detour;
+    use honk_provider::download_route::Detour;
     let (route, group) = if detour.is_empty() {
         ("routing", None)
     } else {

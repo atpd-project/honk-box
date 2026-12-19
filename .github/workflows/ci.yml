@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, dev, testing]
+    branches: [main, stable, testing]
     paths-ignore:
       - "SING-BOX-PROTOCOL-ALIGNMENT-PLAN.md"
       - "ci/stress-compare.py"
@@ -28,7 +28,7 @@ on:
       - ".github/workflows/reload-benchmark.yml"
       - ".github/workflows/weekly.yml"
   pull_request:
-    branches: [main, dev, testing, android]
+    branches: [main, stable, testing, android]
     types: [opened, synchronize, reopened, labeled]
     paths-ignore:
       - "SING-BOX-PROTOCOL-ALIGNMENT-PLAN.md"
@@ -230,6 +230,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check architecture & file-size limits
+        run: python3 ci/check-arch-limits.py --strict-files
       - name: Read Rust toolchain
         id: toolchain
         run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"

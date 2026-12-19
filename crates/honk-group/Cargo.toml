@@ -32,14 +32,13 @@ honk-outbound = { workspace = true, features = ["test-util"] }
 honk-transport = { workspace = true, features = ["test-util"] }
 base64.workspace = true
 boring.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 criterion = { version = "0.8", features = ["async_tokio", "html_reports"] }
 rcgen.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 socket2.workspace = true
 stats_alloc = "0.1.10"
-tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
 tracing-subscriber.workspace = true

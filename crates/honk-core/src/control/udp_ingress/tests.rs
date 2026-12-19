@@ -1,6 +1,6 @@
 use super::*;
 use crate::control::tests::support::{addr, bytes_of, dns_query_payload};
-use crate::dns::query::is_exact_dns_query;
+use honk_dns::query::is_exact_dns_query;
 
 #[cfg(feature = "dns-syslog")]
 #[tokio::test]
@@ -25,7 +25,7 @@ async fn transparent_udp_admission_captures_audit_before_dispatch() {
     else {
         panic!("transparent DNS must capture audit before dispatch");
     };
-    let event = crate::audit::tests::test_pending_event(pending);
+    let event = honk_dns::audit::tests::test_pending_event(pending);
     assert_eq!(event["client_ip"], "192.0.2.8");
     assert_eq!(event["client_port"], 53000);
     assert_eq!(event["transport"], "udp");

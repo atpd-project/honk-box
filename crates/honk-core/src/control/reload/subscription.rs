@@ -1,5 +1,5 @@
 use super::*;
-use crate::config_diagnostics::DiagnosticUpdate;
+use honk_provider::config_diagnostics::DiagnosticUpdate;
 
 /// Build the config produced by merging one subscription's freshly fetched
 /// nodes. A non-empty result replaces the previous node set for
@@ -93,7 +93,7 @@ impl ControlPlane {
         let config_guard = self.config.read().await;
         let current = Arc::clone(&config_guard);
         let current_nodes = current.nodes_vec();
-        crate::subscription::drop_nodes_published_elsewhere(
+        honk_provider::subscription::drop_nodes_published_elsewhere(
             &current_nodes,
             &current.subscriptions,
             subscription_id,
@@ -115,7 +115,10 @@ impl ControlPlane {
             .iter()
             .find(|subscription| subscription.id == subscription_id)
         {
-            crate::config_diagnostics::declare_provider_diagnostics(subscription, &mut diagnostics);
+            honk_provider::config_diagnostics::declare_provider_diagnostics(
+                subscription,
+                &mut diagnostics,
+            );
         }
         let diagnostic_update = DiagnosticUpdate::ReplaceProvider {
             id: subscription_id,
@@ -140,7 +143,7 @@ impl ControlPlane {
             });
         }
         drop(config_guard);
-        crate::dns::ecs::resolve_client_subnet(&mut new_config.dns).await;
+        honk_dns::ecs::resolve_client_subnet(&mut new_config.dns).await;
         self.apply_resolved_runtime_config_locked(
             new_config,
             drain,
@@ -156,7 +159,7 @@ impl ControlPlane {
         &self,
         subscription_id: uuid::Uuid,
         revision: u64,
-        authorizations: &crate::subscription::SubscriptionAuthorizations,
+        authorizations: &honk_provider::subscription::SubscriptionAuthorizations,
         nodes: Vec<Node>,
         diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
         drain: &DrainTracker,
@@ -219,8 +222,8 @@ mod tests {
         current.push_node(node.clone());
 
         let mut reparsed = node.clone();
-        reparsed.created_at += chrono::Duration::seconds(1);
-        reparsed.updated_at += chrono::Duration::seconds(1);
+        reparsed.created_at += jiff::SignedDuration::from_secs(1);
+        reparsed.updated_at += jiff::SignedDuration::from_secs(1);
         assert!(subscription_nodes_unchanged(
             &current,
             subscription_id,
@@ -327,12 +330,13 @@ mod tests {
                     .get();
 
                 let mut diagnostics = Vec::new();
-                let nodes = crate::subscription::parse_subscription_content_with_diagnostics(
-                    &sub,
-                    &body,
-                    &mut diagnostics,
-                )
-                .unwrap();
+                let nodes =
+                    honk_provider::subscription::parse_subscription_content_with_diagnostics(
+                        &sub,
+                        &body,
+                        &mut diagnostics,
+                    )
+                    .unwrap();
                 assert_eq!(
                     nodes
                         .iter()

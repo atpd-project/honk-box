@@ -14,13 +14,13 @@ use honk_outbound::runtime::EphemeralRuntimeGuard;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::UdpSocket;
 
-use crate::download_route::{Route, SharedOutbounds};
+use honk_provider::download_route::{Route, SharedOutbounds};
 
 /// Routes accepted inbound connections through `honk-core`'s `Router`,
 /// `GroupManager`, `EndpointManager`, `ConnectionTracker`, and `ProxyRegistry`.
 pub struct CoreInboundRouter {
     outbounds: SharedOutbounds,
-    dns_service: Option<crate::dns::DnsService>,
+    dns_service: Option<honk_dns::DnsService>,
     endpoints: Option<Arc<honk_endpoint::EndpointManager>>,
     tracker: Option<Arc<crate::connection_tracker::ConnectionTracker>>,
     connect_timeout: Duration,
@@ -37,7 +37,7 @@ impl CoreInboundRouter {
         }
     }
 
-    pub(crate) fn with_dns_service(mut self, dns_service: crate::dns::DnsService) -> Self {
+    pub(crate) fn with_dns_service(mut self, dns_service: honk_dns::DnsService) -> Self {
         self.dns_service = Some(dns_service);
         self
     }
@@ -148,7 +148,7 @@ impl InboundRouter for CoreInboundRouter {
             .outbounds
             .outbounds()
             .decide_inbound(
-                crate::download_route::InboundRoutingContext {
+                honk_provider::download_route::InboundRoutingContext {
                     inbound: &meta.inbound_name,
                     inbound_type: meta.inbound_type,
                     auth_user: meta.auth_user.as_deref(),
@@ -195,11 +195,24 @@ impl InboundRouter for CoreInboundRouter {
             Route::Direct { .. } => {
                 #[cfg(not(target_os = "windows"))]
                 let stream = {
+                    let connect_timeout = self.connect_timeout;
                     let stream = match effective_target {
-                        TargetAddr::Ip(addr) => tokio::net::TcpStream::connect(*addr).await?,
-                        TargetAddr::Domain(domain, p) => {
-                            tokio::net::TcpStream::connect((domain.as_str(), *p)).await?
-                        }
+                        TargetAddr::Ip(addr) => tokio::time::timeout(
+                            connect_timeout,
+                            tokio::net::TcpStream::connect(*addr),
+                        )
+                        .await
+                        .map_err(|_| {
+                            io::Error::new(io::ErrorKind::TimedOut, "direct TCP connect timed out")
+                        })??,
+                        TargetAddr::Domain(domain, p) => tokio::time::timeout(
+                            connect_timeout,
+                            tokio::net::TcpStream::connect((domain.as_str(), *p)),
+                        )
+                        .await
+                        .map_err(|_| {
+                            io::Error::new(io::ErrorKind::TimedOut, "direct TCP connect timed out")
+                        })??,
                     };
                     let _ = stream.set_nodelay(true);
                     stream
@@ -207,7 +220,7 @@ impl InboundRouter for CoreInboundRouter {
                 #[cfg(target_os = "windows")]
                 let stream = match effective_target {
                     TargetAddr::Ip(addr) => {
-                        honk_outbound::util::connect_marked_addr(
+                        honk_transport::util::connect_marked_addr(
                             *addr,
                             None,
                             Duration::from_secs(10),
@@ -218,7 +231,7 @@ impl InboundRouter for CoreInboundRouter {
                         let addrs: Vec<SocketAddr> = tokio::net::lookup_host((domain.as_str(), *p))
                             .await?
                             .collect();
-                        honk_outbound::util::connect_marked_resolved(
+                        honk_transport::util::connect_marked_resolved(
                             &addrs,
                             None,
                             Duration::from_secs(10),
@@ -272,7 +285,7 @@ impl InboundRouter for CoreInboundRouter {
             .outbounds
             .outbounds()
             .decide_inbound(
-                crate::download_route::InboundRoutingContext {
+                honk_provider::download_route::InboundRoutingContext {
                     inbound: &meta.inbound_name,
                     inbound_type: meta.inbound_type,
                     auth_user: meta.auth_user.as_deref(),

@@ -1,8 +1,9 @@
 use anyhow::{Result, bail};
 use serde_json::{Map, Value, json};
 
-use crate::client::{HonkApiClient, encode_path_segment, redact_sensitive_lines};
+use crate::client::{HonkApiClient, encode_path_segment};
 use crate::config::McpConfig;
+use honk_adapter::redact_sensitive_lines;
 
 #[derive(Clone, Copy)]
 pub struct ToolSpec {
@@ -582,5 +583,21 @@ mod tests {
         assert!(!text.contains("my-secret"));
         assert!(text.contains("y700"));
         assert!(text.contains("100.64.0.10:9080"));
+    }
+
+    #[test]
+    fn read_only_flags_match_shared_allowlist() {
+        for spec in TOOLS {
+            if spec.name == "list_devices" {
+                assert!(!spec.mutating);
+                continue;
+            }
+            assert_eq!(
+                !spec.mutating,
+                honk_adapter::is_read_only_mcp_tool(spec.name),
+                "tool '{}' mutating flag drifted from honk_adapter::is_read_only_mcp_tool",
+                spec.name
+            );
+        }
     }
 }

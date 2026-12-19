@@ -1,10 +1,8 @@
 use super::*;
+use crate::mode::{ModeOverride, SharedModeState};
 use crate::observe::catalog::Catalog;
-use crate::{
-    ebpf::{EbpfBackend, mock::MockEbpfBackend},
-    mode::{ModeOverride, SharedModeState},
-};
 use honk_config::{Config, node::Node};
+use honk_ebpf_runtime::ebpf::{EbpfBackend, mock::MockEbpfBackend};
 use std::sync::Arc;
 
 type Backend = Arc<tokio::sync::RwLock<Box<dyn EbpfBackend>>>;
@@ -36,7 +34,7 @@ fn config() -> Config {
 
 async fn owner(
     mode: ModeState,
-    cache: Option<Arc<crate::state::cache::CacheDb>>,
+    cache: Option<Arc<honk_provider::state::cache::CacheDb>>,
 ) -> (DatapathFlagsHandle, Backend) {
     let backend: Backend = Arc::new(tokio::sync::RwLock::new(Box::new(MockEbpfBackend::new())));
     let state: SharedModeState = Arc::new(parking_lot::RwLock::new(mode));
@@ -54,7 +52,7 @@ async fn native_mode_and_target_publish_once_and_failure_preserves_both() {
     let catalog = Catalog::new(&config);
     let identity = catalog.snapshot();
     let (flags, backend) = owner(
-        ModeState::native(crate::routing::builtin_clash_modes().into()),
+        ModeState::native(honk_router::builtin_clash_modes().into()),
         None,
     )
     .await;
@@ -110,7 +108,7 @@ async fn concurrent_fence_and_atomic_mode_write_never_reopen_nfqueue() {
     let catalog = Catalog::new(&config);
     let identity = catalog.snapshot();
     let (flags, backend) = owner(
-        ModeState::native(crate::routing::builtin_clash_modes().into()),
+        ModeState::native(honk_router::builtin_clash_modes().into()),
         None,
     )
     .await;
@@ -168,7 +166,7 @@ async fn refresh_retains_identity_and_missing_or_recreated_targets_fail_closed()
     config.nodes_mut().nth(1).unwrap().name = "chosen".into();
     let catalog = Catalog::new(&config);
     let (flags, _) = owner(
-        ModeState::native(crate::routing::builtin_clash_modes().into()),
+        ModeState::native(honk_router::builtin_clash_modes().into()),
         None,
     )
     .await;
@@ -257,7 +255,7 @@ async fn explicit_activation_reset_is_transactional_and_keeps_the_fence() {
     let config = config();
     let catalog = Catalog::new(&config);
     let (flags, backend) = owner(
-        ModeState::native(crate::routing::builtin_clash_modes().into()),
+        ModeState::native(honk_router::builtin_clash_modes().into()),
         None,
     )
     .await;
@@ -300,13 +298,15 @@ async fn explicit_activation_reset_is_transactional_and_keeps_the_fence() {
 #[tokio::test]
 async fn native_clash_mutations_do_not_restore_or_persist_legacy_mode_cache() {
     let directory = tempfile::tempdir().unwrap();
-    let db = Arc::new(crate::state::cache::CacheDb::in_dir(directory.path()));
+    let db = Arc::new(honk_provider::state::cache::CacheDb::in_dir(
+        directory.path(),
+    ));
     db.save_clash_mode("Direct");
     db.save_clash_global("old-choice");
     let config = config();
     let catalog = Catalog::new(&config);
     let (native, _) = owner(
-        ModeState::native(crate::routing::builtin_clash_modes().into()),
+        ModeState::native(honk_router::builtin_clash_modes().into()),
         Some(db.clone()),
     )
     .await;
@@ -351,7 +351,7 @@ async fn unknown_mode_target_never_mutates_the_owner() {
     let config = config();
     let catalog = Catalog::new(&config);
     let (flags, backend) = owner(
-        ModeState::native(crate::routing::builtin_clash_modes().into()),
+        ModeState::native(honk_router::builtin_clash_modes().into()),
         None,
     )
     .await;
@@ -376,7 +376,7 @@ async fn incomplete_fence_blocks_mode_ready_resurrection_and_explicit_reopen() {
     let config = config();
     let catalog = Catalog::new(&config);
     let (flags, backend) = owner(
-        ModeState::native(crate::routing::builtin_clash_modes().into()),
+        ModeState::native(honk_router::builtin_clash_modes().into()),
         None,
     )
     .await;

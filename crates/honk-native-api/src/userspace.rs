@@ -15,7 +15,7 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
-use honk_adapter::{Lifecycle, StartStage};
+use honk_adapter::{Lifecycle, StartStage, constant_time_eq};
 use honk_config::Config;
 use honk_group::group::{SelectionNetwork, SelectorNetworks};
 use serde::Deserialize;
@@ -126,17 +126,6 @@ impl Lifecycle for UserspaceNativeApiComponent {
         }
         Ok(())
     }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 async fn auth_middleware(
@@ -336,7 +325,7 @@ async fn refresh_rule_set(
         )
             .into_response();
     }
-    match honk_core::rule_set_remote::refresh_remote_rule_set(&cfg, &tag).await {
+    match honk_provider::rule_set_remote::refresh_remote_rule_set(&cfg, &tag).await {
         Ok(refreshed) => (
             StatusCode::OK,
             axum::Json(json!({ "tag": tag, "refreshed": refreshed })),
@@ -487,7 +476,7 @@ mod tests {
                 "outbounds": [{ "tag": "direct", "type": "direct" }],
                 "route": { "final": "direct" },
                 "experimental": {
-                    "native_api": { "enabled": true, "listen": "127.0.0.1:0" }
+                    "native_api": { "enabled": true, "listen": "127.0.0.1:18080" }
                 },
                 "services": [{
                     "type": "mcp",

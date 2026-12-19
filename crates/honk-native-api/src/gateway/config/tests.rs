@@ -18,14 +18,14 @@ use crate::gateway::{NativeServer, NativeState};
 use honk_config::{Config, sources::SourceLimits};
 use honk_core::configuration::SourceUpdate;
 use honk_core::control::{ControlCommand, ControlPlane, ReloadBehavior, StartupDowngrades};
-use honk_core::dns::DnsResolver;
-use honk_core::dns::cache::DnsCache;
-use honk_core::dns::forwarder::{DnsForwarder, DnsUpstreamPool};
-use honk_core::dns::routing::DnsRouter;
-use honk_core::ebpf::mock::MockEbpfBackend;
-use honk_core::routing::Router;
-use honk_core::subscription::SubscriptionSupervisor;
+use honk_dns::DnsResolver;
+use honk_dns::cache::DnsCache;
+use honk_dns::forwarder::{DnsForwarder, DnsUpstreamPool};
+use honk_dns::routing::DnsRouter;
+use honk_ebpf_runtime::ebpf::mock::MockEbpfBackend;
 use honk_outbound::proxy::ProxyRegistry;
+use honk_provider::subscription::SubscriptionSupervisor;
+use honk_router::Router;
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -230,7 +230,7 @@ impl Fixture {
             Arc::new(NoDns),
             Arc::new(tokio::sync::Mutex::new(DnsCache::new(16))),
             Arc::new(
-                DnsRouter::new_with_modes(&config.dns, &honk_core::routing::builtin_clash_modes())
+                DnsRouter::new_with_modes(&config.dns, &honk_router::builtin_clash_modes())
                     .unwrap(),
             ),
         ));
@@ -252,7 +252,7 @@ impl Fixture {
             .install_startup_diagnostics(subscriptions.take_startup_diagnostics())
             .await;
         if state_db {
-            let db = honk_core::state::StateDb::open(&directory.path().join("state")).unwrap();
+            let db = honk_provider::state::StateDb::open(&directory.path().join("state")).unwrap();
             control_plane.init_cache_db(Some(Arc::new(db)), None).await;
         }
         let state = Arc::new(
@@ -262,7 +262,7 @@ impl Fixture {
         );
         let service = Arc::clone(&state.observation.configuration);
         let commands = control_plane.command_sender();
-        subscriptions.route_through(honk_core::download_route::SharedOutbounds {
+        subscriptions.route_through(honk_provider::download_route::SharedOutbounds {
             router: control_plane.traffic_router(),
             config: control_plane.config_handle(),
             group_manager: control_plane.group_manager(),
@@ -369,10 +369,11 @@ impl Fixture {
                 match operation["status"].as_str().unwrap() {
                     "succeeded" | "failed" => {
                         for field in ["created_at", "started_at", "finished_at"] {
-                            chrono::DateTime::parse_from_rfc3339(
-                                operation[field].as_str().unwrap(),
-                            )
-                            .unwrap();
+                            operation[field]
+                                .as_str()
+                                .unwrap()
+                                .parse::<jiff::Timestamp>()
+                                .unwrap();
                         }
                         assert!(operation.get("result").is_some());
                         assert!(operation.get("error").is_some());
@@ -425,10 +426,11 @@ impl Fixture {
         );
         assert_eq!(runtime["last_reload"]["status"], operation["status"]);
         assert_eq!(runtime["last_reload"]["error"], operation["error"]);
-        chrono::DateTime::parse_from_rfc3339(
-            runtime["last_reload"]["finished_at"].as_str().unwrap(),
-        )
-        .unwrap();
+        runtime["last_reload"]["finished_at"]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .unwrap();
         let config = self.get(CONFIG).await;
         assert_eq!(runtime["generation"]["active_id"], config["generation_id"]);
         assert_eq!(runtime["generation"]["config_revision"], config["revision"]);

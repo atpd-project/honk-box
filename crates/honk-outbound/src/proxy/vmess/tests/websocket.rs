@@ -641,7 +641,7 @@ async fn physical_ws_download_finishes_cleanly_at_the_65536th_chunk_terminator()
             if peer_first {
                 let error = closed
                     .expect_err("peer-first close cannot authenticate a 65537th AEAD terminator");
-                assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             } else {
                 closed.expect("clean 65536-chunk WS download must not exhaust terminator nonce");
             }

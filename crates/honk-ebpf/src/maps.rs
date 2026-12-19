@@ -13,7 +13,9 @@ use honk_ebpf_common::event::DaeEvent;
 use honk_ebpf_common::redirect_need::{
     RoutingHandoffEntry, SocketIdentity, TcpSocketBinding, TuplesKey,
 };
-use honk_ebpf_common::{DaeParam, RedirectEntry, RedirectTuple, RoutingPolicyDescriptor};
+use honk_ebpf_common::{
+    BypassMarkTable, DaeParam, RedirectEntry, RedirectTuple, RoutingPolicyDescriptor,
+};
 #[cfg(feature = "routing-test")]
 use honk_ebpf_common::{RoutingInput, RoutingTestResult};
 
@@ -64,6 +66,20 @@ pub unsafe fn zero_udp_decision_scratch(scratch: *mut UdpDecisionScratch) {
 
 #[unsafe(no_mangle)]
 pub static PARAM: Global<DaeParam> = Global::new(DaeParam::DEFAULT);
+
+#[unsafe(no_mangle)]
+pub static BYPASS_MARKS: Global<BypassMarkTable> = Global::new(BypassMarkTable::EMPTY);
+
+/// Checks extra user-configured `mark/mask` bypass rules in its own stack frame
+/// so callers stay well below the 512-byte BPF stack limit.
+#[inline(never)]
+pub fn matches_bypass_marks(skb_mark: u32) -> bool {
+    let table = BYPASS_MARKS.load();
+    if table.count == 0 {
+        return false;
+    }
+    table.matches(skb_mark)
+}
 
 #[unsafe(no_mangle)]
 pub static ANDROID_SOCKET_OWNERSHIP: Global<u8> = Global::new(0);
