@@ -312,9 +312,8 @@ impl TunDevice {
         {
             builder = builder
                 .wintun_file(wintun_path(options)?)
-                // 4 MiB ring matches sing-tun default and stays L3-friendly
-                // while doubling headroom over tun-rs's 2 MiB default.
-                .ring_capacity(0x40_0000);
+                // 8 MiB ring matches sing-tun (`tun_windows.go:69`).
+                .ring_capacity(0x80_0000);
             if options.auto_route {
                 builder = builder.metric(0);
             }

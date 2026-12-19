@@ -5,7 +5,7 @@ use super::*;
 /// `poll_recv`, `poll_send`). The driver ends a busy pass on that budget, so each call draws one
 /// unit, as Tokio's own I/O does.
 impl Device for TunDevice {
-    const BATCH: usize = 64;
+    const BATCH: usize = 32;
 
     fn poll_recv(&self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
         let budget = ready!(tokio::task::coop::poll_proceed(cx));
@@ -72,19 +72,66 @@ impl Device for TunDevice {
         packets: &[&[u8]],
         failed: &mut usize,
     ) -> Poll<usize> {
-        let Some(&first) = packets.first() else {
+        if packets.is_empty() {
             return Poll::Ready(0);
-        };
-        let budget = ready!(tokio::task::coop::poll_proceed(cx));
-        match ready!(self.inner.poll_send(cx, first)) {
-            Ok(_) => {}
-            Err(_) => *failed += 1,
         }
-        let mut consumed = 1usize;
-        for &packet in packets.iter().skip(1) {
+        // Bypass tun-rs `poll_send` (which allocates `to_vec()` and hops to
+        // `blocking::unblock` on the first `WouldBlock` without a drop budget).
+        // Match sing-tun `stack_go_io_windows.go:348-367`: retry inline with a
+        // bounded 3ms budget, then drop so TCP congestion control recovers cleanly.
+        const BACKOFF_MIN: std::time::Duration = std::time::Duration::from_micros(250);
+        const BACKOFF_MAX: std::time::Duration = std::time::Duration::from_millis(1);
+        const BACKOFF_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
+
+        let budget = ready!(tokio::task::coop::poll_proceed(cx));
+        let mut consumed = 0usize;
+        for &packet in packets {
             match self.inner.try_send(packet) {
                 Ok(_) => consumed += 1,
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    let mut waited = std::time::Duration::ZERO;
+                    let mut backoff = BACKOFF_MIN;
+                    let mut sent = false;
+                    for _ in 0..8 {
+                        std::hint::spin_loop();
+                        match self.inner.try_send(packet) {
+                            Ok(_) => {
+                                sent = true;
+                                break;
+                            }
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                            Err(_) => {
+                                *failed += 1;
+                                sent = true;
+                                break;
+                            }
+                        }
+                    }
+                    while !sent && waited < BACKOFF_BUDGET {
+                        std::thread::sleep(backoff);
+                        waited += backoff;
+                        backoff = (backoff * 2).min(BACKOFF_MAX);
+                        match self.inner.try_send(packet) {
+                            Ok(_) => {
+                                sent = true;
+                                break;
+                            }
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                            Err(_) => {
+                                *failed += 1;
+                                sent = true;
+                                break;
+                            }
+                        }
+                    }
+                    if !sent {
+                        *failed += 1;
+                    }
+                    consumed += 1;
+                    if !sent {
+                        break;
+                    }
+                }
                 Err(_) => {
                     *failed += 1;
                     consumed += 1;
