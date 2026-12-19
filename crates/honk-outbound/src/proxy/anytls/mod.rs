@@ -1327,11 +1327,12 @@ async fn connect_transport(
     .await
     .map_err(|_| anyhow::anyhow!("AnyTLS TLS handshake timed out after {connect_timeout:?}"))??;
     tls.get_mut().activate();
+    tls.get_mut().enable_read_ahead();
     crate::runtime::flow_observation::milestone(
         crate::runtime::flow_observation::Milestone::TransportReady,
     );
     debug!("AnyTLS: TLS handshake completed with {}", addr);
-    let (read, write) = tokio::io::split(honk_transport::tls::BatchRead::new(tls));
+    let (read, write) = tokio::io::split(honk_transport::tls::TlsBatchStream::new(tls));
 
     Ok((Box::new(read), Box::new(write), auth))
 }
