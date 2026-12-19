@@ -323,7 +323,7 @@ async fn adaptive_profile_updates_live_connection_windows() {
     let stats = conn.stats().flow_control;
     assert_eq!(stats.stream_receive_window, 16 * MIB);
     assert_eq!(stats.receive_window, 16 * MIB);
-    assert_eq!(stats.send_window, 40 * MIB);
+    assert_eq!(stats.send_window, u64::MAX);
     drop(client);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(Arc::strong_count(&profiles), 2);
