@@ -1677,6 +1677,64 @@ impl TcpOutbound for AnyTlsHandler {
         let dial_node = Arc::clone(&node);
         let dial_runtime = Arc::clone(&runtime);
         let domain = target_domain.map(str::to_string);
+        // Match sing-anytls (`client.go:99-115`): prefer an idle (0-stream)
+        // session; otherwise dial in parallel while under the pool session cap
+        // instead of serializing concurrent opens behind `SessionPool::dial_done`.
+        if let Some((session, permit)) = pool.take_idle() {
+            match session.open_stream(permit, target, domain.as_deref()).await {
+                Ok(stream) => {
+                    return Ok(ProxyStream {
+                        stream: Box::new(stream),
+                        target_addr: target,
+                        target_domain: domain,
+                    });
+                }
+                Err(
+                    honk_transport::session::OpenError::Session(_)
+                    | honk_transport::session::OpenError::Draining(_),
+                ) => {
+                    pool.invalidate(&session);
+                }
+                Err(honk_transport::session::OpenError::Refused(error)) => {
+                    return Err(error);
+                }
+            }
+        }
+        if pool.can_dial_parallel(8) {
+            use honk_transport::session::ManagedSession as _;
+            let tls_connector = runtime.anytls_tls_connector()?;
+            let session = runtime
+                .transport_quality()
+                .scope(dial_session(
+                    &node,
+                    &dial_addr,
+                    connect_timeout,
+                    Some(tls_connector),
+                    Arc::clone(&padding_state),
+                    Arc::clone(&inbound_payload_budget),
+                ))
+                .await?;
+            let Some(permit) = pool.publish_and_reserve(&session) else {
+                session.close();
+                anyhow::bail!("AnyTLS session pool closed");
+            };
+            let stream = match session.open_stream(permit, target, domain.as_deref()).await {
+                Ok(stream) => stream,
+                Err(honk_transport::session::OpenError::Session(error))
+                | Err(honk_transport::session::OpenError::Draining(error)) => {
+                    pool.invalidate(&session);
+                    return Err(error);
+                }
+                Err(honk_transport::session::OpenError::Refused(error)) => {
+                    return Err(error);
+                }
+            };
+            return Ok(ProxyStream {
+                stream: Box::new(stream),
+                target_addr: target,
+                target_domain: domain,
+            });
+        }
         let stream = pool
             .open_with(
                 move || {
