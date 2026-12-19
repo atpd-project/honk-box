@@ -1038,7 +1038,9 @@ impl AnyTlsSession {
         };
         let delivery_owner = data.delivery_owner();
         let delivery = delivery_owner.delivery_guard();
-        if !self.tcp_sink_is_live(sid) {
+        if tx.is_closed() {
+            drop(delivery);
+            self.end_stream(sid, false);
             return;
         }
         if self.overflow_has(sid) {
