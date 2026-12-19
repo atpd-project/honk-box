@@ -41,7 +41,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [dev]
+    branches: [stable, testing]
     paths:
       - 'ci/unified-e2e-stress.py'
       - '.github/workflows/bench-server.yml'

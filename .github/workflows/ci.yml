@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, dev, testing]
+    branches: [main, stable, testing]
     paths-ignore:
       - "SING-BOX-PROTOCOL-ALIGNMENT-PLAN.md"
       - "ci/stress-compare.py"
@@ -28,7 +28,7 @@ on:
       - ".github/workflows/reload-benchmark.yml"
       - ".github/workflows/weekly.yml"
   pull_request:
-    branches: [main, dev, testing, android]
+    branches: [main, stable, testing, android]
     types: [opened, synchronize, reopened, labeled]
     paths-ignore:
       - "SING-BOX-PROTOCOL-ALIGNMENT-PLAN.md"
