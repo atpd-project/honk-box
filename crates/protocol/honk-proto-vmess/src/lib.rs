@@ -629,7 +629,7 @@ impl ChunkSizeCoder {
                         "VMess authenticated length nonce budget exhausted",
                     )
                 })?;
-                *next = count.checked_add(1);
+                *next = Some(count.wrapping_add(1));
                 let data_len = payload_and_tag_len
                     .checked_add(padding_len)
                     .and_then(|n| n.checked_sub(GCM_TAG_LEN))
@@ -697,7 +697,7 @@ impl ChunkSizeCoder {
                         "VMess authenticated length nonce budget exhausted",
                     )
                 })?;
-                *next = count.checked_add(1);
+                *next = Some(count.wrapping_add(1));
                 let nonce = chunk_nonce(iv, count);
                 let mut buf = [0u8; 2 + GCM_TAG_LEN];
                 buf.copy_from_slice(encoded);
@@ -905,7 +905,7 @@ impl BodyChunks {
                     "VMess AEAD nonce budget exhausted",
                 )
             })?;
-            *next = count.checked_add(1);
+            *next = Some(count.wrapping_add(1));
             let nonce = chunk_nonce(iv, count);
             out.resize(out.len() + GCM_TAG_LEN, 0);
             let (body, tag) = out[base + len_size..].split_at_mut(payload.len());
@@ -979,7 +979,7 @@ impl BodyChunks {
                     "VMess AEAD nonce budget exhausted",
                 )
             })?;
-            *next = count.checked_add(1);
+            *next = Some(count.wrapping_add(1));
             let nonce = chunk_nonce(iv, count);
             let payload_len = length
                 .checked_sub(GCM_TAG_LEN)

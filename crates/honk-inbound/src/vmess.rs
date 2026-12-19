@@ -244,7 +244,7 @@ impl BodyCipher {
                         "VMess AEAD chunk counter exhausted",
                     )
                 })?;
-                *next = count.checked_add(1);
+                *next = Some(count.wrapping_add(1));
                 let mut nonce = [0u8; 12];
                 nonce[..2].copy_from_slice(&count.to_be_bytes());
                 nonce[2..12].copy_from_slice(&iv[2..12]);
@@ -268,7 +268,7 @@ impl BodyCipher {
             Self::Encrypted { ctx, iv, next } => {
                 let count =
                     next.ok_or_else(|| io::Error::other("VMess AEAD chunk counter exhausted"))?;
-                *next = count.checked_add(1);
+                *next = Some(count.wrapping_add(1));
                 let mut nonce = [0u8; 12];
                 nonce[..2].copy_from_slice(&count.to_be_bytes());
                 nonce[2..12].copy_from_slice(&iv[2..12]);
@@ -918,26 +918,20 @@ mod tests {
             dec.decrypt_in_place(&mut sealed).unwrap();
             assert_eq!(sealed, b"last-valid-chunk");
 
-            // Chunk 65536 must fail instead of wrapping counter to 0.
+            // Chunk 65536 wraps counter back to 0 (matching upstream v2ray/sing-box).
             let mut extra = Vec::new();
-            let seal_err = enc.seal_into(b"overflow", &mut extra).unwrap_err();
-            assert!(
-                seal_err.to_string().contains("exhausted"),
-                "unexpected seal error: {seal_err}"
-            );
+            enc.seal_into(b"wrapped-zero", &mut extra).unwrap();
+            dec.decrypt_in_place(&mut extra).unwrap();
+            assert_eq!(extra, b"wrapped-zero");
 
-            // Even a chunk encrypted with counter 0 must be rejected rather than decrypted.
             let mut fresh_enc = BodyCipher::new(security, &key, &iv).unwrap();
-            let mut wrapped_zero = Vec::new();
-            fresh_enc
-                .seal_into(b"wrapped-zero", &mut wrapped_zero)
-                .unwrap();
-            let dec_err = dec.decrypt_in_place(&mut wrapped_zero).unwrap_err();
-            assert_eq!(dec_err.kind(), io::ErrorKind::InvalidData);
-            assert!(
-                dec_err.to_string().contains("exhausted"),
-                "unexpected decrypt error: {dec_err}"
-            );
+            let mut fresh_zero = Vec::new();
+            fresh_enc.seal_into(b"fresh-zero", &mut fresh_zero).unwrap();
+            // After wrapping past 0, next counter is 1.
+            let mut fresh_one = Vec::new();
+            fresh_enc.seal_into(b"fresh-one", &mut fresh_one).unwrap();
+            dec.decrypt_in_place(&mut fresh_one).unwrap();
+            assert_eq!(fresh_one, b"fresh-one");
         }
     }
 }

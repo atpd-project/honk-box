@@ -32,7 +32,7 @@ async fn a_truncated_vmess_response_does_not_identify_a_tunneled_group_hop() {
 }
 
 #[tokio::test]
-async fn vmess_last_nonce_covers_data_and_termination_without_reuse() {
+async fn vmess_nonce_wraps_past_u16_max_for_upstream_compat() {
     let session = fixed_session();
     let last = || {
         let mut body = BodyChunks::new(&session.req_key, &session.req_iv).unwrap();
@@ -44,23 +44,14 @@ async fn vmess_last_nonce_covers_data_and_termination_without_reuse() {
     let mut rx = last();
     let len = rx.decode_len(wire[..2].try_into().unwrap()) as usize;
     assert_eq!(rx.read_chunk(&mut &wire[2..], len).await.unwrap(), b"last");
-    for payload in [&b"next"[..], b""] {
-        assert_eq!(
-            tx.seal_chunk(payload).unwrap_err().kind(),
-            io::ErrorKind::BrokenPipe
-        );
-    }
-    let mut unread = &wire[2..];
-    let exhausted = rx.read_chunk(&mut unread, len).await.unwrap_err();
-    assert_eq!(unread, &wire[2..]);
+
+    // Chunk 65536 wraps cleanly to counter 0 to match upstream v2ray/sing-box.
+    let wrapped = tx.seal_chunk(b"next").unwrap();
+    let wlen = rx.decode_len(wrapped[..2].try_into().unwrap()) as usize;
     assert_eq!(
-        exhausted.downcast_ref::<io::Error>().unwrap().kind(),
-        io::ErrorKind::BrokenPipe
+        rx.read_chunk(&mut &wrapped[2..], wlen).await.unwrap(),
+        b"next"
     );
-    assert!(!crate::proxy::node_failure(&exhausted));
-    let exhausted = rx.into_terminator().err().unwrap();
-    assert_eq!(exhausted.kind(), io::ErrorKind::BrokenPipe);
-    assert!(!crate::proxy::node_failure(&exhausted.into()));
 
     let term = last().seal_chunk(&[]).unwrap();
     let (nonce, decoder) = last().into_terminator().unwrap().unwrap();
