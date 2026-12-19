@@ -38,7 +38,7 @@ const CMD_HEART_REQUEST: u8 = 8;
 const CMD_HEART_RESPONSE: u8 = 9;
 const CMD_SERVER_SETTINGS: u8 = 10;
 
-const MAX_FRAME_PAYLOAD: usize = 16 * 1024;
+const MAX_FRAME_PAYLOAD: usize = u16::MAX as usize;
 const WRITER_QUEUE_CAP: usize = 256;
 const STREAM_QUEUE_CAP: usize = 64;
 const MAX_UOT_SESSIONS: usize = 256;
@@ -232,7 +232,7 @@ where
     let (writer_tx, mut writer_rx) = mpsc::channel::<OutboundFrame>(WRITER_QUEUE_CAP);
 
     let writer_task = tokio::spawn(async move {
-        let mut batch = Vec::with_capacity(128 * 1024);
+        let mut batch = Vec::with_capacity(256 * 1024);
         while let Some(first) = writer_rx.recv().await {
             batch.clear();
             let push_frame = |buf: &mut Vec<u8>, frame: OutboundFrame| {
@@ -245,7 +245,7 @@ where
                 }
             };
             push_frame(&mut batch, first);
-            while batch.len() < 128 * 1024 {
+            while batch.len() < 256 * 1024 {
                 match writer_rx.try_recv() {
                     Ok(next) => push_frame(&mut batch, next),
                     Err(_) => break,
@@ -275,9 +275,18 @@ where
         let sid = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]);
         let len = u16::from_be_bytes([hdr[5], hdr[6]]) as usize;
         let payload = if len > 0 {
-            let mut buf = vec![0u8; len];
-            read_half.read_exact(&mut buf).await?;
-            Bytes::from(buf)
+            let mut buf = bytes::BytesMut::with_capacity(len);
+            let mut eof = false;
+            while buf.len() < len {
+                if read_half.read_buf(&mut buf).await? == 0 {
+                    eof = true;
+                    break;
+                }
+            }
+            if eof {
+                break Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+            }
+            buf.freeze()
         } else {
             Bytes::new()
         };
