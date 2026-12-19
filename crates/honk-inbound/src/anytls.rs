@@ -38,7 +38,7 @@ const CMD_HEART_REQUEST: u8 = 8;
 const CMD_HEART_RESPONSE: u8 = 9;
 const CMD_SERVER_SETTINGS: u8 = 10;
 
-const MAX_FRAME_PAYLOAD: usize = u16::MAX as usize;
+const MAX_FRAME_PAYLOAD: usize = 64 * 1024 - 7;
 const WRITER_QUEUE_CAP: usize = 256;
 const STREAM_QUEUE_CAP: usize = 64;
 const MAX_UOT_SESSIONS: usize = 256;
@@ -544,7 +544,7 @@ where
 
         let started_at = Instant::now();
         let mut sessions: HashMap<TargetAddr, UotUdpSession> = HashMap::new();
-        let mut pkt_buf = Vec::new();
+        let mut pkt_buf = vec![0u8; u16::MAX as usize];
         loop {
             if reply_tx.is_closed() {
                 break;
@@ -559,8 +559,7 @@ where
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
                 Err(e) => return Err(e),
             };
-            pkt_buf.resize(len, 0);
-            match r.read_exact(&mut pkt_buf).await {
+            match r.read_exact(&mut pkt_buf[..len]).await {
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
                 Err(e) => return Err(e),
@@ -605,7 +604,7 @@ where
                 t
             };
 
-            if transport.send_packet(&pkt_buf).await.is_err() {
+            if transport.send_packet(&pkt_buf[..len]).await.is_err() {
                 sessions.remove(&dst);
             }
         }

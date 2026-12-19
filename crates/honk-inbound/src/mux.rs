@@ -557,14 +557,13 @@ where
             }
         });
         let mut len_buf = [0u8; 2];
-        let mut pkt = Vec::new();
+        let mut pkt = vec![0u8; u16::MAX as usize];
         while rd.read_exact(&mut len_buf).await.is_ok() {
             let len = u16::from_be_bytes(len_buf) as usize;
-            pkt.resize(len, 0);
-            if rd.read_exact(&mut pkt).await.is_err() {
+            if rd.read_exact(&mut pkt[..len]).await.is_err() {
                 break;
             }
-            if udp.send_packet(&pkt).await.is_err() {
+            if udp.send_packet(&pkt[..len]).await.is_err() {
                 break;
             }
         }
@@ -596,13 +595,13 @@ where
         let mut sessions: HashMap<TargetAddr, Arc<dyn honk_adapter::PacketTransport>> =
             HashMap::new();
         let mut reply_tasks = Vec::new();
-        let mut pkt_buf = Vec::new();
+        let mut pkt_buf = vec![0u8; u16::MAX as usize];
         while let Ok(dst) = read_socks_addr(&mut rd).await {
             let Ok(len) = rd.read_u16().await else {
                 break;
             };
-            pkt_buf.resize(len as usize, 0);
-            if rd.read_exact(&mut pkt_buf).await.is_err() {
+            let len = len as usize;
+            if rd.read_exact(&mut pkt_buf[..len]).await.is_err() {
                 break;
             }
             let transport = if let Some(t) = sessions.get(&dst) {
@@ -624,7 +623,7 @@ where
                 sessions.insert(dst, Arc::clone(&t));
                 t
             };
-            if transport.send_packet(&pkt_buf).await.is_err() {
+            if transport.send_packet(&pkt_buf[..len]).await.is_err() {
                 break;
             }
         }
