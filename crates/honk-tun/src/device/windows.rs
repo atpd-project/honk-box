@@ -5,7 +5,7 @@ use super::*;
 /// `poll_recv`, `poll_send`). The driver ends a busy pass on that budget, so each call draws one
 /// unit, as Tokio's own I/O does.
 impl Device for TunDevice {
-    const BATCH: usize = 32;
+    const BATCH: usize = 64;
 
     fn poll_recv(&self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
         let budget = ready!(tokio::task::coop::poll_proceed(cx));
@@ -25,7 +25,17 @@ impl Device for TunDevice {
         if segment != 0 {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        self.inner.try_send_vectored(parts)
+        // Absorb transient ring-full bursts inline before flipping `PoolEgress::direct`
+        // to `false` (which triggers a second full TCP checksum + extra copy on Windows).
+        for attempt in 0..16 {
+            match self.inner.try_send_vectored(parts) {
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock && attempt < 15 => {
+                    std::hint::spin_loop();
+                }
+                res => return res,
+            }
+        }
+        unreachable!("loop returns on final attempt")
     }
 
     fn poll_recv_batch(
@@ -125,12 +135,13 @@ impl Device for TunDevice {
                         }
                     }
                     if !sent {
-                        *failed += 1;
-                    }
-                    consumed += 1;
-                    if !sent {
+                        // Drop the rest of this stalled batch immediately so `Driver::poll_run`
+                        // returns to draining RX ACKs instead of sleeping 3ms per remaining packet.
+                        *failed += packets.len() - consumed;
+                        consumed = packets.len();
                         break;
                     }
+                    consumed += 1;
                 }
                 Err(_) => {
                     *failed += 1;
