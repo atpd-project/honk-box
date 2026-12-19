@@ -254,7 +254,7 @@ jobs:
 
   windows-client-compare:
     name: Windows Client Compare (honk vs sing-box vs concord)
-    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.platform == 'both' || inputs.platform == 'windows') }}
+    if: ${{ github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'windows' }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
