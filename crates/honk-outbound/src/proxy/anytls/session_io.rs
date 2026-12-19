@@ -421,7 +421,6 @@ where
     R: tokio::io::AsyncReadExt + Unpin,
 {
     use bytes::BufMut;
-    use tokio::io::AsyncReadExt as _;
     const SLAB_CAP: usize = 256 * 1024;
     if slab.capacity() < len {
         *slab = bytes::BytesMut::with_capacity(len.max(SLAB_CAP));
