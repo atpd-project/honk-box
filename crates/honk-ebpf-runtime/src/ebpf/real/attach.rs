@@ -249,8 +249,10 @@ impl RealEbpfBackend {
             if let Some(kernel_btf) = &kernel_btf {
                 loader.btf(kernel_btf);
             }
+            let bypass_marks = honk_transport::util::bypass_marks();
             loader
                 .override_global("PARAM", &dae_param, true)
+                .override_global("BYPASS_MARKS", &bypass_marks, true)
                 .override_global("WAN_IFINDEX", &wan_ifindex, true)
                 .override_global("DAE0PEER_IFINDEX", &dae0peer_ifindex, true)
                 .override_global("TCP_DAENS_NETNS_COOKIE", &tcp_daens_netns_cookie, true)

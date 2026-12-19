@@ -173,6 +173,9 @@ pub fn restart_required_changes(
     if old_ebpf.nfqueue_enable != new_ebpf.nfqueue_enable {
         changed.push(field!("global.nfqueue_enable"));
     }
+    if old_ebpf.bypass_mark != new_ebpf.bypass_mark {
+        changed.push(field!("global.bypass_mark"));
+    }
     if old_ebpf.vpn_server_bypass != new_ebpf.vpn_server_bypass {
         changed.push(field!("global.vpn_server_bypass"));
     }

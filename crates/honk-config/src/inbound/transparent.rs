@@ -632,6 +632,9 @@ pub struct EbpfInboundConfig {
     pub tproxy_mark: u32,
     #[serde(default)]
     pub routing_mark: u32,
+    /// Additional `mark` or `mark/mask` rules (max 16) bypassed at eBPF ingress/egress.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bypass_mark: Vec<String>,
     #[serde(default)]
     pub disable_waiting_network: bool,
     #[serde(default)]
@@ -657,6 +660,7 @@ impl Default for EbpfInboundConfig {
             tproxy_port: default_tproxy_port(),
             tproxy_mark: default_tproxy_mark(),
             routing_mark: 0,
+            bypass_mark: Vec::new(),
             disable_waiting_network: false,
             lan_interface: Vec::new(),
             wan_interface: Vec::new(),
@@ -669,6 +673,50 @@ impl Default for EbpfInboundConfig {
 }
 
 impl EbpfInboundConfig {
+    /// Parses and validates `bypass_mark` (`mark` or `mark/mask`, max 16 deduplicated rules).
+    pub fn parse_bypass_marks(&self) -> Result<Vec<(u32, u32)>, String> {
+        let mut out = Vec::new();
+        for raw in &self.bypass_mark {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err("bypass_mark entry cannot be empty".to_string());
+            }
+            let (mark_s, mask_s) = match trimmed.split_once('/') {
+                Some((m, k)) => (m.trim(), Some(k.trim())),
+                None => (trimmed, None),
+            };
+            let parse_u32 = |s: &str, label: &str| -> Result<u32, String> {
+                if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                    u32::from_str_radix(hex, 16)
+                        .map_err(|e| format!("invalid bypass_mark {label} {s:?}: {e}"))
+                } else {
+                    s.parse::<u32>()
+                        .map_err(|e| format!("invalid bypass_mark {label} {s:?}: {e}"))
+                }
+            };
+            let mark = parse_u32(mark_s, "mark")?;
+            let mask = match mask_s {
+                Some(k) => parse_u32(k, "mask")?,
+                None => u32::MAX,
+            };
+            if mask == 0 {
+                return Err(format!("bypass_mark mask cannot be zero in {raw:?}"));
+            }
+            if (mark & !mask) != 0 {
+                return Err(format!(
+                    "bypass_mark mark {mark:#x} has bits outside mask {mask:#x} in {raw:?}"
+                ));
+            }
+            if !out.contains(&(mark, mask)) {
+                if out.len() >= 16 {
+                    return Err("bypass_mark supports at most 16 unique rules".to_string());
+                }
+                out.push((mark, mask));
+            }
+        }
+        Ok(out)
+    }
+
     pub fn effective_tag(&self) -> &str {
         if self.tag.trim().is_empty() {
             "ebpf-in"
@@ -823,5 +871,37 @@ impl EbpfInboundConfig {
                 &cfg.vpn_interface_address,
             )?,
         }))
+    }
+}
+
+#[cfg(test)]
+mod bypass_mark_tests {
+    use super::*;
+
+    #[test]
+    fn parses_dedupes_and_rejects_invalid_bypass_marks() {
+        let cfg = EbpfInboundConfig {
+            bypass_mark: vec![
+                "0x100/0x0f00".to_string(),
+                "0x100/0x0f00".to_string(),
+                "66".to_string(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            cfg.parse_bypass_marks().unwrap(),
+            vec![(0x100, 0x0f00), (66, u32::MAX)]
+        );
+
+        for bad in ["", "0x1/0x0", "0x101/0x0f00", "nope"] {
+            let cfg = EbpfInboundConfig {
+                bypass_mark: vec![bad.to_string()],
+                ..Default::default()
+            };
+            assert!(
+                cfg.parse_bypass_marks().is_err(),
+                "expected error for {bad:?}"
+            );
+        }
     }
 }

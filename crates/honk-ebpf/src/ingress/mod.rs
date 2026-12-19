@@ -115,8 +115,9 @@ fn lan_ingress_prelude_body(ctx: &TcContext, link_h_len: u32) -> Verdict {
 
     if pkt.l4proto == IPPROTO_TCP || pkt.l4proto == IPPROTO_UDP {
         // An originated socket must also survive an explicitly LAN-bound lo.
+        let mark = unsafe { (*raw_skb(ctx)).mark };
         let bypass_mark = PARAM.load().dae_socket_mark;
-        if bypass_mark != 0 && unsafe { (*raw_skb(ctx)).mark } == bypass_mark {
+        if (bypass_mark != 0 && mark == bypass_mark) || crate::maps::matches_bypass_marks(mark) {
             return pass_through_classified(ctx);
         }
     }

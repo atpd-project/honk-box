@@ -35,6 +35,7 @@ const EINPROGRESS: i32 = libc::EINPROGRESS;
 pub struct ProxyConnectFailure(#[source] io::Error);
 
 static BYPASS_MARK: OnceLock<u32> = OnceLock::new();
+static BYPASS_MARKS: OnceLock<honk_ebpf_common::BypassMarkTable> = OnceLock::new();
 
 /// Process-wide mark for originated sockets; initialize before startup network I/O.
 pub fn init_bypass_mark(mark: u32) -> io::Result<()> {
@@ -47,12 +48,28 @@ pub fn init_bypass_mark(mark: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// Extra `mark/mask` bypass rules for coexisting policy-routing stacks.
+pub fn init_bypass_marks(table: honk_ebpf_common::BypassMarkTable) -> io::Result<()> {
+    if *BYPASS_MARKS.get_or_init(|| table) != table {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "bypass_mark rules are already initialized to a different value",
+        ));
+    }
+    Ok(())
+}
+
 /// Effective process mark, retaining the legacy default for standalone users.
 pub fn bypass_mark() -> u32 {
     BYPASS_MARK
         .get()
         .copied()
         .unwrap_or(honk_ebpf_common::DAE_BYPASS_MARK)
+}
+
+/// Extra `mark/mask` bypass table loaded into the eBPF `BYPASS_MARKS` global.
+pub fn bypass_marks() -> honk_ebpf_common::BypassMarkTable {
+    BYPASS_MARKS.get().copied().unwrap_or_default()
 }
 
 /// Interface honk's own bypass-marked sockets bind to (`SO_BINDTODEVICE`).

@@ -214,6 +214,74 @@ pub const fn extract_nfqueue_token(mark: u32) -> Option<u32> {
 /// pass its own traffic through without re-routing it.
 pub const DAE_BYPASS_MARK: u32 = 0x100;
 pub const MAX_OUTBOUNDS: u32 = 256;
+pub const MAX_BYPASS_MARK_RULES: usize = 16;
+
+/// One `mark/mask` bypass rule evaluated as `(skb_mark & mask) == mark`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BypassMarkRule {
+    pub mark: u32,
+    pub mask: u32,
+}
+
+/// Bounded table of extra `mark/mask` bypass rules stored in a separate BPF global
+/// so [`DaeParam`] keeps its 44-byte ABI unchanged.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BypassMarkTable {
+    pub count: u32,
+    pub _pad: u32,
+    pub rules: [BypassMarkRule; MAX_BYPASS_MARK_RULES],
+}
+
+impl BypassMarkTable {
+    pub const EMPTY: Self = Self {
+        count: 0,
+        _pad: 0,
+        rules: [BypassMarkRule { mark: 0, mask: 0 }; MAX_BYPASS_MARK_RULES],
+    };
+
+    pub fn from_rules(rules: &[(u32, u32)]) -> Result<Self, &'static str> {
+        if rules.len() > MAX_BYPASS_MARK_RULES {
+            return Err("bypass_mark supports at most 16 rules");
+        }
+        let mut table = Self::EMPTY;
+        for (i, &(mark, mask)) in rules.iter().enumerate() {
+            if mask == 0 {
+                return Err("bypass_mark mask cannot be zero");
+            }
+            if (mark & !mask) != 0 {
+                return Err("bypass_mark mark has bits outside mask");
+            }
+            table.rules[i] = BypassMarkRule { mark, mask };
+        }
+        table.count = rules.len() as u32;
+        Ok(table)
+    }
+
+    #[inline(always)]
+    pub fn matches(&self, skb_mark: u32) -> bool {
+        let count = (self.count as usize).min(MAX_BYPASS_MARK_RULES);
+        let mut i = 0;
+        while i < MAX_BYPASS_MARK_RULES {
+            if i >= count {
+                break;
+            }
+            let rule = self.rules[i];
+            if rule.mask != 0 && (skb_mark & rule.mask) == rule.mark {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+}
+
+impl Default for BypassMarkTable {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
 
 // Rust struct with a memory layout identical to the C struct.
 #[repr(C)]
@@ -274,6 +342,16 @@ impl Default for DaeParam {
     not(target_arch = "bpf")
 ))]
 unsafe impl aya::Pod for DaeParam {}
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
+unsafe impl aya::Pod for BypassMarkRule {}
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
+unsafe impl aya::Pod for BypassMarkTable {}
 
 /// Outbound indices written into eBPF `match_set.outbound`.
 ///
@@ -868,5 +946,28 @@ mod outbound_stats_counter_tests {
         assert_eq!(counters.tx_bytes, 0);
         assert_eq!(counters.rx_packets, 0);
         assert_eq!(counters.rx_bytes, 0);
+    }
+}
+
+#[cfg(test)]
+mod bypass_mark_table_tests {
+    use super::*;
+
+    #[test]
+    fn bypass_mark_table_validates_and_matches() {
+        let empty = BypassMarkTable::EMPTY;
+        assert!(!empty.matches(0x100));
+
+        let table = BypassMarkTable::from_rules(&[(0x100, 0x0f00), (0x42, u32::MAX)]).unwrap();
+        assert!(table.matches(0x100));
+        assert!(table.matches(0x1ff));
+        assert!(!table.matches(0x200));
+        assert!(table.matches(0x42));
+        assert!(!table.matches(0x43));
+
+        assert!(BypassMarkTable::from_rules(&[(0, 0)]).is_err());
+        assert!(BypassMarkTable::from_rules(&[(0x101, 0x0f00)]).is_err());
+        let too_many = [(1u32, 1u32); MAX_BYPASS_MARK_RULES + 1];
+        assert!(BypassMarkTable::from_rules(&too_many).is_err());
     }
 }

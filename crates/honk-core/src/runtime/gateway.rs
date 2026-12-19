@@ -689,7 +689,14 @@ pub async fn run_with_apis(
         );
     }
 
+    let parsed_bypass_marks = config
+        .ebpf_inbound()
+        .parse_bypass_marks()
+        .map_err(anyhow::Error::msg)?;
+    let bypass_mark_table = honk_ebpf_common::BypassMarkTable::from_rules(&parsed_bypass_marks)
+        .map_err(anyhow::Error::msg)?;
     honk_transport::util::init_bypass_mark(config.ebpf_inbound().effective_so_mark())?;
+    honk_transport::util::init_bypass_marks(bypass_mark_table)?;
     #[cfg(all(target_os = "android", feature = "ebpf"))]
     honk_transport::util::set_wan_device(detect_default_interface().as_deref());
 
