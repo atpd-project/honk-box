@@ -163,15 +163,23 @@ impl AnyTlsSession {
     }
 
     pub(super) fn overflow_has(&self, sid: u32) -> bool {
+        if !self.overflow_active.load(Ordering::Acquire) {
+            return false;
+        }
         self.overflow.lock().has(sid)
     }
 
     pub(super) fn discard_overflow(&self, sid: u32) -> OverflowUsage {
+        if !self.overflow_active.load(Ordering::Acquire) {
+            return OverflowUsage::default();
+        }
         self.overflow.lock().remove_stream(sid)
     }
 
     pub(super) fn clear_overflow(&self) -> OverflowUsage {
-        self.overflow.lock().clear()
+        let usage = self.overflow.lock().clear();
+        self.overflow_active.store(false, Ordering::Release);
+        usage
     }
 
     pub(super) fn kill_overflow_victim(&self, victim: OverflowVictim) {
@@ -209,6 +217,7 @@ impl AnyTlsSession {
             tokio::pin!(wait);
             wait.as_mut().enable();
 
+            self.overflow_active.store(true, Ordering::Release);
             let action = self.overflow.lock().admit(sid, event);
             match action {
                 OverflowAction::Parked => {
@@ -236,6 +245,9 @@ impl AnyTlsSession {
     }
 
     pub(super) fn flush_overflow(&self, sid: u32) {
+        if !self.overflow_active.load(Ordering::Acquire) {
+            return;
+        }
         if self.drain_overflow(sid) {
             self.overflow_notify.notify_waiters();
         }

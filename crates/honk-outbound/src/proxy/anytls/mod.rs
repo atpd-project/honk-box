@@ -265,6 +265,9 @@ pub(crate) struct AnyTlsSession {
     /// Per-stream ordered overflow for full TCP queues, with exact session
     /// and stream frame/byte accounting.
     overflow: parking_lot::Mutex<OverflowState>,
+    /// Fast-path gate: false until any frame overflows on this session,
+    /// skipping `overflow.lock()` on every healthy RX frame.
+    overflow_active: AtomicBool,
     /// Wakes the demux waiting at an emergency hard cap when a flush
     /// actually frees overflow space (reader progress).
     overflow_notify: tokio::sync::Notify,
@@ -324,6 +327,7 @@ impl AnyTlsSession {
             terminal_error: std::sync::OnceLock::new(),
             killed_streams: Mutex::new(HashSet::new()),
             overflow: parking_lot::Mutex::new(OverflowState::default()),
+            overflow_active: AtomicBool::new(false),
             overflow_notify: tokio::sync::Notify::new(),
             stream_permits: Arc::new(tokio::sync::Semaphore::new(MAX_STREAMS_PER_SESSION)),
             idle: honk_transport::session::IdleClock::new(),
