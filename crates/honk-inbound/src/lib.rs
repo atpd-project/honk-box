@@ -646,7 +646,7 @@ pub(crate) async fn relay_bidirectional_with_reply_prefix<A, B>(
                         let tcp_a = *(Box::new(a) as Box<dyn Any>)
                             .downcast::<TcpStream>()
                             .expect("checked TypeId");
-                        relay_vless_plain_then_fast(tcp_a, boxed_b, label).await;
+                        Box::pin(relay_vless_plain_then_fast(tcp_a, boxed_b, label)).await;
                         return;
                     }
                     let b = *(Box::new(boxed_b) as Box<dyn Any>)
