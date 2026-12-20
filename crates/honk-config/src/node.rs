@@ -578,6 +578,7 @@ impl Node {
         self.quic().is_some()
             || self.anytls().is_some()
             || self.naive().is_some()
+            || self.trust_tunnel().is_some()
             || self.shadow_tls().is_some()
             || self.tls().is_some_and(|tls| {
                 tls.enabled && matches!(tls.effective_reality_public_key(), Ok(None))

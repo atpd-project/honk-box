@@ -726,6 +726,7 @@ impl Node {
         let raw_tcp = self.anytls().is_some()
             || self.http().is_some()
             || self.naive().is_some()
+            || self.trust_tunnel().is_some()
             || self.shadow_tls().is_some()
             || self.masque().is_some()
             || self.transport().is_some_and(|transport| {
