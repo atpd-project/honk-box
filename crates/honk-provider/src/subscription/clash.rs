@@ -446,6 +446,9 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
                 &mut config.headers,
             )?;
         }
+        OutboundConfig::TrustTunnel(_) => {
+            return Err("Clash TrustTunnel subscription import is not implemented yet (Phase 3)");
+        }
         OutboundConfig::ShadowTls(config) => {
             config.password = password;
             config.version = yaml_u64_alias(mapping, &["version"])?

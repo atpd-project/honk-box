@@ -126,6 +126,11 @@ fn parse_protocol(
         OutboundConfig::Socks5(config) => parse_socks5(source, config)?,
         OutboundConfig::Http(config) => parse_http(source, config)?,
         OutboundConfig::Naive(config) => parse_naive(source, config)?,
+        OutboundConfig::TrustTunnel(_) => {
+            return Err(
+                "sing-box TrustTunnel subscription import is not implemented yet (Phase 3)",
+            );
+        }
         OutboundConfig::ShadowTls(config) => parse_shadowtls(source, config)?,
         OutboundConfig::WireGuard(config) => parse_wireguard(source, server, port, config)?,
         OutboundConfig::Masque(config) => parse_masque(source, server, port, config)?,
