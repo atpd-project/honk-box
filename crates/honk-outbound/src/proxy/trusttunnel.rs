@@ -273,14 +273,16 @@ impl TcpOutbound for TrustTunnelHandler {
         if config.quic {
             return super::trusttunnel_h3::dial(
                 &self.h3_pool,
-                node,
-                config,
-                &authority,
-                &auth_header,
-                &extra_headers,
-                target,
-                target_domain,
-                connect_timeout,
+                super::trusttunnel_h3::H3ConnectRequest {
+                    node,
+                    config,
+                    authority: &authority,
+                    auth_header: &auth_header,
+                    extra_headers: &extra_headers,
+                    target,
+                    target_domain,
+                    connect_timeout,
+                },
             )
             .await;
         }

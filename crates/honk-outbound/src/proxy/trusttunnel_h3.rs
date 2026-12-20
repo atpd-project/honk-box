@@ -240,33 +240,34 @@ async fn connect_via_h3(
     })
 }
 
-pub(super) async fn dial(
-    pool: &H3Pool,
-    node: &Node,
-    config: &TrustTunnelConfig,
-    authority: &str,
-    auth_header: &str,
-    extra_headers: &[(String, String)],
-    target: SocketAddr,
-    target_domain: Option<&str>,
-    connect_timeout: Duration,
-) -> anyhow::Result<ProxyStream> {
-    if config.client_random_auth_key.is_some() {
+pub(super) struct H3ConnectRequest<'a> {
+    pub(super) node: &'a Node,
+    pub(super) config: &'a TrustTunnelConfig,
+    pub(super) authority: &'a str,
+    pub(super) auth_header: &'a str,
+    pub(super) extra_headers: &'a [(String, String)],
+    pub(super) target: SocketAddr,
+    pub(super) target_domain: Option<&'a str>,
+    pub(super) connect_timeout: Duration,
+}
+
+pub(super) async fn dial(pool: &H3Pool, req: H3ConnectRequest<'_>) -> anyhow::Result<ProxyStream> {
+    if req.config.client_random_auth_key.is_some() {
         anyhow::bail!(
             "TrustTunnel outbound client_random_auth_key is not yet supported over HTTP/3 (QUIC)"
         );
     }
-    let max_conns = config.effective_max_connections() as usize;
-    let node_pool = pool.pool_for(node.id);
+    let max_conns = req.config.effective_max_connections() as usize;
+    let node_pool = pool.pool_for(req.node.id);
     if let Some((mut sender, idx)) = node_pool.pick(max_conns) {
         if let Ok(stream) = connect_via_h3(
             &mut sender,
-            authority,
-            auth_header,
-            extra_headers,
-            target,
-            target_domain,
-            connect_timeout,
+            req.authority,
+            req.auth_header,
+            req.extra_headers,
+            req.target,
+            req.target_domain,
+            req.connect_timeout,
         )
         .await
         {
@@ -275,15 +276,15 @@ pub(super) async fn dial(
         node_pool.evict(idx);
     }
 
-    let mut sender = open_h3_session(node, config, connect_timeout).await?;
+    let mut sender = open_h3_session(req.node, req.config, req.connect_timeout).await?;
     let stream = connect_via_h3(
         &mut sender,
-        authority,
-        auth_header,
-        extra_headers,
-        target,
-        target_domain,
-        connect_timeout,
+        req.authority,
+        req.auth_header,
+        req.extra_headers,
+        req.target,
+        req.target_domain,
+        req.connect_timeout,
     )
     .await?;
     node_pool.insert(sender, max_conns);
