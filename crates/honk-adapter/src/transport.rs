@@ -269,4 +269,14 @@ pub trait InboundRouter: Send + Sync + 'static {
     fn handle_l3_icmp(&self, _packet: &[u8]) -> Option<Vec<u8>> {
         None
     }
+
+    /// Whether [`handle_udp_dns`](Self::handle_udp_dns) is wired to a live DNS resolver.
+    fn supports_udp_dns(&self) -> bool {
+        false
+    }
+
+    /// Optionally handle a redirected UDP port-53 DNS query directly, bypassing L3 TUN.
+    async fn handle_udp_dns(&self, _query: &[u8], _src_addr: SocketAddr) -> Option<Vec<u8>> {
+        None
+    }
 }

@@ -321,23 +321,58 @@ pub(crate) async fn spawn(
             redirect_shutdown,
         )
         .await?;
+        let dns_redirect = if router.supports_udp_dns() {
+            let sock = Arc::new(tokio::net::UdpSocket::bind("0.0.0.0:0").await?);
+            let dns_port = sock.local_addr()?.port();
+            let dns_router = Arc::clone(&router);
+            let dns_stop = stop.clone();
+            let dns_task = tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                loop {
+                    let (n, src) = tokio::select! {
+                        _ = dns_stop.cancelled() => break,
+                        res = sock.recv_from(&mut buf) => match res {
+                            Ok(pair) => pair,
+                            Err(_) => break,
+                        },
+                    };
+                    let query = buf[..n].to_vec();
+                    let r = Arc::clone(&dns_router);
+                    let s = Arc::clone(&sock);
+                    tokio::spawn(async move {
+                        if let Some(resp) = r.handle_udp_dns(&query, src).await {
+                            let _ = s.send_to(&resp, src).await;
+                        }
+                    });
+                }
+            });
+            Some((dns_port, dns_task))
+        } else {
+            None
+        };
+        let dns_port = dns_redirect.as_ref().map(|(p, _)| *p);
         match crate::auto_redirect::AutoRedirectGuard::install(
             runner.device_name(),
             &opts,
             redirect_addr.port(),
+            dns_port,
         ) {
             Ok(guard) => {
                 info!(
                     inbound = %tun.tag,
                     device = %runner.device_name(),
                     redirect_port = redirect_addr.port(),
+                    dns_redirect_port = ?dns_port,
                     "TUN auto_redirect enabled"
                 );
-                Some((guard, redirect_shutdown_tx, redirect_task))
+                Some((guard, redirect_shutdown_tx, redirect_task, dns_redirect))
             }
             Err(err) => {
                 let _ = redirect_shutdown_tx.send(true);
                 redirect_task.abort();
+                if let Some((_, dns_task)) = dns_redirect {
+                    dns_task.abort();
+                }
                 return Err(err);
             }
         }

@@ -392,4 +392,17 @@ impl InboundRouter for CoreInboundRouter {
             .fakeip_store()?
             .build_icmp_echo_reply(packet)
     }
+
+    fn supports_udp_dns(&self) -> bool {
+        self.dns_service.is_some()
+    }
+
+    async fn handle_udp_dns(&self, query: &[u8], src_addr: SocketAddr) -> Option<Vec<u8>> {
+        let dns = self.dns_service.as_ref()?;
+        let validated = honk_dns::query::validate_exact_dns_query(query)?;
+        let meta = honk_dns::query::DnsRequestMeta::new(Some(src_addr.ip()), None);
+        dns.resolve_with_context(query, meta, validated.ingress())
+            .await
+            .ok()
+    }
 }

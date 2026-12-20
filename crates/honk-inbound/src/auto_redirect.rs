@@ -49,6 +49,7 @@ pub(crate) fn build_nft_script(
     tun_name: &str,
     options: &TunOptions,
     redirect_port: u16,
+    dns_redirect_port: Option<u16>,
 ) -> anyhow::Result<String> {
     let tun = validate_iface_name(tun_name)?;
     let excludes = validate_ipv4_exclude_cidrs(options)?;
@@ -77,12 +78,22 @@ pub(crate) fn build_nft_script(
         "add rule inet {NFT_TABLE} prerouting meta mark and 0x{AUTO_REDIRECT_OUTPUT_MARK:x} == 0x{AUTO_REDIRECT_OUTPUT_MARK:x} return"
     ));
     if options.include_interface.is_empty() {
+        if let Some(dns_port) = dns_redirect_port {
+            lines.push(format!(
+                "add rule inet {NFT_TABLE} prerouting meta l4proto udp udp dport 53 redirect to :{dns_port}"
+            ));
+        }
         lines.push(format!(
             "add rule inet {NFT_TABLE} prerouting meta l4proto tcp redirect to :{redirect_port}"
         ));
     } else {
         for iface in &options.include_interface {
             let iface = validate_iface_name(iface)?;
+            if let Some(dns_port) = dns_redirect_port {
+                lines.push(format!(
+                    "add rule inet {NFT_TABLE} prerouting iifname \"{iface}\" meta l4proto udp udp dport 53 redirect to :{dns_port}"
+                ));
+            }
             lines.push(format!(
                 "add rule inet {NFT_TABLE} prerouting iifname \"{iface}\" meta l4proto tcp redirect to :{redirect_port}"
             ));
@@ -96,6 +107,7 @@ pub(crate) fn build_android_iptables_cmds(
     tun_name: &str,
     options: &TunOptions,
     redirect_port: u16,
+    dns_redirect_port: Option<u16>,
     output_mark: u32,
 ) -> anyhow::Result<Vec<Vec<String>>> {
     let tun = validate_iface_name(tun_name)?;
@@ -155,6 +167,20 @@ pub(crate) fn build_android_iptables_cmds(
         "RETURN".into(),
     ]);
     if options.include_interface.is_empty() {
+        if let Some(dns_port) = dns_redirect_port {
+            cmds.push(vec![
+                "-A".into(),
+                chain.into(),
+                "-p".into(),
+                "udp".into(),
+                "--dport".into(),
+                "53".into(),
+                "-j".into(),
+                "REDIRECT".into(),
+                "--to-ports".into(),
+                dns_port.to_string(),
+            ]);
+        }
         cmds.push(vec![
             "-A".into(),
             chain.into(),
@@ -168,6 +194,22 @@ pub(crate) fn build_android_iptables_cmds(
     } else {
         for iface in &options.include_interface {
             let iface = validate_iface_name(iface)?;
+            if let Some(dns_port) = dns_redirect_port {
+                cmds.push(vec![
+                    "-A".into(),
+                    chain.into(),
+                    "-i".into(),
+                    iface.into(),
+                    "-p".into(),
+                    "udp".into(),
+                    "--dport".into(),
+                    "53".into(),
+                    "-j".into(),
+                    "REDIRECT".into(),
+                    "--to-ports".into(),
+                    dns_port.to_string(),
+                ]);
+            }
             cmds.push(vec![
                 "-A".into(),
                 chain.into(),
@@ -201,11 +243,12 @@ impl AutoRedirectGuard {
         tun_name: &str,
         options: &TunOptions,
         redirect_port: u16,
+        dns_redirect_port: Option<u16>,
     ) -> anyhow::Result<Self> {
         use std::io::Write as _;
         use std::process::{Command, Stdio};
 
-        let script = build_nft_script(tun_name, options, redirect_port)?;
+        let script = build_nft_script(tun_name, options, redirect_port, dns_redirect_port)?;
         // First delete any stale owned table (best-effort), then apply the fresh script atomically.
         let _ = Command::new("nft")
             .args(["delete", "table", "inet", NFT_TABLE])
@@ -286,11 +329,13 @@ impl AutoRedirectGuard {
         tun_name: &str,
         options: &TunOptions,
         redirect_port: u16,
+        dns_redirect_port: Option<u16>,
     ) -> anyhow::Result<Self> {
         let cmds = build_android_iptables_cmds(
             tun_name,
             options,
             redirect_port,
+            dns_redirect_port,
             AUTO_REDIRECT_OUTPUT_MARK,
         )?;
         cleanup_android_chain();
@@ -320,6 +365,7 @@ impl AutoRedirectGuard {
         _tun_name: &str,
         _options: &TunOptions,
         _redirect_port: u16,
+        _dns_redirect_port: Option<u16>,
     ) -> anyhow::Result<Self> {
         anyhow::bail!("tun.auto_redirect is only supported on Linux and Android")
     }
@@ -345,8 +391,11 @@ mod tests {
             route_exclude_address: vec![Prefix::parse("10.201.1.0/24").unwrap()],
             ..TunOptions::default()
         };
-        let script = build_nft_script("honk_tun0", &opts, 12345).unwrap();
+        let script = build_nft_script("honk_tun0", &opts, 12345, Some(5353)).unwrap();
         assert!(script.contains("add table inet honk_tun_redirect"));
+        assert!(
+            script.contains("iifname \"p_lan0\" meta l4proto udp udp dport 53 redirect to :5353")
+        );
         assert!(script.contains("iifname \"p_lan0\" meta l4proto tcp redirect to :12345"));
         assert!(script.contains("ip daddr { 10.201.1.0/24 } return"));
     }
@@ -358,11 +407,12 @@ mod tests {
             route_exclude_address: vec![Prefix::parse("192.168.0.0/16").unwrap()],
             ..TunOptions::default()
         };
-        let cmds = build_android_iptables_cmds("tun0", &opts, 12345, 0x200000).unwrap();
+        let cmds = build_android_iptables_cmds("tun0", &opts, 12345, Some(5353), 0x200000).unwrap();
         assert!(
             cmds.iter()
                 .any(|c| c.contains(&"0x200000/0x200000".to_string()))
         );
+        assert!(cmds.iter().any(|c| c.contains(&"5353".to_string())));
         assert!(cmds.iter().any(|c| c.contains(&"REDIRECT".to_string())));
     }
 }
