@@ -170,7 +170,8 @@ impl Node {
             OutboundConfig::Socks5(_)
             | OutboundConfig::Http(_)
             | OutboundConfig::Naive(_)
-            | OutboundConfig::ShadowTls(_) => true,
+            | OutboundConfig::ShadowTls(_)
+            | OutboundConfig::Snell(_) => true,
             OutboundConfig::Shadowsocks(_) => !self.is_xhttp(),
             OutboundConfig::Trojan(_) | OutboundConfig::Vmess(_) => !self.is_xhttp(),
             OutboundConfig::Vless(config) => {
@@ -182,7 +183,6 @@ impl Node {
             OutboundConfig::Hysteria2(_)
             | OutboundConfig::Tuic(_)
             | OutboundConfig::AnyTls(_)
-            | OutboundConfig::Snell(_)
             | OutboundConfig::WireGuard(_)
             | OutboundConfig::Masque(_)
             | OutboundConfig::Direct

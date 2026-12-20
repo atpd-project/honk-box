@@ -79,6 +79,17 @@ impl TcpOutbound for SnellHandler {
         honk_proto_snell::dial_with_tcp(node, target, target_domain, stream, connect_timeout).await
     }
 
+    async fn dial_over(
+        &self,
+        runtime: Arc<crate::runtime::NodeRuntime>,
+        carrier: Box<dyn crate::proxy::AsyncReadWrite>,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        _options: crate::proxy::TunnelDialOptions,
+    ) -> anyhow::Result<ProxyStream> {
+        honk_proto_snell::dial_carrier(&runtime.node, carrier, target, target_domain).await
+    }
+
     async fn dial_runtime(
         &self,
         runtime: Arc<crate::runtime::NodeRuntime>,

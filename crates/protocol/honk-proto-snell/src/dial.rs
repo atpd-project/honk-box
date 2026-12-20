@@ -417,19 +417,13 @@ pub async fn dial_tcp(
     dial_with_tcp(node, target, target_domain, stream, connect_timeout).await
 }
 
-pub async fn dial_with_tcp(
+pub async fn dial_carrier(
     node: &Node,
+    carrier: Box<dyn AsyncReadWrite>,
     target: SocketAddr,
     target_domain: Option<&str>,
-    stream: TcpStream,
-    _connect_timeout: Duration,
 ) -> anyhow::Result<ProxyStream> {
-    honk_transport::flow_observation::milestone(
-        honk_transport::flow_observation::Milestone::TransportReady,
-    );
-
-    let boxed: Box<dyn AsyncReadWrite> = Box::new(stream);
-    let (mut snell, version) = build_snell_with_mode(node, boxed, true)?;
+    let (mut snell, version) = build_snell_with_mode(node, carrier, true)?;
 
     let (host, port) = if let Some(domain) = target_domain {
         (domain.to_string(), target.port())
@@ -451,6 +445,20 @@ pub async fn dial_with_tcp(
         target_addr: target,
         target_domain: target_domain.map(str::to_string),
     })
+}
+
+pub async fn dial_with_tcp(
+    node: &Node,
+    target: SocketAddr,
+    target_domain: Option<&str>,
+    stream: TcpStream,
+    _connect_timeout: Duration,
+) -> anyhow::Result<ProxyStream> {
+    honk_transport::flow_observation::milestone(
+        honk_transport::flow_observation::Milestone::TransportReady,
+    );
+
+    dial_carrier(node, Box::new(stream), target, target_domain).await
 }
 
 pub async fn dial_pooled(

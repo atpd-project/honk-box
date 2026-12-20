@@ -281,6 +281,7 @@ impl ProxyRegistry {
         let snell = Arc::new(crate::proxy::snell::SnellHandler::new());
         registry.register(
             ProtocolEntry::new(NodeProtocol::Snell, snell.clone())
+                .with_tunneled_tcp(snell.clone())
                 .with_packet(snell.clone())
                 .with_shared(snell.clone())
                 .with_warmable(snell.clone())

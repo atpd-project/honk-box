@@ -16,8 +16,8 @@ pub mod v6;
 pub mod v6_shape;
 
 pub use dial::{
-    SnellStream, SnellVersion, build_snell, build_snell_with_mode, dial_pooled, dial_tcp,
-    dial_with_tcp, open_tcp_udp_stream, open_udp_transport,
+    SnellStream, SnellVersion, build_snell, build_snell_with_mode, dial_carrier, dial_pooled,
+    dial_tcp, dial_with_tcp, open_tcp_udp_stream, open_udp_transport,
 };
 pub use honk_transport::obfs::{HttpObfs, TlsObfs};
 pub use pool::SnellPool;
