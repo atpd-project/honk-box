@@ -7,10 +7,10 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tracing::debug;
 
-// 144 KiB = 147,456 bytes: fits two maximum SS-2022 AEAD wire chunks
-// (2 × 65,569 = 131,138 bytes) plus carry headroom, avoiding a per-chunk
-// extra copy in SsStream::poll_read while keeping single-stream bubbles bounded.
-pub(super) const RELAY_BUF_SIZE: usize = 144 * 1024;
+// 288 KiB: fits an entire 4-chunk SS-2022 AEAD server burst (4 × 65,569 =
+// 262,276 bytes) plus carry headroom, eliminating early 1-chunk breaks and
+// halving poll_read / tail double-copy churn in SsStream::poll_read.
+pub(super) const RELAY_BUF_SIZE: usize = 288 * 1024;
 // Idle and chatty flows keep this small buffer; one saturated read marks a
 // bulk flow, which uses the full frame size until an idle check window passes.
 pub(super) const RELAY_BUF_MIN: usize = 4 * 1024;
