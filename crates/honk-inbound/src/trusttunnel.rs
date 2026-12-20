@@ -40,10 +40,8 @@ pub(crate) async fn spawn(
         cfg.effective_users()
             .into_iter()
             .map(|u| {
-                (
-                    u.name,
-                    honk_proto_trusttunnel::encode_basic_auth(&u.name, &u.credential),
-                )
+                let header = honk_proto_trusttunnel::encode_basic_auth(&u.name, &u.credential);
+                (u.name, header)
             })
             .collect(),
     );
@@ -179,7 +177,11 @@ async fn check_client_random(stream: &TcpStream, key: &ClientRandomAuthKey) -> b
             Ok(n) => match parse_client_hello_random_sni(&buf[..n]) {
                 Ok(Some(info)) => {
                     let server_name = info.sni.as_deref().unwrap_or("");
-                    return verify_client_random_auth_key(key, server_name, &info.random);
+                    return verify_client_random_auth_key(
+                        key.as_bytes(),
+                        server_name,
+                        &info.random,
+                    );
                 }
                 Ok(None) => {
                     if n == buf.len() {
