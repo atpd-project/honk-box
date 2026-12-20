@@ -489,10 +489,16 @@ http {{
     ))
 
     # Build & run C responder (UDP echo + authoritative DNS)
+    global UDP_ECHO_CLIENT_BIN
     c_src = workdir / "upstream_responder.c"
     c_bin = workdir / "upstream_responder"
     c_src.write_text(UPSTREAM_RESPONDER_C)
     run_cmd(["gcc", "-O2", str(c_src), "-pthread", "-o", str(c_bin)])
+    udp_cli_src = workdir / "udp_echo_client.c"
+    udp_cli_bin = workdir / "udp_echo_client"
+    udp_cli_src.write_text(UDP_ECHO_CLIENT_C)
+    run_cmd(["gcc", "-O2", str(udp_cli_src), "-pthread", "-o", str(udp_cli_bin)])
+    UDP_ECHO_CLIENT_BIN = udp_cli_bin
     procs.append(subprocess.Popen(
         ns_cmd("ns_upstream", [str(c_bin), TARGET_IP]),
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
@@ -1758,7 +1764,131 @@ def run_wrk(duration: int, threads: int, conns: int, close_conn: bool = False) -
     return {"rps": round(qps, 1), "errors": errors, **lat}
 
 
+UDP_ECHO_CLIENT_C = r"""
+#include <arpa/inet.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+static uint64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+struct worker_arg {
+    const char *ip;
+    int port;
+    uint64_t end_ns;
+    uint64_t count;
+    double *lats;
+    size_t lat_len;
+    size_t lat_cap;
+};
+
+static void *worker_fn(void *p) {
+    struct worker_arg *a = (struct worker_arg *)p;
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return NULL;
+    struct timeval tv = {0, 250000};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)a->port);
+    if (inet_pton(AF_INET, a->ip, &addr.sin_addr) != 1 ||
+        connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return NULL;
+    }
+    char payload[64];
+    char rbuf[128];
+    memset(payload, 'x', sizeof(payload));
+    uint64_t i = 0;
+    while (now_ns() < a->end_ns) {
+        uint64_t t0 = now_ns();
+        if (send(fd, payload, sizeof(payload), 0) != (ssize_t)sizeof(payload)) continue;
+        if (recv(fd, rbuf, sizeof(rbuf), 0) <= 0) continue;
+        uint64_t dt = now_ns() - t0;
+        a->count++;
+        if ((i++ % 16) == 0 && a->lat_len < a->lat_cap) {
+            a->lats[a->lat_len++] = (double)dt / 1000000.0;
+        }
+    }
+    close(fd);
+    return NULL;
+}
+
+static int cmp_double(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 4) return 1;
+    const char *ip = argv[1];
+    int duration = atoi(argv[2]);
+    int workers = atoi(argv[3]);
+    if (duration <= 0 || workers <= 0 || workers > 128) return 1;
+    struct worker_arg *args = calloc((size_t)workers, sizeof(*args));
+    pthread_t *threads = calloc((size_t)workers, sizeof(*threads));
+    uint64_t end_ns = now_ns() + (uint64_t)duration * 1000000000ULL;
+    size_t cap = 65536;
+    for (int i = 0; i < workers; i++) {
+        args[i].ip = ip;
+        args[i].port = 5202;
+        args[i].end_ns = end_ns;
+        args[i].lat_cap = cap;
+        args[i].lats = malloc(cap * sizeof(double));
+        pthread_create(&threads[i], NULL, worker_fn, &args[i]);
+    }
+    uint64_t total = 0;
+    size_t total_lats = 0;
+    for (int i = 0; i < workers; i++) {
+        pthread_join(threads[i], NULL);
+        total += args[i].count;
+        total_lats += args[i].lat_len;
+    }
+    double *all = total_lats ? malloc(total_lats * sizeof(double)) : NULL;
+    size_t pos = 0;
+    for (int i = 0; i < workers; i++) {
+        if (all && args[i].lat_len) {
+            memcpy(all + pos, args[i].lats, args[i].lat_len * sizeof(double));
+            pos += args[i].lat_len;
+        }
+        free(args[i].lats);
+    }
+    double p95 = 0.0, p99 = 0.0;
+    if (all && pos > 0) {
+        qsort(all, pos, sizeof(double), cmp_double);
+        p95 = all[(size_t)(pos * 0.95)];
+        p99 = all[(size_t)(pos * 0.99)];
+    }
+    free(all);
+    free(args);
+    free(threads);
+    printf("{\"pps\": %.1f, \"p95_ms\": %.3f, \"p99_ms\": %.3f}\n",
+           (double)total / (double)duration, p95, p99);
+    return 0;
+}
+"""
+
+UDP_ECHO_CLIENT_BIN: Path | None = None
+
+
 def run_udp_echo_pps(duration: int, workers: int) -> dict[str, Any]:
+    if UDP_ECHO_CLIENT_BIN and UDP_ECHO_CLIENT_BIN.exists():
+        res = run_cmd(
+            ns_cmd("ns_client", [str(UDP_ECHO_CLIENT_BIN), TARGET_IP, str(duration), str(workers)]),
+            timeout=duration + 20,
+        )
+        return json.loads(res.stdout)
     script = f"""
 import socket, threading, time, statistics
 t_end = time.monotonic() + {duration}
