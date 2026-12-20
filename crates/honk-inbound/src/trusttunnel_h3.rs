@@ -28,7 +28,11 @@ pub(crate) fn spawn_h3(
     router: Arc<dyn InboundRouter>,
     mut shutdown: crate::InboundShutdown,
 ) -> anyhow::Result<tokio::task::JoinHandle<()>> {
-    let crypto = crate::tls::build_quic_server_config(tls, "trusttunnel", &[b"h3"])?;
+    let h3_tls = tls.cloned().map(|mut t| {
+        t.alpn = vec!["h3".to_owned()];
+        t
+    });
+    let crypto = crate::tls::build_quic_server_config(h3_tls.as_ref(), "trusttunnel", &[b"h3"])?;
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
     transport.initial_rtt(Duration::from_millis(20));
