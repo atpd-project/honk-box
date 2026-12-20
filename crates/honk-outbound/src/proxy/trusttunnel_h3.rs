@@ -95,7 +95,11 @@ async fn open_h3_session(
         keep_alive: Some(Duration::from_secs(10)),
         ..Default::default()
     };
-    let client_cfg = honk_transport::quic::client_config(node, &[b"h3"], opts).await?;
+    let mut quic_node = node.clone();
+    if let Some(tls) = quic_node.tls_mut() {
+        tls.alpn.clear();
+    }
+    let client_cfg = honk_transport::quic::client_config(&quic_node, &[b"h3"], opts).await?;
     let resolution = honk_transport::bootstrap::resolve(node.host());
     let (resolved, selection) =
         honk_transport::flow_observation::observe_resolution(resolution).await;
