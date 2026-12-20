@@ -1036,10 +1036,20 @@ impl AnyTlsSession {
         self.dispatch_payload(sid, payload).await;
     }
 
+    #[cfg(test)]
     async fn dispatch_payload(self: &Arc<Self>, sid: u32, data: InboundPayload) {
         let Some(StreamSink::Tcp(tx)) = self.streams.lock().unwrap().get(&sid).cloned() else {
             return;
         };
+        self.dispatch_payload_with_tx(sid, &tx, data).await;
+    }
+
+    pub(super) async fn dispatch_payload_with_tx(
+        self: &Arc<Self>,
+        sid: u32,
+        tx: &mpsc::Sender<StreamEvent>,
+        data: InboundPayload,
+    ) {
         let delivery_owner = data.delivery_owner();
         let delivery = delivery_owner.delivery_guard();
         if tx.is_closed() {

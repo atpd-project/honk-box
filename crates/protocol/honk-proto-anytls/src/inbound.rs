@@ -1,6 +1,7 @@
 //! Inbound payload retention, receive state, and frame-body timeout helpers.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 use bytes::Bytes;
@@ -134,9 +135,91 @@ impl<E> TcpReceiveState<E> {
     }
 }
 
+/// Per-session batched credit pool backed by one `OwnedSemaphorePermit`.
+/// Dropping a [`LocalBudgetCredit`] only touches this session's own
+/// `AtomicUsize`, keeping reader releases completely off the pool-wide
+/// `Semaphore` cache line.
+#[derive(Debug)]
+pub struct SessionLocalBudget {
+    permit: Mutex<Option<OwnedSemaphorePermit>>,
+    returned: AtomicUsize,
+}
+
+impl SessionLocalBudget {
+    pub fn new(permit: OwnedSemaphorePermit) -> Arc<Self> {
+        Arc::new(Self {
+            permit: Mutex::new(Some(permit)),
+            returned: AtomicUsize::new(0),
+        })
+    }
+
+    pub fn merge(&self, chunk: OwnedSemaphorePermit) {
+        let mut guard = self.permit.lock();
+        match guard.as_mut() {
+            Some(existing) => existing.merge(chunk),
+            None => *guard = Some(chunk),
+        }
+    }
+
+    pub fn drain_returned(&self) -> usize {
+        self.returned.swap(0, Ordering::Acquire)
+    }
+
+    /// Atomically move any reader-returned credits directly back to the global `Semaphore`.
+    /// Safe to call concurrently with `drain_returned()` because `swap(0)` ensures each
+    /// released byte is claimed exactly once.
+    pub fn return_returned(&self) -> usize {
+        let bytes = self.returned.swap(0, Ordering::Acquire);
+        self.return_unused(bytes);
+        bytes
+    }
+
+    /// Return `bytes` of currently unallocated local credit to the global `Semaphore`.
+    pub fn return_unused(&self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        let mut guard = self.permit.lock();
+        if let Some(permit) = guard.as_mut() {
+            let returned = permit.split(bytes);
+            if permit.num_permits() == 0 {
+                *guard = None;
+            }
+            drop(guard);
+            drop(returned);
+        }
+    }
+}
+
+/// One in-flight payload's share of a [`SessionLocalBudget`].
+#[derive(Debug)]
+pub struct LocalBudgetCredit {
+    pool: Arc<SessionLocalBudget>,
+    bytes: usize,
+}
+
+impl LocalBudgetCredit {
+    pub fn new(pool: Arc<SessionLocalBudget>, bytes: usize) -> Self {
+        Self { pool, bytes }
+    }
+}
+
+impl Drop for LocalBudgetCredit {
+    fn drop(&mut self) {
+        self.pool.returned.fetch_add(self.bytes, Ordering::Relaxed);
+    }
+}
+
+/// Inbound budget credit guard held until a payload is consumed or dropped.
+#[derive(Debug)]
+pub enum PayloadCredit {
+    Permit(OwnedSemaphorePermit),
+    Local(LocalBudgetCredit),
+}
+
 pub struct InboundPayload<E> {
     data: Bytes,
-    credit: Option<OwnedSemaphorePermit>,
+    credit: Option<PayloadCredit>,
     retention: Option<Arc<TcpInbound<E>>>,
 }
 
@@ -153,7 +236,7 @@ impl<E> InboundPayload<E> {
         debug_assert_eq!(data.len(), credit.num_permits());
         Self {
             data,
-            credit: Some(credit),
+            credit: Some(PayloadCredit::Permit(credit)),
             retention: None,
         }
     }
@@ -161,6 +244,14 @@ impl<E> InboundPayload<E> {
     pub fn for_tcp(
         data: Bytes,
         credit: OwnedSemaphorePermit,
+        retention: Arc<TcpInbound<E>>,
+    ) -> Self {
+        Self::for_tcp_credit(data, PayloadCredit::Permit(credit), retention)
+    }
+
+    pub fn for_tcp_credit(
+        data: Bytes,
+        credit: PayloadCredit,
         retention: Arc<TcpInbound<E>>,
     ) -> Self {
         retention.retain(data.len());
@@ -197,7 +288,10 @@ impl<E> InboundPayload<E> {
     pub fn into_parts(mut self) -> (Bytes, OwnedSemaphorePermit) {
         debug_assert!(self.retention.is_none());
         let data = std::mem::take(&mut self.data);
-        let credit = self.credit.take().expect("inbound payload owns credit");
+        let credit = match self.credit.take().expect("inbound payload owns credit") {
+            PayloadCredit::Permit(permit) => permit,
+            PayloadCredit::Local(_) => unreachable!("UoT payload always owns a Semaphore permit"),
+        };
         (data, credit)
     }
 }

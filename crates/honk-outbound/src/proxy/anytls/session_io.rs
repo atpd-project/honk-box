@@ -11,6 +11,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, mpsc};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
+use honk_proto_anytls::inbound::{LocalBudgetCredit, PayloadCredit, SessionLocalBudget};
 use honk_proto_anytls::padding::write_padded;
 use honk_proto_anytls::writer::write_batch;
 
@@ -41,10 +42,14 @@ impl Drop for BudgetWait {
     }
 }
 
+const LOCAL_BUDGET_CHUNK_BYTES: usize = 256 * 1024;
+
 pub(super) struct InboundPayloadBudget {
+    limit: usize,
     tcp_permits: Arc<Semaphore>,
     uot_permits: Arc<Semaphore>,
     sessions: Mutex<Vec<Weak<AnyTlsSession>>>,
+    local_budgets: Mutex<Vec<Weak<SessionLocalBudget>>>,
 }
 
 impl std::fmt::Debug for InboundPayloadBudget {
@@ -58,10 +63,51 @@ impl std::fmt::Debug for InboundPayloadBudget {
 impl InboundPayloadBudget {
     pub(super) fn new(limit: usize) -> Arc<Self> {
         Arc::new(Self {
+            limit,
             tcp_permits: Arc::new(Semaphore::new(limit)),
             uot_permits: Arc::new(Semaphore::new(limit)),
             sessions: Mutex::new(Vec::new()),
+            local_budgets: Mutex::new(Vec::new()),
         })
+    }
+
+    pub(super) fn register_local_budget(&self, pool: &Arc<SessionLocalBudget>) {
+        let mut pools = self.local_budgets.lock();
+        pools.retain(|p| p.strong_count() != 0);
+        pools.push(Arc::downgrade(pool));
+    }
+
+    fn reclaim_local_budgets(&self) {
+        let pools: Vec<Arc<SessionLocalBudget>> = {
+            let mut registered = self.local_budgets.lock();
+            let mut live = Vec::with_capacity(registered.len());
+            registered.retain(|p| {
+                if let Some(pool) = p.upgrade() {
+                    live.push(pool);
+                    true
+                } else {
+                    false
+                }
+            });
+            live
+        };
+        for pool in pools {
+            pool.return_returned();
+        }
+    }
+
+    pub(super) fn try_acquire_chunk(&self, min_len: usize) -> Option<OwnedSemaphorePermit> {
+        if self.limit < LOCAL_BUDGET_CHUNK_BYTES * 2 {
+            return None;
+        }
+        let want = u32::try_from(LOCAL_BUDGET_CHUNK_BYTES.max(min_len)).ok()?;
+        if let Ok(permit) = Arc::clone(&self.tcp_permits).try_acquire_many_owned(want) {
+            return Some(permit);
+        }
+        self.reclaim_local_budgets();
+        Arc::clone(&self.tcp_permits)
+            .try_acquire_many_owned(want)
+            .ok()
     }
 
     pub(super) fn register(&self, session: &Arc<AnyTlsSession>) {
@@ -78,6 +124,10 @@ impl InboundPayloadBudget {
     ) -> Result<(Option<OwnedSemaphorePermit>, Option<BudgetWait>), tokio::sync::AcquireError> {
         let count = u32::try_from(len).expect("AnyTLS frame length fits u32");
         let permits = Arc::clone(&self.tcp_permits);
+        if let Ok(permit) = Arc::clone(&permits).try_acquire_many_owned(count) {
+            return Ok((Some(permit), None));
+        }
+        self.reclaim_local_budgets();
         if let Ok(permit) = Arc::clone(&permits).try_acquire_many_owned(count) {
             return Ok((Some(permit), None));
         }
@@ -101,6 +151,7 @@ impl InboundPayloadBudget {
                     if !owner.tcp_sink_is_live(sid) {
                         return Ok((None, Some(waiting)));
                     }
+                    self.reclaim_local_budgets();
                     self.reap_stalled();
                 }
             }
@@ -453,6 +504,9 @@ where
 
 pub(super) async fn session_demux(session: Arc<AnyTlsSession>, mut read: BoxedReader) {
     let mut body_slab = bytes::BytesMut::with_capacity(256 * 1024);
+    let mut local_budget: Option<Arc<SessionLocalBudget>> = None;
+    let mut local_avail: usize = 0;
+    let mut last_inbound = None;
     let mut fail_reason: Option<anyhow::Error> = None;
     loop {
         let (cmd, sid, payload_len) = match read_frame_header(&mut read).await {
@@ -468,8 +522,18 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, mut read: BoxedRe
             let sink = session.streams.lock().unwrap().get(&sid).cloned();
             match sink {
                 Some(StreamSink::Tcp(tx)) => {
-                    let inbound = session.tcp_inbound.lock().get(&sid).cloned();
+                    let inbound = match &last_inbound {
+                        Some((cached_sid, cached)) if *cached_sid == sid => {
+                            Some(Arc::clone(cached))
+                        }
+                        _ => {
+                            let found = session.tcp_inbound.lock().get(&sid).cloned();
+                            last_inbound = found.as_ref().map(|inb| (sid, Arc::clone(inb)));
+                            found
+                        }
+                    };
                     let Some(inbound) = inbound else {
+                        last_inbound = None;
                         session.end_stream(sid, false);
                         if let Err(e) = drain_frame_body(&mut read, payload_len).await {
                             fail_reason = Some(anyhow::Error::new(e).context("demux read failed"));
@@ -478,17 +542,70 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, mut read: BoxedRe
                         session.rx_frame_seq.fetch_add(1, Ordering::Relaxed);
                         continue;
                     };
-                    let (credit, budget_wait) = match session
-                        .inbound_payload_budget
-                        .acquire(&session, sid, payload_len)
-                        .await
-                    {
-                        Ok(result) => result,
-                        Err(e) => {
-                            fail_reason = Some(
-                                anyhow::Error::new(e).context("inbound payload budget closed"),
-                            );
-                            break;
+                    let (credit, budget_wait) = {
+                        if local_avail < payload_len
+                            && let Some(pool) = &local_budget
+                        {
+                            local_avail += pool.drain_returned();
+                        }
+                        if local_avail >= payload_len
+                            && let Some(pool) = &local_budget
+                        {
+                            local_avail -= payload_len;
+                            (
+                                Some(PayloadCredit::Local(LocalBudgetCredit::new(
+                                    Arc::clone(pool),
+                                    payload_len,
+                                ))),
+                                None,
+                            )
+                        } else if let Some(chunk) = session
+                            .inbound_payload_budget
+                            .try_acquire_chunk(payload_len)
+                        {
+                            let gained = chunk.num_permits();
+                            let pool = match &local_budget {
+                                Some(pool) => {
+                                    pool.merge(chunk);
+                                    Arc::clone(pool)
+                                }
+                                None => {
+                                    let pool = SessionLocalBudget::new(chunk);
+                                    session.inbound_payload_budget.register_local_budget(&pool);
+                                    local_budget = Some(Arc::clone(&pool));
+                                    pool
+                                }
+                            };
+                            local_avail += gained;
+                            local_avail -= payload_len;
+                            (
+                                Some(PayloadCredit::Local(LocalBudgetCredit::new(
+                                    pool,
+                                    payload_len,
+                                ))),
+                                None,
+                            )
+                        } else {
+                            if let Some(pool) = &local_budget
+                                && local_avail > 0
+                            {
+                                pool.return_unused(local_avail);
+                                local_avail = 0;
+                            }
+                            match session
+                                .inbound_payload_budget
+                                .acquire(&session, sid, payload_len)
+                                .await
+                            {
+                                Ok((permit, wait)) => (permit.map(PayloadCredit::Permit), wait),
+                                Err(e) => {
+                                    fail_reason = Some(
+                                        anyhow::Error::new(e)
+                                            .context("inbound payload budget closed"),
+                                    );
+                                    break;
+                                }
+                            }
                         }
                     };
                     let Some(credit) = credit else {
@@ -537,7 +654,11 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, mut read: BoxedRe
                     session.rx_frame_seq.fetch_add(1, Ordering::Relaxed);
                     drop(budget_wait);
                     session
-                        .dispatch_payload(sid, InboundPayload::for_tcp(data, credit, inbound))
+                        .dispatch_payload_with_tx(
+                            sid,
+                            &tx,
+                            InboundPayload::for_tcp_credit(data, credit, inbound),
+                        )
                         .await;
                 }
                 Some(StreamSink::Uot(tx)) => {
@@ -630,7 +751,12 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, mut read: BoxedRe
 
         session.rx_frame_seq.fetch_add(1, Ordering::Relaxed);
         match cmd {
-            CMD_FIN => session.dispatch_fin(sid).await,
+            CMD_FIN => {
+                if matches!(&last_inbound, Some((cached_sid, _)) if *cached_sid == sid) {
+                    last_inbound = None;
+                }
+                session.dispatch_fin(sid).await;
+            }
             CMD_SYNACK => {
                 session.settle_syn_pending(sid);
                 session.observe_synack(sid, data.is_empty());
@@ -753,7 +879,9 @@ impl tokio::io::AsyncRead for AnyTlsStream {
             if n > 0 {
                 let data = receive.read_buf.as_ref().expect("read payload present");
                 out.put_slice(&data[receive.read_pos..receive.read_pos + n]);
-                data.note_progress();
+                if receive.read_pos + n < data.len() {
+                    data.note_progress();
+                }
                 receive.read_pos += n;
             }
             if receive
