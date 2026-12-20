@@ -1517,6 +1517,8 @@ def node_for_protocol(name: str, sport: int, pub_b64: str) -> dict[str, object]:
         return {"tag": name, "type": "tuic", "server": "127.0.0.1", "server_port": sport, "uuid": UUID_STR, "password": TROJAN_PASS, "congestion_control": "bbr", "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h3"]}}
     if name == "naive":
         return {"tag": name, "type": "naive", "server": "127.0.0.1", "server_port": sport, "username": "alice", "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
+    if name == "trusttunnel":
+        return {"tag": name, "type": "trusttunnel", "server": "127.0.0.1", "server_port": sport, "username": "alice", "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h2"]}}
     if name == "http":
         return {"tag": name, "type": "http", "server": "127.0.0.1", "server_port": sport}
     if name == "socks":
@@ -1619,6 +1621,7 @@ def parse_protocols(raw: str) -> set[str] | None:
         "anytls",
         "tuic",
         "naive",
+        "trusttunnel",
         "http",
         "socks",
         "shadowtls",
@@ -1695,6 +1698,7 @@ def main():
                         {"tag": "in_anytls", "type": "anytls", "listen": "127.0.0.1:20015", "password": TROJAN_PASS, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
                         {"tag": "in_tuic", "type": "tuic", "listen": "127.0.0.1:20016", "uuid": UUID_STR, "password": TROJAN_PASS, "congestion_control": "bbr", "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
                         {"tag": "in_naive", "type": "naive", "listen": "127.0.0.1:20017", "users": [{"name": "alice", "credential": TROJAN_PASS}], "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path, "alpn": ["h2"]}},
+                        {"tag": "in_trusttunnel", "type": "trusttunnel", "listen": "127.0.0.1:20026", "users": [{"name": "alice", "credential": TROJAN_PASS}], "http3": False, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path, "alpn": ["h2"]}},
                     ],
                     "route": {"final": "direct"},
                 },
@@ -1799,6 +1803,11 @@ def main():
                 "shadowtls-trojan",
                 21025,
                 f"trojan://{TROJAN_PASS}@127.0.0.1:20025#shadowtls-trojan",
+            ),
+            (
+                "trusttunnel",
+                21026,
+                f"trusttunnel://alice:{TROJAN_PASS}@127.0.0.1:20026#trusttunnel",
             ),
         ]
         if selected_protocols is not None:

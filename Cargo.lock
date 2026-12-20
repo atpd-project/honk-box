@@ -2175,6 +2175,7 @@ dependencies = [
  "honk-adapter",
  "honk-config",
  "honk-outbound",
+ "honk-proto-trusttunnel",
  "honk-transport",
  "honk-tun",
  "http",
@@ -2329,6 +2330,7 @@ dependencies = [
  "honk-proto-socks",
  "honk-proto-tailscale",
  "honk-proto-trojan",
+ "honk-proto-trusttunnel",
  "honk-proto-tuic",
  "honk-proto-vless",
  "honk-proto-vmess",
@@ -2584,6 +2586,23 @@ dependencies = [
  "honk-proto-shadowsocks",
  "honk-transport",
  "sha2 0.11.3",
+ "tokio",
+]
+
+[[package]]
+name = "honk-proto-trusttunnel"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "base64 0.23.1",
+ "bytes",
+ "h2",
+ "hkdf",
+ "honk-adapter",
+ "http",
+ "rand 0.10.4",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
  "tokio",
 ]
 
