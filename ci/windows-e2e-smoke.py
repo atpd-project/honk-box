@@ -593,6 +593,11 @@ def build_honk_client_protocols(server_host: str, base_port: int) -> list[tuple[
         ),
         ("http", 29013, f"http://{server_host}:{base_port + 1}#win-http"),
         ("socks", 29014, f"socks5://{server_host}:{base_port + 1}#win-socks"),
+        (
+            "trusttunnel",
+            29015,
+            f"trusttunnel://alice:{TROJAN_PASS}@{server_host}:{base_port + 15}#win-trusttunnel",
+        ),
     ]
 
 
@@ -909,6 +914,16 @@ def win_node_for_protocol(name: str, host: str = "127.0.0.1", base: int = 28000)
         return {"tag": "target_node", "type": "http", "server": host, "server_port": base + 1}
     if name == "socks":
         return {"tag": "target_node", "type": "socks", "server": host, "server_port": base + 1}
+    if name == "trusttunnel":
+        return {
+            "tag": "target_node",
+            "type": "trusttunnel",
+            "server": host,
+            "server_port": base + 15,
+            "username": "alice",
+            "password": TROJAN_PASS,
+            "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h2"]},
+        }
     raise ValueError(name)
 
 
@@ -1542,6 +1557,7 @@ def main() -> int:
                         {"tag": "in_vmess", "type": "vmess", "listen": "127.0.0.1:28010", "uuid": UUID_STR},
                         {"tag": "in_anytls", "type": "anytls", "listen": "127.0.0.1:28011", "password": TROJAN_PASS, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
                         {"tag": "in_tuic", "type": "tuic", "listen": "127.0.0.1:28012", "uuid": UUID_STR, "password": TROJAN_PASS, "congestion_control": "bbr", "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
+                        {"tag": "in_trusttunnel", "type": "trusttunnel", "listen": "127.0.0.1:28015", "users": [{"name": "alice", "credential": TROJAN_PASS}], "http3": False, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path, "alpn": ["h2"]}},
                     ],
                     "route": {"final": "direct"},
                 },
@@ -1590,6 +1606,7 @@ def main() -> int:
             ),
             ("http", 29013, "http://127.0.0.1:28001#win-http"),
             ("socks", 29014, "socks5://127.0.0.1:28001#win-socks"),
+            ("trusttunnel", 29015, f"trusttunnel://alice:{TROJAN_PASS}@127.0.0.1:28015#win-trusttunnel"),
         ]
         if selected_protocols is not None:
             protocols = [item for item in protocols if item[0] in selected_protocols]
@@ -1601,7 +1618,7 @@ def main() -> int:
             try:
                 srv_env = {**os.environ, "RUST_LOG": "warn"}
                 srv_procs.append(subprocess.Popen([args.honk_bin, "--config", server_cfg], env=srv_env))
-                for p in [28001, 28002, 28003, 28004, 28005, 28006, 28007, 28009, 28010, 28011]:
+                for p in [28001, 28002, 28003, 28004, 28005, 28006, 28007, 28009, 28010, 28011, 28015]:
                     wait_port(p, timeout=15.0)
                 time.sleep(0.3)
 

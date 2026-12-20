@@ -331,8 +331,14 @@ jobs:
 
       - name: Build client-only honk-box.exe (--no-default-features)
         shell: pwsh
+        env:
+          BENCH_PROTOCOLS: ${{ inputs.protocols }}
         run: |
-          cargo build --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features
+          $extraFeatures = @()
+          if ($env:BENCH_PROTOCOLS -match '(^|,)\s*trusttunnel\s*(,|$)') {
+            $extraFeatures += @("--features", "server-inbounds")
+          }
+          cargo build --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features @extraFeatures
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\target\${{ inputs.build_profile || 'release-perf' }}\honk-box.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -387,6 +393,8 @@ jobs:
           $extraArgs = @()
           if (-not [string]::IsNullOrWhiteSpace($env:SERVER_HOST)) {
             $extraArgs += @("--server-host", $env:SERVER_HOST, "--target-port", $env:TARGET_PORT)
+          } elseif ($env:BENCH_PROTOCOLS -match '(^|,)\s*trusttunnel\s*(,|$)') {
+            $extraArgs += @("--server-backend", "honk")
           } else {
             $extraArgs += @("--server-backend", "sing-box")
           }
