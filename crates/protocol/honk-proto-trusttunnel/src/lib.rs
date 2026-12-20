@@ -6,6 +6,9 @@
 
 pub mod auth;
 pub mod codec;
+pub mod h2_client;
+pub mod h2_stream;
+pub mod server;
 
 use std::time::Duration;
 
@@ -25,4 +28,10 @@ pub use auth::{
 pub use codec::{
     CodecError, MAX_APP_NAME_LEN, MAX_UDP_FRAME_LEN, UdpPacket, decode_udp_frame,
     decode_udp_frame_from, encode_udp_frame,
+};
+pub use h2_client::{connect_tcp, expand_header_value, open_udp2, send_connect};
+pub use h2_stream::H2TunnelStream;
+pub use server::{
+    ConnectTarget, parse_client_hello_random_sni, parse_connect_authority, send_connect_ok,
+    send_status, verify_request_auth,
 };
