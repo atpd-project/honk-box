@@ -177,9 +177,9 @@ async fn check_client_random(stream: &TcpStream, key: &ClientRandomAuthKey) -> b
         match stream.peek(&mut buf).await {
             Ok(0) => return false,
             Ok(n) => match parse_client_hello_random_sni(&buf[..n]) {
-                Ok(Some((random, sni))) => {
-                    let server_name = sni.as_deref().unwrap_or("");
-                    return verify_client_random_auth_key(key, server_name, &random);
+                Ok(Some(info)) => {
+                    let server_name = info.sni.as_deref().unwrap_or("");
+                    return verify_client_random_auth_key(key, server_name, &info.random);
                 }
                 Ok(None) => {
                     if n == buf.len() {
@@ -187,7 +187,7 @@ async fn check_client_random(stream: &TcpStream, key: &ClientRandomAuthKey) -> b
                     }
                     tokio::task::yield_now().await;
                 }
-                Err(()) => return false,
+                Err(_) => return false,
             },
             Err(_) => return false,
         }

@@ -97,32 +97,45 @@ pub fn send_status(respond: &mut SendResponse<Bytes>, status: StatusCode) {
     }
 }
 
+/// Parsed TLS `ClientHello` fields needed for `client_random_auth_key` checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientHelloInfo {
+    pub random: [u8; 32],
+    pub sni: Option<String>,
+}
+
+/// Returned when a peeked buffer does not start with a valid TLS `ClientHello`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidClientHello;
+
 /// Inspect a raw TLS record buffer (e.g. from `TcpStream::peek`) and extract
 /// `(client_random, sni)` from a TLS `ClientHello`.
 ///
-/// Returns `Ok(None)` when more bytes are needed, or `Err(())` when the buffer
-/// does not begin with a valid TLS handshake `ClientHello`.
-pub fn parse_client_hello_random_sni(buf: &[u8]) -> Result<Option<([u8; 32], Option<String>)>, ()> {
+/// Returns `Ok(None)` when more bytes are needed, or `Err(InvalidClientHello)`
+/// when the buffer does not begin with a valid TLS handshake `ClientHello`.
+pub fn parse_client_hello_random_sni(
+    buf: &[u8],
+) -> Result<Option<ClientHelloInfo>, InvalidClientHello> {
     if buf.len() < 5 {
         return Ok(None);
     }
     if buf[0] != 0x16 {
-        return Err(());
+        return Err(InvalidClientHello);
     }
     let record_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
     if record_len == 0 || record_len > 16 * 1024 + 256 {
-        return Err(());
+        return Err(InvalidClientHello);
     }
     if buf.len() < 5 + record_len {
         return Ok(None);
     }
     let body = &buf[5..5 + record_len];
     if body.len() < 38 || body[0] != 0x01 {
-        return Err(());
+        return Err(InvalidClientHello);
     }
     let hs_len = ((body[1] as usize) << 16) | ((body[2] as usize) << 8) | (body[3] as usize);
     if body.len() < 4 + hs_len || hs_len < 34 {
-        return Err(());
+        return Err(InvalidClientHello);
     }
     let mut random = [0u8; 32];
     random.copy_from_slice(&body[6..38]);
@@ -131,26 +144,29 @@ pub fn parse_client_hello_random_sni(buf: &[u8]) -> Result<Option<([u8; 32], Opt
     let mut pos = 38;
     let end = 4 + hs_len;
     if pos >= end {
-        return Ok(Some((random, None)));
+        return Ok(Some(ClientHelloInfo { random, sni: None }));
     }
     let sid_len = body[pos] as usize;
-    pos = pos.checked_add(1 + sid_len).ok_or(())?;
+    pos = pos.checked_add(1 + sid_len).ok_or(InvalidClientHello)?;
     if pos + 2 > end {
-        return Ok(Some((random, None)));
+        return Ok(Some(ClientHelloInfo { random, sni: None }));
     }
     let cs_len = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
-    pos = pos.checked_add(2 + cs_len).ok_or(())?;
+    pos = pos.checked_add(2 + cs_len).ok_or(InvalidClientHello)?;
     if pos >= end {
-        return Ok(Some((random, None)));
+        return Ok(Some(ClientHelloInfo { random, sni: None }));
     }
     let comp_len = body[pos] as usize;
-    pos = pos.checked_add(1 + comp_len).ok_or(())?;
+    pos = pos.checked_add(1 + comp_len).ok_or(InvalidClientHello)?;
     if pos + 2 > end {
-        return Ok(Some((random, None)));
+        return Ok(Some(ClientHelloInfo { random, sni: None }));
     }
     let ext_total = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
     pos += 2;
-    let ext_end = pos.checked_add(ext_total).ok_or(())?.min(end);
+    let ext_end = pos
+        .checked_add(ext_total)
+        .ok_or(InvalidClientHello)?
+        .min(end);
     while pos + 4 <= ext_end {
         let ext_type = u16::from_be_bytes([body[pos], body[pos + 1]]);
         let ext_len = u16::from_be_bytes([body[pos + 2], body[pos + 3]]) as usize;
@@ -161,7 +177,10 @@ pub fn parse_client_hello_random_sni(buf: &[u8]) -> Result<Option<([u8; 32], Opt
         if ext_type == 0x0000 && ext_len >= 5 {
             let list_len = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
             let mut ep = pos + 2;
-            let list_end = ep.checked_add(list_len).ok_or(())?.min(pos + ext_len);
+            let list_end = ep
+                .checked_add(list_len)
+                .ok_or(InvalidClientHello)?
+                .min(pos + ext_len);
             while ep + 3 <= list_end {
                 let name_type = body[ep];
                 let name_len = u16::from_be_bytes([body[ep + 1], body[ep + 2]]) as usize;
@@ -173,14 +192,14 @@ pub fn parse_client_hello_random_sni(buf: &[u8]) -> Result<Option<([u8; 32], Opt
                     let sni = std::str::from_utf8(&body[ep..ep + name_len])
                         .ok()
                         .map(str::to_owned);
-                    return Ok(Some((random, sni)));
+                    return Ok(Some(ClientHelloInfo { random, sni }));
                 }
                 ep += name_len;
             }
         }
         pos += ext_len;
     }
-    Ok(Some((random, None)))
+    Ok(Some(ClientHelloInfo { random, sni: None }))
 }
 
 #[cfg(test)]

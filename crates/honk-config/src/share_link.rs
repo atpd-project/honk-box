@@ -303,6 +303,7 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
             }
             OutboundConfig::Shadowsocks(_)
             | OutboundConfig::ShadowTls(_)
+            | OutboundConfig::TrustTunnel(_)
             | OutboundConfig::WireGuard(_)
             | OutboundConfig::Direct
             | OutboundConfig::Block

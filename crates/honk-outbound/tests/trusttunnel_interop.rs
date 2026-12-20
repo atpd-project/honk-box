@@ -53,8 +53,8 @@ fn trusttunnel_config_aliases_and_mutual_exclusion() {
     assert!(!tt.quic);
     assert!(!tt.health_check_enabled());
     assert_eq!(tt.max_streams, Some(3));
-    assert_eq!(tt.tls.server_name.as_deref(), Some("cdn.example.com"));
-    assert!(tt.tls.insecure);
+    assert_eq!(tt.tls.sni.as_deref(), Some("cdn.example.com"));
+    assert!(tt.tls.skip_cert_verify);
     assert_eq!(
         tt.client_random_auth_key.as_deref(),
         Some("00112233445566778899aabbccddeeff")

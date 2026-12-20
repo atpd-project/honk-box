@@ -32,6 +32,6 @@ pub use codec::{
 pub use h2_client::{connect_tcp, expand_header_value, open_udp2, send_connect};
 pub use h2_stream::H2TunnelStream;
 pub use server::{
-    ConnectTarget, parse_client_hello_random_sni, parse_connect_authority, send_connect_ok,
-    send_status, verify_request_auth,
+    ClientHelloInfo, ConnectTarget, InvalidClientHello, parse_client_hello_random_sni,
+    parse_connect_authority, send_connect_ok, send_status, verify_request_auth,
 };

@@ -461,12 +461,12 @@ impl OutboundWireDe {
                 let mut tls = c.tls.map(WireTls::into_options).unwrap_or_default();
                 tls.enabled = true;
                 if let Some(sni) = c.sni
-                    && tls.server_name.is_none()
+                    && tls.sni.is_none()
                 {
-                    tls.server_name = Some(sni);
+                    tls.sni = Some(sni);
                 }
                 if let Some(skip) = c.skip_cert_verify {
-                    tls.insecure = skip;
+                    tls.skip_cert_verify = skip;
                 }
                 let mut config = TrustTunnelConfig {
                     username: c.username,
