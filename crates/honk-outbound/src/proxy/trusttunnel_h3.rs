@@ -130,7 +130,8 @@ async fn open_h3_session(
                 Ok::<_, anyhow::Error>((conn, endpoint))
             }
         })
-        .await?;
+        .await
+        .ok_or_else(|| anyhow::anyhow!("no reachable TrustTunnel H3 address"))??;
 
     let (mut driver, sender) = tokio::time::timeout(
         connect_timeout,
