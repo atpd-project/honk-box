@@ -36,6 +36,8 @@ mod transport;
 #[cfg(feature = "server-inbounds")]
 mod trojan;
 #[cfg(feature = "server-inbounds")]
+mod trusttunnel;
+#[cfg(feature = "server-inbounds")]
 mod tuic;
 pub mod tun;
 #[cfg(feature = "server-inbounds")]
@@ -313,6 +315,11 @@ impl InboundServer {
                         .push(naive::spawn(*c, listen, router, shutdown.clone()).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
+                InboundConfig::TrustTunnel(c) => {
+                    self.tasks
+                        .push(trusttunnel::spawn(*c, listen, router, shutdown.clone()).await?);
+                }
+                #[cfg(feature = "server-inbounds")]
                 InboundConfig::Snell(c) => {
                     self.tasks.push(snell::spawn(*c, listen, router).await?);
                 }
@@ -329,6 +336,7 @@ impl InboundServer {
                 | InboundConfig::AnyTls(_)
                 | InboundConfig::Tuic(_)
                 | InboundConfig::Naive(_)
+                | InboundConfig::TrustTunnel(_)
                 | InboundConfig::Snell(_)
                 | InboundConfig::ShadowTls(_) => {
                     anyhow::bail!(
