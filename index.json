@@ -1,14 +1,48 @@
 {
   "schema_version": 1,
-  "total_runs": 384,
+  "total_runs": 385,
   "counts_by_suite": {
     "stress": 83,
     "server": 163,
-    "windows": 130,
+    "windows": 131,
     "android": 7,
     "nfqueue": 1
   },
   "runs": [
+    {
+      "suite": "windows",
+      "run_id": "windows-50620985470",
+      "path": "runs/windows-50620985470",
+      "date": "2098-54-70",
+      "commit": "",
+      "honk_version": "22.83 MiB",
+      "competitors": {
+        "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
+      },
+      "runner": "windows",
+      "kernel": "",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/windows-50620985470/summary.md",
+      "report_path": "runs/windows-50620985470/report.json"
+    },
+    {
+      "suite": "windows",
+      "run_id": "windows-50619292910",
+      "path": "runs/windows-50619292910",
+      "date": "2026-12-20",
+      "commit": "0cfdb2a2",
+      "honk_version": "22.83 MiB",
+      "competitors": {
+        "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
+      },
+      "runner": "windows",
+      "kernel": "",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/windows-50619292910/summary.md",
+      "report_path": "runs/windows-50619292910/report.json"
+    },
     {
       "suite": "server",
       "run_id": "server-50619292910",
@@ -6217,23 +6251,6 @@
       "note": "",
       "summary_path": "runs/tb324zc-sm8850-20261211-opt/summary.md",
       "report_path": "runs/tb324zc-sm8850-20261211-opt/measurements.json"
-    },
-    {
-      "suite": "windows",
-      "run_id": "windows-50619292910",
-      "path": "runs/windows-50619292910",
-      "date": "",
-      "commit": "",
-      "honk_version": "22.83 MiB",
-      "competitors": {
-        "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
-      },
-      "runner": "windows",
-      "kernel": "",
-      "valid": true,
-      "note": "",
-      "summary_path": "runs/windows-50619292910/summary.md",
-      "report_path": "runs/windows-50619292910/report.json"
     }
   ]
 }

@@ -1,10 +1,12 @@
 # Windows TUN / Server Bench (`bench-server.yml`)
 
-- **Runs**: `130` (valid: `130`)
+- **Runs**: `131` (valid: `131`)
 - Back to [README.md](../README.md) | [`index.json`](../index.json)
 
 | Date | Run | Commit | Honk | Competitors | Runner / Kernel | Valid |
 |---|---|---|---|---|---|---|
+| 2098-54-70 | [`windows-50620985470`](../runs/windows-50620985470/summary.md) | `-` | 22.83 MiB | sing-box: `sing-box version 1.15.0-beta.2-reF1nd` | windows | yes |
+| 2026-12-20 | [`windows-50619292910`](../runs/windows-50619292910/summary.md) | `0cfdb2a2` | 22.83 MiB | sing-box: `sing-box version 1.15.0-beta.2-reF1nd` | windows | yes |
 | 2026-12-20 | [`windows-50614896292`](../runs/windows-50614896292/summary.md) | `0cfdb2a2` | 22.97 MiB | sing-box: `sing-box version 1.15.0-beta.2-reF1nd` | windows | yes |
 | 2026-12-20 | [`windows-50614891584`](../runs/windows-50614891584/summary.md) | `0cfdb2a2` | 22.97 MiB | sing-box: `sing-box version 1.15.0-beta.2-reF1nd` | windows | yes |
 | 2026-12-20 | [`windows-50603943254`](../runs/windows-50603943254/summary.md) | `0cfdb2a2` | 22.97 MiB | sing-box: `sing-box version 1.15.0-beta.2-reF1nd` | windows | yes |
@@ -134,4 +136,3 @@
 | 2026-12-20 | [`windows-49166873771`](../runs/windows-49166873771/summary.md) | `0cfdb2a2` | 13.46 MiB | sing-box: `sing-box version 1.14.9` | windows | yes |
 | 2026-12-20 | [`windows-49165001541`](../runs/windows-49165001541/summary.md) | `0cfdb2a2` | 13.45 MiB | sing-box: `sing-box version 1.14.9` | windows | yes |
 | 2026-12-20 | [`windows-49161978875`](../runs/windows-49161978875/summary.md) | `0cfdb2a2` | 13.44 MiB | sing-box: `sing-box version 1.14.9` | windows | yes |
-| - | [`windows-50619292910`](../runs/windows-50619292910/summary.md) | `-` | 22.83 MiB | sing-box: `sing-box version 1.15.0-beta.2-reF1nd` | windows | yes |
