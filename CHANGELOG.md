@@ -6,6 +6,27 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 Entries live in [changes/](changes/) until release.
 
+## [0.1.0-beta.20] - 2026-12-20
+
+### Added
+
+- Support `tun.auto_redirect` on Linux (`nftables`) and Android (`iptables`), including direct UDP port 53 redirect to the local DNS engine and fail-closed cleanup guards.
+- Add `GuardedPlainTcp` and `relay_tcp_splice_tracked` so tracked direct TCP connections keep kernel `splice(2)` acceleration while preserving Clash `/connections` byte counters and lifetime.
+- Add `PacketTransport::try_send_packet` for zero-spawn direct UDP forwarding in TUN inbound.
+- Support `SnellHandler::dial_over` and register Snell's `tunneled_tcp` handler so Snell v3–v6 works over `detour` / ShadowTLS v3.
+- Add ShadowTLS v3 multi-protocol E2E combos (`ss2022`, `snell-v6`, `vless-plain`, `vmess`, `trojan`) and matching `bench-server.yml` summary table columns.
+
+### Changed
+
+- Remove `fakeip` support across the workspace (`honk-dns/src/fakeip.rs`, config schema, DNS routing action, `/cache/fakeip/flush`, `handle_l3_icmp`, and `CacheDb` runtime methods; legacy SQLite v5 table DDL is retained for smooth upgrades).
+- Split `honk-config/src/config.rs` (`validate.rs`, `decode.rs`) and `honk-outbound/src/proxy/anytls/mod.rs` (`stream.rs`).
+- Box `relay_vless_plain_then_fast` handoff future in `honk-inbound` to shrink every non-VLESS TCP inbound task by `20 KiB` (1,000-conn `tproxy` `pss_anon` down `46.5%`, Peak HWM `59.87` → `43.46 MiB`).
+- Bump `RELAY_BUF_SIZE` to `288 KiB` so a full 4-chunk SS-2022 burst fits in one `poll_read` (flipping `ss-2022` vs `concord` from `-13.6%` to `+50.9%`).
+- Add AnyTLS `SessionLocalBudget` (`256 KiB` local credit chunking with cross-session reclaim), 8-slot demux cache, `dispatch_payload_with_tx` lock reduction, and `was_empty` writer wakeups.
+- Avoid wasted full software TCP checksum on queued TUN egress (`Egress::can_send_in_place`) and break immediately on `WouldBlock` when progress was made in Windows TUN `poll_send_batch`.
+- Replace the Python UDP 64B echo client in `ci/stress-compare.py` with a compiled C `pthread` load generator (`gcc -O2 -pthread`) to remove GIL measurement ceilings.
+- Cut over configuration to unified `sing-box` JSON schema, port `honk-tun` / `honk-box`, split `honk-api` / `honk-clash-api` / `honk-native-api`, and consolidate history into clean milestone commits.
+
 ## [0.1.0-beta.19] - 2026-12-16
 
 ### Performance Highlights
