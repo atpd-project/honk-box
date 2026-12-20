@@ -81,7 +81,7 @@ fn trusttunnel_config_aliases_and_mutual_exclusion() {
 }
 
 #[tokio::test]
-async fn trusttunnel_phase1_rejects_quic_and_outbound_client_random_key() {
+async fn trusttunnel_phase2_h2_rejects_quic_until_h3_lands() {
     let handler = TrustTunnelHandler::new();
     let target: SocketAddr = "127.0.0.1:80".parse().unwrap();
 
@@ -102,32 +102,10 @@ async fn trusttunnel_phase1_rejects_quic_and_outbound_client_random_key() {
         .dial(quic_node, target, None, Duration::from_secs(2))
         .await
     {
-        Ok(_) => panic!("Phase 1 must reject quic: true"),
+        Ok(_) => panic!("QUIC outbound must fail closed until HTTP/3 lands"),
         Err(err) => err,
     };
-    assert!(err.to_string().contains("Phase 2"), "{err}");
-
-    let crak_json = r#"{
-        "outbounds": [{
-            "tag": "tt-crak",
-            "type": "trusttunnel",
-            "server": "127.0.0.1",
-            "server_port": 443,
-            "username": "alice",
-            "password": "secret",
-            "client-random-auth-key": "00112233445566778899aabbccddeeff"
-        }]
-    }"#;
-    let crak_cfg = Config::from_json_str(crak_json).expect("parse crak node");
-    let crak_node = crak_cfg.nodes().next().expect("crak node");
-    let err = match handler
-        .dial(crak_node, target, None, Duration::from_secs(2))
-        .await
-    {
-        Ok(_) => panic!("Phase 1 must reject outbound client_random_auth_key"),
-        Err(err) => err,
-    };
-    assert!(err.to_string().contains("Phase 2"), "{err}");
+    assert!(err.to_string().contains("QUIC"), "{err}");
 }
 
 struct ChildGuard(Child);

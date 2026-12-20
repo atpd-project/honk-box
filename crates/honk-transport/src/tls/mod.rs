@@ -220,6 +220,25 @@ impl TlsConnector {
         }
     }
 
+    /// TLS client handshake rewriting `ClientHello.random` (`msg[6..38]`) in
+    /// place via the patched BoringSSL `SSL_set_client_hello_fixup_cb` hook.
+    pub async fn connect_with_client_random<S>(
+        &self,
+        domain: &str,
+        stream: S,
+        client_random: [u8; 32],
+    ) -> anyhow::Result<TlsStream<S>>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        let (cfg, _has_ech) = self.connect_configuration(domain).await?;
+        install_client_random_fixup(&cfg, client_random)?;
+        let stream = fragment::FragmentStream::new(stream, self.fragment_policy());
+        tokio_boring::connect(cfg, domain, stream)
+            .await
+            .map_err(|e| anyhow::anyhow!("TLS handshake with {domain} failed: {e}"))
+    }
+
     /// Client TLS handshake over `ObservedTcp` that promotes negotiated TLS 1.3
     /// streams to the zero-BIO [`FastTlsStream::Record13`] record layer.
     pub async fn connect_fast(
@@ -362,6 +381,64 @@ pub fn validate_connector_config_with_ech_reader(
                 node.name
             );
         }
+    }
+    Ok(())
+}
+
+fn client_random_ex_index() -> std::ffi::c_int {
+    static IDX: std::sync::OnceLock<std::ffi::c_int> = std::sync::OnceLock::new();
+    *IDX.get_or_init(|| unsafe {
+        boring_sys::SSL_get_ex_new_index(0, std::ptr::null_mut(), None, None, Some(free_cr_box))
+    })
+}
+
+unsafe extern "C" fn free_cr_box(
+    _parent: *mut std::ffi::c_void,
+    ptr: *mut std::ffi::c_void,
+    _ad: *mut boring_sys::CRYPTO_EX_DATA,
+    _idx: std::ffi::c_int,
+    _argl: std::ffi::c_long,
+    _argp: *mut std::ffi::c_void,
+) {
+    if !ptr.is_null() {
+        unsafe { drop(Box::from_raw(ptr.cast::<[u8; 32]>())) };
+    }
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+extern "C" fn client_random_fixup_cb(
+    ssl: *mut boring_sys::SSL,
+    msg: *mut u8,
+    msg_len: usize,
+) -> std::ffi::c_int {
+    unsafe {
+        let ptr = boring_sys::SSL_get_ex_data(ssl, client_random_ex_index()).cast::<[u8; 32]>();
+        if ptr.is_null() || msg.is_null() || msg_len < 38 {
+            return 0;
+        }
+        let msg = std::slice::from_raw_parts_mut(msg, msg_len);
+        if msg[0] != 1 {
+            return 0;
+        }
+        msg[6..38].copy_from_slice(&*ptr);
+        1
+    }
+}
+
+fn install_client_random_fixup(
+    ssl: &boring::ssl::SslRef,
+    client_random: [u8; 32],
+) -> anyhow::Result<()> {
+    let boxed = Box::into_raw(Box::new(client_random));
+    let ok = unsafe {
+        boring_sys::SSL_set_ex_data(ssl.as_ptr(), client_random_ex_index(), boxed.cast())
+    };
+    if ok != 1 {
+        unsafe { drop(Box::from_raw(boxed)) };
+        anyhow::bail!("SSL_set_ex_data failed for client_random_auth_key");
+    }
+    unsafe {
+        boring_sys::SSL_set_client_hello_fixup_cb(ssl.as_ptr(), Some(client_random_fixup_cb));
     }
     Ok(())
 }

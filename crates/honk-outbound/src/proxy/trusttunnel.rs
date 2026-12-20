@@ -87,11 +87,6 @@ fn ensure_phase2_h2_supported(config: &TrustTunnelConfig) -> anyhow::Result<()> 
     if config.quic {
         anyhow::bail!("TrustTunnel HTTP/3 (QUIC) outbound is not implemented yet");
     }
-    if config.client_random_auth_key.is_some() {
-        anyhow::bail!(
-            "TrustTunnel outbound client_random_auth_key injection is not implemented yet"
-        );
-    }
     Ok(())
 }
 
@@ -148,9 +143,29 @@ where
     }
     let connector = honk_transport::tls::build_connector(&tls_node)?;
     let sni = tls_node.tls_server_name();
+    let client_random = match node
+        .trust_tunnel()
+        .and_then(|tt| tt.client_random_auth_key.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(hex) => Some(
+            honk_proto_trusttunnel::ClientRandomAuthKey::from_hex(hex)
+                .map_err(|err| anyhow::anyhow!("invalid client_random_auth_key: {err}"))?
+                .generate_client_random(&sni),
+        ),
+        None => None,
+    };
 
     let tls_stream = tokio::time::timeout(connect_timeout, async {
-        connector.connect(&sni, carrier).await
+        match client_random {
+            Some(random) => {
+                connector
+                    .connect_with_client_random(&sni, carrier, random)
+                    .await
+            }
+            None => connector.connect(&sni, carrier).await,
+        }
     })
     .await
     .map_err(|_| anyhow::anyhow!("TrustTunnel TLS handshake timed out"))?
