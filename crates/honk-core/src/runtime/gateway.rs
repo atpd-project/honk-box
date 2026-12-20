@@ -336,7 +336,6 @@ async fn prepare_control_plane_inputs(
             .with_cache_enabled(config.dns.cache.enabled)
             .with_cache_ttl(config.dns.cache.ttl.min(u64::from(u32::MAX)) as u32)
             .with_stale_reply_ttl(config.dns.cache.stale_reply_ttl)
-            .with_fakeip_config(config.dns.fakeip(), None)
             .with_policy_id(dns_policy)
             .with_hosts_snapshot(hosts_snapshot)
             .with_node_hosts(honk_dns::node_host::index(&config)),

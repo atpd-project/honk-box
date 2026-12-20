@@ -265,11 +265,6 @@ pub trait InboundRouter: Send + Sync + 'static {
         target: &TargetAddr,
     ) -> io::Result<Arc<dyn PacketTransport>>;
 
-    /// Optionally reply directly to L3 ICMP/ICMPv6 Echo packets (e.g. FakeIP ping).
-    fn handle_l3_icmp(&self, _packet: &[u8]) -> Option<Vec<u8>> {
-        None
-    }
-
     /// Whether [`handle_udp_dns`](Self::handle_udp_dns) is wired to a live DNS resolver.
     fn supports_udp_dns(&self) -> bool {
         false

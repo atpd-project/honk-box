@@ -74,7 +74,7 @@ mod plan {
             RequestPlan::Exchange(scope @ RequestScope::Upstream(upstream)) => {
                 Ok((upstream.clone(), scope))
             }
-            RequestPlan::Reject | RequestPlan::FakeIp => Err(DnsForwardError::RejectedPlanEscaped),
+            RequestPlan::Reject => Err(DnsForwardError::RejectedPlanEscaped),
         }
     }
 
@@ -250,9 +250,6 @@ pub async fn resolve_with_owner(
             mode,
             OutcomeStatus::Rejected,
         );
-    }
-    if matches!(prepared.plan(), RequestPlan::FakeIp) {
-        return forwarder.resolve_fakeip_outcome(engine, &prepared, raw_query, mode);
     }
 
     let (logical_upstream, request_scope) = request_exchange(&prepared)?;

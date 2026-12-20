@@ -58,21 +58,6 @@ struct PendingWrite {
 /// `(key, expire_at_unix, entry)`.
 pub type DnsRow = (String, u64, Vec<u8>);
 
-/// Persisted FakeIP pool ranges and allocation cursors (`fakeip_meta`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FakeIpMetaRow {
-    pub inet4_range: String,
-    pub inet6_range: String,
-    pub inet4_current: String,
-    pub inet6_current: String,
-}
-
-/// `(ip, domain, is_v6)` loaded from `fakeip_entry`.
-pub type FakeIpEntryRow = (String, String, bool);
-
-/// Snapshot loaded from `fakeip_meta` and `fakeip_entry`.
-pub type LoadedFakeIpState = (Option<FakeIpMetaRow>, Vec<FakeIpEntryRow>);
-
 /// Persisted remote rule-set payload and HTTP cache metadata (`rule_set_cache`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleSetCacheRow {
@@ -113,17 +98,6 @@ enum Write {
     Dns(Vec<DnsRow>, mpsc::Sender<Result<DnsWrite, DnsWriteError>>),
     Maintain(Maintenance, mpsc::Sender<Result<(), CacheDbError>>),
     FlushDns(mpsc::Sender<Result<(), CacheDbError>>),
-    SaveFakeIp {
-        meta: FakeIpMetaRow,
-        ip: String,
-        domain: String,
-        is_v6: bool,
-        updated_at: u64,
-    },
-    ResetFakeIp(
-        Option<FakeIpMetaRow>,
-        mpsc::Sender<Result<(), CacheDbError>>,
-    ),
     DeleteDns(Vec<String>, mpsc::Sender<Result<(), CacheDbError>>),
     SaveRuleSetCache(RuleSetCacheRow, mpsc::Sender<Result<(), CacheDbError>>),
     TouchRuleSetCache {
@@ -421,67 +395,6 @@ fn run_writer(mut writer: Writer, receiver: mpsc::Receiver<Write>) {
                     .map(|_| ())
                     .map_err(CacheDbError::from);
                 let _ = ack.send(result);
-            }
-            Write::SaveFakeIp {
-                meta,
-                ip,
-                domain,
-                is_v6,
-                updated_at,
-            } => {
-                let res = (|| -> rusqlite::Result<()> {
-                    let tx = writer.connection.transaction()?;
-                    tx.execute(
-                        "INSERT INTO fakeip_meta (id, inet4_range, inet6_range, inet4_current, inet6_current)
-                         VALUES (1, ?1, ?2, ?3, ?4)
-                         ON CONFLICT(id) DO UPDATE SET
-                           inet4_range = excluded.inet4_range,
-                           inet6_range = excluded.inet6_range,
-                           inet4_current = excluded.inet4_current,
-                           inet6_current = excluded.inet6_current",
-                        params![
-                            meta.inet4_range,
-                            meta.inet6_range,
-                            meta.inet4_current,
-                            meta.inet6_current
-                        ],
-                    )?;
-                    tx.execute(
-                        "DELETE FROM fakeip_entry WHERE domain = ?1 AND is_v6 = ?2",
-                        params![domain, i64::from(is_v6)],
-                    )?;
-                    tx.execute(
-                        "INSERT OR REPLACE INTO fakeip_entry (ip, domain, is_v6, updated_at)
-                         VALUES (?1, ?2, ?3, ?4)",
-                        params![ip, domain, i64::from(is_v6), unix(updated_at)],
-                    )?;
-                    tx.commit()
-                })();
-                if let Err(error) = res {
-                    tracing::warn!(error = %CacheDbError::from(error), "fakeip state save failed");
-                }
-            }
-            Write::ResetFakeIp(meta, ack) => {
-                let res = (|| -> rusqlite::Result<()> {
-                    let tx = writer.connection.transaction()?;
-                    tx.execute("DELETE FROM fakeip_entry", [])?;
-                    tx.execute("DELETE FROM fakeip_meta", [])?;
-                    if let Some(meta) = meta {
-                        tx.execute(
-                            "INSERT INTO fakeip_meta (id, inet4_range, inet6_range, inet4_current, inet6_current)
-                             VALUES (1, ?1, ?2, ?3, ?4)",
-                            params![
-                                meta.inet4_range,
-                                meta.inet6_range,
-                                meta.inet4_current,
-                                meta.inet6_current
-                            ],
-                        )?;
-                    }
-                    tx.commit()
-                })()
-                .map_err(CacheDbError::from);
-                let _ = ack.send(res);
             }
             Write::DeleteDns(keys, ack) => {
                 let result = (|| -> rusqlite::Result<()> {
@@ -848,59 +761,6 @@ impl CacheDb {
         self.request(Write::FlushDns)
     }
 
-    pub fn load_fakeip(&self) -> Result<LoadedFakeIpState, CacheDbError> {
-        use rusqlite::OptionalExtension as _;
-        let conn = self.conn.lock().map_err(|_| CacheDbError::Closed)?;
-        let meta = conn
-            .query_row(
-                "SELECT inet4_range, inet6_range, inet4_current, inet6_current FROM fakeip_meta WHERE id = 1",
-                [],
-                |row| {
-                    Ok(FakeIpMetaRow {
-                        inet4_range: row.get(0)?,
-                        inet6_range: row.get(1)?,
-                        inet4_current: row.get(2)?,
-                        inet6_current: row.get(3)?,
-                    })
-                },
-            )
-            .optional()?;
-        let mut stmt = conn.prepare("SELECT ip, domain, is_v6 FROM fakeip_entry")?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? != 0))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok((meta, rows))
-    }
-
-    pub fn save_fakeip_mapping(
-        &self,
-        meta: FakeIpMetaRow,
-        ip: String,
-        domain: String,
-        is_v6: bool,
-        updated_at: u64,
-    ) {
-        if let Err(error) = self.writer.try_send(Write::SaveFakeIp {
-            meta,
-            ip,
-            domain,
-            is_v6,
-            updated_at,
-        }) {
-            tracing::debug!(%error, "fakeip cache write dropped");
-        }
-    }
-
-    pub fn reset_fakeip_with_meta(&self, meta: FakeIpMetaRow) -> Result<(), CacheDbError> {
-        self.request(|ack| Write::ResetFakeIp(Some(meta), ack))
-    }
-
-    pub fn flush_fakeip(&self) -> Result<(), CacheDbError> {
-        self.request(|ack| Write::ResetFakeIp(None, ack))
-    }
-
     /// Load a cached remote rule-set row by `tag`.
     pub fn load_rule_set_cache(&self, tag: &str) -> Result<Option<RuleSetCacheRow>, CacheDbError> {
         use rusqlite::OptionalExtension as _;
@@ -940,69 +800,6 @@ impl CacheDb {
 }
 
 impl honk_adapter::DnsCacheStore for CacheDb {
-    fn load_fakeip(
-        &self,
-    ) -> Result<
-        (
-            Option<honk_adapter::FakeIpMetaRow>,
-            Vec<honk_adapter::FakeIpMappingRow>,
-        ),
-        honk_adapter::CacheStoreError,
-    > {
-        let (meta, entries) = CacheDb::load_fakeip(self)
-            .map_err(|err| honk_adapter::CacheStoreError(err.to_string()))?;
-        let meta = meta.map(|m| honk_adapter::FakeIpMetaRow {
-            inet4_range: m.inet4_range,
-            inet6_range: m.inet6_range,
-            inet4_current: m.inet4_current,
-            inet6_current: m.inet6_current,
-        });
-        Ok((meta, entries))
-    }
-
-    fn save_fakeip_mapping(
-        &self,
-        meta: honk_adapter::FakeIpMetaRow,
-        ip: String,
-        domain: String,
-        is_v6: bool,
-        updated_unix: u64,
-    ) {
-        CacheDb::save_fakeip_mapping(
-            self,
-            FakeIpMetaRow {
-                inet4_range: meta.inet4_range,
-                inet6_range: meta.inet6_range,
-                inet4_current: meta.inet4_current,
-                inet6_current: meta.inet6_current,
-            },
-            ip,
-            domain,
-            is_v6,
-            updated_unix,
-        );
-    }
-
-    fn flush_fakeip(&self) -> Result<(), honk_adapter::CacheStoreError> {
-        CacheDb::flush_fakeip(self).map_err(|err| honk_adapter::CacheStoreError(err.to_string()))
-    }
-
-    fn reset_fakeip_with_meta(
-        &self,
-        meta: honk_adapter::FakeIpMetaRow,
-    ) -> Result<(), honk_adapter::CacheStoreError> {
-        CacheDb::reset_fakeip_with_meta(
-            self,
-            FakeIpMetaRow {
-                inet4_range: meta.inet4_range,
-                inet6_range: meta.inet6_range,
-                inet4_current: meta.inet4_current,
-                inet6_current: meta.inet6_current,
-            },
-        )
-        .map_err(|err| honk_adapter::CacheStoreError(err.to_string()))
-    }
-
     fn for_each_dns(
         &self,
         visitor: &mut dyn FnMut(&str, &[u8]),

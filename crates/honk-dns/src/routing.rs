@@ -350,7 +350,7 @@ mod config {
 
     pub(super) fn request_upstream(action: &DnsRequestAction) -> Option<&str> {
         match action {
-            DnsRequestAction::Reject | DnsRequestAction::AsIs | DnsRequestAction::FakeIp => None,
+            DnsRequestAction::Reject | DnsRequestAction::AsIs => None,
             DnsRequestAction::Upstream(name) => Some(name),
         }
     }
@@ -586,7 +586,6 @@ use honk_router::SharedMatchers;
 pub enum DnsRequestDecision {
     Reject,
     AsIs,
-    FakeIp,
     Upstream(String),
 }
 
@@ -924,7 +923,6 @@ fn map_request_action(action: &DnsRequestAction) -> DnsRequestDecision {
     match action {
         DnsRequestAction::Reject => DnsRequestDecision::Reject,
         DnsRequestAction::AsIs => DnsRequestDecision::AsIs,
-        DnsRequestAction::FakeIp => DnsRequestDecision::FakeIp,
         DnsRequestAction::Upstream(name) => DnsRequestDecision::Upstream(name.clone()),
     }
 }
@@ -951,10 +949,6 @@ fn request_action_name(action: &DnsRequestAction, fallback: bool) -> &str {
             debug!(action = "asis", fallback, "DNS request route selected");
             "asis"
         }
-        DnsRequestAction::FakeIp => {
-            debug!(action = "fakeip", fallback, "DNS request route selected");
-            "fakeip"
-        }
     }
 }
 
@@ -962,7 +956,6 @@ fn request_evidence(action: &DnsRequestAction) -> (&'static str, Option<&str>) {
     match action {
         DnsRequestAction::Reject => ("reject", None),
         DnsRequestAction::AsIs => ("asis", None),
-        DnsRequestAction::FakeIp => ("fakeip", None),
         DnsRequestAction::Upstream(name) => ("upstream", Some(name)),
     }
 }

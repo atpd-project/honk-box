@@ -225,7 +225,6 @@ pub fn router(state: Arc<ClashState>) -> Router {
         .route("/stats", get(stats::get_outbound_stats))
         .route("/logs", get(streams::get_logs))
         .route("/dns/query", get(dns_providers::get_dns_query))
-        .route("/cache/fakeip/flush", post(dns_providers::flush_fakeip))
         .route("/cache/dns/flush", post(dns_providers::flush_dns))
         .route(
             "/providers/proxies",

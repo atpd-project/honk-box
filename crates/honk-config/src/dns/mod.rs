@@ -20,7 +20,7 @@ pub use routing::{
     parse_qtype_token,
 };
 pub use server::{
-    DhcpDnsServer, DnsFakeIpConfig, DnsServer, DnsServerTlsConfig, DohDnsServer, GroupDnsServer,
+    DhcpDnsServer, DnsServer, DnsServerTlsConfig, DohDnsServer, GroupDnsServer,
     HostsDnsPredefinedValue, HostsDnsServer, LocalDnsServer, MdnsDnsServer, PlainDnsServer,
     RcodeDnsServer, ResolvedDnsServer, TailscaleDnsServer, TlsDnsServer,
 };
@@ -28,7 +28,6 @@ pub(crate) use upstream::MANAGED_DOH_HEADERS;
 pub use upstream::{DnsUpstream, DohMethod};
 
 use routing::default_dns_request_fallback;
-use server::deserialize_dns_servers;
 
 /// A canonical network plus the information needed for an admission warning.
 pub struct DecodedNetwork {
@@ -155,11 +154,8 @@ pub struct DnsConfig {
     /// Generation-pinned result of automatic inference; never serialized.
     #[serde(skip)]
     pub resolved_client_subnet: Option<Ipv4Net>,
-    /// Typed DNS servers (`sing-box` 1.12+ `dns.servers[]`), including optional `fakeip`.
-    #[serde(
-        default = "default_dns_servers",
-        deserialize_with = "deserialize_dns_servers"
-    )]
+    /// Typed DNS servers (`sing-box` 1.12+ `dns.servers[]`).
+    #[serde(default = "default_dns_servers")]
     pub servers: Vec<DnsServer>,
     #[serde(flatten)]
     pub routing: DnsRouting,
@@ -195,24 +191,11 @@ pub(super) fn is_false(v: &bool) -> bool {
     !*v
 }
 
-fn bind_fakeip_action(action: &mut DnsRequestAction, fakeip_tag: Option<&str>) {
-    if let DnsRequestAction::Upstream(name) = action
-        && fakeip_tag.is_some_and(|tag| tag == name)
-    {
-        *action = DnsRequestAction::FakeIp;
-    }
-}
-
 impl DnsConfig {
     /// Normalize cross-field `sing-box` DNS semantics after deserialization:
-    /// - Bind rule/final references to the configured `fakeip` server tag into `DnsRequestAction::FakeIp`.
-    /// - Default an omitted `final` action to the first declared upstream (or `FakeIp`, or `"default"`).
+    /// - Default an omitted `final` action to the first declared upstream (or `"default"`).
     /// - Mirror `disable_cache` and `cache_capacity` onto `self.cache`.
     pub fn normalize(&mut self) {
-        let fakeip_tag = self.fakeip().map(|f| f.tag.clone());
-        for rule in &mut self.routing.request.rules {
-            bind_fakeip_action(&mut rule.action, fakeip_tag.as_deref());
-        }
         if matches!(
             &self.routing.request.fallback,
             DnsRequestAction::Upstream(name) if name.is_empty()
@@ -222,15 +205,8 @@ impl DnsConfig {
                 .iter()
                 .find_map(DnsServer::to_upstream)
                 .map(|u| DnsRequestAction::Upstream(u.name))
-                .unwrap_or_else(|| {
-                    if fakeip_tag.is_some() {
-                        DnsRequestAction::FakeIp
-                    } else {
-                        default_dns_request_fallback()
-                    }
-                });
+                .unwrap_or_else(default_dns_request_fallback);
         }
-        bind_fakeip_action(&mut self.routing.request.fallback, fakeip_tag.as_deref());
         if self.disable_cache {
             self.cache.enabled = false;
         }
@@ -252,39 +228,19 @@ impl DnsConfig {
 
     /// Return whether any non-synthetic DNS upstream server is configured.
     pub fn has_upstreams(&self) -> bool {
-        self.servers.iter().any(|s| {
-            !matches!(
-                s,
-                DnsServer::Rcode(_) | DnsServer::FakeIp(_) | DnsServer::Hosts(_)
-            )
-        })
+        self.servers
+            .iter()
+            .any(|s| !matches!(s, DnsServer::Rcode(_) | DnsServer::Hosts(_)))
     }
 
-    /// Return the configured FakeIP server, if any.
-    pub fn fakeip(&self) -> Option<&DnsFakeIpConfig> {
-        self.servers.iter().find_map(DnsServer::as_fakeip)
-    }
-
-    /// Replace all non-FakeIP DNS servers with the given upstreams while preserving any FakeIP server.
+    /// Replace all DNS servers with the given upstreams.
     pub fn set_upstreams(&mut self, upstreams: impl IntoIterator<Item = DnsUpstream>) {
-        let fakeip = self.fakeip().cloned();
         self.servers = upstreams.into_iter().map(DnsServer::from).collect();
-        if let Some(fp) = fakeip {
-            self.servers.push(DnsServer::FakeIp(fp));
-        }
     }
 
     /// Append a DNS upstream server.
     pub fn push_upstream(&mut self, upstream: DnsUpstream) {
         self.servers.push(DnsServer::from(upstream));
-    }
-
-    /// Set or clear the FakeIP server configuration.
-    pub fn set_fakeip(&mut self, fakeip: Option<DnsFakeIpConfig>) {
-        self.servers.retain(|s| !matches!(s, DnsServer::FakeIp(_)));
-        if let Some(fp) = fakeip {
-            self.servers.push(DnsServer::FakeIp(fp));
-        }
     }
 
     /// Return the configured standalone endpoint, or `None` when disabled.

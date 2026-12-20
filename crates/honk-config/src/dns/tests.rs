@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
-use ipnet::{Ipv4Net, Ipv6Net};
-
 use super::*;
 use crate::types::DnsProtocol;
 
@@ -287,51 +285,6 @@ fn dns_server_typed_and_reject_unknown_fields() {
         r#"{"servers":[{"tag":"u","type":"udp","server":"1.1.1.1","tls":{"server_name":"a"}}]}"#,
         r#"{"servers":[{"tag":"t","type":"tls","server":"1.1.1.1","path":"/dns-query"}]}"#,
         r#"{"servers":[{"tag":"ts","type":"tailscale","server":"ts0","server_port":53}]}"#,
-    ] {
-        assert!(
-            serde_json::from_str::<DnsConfig>(bad).is_err(),
-            "expected rejection for {bad}"
-        );
-    }
-}
-
-#[test]
-fn fakeip_server_and_rule_roundtrip_and_validation() {
-    let json = r#"{
-        "servers": [
-            {"tag": "cf", "type": "udp", "server": "1.1.1.1"},
-            {"tag": "fp", "type": "fakeip", "inet4_range": "198.18.0.0/15", "inet6_range": "fc00::/18"}
-        ],
-        "rules": [
-            {"domain_suffix": [".example"], "server": "fp"}
-        ],
-        "final": "cf"
-    }"#;
-    let mut cfg: DnsConfig = serde_json::from_str(json).expect("parse fakeip dns config");
-    cfg.normalize();
-    let fp = cfg.fakeip().expect("fakeip config present");
-    assert_eq!(fp.tag, "fp");
-    assert_eq!(
-        fp.inet4_range,
-        Some("198.18.0.0/15".parse::<Ipv4Net>().unwrap())
-    );
-    assert_eq!(
-        fp.inet6_range,
-        Some("fc00::/18".parse::<Ipv6Net>().unwrap())
-    );
-    assert_eq!(
-        cfg.routing.request.rules[0].action,
-        DnsRequestAction::FakeIp
-    );
-
-    let mut rt: DnsConfig = serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
-    rt.normalize();
-    assert_eq!(rt, cfg);
-
-    for bad in [
-        r#"{"servers":[{"tag":"fp","type":"fakeip"}]}"#,
-        r#"{"servers":[{"tag":"fp","type":"fakeip","inet4_range":"198.18.0.1/32"}]}"#,
-        r#"{"servers":[{"tag":"a","type":"fakeip","inet4_range":"198.18.0.0/15"},{"tag":"b","type":"fakeip","inet6_range":"fc00::/18"}]}"#,
     ] {
         assert!(
             serde_json::from_str::<DnsConfig>(bad).is_err(),

@@ -168,7 +168,6 @@ pub struct DnsForwarder {
     prefetch_tasks: Arc<prefetch::PrefetchTasks>,
     #[cfg(feature = "native-api")]
     configured_upstreams: Arc<[String]>,
-    fakeip: Arc<parking_lot::RwLock<Option<Arc<super::fakeip::FakeIpStore>>>>,
 }
 
 impl DnsForwarder {
@@ -201,7 +200,6 @@ impl DnsForwarder {
             prefetch_tasks: prefetch::PrefetchTasks::new(),
             #[cfg(feature = "native-api")]
             configured_upstreams: Arc::from([]),
-            fakeip: Arc::new(parking_lot::RwLock::new(None)),
         }
     }
 
@@ -337,35 +335,6 @@ impl DnsForwarder {
         Arc::clone(&self.routing)
     }
 
-    pub fn with_fakeip_store(self, store: Option<Arc<super::fakeip::FakeIpStore>>) -> Self {
-        *self.fakeip.write() = store;
-        self
-    }
-
-    pub fn with_fakeip_config(
-        self,
-        config: Option<&honk_config::dns::DnsFakeIpConfig>,
-        cache_db: Option<Arc<dyn honk_adapter::DnsCacheStore>>,
-    ) -> Self {
-        let store = config.map(|cfg| super::fakeip::FakeIpStore::open(cfg.clone(), cache_db));
-        self.with_fakeip_store(store)
-    }
-
-    pub fn set_fakeip_store(&self, store: Option<Arc<super::fakeip::FakeIpStore>>) {
-        *self.fakeip.write() = store;
-    }
-
-    pub fn fakeip_store(&self) -> Option<Arc<super::fakeip::FakeIpStore>> {
-        self.fakeip.read().clone()
-    }
-
-    pub fn lookup_fakeip(&self, ip: std::net::IpAddr) -> Option<String> {
-        self.fakeip
-            .read()
-            .as_ref()
-            .and_then(|store| store.lookup_domain(ip))
-    }
-
     /// Cache identity for this forwarder's effective config and loaded artifacts.
     pub fn policy_id(&self) -> Option<PolicyId> {
         self.policy_id.clone()
@@ -431,7 +400,6 @@ impl DnsForwarder {
             prefetch_tasks: prefetch::PrefetchTasks::closed(),
             #[cfg(feature = "native-api")]
             configured_upstreams: Arc::clone(&self.configured_upstreams),
-            fakeip: Arc::clone(&self.fakeip),
         }
     }
 

@@ -222,7 +222,6 @@ fn sing_box_dns_and_route_1_12_fields_and_jsonc_round_trip() {
       "experimental": {
         "cache_file": {
           "enabled": true,
-          "store_fakeip": true,
           "store_rdrc": true,
           "rdrc_timeout": "7d",
         },
@@ -272,7 +271,6 @@ fn sing_box_dns_and_route_1_12_fields_and_jsonc_round_trip() {
         }
         other => panic!("unexpected default_domain_resolver: {other:?}"),
     }
-    assert!(config.experimental.cache_file.store_fakeip);
     assert!(config.experimental.cache_file.store_rdrc);
     assert_eq!(
         config.experimental.cache_file.rdrc_timeout.as_deref(),

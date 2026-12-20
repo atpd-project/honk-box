@@ -29,9 +29,7 @@ use crate::connection_tracker::ConnectionTracker;
 use crate::mode::{ModeState, SharedModeState};
 use crate::stats::StatsManager;
 use honk_dns::DnsResolver;
-use honk_dns::fakeip::FakeIpStore;
 use honk_provider::state::StateDb;
-use honk_provider::state::cache::CacheDb;
 
 /// Update the global WAN egress interface used by bypass-marked outbound sockets.
 pub use honk_transport::util::set_wan_device;
@@ -76,11 +74,7 @@ struct UserspaceState {
 }
 
 impl UserspaceState {
-    fn build(
-        cfg: &Config,
-        alive: &Arc<AliveDialerSet>,
-        fakeip: &Option<Arc<FakeIpStore>>,
-    ) -> anyhow::Result<Self> {
+    fn build(cfg: &Config, alive: &Arc<AliveDialerSet>) -> anyhow::Result<Self> {
         let mut cfg_nodes = cfg.nodes_vec();
         let _ = honk_config::node::bind_node_collection(&mut cfg_nodes)?;
         let mut cfg_groups = cfg.groups_vec();
@@ -166,16 +160,9 @@ impl UserspaceState {
         let runtimes = Arc::new(OutboundRuntimeRegistry::build(&cfg_nodes)?);
         groups.bind_transport_quality(&runtimes);
 
-        let dns_resolver = if cfg.dns.has_upstreams() || cfg.dns.fakeip().is_some() {
+        let dns_resolver = if cfg.dns.has_upstreams() {
             match DnsResolver::new(&cfg.dns) {
-                Ok(resolver) => {
-                    if let Some(store) = fakeip {
-                        resolver
-                            .forwarder()
-                            .set_fakeip_store(Some(Arc::clone(store)));
-                    }
-                    Some(Arc::new(resolver))
-                }
+                Ok(resolver) => Some(Arc::new(resolver)),
                 Err(err) => {
                     tracing::warn!(error = %err, "failed to initialize cross-platform DnsResolver; falling back to OS DNS");
                     None
@@ -203,7 +190,7 @@ impl UserspaceState {
 }
 
 /// Unified cross-platform userspace router (`honk-router` + `GroupManager` +
-/// `OutboundRuntimeRegistry` + `EndpointManager` + `FakeIpStore` + `DnsResolver` +
+/// `OutboundRuntimeRegistry` + `EndpointManager` + `DnsResolver` +
 /// `AliveDialerSet` + `SharedModeState`).
 pub struct UserspaceRouter {
     state: parking_lot::RwLock<Arc<UserspaceState>>,
@@ -213,7 +200,6 @@ pub struct UserspaceRouter {
     process_lookup: Option<ProcessLookupFn>,
     registry: Arc<ProxyRegistry>,
     state_db: Option<Arc<StateDb>>,
-    fakeip: Option<Arc<FakeIpStore>>,
     mode: SharedModeState,
     tracker: Arc<ConnectionTracker>,
     stats: Arc<StatsManager>,
@@ -237,22 +223,7 @@ impl UserspaceRouter {
                 }
             }
         });
-        let cache_db = state_db
-            .as_ref()
-            .and_then(|db| match CacheDb::open(Arc::clone(db)) {
-                Ok(cache) => Some(Arc::new(cache)),
-                Err(err) => {
-                    tracing::warn!(error = %err, "failed to open cross-platform CacheDb");
-                    None
-                }
-            });
-        let fakeip = cfg.dns.fakeip().map(|fakeip_cfg| {
-            FakeIpStore::open(
-                fakeip_cfg.clone(),
-                cache_db.map(|db| db as Arc<dyn honk_adapter::DnsCacheStore>),
-            )
-        });
-        let initial_state = Arc::new(UserspaceState::build(cfg, &alive, &fakeip)?);
+        let initial_state = Arc::new(UserspaceState::build(cfg, &alive)?);
         let default_mode = cfg.experimental.clash_api.default_mode.as_str();
         let default_global = cfg.routing.default_outbound.as_str();
         let mode = Arc::new(parking_lot::RwLock::new(ModeState::new(
@@ -267,7 +238,6 @@ impl UserspaceRouter {
             process_lookup,
             registry,
             state_db,
-            fakeip,
             mode,
             tracker: Arc::new(ConnectionTracker::new()),
             stats: Arc::new(StatsManager::new()),
@@ -283,7 +253,7 @@ impl UserspaceRouter {
     /// Fail-closed: if building the new state fails, the active configuration remains
     /// intact and the error is returned to the caller.
     pub fn reload(&self, cfg: &Config) -> anyhow::Result<()> {
-        let new_state = UserspaceState::build(cfg, &self.alive, &self.fakeip)?;
+        let new_state = UserspaceState::build(cfg, &self.alive)?;
         let old_state = self.state();
         for group in &old_state.group_names {
             if let Some(choice) = old_state
@@ -336,10 +306,6 @@ impl UserspaceRouter {
         &self.stats
     }
 
-    pub fn fakeip_store(&self) -> Option<Arc<FakeIpStore>> {
-        self.fakeip.clone()
-    }
-
     pub fn state_db(&self) -> Option<Arc<StateDb>> {
         self.state_db.clone()
     }
@@ -382,14 +348,6 @@ impl UserspaceRouter {
             }
         }
         Ok(tokio::net::lookup_host((host, port)).await?.collect())
-    }
-
-    fn resolve_fakeip_target(&self, target: &TargetAddr) -> Option<TargetAddr> {
-        let TargetAddr::Ip(addr) = target else {
-            return None;
-        };
-        let domain = self.fakeip.as_ref()?.lookup_domain(addr.ip())?;
-        Some(TargetAddr::Domain(domain, addr.port()))
     }
 
     pub fn decide(
@@ -555,8 +513,7 @@ impl InboundRouter for UserspaceRouter {
         target: &TargetAddr,
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
         let state = self.state();
-        let fakeip_target = self.resolve_fakeip_target(target);
-        let effective_target = fakeip_target.as_ref().unwrap_or(target);
+        let effective_target = target;
         let pname = if state.needs_process_lookup
             && let Some(ref lookup) = self.process_lookup
         {
@@ -730,8 +687,7 @@ impl InboundRouter for UserspaceRouter {
         target: &TargetAddr,
     ) -> io::Result<Arc<dyn PacketTransport>> {
         let state = self.state();
-        let fakeip_target = self.resolve_fakeip_target(target);
-        let effective_target = fakeip_target.as_ref().unwrap_or(target);
+        let effective_target = target;
         let (resolved, domain_opt) = match effective_target {
             TargetAddr::Ip(addr) => (*addr, None),
             TargetAddr::Domain(host, port) => {
@@ -789,10 +745,6 @@ impl InboundRouter for UserspaceRouter {
             )
             .await
             .map_err(io::Error::other)
-    }
-
-    fn handle_l3_icmp(&self, packet: &[u8]) -> Option<Vec<u8>> {
-        self.fakeip.as_ref()?.build_icmp_echo_reply(packet)
     }
 }
 
@@ -862,29 +814,6 @@ mod tests {
             router.decide(Some("api.anthropic.com"), None, 443, src, "tcp", None),
             RouteDecision::Direct
         ));
-    }
-
-    #[test]
-    fn fakeip_store_resolves_target_cross_platform() {
-        let json = r#"{
-            "dns": {
-                "servers": [
-                    { "tag": "fakeip", "type": "fakeip", "inet4_range": "198.18.0.0/24" }
-                ]
-            },
-            "outbounds": [
-                { "tag": "direct", "type": "direct" }
-            ],
-            "route": { "final": "direct" }
-        }"#;
-        let cfg = Config::from_json_str(json).expect("parse json");
-        let router = UserspaceRouter::from_config(&cfg, None, None).expect("build router");
-        let store = router.fakeip_store().expect("fakeip enabled");
-        let ip = store.allocate("example.org", false).expect("allocate v4");
-        let resolved = router
-            .resolve_fakeip_target(&TargetAddr::Ip(SocketAddr::new(ip, 443)))
-            .expect("reverse lookup");
-        assert!(matches!(resolved, TargetAddr::Domain(d, 443) if d == "example.org"));
     }
 
     #[test]

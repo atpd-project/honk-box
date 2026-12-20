@@ -257,16 +257,10 @@ impl ControlPlaneHandle {
                     )
                 };
 
-                let fakeip_domain = self.dns_resolver.lookup_fakeip(original_dst.ip());
-                let is_fakeip = fakeip_domain.is_some();
-                let routing_dial_mode = if is_fakeip {
-                    DialMode::Domain
-                } else {
-                    dial_mode
-                };
+                let routing_dial_mode = dial_mode;
                 // Skip sniffing when the datapath already made a final decision.
                 // In ip mode we always dial by original_dst.
-                let mut skip_sniff = is_fakeip || matches!(dial_mode, DialMode::Ip);
+                let mut skip_sniff = matches!(dial_mode, DialMode::Ip);
                 if let Some(ref ho) = handoff {
                     let final_handoff = matches!(
                         ho.outbound,
@@ -300,18 +294,14 @@ impl ControlPlaneHandle {
                     debug!("SNI sniffed domain: {}", domain);
                 }
                 observation.tcp_sniffed(&sniff_result, handoff.as_ref());
-                let (domain, domain_verified, domain_verification) =
-                    if let Some(fake_domain) = fakeip_domain {
-                        (Some(fake_domain), true, "fakeip")
-                    } else {
-                        self.apply_domain_reality_check(
-                            dial_mode,
-                            sniffed_domain,
-                            original_dst.ip(),
-                            client_addr,
-                        )
-                        .await
-                    };
+                let (domain, domain_verified, domain_verification) = self
+                    .apply_domain_reality_check(
+                        dial_mode,
+                        sniffed_domain,
+                        original_dst.ip(),
+                        client_addr,
+                    )
+                    .await;
 
                 if !skip_sniff && let Some(ref ho) = handoff {
                     let cache_key = (original_dst, ho.outbound);
@@ -367,8 +357,7 @@ impl ControlPlaneHandle {
                 observation.mode_applied(&outbound_name);
 
                 // Seed current predicate facts so later flows need not repeat sniffing.
-                if !is_fakeip
-                    && let Some(domain) = &domain
+                if let Some(domain) = &domain
                     && Self::should_write_sniffed_domain_bitmap(
                         handoff.as_ref(),
                         reroute_by_sniffed_domain,

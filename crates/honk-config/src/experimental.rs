@@ -95,9 +95,6 @@ pub struct CacheFileConfig {
     /// Store DNS cache answers across restarts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub store_dns: bool,
-    /// Store FakeIP mappings across restarts (`sing-box` `store_fakeip`).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub store_fakeip: bool,
     /// Store rejected DNS response cache (`sing-box` `store_rdrc`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub store_rdrc: bool,
@@ -121,10 +118,6 @@ impl CacheFileConfig {
 
     pub fn stores_dns(&self) -> bool {
         self.enabled == Some(true) && self.store_dns
-    }
-
-    pub fn stores_fakeip(&self) -> bool {
-        self.enabled == Some(true) && self.store_fakeip
     }
 }
 

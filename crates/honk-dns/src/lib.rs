@@ -1,7 +1,7 @@
 #![recursion_limit = "256"]
 #![cfg_attr(not(unix), allow(dead_code))]
 
-//! Generation-pinned DNS forwarding, caching, routing, FakeIP, transports,
+//! Generation-pinned DNS forwarding, caching, routing, transports,
 //! DNS syslog auditing, and DNS/flow observation.
 
 pub mod digest {
@@ -56,7 +56,6 @@ pub mod cache;
 pub mod ecs;
 pub mod endpoint;
 pub mod engine;
-pub mod fakeip;
 pub mod forwarder;
 pub mod hosts;
 pub mod node_host;
@@ -191,8 +190,6 @@ pub(crate) mod test_support {
         query_only: std::sync::atomic::AtomicBool,
         max_dns_rows: Mutex<Option<usize>>,
         dns: Mutex<HashMap<String, (u64, Vec<u8>)>>,
-        fakeip_meta: Mutex<Option<honk_adapter::FakeIpMetaRow>>,
-        fakeip_entries: Mutex<HashMap<String, (String, bool)>>,
         clash_global: Mutex<Option<String>>,
     }
 
@@ -255,52 +252,6 @@ pub(crate) mod test_support {
     }
 
     impl honk_adapter::DnsCacheStore for MemoryDnsCacheStore {
-        fn load_fakeip(
-            &self,
-        ) -> Result<
-            (
-                Option<honk_adapter::FakeIpMetaRow>,
-                Vec<honk_adapter::FakeIpMappingRow>,
-            ),
-            honk_adapter::CacheStoreError,
-        > {
-            let meta = self.fakeip_meta.lock().clone();
-            let entries = self
-                .fakeip_entries
-                .lock()
-                .iter()
-                .map(|(ip, (domain, is_v6))| (ip.clone(), domain.clone(), *is_v6))
-                .collect();
-            Ok((meta, entries))
-        }
-
-        fn save_fakeip_mapping(
-            &self,
-            meta: honk_adapter::FakeIpMetaRow,
-            ip: String,
-            domain: String,
-            is_v6: bool,
-            _updated_unix: u64,
-        ) {
-            *self.fakeip_meta.lock() = Some(meta);
-            self.fakeip_entries.lock().insert(ip, (domain, is_v6));
-        }
-
-        fn flush_fakeip(&self) -> Result<(), honk_adapter::CacheStoreError> {
-            *self.fakeip_meta.lock() = None;
-            self.fakeip_entries.lock().clear();
-            Ok(())
-        }
-
-        fn reset_fakeip_with_meta(
-            &self,
-            meta: honk_adapter::FakeIpMetaRow,
-        ) -> Result<(), honk_adapter::CacheStoreError> {
-            *self.fakeip_meta.lock() = Some(meta);
-            self.fakeip_entries.lock().clear();
-            Ok(())
-        }
-
         fn for_each_dns(
             &self,
             visitor: &mut dyn FnMut(&str, &[u8]),

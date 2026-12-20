@@ -79,9 +79,6 @@ pub enum DnsRequestAction {
     Reject,
     /// Bypass routing, send directly to the connection's original destination.
     AsIs,
-    /// Answer locally with a persistent FakeIP from the configured pool.
-    #[serde(rename = "fakeip", alias = "fake_ip")]
-    FakeIp,
     /// Send to the named upstream.
     Upstream(String),
 }
@@ -94,8 +91,6 @@ impl DnsRequestAction {
             DnsRequestAction::Reject
         } else if trimmed.eq_ignore_ascii_case("asis") || trimmed.eq_ignore_ascii_case("as_is") {
             DnsRequestAction::AsIs
-        } else if trimmed.eq_ignore_ascii_case("fakeip") {
-            DnsRequestAction::FakeIp
         } else {
             DnsRequestAction::Upstream(trimmed.to_owned())
         }
@@ -328,7 +323,6 @@ impl Serialize for DnsRequestRule {
             match &self.action {
                 DnsRequestAction::Reject => map.serialize_entry("action", "reject")?,
                 DnsRequestAction::AsIs => map.serialize_entry("action", "as_is")?,
-                DnsRequestAction::FakeIp => map.serialize_entry("action", "fakeip")?,
                 DnsRequestAction::Upstream(s) => map.serialize_entry("server", s)?,
             }
         } else {
@@ -408,7 +402,6 @@ impl<'de> Deserialize<'de> for DnsRequestRule {
                         serde_json::Value::String(s) if s == "as_is" || s == "asis" => {
                             DnsRequestAction::AsIs
                         }
-                        serde_json::Value::String(s) if s == "fakeip" => DnsRequestAction::FakeIp,
                         other => serde_json::from_value::<DnsRequestAction>(other)
                             .map_err(|_| serde::de::Error::custom("unsupported DNS rule action"))?,
                     }
@@ -503,7 +496,6 @@ fn serialize_dns_final_action<S: serde::Serializer>(
     match action {
         DnsRequestAction::Reject => serializer.serialize_str("reject"),
         DnsRequestAction::AsIs => serializer.serialize_str("as_is"),
-        DnsRequestAction::FakeIp => serializer.serialize_str("fakeip"),
         DnsRequestAction::Upstream(s) => serializer.serialize_str(s),
     }
 }

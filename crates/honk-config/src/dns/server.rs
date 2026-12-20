@@ -1,113 +1,12 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
-use ipnet::{Ipv4Net, Ipv6Net};
 use serde::{Deserialize, Serialize};
 
 use super::is_false;
 use super::routing::StringOrVec;
 use super::upstream::{DnsUpstream, DohMethod};
 use crate::types::DnsProtocol;
-
-fn default_fakeip_tag() -> String {
-    "fakeip".to_owned()
-}
-
-fn deser_fakeip_tag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    let raw = Option::<String>::deserialize(d)?;
-    Ok(match raw {
-        Some(tag) if !tag.trim().is_empty() => tag,
-        _ => default_fakeip_tag(),
-    })
-}
-
-fn ser_opt_ipv4_net<S: serde::Serializer>(
-    val: &Option<Ipv4Net>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    match val {
-        Some(net) => serializer.serialize_some(&net.to_string()),
-        None => serializer.serialize_none(),
-    }
-}
-
-fn deser_opt_fakeip_ipv4_net<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<Ipv4Net>, D::Error> {
-    match Option::<String>::deserialize(d)? {
-        Some(raw) => {
-            let net = raw
-                .trim()
-                .parse::<Ipv4Net>()
-                .map_err(|_| serde::de::Error::custom("invalid fakeip inet4_range CIDR"))?
-                .trunc();
-            if net.prefix_len() > 30 {
-                return Err(serde::de::Error::custom(
-                    "fakeip inet4_range prefix length must be at most /30",
-                ));
-            }
-            Ok(Some(net))
-        }
-        None => Ok(None),
-    }
-}
-
-fn ser_opt_ipv6_net<S: serde::Serializer>(
-    val: &Option<Ipv6Net>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    match val {
-        Some(net) => serializer.serialize_some(&net.to_string()),
-        None => serializer.serialize_none(),
-    }
-}
-
-fn deser_opt_fakeip_ipv6_net<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<Ipv6Net>, D::Error> {
-    match Option::<String>::deserialize(d)? {
-        Some(raw) => {
-            let net = raw
-                .trim()
-                .parse::<Ipv6Net>()
-                .map_err(|_| serde::de::Error::custom("invalid fakeip inet6_range CIDR"))?
-                .trunc();
-            if net.prefix_len() > 126 {
-                return Err(serde::de::Error::custom(
-                    "fakeip inet6_range prefix length must be at most /126",
-                ));
-            }
-            Ok(Some(net))
-        }
-        None => Ok(None),
-    }
-}
-
-/// FakeIP virtual DNS server settings (`servers[]` entry with `"type": "fakeip"`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DnsFakeIpConfig {
-    #[serde(
-        default = "default_fakeip_tag",
-        deserialize_with = "deser_fakeip_tag",
-        skip_serializing_if = "String::is_empty"
-    )]
-    pub tag: String,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "ser_opt_ipv4_net",
-        deserialize_with = "deser_opt_fakeip_ipv4_net"
-    )]
-    pub inet4_range: Option<Ipv4Net>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "ser_opt_ipv6_net",
-        deserialize_with = "deser_opt_fakeip_ipv6_net"
-    )]
-    pub inet6_range: Option<Ipv6Net>,
-}
 
 /// TLS settings for a DNS server (`dns.servers[].tls`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,7 +218,6 @@ pub enum DnsServer {
     Mdns(MdnsDnsServer),
     Group(GroupDnsServer),
     Rcode(RcodeDnsServer),
-    FakeIp(DnsFakeIpConfig),
     Hosts(HostsDnsServer),
 }
 
@@ -347,29 +245,6 @@ fn deserialize_dns_server_headers<'de, D: serde::Deserializer<'de>>(
     Ok(headers)
 }
 
-pub(super) fn deserialize_dns_servers<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Vec<DnsServer>, D::Error> {
-    let servers = Vec::<DnsServer>::deserialize(d)?;
-    let mut saw_fakeip = false;
-    for server in &servers {
-        if let DnsServer::FakeIp(fp) = server {
-            if saw_fakeip {
-                return Err(serde::de::Error::custom(
-                    "multiple fakeip DNS servers are not supported",
-                ));
-            }
-            if fp.inet4_range.is_none() && fp.inet6_range.is_none() {
-                return Err(serde::de::Error::custom(
-                    "fakeip requires at least one of inet4_range or inet6_range",
-                ));
-            }
-            saw_fakeip = true;
-        }
-    }
-    Ok(servers)
-}
-
 fn format_dns_host_port(host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]:{port}")
@@ -387,12 +262,6 @@ impl From<&DnsUpstream> for DnsServer {
 impl From<DnsUpstream> for DnsServer {
     fn from(u: DnsUpstream) -> Self {
         Self::from_upstream(&u)
-    }
-}
-
-impl From<DnsFakeIpConfig> for DnsServer {
-    fn from(f: DnsFakeIpConfig) -> Self {
-        Self::FakeIp(f)
     }
 }
 
@@ -532,16 +401,9 @@ impl DnsServer {
         }
     }
 
-    pub fn as_fakeip(&self) -> Option<&DnsFakeIpConfig> {
-        match self {
-            DnsServer::FakeIp(fp) => Some(fp),
-            _ => None,
-        }
-    }
-
     pub fn to_upstream(&self) -> Option<DnsUpstream> {
         match self {
-            DnsServer::Rcode(_) | DnsServer::FakeIp(_) | DnsServer::Hosts(_) => None,
+            DnsServer::Rcode(_) | DnsServer::Hosts(_) => None,
             DnsServer::Local(w) => Some(DnsUpstream {
                 name: if w.tag.trim().is_empty() {
                     "local".to_owned()

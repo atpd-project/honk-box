@@ -80,18 +80,6 @@ impl CoreInboundRouter {
             None,
         )
     }
-
-    fn resolve_fakeip_target(&self, target: &TargetAddr) -> Option<TargetAddr> {
-        let TargetAddr::Ip(addr) = target else {
-            return None;
-        };
-        let domain = self
-            .dns_service
-            .as_ref()?
-            .forwarder()
-            .lookup_fakeip(addr.ip())?;
-        Some(TargetAddr::Domain(domain, addr.port()))
-    }
 }
 
 struct GuardedStream {
@@ -140,8 +128,7 @@ impl InboundRouter for CoreInboundRouter {
         meta: &InboundMeta,
         target: &TargetAddr,
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
-        let fakeip_target = self.resolve_fakeip_target(target);
-        let effective_target = fakeip_target.as_ref().unwrap_or(target);
+        let effective_target = target;
         let host = effective_target.host_string();
         let port = effective_target.port();
         let decision = self
@@ -277,8 +264,7 @@ impl InboundRouter for CoreInboundRouter {
         meta: &InboundMeta,
         target: &TargetAddr,
     ) -> io::Result<Arc<dyn PacketTransport>> {
-        let fakeip_target = self.resolve_fakeip_target(target);
-        let effective_target = fakeip_target.as_ref().unwrap_or(target);
+        let effective_target = target;
         let host = effective_target.host_string();
         let port = effective_target.port();
         let decision = self
@@ -338,16 +324,7 @@ impl InboundRouter for CoreInboundRouter {
             }
             Route::Proxy { proxy, .. } => {
                 let resolved_addr = match target {
-                    TargetAddr::Ip(addr) => match &fakeip_target {
-                        Some(TargetAddr::Domain(domain, p)) => {
-                            tokio::net::lookup_host((domain.as_str(), *p))
-                                .await
-                                .ok()
-                                .and_then(|mut it| it.next())
-                                .unwrap_or(*addr)
-                        }
-                        _ => *addr,
-                    },
+                    TargetAddr::Ip(addr) => *addr,
                     TargetAddr::Domain(domain, p) => tokio::net::lookup_host((domain.as_str(), *p))
                         .await?
                         .next()
@@ -383,14 +360,6 @@ impl InboundRouter for CoreInboundRouter {
                     .map_err(io::Error::other)
             }
         }
-    }
-
-    fn handle_l3_icmp(&self, packet: &[u8]) -> Option<Vec<u8>> {
-        self.dns_service
-            .as_ref()?
-            .forwarder()
-            .fakeip_store()?
-            .build_icmp_echo_reply(packet)
     }
 
     fn supports_udp_dns(&self) -> bool {

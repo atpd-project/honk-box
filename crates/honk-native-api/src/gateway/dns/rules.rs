@@ -171,7 +171,6 @@ fn request_action(action: &DnsRequestAction) -> Action {
         DnsRequestAction::Upstream(name) => ("upstream", Some(name.clone())),
         DnsRequestAction::AsIs => ("asis", None),
         DnsRequestAction::Reject => ("reject", None),
-        DnsRequestAction::FakeIp => ("fakeip", None),
     }
 }
 

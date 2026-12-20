@@ -119,21 +119,6 @@ impl ControlPlane {
         if let Some(manager) = self.tailscale_manager() {
             dns_upstream_pool.sync_tailscale_handles(|host| manager.get(host));
         }
-        let fakeip_store = match config.dns.fakeip() {
-            Some(fakeip_cfg) => {
-                let current_store = self.dns_resolver.forwarder().fakeip_store();
-                match current_store {
-                    Some(existing) if existing.config() == fakeip_cfg => Some(existing),
-                    _ => Some(honk_dns::fakeip::FakeIpStore::open(
-                        fakeip_cfg.clone(),
-                        self.cache_db
-                            .as_ref()
-                            .map(|db| Arc::clone(db) as Arc<dyn honk_adapter::DnsCacheStore>),
-                    )),
-                }
-            }
-            None => None,
-        };
         let forwarder = Arc::new(
             honk_dns::forwarder::DnsForwarder::new(
                 Arc::clone(&dns_upstream_pool) as Arc<dyn honk_dns::forwarder::DnsUpstreamPool>,
@@ -150,7 +135,6 @@ impl ControlPlane {
             .with_cache_enabled(config.dns.cache.enabled)
             .with_cache_ttl(config.dns.cache.ttl.min(u64::from(u32::MAX)) as u32)
             .with_stale_reply_ttl(config.dns.cache.stale_reply_ttl)
-            .with_fakeip_store(fakeip_store)
             .with_policy_id(dns_policy)
             .with_hosts_snapshot(hosts_snapshot)
             .with_node_hosts(honk_dns::node_host::index(config)),

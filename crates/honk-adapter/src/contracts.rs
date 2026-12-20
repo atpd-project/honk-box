@@ -25,41 +25,12 @@ pub enum DnsWriteOutcome {
     Skipped,
 }
 
-/// Persisted FakeIP pool metadata exchanged across `honk-dns` and state storage.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FakeIpMetaRow {
-    pub inet4_range: String,
-    pub inet6_range: String,
-    pub inet4_current: String,
-    pub inet6_current: String,
-}
-
 /// Raw persisted DNS response row `(key_suffix, expire_at_unix, encoded_bytes)`.
 pub type DnsCacheRow = (String, u64, Vec<u8>);
 
-/// Raw persisted FakeIP mapping row `(ip_str, domain, is_v6)`.
-pub type FakeIpMappingRow = (String, String, bool);
-
-/// Persistence contract for DNS response cache and FakeIP mappings
-/// (mirroring `sing-box` `adapter.DNSCacheStore` / `adapter.FakeIPStorage`).
+/// Persistence contract for DNS response cache
+/// (mirroring `sing-box` `adapter.DNSCacheStore`).
 pub trait DnsCacheStore: Send + Sync {
-    fn load_fakeip(
-        &self,
-    ) -> Result<(Option<FakeIpMetaRow>, Vec<FakeIpMappingRow>), CacheStoreError>;
-
-    fn save_fakeip_mapping(
-        &self,
-        meta: FakeIpMetaRow,
-        ip: String,
-        domain: String,
-        is_v6: bool,
-        updated_unix: u64,
-    );
-
-    fn flush_fakeip(&self) -> Result<(), CacheStoreError>;
-
-    fn reset_fakeip_with_meta(&self, meta: FakeIpMetaRow) -> Result<(), CacheStoreError>;
-
     fn for_each_dns(&self, visitor: &mut dyn FnMut(&str, &[u8])) -> Result<(), CacheStoreError>;
 
     fn write_dns(

@@ -59,24 +59,6 @@ pub(super) async fn get_dns_query(
     }
 }
 
-/// Flush FakeIP mappings from the active in-memory store and `honk.db`.
-pub(super) async fn flush_fakeip(State(s): State<Arc<ClashState>>) -> StatusCode {
-    if let Some(store) = s.dns_service.forwarder().fakeip_store() {
-        let res = tokio::task::spawn_blocking(move || store.flush()).await;
-        return match res {
-            Ok(Ok(())) => StatusCode::NO_CONTENT,
-            _ => StatusCode::SERVICE_UNAVAILABLE,
-        };
-    }
-    let Some(db) = s.cache_db.clone() else {
-        return StatusCode::NO_CONTENT;
-    };
-    match tokio::task::spawn_blocking(move || db.flush_fakeip()).await {
-        Ok(Ok(())) => StatusCode::NO_CONTENT,
-        _ => StatusCode::SERVICE_UNAVAILABLE,
-    }
-}
-
 pub(super) async fn flush_dns(State(s): State<Arc<ClashState>>) -> StatusCode {
     match s.dns_service.flush_cache().await {
         Ok(true) => StatusCode::NO_CONTENT,

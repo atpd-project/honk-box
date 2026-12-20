@@ -1,7 +1,7 @@
 //! Cross-platform (non-Unix) SQLite state database (`<data_dir>/state/honk.db`).
 //!
 //! Mirrors the Unix `state.rs` schema, migrations, and `StateDb` API so
-//! `state::cache::CacheDb`, `FakeIpStore`, `TailscaleManager`, and subscription
+//! `state::cache::CacheDb`, `TailscaleManager`, and subscription
 //! caches run identically on Windows and other non-Unix platforms without
 //! `cache_stub.rs`.
 

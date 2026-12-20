@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Generation-pinned DNS forwarding, caching, routing, FakeIP, transports, syslog audit, and DNS/flow observation"
+description = "Generation-pinned DNS forwarding, caching, routing, transports, syslog audit, and DNS/flow observation"
 
 [lib]
 name = "honk_dns"

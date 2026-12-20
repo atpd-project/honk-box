@@ -9,8 +9,8 @@ pub mod outbound;
 pub mod transport;
 pub use contracts::{
     AtomicModeProvider, CacheStoreError, DatapathDiagnosticsProvider, DnsCacheRow, DnsCacheStore,
-    DnsWriteOutcome, FakeIpMappingRow, FakeIpMetaRow, ModeProvider, ReloadOutcome,
-    global_mode_provider, publish_mode_id, published_mode_id,
+    DnsWriteOutcome, ModeProvider, ReloadOutcome, global_mode_provider, publish_mode_id,
+    published_mode_id,
 };
 pub use outbound::{
     Dialer, DirectMark, FrameInterrupted, MultiTargetTransport, QuicSendAttempt, RuntimeOwnedIo,
