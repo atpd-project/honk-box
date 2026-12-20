@@ -158,7 +158,7 @@ async fn connect_via_h3(
     target_domain: Option<&str>,
     connect_timeout: Duration,
 ) -> anyhow::Result<ProxyStream> {
-    let uri: Uri = format!("https://{authority}")
+    let uri: Uri = authority
         .parse()
         .map_err(|_| anyhow::anyhow!("invalid H3 CONNECT authority"))?;
     let mut builder = Request::builder().method(Method::CONNECT).uri(uri);
@@ -276,7 +276,11 @@ pub(super) async fn dial(pool: &H3Pool, req: H3ConnectRequest<'_>) -> anyhow::Re
         node_pool.evict(idx);
     }
 
-    let mut sender = open_h3_session(req.node, req.config, req.connect_timeout).await?;
+    let mut sender = open_h3_session(req.node, req.config, req.connect_timeout)
+        .await
+        .inspect_err(|err| {
+            tracing::warn!(node = %req.node.name, error = %err, "TrustTunnel H3 session open failed");
+        })?;
     let stream = connect_via_h3(
         &mut sender,
         req.authority,
@@ -286,7 +290,10 @@ pub(super) async fn dial(pool: &H3Pool, req: H3ConnectRequest<'_>) -> anyhow::Re
         req.target_domain,
         req.connect_timeout,
     )
-    .await?;
+    .await
+    .inspect_err(|err| {
+        tracing::warn!(node = %req.node.name, error = %err, "TrustTunnel H3 CONNECT failed");
+    })?;
     node_pool.insert(sender, max_conns);
     Ok(stream)
 }
