@@ -42,4 +42,5 @@ python3 tools/generate_index.py --check  # CI gate: fail if index.json is stale
 <!-- BENCH_SERVER_TABLE -->
 | Run ID | Date (UTC+8) | Commit | Runner | SS AEAD (H/S) | SS-2022 (H/S) | VLESS+Vision (H/S) | Hysteria2 (H/S) | Report |
 |---|---|---|---|---:|---:|---:|---:|---|
+| `server-50614891584` | `2026-12-20 18:54` | `303529a9` | `INTEL XEON PLATINUM 8573C` 4c (fast) | 2262.9 (2152–2296) / 1256.5 (1188–1359) | 2412.3 (2245–2455) / 1790.4 (1707–1931) | 2071.2 (2015–2143) / 1251.8 (1239–1346) | 565.6 (563–588) / 344.0 (337–365) | [summary](runs/server-50614891584/summary.md) |
 | `server-50614896292` | `2026-12-20 18:52` | `303529a9` | `AMD EPYC 9V74` 4c (fast) | 2513.5 (2334–2793) / 1079.4 (957–1153) | 2576.9 (2351–2809) / 1722.8 (1666–1770) | 2470.8 (2430–2594) / 1144.6 (1068–1245) | 535.6 (525–553) / 372.3 (366–382) | [summary](runs/server-50614896292/summary.md) |
