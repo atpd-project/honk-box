@@ -222,7 +222,10 @@ pub(super) fn apply_tls(
         || (https_initial_tls
             || matches!(
                 protocol,
-                NodeProtocol::Trojan | NodeProtocol::AnyTLS | NodeProtocol::Naive
+                NodeProtocol::Trojan
+                    | NodeProtocol::AnyTLS
+                    | NodeProtocol::Naive
+                    | NodeProtocol::TrustTunnel
             ))
             && (explicit_tls == Some(false) || security_tls == Some(false))
     {
@@ -239,7 +242,10 @@ pub(super) fn apply_tls(
 
     if let Some(tls) = node.tls_mut() {
         tls.enabled = match protocol {
-            NodeProtocol::Trojan | NodeProtocol::AnyTLS | NodeProtocol::Naive => true,
+            NodeProtocol::Trojan
+            | NodeProtocol::AnyTLS
+            | NodeProtocol::Naive
+            | NodeProtocol::TrustTunnel => true,
             NodeProtocol::VLess => match security {
                 Some("none") => false,
                 Some(_) => true,
@@ -701,6 +707,49 @@ pub(super) fn apply_protocol(
                     )
                 })?;
                 config.insecure_concurrency = Some(parsed);
+            }
+        }
+        OutboundConfig::TrustTunnel(config) => {
+            if let Some(raw_h3) = query.get("h3").or_else(|| query.get("quic")) {
+                config.quic = matches!(
+                    raw_h3.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes"
+                );
+            }
+            if let Some(raw_hc) = query
+                .get("health-check")
+                .or_else(|| query.get("health_check"))
+            {
+                config.health_check = Some(matches!(
+                    raw_hc.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes"
+                ));
+            }
+            if let Some(raw_cc) = query
+                .get("congestion-controller")
+                .or_else(|| query.get("congestion_controller"))
+            {
+                config.congestion_controller = Some(raw_cc.trim().to_ascii_lowercase());
+            }
+            if let Some(raw_mc) = query
+                .get("max-connections")
+                .or_else(|| query.get("max_connections"))
+                && let Ok(n) = raw_mc.trim().parse::<u32>()
+            {
+                config.max_connections = Some(n);
+            }
+            if let Some(raw_ms) = query
+                .get("max-streams")
+                .or_else(|| query.get("max_streams"))
+                && let Ok(n) = raw_ms.trim().parse::<u32>()
+            {
+                config.max_streams = Some(n);
+            }
+            if let Some(raw_key) = query
+                .get("client-random-auth-key")
+                .or_else(|| query.get("client_random_auth_key"))
+            {
+                config.client_random_auth_key = Some(raw_key.trim().to_ascii_lowercase());
             }
         }
         OutboundConfig::Masque(config) => {

@@ -215,6 +215,15 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
             },
             ..Default::default()
         }),
+        "tt" | "trusttunnel" | "trust-tunnel" => {
+            OutboundConfig::TrustTunnel(crate::node::TrustTunnelConfig {
+                tls: crate::node::TlsOptions {
+                    enabled: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        }
         "snell" => OutboundConfig::Snell(Default::default()),
         "masque" => {
             let path = url.path();
@@ -233,7 +242,7 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
                 "unknown-protocol",
                 source.clone(),
                 SettingPath::new("config").field("protocol"),
-                "unknown node protocol; expected socks5, socks4, socks4a, ss, trojan, anytls, vmess, vless, hysteria2, hysteria, hy2, tuic, snell, http, https, naive, naive+https or masque",
+                "unknown node protocol; expected socks5, socks4, socks4a, ss, trojan, anytls, vmess, vless, hysteria2, hysteria, hy2, tuic, snell, http, https, naive, naive+https, tt, trusttunnel or masque",
             ));
         }
     };
@@ -278,6 +287,10 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
                 config.username = username()?;
                 config.password = password()?;
             }
+            OutboundConfig::TrustTunnel(config) => {
+                config.username = username()?;
+                config.password = password()?;
+            }
             OutboundConfig::Masque(config) => {
                 config.username = username()?;
                 config.password = password()?;
@@ -303,7 +316,6 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
             }
             OutboundConfig::Shadowsocks(_)
             | OutboundConfig::ShadowTls(_)
-            | OutboundConfig::TrustTunnel(_)
             | OutboundConfig::WireGuard(_)
             | OutboundConfig::Direct
             | OutboundConfig::Block
