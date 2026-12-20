@@ -294,7 +294,7 @@ pub(crate) async fn spawn(
     let tasks = Tasks::current(tracker.clone(), stop.clone());
     let sink = Arc::new(RouterFlowSink::new(
         tun.tag.clone(),
-        router,
+        Arc::clone(&router),
         opts.udp_timeout,
     ));
     let deps = TunDeps {
@@ -306,17 +306,50 @@ pub(crate) async fn spawn(
     };
 
     let runner = TunRunner::start(&opts, source, deps).wait().await?;
+    let auto_redirect = if tun.auto_redirect {
+        let (redirect_shutdown_tx, redirect_shutdown) = crate::InboundShutdown::new_pair();
+        let (redirect_addr, redirect_task) = crate::redirect::spawn_ephemeral(
+            format!("{}-redirect", tun.tag),
+            Arc::clone(&router),
+            redirect_shutdown,
+        )
+        .await?;
+        match crate::auto_redirect::AutoRedirectGuard::install(
+            runner.device_name(),
+            &opts,
+            redirect_addr.port(),
+        ) {
+            Ok(guard) => {
+                info!(
+                    inbound = %tun.tag,
+                    device = %runner.device_name(),
+                    redirect_port = redirect_addr.port(),
+                    "TUN auto_redirect enabled"
+                );
+                Some((guard, redirect_shutdown_tx, redirect_task))
+            }
+            Err(err) => {
+                let _ = redirect_shutdown_tx.send(true);
+                redirect_task.abort();
+                return Err(err);
+            }
+        }
+    } else {
+        None
+    };
     info!(
         inbound = %tun.tag,
         device = %runner.device_name(),
         mtu = opts.mtu,
         auto_route = opts.auto_route,
+        auto_redirect = tun.auto_redirect,
         "TUN inbound started via honk-tun"
     );
 
     Ok(tokio::spawn(async move {
         let _runner = runner;
         let _tracker = tracker;
+        let _auto_redirect = auto_redirect;
         stop.cancelled().await;
     }))
 }

@@ -593,6 +593,54 @@ impl<S: ManagedSession + 'static> SessionPool<S> {
         })
     }
 
+    /// Reserve a permit on an idle (zero active streams) live session, if any.
+    /// Used by protocols such as AnyTLS that prefer parallel per-stream sessions
+    /// over serializing concurrent dials behind `dial_done`.
+    pub fn take_idle(&self) -> Option<(Arc<S>, SessionPermit<S>)> {
+        if self.state() != PoolState::Running {
+            return None;
+        }
+        let mut pool = self.pool.lock();
+        if self.state() != PoolState::Running {
+            return None;
+        }
+        pool.sessions.retain(|session| !session.is_closed());
+        for session in &pool.sessions {
+            if session.state() == SessionState::Active
+                && session.active_streams() == 0
+                && session.has_capacity()
+                && let Some(permit) = self.try_reserve(session)
+            {
+                return Some((Arc::clone(session), permit));
+            }
+        }
+        None
+    }
+
+    /// Publish a freshly dialed session into a running pool and reserve its
+    /// first stream permit. Returns `None` if the pool is no longer running.
+    pub fn publish_and_reserve(&self, session: &Arc<S>) -> Option<SessionPermit<S>> {
+        if self.state() != PoolState::Running {
+            return None;
+        }
+        let permit = self.try_reserve(session)?;
+        session.bind_capacity_notify(Arc::clone(&self.capacity_notify));
+        let mut pool = self.pool.lock();
+        if self.state() != PoolState::Running {
+            return None;
+        }
+        pool.sessions.retain(|s| !s.is_closed());
+        pool.sessions.push(Arc::clone(session));
+        drop(pool);
+        self.capacity_notify.notify_waiters();
+        Some(permit)
+    }
+
+    /// Whether the pool is still running and below `max_sessions` live sessions.
+    pub fn can_dial_parallel(&self, max_sessions: usize) -> bool {
+        self.state() == PoolState::Running && self.live_session_count() < max_sessions
+    }
+
     /// Live (not closed) session count — the warm-resource gauge behind
     /// `/stats`.
     pub fn live_session_count(&self) -> usize {

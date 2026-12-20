@@ -5,7 +5,7 @@ use super::*;
 /// `poll_recv`, `poll_send`). The driver ends a busy pass on that budget, so each call draws one
 /// unit, as Tokio's own I/O does.
 impl Device for TunDevice {
-    const BATCH: usize = 32;
+    const BATCH: usize = 64;
 
     fn poll_recv(&self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
         let budget = ready!(tokio::task::coop::poll_proceed(cx));
@@ -25,7 +25,17 @@ impl Device for TunDevice {
         if segment != 0 {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        self.inner.try_send_vectored(parts)
+        // Absorb transient ring-full bursts inline before flipping `PoolEgress::direct`
+        // to `false` (which triggers a second full TCP checksum + extra copy on Windows).
+        for attempt in 0..16 {
+            match self.inner.try_send_vectored(parts) {
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock && attempt < 15 => {
+                    std::hint::spin_loop();
+                }
+                res => return res,
+            }
+        }
+        unreachable!("loop returns on final attempt")
     }
 
     fn poll_recv_batch(
@@ -72,19 +82,75 @@ impl Device for TunDevice {
         packets: &[&[u8]],
         failed: &mut usize,
     ) -> Poll<usize> {
-        let Some(&first) = packets.first() else {
+        if packets.is_empty() {
             return Poll::Ready(0);
-        };
-        let budget = ready!(tokio::task::coop::poll_proceed(cx));
-        match ready!(self.inner.poll_send(cx, first)) {
-            Ok(_) => {}
-            Err(_) => *failed += 1,
         }
-        let mut consumed = 1usize;
-        for &packet in packets.iter().skip(1) {
+        let budget = ready!(tokio::task::coop::poll_proceed(cx));
+        // Drain any in-flight async fallback send before attempting `try_send`
+        // so `packets[0]` is never submitted twice.
+        if let Some(pending) = self.inner.poll_pending_send(cx) {
+            return match pending {
+                Poll::Ready(Ok(_)) => {
+                    budget.made_progress();
+                    Poll::Ready(1)
+                }
+                Poll::Ready(Err(_)) => {
+                    *failed += 1;
+                    budget.made_progress();
+                    Poll::Ready(1)
+                }
+                Poll::Pending => Poll::Pending,
+            };
+        }
+        let mut consumed = 0usize;
+        for &packet in packets {
             match self.inner.try_send(packet) {
                 Ok(_) => consumed += 1,
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    let mut sent = false;
+                    for attempt in 0..40 {
+                        if attempt < 32 {
+                            std::hint::spin_loop();
+                        } else {
+                            std::thread::yield_now();
+                        }
+                        match self.inner.try_send(packet) {
+                            Ok(_) => {
+                                sent = true;
+                                break;
+                            }
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                            Err(_) => {
+                                *failed += 1;
+                                sent = true;
+                                break;
+                            }
+                        }
+                    }
+                    if sent {
+                        consumed += 1;
+                        continue;
+                    }
+                    // Never sleep on the Tokio worker or drop the rest of the batch:
+                    // if we already made progress, return so `Driver::poll_run` drains
+                    // RX ACKs and retries the remaining slots from `inflight`.
+                    if consumed > 0 {
+                        break;
+                    }
+                    // Ring is still full on the very first packet: yield asynchronously
+                    // via `poll_send` so RX/other tasks keep running without dropping TCP data.
+                    return match ready!(self.inner.poll_send(cx, packet)) {
+                        Ok(_) => {
+                            budget.made_progress();
+                            Poll::Ready(1)
+                        }
+                        Err(_) => {
+                            *failed += 1;
+                            budget.made_progress();
+                            Poll::Ready(1)
+                        }
+                    };
+                }
                 Err(_) => {
                     *failed += 1;
                     consumed += 1;

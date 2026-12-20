@@ -163,15 +163,23 @@ impl AnyTlsSession {
     }
 
     pub(super) fn overflow_has(&self, sid: u32) -> bool {
+        if !self.overflow_active.load(Ordering::Acquire) {
+            return false;
+        }
         self.overflow.lock().has(sid)
     }
 
     pub(super) fn discard_overflow(&self, sid: u32) -> OverflowUsage {
+        if !self.overflow_active.load(Ordering::Acquire) {
+            return OverflowUsage::default();
+        }
         self.overflow.lock().remove_stream(sid)
     }
 
     pub(super) fn clear_overflow(&self) -> OverflowUsage {
-        self.overflow.lock().clear()
+        let usage = self.overflow.lock().clear();
+        self.overflow_active.store(false, Ordering::Release);
+        usage
     }
 
     pub(super) fn kill_overflow_victim(&self, victim: OverflowVictim) {
@@ -209,6 +217,7 @@ impl AnyTlsSession {
             tokio::pin!(wait);
             wait.as_mut().enable();
 
+            self.overflow_active.store(true, Ordering::Release);
             let action = self.overflow.lock().admit(sid, event);
             match action {
                 OverflowAction::Parked => {
@@ -236,6 +245,9 @@ impl AnyTlsSession {
     }
 
     pub(super) fn flush_overflow(&self, sid: u32) {
+        if !self.overflow_active.load(Ordering::Acquire) {
+            return;
+        }
         if self.drain_overflow(sid) {
             self.overflow_notify.notify_waiters();
         }
@@ -455,7 +467,7 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, mut read: BoxedRe
         if cmd == CMD_PSH && payload_len != 0 {
             let sink = session.streams.lock().unwrap().get(&sid).cloned();
             match sink {
-                Some(StreamSink::Tcp(_)) => {
+                Some(StreamSink::Tcp(tx)) => {
                     let inbound = session.tcp_inbound.lock().get(&sid).cloned();
                     let Some(inbound) = inbound else {
                         session.end_stream(sid, false);
@@ -494,7 +506,7 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, mut read: BoxedRe
                         drop(budget_wait);
                         continue;
                     };
-                    if !session.tcp_sink_is_live(sid) {
+                    if tx.is_closed() {
                         drop(credit);
                         session.end_stream(sid, false);
                         if let Err(e) = complete_frame_body(

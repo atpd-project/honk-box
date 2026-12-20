@@ -8,7 +8,7 @@ use tokio::task::JoinHandle;
 
 use crate::InboundRouter;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod platform {
     use std::io;
     use std::mem::size_of;
@@ -94,12 +94,31 @@ mod platform {
         cfg: RedirectInboundConfig,
         listen: SocketAddr,
         router: Arc<dyn InboundRouter>,
-        mut shutdown: crate::InboundShutdown,
+        shutdown: crate::InboundShutdown,
     ) -> anyhow::Result<JoinHandle<()>> {
+        let (_addr, handle) = spawn_with_addr(cfg.tag, listen, router, shutdown).await?;
+        Ok(handle)
+    }
+
+    pub(crate) async fn spawn_ephemeral(
+        name: String,
+        router: Arc<dyn InboundRouter>,
+        shutdown: crate::InboundShutdown,
+    ) -> anyhow::Result<(SocketAddr, JoinHandle<()>)> {
+        let listen = SocketAddr::from(([0, 0, 0, 0], 0));
+        spawn_with_addr(name, listen, router, shutdown).await
+    }
+
+    async fn spawn_with_addr(
+        name: String,
+        listen: SocketAddr,
+        router: Arc<dyn InboundRouter>,
+        mut shutdown: crate::InboundShutdown,
+    ) -> anyhow::Result<(SocketAddr, JoinHandle<()>)> {
         let listener = crate::bind_tcp_listener(listen).await?;
+        let local_addr = listener.local_addr()?;
         let limiter = crate::InboundConnLimiter::default_limits();
-        let name = cfg.tag;
-        Ok(tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             loop {
                 let (stream, src_addr) = tokio::select! {
                     _ = shutdown.cancelled() => break,
@@ -161,11 +180,12 @@ mod platform {
                     }
                 });
             }
-        }))
+        });
+        Ok((local_addr, handle))
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 mod platform {
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -181,7 +201,15 @@ mod platform {
         _router: Arc<dyn InboundRouter>,
         _shutdown: crate::InboundShutdown,
     ) -> anyhow::Result<JoinHandle<()>> {
-        anyhow::bail!("redirect inbound (SO_ORIGINAL_DST) is only supported on Linux")
+        anyhow::bail!("redirect inbound (SO_ORIGINAL_DST) is only supported on Linux and Android")
+    }
+
+    pub(crate) async fn spawn_ephemeral(
+        _name: String,
+        _router: Arc<dyn InboundRouter>,
+        _shutdown: crate::InboundShutdown,
+    ) -> anyhow::Result<(SocketAddr, JoinHandle<()>)> {
+        anyhow::bail!("redirect inbound (SO_ORIGINAL_DST) is only supported on Linux and Android")
     }
 }
 
@@ -192,6 +220,14 @@ pub(crate) async fn spawn(
     shutdown: crate::InboundShutdown,
 ) -> anyhow::Result<JoinHandle<()>> {
     platform::spawn(cfg, listen, router, shutdown).await
+}
+
+pub(crate) async fn spawn_ephemeral(
+    name: String,
+    router: Arc<dyn InboundRouter>,
+    shutdown: crate::InboundShutdown,
+) -> anyhow::Result<(SocketAddr, JoinHandle<()>)> {
+    platform::spawn_ephemeral(name, router, shutdown).await
 }
 
 #[cfg(all(test, target_os = "linux"))]

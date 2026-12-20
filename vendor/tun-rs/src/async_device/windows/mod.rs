@@ -299,6 +299,21 @@ impl AsyncDevice {
             }
         }
     }
+    /// Finishes an in-flight `poll_send` task if one exists, without starting a new send.
+    pub fn poll_pending_send(&self, cx: &mut Context<'_>) -> Option<Poll<io::Result<usize>>> {
+        let mut guard = self.send_task_lock.lock().unwrap();
+        let mut task = guard.take()?;
+        match Pin::new(&mut task).poll(cx) {
+            Poll::Ready(rs) => {
+                drop(guard);
+                Some(Poll::Ready(rs))
+            }
+            Poll::Pending => {
+                guard.replace(task);
+                Some(Poll::Pending)
+            }
+        }
+    }
     /// Waits for the device to become readable.
     ///
     /// This function is usually paired with `try_recv()`.

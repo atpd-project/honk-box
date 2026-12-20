@@ -356,11 +356,13 @@ def bench_protocol(
         par4_cpu["par4_cpu_ms_per_mb_downloaders"] = round(downloader_cpu_ms / (par4_bytes / (1024 * 1024)), 3)
         par4_cpu["par4_cores_downloaders"] = round(downloader_cpu_ms / (par4_wall_s * 1000.0), 2)
 
-    # p50 latency (ms), split at the SOCKS5 reply: both clients reply after the
+    # p50/p95 latency (ms), split at the SOCKS5 reply: both clients reply after the
     # outbound dial, so `connect` holds the client dial and server accept.
+    # Discard 2 warmup probes and use >=15 samples to damp Windows 15.6ms timer jitter.
     lats: list[float] = []
     connect_lats: list[float] = []
-    for _ in range(ping_iters):
+    sample_iters = max(ping_iters, 15)
+    for idx in range(sample_iters + 2):
         ts = time.perf_counter()
         with socks5_connect(proxy_port, target_port) as s:
             tc = time.perf_counter()
@@ -374,9 +376,12 @@ def bench_protocol(
         if body != b"pong-win-smoke":
             raise RuntimeError(f"unexpected ping body: {body!r}")
         te = time.perf_counter()
-        lats.append((te - ts) * 1000.0)
-        connect_lats.append((tc - ts) * 1000.0)
+        if idx >= 2:
+            lats.append((te - ts) * 1000.0)
+            connect_lats.append((tc - ts) * 1000.0)
 
+    lats_sorted = sorted(lats)
+    p95_idx = min(len(lats_sorted) - 1, int(len(lats_sorted) * 0.95))
     return {
         "single_mbs": round(statistics.median(singles), 2),
         "single_min_mbs": round(min(singles), 2),
@@ -385,6 +390,7 @@ def bench_protocol(
         "par4_min_mbs": round(min(par4s), 2),
         "par4_max_mbs": round(max(par4s), 2),
         "p50_ms": round(statistics.median(lats), 2),
+        "p95_ms": round(lats_sorted[p95_idx], 2),
         "connect_p50_ms": round(statistics.median(connect_lats), 2),
         **par4_cpu,
     }
@@ -1264,14 +1270,36 @@ def _render_backend_sections(
     sb_map: dict[str, dict[str, float]],
     cc_map: dict[str, dict[str, float]],
 ) -> int:
+    def _cpu_cell(m: dict[str, float] | None) -> str:
+        if not m:
+            return "N/A"
+        cc = m.get("par4_cpu_ms_per_mb_client")
+        sc = m.get("par4_cpu_ms_per_mb_server")
+        cco = m.get("par4_cores_client")
+        sco = m.get("par4_cores_server")
+        if cc is None and sc is None:
+            return "N/A"
+        c_txt = f"{cc:.2f} ({cco:.2f}c)" if cc is not None and cco is not None else "N/A"
+        s_txt = f"{sc:.2f} ({sco:.2f}c)" if sc is not None and sco is not None else "N/A"
+        return f"{c_txt} / {s_txt}"
+
+    def _contention_flag(a: dict[str, float], b: dict[str, float]) -> str:
+        ac = a.get("par4_cores_client", 0.0) + a.get("par4_cores_server", 0.0)
+        bc = b.get("par4_cores_client", 0.0) + b.get("par4_cores_server", 0.0)
+        hi = max(ac, bc)
+        lo = min(ac, bc)
+        if hi >= 2.5 and lo > 0.0 and lo < hi * 0.75:
+            return " ⚠️"
+        return ""
+
     lines += [
         "",
         f"### {sec_num}. Windows Client Speed Comparison (`honk.exe` vs `sing-box.exe` client, `{backend_desc}`)",
         "",
-        f"1-Stream and 4-Stream are each the median of {STREAM_RUNS} runs, with their min–max in parentheses.",
+        f"1-Stream and 4-Stream are each the median of {STREAM_RUNS} runs, with their min–max in parentheses. `N/A` = protocol not supported/configured for that competitor. `cli / srv ms/MB` reports 4-stream CPU cost per MiB and average busy cores. `⚠️` = one side had `<75%` of the peer's total busy cores (`>=2.5c`), indicating likely host CPU contention. Compare Δ within the same runner tier (`slow` / `mid` / `fast`), not raw MB/s across tiers.",
         "",
-        "| Protocol | `honk` 1-Stream | `sing-box` 1-Stream | 1-Stream Δ | `honk` 4-Stream | `sing-box` 4-Stream | 4-Stream Δ | p50 (`honk` / `sb`) |",
-        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Protocol | `honk` 1-Stream | `sing-box` 1-Stream | 1-Stream Δ | `honk` 4-Stream | `sing-box` 4-Stream | 4-Stream Δ | `honk` cli / srv ms/MB | `sb` cli / srv ms/MB | p50 (`honk` / `sb`) |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for name, hk in hk_map.items():
         sb = sb_map.get(name)
@@ -1280,29 +1308,31 @@ def _render_backend_sections(
             d4 = (hk["par4_mbs"] - sb["par4_mbs"]) / max(sb["par4_mbs"], 1e-6) * 100.0
             lines.append(
                 f"| `{name}` | **{rate_cell(hk, 'single')}** | {rate_cell(sb, 'single')} | {d1:+.1f}% | "
-                f"**{rate_cell(hk, 'par4')}** | {rate_cell(sb, 'par4')} | {d4:+.1f}% | "
+                f"**{rate_cell(hk, 'par4')}** | {rate_cell(sb, 'par4')} | {d4:+.1f}%{_contention_flag(hk, sb)} | "
+                f"{_cpu_cell(hk)} | {_cpu_cell(sb)} | "
                 f"{hk['p50_ms']:.2f} / {sb['p50_ms']:.2f} ms |"
             )
         else:
             lines.append(
-                f"| `{name}` | **{rate_cell(hk, 'single')}** | - | - | "
-                f"**{rate_cell(hk, 'par4')}** | - | - | {hk['p50_ms']:.2f} / - ms |"
+                f"| `{name}` | **{rate_cell(hk, 'single')}** | N/A | N/A | "
+                f"**{rate_cell(hk, 'par4')}** | N/A | N/A | "
+                f"{_cpu_cell(hk)} | N/A | {hk['p50_ms']:.2f} / N/A ms |"
             )
 
     sec_num += 1
     lines += [
         "",
-        f"### {sec_num}. Client Latency Breakdown (`{backend_desc}`, sequential p50)",
+        f"### {sec_num}. Client Latency Breakdown (`{backend_desc}`, sequential p50 / p95)",
         "",
-        "`connect` = SOCKS5 CONNECT to reply; `total` = SOCKS5 request end-to-end latency.",
+        "`connect` = SOCKS5 CONNECT to reply; `total` = SOCKS5 request end-to-end latency (after 2 warmup probes, >=15 samples).",
         "",
-        "| Protocol | connect (`honk` / `sb`) | total (`honk` / `sb`) |",
-        "| :--- | ---: | ---: |",
+        "| Protocol | connect p50 (`honk` / `sb`) | total p50 (`honk` / `sb`) | total p95 (`honk` / `sb`) |",
+        "| :--- | ---: | ---: | ---: |",
     ]
     lines.extend(
-        f"| `{name}` | {hk['connect_p50_ms']:.2f} / {sb.get('connect_p50_ms', 0):.2f} ms | {hk['p50_ms']:.2f} / {sb.get('p50_ms', 0):.2f} ms |"
+        f"| `{name}` | {hk['connect_p50_ms']:.2f} / {sb.get('connect_p50_ms', 0):.2f} ms | {hk['p50_ms']:.2f} / {sb.get('p50_ms', 0):.2f} ms | {hk.get('p95_ms', 0):.2f} / {sb.get('p95_ms', 0):.2f} ms |"
         if (sb := sb_map.get(name))
-        else f"| `{name}` | {hk['connect_p50_ms']:.2f} / - ms | {hk['p50_ms']:.2f} / - ms |"
+        else f"| `{name}` | {hk['connect_p50_ms']:.2f} / N/A ms | {hk['p50_ms']:.2f} / N/A ms | {hk.get('p95_ms', 0):.2f} / N/A ms |"
         for name, hk in hk_map.items()
     )
     sec_num += 1
@@ -1311,8 +1341,8 @@ def _render_backend_sections(
             "",
             f"### {sec_num}. Windows Client Speed Comparison (`honk.exe` vs `concord.exe` client, `{backend_desc}`)",
             "",
-            "| Protocol | `honk` 1-Stream | `concord` 1-Stream | 1-Stream Δ | `honk` 4-Stream | `concord` 4-Stream | 4-Stream Δ | p50 (`honk` / `cc`) |",
-            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| Protocol | `honk` 1-Stream | `concord` 1-Stream | 1-Stream Δ | `honk` 4-Stream | `concord` 4-Stream | 4-Stream Δ | `honk` cli / srv ms/MB | `cc` cli / srv ms/MB | p50 (`honk` / `cc`) |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
         for name, hk in hk_map.items():
             cc = cc_map.get(name)
@@ -1321,13 +1351,15 @@ def _render_backend_sections(
                 d4 = (hk["par4_mbs"] - cc["par4_mbs"]) / max(cc["par4_mbs"], 1e-6) * 100.0
                 lines.append(
                     f"| `{name}` | **{rate_cell(hk, 'single')}** | {rate_cell(cc, 'single')} | {d1:+.1f}% | "
-                    f"**{rate_cell(hk, 'par4')}** | {rate_cell(cc, 'par4')} | {d4:+.1f}% | "
+                    f"**{rate_cell(hk, 'par4')}** | {rate_cell(cc, 'par4')} | {d4:+.1f}%{_contention_flag(hk, cc)} | "
+                    f"{_cpu_cell(hk)} | {_cpu_cell(cc)} | "
                     f"{hk['p50_ms']:.2f} / {cc['p50_ms']:.2f} ms |"
                 )
             else:
                 lines.append(
-                    f"| `{name}` | **{rate_cell(hk, 'single')}** | - | - | "
-                    f"**{rate_cell(hk, 'par4')}** | - | - | {hk['p50_ms']:.2f} / - ms |"
+                    f"| `{name}` | **{rate_cell(hk, 'single')}** | N/A | N/A | "
+                    f"**{rate_cell(hk, 'par4')}** | N/A | N/A | "
+                    f"{_cpu_cell(hk)} | N/A | {hk['p50_ms']:.2f} / N/A ms |"
                 )
         sec_num += 1
     return sec_num
@@ -1387,7 +1419,7 @@ def render_markdown(report: dict) -> str:
                         d4 = (hk["par4_mbs"] - sb["par4_mbs"]) / max(sb["par4_mbs"], 1e-6) * 100.0
                         lines.append(
                             f"| `{name}` | **{rate_cell(hk, 'single')}** | {rate_cell(sb, 'single')} | {d1:+.1f}% | "
-                            f"**{rate_cell(hk, 'par4')}** | {rate_cell(sb, 'par4')} | {d4:+.1f}% | "
+                            f"**{rate_cell(hk, 'par4')}** | {rate_cell(sb, 'par4')} | {d4:+.1f}%{_contention_flag(hk, sb)} | "
                             f"{hk['p50_ms']:.2f} / {sb['p50_ms']:.2f} ms |"
                         )
                 sec_num += 1

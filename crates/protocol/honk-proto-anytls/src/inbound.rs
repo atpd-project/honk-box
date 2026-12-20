@@ -10,7 +10,7 @@ use tokio::time::Instant;
 
 use crate::overflow::OVERFLOW_STALL_GRACE;
 
-pub const INBOUND_PAYLOAD_BUDGET: usize = 12 * 1024 * 1024;
+pub const INBOUND_PAYLOAD_BUDGET: usize = 32 * 1024 * 1024;
 
 /// Peer silence mid-frame after a budget wait. Independent of the overflow
 /// reap grace: that one is tuned for reader progress, this one for a peer

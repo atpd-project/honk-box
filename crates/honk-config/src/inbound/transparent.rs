@@ -69,6 +69,8 @@ pub struct TunInboundConfig {
     pub dns_address: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_route: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_redirect: bool,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub iproute2_table_index: u32,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
@@ -212,6 +214,12 @@ impl TunInboundConfig {
                     self.tag
                 ));
             }
+        }
+        if self.auto_redirect && !self.auto_route {
+            return Err(format!(
+                "inbound '{}': tun.auto_redirect requires tun.auto_route = true",
+                self.tag
+            ));
         }
         if self.mtu != 0 && !(68..=65535).contains(&self.mtu) {
             return Err(format!(

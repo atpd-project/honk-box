@@ -3,6 +3,7 @@
 
 #[cfg(feature = "server-inbounds")]
 mod anytls;
+mod auto_redirect;
 mod cloudflared;
 mod direct;
 #[cfg(feature = "server-inbounds")]

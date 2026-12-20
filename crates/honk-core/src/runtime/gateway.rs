@@ -1118,6 +1118,20 @@ pub async fn run_with_apis(
             }
             #[cfg(not(feature = "server"))]
             {
+                let has_non_ts_endpoints = cfg_snapshot
+                    .endpoints
+                    .iter()
+                    .any(|e| e.kind() != honk_config::endpoint::EndpointType::Tailscale);
+                let has_userspace_inbounds = cfg_snapshot
+                    .inbounds
+                    .iter()
+                    .any(|i| i.kind() != honk_config::inbound::InboundType::Ebpf);
+                if has_userspace_inbounds || has_non_ts_endpoints {
+                    anyhow::bail!(
+                        "configuration declares non-eBPF inbounds or endpoints, \
+                         but this binary was built without the 'server' feature"
+                    );
+                }
                 false
             }
         };

@@ -255,20 +255,20 @@ impl WinTunSession {
                             ));
                         }
                     }
-                    // Spin and yield briefly before sleeping so transient full-ring
-                    // bursts do not trigger a 1-15ms Windows timer stall.
-                    if spins < 8 {
+                    // Give the kernel enough time to drain a full ring across higher-latency
+                    // CPUs (e.g. AMD EPYC) before hitting a Windows timer sleep cliff.
+                    if spins < 32 {
                         std::hint::spin_loop();
                         spins += 1;
-                    } else if spins < 16 {
+                    } else if spins < 128 {
                         std::thread::yield_now();
                         spins += 1;
                     } else if backoff.is_zero() {
-                        backoff = std::time::Duration::from_millis(1);
+                        backoff = std::time::Duration::from_micros(250);
                         std::thread::sleep(backoff);
                     } else {
                         std::thread::sleep(backoff);
-                        backoff = (backoff * 2).min(std::time::Duration::from_millis(2));
+                        backoff = (backoff * 2).min(std::time::Duration::from_millis(1));
                     }
                     continue;
                 }

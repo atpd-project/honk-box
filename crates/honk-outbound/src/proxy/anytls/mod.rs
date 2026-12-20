@@ -265,6 +265,9 @@ pub(crate) struct AnyTlsSession {
     /// Per-stream ordered overflow for full TCP queues, with exact session
     /// and stream frame/byte accounting.
     overflow: parking_lot::Mutex<OverflowState>,
+    /// Fast-path gate: false until any frame overflows on this session,
+    /// skipping `overflow.lock()` on every healthy RX frame.
+    overflow_active: AtomicBool,
     /// Wakes the demux waiting at an emergency hard cap when a flush
     /// actually frees overflow space (reader progress).
     overflow_notify: tokio::sync::Notify,
@@ -324,6 +327,7 @@ impl AnyTlsSession {
             terminal_error: std::sync::OnceLock::new(),
             killed_streams: Mutex::new(HashSet::new()),
             overflow: parking_lot::Mutex::new(OverflowState::default()),
+            overflow_active: AtomicBool::new(false),
             overflow_notify: tokio::sync::Notify::new(),
             stream_permits: Arc::new(tokio::sync::Semaphore::new(MAX_STREAMS_PER_SESSION)),
             idle: honk_transport::session::IdleClock::new(),
@@ -1038,7 +1042,9 @@ impl AnyTlsSession {
         };
         let delivery_owner = data.delivery_owner();
         let delivery = delivery_owner.delivery_guard();
-        if !self.tcp_sink_is_live(sid) {
+        if tx.is_closed() {
+            drop(delivery);
+            self.end_stream(sid, false);
             return;
         }
         if self.overflow_has(sid) {
@@ -1316,9 +1322,9 @@ async fn connect_transport(
         .sni
         .clone()
         .unwrap_or_else(|| node.host().to_string());
-    let mut tls = tokio::time::timeout(
+    let (mut tls, _alpn) = tokio::time::timeout(
         connect_timeout,
-        connector.connect_with_error_retainer(
+        connector.connect_fast_with_error_retainer(
             &server_name,
             tcp,
             crate::proxy::retain_typed_io_error,
@@ -1332,7 +1338,7 @@ async fn connect_transport(
         crate::runtime::flow_observation::Milestone::TransportReady,
     );
     debug!("AnyTLS: TLS handshake completed with {}", addr);
-    let (read, write) = tokio::io::split(honk_transport::tls::TlsBatchStream::new(tls));
+    let (read, write) = tokio::io::split(tls);
 
     Ok((Box::new(read), Box::new(write), auth))
 }
@@ -1671,6 +1677,69 @@ impl TcpOutbound for AnyTlsHandler {
         let dial_node = Arc::clone(&node);
         let dial_runtime = Arc::clone(&runtime);
         let domain = target_domain.map(str::to_string);
+        // Match sing-anytls (`client.go:99-115`): prefer an idle (0-stream)
+        // session; otherwise dial in parallel while under the pool session cap
+        // instead of serializing concurrent opens behind `SessionPool::dial_done`.
+        if let Some((session, permit)) = pool.take_idle() {
+            match Arc::clone(&session)
+                .open_stream(permit, target, domain.as_deref())
+                .await
+            {
+                Ok(stream) => {
+                    return Ok(ProxyStream {
+                        stream: Box::new(stream),
+                        target_addr: target,
+                        target_domain: domain,
+                    });
+                }
+                Err(
+                    honk_transport::session::OpenError::Session(_)
+                    | honk_transport::session::OpenError::Draining(_),
+                ) => {
+                    pool.invalidate(&session);
+                }
+                Err(honk_transport::session::OpenError::Refused(error)) => {
+                    return Err(error);
+                }
+            }
+        }
+        if pool.can_dial_parallel(8) {
+            let tls_connector = runtime.anytls_tls_connector()?;
+            let session = runtime
+                .transport_quality()
+                .scope(dial_session(
+                    &node,
+                    &dial_addr,
+                    connect_timeout,
+                    Some(tls_connector),
+                    Arc::clone(&padding_state),
+                    Arc::clone(&inbound_payload_budget),
+                ))
+                .await?;
+            let Some(permit) = pool.publish_and_reserve(&session) else {
+                session.close();
+                anyhow::bail!("AnyTLS session pool closed");
+            };
+            let stream = match Arc::clone(&session)
+                .open_stream(permit, target, domain.as_deref())
+                .await
+            {
+                Ok(stream) => stream,
+                Err(honk_transport::session::OpenError::Session(error))
+                | Err(honk_transport::session::OpenError::Draining(error)) => {
+                    pool.invalidate(&session);
+                    return Err(error);
+                }
+                Err(honk_transport::session::OpenError::Refused(error)) => {
+                    return Err(error);
+                }
+            };
+            return Ok(ProxyStream {
+                stream: Box::new(stream),
+                target_addr: target,
+                target_domain: domain,
+            });
+        }
         let stream = pool
             .open_with(
                 move || {

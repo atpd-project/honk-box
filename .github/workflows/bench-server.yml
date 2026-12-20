@@ -48,7 +48,9 @@ on:
       - 'crates/honk-inbound/**'
       - 'crates/honk-outbound/src/proxy/**'
       - 'crates/honk-outbound/src/quic.rs'
+      - 'crates/honk-tun/**'
       - 'crates/protocol/**'
+      - 'vendor/tun-rs/**'
 
 permissions:
   contents: write

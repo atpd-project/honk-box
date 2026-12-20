@@ -1915,7 +1915,7 @@ def main():
                 for b in bench_results:
                     sh = shoes_results.get(b["name"])
                     if not sh:
-                        lines.append(f"| `{b['name']}` | {rate_cell(b, 'single')} | - | - | {rate_cell(b, 'par4')} | - | - |")
+                        lines.append(f"| `{b['name']}` | {rate_cell(b, 'single')} | N/A | N/A | {rate_cell(b, 'par4')} | N/A | N/A |")
                         continue
                     lines.append(
                         f"| `{b['name']}` | {rate_cell(b, 'single')} | {rate_cell(sh, 'single')} "
@@ -1939,7 +1939,7 @@ def main():
                     opp = opp_results.get(b["name"])
                     if not opp:
                         lines.append(
-                            f"| `{b['name']}` | {rate_cell(b, 'single')} | - | - | {rate_cell(b, 'par4')} | - | - | {b['p50_ms']:.2f} / - ms |"
+                            f"| `{b['name']}` | {rate_cell(b, 'single')} | N/A | N/A | {rate_cell(b, 'par4')} | N/A | N/A | {b['p50_ms']:.2f} / N/A ms |"
                         )
                         continue
                     lines.append(
