@@ -205,6 +205,12 @@ jobs:
               f"| {fmt(honk,'ss-2022')} / {fmt(sb,'ss-2022')} "
               f"| {fmt(honk,'vless-tls-vision')} / {fmt(sb,'vless-tls-vision')} "
               f"| {fmt(honk,'hysteria2')} / {fmt(sb,'hysteria2')} "
+              f"| {fmt(honk,'shadowtls')} / {fmt(sb,'shadowtls')} "
+              f"| {fmt(honk,'shadowtls-ss2022')} / {fmt(sb,'shadowtls-ss2022')} "
+              f"| {fmt(honk,'shadowtls-snell-v6')} / {fmt(sb,'shadowtls-snell-v6')} "
+              f"| {fmt(honk,'shadowtls-vless-plain')} / {fmt(sb,'shadowtls-vless-plain')} "
+              f"| {fmt(honk,'shadowtls-vmess')} / {fmt(sb,'shadowtls-vmess')} "
+              f"| {fmt(honk,'shadowtls-trojan')} / {fmt(sb,'shadowtls-trojan')} "
               f"| [summary](runs/server-{rid}/summary.md) |"
           )
           readme_path = os.environ["README_PATH"]
@@ -213,8 +219,10 @@ jobs:
           marker = "<!-- BENCH_SERVER_TABLE -->\n"
           old_hdr = "| Run ID | Date (UTC+8) | Commit | SS AEAD (H/S) | SS-2022 (H/S) | VLESS+Vision (H/S) | Hysteria2 (H/S) | Report |\n"
           old_sep = "|---|---|---|---:|---:|---:|---:|---|\n"
-          new_hdr = "| Run ID | Date (UTC+8) | Commit | Runner | SS AEAD (H/S) | SS-2022 (H/S) | VLESS+Vision (H/S) | Hysteria2 (H/S) | Report |\n"
-          new_sep = "|---|---|---|---|---:|---:|---:|---:|---|\n"
+          mid_hdr = "| Run ID | Date (UTC+8) | Commit | Runner | SS AEAD (H/S) | SS-2022 (H/S) | VLESS+Vision (H/S) | Hysteria2 (H/S) | Report |\n"
+          mid_sep = "|---|---|---|---|---:|---:|---:|---:|---|\n"
+          new_hdr = "| Run ID | Date (UTC+8) | Commit | Runner | SS AEAD (H/S) | SS-2022 (H/S) | VLESS+Vision (H/S) | Hysteria2 (H/S) | ShadowTLS (H/S) | STLS+SS2022 (H/S) | STLS+Snell (H/S) | STLS+VLESS (H/S) | STLS+VMess (H/S) | STLS+Trojan (H/S) | Report |\n"
+          new_sep = "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n"
           if marker not in text:
               text += (
                   "\n## Server Comparison (`honk` vs `sing-box`, 4-Stream MB/s, 5-run median)\n\n"
@@ -231,7 +239,22 @@ jobs:
                   if in_table and line.startswith("| `server-"):
                       parts = line.split("|")
                       if len(parts) >= 9:
-                          line = "|".join(parts[:4] + [" - "] + parts[4:])
+                          line = "|".join(parts[:4] + [" - "] + parts[4:-2] + [" - "] * 6 + parts[-2:])
+                      out_rows.append(line)
+                  else:
+                      in_table = False
+                      tail_lines.append(line)
+              text = before + new_hdr + new_sep + "".join(out_rows) + "".join(tail_lines)
+          elif mid_hdr + mid_sep in text:
+              before, rest = text.split(mid_hdr + mid_sep, 1)
+              out_rows = []
+              tail_lines = []
+              in_table = True
+              for line in rest.splitlines(keepends=True):
+                  if in_table and line.startswith("| `server-"):
+                      parts = line.split("|")
+                      if len(parts) >= 10:
+                          line = "|".join(parts[:-2] + [" - "] * 6 + parts[-2:])
                       out_rows.append(line)
                   else:
                       in_table = False

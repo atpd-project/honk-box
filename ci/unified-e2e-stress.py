@@ -857,6 +857,96 @@ def build_singbox_client_config(
                 "password": SS_PASS,
                 "detour": "out-shadowtls-detour",
             },
+            {
+                "type": "shadowtls",
+                "tag": "out-shadowtls-ss2022-detour",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 21,
+                "version": 3,
+                "password": SHADOWTLS_PASS,
+                "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
+            },
+            {
+                "type": "shadowsocks",
+                "tag": "out-shadowtls-ss2022",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 12,
+                "method": "2022-blake3-aes-128-gcm",
+                "password": SS2022_PSK,
+                "detour": "out-shadowtls-ss2022-detour",
+            },
+            {
+                "type": "shadowtls",
+                "tag": "out-shadowtls-snell-v6-detour",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 22,
+                "version": 3,
+                "password": SHADOWTLS_PASS,
+                "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
+            },
+            {
+                "type": "snell",
+                "tag": "out-shadowtls-snell-v6",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 10,
+                "version": 6,
+                "psk": SNELL_PSK,
+                "mode": "default",
+                "detour": "out-shadowtls-snell-v6-detour",
+            },
+            {
+                "type": "shadowtls",
+                "tag": "out-shadowtls-vless-plain-detour",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 23,
+                "version": 3,
+                "password": SHADOWTLS_PASS,
+                "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
+            },
+            {
+                "type": "vless",
+                "tag": "out-shadowtls-vless-plain",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 4,
+                "uuid": UUID_STR,
+                "detour": "out-shadowtls-vless-plain-detour",
+            },
+            {
+                "type": "shadowtls",
+                "tag": "out-shadowtls-vmess-detour",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 24,
+                "version": 3,
+                "password": SHADOWTLS_PASS,
+                "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
+            },
+            {
+                "type": "vmess",
+                "tag": "out-shadowtls-vmess",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 14,
+                "uuid": UUID_STR,
+                "security": "aes-128-gcm",
+                "detour": "out-shadowtls-vmess-detour",
+            },
+            {
+                "type": "shadowtls",
+                "tag": "out-shadowtls-trojan-detour",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 25,
+                "version": 3,
+                "password": SHADOWTLS_PASS,
+                "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
+            },
+            {
+                "type": "trojan",
+                "tag": "out-shadowtls-trojan",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 7,
+                "password": TROJAN_PASS,
+                "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
+                "detour": "out-shadowtls-trojan-detour",
+            },
     ]
     if include_naive:
         outbounds.append(
@@ -927,6 +1017,11 @@ def run_singbox_client_against(
         ("http", client_port_base + 18),
         ("socks", client_port_base + 19),
         ("shadowtls", client_port_base + 20),
+        ("shadowtls-ss2022", client_port_base + 21),
+        ("shadowtls-snell-v6", client_port_base + 22),
+        ("shadowtls-vless-plain", client_port_base + 23),
+        ("shadowtls-vmess", client_port_base + 24),
+        ("shadowtls-trojan", client_port_base + 25),
     ]
     include_naive = singbox_supports_naive_outbound(singbox_bin)
     if not include_naive:
@@ -1031,6 +1126,56 @@ def run_singbox_control_group(
                 "users": [{"password": SHADOWTLS_PASS}],
                 "handshake": {"server": "127.0.0.1", "server_port": FALLBACK_TLS_PORT},
                 "detour": "sb-ss-aes256",
+            },
+            {
+                "type": "shadowtls",
+                "tag": "sb-shadowtls-ss2022",
+                "listen": "127.0.0.1",
+                "listen_port": 22021,
+                "version": 3,
+                "users": [{"password": SHADOWTLS_PASS}],
+                "handshake": {"server": "127.0.0.1", "server_port": FALLBACK_TLS_PORT},
+                "detour": "sb-ss-2022",
+            },
+            {
+                "type": "shadowtls",
+                "tag": "sb-shadowtls-snell-v6",
+                "listen": "127.0.0.1",
+                "listen_port": 22022,
+                "version": 3,
+                "users": [{"password": SHADOWTLS_PASS}],
+                "handshake": {"server": "127.0.0.1", "server_port": FALLBACK_TLS_PORT},
+                "detour": "sb-snell-v6",
+            },
+            {
+                "type": "shadowtls",
+                "tag": "sb-shadowtls-vless-plain",
+                "listen": "127.0.0.1",
+                "listen_port": 22023,
+                "version": 3,
+                "users": [{"password": SHADOWTLS_PASS}],
+                "handshake": {"server": "127.0.0.1", "server_port": FALLBACK_TLS_PORT},
+                "detour": "sb-vless-plain",
+            },
+            {
+                "type": "shadowtls",
+                "tag": "sb-shadowtls-vmess",
+                "listen": "127.0.0.1",
+                "listen_port": 22024,
+                "version": 3,
+                "users": [{"password": SHADOWTLS_PASS}],
+                "handshake": {"server": "127.0.0.1", "server_port": FALLBACK_TLS_PORT},
+                "detour": "sb-vmess",
+            },
+            {
+                "type": "shadowtls",
+                "tag": "sb-shadowtls-trojan",
+                "listen": "127.0.0.1",
+                "listen_port": 22025,
+                "version": 3,
+                "users": [{"password": SHADOWTLS_PASS}],
+                "handshake": {"server": "127.0.0.1", "server_port": FALLBACK_TLS_PORT},
+                "detour": "sb-trojan-tls",
             },
             {
                 "type": "shadowsocks",
@@ -1378,6 +1523,16 @@ def node_for_protocol(name: str, sport: int, pub_b64: str) -> dict[str, object]:
         return {"tag": name, "type": "socks", "server": "127.0.0.1", "server_port": sport}
     if name == "shadowtls":
         return {"tag": name, "type": "shadowsocks", "server": "127.0.0.1", "server_port": 20002, "method": "aes-256-gcm", "password": SS_PASS, "detour": "shadowtls_detour"}
+    if name == "shadowtls-ss2022":
+        return {"tag": name, "type": "shadowsocks", "server": "127.0.0.1", "server_port": 20012, "method": "2022-blake3-aes-128-gcm", "password": SS2022_PSK, "detour": "shadowtls_detour"}
+    if name == "shadowtls-snell-v6":
+        return {"tag": name, "type": "snell", "server": "127.0.0.1", "server_port": 20010, "version": 6, "psk": SNELL_PSK, "mode": "default", "detour": "shadowtls_detour"}
+    if name == "shadowtls-vless-plain":
+        return {"tag": name, "type": "vless", "server": "127.0.0.1", "server_port": 20004, "uuid": UUID_STR, "detour": "shadowtls_detour"}
+    if name == "shadowtls-vmess":
+        return {"tag": name, "type": "vmess", "server": "127.0.0.1", "server_port": 20014, "uuid": UUID_STR, "security": "aes-128-gcm", "detour": "shadowtls_detour"}
+    if name == "shadowtls-trojan":
+        return {"tag": name, "type": "trojan", "server": "127.0.0.1", "server_port": 20007, "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}, "detour": "shadowtls_detour"}
     raise ValueError(name)
 
 
@@ -1467,6 +1622,11 @@ def parse_protocols(raw: str) -> set[str] | None:
         "http",
         "socks",
         "shadowtls",
+        "shadowtls-ss2022",
+        "shadowtls-snell-v6",
+        "shadowtls-vless-plain",
+        "shadowtls-vmess",
+        "shadowtls-trojan",
     }
     aliases = {
         "hy2": "hysteria2",
@@ -1524,6 +1684,11 @@ def main():
                         {"tag": "in_snell_v4", "type": "snell", "listen": "127.0.0.1:20009", "password": SNELL_PSK, "version": 4},
                         {"tag": "in_snell_v6", "type": "snell", "listen": "127.0.0.1:20010", "password": SNELL_PSK, "version": 6},
                         {"tag": "in_shadowtls", "type": "shadowtls", "listen": "127.0.0.1:20011", "password": SHADOWTLS_PASS, "handshake_dest": f"127.0.0.1:{FALLBACK_TLS_PORT}", "inner_dest": "127.0.0.1:20002"},
+                        {"tag": "in_shadowtls_ss2022", "type": "shadowtls", "listen": "127.0.0.1:20021", "password": SHADOWTLS_PASS, "handshake_dest": f"127.0.0.1:{FALLBACK_TLS_PORT}", "inner_dest": "127.0.0.1:20012"},
+                        {"tag": "in_shadowtls_snell_v6", "type": "shadowtls", "listen": "127.0.0.1:20022", "password": SHADOWTLS_PASS, "handshake_dest": f"127.0.0.1:{FALLBACK_TLS_PORT}", "inner_dest": "127.0.0.1:20010"},
+                        {"tag": "in_shadowtls_vless_plain", "type": "shadowtls", "listen": "127.0.0.1:20023", "password": SHADOWTLS_PASS, "handshake_dest": f"127.0.0.1:{FALLBACK_TLS_PORT}", "inner_dest": "127.0.0.1:20004"},
+                        {"tag": "in_shadowtls_vmess", "type": "shadowtls", "listen": "127.0.0.1:20024", "password": SHADOWTLS_PASS, "handshake_dest": f"127.0.0.1:{FALLBACK_TLS_PORT}", "inner_dest": "127.0.0.1:20014"},
+                        {"tag": "in_shadowtls_trojan", "type": "shadowtls", "listen": "127.0.0.1:20025", "password": SHADOWTLS_PASS, "handshake_dest": f"127.0.0.1:{FALLBACK_TLS_PORT}", "inner_dest": "127.0.0.1:20007"},
                         {"tag": "in_ss2022", "type": "ss", "listen": "127.0.0.1:20012", "method": "2022-blake3-aes-128-gcm", "password": SS2022_PSK},
                         {"tag": "in_ss2022_multi", "type": "ss", "listen": "127.0.0.1:20013", "method": "2022-blake3-aes-128-gcm", "password": SS2022_IPSK, "users": [{"name": "alice", "credential": SS2022_UPSK}]},
                         {"tag": "in_vmess", "type": "vmess", "listen": "127.0.0.1:20014", "uuid": UUID_STR},
@@ -1610,6 +1775,31 @@ def main():
                 21020,
                 f"ss://{ss_aead_b64}@127.0.0.1:20011#shadowtls",
             ),
+            (
+                "shadowtls-ss2022",
+                21021,
+                f"ss://{ss2022_b64}@127.0.0.1:20021#shadowtls-ss2022",
+            ),
+            (
+                "shadowtls-snell-v6",
+                21022,
+                f"snell://{SNELL_PSK}@127.0.0.1:20022?version=6#shadowtls-snell-v6",
+            ),
+            (
+                "shadowtls-vless-plain",
+                21023,
+                f"vless://{UUID_STR}@127.0.0.1:20023#shadowtls-vless-plain",
+            ),
+            (
+                "shadowtls-vmess",
+                21024,
+                f"vmess://{UUID_STR}@127.0.0.1:20024#shadowtls-vmess",
+            ),
+            (
+                "shadowtls-trojan",
+                21025,
+                f"trojan://{TROJAN_PASS}@127.0.0.1:20025#shadowtls-trojan",
+            ),
         ]
         if selected_protocols is not None:
             client_protocols = [item for item in client_protocols if item[0] in selected_protocols]
@@ -1642,7 +1832,7 @@ def main():
                 node = dict(node_for_protocol(name, sport, pub_b64))
                 node["tag"] = "target_node"
                 client_outbounds: list[dict[str, object]] = [node]
-                if name == "shadowtls":
+                if name == "shadowtls" or name.startswith("shadowtls-"):
                     client_outbounds.insert(
                         0,
                         {
