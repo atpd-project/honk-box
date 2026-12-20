@@ -26,9 +26,9 @@ const OFFICIAL_RELEASE_TAG: &str = "v1.3.1";
 #[test]
 fn trusttunnel_config_aliases_and_mutual_exclusion() {
     let json = r#"{
-        "nodes": [
+        "outbounds": [
             {
-                "name": "tt-h2",
+                "tag": "tt-h2",
                 "type": "trust-tunnel",
                 "server": "example.com",
                 "server_port": 443,
@@ -86,8 +86,8 @@ async fn trusttunnel_phase1_rejects_quic_and_outbound_client_random_key() {
     let target: SocketAddr = "127.0.0.1:80".parse().unwrap();
 
     let quic_json = r#"{
-        "nodes": [{
-            "name": "tt-h3",
+        "outbounds": [{
+            "tag": "tt-h3",
             "type": "trusttunnel",
             "server": "127.0.0.1",
             "server_port": 443,
@@ -108,8 +108,8 @@ async fn trusttunnel_phase1_rejects_quic_and_outbound_client_random_key() {
     assert!(err.to_string().contains("Phase 2"), "{err}");
 
     let crak_json = r#"{
-        "nodes": [{
-            "name": "tt-crak",
+        "outbounds": [{
+            "tag": "tt-crak",
             "type": "trusttunnel",
             "server": "127.0.0.1",
             "server_port": 443,
@@ -233,8 +233,8 @@ async fn trusttunnel_official_endpoint_v131_tcp_echo() {
 
     let node_json = format!(
         r#"{{
-            "nodes": [{{
-                "name": "tt-official",
+            "outbounds": [{{
+                "tag": "tt-official",
                 "type": "trusttunnel",
                 "server": "127.0.0.1",
                 "server_port": {listen_port},

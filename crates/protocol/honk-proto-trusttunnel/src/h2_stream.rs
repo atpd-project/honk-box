@@ -43,16 +43,27 @@ impl AsyncRead for H2TunnelStream {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         if self.pending.is_empty() {
-            match self.recv.poll_data(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(None) => return Poll::Ready(Ok(())),
-                Poll::Ready(Some(Err(err))) => return Poll::Ready(Err(io::Error::other(err))),
-                Poll::Ready(Some(Ok(chunk))) => {
-                    if chunk.is_empty() {
-                        return Poll::Pending;
+            loop {
+                match self.recv.poll_data(cx) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(None) => return Poll::Ready(Ok(())),
+                    Poll::Ready(Some(Err(err))) => {
+                        if matches!(
+                            err.reason(),
+                            Some(h2::Reason::NO_ERROR | h2::Reason::CANCEL)
+                        ) {
+                            return Poll::Ready(Ok(()));
+                        }
+                        return Poll::Ready(Err(io::Error::other(err)));
                     }
-                    let _ = self.recv.flow_control().release_capacity(chunk.len());
-                    self.pending = chunk;
+                    Poll::Ready(Some(Ok(chunk))) => {
+                        if chunk.is_empty() {
+                            continue;
+                        }
+                        let _ = self.recv.flow_control().release_capacity(chunk.len());
+                        self.pending = chunk;
+                        break;
+                    }
                 }
             }
         }
@@ -72,7 +83,8 @@ impl AsyncWrite for H2TunnelStream {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        self.send.reserve_capacity(buf.len());
+        let max = buf.len().min(64 * 1024);
+        self.send.reserve_capacity(max);
         match self.send.poll_capacity(cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(None) => Poll::Ready(Err(io::Error::new(
@@ -81,7 +93,7 @@ impl AsyncWrite for H2TunnelStream {
             ))),
             Poll::Ready(Some(Err(err))) => Poll::Ready(Err(io::Error::other(err))),
             Poll::Ready(Some(Ok(cap))) => {
-                let n = cap.min(buf.len());
+                let n = cap.min(max);
                 self.send
                     .send_data(Bytes::copy_from_slice(&buf[..n]), false)
                     .map_err(io::Error::other)?;
