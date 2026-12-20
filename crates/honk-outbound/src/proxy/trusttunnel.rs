@@ -130,7 +130,11 @@ where
     .map_err(|_| anyhow::anyhow!("TrustTunnel CONNECT timed out"))?
     .map_err(|err| anyhow::anyhow!("TrustTunnel CONNECT failed: {err}"))?;
 
-    Ok(ProxyStream::boxed(stream))
+    Ok(ProxyStream {
+        stream: Box::new(stream),
+        target_addr: target,
+        target_domain: target_domain.map(str::to_owned),
+    })
 }
 
 #[async_trait]

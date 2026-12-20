@@ -14,6 +14,14 @@ pub struct H2TunnelStream {
     pending: Bytes,
 }
 
+impl std::fmt::Debug for H2TunnelStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("H2TunnelStream")
+            .field("pending_len", &self.pending.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl H2TunnelStream {
     pub fn new(send: h2::SendStream<Bytes>, recv: h2::RecvStream) -> Self {
         Self {
