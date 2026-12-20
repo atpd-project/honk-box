@@ -669,3 +669,44 @@ fn anytls_naive_and_trojan_require_tls_fail_closed() {
     trojan.tls = reality_tls;
     assert!(trojan.validate().is_ok());
 }
+
+#[test]
+fn trusttunnel_inbound_parse_validate_and_redact() {
+    let json = r#"{
+        "inbounds": [
+            {
+                "tag": "tt_in",
+                "type": "trusttunnel",
+                "listen": "127.0.0.1:8443",
+                "users": [{ "name": "alice", "credential": "super-secret-password" }],
+                "client-random-auth-key": "00112233445566778899aabbccddeeff",
+                "fallback_dest": "127.0.0.1:9443",
+                "http3": false,
+                "tls": {
+                    "certificate_path": "/tmp/cert.pem",
+                    "key_path": "/tmp/key.pem"
+                }
+            }
+        ]
+    }"#;
+    let cfg = crate::Config::from_json_str(json).expect("parse trusttunnel inbound");
+    assert_eq!(cfg.inbounds.len(), 1);
+    assert_eq!(cfg.inbounds[0].kind(), InboundType::TrustTunnel);
+    cfg.inbounds[0]
+        .validate()
+        .expect("valid trusttunnel inbound");
+
+    let dbg = format!("{:?}", cfg.inbounds[0]);
+    assert!(!dbg.contains("super-secret-password"));
+    assert!(!dbg.contains("00112233445566778899aabbccddeeff"));
+
+    // Invalid hex client_random_auth_key fails closed.
+    let bad_hex = json.replace("00112233445566778899aabbccddeeff", "zz11");
+    let cfg = crate::Config::from_json_str(&bad_hex).expect("parse bad hex");
+    assert!(cfg.inbounds[0].validate().is_err());
+
+    // Invalid fallback_dest fails closed.
+    let bad_fb = json.replace("127.0.0.1:9443", "not-a-socket-addr");
+    let cfg = crate::Config::from_json_str(&bad_fb).expect("parse bad fallback");
+    assert!(cfg.inbounds[0].validate().is_err());
+}
