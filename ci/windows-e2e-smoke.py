@@ -1466,6 +1466,7 @@ def parse_protocols(raw: str) -> set[str] | None:
         "tuic",
         "http",
         "socks",
+        "trusttunnel",
     }
     aliases = {
         "hy2": "hysteria2",

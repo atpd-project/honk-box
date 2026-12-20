@@ -1500,7 +1500,19 @@ def run_trusttunnel_server_group(tt_bin, honk_bin, workdir, cert_path, key_path,
     with open(creds_path, "w") as f:
         f.write(f'[[client]]\nusername = "alice"\npassword = "{TROJAN_PASS}"\n')
     with open(vpn_path, "w") as f:
-        f.write(f'listen_address = "127.0.0.1:{sport}"\ncredentials_file = "{creds_path}"\n')
+        f.write(
+            f'listen_address = "127.0.0.1:{sport}"\n'
+            f'credentials_file = "{creds_path}"\n'
+            "\n"
+            "[listen_protocols.http2]\n"
+            "initial_connection_window_size = 8388608\n"
+            "initial_stream_window_size = 4194304\n"
+            "max_concurrent_streams = 1024\n"
+            "max_frame_size = 65536\n"
+            "header_table_size = 65536\n"
+            "\n"
+            "[forward_protocol.direct]\n"
+        )
     with open(hosts_path, "w") as f:
         f.write(
             '[[main_hosts]]\n'
