@@ -43,9 +43,9 @@ impl ClientRandomAuthKey {
         }
         let mut bytes = Vec::with_capacity(trimmed.len() / 2);
         let raw_bytes = trimmed.as_bytes();
-        for pair in raw_bytes.chunks_exact(2) {
-            let hi = decode_nibble(pair[0]).ok_or(AuthError::InvalidHex)?;
-            let lo = decode_nibble(pair[1]).ok_or(AuthError::InvalidHex)?;
+        for &[hi_byte, lo_byte] in raw_bytes.as_chunks::<2>().0 {
+            let hi = decode_nibble(hi_byte).ok_or(AuthError::InvalidHex)?;
+            let lo = decode_nibble(lo_byte).ok_or(AuthError::InvalidHex)?;
             bytes.push((hi << 4) | lo);
         }
         Ok(Self { bytes })
