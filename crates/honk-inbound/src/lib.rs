@@ -38,6 +38,8 @@ mod trojan;
 #[cfg(feature = "server-inbounds")]
 mod trusttunnel;
 #[cfg(feature = "server-inbounds")]
+mod trusttunnel_h3;
+#[cfg(feature = "server-inbounds")]
 mod tuic;
 pub mod tun;
 #[cfg(feature = "server-inbounds")]

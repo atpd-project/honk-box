@@ -64,16 +64,18 @@ impl NodeH2Pool {
     }
 }
 
-/// TrustTunnel proxy outbound handler with per-node HTTP/2 session pooling.
+/// TrustTunnel proxy outbound handler with per-node HTTP/2 and HTTP/3 session pooling.
 #[derive(Default)]
 pub struct TrustTunnelHandler {
     pools: Mutex<HashMap<Uuid, Arc<NodeH2Pool>>>,
+    h3_pool: super::trusttunnel_h3::H3Pool,
 }
 
 impl TrustTunnelHandler {
     pub fn new() -> Self {
         Self {
             pools: Mutex::new(HashMap::new()),
+            h3_pool: super::trusttunnel_h3::H3Pool::new(),
         }
     }
 
@@ -83,9 +85,9 @@ impl TrustTunnelHandler {
     }
 }
 
-fn ensure_phase2_h2_supported(config: &TrustTunnelConfig) -> anyhow::Result<()> {
+fn ensure_h2_carrier(config: &TrustTunnelConfig) -> anyhow::Result<()> {
     if config.quic {
-        anyhow::bail!("TrustTunnel HTTP/3 (QUIC) outbound is not implemented yet");
+        anyhow::bail!("TrustTunnel HTTP/3 (QUIC) requires a UDP dial path, not a TCP carrier");
     }
     Ok(())
 }
@@ -264,11 +266,24 @@ impl TcpOutbound for TrustTunnelHandler {
         let config = node
             .trust_tunnel()
             .ok_or_else(|| anyhow::anyhow!("node is not configured as TrustTunnel"))?;
-        ensure_phase2_h2_supported(config)?;
-
         let auth_header = build_auth_header(config)?;
         let extra_headers = build_extra_headers(config);
         let authority = format_authority(target, target_domain);
+
+        if config.quic {
+            return super::trusttunnel_h3::dial(
+                &self.h3_pool,
+                node,
+                config,
+                &authority,
+                &auth_header,
+                &extra_headers,
+                target,
+                target_domain,
+                connect_timeout,
+            )
+            .await;
+        }
         let max_conns = config.effective_max_connections() as usize;
         let pool = self.pool_for(node.id);
 
@@ -320,7 +335,7 @@ impl TcpOutbound for TrustTunnelHandler {
         let config = node
             .trust_tunnel()
             .ok_or_else(|| anyhow::anyhow!("node is not configured as TrustTunnel"))?;
-        ensure_phase2_h2_supported(config)?;
+        ensure_h2_carrier(config)?;
         establish_h2_connect(node, config, tcp, target, target_domain, connect_timeout).await
     }
 
@@ -336,7 +351,7 @@ impl TcpOutbound for TrustTunnelHandler {
         let config = node
             .trust_tunnel()
             .ok_or_else(|| anyhow::anyhow!("node is not configured as TrustTunnel"))?;
-        ensure_phase2_h2_supported(config)?;
+        ensure_h2_carrier(config)?;
         establish_h2_connect(
             node,
             config,

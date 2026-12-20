@@ -81,31 +81,32 @@ fn trusttunnel_config_aliases_and_mutual_exclusion() {
 }
 
 #[tokio::test]
-async fn trusttunnel_phase2_h2_rejects_quic_until_h3_lands() {
+async fn trusttunnel_h3_rejects_outbound_client_random_auth_key() {
     let handler = TrustTunnelHandler::new();
     let target: SocketAddr = "127.0.0.1:80".parse().unwrap();
 
-    let quic_json = r#"{
+    let json = r#"{
         "outbounds": [{
-            "tag": "tt-h3",
+            "tag": "tt-h3-crak",
             "type": "trusttunnel",
             "server": "127.0.0.1",
             "server_port": 443,
             "username": "alice",
             "password": "secret",
-            "h3": true
+            "h3": true,
+            "client-random-auth-key": "00112233445566778899aabbccddeeff"
         }]
     }"#;
-    let quic_cfg = Config::from_json_str(quic_json).expect("parse h3 node");
-    let quic_node = quic_cfg.nodes().next().expect("h3 node");
+    let cfg = Config::from_json_str(json).expect("parse h3 node");
+    let node = cfg.nodes().next().expect("h3 node");
     let err = match handler
-        .dial(quic_node, target, None, Duration::from_secs(2))
+        .dial(node, target, None, Duration::from_secs(2))
         .await
     {
-        Ok(_) => panic!("QUIC outbound must fail closed until HTTP/3 lands"),
+        Ok(_) => panic!("H3 outbound must fail closed when client_random_auth_key is set"),
         Err(err) => err,
     };
-    assert!(err.to_string().contains("QUIC"), "{err}");
+    assert!(err.to_string().contains("HTTP/3"), "{err}");
 }
 
 struct ChildGuard(Child);

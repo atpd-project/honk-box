@@ -71,12 +71,20 @@ pub(crate) async fn spawn(
         ),
         None => None,
     };
-    if cfg.http3 {
-        info!(
-            inbound = %cfg.tag,
-            "trusttunnel HTTP/3 listener is planned for Phase 2; serving HTTP/2 only"
-        );
-    }
+    let h3_handle = if cfg.http3 {
+        let handle = crate::trusttunnel_h3::spawn_h3(
+            cfg.tls.as_ref(),
+            listen,
+            Arc::clone(&auth_headers),
+            cfg.tag.clone(),
+            Arc::clone(&router),
+            shutdown.clone(),
+        )?;
+        info!(inbound = %cfg.tag, %listen, "trusttunnel HTTP/3 (QUIC) listener started");
+        Some(handle)
+    } else {
+        None
+    };
     let tls_acceptor =
         crate::tls::ServerTlsAcceptor::from_tls_config(cfg.tls.as_ref(), "trusttunnel")?;
     let listener = crate::bind_tcp_listener(listen).await?;
@@ -84,6 +92,7 @@ pub(crate) async fn spawn(
     let name = cfg.tag.clone();
 
     Ok(tokio::spawn(async move {
+        let _h3_guard = h3_handle;
         loop {
             let (stream, peer) = tokio::select! {
                 _ = shutdown.cancelled() => break,

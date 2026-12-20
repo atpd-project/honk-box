@@ -22,6 +22,7 @@ pub mod tailscale;
 pub(crate) mod transport;
 pub mod trojan;
 pub mod trusttunnel;
+mod trusttunnel_h3;
 pub mod tuic;
 pub(crate) mod uot;
 #[cfg(any(feature = "rprx", test))]
