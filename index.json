@@ -1,20 +1,67 @@
 {
   "schema_version": 1,
-  "total_runs": 379,
+  "total_runs": 382,
   "counts_by_suite": {
     "stress": 83,
-    "server": 160,
-    "windows": 128,
+    "server": 162,
+    "windows": 129,
     "android": 7,
     "nfqueue": 1
   },
   "runs": [
     {
+      "suite": "windows",
+      "run_id": "windows-50614896292",
+      "path": "runs/windows-50614896292",
+      "date": "2026-12-20",
+      "commit": "303529a9",
+      "honk_version": "22.97 MiB",
+      "competitors": {
+        "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
+      },
+      "runner": "windows",
+      "kernel": "",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/windows-50614896292/summary.md",
+      "report_path": "runs/windows-50614896292/report.json"
+    },
+    {
+      "suite": "server",
+      "run_id": "server-50614896292",
+      "path": "runs/server-50614896292",
+      "date": "2026-12-20",
+      "commit": "303529a9",
+      "honk_version": "",
+      "competitors": {},
+      "runner": "linux",
+      "kernel": "",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/server-50614896292/summary.md",
+      "report_path": "runs/server-50614896292/report.json"
+    },
+    {
+      "suite": "server",
+      "run_id": "server-50614891584",
+      "path": "runs/server-50614891584",
+      "date": "2026-12-20",
+      "commit": "303529a9",
+      "honk_version": "",
+      "competitors": {},
+      "runner": "linux",
+      "kernel": "",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/server-50614891584/summary.md",
+      "report_path": "runs/server-50614891584/report.json"
+    },
+    {
       "suite": "stress",
       "run_id": "50604501391",
       "path": "runs/50604501391",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "32.21 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -32,7 +79,7 @@
       "run_id": "windows-50603943254",
       "path": "runs/windows-50603943254",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.97 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -49,7 +96,7 @@
       "run_id": "server-50603943254",
       "path": "runs/server-50603943254",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -64,7 +111,7 @@
       "run_id": "50593738919",
       "path": "runs/50593738919",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "32.2 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -82,7 +129,7 @@
       "run_id": "50580223386",
       "path": "runs/50580223386",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "32.2 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -100,7 +147,7 @@
       "run_id": "windows-50579148488",
       "path": "runs/windows-50579148488",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.97 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -117,7 +164,7 @@
       "run_id": "windows-50577419033",
       "path": "runs/windows-50577419033",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.95 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -134,7 +181,7 @@
       "run_id": "server-50577419033",
       "path": "runs/server-50577419033",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -149,7 +196,7 @@
       "run_id": "windows-50576586189",
       "path": "runs/windows-50576586189",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.95 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -166,7 +213,7 @@
       "run_id": "windows-50574689675",
       "path": "runs/windows-50574689675",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.95 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -183,7 +230,7 @@
       "run_id": "server-50574689675",
       "path": "runs/server-50574689675",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -198,7 +245,7 @@
       "run_id": "50570738061",
       "path": "runs/50570738061",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "32.2 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -216,7 +263,7 @@
       "run_id": "windows-50570353795",
       "path": "runs/windows-50570353795",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.95 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -233,7 +280,7 @@
       "run_id": "server-50570353795",
       "path": "runs/server-50570353795",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -248,7 +295,7 @@
       "run_id": "windows-50568200217",
       "path": "runs/windows-50568200217",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.94 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -265,7 +312,7 @@
       "run_id": "server-50568200217",
       "path": "runs/server-50568200217",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -280,7 +327,7 @@
       "run_id": "50566702293",
       "path": "runs/50566702293",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "32.18 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -298,7 +345,7 @@
       "run_id": "windows-50566701623",
       "path": "runs/windows-50566701623",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.94 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -315,7 +362,7 @@
       "run_id": "server-50566701623",
       "path": "runs/server-50566701623",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -330,7 +377,7 @@
       "run_id": "windows-50563155067",
       "path": "runs/windows-50563155067",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.94 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -347,7 +394,7 @@
       "run_id": "server-50563155067",
       "path": "runs/server-50563155067",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -362,7 +409,7 @@
       "run_id": "server-50562018849",
       "path": "runs/server-50562018849",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -377,7 +424,7 @@
       "run_id": "50561700631",
       "path": "runs/50561700631",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "32.16 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -395,7 +442,7 @@
       "run_id": "50561376956",
       "path": "runs/50561376956",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "32.16 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -413,7 +460,7 @@
       "run_id": "windows-50557842542",
       "path": "runs/windows-50557842542",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.94 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -430,7 +477,7 @@
       "run_id": "server-50557842542",
       "path": "runs/server-50557842542",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -445,7 +492,7 @@
       "run_id": "windows-50556051146",
       "path": "runs/windows-50556051146",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.94 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -462,7 +509,7 @@
       "run_id": "50555211604",
       "path": "runs/50555211604",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "32.16 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -480,7 +527,7 @@
       "run_id": "windows-50543997767",
       "path": "runs/windows-50543997767",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.94 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -497,7 +544,7 @@
       "run_id": "server-50543997767",
       "path": "runs/server-50543997767",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -512,7 +559,7 @@
       "run_id": "windows-50541189119",
       "path": "runs/windows-50541189119",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.94 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -529,7 +576,7 @@
       "run_id": "server-50541189119",
       "path": "runs/server-50541189119",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -544,7 +591,7 @@
       "run_id": "windows-50504429436",
       "path": "runs/windows-50504429436",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.93 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -561,7 +608,7 @@
       "run_id": "server-50504429436",
       "path": "runs/server-50504429436",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -576,7 +623,7 @@
       "run_id": "50503403502",
       "path": "runs/50503403502",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "28.42 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -594,7 +641,7 @@
       "run_id": "windows-50501949551",
       "path": "runs/windows-50501949551",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.93 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -611,7 +658,7 @@
       "run_id": "server-50501949551",
       "path": "runs/server-50501949551",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -626,7 +673,7 @@
       "run_id": "windows-50499929165",
       "path": "runs/windows-50499929165",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.93 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -643,7 +690,7 @@
       "run_id": "server-50499929165",
       "path": "runs/server-50499929165",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -658,7 +705,7 @@
       "run_id": "windows-50497743276",
       "path": "runs/windows-50497743276",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.93 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -675,7 +722,7 @@
       "run_id": "server-50497743276",
       "path": "runs/server-50497743276",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -690,7 +737,7 @@
       "run_id": "windows-50496375199",
       "path": "runs/windows-50496375199",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.93 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -707,7 +754,7 @@
       "run_id": "server-50496375199",
       "path": "runs/server-50496375199",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -722,7 +769,7 @@
       "run_id": "windows-50494419246",
       "path": "runs/windows-50494419246",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.93 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -739,7 +786,7 @@
       "run_id": "50493183518",
       "path": "runs/50493183518",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "28.42 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -757,7 +804,7 @@
       "run_id": "server-50493179342",
       "path": "runs/server-50493179342",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -772,7 +819,7 @@
       "run_id": "server-50491634999",
       "path": "runs/server-50491634999",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -787,7 +834,7 @@
       "run_id": "windows-50489023219",
       "path": "runs/windows-50489023219",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.93 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -804,7 +851,7 @@
       "run_id": "server-50489023219",
       "path": "runs/server-50489023219",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -819,7 +866,7 @@
       "run_id": "50486738174",
       "path": "runs/50486738174",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "28.42 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -837,7 +884,7 @@
       "run_id": "windows-50486547146",
       "path": "runs/windows-50486547146",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.93 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -854,7 +901,7 @@
       "run_id": "server-50486547146",
       "path": "runs/server-50486547146",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -869,7 +916,7 @@
       "run_id": "windows-50480705938",
       "path": "runs/windows-50480705938",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.93 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -886,7 +933,7 @@
       "run_id": "server-50480705938",
       "path": "runs/server-50480705938",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -901,7 +948,7 @@
       "run_id": "windows-50479172003",
       "path": "runs/windows-50479172003",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.93 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -918,7 +965,7 @@
       "run_id": "server-50477820880",
       "path": "runs/server-50477820880",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -933,7 +980,7 @@
       "run_id": "windows-50476192826",
       "path": "runs/windows-50476192826",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.93 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -950,7 +997,7 @@
       "run_id": "server-50467544667",
       "path": "runs/server-50467544667",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -965,7 +1012,7 @@
       "run_id": "50466671661",
       "path": "runs/50466671661",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "28.4 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -983,7 +1030,7 @@
       "run_id": "windows-50466279301",
       "path": "runs/windows-50466279301",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.92 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
@@ -1000,7 +1047,7 @@
       "run_id": "server-50461568665",
       "path": "runs/server-50461568665",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1015,7 +1062,7 @@
       "run_id": "50459335537",
       "path": "runs/50459335537",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "28.39 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -1033,7 +1080,7 @@
       "run_id": "server-50458843868",
       "path": "runs/server-50458843868",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1048,7 +1095,7 @@
       "run_id": "server-50413498310",
       "path": "runs/server-50413498310",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1063,7 +1110,7 @@
       "run_id": "50412104042",
       "path": "runs/50412104042",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "28.3 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -1081,7 +1128,7 @@
       "run_id": "windows-50411931962",
       "path": "runs/windows-50411931962",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "22.71 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.1-reF1nd"
@@ -1098,7 +1145,7 @@
       "run_id": "50318465664",
       "path": "runs/50318465664",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "28.26 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -1116,7 +1163,7 @@
       "run_id": "server-50317919933",
       "path": "runs/server-50317919933",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1131,7 +1178,7 @@
       "run_id": "50298274858",
       "path": "runs/50298274858",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "28.25 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -1149,7 +1196,7 @@
       "run_id": "50283667258",
       "path": "runs/50283667258",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "28.09 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -1167,7 +1214,7 @@
       "run_id": "server-50283532488",
       "path": "runs/server-50283532488",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1182,7 +1229,7 @@
       "run_id": "49994017729",
       "path": "runs/49994017729",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "27.41 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -1200,7 +1247,7 @@
       "run_id": "49959740252",
       "path": "runs/49959740252",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "27.17 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -1218,7 +1265,7 @@
       "run_id": "49929412908",
       "path": "runs/49929412908",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "27.13 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -1236,7 +1283,7 @@
       "run_id": "server-49929234374",
       "path": "runs/server-49929234374",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1251,7 +1298,7 @@
       "run_id": "server-49771325160",
       "path": "runs/server-49771325160",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1266,7 +1313,7 @@
       "run_id": "windows-49735304258",
       "path": "runs/windows-49735304258",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.6 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.1-reF1nd"
@@ -1283,7 +1330,7 @@
       "run_id": "server-49735304258",
       "path": "runs/server-49735304258",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1298,7 +1345,7 @@
       "run_id": "server-49733730869",
       "path": "runs/server-49733730869",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1313,7 +1360,7 @@
       "run_id": "windows-49730025660",
       "path": "runs/windows-49730025660",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.6 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-beta.1-reF1nd"
@@ -1330,7 +1377,7 @@
       "run_id": "server-49730025660",
       "path": "runs/server-49730025660",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1345,7 +1392,7 @@
       "run_id": "windows-49726423755",
       "path": "runs/windows-49726423755",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.6 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1362,7 +1409,7 @@
       "run_id": "windows-49721514350",
       "path": "runs/windows-49721514350",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.59 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1379,7 +1426,7 @@
       "run_id": "49713747260",
       "path": "runs/49713747260",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.67 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-feea104",
@@ -1397,7 +1444,7 @@
       "run_id": "windows-49710540718",
       "path": "runs/windows-49710540718",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.53 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1414,7 +1461,7 @@
       "run_id": "server-49710540718",
       "path": "runs/server-49710540718",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1429,7 +1476,7 @@
       "run_id": "server-49709593113",
       "path": "runs/server-49709593113",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1444,7 +1491,7 @@
       "run_id": "windows-49705408395",
       "path": "runs/windows-49705408395",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.52 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1461,7 +1508,7 @@
       "run_id": "server-49705408395",
       "path": "runs/server-49705408395",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1476,7 +1523,7 @@
       "run_id": "windows-49698637818",
       "path": "runs/windows-49698637818",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.52 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1493,7 +1540,7 @@
       "run_id": "server-49698637818",
       "path": "runs/server-49698637818",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1508,7 +1555,7 @@
       "run_id": "windows-49679456194",
       "path": "runs/windows-49679456194",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.53 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1525,7 +1572,7 @@
       "run_id": "server-49679456194",
       "path": "runs/server-49679456194",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1540,7 +1587,7 @@
       "run_id": "windows-49675387561",
       "path": "runs/windows-49675387561",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.53 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1557,7 +1604,7 @@
       "run_id": "server-49675387561",
       "path": "runs/server-49675387561",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1572,7 +1619,7 @@
       "run_id": "windows-49538296827",
       "path": "runs/windows-49538296827",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1589,7 +1636,7 @@
       "run_id": "server-49538296827",
       "path": "runs/server-49538296827",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1604,7 +1651,7 @@
       "run_id": "windows-49531465374",
       "path": "runs/windows-49531465374",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.55 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1621,7 +1668,7 @@
       "run_id": "server-49531465374",
       "path": "runs/server-49531465374",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1636,7 +1683,7 @@
       "run_id": "windows-49531460381",
       "path": "runs/windows-49531460381",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.55 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1653,7 +1700,7 @@
       "run_id": "server-49531460381",
       "path": "runs/server-49531460381",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1668,7 +1715,7 @@
       "run_id": "windows-49505657895",
       "path": "runs/windows-49505657895",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.53 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1685,7 +1732,7 @@
       "run_id": "server-49505657895",
       "path": "runs/server-49505657895",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1700,7 +1747,7 @@
       "run_id": "windows-49499461516",
       "path": "runs/windows-49499461516",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.66 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1717,7 +1764,7 @@
       "run_id": "server-49499461516",
       "path": "runs/server-49499461516",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1732,7 +1779,7 @@
       "run_id": "49489719749",
       "path": "runs/49489719749",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "37.1 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -1749,7 +1796,7 @@
       "run_id": "windows-49487299046",
       "path": "runs/windows-49487299046",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.53 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1766,7 +1813,7 @@
       "run_id": "server-49487299046",
       "path": "runs/server-49487299046",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1781,7 +1828,7 @@
       "run_id": "windows-49483687082",
       "path": "runs/windows-49483687082",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.53 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1798,7 +1845,7 @@
       "run_id": "server-49483687082",
       "path": "runs/server-49483687082",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1813,7 +1860,7 @@
       "run_id": "server-49481801844",
       "path": "runs/server-49481801844",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1828,7 +1875,7 @@
       "run_id": "windows-49475890769",
       "path": "runs/windows-49475890769",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.55 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1845,7 +1892,7 @@
       "run_id": "server-49475890769",
       "path": "runs/server-49475890769",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1860,7 +1907,7 @@
       "run_id": "windows-49458637486",
       "path": "runs/windows-49458637486",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.55 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1877,7 +1924,7 @@
       "run_id": "server-49458637486",
       "path": "runs/server-49458637486",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1892,7 +1939,7 @@
       "run_id": "49458632109",
       "path": "runs/49458632109",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "37.08 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -1909,7 +1956,7 @@
       "run_id": "49456166588",
       "path": "runs/49456166588",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.67 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -1926,7 +1973,7 @@
       "run_id": "windows-49455787038",
       "path": "runs/windows-49455787038",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.66 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1943,7 +1990,7 @@
       "run_id": "server-49455787038",
       "path": "runs/server-49455787038",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1958,7 +2005,7 @@
       "run_id": "windows-49453075330",
       "path": "runs/windows-49453075330",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "15.55 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -1975,7 +2022,7 @@
       "run_id": "server-49453075330",
       "path": "runs/server-49453075330",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -1990,7 +2037,7 @@
       "run_id": "49452664063",
       "path": "runs/49452664063",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.67 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -2007,7 +2054,7 @@
       "run_id": "windows-49452432900",
       "path": "runs/windows-49452432900",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.66 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2024,7 +2071,7 @@
       "run_id": "server-49452432900",
       "path": "runs/server-49452432900",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2039,7 +2086,7 @@
       "run_id": "49449739980",
       "path": "runs/49449739980",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.67 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -2056,7 +2103,7 @@
       "run_id": "49446143041",
       "path": "runs/49446143041",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "37.04 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -2073,7 +2120,7 @@
       "run_id": "windows-49443560913",
       "path": "runs/windows-49443560913",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.65 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2090,7 +2137,7 @@
       "run_id": "server-49443560913",
       "path": "runs/server-49443560913",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2105,7 +2152,7 @@
       "run_id": "49442152228",
       "path": "runs/49442152228",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.67 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -2122,7 +2169,7 @@
       "run_id": "49441916645",
       "path": "runs/49441916645",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.67 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -2139,7 +2186,7 @@
       "run_id": "windows-49436482472",
       "path": "runs/windows-49436482472",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.65 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2156,7 +2203,7 @@
       "run_id": "server-49436482472",
       "path": "runs/server-49436482472",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2171,7 +2218,7 @@
       "run_id": "windows-49424827626",
       "path": "runs/windows-49424827626",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.65 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2188,7 +2235,7 @@
       "run_id": "server-49424827626",
       "path": "runs/server-49424827626",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2203,7 +2250,7 @@
       "run_id": "windows-49389361186",
       "path": "runs/windows-49389361186",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.55 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2220,7 +2267,7 @@
       "run_id": "server-49389361186",
       "path": "runs/server-49389361186",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2235,7 +2282,7 @@
       "run_id": "windows-49378731607",
       "path": "runs/windows-49378731607",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2252,7 +2299,7 @@
       "run_id": "server-49378731607",
       "path": "runs/server-49378731607",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2267,7 +2314,7 @@
       "run_id": "windows-49313803296",
       "path": "runs/windows-49313803296",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2284,7 +2331,7 @@
       "run_id": "server-49313803296",
       "path": "runs/server-49313803296",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2299,7 +2346,7 @@
       "run_id": "server-49309021945",
       "path": "runs/server-49309021945",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2314,7 +2361,7 @@
       "run_id": "windows-49307234238",
       "path": "runs/windows-49307234238",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2331,7 +2378,7 @@
       "run_id": "server-49307234238",
       "path": "runs/server-49307234238",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2346,7 +2393,7 @@
       "run_id": "windows-49302066163",
       "path": "runs/windows-49302066163",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2363,7 +2410,7 @@
       "run_id": "server-49302066163",
       "path": "runs/server-49302066163",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2378,7 +2425,7 @@
       "run_id": "windows-49300177435",
       "path": "runs/windows-49300177435",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2395,7 +2442,7 @@
       "run_id": "server-49300177435",
       "path": "runs/server-49300177435",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2410,7 +2457,7 @@
       "run_id": "49300037569",
       "path": "runs/49300037569",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.64 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -2427,7 +2474,7 @@
       "run_id": "windows-49299416723",
       "path": "runs/windows-49299416723",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2444,7 +2491,7 @@
       "run_id": "server-49299416723",
       "path": "runs/server-49299416723",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2459,7 +2506,7 @@
       "run_id": "windows-49297420913",
       "path": "runs/windows-49297420913",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2476,7 +2523,7 @@
       "run_id": "server-49297420913",
       "path": "runs/server-49297420913",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2491,7 +2538,7 @@
       "run_id": "windows-49297258550",
       "path": "runs/windows-49297258550",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2508,7 +2555,7 @@
       "run_id": "server-49297258550",
       "path": "runs/server-49297258550",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2523,7 +2570,7 @@
       "run_id": "windows-49293074172",
       "path": "runs/windows-49293074172",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2540,7 +2587,7 @@
       "run_id": "server-49293074172",
       "path": "runs/server-49293074172",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2555,7 +2602,7 @@
       "run_id": "windows-49290785092",
       "path": "runs/windows-49290785092",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2572,7 +2619,7 @@
       "run_id": "server-49290785092",
       "path": "runs/server-49290785092",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2587,7 +2634,7 @@
       "run_id": "windows-49289431686",
       "path": "runs/windows-49289431686",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2604,7 +2651,7 @@
       "run_id": "server-49289431686",
       "path": "runs/server-49289431686",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2619,7 +2666,7 @@
       "run_id": "windows-49288599344",
       "path": "runs/windows-49288599344",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2636,7 +2683,7 @@
       "run_id": "server-49288599344",
       "path": "runs/server-49288599344",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2651,7 +2698,7 @@
       "run_id": "windows-49286493834",
       "path": "runs/windows-49286493834",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2668,7 +2715,7 @@
       "run_id": "server-49286493834",
       "path": "runs/server-49286493834",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2683,7 +2730,7 @@
       "run_id": "49285300726",
       "path": "runs/49285300726",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "41.78 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -2700,7 +2747,7 @@
       "run_id": "49284133677",
       "path": "runs/49284133677",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.64 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -2717,7 +2764,7 @@
       "run_id": "windows-49284087865",
       "path": "runs/windows-49284087865",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2734,7 +2781,7 @@
       "run_id": "server-49284087865",
       "path": "runs/server-49284087865",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2749,7 +2796,7 @@
       "run_id": "windows-49283975291",
       "path": "runs/windows-49283975291",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2766,7 +2813,7 @@
       "run_id": "server-49283975291",
       "path": "runs/server-49283975291",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2781,7 +2828,7 @@
       "run_id": "windows-49283849614",
       "path": "runs/windows-49283849614",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2798,7 +2845,7 @@
       "run_id": "server-49283849614",
       "path": "runs/server-49283849614",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2813,7 +2860,7 @@
       "run_id": "49282923625",
       "path": "runs/49282923625",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.63 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -2830,7 +2877,7 @@
       "run_id": "windows-49280528220",
       "path": "runs/windows-49280528220",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2847,7 +2894,7 @@
       "run_id": "server-49280528220",
       "path": "runs/server-49280528220",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2862,7 +2909,7 @@
       "run_id": "windows-49278037766",
       "path": "runs/windows-49278037766",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2879,7 +2926,7 @@
       "run_id": "server-49278037766",
       "path": "runs/server-49278037766",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2894,7 +2941,7 @@
       "run_id": "49276828977",
       "path": "runs/49276828977",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.63 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -2911,7 +2958,7 @@
       "run_id": "49276036284",
       "path": "runs/49276036284",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.63 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -2928,7 +2975,7 @@
       "run_id": "windows-49273466594",
       "path": "runs/windows-49273466594",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2945,7 +2992,7 @@
       "run_id": "server-49273466594",
       "path": "runs/server-49273466594",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -2960,7 +3007,7 @@
       "run_id": "49271284501",
       "path": "runs/49271284501",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.63 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -2977,7 +3024,7 @@
       "run_id": "windows-49270874065",
       "path": "runs/windows-49270874065",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -2994,7 +3041,7 @@
       "run_id": "server-49270874065",
       "path": "runs/server-49270874065",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3009,7 +3056,7 @@
       "run_id": "windows-49265344259",
       "path": "runs/windows-49265344259",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.54 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3026,7 +3073,7 @@
       "run_id": "server-49265344259",
       "path": "runs/server-49265344259",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3041,7 +3088,7 @@
       "run_id": "windows-49263326605",
       "path": "runs/windows-49263326605",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3058,7 +3105,7 @@
       "run_id": "server-49263326605",
       "path": "runs/server-49263326605",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3073,7 +3120,7 @@
       "run_id": "server-49261641046",
       "path": "runs/server-49261641046",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3088,7 +3135,7 @@
       "run_id": "windows-49260008984",
       "path": "runs/windows-49260008984",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3105,7 +3152,7 @@
       "run_id": "server-49260008984",
       "path": "runs/server-49260008984",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3120,7 +3167,7 @@
       "run_id": "server-49259234824",
       "path": "runs/server-49259234824",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3135,7 +3182,7 @@
       "run_id": "windows-49256817168",
       "path": "runs/windows-49256817168",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3152,7 +3199,7 @@
       "run_id": "server-49256817168",
       "path": "runs/server-49256817168",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3167,7 +3214,7 @@
       "run_id": "windows-49255488196",
       "path": "runs/windows-49255488196",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3184,7 +3231,7 @@
       "run_id": "server-49255488196",
       "path": "runs/server-49255488196",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3199,7 +3246,7 @@
       "run_id": "windows-49254373137",
       "path": "runs/windows-49254373137",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3216,7 +3263,7 @@
       "run_id": "server-49254373137",
       "path": "runs/server-49254373137",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3231,7 +3278,7 @@
       "run_id": "windows-49251774323",
       "path": "runs/windows-49251774323",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3248,7 +3295,7 @@
       "run_id": "server-49251774323",
       "path": "runs/server-49251774323",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3263,7 +3310,7 @@
       "run_id": "windows-49250007900",
       "path": "runs/windows-49250007900",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3280,7 +3327,7 @@
       "run_id": "server-49250007900",
       "path": "runs/server-49250007900",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3295,7 +3342,7 @@
       "run_id": "49248495134",
       "path": "runs/49248495134",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.63 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -3312,7 +3359,7 @@
       "run_id": "windows-49248260071",
       "path": "runs/windows-49248260071",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3329,7 +3376,7 @@
       "run_id": "server-49248260071",
       "path": "runs/server-49248260071",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3344,7 +3391,7 @@
       "run_id": "windows-49246003631",
       "path": "runs/windows-49246003631",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3361,7 +3408,7 @@
       "run_id": "server-49246003631",
       "path": "runs/server-49246003631",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3376,7 +3423,7 @@
       "run_id": "windows-49244143533",
       "path": "runs/windows-49244143533",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3393,7 +3440,7 @@
       "run_id": "server-49244143533",
       "path": "runs/server-49244143533",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3408,7 +3455,7 @@
       "run_id": "windows-49241290578",
       "path": "runs/windows-49241290578",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3425,7 +3472,7 @@
       "run_id": "server-49241290578",
       "path": "runs/server-49241290578",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3440,7 +3487,7 @@
       "run_id": "windows-49239784218",
       "path": "runs/windows-49239784218",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3457,7 +3504,7 @@
       "run_id": "server-49239784218",
       "path": "runs/server-49239784218",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3472,7 +3519,7 @@
       "run_id": "windows-49238262664",
       "path": "runs/windows-49238262664",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.55 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3489,7 +3536,7 @@
       "run_id": "server-49238262664",
       "path": "runs/server-49238262664",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3504,7 +3551,7 @@
       "run_id": "windows-49237846993",
       "path": "runs/windows-49237846993",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3521,7 +3568,7 @@
       "run_id": "server-49237846993",
       "path": "runs/server-49237846993",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3536,7 +3583,7 @@
       "run_id": "windows-49236730473",
       "path": "runs/windows-49236730473",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3553,7 +3600,7 @@
       "run_id": "server-49236730473",
       "path": "runs/server-49236730473",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3568,7 +3615,7 @@
       "run_id": "windows-49236522295",
       "path": "runs/windows-49236522295",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.55 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3585,7 +3632,7 @@
       "run_id": "server-49236522295",
       "path": "runs/server-49236522295",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3600,7 +3647,7 @@
       "run_id": "windows-49235227163",
       "path": "runs/windows-49235227163",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.55 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3617,7 +3664,7 @@
       "run_id": "server-49235227163",
       "path": "runs/server-49235227163",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3632,7 +3679,7 @@
       "run_id": "windows-49235094318",
       "path": "runs/windows-49235094318",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3649,7 +3696,7 @@
       "run_id": "server-49235094318",
       "path": "runs/server-49235094318",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3664,7 +3711,7 @@
       "run_id": "windows-49232885640",
       "path": "runs/windows-49232885640",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3681,7 +3728,7 @@
       "run_id": "server-49232885640",
       "path": "runs/server-49232885640",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3696,7 +3743,7 @@
       "run_id": "windows-49231927887",
       "path": "runs/windows-49231927887",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.55 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3713,7 +3760,7 @@
       "run_id": "server-49231927887",
       "path": "runs/server-49231927887",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3728,7 +3775,7 @@
       "run_id": "windows-49227013912",
       "path": "runs/windows-49227013912",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.55 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3745,7 +3792,7 @@
       "run_id": "server-49227013912",
       "path": "runs/server-49227013912",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3760,7 +3807,7 @@
       "run_id": "windows-49226039593",
       "path": "runs/windows-49226039593",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3777,7 +3824,7 @@
       "run_id": "server-49226039593",
       "path": "runs/server-49226039593",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3792,7 +3839,7 @@
       "run_id": "windows-49224068934",
       "path": "runs/windows-49224068934",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.55 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3809,7 +3856,7 @@
       "run_id": "server-49224068934",
       "path": "runs/server-49224068934",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3824,7 +3871,7 @@
       "run_id": "windows-49222480379",
       "path": "runs/windows-49222480379",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.56 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3841,7 +3888,7 @@
       "run_id": "server-49222480379",
       "path": "runs/server-49222480379",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3856,7 +3903,7 @@
       "run_id": "windows-49219989997",
       "path": "runs/windows-49219989997",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.53 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3873,7 +3920,7 @@
       "run_id": "server-49219989997",
       "path": "runs/server-49219989997",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3888,7 +3935,7 @@
       "run_id": "windows-49217176142",
       "path": "runs/windows-49217176142",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.53 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3905,7 +3952,7 @@
       "run_id": "server-49217176142",
       "path": "runs/server-49217176142",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3920,7 +3967,7 @@
       "run_id": "windows-49216146584",
       "path": "runs/windows-49216146584",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.53 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3937,7 +3984,7 @@
       "run_id": "server-49216146584",
       "path": "runs/server-49216146584",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3952,7 +3999,7 @@
       "run_id": "windows-49214648730",
       "path": "runs/windows-49214648730",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.53 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -3969,7 +4016,7 @@
       "run_id": "server-49214648730",
       "path": "runs/server-49214648730",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -3984,7 +4031,7 @@
       "run_id": "windows-49213300399",
       "path": "runs/windows-49213300399",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.53 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4001,7 +4048,7 @@
       "run_id": "server-49213300399",
       "path": "runs/server-49213300399",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4016,7 +4063,7 @@
       "run_id": "windows-49211776835",
       "path": "runs/windows-49211776835",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.53 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4033,7 +4080,7 @@
       "run_id": "server-49211776835",
       "path": "runs/server-49211776835",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4048,7 +4095,7 @@
       "run_id": "windows-49210098199",
       "path": "runs/windows-49210098199",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.53 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4065,7 +4112,7 @@
       "run_id": "server-49210098199",
       "path": "runs/server-49210098199",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4080,7 +4127,7 @@
       "run_id": "windows-49208415437",
       "path": "runs/windows-49208415437",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.53 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4097,7 +4144,7 @@
       "run_id": "server-49208415437",
       "path": "runs/server-49208415437",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4112,7 +4159,7 @@
       "run_id": "windows-49206686880",
       "path": "runs/windows-49206686880",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.53 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4129,7 +4176,7 @@
       "run_id": "server-49206686880",
       "path": "runs/server-49206686880",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4144,7 +4191,7 @@
       "run_id": "windows-49205077977",
       "path": "runs/windows-49205077977",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.53 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4161,7 +4208,7 @@
       "run_id": "server-49205077977",
       "path": "runs/server-49205077977",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4176,7 +4223,7 @@
       "run_id": "windows-49203756909",
       "path": "runs/windows-49203756909",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.53 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4193,7 +4240,7 @@
       "run_id": "server-49203756909",
       "path": "runs/server-49203756909",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4208,7 +4255,7 @@
       "run_id": "windows-49200677307",
       "path": "runs/windows-49200677307",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.52 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4225,7 +4272,7 @@
       "run_id": "server-49200677307",
       "path": "runs/server-49200677307",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4240,7 +4287,7 @@
       "run_id": "windows-49199635023",
       "path": "runs/windows-49199635023",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.52 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4257,7 +4304,7 @@
       "run_id": "server-49199635023",
       "path": "runs/server-49199635023",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4272,7 +4319,7 @@
       "run_id": "windows-49197755945",
       "path": "runs/windows-49197755945",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.52 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4289,7 +4336,7 @@
       "run_id": "server-49197755945",
       "path": "runs/server-49197755945",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4304,7 +4351,7 @@
       "run_id": "server-49196963641",
       "path": "runs/server-49196963641",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4319,7 +4366,7 @@
       "run_id": "windows-49195430217",
       "path": "runs/windows-49195430217",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.52 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4336,7 +4383,7 @@
       "run_id": "server-49195430217",
       "path": "runs/server-49195430217",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4351,7 +4398,7 @@
       "run_id": "server-49195022128",
       "path": "runs/server-49195022128",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4366,7 +4413,7 @@
       "run_id": "server-49193865128",
       "path": "runs/server-49193865128",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4381,7 +4428,7 @@
       "run_id": "windows-49191636481",
       "path": "runs/windows-49191636481",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.52 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4398,7 +4445,7 @@
       "run_id": "server-49191636481",
       "path": "runs/server-49191636481",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4413,7 +4460,7 @@
       "run_id": "windows-49189953212",
       "path": "runs/windows-49189953212",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.52 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4430,7 +4477,7 @@
       "run_id": "server-49189953212",
       "path": "runs/server-49189953212",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4445,7 +4492,7 @@
       "run_id": "windows-49188633764",
       "path": "runs/windows-49188633764",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.52 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4462,7 +4509,7 @@
       "run_id": "server-49188633764",
       "path": "runs/server-49188633764",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4477,7 +4524,7 @@
       "run_id": "windows-49186871715",
       "path": "runs/windows-49186871715",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.51 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4494,7 +4541,7 @@
       "run_id": "server-49186871715",
       "path": "runs/server-49186871715",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4509,7 +4556,7 @@
       "run_id": "windows-49185346213",
       "path": "runs/windows-49185346213",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.51 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4526,7 +4573,7 @@
       "run_id": "server-49185346213",
       "path": "runs/server-49185346213",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4541,7 +4588,7 @@
       "run_id": "windows-49183685395",
       "path": "runs/windows-49183685395",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.51 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4558,7 +4605,7 @@
       "run_id": "server-49183685395",
       "path": "runs/server-49183685395",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4573,7 +4620,7 @@
       "run_id": "windows-49181957327",
       "path": "runs/windows-49181957327",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.5 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4590,7 +4637,7 @@
       "run_id": "server-49181957327",
       "path": "runs/server-49181957327",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4605,7 +4652,7 @@
       "run_id": "windows-49181050584",
       "path": "runs/windows-49181050584",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.5 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4622,7 +4669,7 @@
       "run_id": "server-49181050584",
       "path": "runs/server-49181050584",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4637,7 +4684,7 @@
       "run_id": "server-49180100588",
       "path": "runs/server-49180100588",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4652,7 +4699,7 @@
       "run_id": "windows-49178161906",
       "path": "runs/windows-49178161906",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.5 MiB",
       "competitors": {
         "sing-box": "sing-box version reF1nd-testing-6b91b2e4"
@@ -4669,7 +4716,7 @@
       "run_id": "server-49178161906",
       "path": "runs/server-49178161906",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4684,7 +4731,7 @@
       "run_id": "server-49176748739",
       "path": "runs/server-49176748739",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4699,7 +4746,7 @@
       "run_id": "server-49175961612",
       "path": "runs/server-49175961612",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4714,7 +4761,7 @@
       "run_id": "windows-49174749424",
       "path": "runs/windows-49174749424",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.49 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.14.9"
@@ -4731,7 +4778,7 @@
       "run_id": "server-49174749424",
       "path": "runs/server-49174749424",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4746,7 +4793,7 @@
       "run_id": "windows-49172650900",
       "path": "runs/windows-49172650900",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.48 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.14.9"
@@ -4763,7 +4810,7 @@
       "run_id": "server-49172650900",
       "path": "runs/server-49172650900",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4778,7 +4825,7 @@
       "run_id": "windows-49171283780",
       "path": "runs/windows-49171283780",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.46 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.14.9"
@@ -4795,7 +4842,7 @@
       "run_id": "server-49171283780",
       "path": "runs/server-49171283780",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4810,7 +4857,7 @@
       "run_id": "windows-49169086391",
       "path": "runs/windows-49169086391",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.46 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.14.9"
@@ -4827,7 +4874,7 @@
       "run_id": "server-49169086391",
       "path": "runs/server-49169086391",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4842,7 +4889,7 @@
       "run_id": "server-49168174839",
       "path": "runs/server-49168174839",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4857,7 +4904,7 @@
       "run_id": "windows-49166873771",
       "path": "runs/windows-49166873771",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.46 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.14.9"
@@ -4874,7 +4921,7 @@
       "run_id": "server-49166873771",
       "path": "runs/server-49166873771",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4889,7 +4936,7 @@
       "run_id": "windows-49165001541",
       "path": "runs/windows-49165001541",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.45 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.14.9"
@@ -4906,7 +4953,7 @@
       "run_id": "server-49165001541",
       "path": "runs/server-49165001541",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4921,7 +4968,7 @@
       "run_id": "server-49163947502",
       "path": "runs/server-49163947502",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4936,7 +4983,7 @@
       "run_id": "windows-49161978875",
       "path": "runs/windows-49161978875",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "13.44 MiB",
       "competitors": {
         "sing-box": "sing-box version 1.14.9"
@@ -4953,7 +5000,7 @@
       "run_id": "server-49161978875",
       "path": "runs/server-49161978875",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4968,7 +5015,7 @@
       "run_id": "server-49160738119",
       "path": "runs/server-49160738119",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4983,7 +5030,7 @@
       "run_id": "server-49130582130",
       "path": "runs/server-49130582130",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -4998,7 +5045,7 @@
       "run_id": "server-49127496924",
       "path": "runs/server-49127496924",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -5013,7 +5060,7 @@
       "run_id": "49126049929",
       "path": "runs/49126049929",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.6 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -5030,7 +5077,7 @@
       "run_id": "server-49125051744",
       "path": "runs/server-49125051744",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -5045,7 +5092,7 @@
       "run_id": "server-49124095129",
       "path": "runs/server-49124095129",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -5060,7 +5107,7 @@
       "run_id": "server-49123039174",
       "path": "runs/server-49123039174",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -5075,7 +5122,7 @@
       "run_id": "server-49122152759",
       "path": "runs/server-49122152759",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -5090,7 +5137,7 @@
       "run_id": "server-49121178863",
       "path": "runs/server-49121178863",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -5105,7 +5152,7 @@
       "run_id": "server-49120331675",
       "path": "runs/server-49120331675",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -5120,7 +5167,7 @@
       "run_id": "server-49119046367",
       "path": "runs/server-49119046367",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -5135,7 +5182,7 @@
       "run_id": "server-49116693647",
       "path": "runs/server-49116693647",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -5150,7 +5197,7 @@
       "run_id": "49114739024",
       "path": "runs/49114739024",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.6 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -5167,7 +5214,7 @@
       "run_id": "server-49114426469",
       "path": "runs/server-49114426469",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -5182,7 +5229,7 @@
       "run_id": "nfqueue-49114422721",
       "path": "runs/nfqueue-49114422721",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "azure",
@@ -5197,7 +5244,7 @@
       "run_id": "server-49112520958",
       "path": "runs/server-49112520958",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -5212,7 +5259,7 @@
       "run_id": "server-49111633654",
       "path": "runs/server-49111633654",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -5227,7 +5274,7 @@
       "run_id": "server-49109055971",
       "path": "runs/server-49109055971",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -5242,7 +5289,7 @@
       "run_id": "server-49105067442",
       "path": "runs/server-49105067442",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -5257,7 +5304,7 @@
       "run_id": "server-49104428505",
       "path": "runs/server-49104428505",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "",
       "competitors": {},
       "runner": "linux",
@@ -5272,7 +5319,7 @@
       "run_id": "49104022843",
       "path": "runs/49104022843",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.6 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -5289,7 +5336,7 @@
       "run_id": "49098026239",
       "path": "runs/49098026239",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.57 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -5306,7 +5353,7 @@
       "run_id": "49024348527",
       "path": "runs/49024348527",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.34 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -5323,7 +5370,7 @@
       "run_id": "48979910463",
       "path": "runs/48979910463",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.33 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -5340,7 +5387,7 @@
       "run_id": "48883026209",
       "path": "runs/48883026209",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.27 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -5357,7 +5404,7 @@
       "run_id": "48875044560",
       "path": "runs/48875044560",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "23.64 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -5374,7 +5421,7 @@
       "run_id": "48870544421",
       "path": "runs/48870544421",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "23.64 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -5391,7 +5438,7 @@
       "run_id": "48819597368",
       "path": "runs/48819597368",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.57 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -5408,7 +5455,7 @@
       "run_id": "48818788169",
       "path": "runs/48818788169",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "31.31 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -5425,7 +5472,7 @@
       "run_id": "48809465729",
       "path": "runs/48809465729",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "26.85 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -5442,7 +5489,7 @@
       "run_id": "48791821712",
       "path": "runs/48791821712",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.46 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -5459,7 +5506,7 @@
       "run_id": "48776362278",
       "path": "runs/48776362278",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.46 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-56352b9"
@@ -5476,7 +5523,7 @@
       "run_id": "48762914118",
       "path": "runs/48762914118",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.46 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-8fcca75"
@@ -5493,7 +5540,7 @@
       "run_id": "48762036690",
       "path": "runs/48762036690",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.41 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-8fcca75"
@@ -5510,7 +5557,7 @@
       "run_id": "48749064404",
       "path": "runs/48749064404",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.46 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-8fcca75"
@@ -5527,7 +5574,7 @@
       "run_id": "48746869599",
       "path": "runs/48746869599",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.41 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-8fcca75"
@@ -5544,7 +5591,7 @@
       "run_id": "48712480592",
       "path": "runs/48712480592",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.38 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5561,7 +5608,7 @@
       "run_id": "48702289232",
       "path": "runs/48702289232",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.38 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5578,7 +5625,7 @@
       "run_id": "48698415872",
       "path": "runs/48698415872",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.38 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5595,7 +5642,7 @@
       "run_id": "48694594962",
       "path": "runs/48694594962",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.38 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5612,7 +5659,7 @@
       "run_id": "48687797015",
       "path": "runs/48687797015",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.37 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5629,7 +5676,7 @@
       "run_id": "48683550714",
       "path": "runs/48683550714",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.37 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5646,7 +5693,7 @@
       "run_id": "48318012617",
       "path": "runs/48318012617",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.28 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5663,7 +5710,7 @@
       "run_id": "48310070245",
       "path": "runs/48310070245",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "27.44 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5680,7 +5727,7 @@
       "run_id": "48297468125",
       "path": "runs/48297468125",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.53 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5697,7 +5744,7 @@
       "run_id": "48279116714",
       "path": "runs/48279116714",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.53 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5714,7 +5761,7 @@
       "run_id": "48272597076",
       "path": "runs/48272597076",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.53 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5731,7 +5778,7 @@
       "run_id": "48267014940",
       "path": "runs/48267014940",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.53 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5748,7 +5795,7 @@
       "run_id": "48257098431",
       "path": "runs/48257098431",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.53 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5765,7 +5812,7 @@
       "run_id": "48250124599",
       "path": "runs/48250124599",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.54 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5782,7 +5829,7 @@
       "run_id": "48244212269",
       "path": "runs/48244212269",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.52 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5799,7 +5846,7 @@
       "run_id": "48236626979",
       "path": "runs/48236626979",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.51 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5816,7 +5863,7 @@
       "run_id": "48230037589",
       "path": "runs/48230037589",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.45 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5833,7 +5880,7 @@
       "run_id": "48226297910",
       "path": "runs/48226297910",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.45 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5850,7 +5897,7 @@
       "run_id": "48223074640",
       "path": "runs/48223074640",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.45 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5867,7 +5914,7 @@
       "run_id": "48216315051",
       "path": "runs/48216315051",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.45 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-4e265d1"
@@ -5884,7 +5931,7 @@
       "run_id": "48164512031",
       "path": "runs/48164512031",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.41 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-0a65327"
@@ -5901,7 +5948,7 @@
       "run_id": "48088648724",
       "path": "runs/48088648724",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.41 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-0a65327"
@@ -5918,7 +5965,7 @@
       "run_id": "47952781307",
       "path": "runs/47952781307",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "30.27 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-0a65327"
@@ -5935,7 +5982,7 @@
       "run_id": "47948430421",
       "path": "runs/47948430421",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "33.93 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-0a65327"
@@ -5952,7 +5999,7 @@
       "run_id": "47940440170",
       "path": "runs/47940440170",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "29.82 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-0a65327"
@@ -5969,7 +6016,7 @@
       "run_id": "47931987481",
       "path": "runs/47931987481",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "29.79 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-0a65327"
@@ -5986,7 +6033,7 @@
       "run_id": "47923391311",
       "path": "runs/47923391311",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "29.79 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-0a65327"
@@ -6003,7 +6050,7 @@
       "run_id": "47845111369",
       "path": "runs/47845111369",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "29.79 MiB",
       "competitors": {
         "sing-box": "sing-box version testing-ebpf-fe3c755"
@@ -6020,7 +6067,7 @@
       "run_id": "tb324zc-sm8850-20261211",
       "path": "runs/tb324zc-sm8850-20261211",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "honk-core 0.1.0-beta.14-ec53a861",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-alpha.17-4e265d1",
@@ -6038,7 +6085,7 @@
       "run_id": "tb324zc-sm8850-20261210",
       "path": "runs/tb324zc-sm8850-20261210",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "honk-core 0.1.0-beta.13-81e3da39",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-alpha.17-4e265d1",
@@ -6056,7 +6103,7 @@
       "run_id": "tb324zc-sm8850-20261211-ba203d91",
       "path": "runs/tb324zc-sm8850-20261211-ba203d91",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "honk-core 0.1.0-beta.15-ba203d91",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-alpha.17-8fcca75",
@@ -6074,7 +6121,7 @@
       "run_id": "tb324zc-sm8850-20261210-opt2",
       "path": "runs/tb324zc-sm8850-20261210-opt2",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "honk-core 0.1.0-beta.13-e2e57d64",
       "competitors": {
         "shoes": "shoes 0.4.7"
@@ -6091,7 +6138,7 @@
       "run_id": "tb324zc-sm8850-20261210-opt1",
       "path": "runs/tb324zc-sm8850-20261210-opt1",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "honk-core 0.1.0-beta.13-117cd9b2",
       "competitors": {
         "shoes": "shoes 0.4.7"
@@ -6108,7 +6155,7 @@
       "run_id": "tb324zc-sm8850-20261211-ss-opt",
       "path": "runs/tb324zc-sm8850-20261211-ss-opt",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "honk-core 0.1.0-beta.15-ba203d91",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-alpha.17-8fcca75",
@@ -6126,7 +6173,7 @@
       "run_id": "tb324zc-sm8850-20261211-opt",
       "path": "runs/tb324zc-sm8850-20261211-opt",
       "date": "2026-12-20",
-      "commit": "5f2c18a",
+      "commit": "303529a9",
       "honk_version": "honk-core 0.1.0-beta.15",
       "competitors": {
         "sing-box": "sing-box version 1.15.0-alpha.17-8fcca75",
@@ -6141,8 +6188,8 @@
     },
     {
       "suite": "windows",
-      "run_id": "windows-50614896292",
-      "path": "runs/windows-50614896292",
+      "run_id": "windows-50614891584",
+      "path": "runs/windows-50614891584",
       "date": "",
       "commit": "",
       "honk_version": "22.97 MiB",
@@ -6153,8 +6200,8 @@
       "kernel": "",
       "valid": true,
       "note": "",
-      "summary_path": "runs/windows-50614896292/summary.md",
-      "report_path": "runs/windows-50614896292/report.json"
+      "summary_path": "runs/windows-50614891584/summary.md",
+      "report_path": "runs/windows-50614891584/report.json"
     }
   ]
 }
