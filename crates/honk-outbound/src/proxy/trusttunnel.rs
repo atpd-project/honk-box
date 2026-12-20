@@ -1,39 +1,95 @@
-//! TrustTunnel HTTP/2 CONNECT outbound handler adapter.
+//! TrustTunnel HTTP/2 CONNECT outbound handler adapter with per-node H2
+//! connection pooling.
 //!
-//! Phase 1 supports HTTP/2 over BoringSSL with `Basic` authentication, custom
-//! `headers` (including `<random-string>` expansion), and TCP `CONNECT`.
-//! HTTP/3 (QUIC) and client-side `client_random_auth_key` ClientHello injection
-//! fail closed until Phase 2.
+//! Supports HTTP/2 over BoringSSL with `Basic` authentication, custom
+//! `headers` (including `<random-string>` expansion), connection reuse across
+//! concurrent TCP `CONNECT` streams, and TCP-only compatibility with Surge
+//! servers. HTTP/3 (QUIC) and outbound `client_random_auth_key` injection land
+//! in the next Phase 2 commits.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use h2::client::SendRequest;
 use honk_config::node::{Node, TrustTunnelConfig};
+use parking_lot::Mutex;
 use tokio::net::TcpStream;
 use tracing::debug;
+use uuid::Uuid;
 
 use super::{AsyncReadWrite, ProbeableOutbound, ProxyStream, TcpOutbound, TunnelDialOptions};
 
-/// TrustTunnel proxy outbound handler.
-#[derive(Default)]
-pub struct TrustTunnelHandler;
+struct NodeH2Pool {
+    next: AtomicUsize,
+    senders: Mutex<Vec<SendRequest<Bytes>>>,
+}
 
-impl TrustTunnelHandler {
-    pub fn new() -> Self {
-        Self
+impl NodeH2Pool {
+    fn new() -> Self {
+        Self {
+            next: AtomicUsize::new(0),
+            senders: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn pick(&self, max_conns: usize) -> Option<(SendRequest<Bytes>, usize)> {
+        let senders = self.senders.lock();
+        if senders.len() < max_conns || senders.is_empty() {
+            return None;
+        }
+        let idx = self.next.fetch_add(1, Ordering::Relaxed) % senders.len();
+        Some((senders[idx].clone(), idx))
+    }
+
+    fn insert(&self, sender: SendRequest<Bytes>, max_conns: usize) {
+        let mut senders = self.senders.lock();
+        if senders.len() < max_conns {
+            senders.push(sender);
+        } else if !senders.is_empty() {
+            let idx = self.next.fetch_add(1, Ordering::Relaxed) % senders.len();
+            senders[idx] = sender;
+        }
+    }
+
+    fn evict(&self, idx: usize) {
+        let mut senders = self.senders.lock();
+        if idx < senders.len() {
+            senders.swap_remove(idx);
+        }
     }
 }
 
-fn ensure_phase1_supported(config: &TrustTunnelConfig) -> anyhow::Result<()> {
+/// TrustTunnel proxy outbound handler with per-node HTTP/2 session pooling.
+#[derive(Default)]
+pub struct TrustTunnelHandler {
+    pools: Mutex<HashMap<Uuid, Arc<NodeH2Pool>>>,
+}
+
+impl TrustTunnelHandler {
+    pub fn new() -> Self {
+        Self {
+            pools: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn pool_for(&self, id: Uuid) -> Arc<NodeH2Pool> {
+        let mut map = self.pools.lock();
+        Arc::clone(map.entry(id).or_insert_with(|| Arc::new(NodeH2Pool::new())))
+    }
+}
+
+fn ensure_phase2_h2_supported(config: &TrustTunnelConfig) -> anyhow::Result<()> {
     if config.quic {
-        anyhow::bail!("TrustTunnel HTTP/3 (QUIC) outbound is not implemented yet (Phase 2)");
+        anyhow::bail!("TrustTunnel HTTP/3 (QUIC) outbound is not implemented yet");
     }
     if config.client_random_auth_key.is_some() {
         anyhow::bail!(
-            "TrustTunnel outbound client_random_auth_key injection is not implemented yet (Phase 2)"
+            "TrustTunnel outbound client_random_auth_key injection is not implemented yet"
         );
     }
     Ok(())
@@ -67,25 +123,22 @@ fn build_auth_header(config: &TrustTunnelConfig) -> anyhow::Result<String> {
     ))
 }
 
-async fn establish_h2_connect<S>(
-    node: &Node,
-    config: &TrustTunnelConfig,
-    carrier: S,
-    target: SocketAddr,
-    target_domain: Option<&str>,
-    connect_timeout: Duration,
-) -> anyhow::Result<ProxyStream>
-where
-    S: AsyncReadWrite + Unpin + Send + 'static,
-{
-    let auth_header = build_auth_header(config)?;
-    let extra_headers: Vec<(String, String)> = config
+fn build_extra_headers(config: &TrustTunnelConfig) -> Vec<(String, String)> {
+    config
         .headers
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    let authority = format_authority(target, target_domain);
+        .collect()
+}
 
+async fn open_h2_session<S>(
+    node: &Node,
+    carrier: S,
+    connect_timeout: Duration,
+) -> anyhow::Result<SendRequest<Bytes>>
+where
+    S: AsyncReadWrite + Unpin + Send + 'static,
+{
     let mut tls_node = node.clone();
     if let Some(tls) = tls_node.tls_mut() {
         tls.enabled = true;
@@ -103,7 +156,7 @@ where
     .map_err(|_| anyhow::anyhow!("TrustTunnel TLS handshake timed out"))?
     .map_err(|err| anyhow::anyhow!("TrustTunnel TLS handshake failed: {err}"))?;
 
-    let (mut sender, conn) = tokio::time::timeout(
+    let (sender, conn) = tokio::time::timeout(
         connect_timeout,
         h2::client::Builder::new()
             .initial_window_size(4 * 1024 * 1024)
@@ -122,9 +175,25 @@ where
         }
     });
 
+    Ok(sender)
+}
+
+async fn connect_via_sender(
+    sender: &mut SendRequest<Bytes>,
+    authority: &str,
+    auth_header: &str,
+    extra_headers: &[(String, String)],
+    target: SocketAddr,
+    target_domain: Option<&str>,
+    connect_timeout: Duration,
+) -> anyhow::Result<ProxyStream> {
+    let mut ready = tokio::time::timeout(connect_timeout, sender.clone().ready())
+        .await
+        .map_err(|_| anyhow::anyhow!("TrustTunnel H2 sender ready timed out"))?
+        .map_err(|err| anyhow::anyhow!("TrustTunnel H2 sender closed: {err}"))?;
     let stream = tokio::time::timeout(
         connect_timeout,
-        honk_proto_trusttunnel::connect_tcp(&mut sender, &authority, &auth_header, &extra_headers),
+        honk_proto_trusttunnel::connect_tcp(&mut ready, authority, auth_header, extra_headers),
     )
     .await
     .map_err(|_| anyhow::anyhow!("TrustTunnel CONNECT timed out"))?
@@ -135,6 +204,33 @@ where
         target_addr: target,
         target_domain: target_domain.map(str::to_owned),
     })
+}
+
+async fn establish_h2_connect<S>(
+    node: &Node,
+    config: &TrustTunnelConfig,
+    carrier: S,
+    target: SocketAddr,
+    target_domain: Option<&str>,
+    connect_timeout: Duration,
+) -> anyhow::Result<ProxyStream>
+where
+    S: AsyncReadWrite + Unpin + Send + 'static,
+{
+    let auth_header = build_auth_header(config)?;
+    let extra_headers = build_extra_headers(config);
+    let authority = format_authority(target, target_domain);
+    let mut sender = open_h2_session(node, carrier, connect_timeout).await?;
+    connect_via_sender(
+        &mut sender,
+        &authority,
+        &auth_header,
+        &extra_headers,
+        target,
+        target_domain,
+        connect_timeout,
+    )
+    .await
 }
 
 #[async_trait]
@@ -153,12 +249,49 @@ impl TcpOutbound for TrustTunnelHandler {
         let config = node
             .trust_tunnel()
             .ok_or_else(|| anyhow::anyhow!("node is not configured as TrustTunnel"))?;
-        ensure_phase1_supported(config)?;
+        ensure_phase2_h2_supported(config)?;
+
+        let auth_header = build_auth_header(config)?;
+        let extra_headers = build_extra_headers(config);
+        let authority = format_authority(target, target_domain);
+        let max_conns = config.effective_max_connections() as usize;
+        let pool = self.pool_for(node.id);
+
+        // Reuse pooled H2 sessions up to max_connections (slashes connect p50 and keeps 4-stream parallel).
+        if let Some((mut sender, idx)) = pool.pick(max_conns) {
+            if let Ok(stream) = connect_via_sender(
+                &mut sender,
+                &authority,
+                &auth_header,
+                &extra_headers,
+                target,
+                target_domain,
+                connect_timeout,
+            )
+            .await
+            {
+                return Ok(stream);
+            }
+            pool.evict(idx);
+        }
+
         let addr = format!("{}:{}", node.host(), node.port);
         let tcp = honk_transport::dialer::OutboundDialer::from_node(node, connect_timeout)
             .connect_proxy_tcp(&addr)
             .await?;
-        establish_h2_connect(node, config, tcp, target, target_domain, connect_timeout).await
+        let mut sender = open_h2_session(node, tcp, connect_timeout).await?;
+        let stream = connect_via_sender(
+            &mut sender,
+            &authority,
+            &auth_header,
+            &extra_headers,
+            target,
+            target_domain,
+            connect_timeout,
+        )
+        .await?;
+        pool.insert(sender, max_conns);
+        Ok(stream)
     }
 
     async fn dial_with_tcp(
@@ -172,7 +305,7 @@ impl TcpOutbound for TrustTunnelHandler {
         let config = node
             .trust_tunnel()
             .ok_or_else(|| anyhow::anyhow!("node is not configured as TrustTunnel"))?;
-        ensure_phase1_supported(config)?;
+        ensure_phase2_h2_supported(config)?;
         establish_h2_connect(node, config, tcp, target, target_domain, connect_timeout).await
     }
 
@@ -188,7 +321,7 @@ impl TcpOutbound for TrustTunnelHandler {
         let config = node
             .trust_tunnel()
             .ok_or_else(|| anyhow::anyhow!("node is not configured as TrustTunnel"))?;
-        ensure_phase1_supported(config)?;
+        ensure_phase2_h2_supported(config)?;
         establish_h2_connect(
             node,
             config,
