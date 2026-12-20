@@ -45,8 +45,9 @@ fn trusttunnel_config_aliases_and_mutual_exclusion() {
         ]
     }"#;
     let cfg = Config::from_json_str(json).expect("parse trusttunnel node with aliases");
-    assert_eq!(cfg.nodes().len(), 1);
-    let node = &cfg.nodes()[0];
+    let nodes: Vec<_> = cfg.nodes().collect();
+    assert_eq!(nodes.len(), 1);
+    let node = nodes[0];
     assert_eq!(node.protocol(), NodeProtocol::TrustTunnel);
     node.validate().expect("valid trusttunnel node");
     let tt = node.trust_tunnel().expect("trust_tunnel config");
@@ -66,7 +67,7 @@ fn trusttunnel_config_aliases_and_mutual_exclusion() {
         r#""max-connections": 2, "max-streams": 3"#,
     );
     let err = Config::from_json_str(&bad_mutex)
-        .and_then(|c| c.nodes()[0].validate())
+        .and_then(|c| c.nodes().next().expect("node").validate())
         .expect_err("expected mutual exclusion error");
     assert!(err.to_string().contains("mutually exclusive"), "{err}");
 
@@ -74,7 +75,7 @@ fn trusttunnel_config_aliases_and_mutual_exclusion() {
     let bad_hex = json.replace("00112233445566778899aabbccddeeff", "abc");
     assert!(
         Config::from_json_str(&bad_hex)
-            .and_then(|c| c.nodes()[0].validate())
+            .and_then(|c| c.nodes().next().expect("node").validate())
             .is_err()
     );
 }
@@ -95,9 +96,8 @@ async fn trusttunnel_phase1_rejects_quic_and_outbound_client_random_key() {
             "h3": true
         }]
     }"#;
-    let quic_node = &Config::from_json_str(quic_json)
-        .expect("parse h3 node")
-        .nodes()[0];
+    let quic_cfg = Config::from_json_str(quic_json).expect("parse h3 node");
+    let quic_node = quic_cfg.nodes().next().expect("h3 node");
     let err = match handler
         .dial(quic_node, target, None, Duration::from_secs(2))
         .await
@@ -118,9 +118,8 @@ async fn trusttunnel_phase1_rejects_quic_and_outbound_client_random_key() {
             "client-random-auth-key": "00112233445566778899aabbccddeeff"
         }]
     }"#;
-    let crak_node = &Config::from_json_str(crak_json)
-        .expect("parse crak node")
-        .nodes()[0];
+    let crak_cfg = Config::from_json_str(crak_json).expect("parse crak node");
+    let crak_node = crak_cfg.nodes().next().expect("crak node");
     let err = match handler
         .dial(crak_node, target, None, Duration::from_secs(2))
         .await
@@ -246,9 +245,8 @@ async fn trusttunnel_official_endpoint_v131_tcp_echo() {
             }}]
         }}"#
     );
-    let node = &Config::from_json_str(&node_json)
-        .expect("parse node")
-        .nodes()[0];
+    let node_cfg = Config::from_json_str(&node_json).expect("parse node");
+    let node = node_cfg.nodes().next().expect("node");
     let handler = TrustTunnelHandler::new();
     let mut proxy = handler
         .dial(node, echo_addr, None, Duration::from_secs(5))
