@@ -21,6 +21,7 @@ pub mod socks5;
 pub mod tailscale;
 pub(crate) mod transport;
 pub mod trojan;
+pub mod trusttunnel;
 pub mod tuic;
 pub(crate) mod uot;
 #[cfg(any(feature = "rprx", test))]

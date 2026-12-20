@@ -29,6 +29,7 @@ fn clash_protocol_type(protocol: NodeProtocol) -> &'static str {
         NodeProtocol::Snell => "Snell",
         NodeProtocol::Http => "Http",
         NodeProtocol::Naive => "Naive",
+        NodeProtocol::TrustTunnel => "TrustTunnel",
         NodeProtocol::ShadowTls => "ShadowTLS",
         NodeProtocol::WireGuard => "WireGuard",
         NodeProtocol::Masque => "MASQUE",

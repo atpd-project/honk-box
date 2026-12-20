@@ -231,6 +231,15 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
         share_link_schemes: &["naive", "naive+https"],
     },
     ProtocolDescriptor {
+        protocol: NodeProtocol::TrustTunnel,
+        supports_udp: never,
+        pool_ready_streams: never,
+        pool_bare_tcp: never,
+        supports_warm: no_warm,
+        generation_runtime: GenerationRuntime::None,
+        share_link_schemes: &["tt", "trusttunnel"],
+    },
+    ProtocolDescriptor {
         protocol: NodeProtocol::ShadowTls,
         supports_udp: never,
         pool_ready_streams: never,
@@ -411,6 +420,7 @@ mod tests {
             NodeProtocol::Snell,
             NodeProtocol::Http,
             NodeProtocol::Naive,
+            NodeProtocol::TrustTunnel,
             NodeProtocol::ShadowTls,
             NodeProtocol::WireGuard,
             NodeProtocol::Masque,

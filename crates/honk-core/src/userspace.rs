@@ -648,6 +648,7 @@ impl InboundRouter for UserspaceRouter {
                         | NodeProtocol::AnyTLS
                         | NodeProtocol::Snell
                         | NodeProtocol::Naive
+                        | NodeProtocol::TrustTunnel
                 ) {
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), *port)
                 } else {

@@ -22,6 +22,7 @@ honk-proto-snell.workspace = true
 honk-proto-socks.workspace = true
 honk-proto-tailscale.workspace = true
 honk-proto-trojan.workspace = true
+honk-proto-trusttunnel.workspace = true
 honk-proto-tuic = { workspace = true, optional = true }
 honk-proto-vless = { workspace = true, optional = true }
 honk-proto-vmess = { workspace = true, optional = true }

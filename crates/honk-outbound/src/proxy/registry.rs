@@ -309,6 +309,11 @@ impl ProxyRegistry {
                 .with_warmable(naive.clone())
                 .with_probeable(naive),
         );
+        let trusttunnel = Arc::new(crate::proxy::trusttunnel::TrustTunnelHandler::new());
+        registry.register(
+            ProtocolEntry::new(NodeProtocol::TrustTunnel, trusttunnel.clone())
+                .with_probeable(trusttunnel),
+        );
         let shadow_tls = Arc::new(ShadowTlsHandler::new());
         registry.register(
             ProtocolEntry::new(NodeProtocol::ShadowTls, shadow_tls.clone())
