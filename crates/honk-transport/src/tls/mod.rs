@@ -388,7 +388,13 @@ pub fn validate_connector_config_with_ech_reader(
 fn client_random_ex_index() -> std::ffi::c_int {
     static IDX: std::sync::OnceLock<std::ffi::c_int> = std::sync::OnceLock::new();
     *IDX.get_or_init(|| unsafe {
-        boring_sys::SSL_get_ex_new_index(0, std::ptr::null_mut(), None, None, Some(free_cr_box))
+        boring_sys::SSL_get_ex_new_index(
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            None,
+            Some(free_cr_box),
+        )
     })
 }
 
