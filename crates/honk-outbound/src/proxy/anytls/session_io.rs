@@ -506,7 +506,9 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, mut read: BoxedRe
     let mut body_slab = bytes::BytesMut::with_capacity(256 * 1024);
     let mut local_budget: Option<Arc<SessionLocalBudget>> = None;
     let mut local_avail: usize = 0;
-    let mut last_inbound = None;
+    type TcpCacheEntry = (u32, mpsc::Sender<StreamEvent>, Arc<super::TcpInbound>);
+    let mut tcp_cache: [Option<TcpCacheEntry>; 8] = std::array::from_fn(|_| None);
+    let mut tcp_cache_next: usize = 0;
     let mut fail_reason: Option<anyhow::Error> = None;
     loop {
         let (cmd, sid, payload_len) = match read_frame_header(&mut read).await {
@@ -519,21 +521,37 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, mut read: BoxedRe
         };
 
         if cmd == CMD_PSH && payload_len != 0 {
-            let sink = session.streams.lock().unwrap().get(&sid).cloned();
+            let (sink, cached_inbound) = match tcp_cache.iter().find_map(|slot| {
+                let (cached_sid, tx, inb) = slot.as_ref()?;
+                if *cached_sid == sid && !tx.is_closed() {
+                    Some((tx.clone(), Arc::clone(inb)))
+                } else {
+                    None
+                }
+            }) {
+                Some((tx, inb)) => (Some(StreamSink::Tcp(tx)), Some(inb)),
+                None => (session.streams.lock().unwrap().get(&sid).cloned(), None),
+            };
             match sink {
                 Some(StreamSink::Tcp(tx)) => {
-                    let inbound = match &last_inbound {
-                        Some((cached_sid, cached)) if *cached_sid == sid => {
-                            Some(Arc::clone(cached))
-                        }
-                        _ => {
+                    let inbound = match cached_inbound {
+                        Some(inb) => Some(inb),
+                        None => {
                             let found = session.tcp_inbound.lock().get(&sid).cloned();
-                            last_inbound = found.as_ref().map(|inb| (sid, Arc::clone(inb)));
+                            if let Some(inb) = &found {
+                                let idx = tcp_cache_next;
+                                tcp_cache_next = (tcp_cache_next + 1) % tcp_cache.len();
+                                tcp_cache[idx] = Some((sid, tx.clone(), Arc::clone(inb)));
+                            }
                             found
                         }
                     };
                     let Some(inbound) = inbound else {
-                        last_inbound = None;
+                        for slot in &mut tcp_cache {
+                            if matches!(slot, Some((cached_sid, _, _)) if *cached_sid == sid) {
+                                *slot = None;
+                            }
+                        }
                         session.end_stream(sid, false);
                         if let Err(e) = drain_frame_body(&mut read, payload_len).await {
                             fail_reason = Some(anyhow::Error::new(e).context("demux read failed"));
@@ -752,8 +770,10 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, mut read: BoxedRe
         session.rx_frame_seq.fetch_add(1, Ordering::Relaxed);
         match cmd {
             CMD_FIN => {
-                if matches!(&last_inbound, Some((cached_sid, _)) if *cached_sid == sid) {
-                    last_inbound = None;
+                for slot in &mut tcp_cache {
+                    if matches!(slot, Some((cached_sid, _, _)) if *cached_sid == sid) {
+                        *slot = None;
+                    }
                 }
                 session.dispatch_fin(sid).await;
             }

@@ -184,9 +184,12 @@ impl WriterQueue {
         if self.closed.load(Ordering::Acquire) || queue.len().saturating_add(N) > WRITER_QUEUE_CAP {
             return Err(cmds);
         }
+        let was_empty = queue.is_empty();
         queue.extend(cmds);
         drop(queue);
-        self.notify.notify_one();
+        if was_empty {
+            self.notify.notify_one();
+        }
         Ok(())
     }
 
