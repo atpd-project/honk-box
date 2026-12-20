@@ -335,7 +335,7 @@ jobs:
           BENCH_PROTOCOLS: ${{ inputs.protocols }}
         run: |
           $extraFeatures = @()
-          if ($env:BENCH_PROTOCOLS -match '(^|,)\s*trusttunnel\s*(,|$)') {
+          if ($env:BENCH_PROTOCOLS -match '(^|,)\s*trusttunnel(-h3)?\s*(,|$)') {
             $extraFeatures += @("--features", "server-inbounds")
           }
           cargo build --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features @extraFeatures
@@ -393,7 +393,7 @@ jobs:
           $extraArgs = @()
           if (-not [string]::IsNullOrWhiteSpace($env:SERVER_HOST)) {
             $extraArgs += @("--server-host", $env:SERVER_HOST, "--target-port", $env:TARGET_PORT)
-          } elseif ($env:BENCH_PROTOCOLS -match '(^|,)\s*trusttunnel\s*(,|$)') {
+          } elseif ($env:BENCH_PROTOCOLS -match '(^|,)\s*trusttunnel(-h3)?\s*(,|$)') {
             $extraArgs += @("--server-backend", "honk")
           } else {
             $extraArgs += @("--server-backend", "sing-box")

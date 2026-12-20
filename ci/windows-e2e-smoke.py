@@ -598,6 +598,11 @@ def build_honk_client_protocols(server_host: str, base_port: int) -> list[tuple[
             29015,
             f"trusttunnel://alice:{TROJAN_PASS}@{server_host}:{base_port + 15}#win-trusttunnel",
         ),
+        (
+            "trusttunnel-h3",
+            29016,
+            f"trusttunnel://alice:{TROJAN_PASS}@{server_host}:{base_port + 15}?h3=true#win-trusttunnel-h3",
+        ),
     ]
 
 
@@ -923,6 +928,18 @@ def win_node_for_protocol(name: str, host: str = "127.0.0.1", base: int = 28000)
             "username": "alice",
             "password": TROJAN_PASS,
             "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h2"]},
+        }
+    if name == "trusttunnel-h3":
+        return {
+            "tag": "target_node",
+            "type": "trusttunnel",
+            "server": host,
+            "server_port": base + 15,
+            "username": "alice",
+            "password": TROJAN_PASS,
+            "quic": True,
+            "congestion_controller": "bbr",
+            "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h3"]},
         }
     raise ValueError(name)
 
@@ -1467,6 +1484,7 @@ def parse_protocols(raw: str) -> set[str] | None:
         "http",
         "socks",
         "trusttunnel",
+        "trusttunnel-h3",
     }
     aliases = {
         "hy2": "hysteria2",
@@ -1558,7 +1576,7 @@ def main() -> int:
                         {"tag": "in_vmess", "type": "vmess", "listen": "127.0.0.1:28010", "uuid": UUID_STR},
                         {"tag": "in_anytls", "type": "anytls", "listen": "127.0.0.1:28011", "password": TROJAN_PASS, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
                         {"tag": "in_tuic", "type": "tuic", "listen": "127.0.0.1:28012", "uuid": UUID_STR, "password": TROJAN_PASS, "congestion_control": "bbr", "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
-                        {"tag": "in_trusttunnel", "type": "trusttunnel", "listen": "127.0.0.1:28015", "users": [{"name": "alice", "credential": TROJAN_PASS}], "http3": False, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path, "alpn": ["h2"]}},
+                        {"tag": "in_trusttunnel", "type": "trusttunnel", "listen": "127.0.0.1:28015", "users": [{"name": "alice", "credential": TROJAN_PASS}], "http3": True, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path, "alpn": ["h2"]}},
                     ],
                     "route": {"final": "direct"},
                 },
@@ -1608,6 +1626,7 @@ def main() -> int:
             ("http", 29013, "http://127.0.0.1:28001#win-http"),
             ("socks", 29014, "socks5://127.0.0.1:28001#win-socks"),
             ("trusttunnel", 29015, f"trusttunnel://alice:{TROJAN_PASS}@127.0.0.1:28015#win-trusttunnel"),
+            ("trusttunnel-h3", 29016, f"trusttunnel://alice:{TROJAN_PASS}@127.0.0.1:28015?h3=true#win-trusttunnel-h3"),
         ]
         if selected_protocols is not None:
             protocols = [item for item in protocols if item[0] in selected_protocols]

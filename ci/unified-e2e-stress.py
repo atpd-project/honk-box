@@ -1612,6 +1612,8 @@ def node_for_protocol(name: str, sport: int, pub_b64: str) -> dict[str, object]:
         return {"tag": name, "type": "naive", "server": "127.0.0.1", "server_port": sport, "username": "alice", "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
     if name == "trusttunnel":
         return {"tag": name, "type": "trusttunnel", "server": "127.0.0.1", "server_port": sport, "username": "alice", "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h2"]}}
+    if name == "trusttunnel-h3":
+        return {"tag": name, "type": "trusttunnel", "server": "127.0.0.1", "server_port": 20026, "username": "alice", "password": TROJAN_PASS, "quic": True, "congestion_controller": "bbr", "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h3"]}}
     if name == "http":
         return {"tag": name, "type": "http", "server": "127.0.0.1", "server_port": sport}
     if name == "socks":
@@ -1715,6 +1717,7 @@ def parse_protocols(raw: str) -> set[str] | None:
         "tuic",
         "naive",
         "trusttunnel",
+        "trusttunnel-h3",
         "http",
         "socks",
         "shadowtls",
@@ -1793,7 +1796,7 @@ def main():
                         {"tag": "in_tuic", "type": "tuic", "listen": "127.0.0.1:20016", "uuid": UUID_STR, "password": TROJAN_PASS, "congestion_control": "bbr", "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
                         {"tag": "in_naive", "type": "naive", "listen": "127.0.0.1:20017", "users": [{"name": "alice", "credential": TROJAN_PASS}], "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path, "alpn": ["h2"]}},
                         {"tag": "in_naive_v6", "type": "naive", "listen": "[::1]:20017", "users": [{"name": "alice", "credential": TROJAN_PASS}], "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path, "alpn": ["h2"]}},
-                        {"tag": "in_trusttunnel", "type": "trusttunnel", "listen": "127.0.0.1:20026", "users": [{"name": "alice", "credential": TROJAN_PASS}], "http3": False, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path, "alpn": ["h2"]}},
+                        {"tag": "in_trusttunnel", "type": "trusttunnel", "listen": "127.0.0.1:20026", "users": [{"name": "alice", "credential": TROJAN_PASS}], "http3": True, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path, "alpn": ["h2"]}},
                     ],
                     "route": {"final": "direct"},
                 },
@@ -1903,6 +1906,11 @@ def main():
                 "trusttunnel",
                 21026,
                 f"trusttunnel://alice:{TROJAN_PASS}@127.0.0.1:20026#trusttunnel",
+            ),
+            (
+                "trusttunnel-h3",
+                21027,
+                f"trusttunnel://alice:{TROJAN_PASS}@127.0.0.1:20026?h3=true#trusttunnel-h3",
             ),
         ]
         if selected_protocols is not None:
