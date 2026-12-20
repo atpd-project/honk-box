@@ -5,4 +5,4 @@
 
 | Date | Run | Commit | Honk | Competitors | Runner / Kernel | Valid |
 |---|---|---|---|---|---|---|
-| 2026-12-20 | [`nfqueue-49114422721`](../runs/nfqueue-49114422721/summary.md) | `a70f5fbe` | - | - | azure / 7.0.0-1020-azure | yes |
+| 2026-12-20 | [`nfqueue-49114422721`](../runs/nfqueue-49114422721/summary.md) | `edfac555` | - | - | azure / 7.0.0-1020-azure | yes |
