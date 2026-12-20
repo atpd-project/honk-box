@@ -124,6 +124,7 @@ impl Tcb {
         let mut slices = [IoSlice::new(&[]); PAYLOAD_SLICES];
         let mut encoded = false;
         let direct = if payload > 0
+            && egress.can_send_in_place()
             && (checksum == L4Checksum::Pseudo || segment.is_none())
             && let Some(count) = state.send.slices_at(offset, payload, &mut slices)
             && let Some(payload_slices) = slices.get(..count)

@@ -60,6 +60,10 @@ impl<D: Device> Egress for PoolEgress<'_, D> {
         true
     }
 
+    fn can_send_in_place(&self) -> bool {
+        self.direct
+    }
+
     fn send_in_place(&mut self, segment: u16, head: &[u8], payload: &[IoSlice<'_>]) -> bool {
         if !self.direct {
             return false;

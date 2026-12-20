@@ -75,6 +75,11 @@ pub trait Egress {
         usize::MAX
     }
 
+    /// Whether `send_in_place` can currently accept a frame without falling back to `send`.
+    fn can_send_in_place(&self) -> bool {
+        true
+    }
+
     /// Like `send`, for a frame the device cuts into segments of `segment` payload bytes.
     fn send_segmented(
         &mut self,

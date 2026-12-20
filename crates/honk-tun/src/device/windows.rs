@@ -107,6 +107,11 @@ impl Device for TunDevice {
             match self.inner.try_send(packet) {
                 Ok(_) => consumed += 1,
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    // If we already made progress, break immediately so `Driver::poll_run`
+                    // drains RX ACKs instead of stalling on `yield_now()`.
+                    if consumed > 0 {
+                        break;
+                    }
                     let mut sent = false;
                     for attempt in 0..40 {
                         if attempt < 32 {
@@ -130,12 +135,6 @@ impl Device for TunDevice {
                     if sent {
                         consumed += 1;
                         continue;
-                    }
-                    // Never sleep on the Tokio worker or drop the rest of the batch:
-                    // if we already made progress, return so `Driver::poll_run` drains
-                    // RX ACKs and retries the remaining slots from `inflight`.
-                    if consumed > 0 {
-                        break;
                     }
                     // Ring is still full on the very first packet: yield asynchronously
                     // via `poll_send` so RX/other tasks keep running without dropping TCP data.
