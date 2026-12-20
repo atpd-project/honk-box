@@ -1,0 +1,957 @@
+use super::*;
+
+impl Config {
+    pub(super) fn validate_globals_detailed(
+        &self,
+        source: &SourceRef,
+    ) -> Result<(), DetailedConfigError> {
+        self.experimental.native_api.validate_detailed(source)?;
+        self.validate_clash_modes_detailed(source)?;
+        let ebpf = self.ebpf_inbound();
+        let runtime = self.runtime();
+        if self.log.syslog_dns_enabled
+            && !self
+                .log
+                .syslog_addr
+                .parse::<std::net::SocketAddr>()
+                .is_ok_and(|address| {
+                    let ip = address.ip().to_canonical();
+                    address.port() != 0
+                        && !ip.is_unspecified()
+                        && !ip.is_multicast()
+                        && !matches!(ip, std::net::IpAddr::V4(ip) if ip.is_broadcast())
+                })
+        {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("global").field("syslog_addr"),
+                "invalid-config-value",
+                "DNS syslog requires a unicast IP address and nonzero port",
+            ));
+        }
+
+        for (value, limit, field, auto) in [
+            (
+                self.log.syslog_hostname.as_str(),
+                255,
+                "syslog_hostname",
+                true,
+            ),
+            (
+                self.log.effective_syslog_app_name(),
+                48,
+                "syslog_app_name",
+                false,
+            ),
+        ] {
+            if !(auto && value.is_empty()) && !crate::check::valid_syslog_header_field(value, limit)
+            {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("global").field(field),
+                    "invalid-config-value",
+                    "syslog header fields require printable ASCII without spaces and must fit their RFC 5424 byte limits",
+                ));
+            }
+        }
+
+        if let Err(mut error) =
+            crate::check::validate_dns_check_targets(runtime.effective_udp_check_dns())
+        {
+            error.diagnostic.source = source.clone();
+            return Err(error);
+        }
+        if ebpf.dial_mode.parse::<DialMode>().is_err() {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("global").field("dial_mode"),
+                "invalid-config-value",
+                "dial_mode must be ip, domain, domain+, or domain++",
+            ));
+        }
+        if runtime.data_dir.is_empty() || !std::path::Path::new(&runtime.data_dir).is_absolute() {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("global").field("data_dir"),
+                "invalid-config-value",
+                "data_dir must be a non-empty absolute path",
+            ));
+        }
+        if self.dns.bind_endpoint().is_err() {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("dns").field("bind"),
+                "invalid-config-value",
+                "dns.bind must be a supported endpoint",
+            ));
+        }
+        if self.dns.client_subnet_mode().is_err() {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("dns").field("client_subnet"),
+                "invalid-config-value",
+                "client_subnet must be empty, auto, auto(IPv4), IPv4, or IPv4/prefix",
+            ));
+        }
+        self.dns.validate_upstream_options_detailed(source)?;
+        self.dns.validate_upstream_references_detailed(source)?;
+        self.dns.validate_node_host_rules_detailed(source)?;
+        if runtime.check_interval_secs == 0 {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("global").field("check_interval"),
+                "invalid-config-value",
+                "check_interval must be a positive duration",
+            ));
+        }
+        if let Err(msg) = crate::node::parse_tls_fragment_length(&runtime.tls_fragment_length) {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("global").field("tls_fragment_length"),
+                "invalid-config-value",
+                msg,
+            ));
+        }
+        if let Err(msg) =
+            crate::node::parse_tls_fragment_interval_ms(&runtime.tls_fragment_interval)
+        {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("global").field("tls_fragment_interval"),
+                "invalid-config-value",
+                msg,
+            ));
+        }
+        if ebpf.tproxy_mark != DEFAULT_TPROXY_MARK {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("global").field("tproxy_mark"),
+                "invalid-config-value",
+                "tproxy_mark does not match the compiled datapath mark",
+            ));
+        }
+        let reserved = crate::routing::DATAPATH_RESERVED_MARK_MASK;
+        // Transparent listeners carry the global mark; daens routes the TPROXY bit to local delivery.
+        if ebpf.routing_mark & (reserved | DEFAULT_TPROXY_MARK) != 0 {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("global").field("routing_mark"),
+                "invalid-config-value",
+                "routing_mark overlaps datapath-reserved or TPROXY mark bits",
+            ));
+        }
+        for (index, rule) in self.routing.rules.iter().enumerate() {
+            if rule.mark & reserved != 0 {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("routing")
+                        .field("rules")
+                        .index(index + 1)
+                        .field("mark"),
+                    "invalid-config-value",
+                    "routing mark overlaps datapath-reserved mark bits",
+                ));
+            }
+        }
+        if self.routing.default_mark & reserved != 0 {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("routing").field("fallback"),
+                "invalid-config-value",
+                "routing mark overlaps datapath-reserved mark bits",
+            ));
+        }
+
+        if let Err((field, message)) = ebpf.vpn_server_bypass() {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("global").field(field),
+                "invalid-config-value",
+                message,
+            ));
+        }
+
+        Ok(())
+    }
+
+    pub(super) fn validate_reserved_names_detailed(
+        &self,
+        source: &SourceRef,
+    ) -> Result<(), DetailedConfigError> {
+        for (index, node) in self.nodes().enumerate() {
+            if matches!(node.protocol(), crate::types::NodeProtocol::Tailscale) {
+                let matches_declared = self
+                    .tailscales()
+                    .any(|ts| ts.name == node.name && ts.id == node.id);
+                if !matches_declared {
+                    return Err(config_validation_error(
+                        source,
+                        SettingPath::new("nodes").index(index + 1).field("protocol"),
+                        "reserved-node-protocol",
+                        "node protocol tailscale is reserved for tailscale instances",
+                    ));
+                }
+                continue;
+            }
+            if matches!(
+                node.protocol(),
+                crate::types::NodeProtocol::Direct | crate::types::NodeProtocol::Block
+            ) {
+                continue;
+            }
+            if matches!(
+                node.name.as_str(),
+                Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE
+            ) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("nodes").index(index + 1).field("name"),
+                    "invalid-config-value",
+                    "node name is reserved for a builtin direct/block node",
+                ));
+            }
+        }
+        for (index, ts) in self.tailscales().enumerate() {
+            if ts.id.is_nil() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("tailscale").index(index + 1).field("id"),
+                    "invalid-config-value",
+                    "tailscale instance has no derived ID",
+                ));
+            }
+            if matches!(
+                ts.name.as_str(),
+                Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE
+            ) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("tailscale").index(index + 1).field("name"),
+                    "invalid-config-value",
+                    "tailscale name is reserved for a builtin direct/block node",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A download detour: empty or `routing` for the routing rules, `direct`,
+    /// or a group name.
+    pub(super) fn valid_download_detour(&self, detour: &str) -> bool {
+        matches!(detour, "" | Self::BUILTIN_DIRECT_NODE | "routing")
+            || self.groups().any(|group| group.name == detour)
+    }
+
+    /// Custom Clash mode declarations, `default_mode`, and every mode a
+    /// `clash_mode(...)` traffic or DNS request condition names.
+    pub(super) fn validate_clash_modes_detailed(
+        &self,
+        source: &SourceRef,
+    ) -> Result<(), DetailedConfigError> {
+        use crate::experimental::{
+            BUILTIN_CLASH_MODES, MAX_CLASH_MODE_NAME_LEN, MAX_CLASH_MODES, clash_mode_id,
+        };
+        let api = &self.experimental.clash_api;
+        let mode_list = || {
+            SettingPath::new("experimental")
+                .field("clash_api")
+                .field("mode_list")
+        };
+        let mut custom: Vec<&str> = Vec::new();
+        for (index, name) in api.mode_list.iter().enumerate() {
+            let name = name.trim();
+            if name.is_empty()
+                || name.len() > MAX_CLASH_MODE_NAME_LEN
+                || name.chars().any(char::is_control)
+            {
+                return Err(config_validation_error(
+                    source,
+                    mode_list().index(index + 1),
+                    "invalid-clash-mode",
+                    "a Clash mode name must be non-empty, at most 64 bytes and free of control characters",
+                ));
+            }
+            if BUILTIN_CLASH_MODES
+                .iter()
+                .any(|builtin| builtin.eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
+            if custom.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {
+                return Err(config_validation_error(
+                    source,
+                    mode_list().index(index + 1),
+                    "duplicate-clash-mode",
+                    "Clash mode names must be unique, ignoring ASCII case",
+                ));
+            }
+            custom.push(name);
+        }
+        if BUILTIN_CLASH_MODES.len() + custom.len() > MAX_CLASH_MODES {
+            return Err(config_validation_error(
+                source,
+                mode_list(),
+                "too-many-clash-modes",
+                "at most 61 custom Clash modes may be declared",
+            ));
+        }
+        let modes = api.effective_modes();
+        if clash_mode_id(&modes, &api.default_mode).is_none() {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("experimental")
+                    .field("clash_api")
+                    .field("default_mode"),
+                "unknown-clash-mode",
+                "default_mode must be Rule, Global, Direct or a mode_list entry",
+            ));
+        }
+        let unknown = |names: &[String]| {
+            names
+                .iter()
+                .any(|name| clash_mode_id(&modes, name).is_none())
+        };
+        for (index, rule) in self.routing.rules.iter().enumerate() {
+            if unknown(&rule.condition.clash_mode) || unknown(&rule.condition.not.clash_mode) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("routing").field("rules").index(index + 1),
+                    "unknown-clash-mode",
+                    "clash_mode() names a mode that is neither built in nor in mode_list",
+                ));
+            }
+        }
+        for (index, rule) in self.dns.routing.request.rules.iter().enumerate() {
+            let names_unknown = rule.conditions.iter().any(|condition| {
+                matches!(condition, crate::dns::DnsCond::ClashMode { names, .. } if unknown(names))
+            });
+            if names_unknown {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("dns")
+                        .field("routing")
+                        .field("request")
+                        .field("rules")
+                        .index(index + 1),
+                    "unknown-clash-mode",
+                    "clash_mode() names a mode that is neither built in nor in mode_list",
+                ));
+            }
+        }
+        // dae input omits such rules at parse time; structured input reaches here.
+        for (index, rule) in self.dns.routing.response.rules.iter().enumerate() {
+            if rule
+                .conditions
+                .iter()
+                .any(|condition| matches!(condition, crate::dns::DnsCond::ClashMode { .. }))
+            {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("dns")
+                        .field("routing")
+                        .field("response")
+                        .field("rules")
+                        .index(index + 1),
+                    "request-only-dns-condition",
+                    "clash_mode() is valid only in DNS request rules",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_references_detailed(
+        &self,
+        source: &SourceRef,
+    ) -> Result<(), DetailedConfigError> {
+        const MAX_USER_GROUPS: usize = 0xFC - 2;
+        if self.group_count() > MAX_USER_GROUPS {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("groups"),
+                "invalid-config-value",
+                "too many outbound groups",
+            ));
+        }
+        for (index, group) in self.groups().enumerate() {
+            if group
+                .icon
+                .as_deref()
+                .is_some_and(|icon| !crate::node::Group::valid_icon(icon))
+            {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("groups").index(index + 1).field("icon"),
+                    "invalid-config-value",
+                    crate::node::Group::INVALID_ICON,
+                ));
+            }
+            if group.name.is_empty() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("groups").index(index + 1).field("name"),
+                    "invalid-config-value",
+                    "group name must not be empty",
+                ));
+            }
+            for (field, pattern) in [
+                ("filter", group.filter.as_deref()),
+                ("exclude_filter", group.exclude_filter.as_deref()),
+            ] {
+                if let Some(pattern) = pattern
+                    && regex::Regex::new(pattern).is_err()
+                {
+                    return Err(config_validation_error(
+                        source,
+                        SettingPath::new("groups").index(index + 1).field(field),
+                        "invalid-group-filter-regex",
+                        "invalid group regex pattern",
+                    ));
+                }
+            }
+            if self.nodes().any(|node| {
+                !matches!(
+                    node.protocol(),
+                    crate::types::NodeProtocol::Direct
+                        | crate::types::NodeProtocol::Block
+                        | crate::types::NodeProtocol::Tailscale
+                ) && node.name == group.name
+            }) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("groups").index(index + 1).field("name"),
+                    "invalid-config-value",
+                    "group name must not duplicate a node name",
+                ));
+            }
+        }
+        let is_config_node = |name: &str| {
+            self.nodes().any(|node| {
+                !matches!(
+                    node.protocol(),
+                    crate::types::NodeProtocol::Direct
+                        | crate::types::NodeProtocol::Block
+                        | crate::types::NodeProtocol::Tailscale
+                ) && node.name == name
+            })
+        };
+        let check_outbound = |target: &str, index: Option<usize>| {
+            if matches!(target, Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE)
+                || self.groups().any(|group| group.name == target)
+                || self.tailscales().any(|ts| ts.name == target)
+            {
+                return Ok(());
+            }
+            let message = if is_config_node(target) {
+                "routing target names a node; use a group"
+            } else {
+                "routing target is not a declared group or builtin"
+            };
+            let setting = match index {
+                Some(index) => SettingPath::new("routing")
+                    .field("rules")
+                    .index(index + 1)
+                    .field("outbound"),
+                None => SettingPath::new("routing").field("fallback"),
+            };
+            Err(config_validation_error(
+                source,
+                setting,
+                "unknown-routing-target",
+                message,
+            ))
+        };
+        for (index, rule) in self.routing.rules.iter().enumerate() {
+            check_outbound(rule.outbound.as_str(), Some(index))?;
+        }
+        check_outbound(&self.routing.default_outbound, None)?;
+        for (index, subscription) in self.subscriptions.iter().enumerate() {
+            if subscription.name.is_empty() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("subscriptions")
+                        .index(index + 1)
+                        .field("name"),
+                    "invalid-config-value",
+                    "subscription name must not be empty",
+                ));
+            }
+            if subscription.url.is_empty() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("subscriptions")
+                        .index(index + 1)
+                        .field("url"),
+                    "invalid-config-value",
+                    "subscription URL must not be empty",
+                ));
+            }
+            if !subscription.url.starts_with("http://") && !subscription.url.starts_with("https://")
+            {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("subscriptions")
+                        .index(index + 1)
+                        .field("url"),
+                    "invalid-config-value",
+                    "subscription URL must use http:// or https://",
+                ));
+            }
+            if !self.valid_download_detour(&subscription.download_detour) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("subscriptions")
+                        .index(index + 1)
+                        .field("download_detour"),
+                    "invalid-subscription-detour-target",
+                    "subscription download detour must be direct, routing or a group",
+                ));
+            }
+        }
+        let mut seen_tailscales = std::collections::HashSet::new();
+        for (index, ts) in self.tailscales().enumerate() {
+            if let Err((field, message)) = ts.validate() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("tailscale").index(index + 1).field(field),
+                    "invalid-config-value",
+                    message,
+                ));
+            }
+            if !seen_tailscales.insert(ts.name.as_str()) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("tailscale").index(index + 1).field("name"),
+                    "duplicate-tailscale-name",
+                    "duplicate tailscale instance name",
+                ));
+            }
+            if matches!(
+                ts.name.as_str(),
+                Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE
+            ) || is_config_node(&ts.name)
+                || self.groups().any(|group| group.name == ts.name)
+            {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("tailscale").index(index + 1).field("name"),
+                    "tailscale-name-collision",
+                    "tailscale instance name collides with a node, group, or builtin",
+                ));
+            }
+            if let Some(detour) = ts.detour.as_deref()
+                && !detour.is_empty()
+            {
+                let valid_detour = detour == Self::BUILTIN_DIRECT_NODE
+                    || (detour != ts.name
+                        && (is_config_node(detour) || self.groups().any(|g| g.name == detour)));
+                if !valid_detour {
+                    return Err(config_validation_error(
+                        source,
+                        SettingPath::new("tailscale")
+                            .index(index + 1)
+                            .field("detour"),
+                        "invalid-tailscale-detour",
+                        "tailscale detour must reference direct, a node, or a group without cycles",
+                    ));
+                }
+            }
+        }
+        for (index, upstream) in self.dns.upstreams().iter().enumerate() {
+            if upstream.protocol == DnsProtocol::Tailscale
+                && !self.tailscales().any(|ts| ts.name == upstream.address)
+            {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("dns").field("upstream").index(index + 1),
+                    "unknown-tailscale-upstream",
+                    "DNS tailscale:// upstream references an undeclared tailscale instance",
+                ));
+            }
+        }
+        let mut seen_inbounds = std::collections::HashSet::new();
+        for (index, inbound) in self.inbounds.iter().enumerate() {
+            if inbound.validate().is_err() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("inbounds").index(index + 1),
+                    "invalid-inbound",
+                    "invalid inbound configuration",
+                ));
+            }
+            if !seen_inbounds.insert(inbound.tag()) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("inbounds").index(index + 1).field("tag"),
+                    "duplicate-inbound-tag",
+                    "duplicate inbound tag",
+                ));
+            }
+        }
+        let mut seen_endpoints = std::collections::HashSet::new();
+        for (index, ep) in self.endpoints.iter().enumerate() {
+            if ep.validate().is_err() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("endpoints").index(index + 1),
+                    "invalid-endpoint",
+                    "invalid endpoint configuration",
+                ));
+            }
+            if !seen_endpoints.insert(ep.tag()) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("endpoints").index(index + 1).field("tag"),
+                    "duplicate-endpoint-tag",
+                    "duplicate endpoint tag",
+                ));
+            }
+        }
+        let mut seen_http_clients = std::collections::HashSet::new();
+        for (index, client) in self.http_clients.iter().enumerate() {
+            if client.tag.trim().is_empty() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("http_clients")
+                        .index(index + 1)
+                        .field("tag"),
+                    "invalid-config-value",
+                    "http_client tag must not be empty",
+                ));
+            }
+            if !seen_http_clients.insert(client.tag.as_str()) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("http_clients")
+                        .index(index + 1)
+                        .field("tag"),
+                    "duplicate-http-client-tag",
+                    "duplicate http_client tag",
+                ));
+            }
+            if let Some(detour) = client.detour.as_deref()
+                && !detour.is_empty()
+                && detour != Self::BUILTIN_DIRECT_NODE
+                && !is_config_node(detour)
+                && !self.groups().any(|g| g.name == detour)
+                && !seen_endpoints.contains(detour)
+            {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("http_clients")
+                        .index(index + 1)
+                        .field("detour"),
+                    "unknown-http-client-detour",
+                    "http_client detour references an undeclared outbound, group, or endpoint",
+                ));
+            }
+        }
+        if let Some(default_client) = self.routing.default_http_client.as_deref()
+            && !default_client.trim().is_empty()
+            && !seen_http_clients.contains(default_client)
+        {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("route").field("default_http_client"),
+                "unknown-default-http-client",
+                "route.default_http_client references an undeclared http_clients tag",
+            ));
+        }
+        if let Some(resolver) = self.routing.default_domain_resolver.as_ref() {
+            let server = resolver.server().trim();
+            let is_direct_addr = server
+                .strip_prefix("udp://")
+                .or_else(|| server.strip_prefix("tcp://"))
+                .unwrap_or(server)
+                .parse::<std::net::SocketAddr>()
+                .is_ok();
+            let exists = !server.is_empty()
+                && (is_direct_addr || self.dns.upstreams().iter().any(|u| u.name == server));
+            if !exists {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("route").field("default_domain_resolver"),
+                    "unknown-default-domain-resolver",
+                    "route.default_domain_resolver references an undeclared dns server tag",
+                ));
+            }
+        }
+        if let Some(strategy) = self.routing.default_domain_match_strategy.as_deref()
+            && !strategy.is_empty()
+            && !matches!(strategy, "as_is" | "prefer_fqdn" | "prefer_sniffhost")
+        {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("route").field("default_domain_match_strategy"),
+                "invalid-config-value",
+                "route.default_domain_match_strategy must be one of as_is, prefer_fqdn, or prefer_sniffhost",
+            ));
+        }
+        let mut seen_rule_sets = std::collections::HashSet::new();
+        for (index, rs) in self.routing.rule_set.iter().enumerate() {
+            if rs.tag.trim().is_empty() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("route")
+                        .field("rule_set")
+                        .index(index + 1)
+                        .field("tag"),
+                    "invalid-config-value",
+                    "rule_set tag must not be empty",
+                ));
+            }
+            if !seen_rule_sets.insert(rs.tag.as_str()) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("route")
+                        .field("rule_set")
+                        .index(index + 1)
+                        .field("tag"),
+                    "duplicate-rule-set-tag",
+                    "duplicate rule_set tag",
+                ));
+            }
+        }
+        for (index, rule) in self.routing.rules.iter().enumerate() {
+            for tag in rule
+                .condition
+                .rule_set
+                .iter()
+                .chain(rule.condition.not.rule_set.iter())
+            {
+                if !seen_rule_sets.contains(tag.as_str()) {
+                    return Err(config_validation_error(
+                        source,
+                        SettingPath::new("route")
+                            .field("rules")
+                            .index(index + 1)
+                            .field("rule_set"),
+                        "unknown-rule-set",
+                        "route rule references an undeclared rule_set tag",
+                    ));
+                }
+            }
+        }
+        for (index, rule) in self.dns.routing.request.rules.iter().enumerate() {
+            for cond in &rule.conditions {
+                if let crate::dns::DnsCond::RuleSet { tags, .. } = cond {
+                    for tag in tags {
+                        if !seen_rule_sets.contains(tag.as_str()) {
+                            return Err(config_validation_error(
+                                source,
+                                SettingPath::new("dns")
+                                    .field("request")
+                                    .field("rules")
+                                    .index(index + 1)
+                                    .field("rule_set"),
+                                "unknown-rule-set",
+                                "DNS rule references an undeclared rule_set tag",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for (index, rule) in self.dns.routing.response.rules.iter().enumerate() {
+            for cond in &rule.conditions {
+                if let crate::dns::DnsCond::RuleSet { tags, .. } = cond {
+                    for tag in tags {
+                        if !seen_rule_sets.contains(tag.as_str()) {
+                            return Err(config_validation_error(
+                                source,
+                                SettingPath::new("dns")
+                                    .field("response")
+                                    .field("rules")
+                                    .index(index + 1)
+                                    .field("rule_set"),
+                                "unknown-rule-set",
+                                "DNS rule references an undeclared rule_set tag",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let mut seen_services = std::collections::HashSet::new();
+        for (index, svc) in self.services.iter().enumerate() {
+            let tag = svc.tag().trim();
+            if tag.is_empty() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("services").index(index + 1).field("tag"),
+                    "invalid-config-value",
+                    "service tag must not be empty",
+                ));
+            }
+            if !seen_services.insert(tag) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("services").index(index + 1).field("tag"),
+                    "duplicate-tag",
+                    "duplicate service tag",
+                ));
+            }
+            match svc {
+                crate::experimental::SystemServiceConfig::Mcp(mcp) => {
+                    mcp.validate_detailed(source)?;
+                    if mcp.enabled && mcp.listen.is_empty() && !self.experimental.native_api.enabled
+                    {
+                        return Err(config_validation_error(
+                            source,
+                            SettingPath::new("services").field("mcp").field("listen"),
+                            "invalid-config-value",
+                            "MCP service without listen requires services[type=api] / native_api to be enabled",
+                        ));
+                    }
+                }
+                crate::experimental::SystemServiceConfig::SsmApi { listen, .. } => {
+                    if listen.parse::<std::net::SocketAddr>().is_err() {
+                        return Err(config_validation_error(
+                            source,
+                            SettingPath::new("services")
+                                .index(index + 1)
+                                .field("listen"),
+                            "invalid-config-value",
+                            "service listen must be a valid ip:port socket address",
+                        ));
+                    }
+                }
+                crate::experimental::SystemServiceConfig::Resolved { listen, .. } => {
+                    if let Some(addr) = listen.as_deref()
+                        && !addr.trim().is_empty()
+                        && addr.parse::<std::net::SocketAddr>().is_err()
+                    {
+                        return Err(config_validation_error(
+                            source,
+                            SettingPath::new("services")
+                                .index(index + 1)
+                                .field("listen"),
+                            "invalid-config-value",
+                            "resolved service listen must be a valid ip:port socket address",
+                        ));
+                    }
+                }
+                crate::experimental::SystemServiceConfig::Derp {
+                    listen,
+                    verify_client_url,
+                    ..
+                } => {
+                    if listen.parse::<std::net::SocketAddr>().is_err() {
+                        return Err(config_validation_error(
+                            source,
+                            SettingPath::new("services")
+                                .index(index + 1)
+                                .field("listen"),
+                            "invalid-config-value",
+                            "derp service listen must be a valid ip:port socket address",
+                        ));
+                    }
+                    if let Some(raw_url) = verify_client_url.as_deref()
+                        && !raw_url.trim().is_empty()
+                    {
+                        let valid = url::Url::parse(raw_url)
+                            .is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+                        if !valid {
+                            return Err(config_validation_error(
+                                source,
+                                SettingPath::new("services")
+                                    .index(index + 1)
+                                    .field("verify_client_url"),
+                                "invalid-config-value",
+                                "derp service verify_client_url must be a valid http/https URL",
+                            ));
+                        }
+                    }
+                }
+                crate::experimental::SystemServiceConfig::OomKiller { .. } => {}
+            }
+        }
+        let mut seen_cert_providers = std::collections::HashSet::new();
+        for (index, cp) in self.certificate_providers.iter().enumerate() {
+            let tag = cp.tag().trim();
+            if tag.is_empty() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("certificate_providers")
+                        .index(index + 1)
+                        .field("tag"),
+                    "invalid-config-value",
+                    "certificate_provider tag must not be empty",
+                ));
+            }
+            if !seen_cert_providers.insert(tag) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("certificate_providers")
+                        .index(index + 1)
+                        .field("tag"),
+                    "duplicate-tag",
+                    "duplicate certificate_provider tag",
+                ));
+            }
+            match cp {
+                crate::experimental::CertificateProviderConfig::OriginCa {
+                    certificate,
+                    certificate_path,
+                    key,
+                    key_path,
+                    ..
+                } => {
+                    let has_cert = !certificate.is_empty()
+                        || certificate_path
+                            .as_deref()
+                            .is_some_and(|p| !p.trim().is_empty());
+                    let has_key = !key.is_empty()
+                        || key_path.as_deref().is_some_and(|p| !p.trim().is_empty());
+                    if has_cert && !has_key {
+                        return Err(config_validation_error(
+                            source,
+                            SettingPath::new("certificate_providers")
+                                .index(index + 1)
+                                .field("key"),
+                            "invalid-config-value",
+                            "certificate_provider requires key or key_path when certificate is set",
+                        ));
+                    }
+                }
+                crate::experimental::CertificateProviderConfig::Acme {
+                    domain,
+                    certificate_path,
+                    key_path,
+                    ..
+                } => {
+                    let has_files = certificate_path
+                        .as_deref()
+                        .is_some_and(|p| !p.trim().is_empty())
+                        && key_path.as_deref().is_some_and(|p| !p.trim().is_empty());
+                    if domain.is_empty() && !has_files {
+                        return Err(config_validation_error(
+                            source,
+                            SettingPath::new("certificate_providers")
+                                .index(index + 1)
+                                .field("domain"),
+                            "invalid-config-value",
+                            "acme certificate_provider requires domain or certificate_path+key_path",
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate operator configuration through the legacy error API.
+    pub fn validate(&self) -> Result<(), crate::ConfigError> {
+        self.validate_detailed()
+            .map_err(DetailedConfigError::into_legacy)
+    }
+
+    /// Validate operator configuration while retaining typed diagnostics.
+    pub fn validate_detailed(&self) -> Result<(), DetailedConfigError> {
+        let source = DiagnosticSources::new(None).root();
+        self.validate_globals_detailed(&source)?;
+        crate::node::validate_partial_node_collection(&self.nodes_vec())?;
+        self.validate_reserved_names_detailed(&source)?;
+        self.validate_references_detailed(&source)
+    }
+}
