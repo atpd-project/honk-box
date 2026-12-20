@@ -101,6 +101,7 @@ pub enum OutboundConfig {
     Snell(SnellConfig),
     Http(HttpConfig),
     Naive(NaiveConfig),
+    TrustTunnel(TrustTunnelConfig),
     ShadowTls(ShadowTlsConfig),
     WireGuard(WireGuardConfig),
     Masque(MasqueConfig),
@@ -130,6 +131,7 @@ impl OutboundConfig {
             NodeProtocol::Snell => Self::Snell(SnellConfig::default()),
             NodeProtocol::Http => Self::Http(HttpConfig::default()),
             NodeProtocol::Naive => Self::Naive(NaiveConfig::default()),
+            NodeProtocol::TrustTunnel => Self::TrustTunnel(TrustTunnelConfig::default()),
             NodeProtocol::ShadowTls => Self::ShadowTls(ShadowTlsConfig::default()),
             NodeProtocol::WireGuard => Self::WireGuard(WireGuardConfig::default()),
             NodeProtocol::Masque => Self::Masque(MasqueConfig::default()),
@@ -153,6 +155,7 @@ impl OutboundConfig {
             Self::Snell(_) => NodeProtocol::Snell,
             Self::Http(_) => NodeProtocol::Http,
             Self::Naive(_) => NodeProtocol::Naive,
+            Self::TrustTunnel(_) => NodeProtocol::TrustTunnel,
             Self::ShadowTls(_) => NodeProtocol::ShadowTls,
             Self::WireGuard(_) => NodeProtocol::WireGuard,
             Self::Masque(_) => NodeProtocol::Masque,
@@ -174,6 +177,7 @@ impl OutboundConfig {
             Self::AnyTls(config) => Some(&config.tls),
             Self::Http(config) => Some(&config.tls),
             Self::Naive(config) => Some(&config.tls),
+            Self::TrustTunnel(config) => Some(&config.tls),
             Self::ShadowTls(config) => Some(&config.tls),
             Self::Masque(config) => Some(&config.tls),
             Self::Socks5(_)
@@ -197,6 +201,7 @@ impl OutboundConfig {
             Self::AnyTls(config) => Some(&mut config.tls),
             Self::Http(config) => Some(&mut config.tls),
             Self::Naive(config) => Some(&mut config.tls),
+            Self::TrustTunnel(config) => Some(&mut config.tls),
             Self::ShadowTls(config) => Some(&mut config.tls),
             Self::Masque(config) => Some(&mut config.tls),
             Self::Socks5(_)
@@ -342,6 +347,10 @@ impl OutboundConfig {
                 config.password.as_deref().unwrap_or(""),
             ]),
             Self::Naive(config) => identity_join(&[
+                config.username.as_deref().unwrap_or(""),
+                config.password.as_deref().unwrap_or(""),
+            ]),
+            Self::TrustTunnel(config) => identity_join(&[
                 config.username.as_deref().unwrap_or(""),
                 config.password.as_deref().unwrap_or(""),
             ]),
@@ -636,6 +645,36 @@ impl OutboundConfig {
             if let Some(cc) = config.quic_congestion_control.as_deref() {
                 fingerprint.push_str("|naive-qcc:");
                 fingerprint.push_str(cc);
+            }
+        }
+        if let Self::TrustTunnel(config) = self {
+            if !config.headers.is_empty() {
+                fingerprint.push_str("|tt-headers:");
+                fingerprint.push_str(
+                    &serde_json::to_string(&config.headers).expect("TrustTunnel headers serialize"),
+                );
+            }
+            if config.quic {
+                fingerprint.push_str("|tt-quic:1");
+            }
+            if let Some(cc) = config.congestion_controller.as_deref() {
+                fingerprint.push_str("|tt-cc:");
+                fingerprint.push_str(cc);
+            }
+            if !config.health_check_enabled() {
+                fingerprint.push_str("|tt-hc:0");
+            }
+            if let Some(n) = config.max_connections {
+                fingerprint.push_str("|tt-mconn:");
+                fingerprint.push_str(&n.to_string());
+            }
+            if let Some(n) = config.max_streams {
+                fingerprint.push_str("|tt-mstr:");
+                fingerprint.push_str(&n.to_string());
+            }
+            if let Some(key) = config.client_random_auth_key.as_deref() {
+                fingerprint.push_str("|tt-crak:");
+                fingerprint.push_str(&identity_field(key));
             }
         }
         if let Self::ShadowTls(config) = self {

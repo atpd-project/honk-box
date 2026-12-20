@@ -342,6 +342,31 @@ outbound_ser_struct! {
 }
 
 outbound_ser_struct! {
+    struct TrustTunnelOutboundSer<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        username: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        password: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        headers: Option<&'a BTreeMap<String, String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        quic: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        congestion_controller: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        health_check: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_connections: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_streams: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        client_random_auth_key: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tls: Option<WireTls>,
+    }
+}
+
+outbound_ser_struct! {
     struct ShadowTlsOutboundSer<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         version: Option<u8>,
@@ -440,6 +465,7 @@ pub(super) enum OutboundWireSer<'a> {
     Snell(SnellOutboundSer<'a>),
     Http(HttpOutboundSer<'a>),
     Naive(NaiveOutboundSer<'a>),
+    TrustTunnel(TrustTunnelOutboundSer<'a>),
     ShadowTls(ShadowTlsOutboundSer<'a>),
     WireGuard(WireGuardOutboundSer<'a>),
     Masque(MasqueOutboundSer<'a>),
@@ -619,6 +645,20 @@ impl<'a> OutboundWireSer<'a> {
                 udp_over_tcp: c.udp_over_tcp.then_some(true),
                 quic: c.quic.then_some(true),
                 quic_congestion_control: c.quic_congestion_control.as_deref(),
+                tls: WireTls::from_options(&c.tls, None),
+            )),
+            OutboundConfig::TrustTunnel(c) => Self::TrustTunnel(ser_outbound!(
+                TrustTunnelOutboundSer,
+                node,
+                username: c.username.as_deref(),
+                password: c.password.as_deref(),
+                headers: (!c.headers.is_empty()).then_some(&c.headers),
+                quic: c.quic.then_some(true),
+                congestion_controller: c.congestion_controller.as_deref(),
+                health_check: c.health_check,
+                max_connections: c.max_connections,
+                max_streams: c.max_streams,
+                client_random_auth_key: c.client_random_auth_key.as_deref(),
                 tls: WireTls::from_options(&c.tls, None),
             )),
             OutboundConfig::ShadowTls(c) => Self::ShadowTls(ser_outbound!(

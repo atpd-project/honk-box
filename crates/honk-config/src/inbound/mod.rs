@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 pub use protocols::{
     AnyTlsInboundConfig, NaiveInboundConfig, ShadowTlsHandshakeConfig, ShadowTlsInboundConfig,
-    SnellInboundConfig, WildcardSni,
+    SnellInboundConfig, TrustTunnelInboundConfig, WildcardSni,
 };
 pub use proxy::{
     MixedInboundConfig, SsInboundConfig, TrojanInboundConfig, VlessInboundConfig,
@@ -58,6 +58,8 @@ pub enum InboundType {
     Tuic,
     /// NaiveProxy HTTP/2 CONNECT + Variant 1 padding server.
     Naive,
+    /// TrustTunnel HTTP/2 (+ optional HTTP/3) CONNECT server.
+    TrustTunnel,
     /// Snell v4 / v6 TCP server.
     Snell,
     /// ShadowTLS v3 handshake-relay wrapper server.
@@ -88,6 +90,7 @@ impl InboundType {
             "anytls" => Some(Self::AnyTls),
             "tuic" => Some(Self::Tuic),
             "naive" => Some(Self::Naive),
+            "trusttunnel" | "trust-tunnel" | "tt" => Some(Self::TrustTunnel),
             "snell" => Some(Self::Snell),
             "shadowtls" | "shadow-tls" => Some(Self::ShadowTls),
             "tun" => Some(Self::Tun),
@@ -111,6 +114,7 @@ impl InboundType {
             Self::AnyTls => "anytls",
             Self::Tuic => "tuic",
             Self::Naive => "naive",
+            Self::TrustTunnel => "trusttunnel",
             Self::Snell => "snell",
             Self::ShadowTls => "shadowtls",
             Self::Tun => "tun",
@@ -232,6 +236,8 @@ pub enum InboundConfig {
     Tuic(Box<TuicInboundConfig>),
     #[serde(rename = "naive")]
     Naive(Box<NaiveInboundConfig>),
+    #[serde(rename = "trusttunnel", alias = "trust-tunnel", alias = "tt")]
+    TrustTunnel(Box<TrustTunnelInboundConfig>),
     #[serde(rename = "snell")]
     Snell(Box<SnellInboundConfig>),
     #[serde(rename = "shadowtls", alias = "shadow-tls")]
@@ -272,6 +278,7 @@ impl InboundConfig {
             Self::AnyTls(c) => &c.tag,
             Self::Tuic(c) => &c.tag,
             Self::Naive(c) => &c.tag,
+            Self::TrustTunnel(c) => &c.tag,
             Self::Snell(c) => &c.tag,
             Self::ShadowTls(c) => &c.tag,
             Self::Tun(c) => &c.tag,
@@ -294,6 +301,7 @@ impl InboundConfig {
             Self::AnyTls(_) => InboundType::AnyTls,
             Self::Tuic(_) => InboundType::Tuic,
             Self::Naive(_) => InboundType::Naive,
+            Self::TrustTunnel(_) => InboundType::TrustTunnel,
             Self::Snell(_) => InboundType::Snell,
             Self::ShadowTls(_) => InboundType::ShadowTls,
             Self::Tun(_) => InboundType::Tun,
@@ -316,6 +324,7 @@ impl InboundConfig {
             Self::AnyTls(c) => c.listen_addr(),
             Self::Tuic(c) => c.listen_addr(),
             Self::Naive(c) => c.listen_addr(),
+            Self::TrustTunnel(c) => c.listen_addr(),
             Self::Snell(c) => c.listen_addr(),
             Self::ShadowTls(c) => c.listen_addr(),
             Self::Redirect(c) => c.listen_addr(),
@@ -402,6 +411,7 @@ impl InboundConfig {
             Self::AnyTls(c) => c.validate(),
             Self::Tuic(c) => c.validate(),
             Self::Naive(c) => c.validate(),
+            Self::TrustTunnel(c) => c.validate(),
             Self::Snell(c) => c.validate(),
             Self::ShadowTls(c) => c.validate(),
             Self::Tun(c) => c.validate(),

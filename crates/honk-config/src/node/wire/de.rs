@@ -13,8 +13,8 @@ use crate::node::validation::semantic_error;
 use crate::node::{
     AnyTlsConfig, ChainConfig, HttpConfig, Hysteria2Config, MasqueConfig, NaiveConfig, Node,
     OutboundConfig, QuicOptions, ShadowTlsConfig, ShadowsocksConfig, SnellConfig, Socks5Config,
-    SocksVersion, StreamTransportOptions, TrojanConfig, TuicConfig, VlessConfig, VlessMultiplex,
-    VlessUdpEncoding, VmessConfig, WireGuardConfig,
+    SocksVersion, StreamTransportOptions, TrojanConfig, TrustTunnelConfig, TuicConfig, VlessConfig,
+    VlessMultiplex, VlessUdpEncoding, VmessConfig, WireGuardConfig,
 };
 use crate::options::vocab::{coalesce_equal, optional_flow, packet_network};
 use crate::types::NodeProtocol;
@@ -452,6 +452,38 @@ impl OutboundWireDe {
                     semantic_error(source, setting.clone().field(field), message)
                 })?;
                 (meta, host, port, OutboundConfig::Naive(config))
+            }
+            Self::TrustTunnel(mut c) => {
+                let meta = c.take_meta();
+                let (host, port) = extract_host_port(&meta);
+                let mut headers = BTreeMap::new();
+                parse_headers(c.headers, &mut headers, source, setting, "headers")?;
+                let mut tls = c.tls.map(WireTls::into_options).unwrap_or_default();
+                tls.enabled = true;
+                if let Some(sni) = c.sni
+                    && tls.server_name.is_none()
+                {
+                    tls.server_name = Some(sni);
+                }
+                if let Some(skip) = c.skip_cert_verify {
+                    tls.insecure = skip;
+                }
+                let mut config = TrustTunnelConfig {
+                    username: c.username,
+                    password: c.password,
+                    tls,
+                    headers,
+                    quic: c.quic.unwrap_or(false),
+                    congestion_controller: c.congestion_controller,
+                    health_check: c.health_check,
+                    max_connections: c.max_connections,
+                    max_streams: c.max_streams,
+                    client_random_auth_key: c.client_random_auth_key,
+                };
+                config.normalize().map_err(|(field, message)| {
+                    semantic_error(source, setting.clone().field(field), message)
+                })?;
+                (meta, host, port, OutboundConfig::TrustTunnel(config))
             }
             Self::ShadowTls(mut c) => {
                 let meta = c.take_meta();

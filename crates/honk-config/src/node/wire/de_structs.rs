@@ -416,6 +416,35 @@ outbound_de_struct! {
 }
 
 outbound_de_struct! {
+    struct TrustTunnelOutboundDe {
+        #[serde(default)]
+        username: Option<String>,
+        #[serde(default)]
+        password: Option<String>,
+        #[serde(default)]
+        headers: Option<BTreeMap<String, serde_json::Value>>,
+        #[serde(default, alias = "h3")]
+        quic: Option<bool>,
+        #[serde(default, alias = "congestion-controller", alias = "quic_congestion_control")]
+        congestion_controller: Option<String>,
+        #[serde(default, alias = "health-check")]
+        health_check: Option<bool>,
+        #[serde(default, alias = "max-connections")]
+        max_connections: Option<u32>,
+        #[serde(default, alias = "max-streams")]
+        max_streams: Option<u32>,
+        #[serde(default, alias = "client-random-auth-key")]
+        client_random_auth_key: Option<String>,
+        #[serde(default)]
+        sni: Option<String>,
+        #[serde(default, alias = "skip-cert-verify")]
+        skip_cert_verify: Option<bool>,
+        #[serde(default)]
+        tls: Option<WireTls>,
+    }
+}
+
+outbound_de_struct! {
     struct ShadowTlsOutboundDe {
         #[serde(default)]
         version: Option<serde_json::Value>,
@@ -524,6 +553,8 @@ pub(super) enum OutboundWireDe {
     Snell(SnellOutboundDe),
     Http(HttpOutboundDe),
     Naive(NaiveOutboundDe),
+    #[serde(alias = "trust-tunnel", alias = "tt")]
+    TrustTunnel(TrustTunnelOutboundDe),
     #[serde(alias = "shadow-tls")]
     ShadowTls(ShadowTlsOutboundDe),
     #[serde(alias = "wg")]

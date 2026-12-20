@@ -112,6 +112,104 @@ impl AnyTlsInboundConfig {
     }
 }
 
+/// TrustTunnel HTTP/2 (+ optional HTTP/3) CONNECT server inbound (`trusttunnel`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustTunnelInboundConfig {
+    #[serde(default)]
+    pub tag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<InboundUser>,
+    #[serde(
+        default,
+        alias = "client-random-auth-key",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_random_auth_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_dest: Option<String>,
+    #[serde(default = "default_udp", skip_serializing_if = "is_true")]
+    pub http3: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<InboundTlsConfig>,
+}
+
+impl Default for TrustTunnelInboundConfig {
+    fn default() -> Self {
+        Self {
+            tag: String::new(),
+            listen: None,
+            listen_port: None,
+            users: Vec::new(),
+            client_random_auth_key: None,
+            fallback_dest: None,
+            http3: default_udp(),
+            tls: None,
+        }
+    }
+}
+
+impl fmt::Debug for TrustTunnelInboundConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TrustTunnelInboundConfig")
+            .field("tag", &self.tag)
+            .field("listen", &self.listen)
+            .field("listen_port", &self.listen_port)
+            .field("users", &self.users)
+            .field(
+                "client_random_auth_key",
+                &self.client_random_auth_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("fallback_dest", &self.fallback_dest)
+            .field("http3", &self.http3)
+            .field("tls", &self.tls)
+            .finish()
+    }
+}
+
+impl TrustTunnelInboundConfig {
+    pub fn listen_addr(&self) -> Result<SocketAddr, String> {
+        resolve_listen_addr(&self.tag, self.listen.as_deref(), self.listen_port)
+    }
+
+    pub fn effective_users(&self) -> Vec<InboundUser> {
+        self.users.clone()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        validate_tag(&self.tag)?;
+        self.listen_addr()?;
+        validate_opt_tls_required(self.tls.as_ref(), &self.tag, true)?;
+        if self.users.is_empty() {
+            return Err(format!(
+                "inbound '{}': trusttunnel requires users",
+                self.tag
+            ));
+        }
+        validate_users(&self.tag, "trusttunnel", &self.users, true)?;
+        if let Some(key) = self.client_random_auth_key.as_deref()
+            && !key.trim().is_empty()
+        {
+            crate::node::validate_client_random_auth_key_hex(key)
+                .map_err(|msg| format!("inbound '{}': {msg}", self.tag))?;
+        }
+        if let Some(dest) = self.fallback_dest.as_deref()
+            && !dest.trim().is_empty()
+            && dest.trim().parse::<SocketAddr>().is_err()
+        {
+            return Err(format!(
+                "inbound '{}': fallback_dest must be a valid host:port socket address",
+                self.tag
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// NaiveProxy HTTP/2 CONNECT + Variant 1 padding server inbound (`naive`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -291,6 +291,102 @@ impl NaiveConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
+pub struct TrustTunnelConfig {
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub tls: TlsOptions,
+    pub headers: BTreeMap<String, String>,
+    pub quic: bool,
+    pub congestion_controller: Option<String>,
+    pub health_check: Option<bool>,
+    pub max_connections: Option<u32>,
+    pub max_streams: Option<u32>,
+    pub client_random_auth_key: Option<String>,
+}
+
+impl TrustTunnelConfig {
+    pub fn normalize(&mut self) -> Result<(), (&'static str, &'static str)> {
+        headers::normalize(&mut self.headers).map_err(|msg| ("headers", msg))?;
+        self.congestion_controller = normalize_quic_congestion(
+            self.congestion_controller.take(),
+            "congestion_controller",
+            true,
+        )?;
+        if let Some(key) = &mut self.client_random_auth_key {
+            let trimmed = key.trim().to_ascii_lowercase();
+            if trimmed.is_empty() {
+                self.client_random_auth_key = None;
+            } else {
+                *key = trimmed;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn health_check_enabled(&self) -> bool {
+        self.health_check.unwrap_or(true)
+    }
+
+    pub fn effective_max_connections(&self) -> u32 {
+        self.max_connections.unwrap_or(4).max(1)
+    }
+
+    pub(in crate::node) fn check(&self) -> Result<(), (&'static str, &'static str)> {
+        headers::validate(
+            &self.headers,
+            &[
+                "proxy-authorization",
+                "connection",
+                "proxy-connection",
+                "content-length",
+                "transfer-encoding",
+                "upgrade",
+            ],
+        )
+        .map_err(|msg| ("headers", msg))?;
+        if self.username.as_deref().is_none_or(|s| s.trim().is_empty()) {
+            return Err(("username", "TrustTunnel requires non-empty username"));
+        }
+        if self.password.as_deref().is_none_or(|s| s.is_empty()) {
+            return Err(("password", "TrustTunnel requires non-empty password"));
+        }
+        if self.max_connections.unwrap_or(0) > 0 && self.max_streams.unwrap_or(0) > 0 {
+            return Err((
+                "max_streams",
+                "TrustTunnel max_connections and max_streams are mutually exclusive",
+            ));
+        }
+        if let Some(cc) = self.congestion_controller.as_deref()
+            && !matches!(cc, "cubic" | "bbr" | "new_reno")
+        {
+            return Err((
+                "congestion_controller",
+                "TrustTunnel congestion_controller must be bbr, cubic, or new_reno",
+            ));
+        }
+        if let Some(key) = self.client_random_auth_key.as_deref() {
+            validate_client_random_auth_key_hex(key)
+                .map_err(|msg| ("client_random_auth_key", msg))?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn validate_client_random_auth_key_hex(raw: &str) -> Result<(), &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("client_random_auth_key must not be empty");
+    }
+    if !trimmed.len().is_multiple_of(2) {
+        return Err("client_random_auth_key must have an even number of hex characters");
+    }
+    if !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("client_random_auth_key must contain only hex characters");
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ShadowTlsConfig {
     pub version: Option<u8>,
     pub password: Option<String>,

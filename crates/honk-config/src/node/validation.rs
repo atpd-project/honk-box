@@ -533,6 +533,11 @@ impl Node {
                 .check()
                 .map_err(|(field, message)| ValidationFailure::new(Some(field), message))?;
         }
+        if let OutboundConfig::TrustTunnel(config) = &self.outbound {
+            config
+                .check()
+                .map_err(|(field, message)| ValidationFailure::new(Some(field), message))?;
+        }
         if let OutboundConfig::ShadowTls(config) = &self.outbound {
             if config.effective_version() != 3 {
                 return Err(ValidationFailure::new(
@@ -673,6 +678,7 @@ impl Node {
                 NodeProtocol::SS
                     | NodeProtocol::Http
                     | NodeProtocol::Naive
+                    | NodeProtocol::TrustTunnel
                     | NodeProtocol::ShadowTls
                     | NodeProtocol::Masque
             )

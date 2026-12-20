@@ -183,6 +183,7 @@ impl Node {
             OutboundConfig::Hysteria2(_)
             | OutboundConfig::Tuic(_)
             | OutboundConfig::AnyTls(_)
+            | OutboundConfig::TrustTunnel(_)
             | OutboundConfig::WireGuard(_)
             | OutboundConfig::Masque(_)
             | OutboundConfig::Direct
@@ -487,6 +488,20 @@ impl Node {
     pub fn naive_mut(&mut self) -> Option<&mut NaiveConfig> {
         match &mut self.outbound {
             OutboundConfig::Naive(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn trust_tunnel(&self) -> Option<&TrustTunnelConfig> {
+        match &self.outbound {
+            OutboundConfig::TrustTunnel(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn trust_tunnel_mut(&mut self) -> Option<&mut TrustTunnelConfig> {
+        match &mut self.outbound {
+            OutboundConfig::TrustTunnel(config) => Some(config),
             _ => None,
         }
     }
