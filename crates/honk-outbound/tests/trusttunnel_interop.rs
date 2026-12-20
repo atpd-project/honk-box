@@ -178,7 +178,7 @@ async fn trusttunnel_official_endpoint_v131_tcp_echo() {
     std::fs::write(
         &vpn_path,
         format!(
-            "listen_address = \"127.0.0.1:{listen_port}\"\ncredentials_file = \"{}\"\n\n[listen_protocols.http2]\ninitial_connection_window_size = 8388608\ninitial_stream_window_size = 4194304\nmax_concurrent_streams = 1024\nmax_frame_size = 65536\nheader_table_size = 65536\n\n[forward_protocol.direct]\n",
+            "listen_address = \"127.0.0.1:{listen_port}\"\ncredentials_file = \"{}\"\nallow_private_network_connections = true\n\n[listen_protocols.http2]\ninitial_connection_window_size = 8388608\ninitial_stream_window_size = 4194304\nmax_concurrent_streams = 1024\nmax_frame_size = 65536\nheader_table_size = 65536\n\n[forward_protocol.direct]\n",
             creds_path.display()
         ),
     )

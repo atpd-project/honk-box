@@ -1503,6 +1503,7 @@ def run_trusttunnel_server_group(tt_bin, honk_bin, workdir, cert_path, key_path,
         f.write(
             f'listen_address = "127.0.0.1:{sport}"\n'
             f'credentials_file = "{creds_path}"\n'
+            "allow_private_network_connections = true\n"
             "\n"
             "[listen_protocols.http2]\n"
             "initial_connection_window_size = 8388608\n"
@@ -1571,6 +1572,12 @@ def run_trusttunnel_server_group(tt_bin, honk_bin, workdir, cert_path, key_path,
             tail = f.read()[-4000:]
         if tail.strip():
             print(f"--- trusttunnel_server.log ---\n{tail}", flush=True)
+        client_log_path = os.path.join(workdir, "tt_official_client.log")
+        if os.path.exists(client_log_path):
+            with open(client_log_path) as f:
+                ctail = f.read()[-2000:]
+            if ctail.strip():
+                print(f"--- tt_official_client.log ---\n{ctail}", flush=True)
     return results
 
 
