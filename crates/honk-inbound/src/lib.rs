@@ -416,6 +416,32 @@ async fn relay_plain_tcp(a: tokio::net::TcpStream, b: tokio::net::TcpStream, lab
     splice::relay_tcp_splice(a, b, label).await;
 }
 
+#[cfg(target_os = "linux")]
+async fn relay_plain_tcp_tracked(
+    a: tokio::net::TcpStream,
+    b: tokio::net::TcpStream,
+    counters: Option<(
+        Arc<std::sync::atomic::AtomicU64>,
+        Arc<std::sync::atomic::AtomicU64>,
+    )>,
+    label: &str,
+) {
+    splice::relay_tcp_splice_tracked(a, b, counters, label).await;
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn relay_plain_tcp_tracked(
+    a: tokio::net::TcpStream,
+    b: tokio::net::TcpStream,
+    _counters: Option<(
+        Arc<std::sync::atomic::AtomicU64>,
+        Arc<std::sync::atomic::AtomicU64>,
+    )>,
+    label: &str,
+) {
+    relay_plain_tcp(a, b, label).await;
+}
+
 #[cfg(not(target_os = "linux"))]
 async fn copy_lazy(
     src: tokio::net::tcp::OwnedReadHalf,
@@ -560,6 +586,34 @@ pub(crate) async fn relay_bidirectional_with_reply_prefix<A, B>(
             let boxed_b = *(Box::new(b) as Box<dyn Any>)
                 .downcast::<Box<dyn AsyncReadWrite>>()
                 .expect("checked TypeId");
+            if (*boxed_b).as_any().is::<honk_adapter::GuardedPlainTcp>() {
+                let guarded = *boxed_b
+                    .into_any()
+                    .downcast::<honk_adapter::GuardedPlainTcp>()
+                    .expect("checked GuardedPlainTcp");
+                let mut tcp_a = *(Box::new(a) as Box<dyn Any>)
+                    .downcast::<TcpStream>()
+                    .expect("checked TypeId");
+                if !reply_prefix.is_empty()
+                    && let Err(err) = tcp_a.write_all(reply_prefix).await
+                {
+                    warn!(
+                        inbound = label,
+                        error = %err,
+                        "inbound TCP reply prefix write failed"
+                    );
+                    return;
+                }
+                let _guard = guarded.guard;
+                relay_plain_tcp_tracked(
+                    tcp_a,
+                    guarded.stream,
+                    Some((guarded.upload, guarded.download)),
+                    label,
+                )
+                .await;
+                return;
+            }
             match honk_outbound::proxy::try_unwrap_plain_tcp(boxed_b) {
                 Ok((tcp_b, _guard)) => {
                     let mut tcp_a = *(Box::new(a) as Box<dyn Any>)

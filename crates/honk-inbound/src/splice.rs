@@ -6,7 +6,8 @@
 
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use nix::fcntl::{FcntlArg, OFlag, SpliceFFlags};
 use nix::sys::socket::Shutdown;
@@ -105,6 +106,7 @@ async fn pump_lazy(
     src: &TcpStream,
     dst: &TcpStream,
     initial: Option<(Pipe, usize)>,
+    counter: Option<&AtomicU64>,
 ) -> io::Result<()> {
     let (mut pipe_opt, mut staged) = match initial {
         Some((p, n)) => (Some(p), n),
@@ -159,6 +161,11 @@ async fn pump_lazy(
                     Ok(n) => {
                         staged -= n;
                         copied += n;
+                        if let Some(c) = counter
+                            && n > 0
+                        {
+                            c.fetch_add(n as u64, Ordering::Relaxed);
+                        }
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         dst.writable().await?;
@@ -183,10 +190,18 @@ async fn run_parallel_splice(
     a: TcpStream,
     b: TcpStream,
     initial_ab: Option<(Pipe, usize)>,
+    counters: Option<&(Arc<AtomicU64>, Arc<AtomicU64>)>,
     label: &str,
 ) {
+    let (upload, download) = match counters {
+        Some((u, d)) => (Some(u.as_ref()), Some(d.as_ref())),
+        None => (None, None),
+    };
     let res = tokio::task::coop::unconstrained(async {
-        tokio::try_join!(pump_lazy(&a, &b, initial_ab), pump_lazy(&b, &a, None))
+        tokio::try_join!(
+            pump_lazy(&a, &b, initial_ab, upload),
+            pump_lazy(&b, &a, None, download)
+        )
     })
     .await;
     if let Err(err) = res {
@@ -194,10 +209,19 @@ async fn run_parallel_splice(
     }
 }
 
-pub(crate) async fn relay_tcp_splice(mut a: TcpStream, mut b: TcpStream, label: &str) {
+pub(crate) async fn relay_tcp_splice(a: TcpStream, b: TcpStream, label: &str) {
+    relay_tcp_splice_tracked(a, b, None, label).await;
+}
+
+pub(crate) async fn relay_tcp_splice_tracked(
+    mut a: TcpStream,
+    mut b: TcpStream,
+    counters: Option<(Arc<AtomicU64>, Arc<AtomicU64>)>,
+    label: &str,
+) {
     let state = SPLICE_STATE.load(Ordering::Relaxed);
     if state == SPLICE_SUPPORTED {
-        run_parallel_splice(a, b, None, label).await;
+        run_parallel_splice(a, b, None, counters.as_ref(), label).await;
         return;
     }
     if state == SPLICE_UNKNOWN
@@ -206,7 +230,8 @@ pub(crate) async fn relay_tcp_splice(mut a: TcpStream, mut b: TcpStream, label: 
         match probe(&a, &pipe_ab) {
             Ok(staged_ab) => {
                 SPLICE_STATE.store(SPLICE_SUPPORTED, Ordering::Relaxed);
-                run_parallel_splice(a, b, Some((pipe_ab, staged_ab)), label).await;
+                run_parallel_splice(a, b, Some((pipe_ab, staged_ab)), counters.as_ref(), label)
+                    .await;
                 return;
             }
             Err(err) if is_unsupported_errno(&err) => {

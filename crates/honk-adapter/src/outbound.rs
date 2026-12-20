@@ -408,6 +408,13 @@ impl PacketTransport for UdpSocketTransport {
     fn send_timeout_is_congestion(&self) -> bool {
         true
     }
+    fn try_send_packet(&self, data: &[u8]) -> io::Result<Option<()>> {
+        match self.socket.try_send_to(data, self.relay_addr) {
+            Ok(_) => Ok(Some(())),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
     async fn send_packet(&self, data: &[u8]) -> io::Result<()> {
         self.socket.send_to(data, self.relay_addr).await?;
         Ok(())

@@ -627,6 +627,21 @@ impl ConnectionTracker {
             process_path: None,
         };
         let conn_id = self.register(entry);
+        if (*inner).as_any().is::<tokio::net::TcpStream>() {
+            let tcp = *inner
+                .into_any()
+                .downcast::<tokio::net::TcpStream>()
+                .expect("checked TcpStream");
+            return Box::new(honk_adapter::GuardedPlainTcp {
+                stream: tcp,
+                guard: Box::new(TrackDropGuard {
+                    tracker: Arc::clone(self),
+                    conn_id,
+                }),
+                upload,
+                download,
+            });
+        }
         Box::new(TrackedStream {
             inner,
             tracker: Arc::clone(self),
@@ -634,6 +649,17 @@ impl ConnectionTracker {
             upload,
             download,
         })
+    }
+}
+
+struct TrackDropGuard {
+    tracker: Arc<ConnectionTracker>,
+    conn_id: String,
+}
+
+impl Drop for TrackDropGuard {
+    fn drop(&mut self) {
+        self.tracker.remove(&self.conn_id);
     }
 }
 

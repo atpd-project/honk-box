@@ -5,6 +5,7 @@ use std::fmt::{self, Debug};
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -31,6 +32,70 @@ where
 
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
         self
+    }
+}
+
+/// Plain `TcpStream` paired with an opaque owner guard (e.g., connection-tracker
+/// lifetime handle) and byte counters so Linux `splice(2)` zero-copy remains
+/// active even when connection tracking is enabled.
+pub struct GuardedPlainTcp {
+    pub stream: tokio::net::TcpStream,
+    pub guard: crate::SpliceGuard,
+    pub upload: Arc<AtomicU64>,
+    pub download: Arc<AtomicU64>,
+}
+
+impl Debug for GuardedPlainTcp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GuardedPlainTcp").finish_non_exhaustive()
+    }
+}
+
+impl AsyncRead for GuardedPlainTcp {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let poll = std::pin::Pin::new(&mut self.stream).poll_read(cx, buf);
+        if matches!(poll, std::task::Poll::Ready(Ok(()))) {
+            let delta = buf.filled().len().saturating_sub(before);
+            if delta > 0 {
+                self.download.fetch_add(delta as u64, Ordering::Relaxed);
+            }
+        }
+        poll
+    }
+}
+
+impl AsyncWrite for GuardedPlainTcp {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        let poll = std::pin::Pin::new(&mut self.stream).poll_write(cx, buf);
+        if let std::task::Poll::Ready(Ok(n)) = poll
+            && n > 0
+        {
+            self.upload.fetch_add(n as u64, Ordering::Relaxed);
+        }
+        poll
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
 
@@ -130,6 +195,11 @@ pub trait PacketTransport: Send + Sync + Debug {
     /// Whether a driver send deadline is packet-local congestion rather than tunnel death.
     fn send_timeout_is_congestion(&self) -> bool {
         false
+    }
+    /// Attempt a non-blocking send without allocating or spawning a task.
+    /// Returns `Ok(Some(()))` if sent, `Ok(None)` to fall back to `send_packet`.
+    fn try_send_packet(&self, _data: &[u8]) -> io::Result<Option<()>> {
+        Ok(None)
     }
     async fn send_packet(&self, data: &[u8]) -> io::Result<()>;
     /// Stronger admission for a flow's first datagram.

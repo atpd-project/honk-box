@@ -123,13 +123,20 @@ impl FlowSink for RouterFlowSink {
             })
         };
 
-        let payload = payload.to_vec();
         if let Some(transport) = existing {
-            tokio::spawn(async move {
-                let _ = transport.send_packet(&payload).await;
-            });
-            return;
+            match transport.try_send_packet(payload) {
+                Ok(Some(())) | Err(_) => return,
+                Ok(None) => {
+                    let payload = payload.to_vec();
+                    tokio::spawn(async move {
+                        let _ = transport.send_packet(&payload).await;
+                    });
+                    return;
+                }
+            }
         }
+
+        let payload = payload.to_vec();
 
         let router = Arc::clone(&self.router);
         let sessions = Arc::clone(&self.udp_sessions);

@@ -18,8 +18,8 @@ pub use outbound::{
     WarmRequirement, packet_transport_with_owner,
 };
 pub use transport::{
-    AsyncReadWrite, InboundMeta, InboundRouter, PacketRejection, PacketTransport, QuicSendToken,
-    TargetAddr,
+    AsyncReadWrite, GuardedPlainTcp, InboundMeta, InboundRouter, PacketRejection, PacketTransport,
+    QuicSendToken, TargetAddr,
 };
 
 use std::collections::{BTreeSet, HashMap};
