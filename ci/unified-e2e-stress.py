@@ -1792,6 +1792,7 @@ def main():
                         {"tag": "in_anytls", "type": "anytls", "listen": "127.0.0.1:20015", "password": TROJAN_PASS, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
                         {"tag": "in_tuic", "type": "tuic", "listen": "127.0.0.1:20016", "uuid": UUID_STR, "password": TROJAN_PASS, "congestion_control": "bbr", "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
                         {"tag": "in_naive", "type": "naive", "listen": "127.0.0.1:20017", "users": [{"name": "alice", "credential": TROJAN_PASS}], "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path, "alpn": ["h2"]}},
+                        {"tag": "in_naive_v6", "type": "naive", "listen": "[::1]:20017", "users": [{"name": "alice", "credential": TROJAN_PASS}], "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path, "alpn": ["h2"]}},
                         {"tag": "in_trusttunnel", "type": "trusttunnel", "listen": "127.0.0.1:20026", "users": [{"name": "alice", "credential": TROJAN_PASS}], "http3": False, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path, "alpn": ["h2"]}},
                     ],
                     "route": {"final": "direct"},
@@ -2222,6 +2223,27 @@ def main():
                         f"| {(b['single_mbs'] / sh['single_mbs'] - 1.0) * 100:+.1f}% "
                         f"| {rate_cell(b, 'par4')} | {rate_cell(sh, 'par4')} "
                         f"| {(b['par4_mbs'] / sh['par4_mbs'] - 1.0) * 100:+.1f}% |"
+                    )
+
+            if tt_official_results:
+                lines += [
+                    "",
+                    "### 3b. Official TrustTunnel Server Swap (`honk` client → `honk` inbound vs → official `trusttunnel_endpoint v1.3.1`)",
+                    "",
+                    "| Protocol | `honk` 1-Stream | official 1-Stream | 1-Stream Δ | `honk` 4-Stream | official 4-Stream | 4-Stream Δ | p50 (`honk` / official) | srv CPU (`honk` / official) |",
+                    "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+                ]
+                for b in bench_results:
+                    tt = tt_official_results.get(b["name"])
+                    if not tt:
+                        continue
+                    lines.append(
+                        f"| `{b['name']}` | {rate_cell(b, 'single')} | {rate_cell(tt, 'single')} "
+                        f"| {(b['single_mbs'] / tt['single_mbs'] - 1.0) * 100:+.1f}% "
+                        f"| {rate_cell(b, 'par4')} | {rate_cell(tt, 'par4')} "
+                        f"| {(b['par4_mbs'] / tt['par4_mbs'] - 1.0) * 100:+.1f}% "
+                        f"| {b['p50_ms']:.2f} / {tt['p50_ms']:.2f} ms "
+                        f"| {b.get('par4_cpu_ms_per_mb_server', 0):.3f} / {tt.get('par4_cpu_ms_per_mb_server', 0):.3f} ms/MB |"
                     )
 
             sec_num = 4
