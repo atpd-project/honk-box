@@ -128,7 +128,19 @@ jobs:
           chmod +x ./concord
           ls -lh "$RUNNER_TEMP"/concord-dl
 
-      - name: Run Linux E2E & speed comparison (honk vs sing-box / shoes / concord)
+      - name: Download official TrustTunnel/TrustTunnel endpoint binary (Linux)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download v1.3.1 -R TrustTunnel/TrustTunnel -p 'trusttunnel-v1.3.1-linux-x86_64.tar.gz' -D "$RUNNER_TEMP/tt-dl"
+          tar -xzf "$RUNNER_TEMP"/tt-dl/trusttunnel-v1.3.1-linux-x86_64.tar.gz -C "$RUNNER_TEMP/tt-dl"
+          bin=$(find "$RUNNER_TEMP/tt-dl" -type f -name 'trusttunnel_endpoint' | head -n 1)
+          cp "$bin" ./trusttunnel_endpoint
+          chmod +x ./trusttunnel_endpoint
+          ls -lh ./trusttunnel_endpoint
+
+      - name: Run Linux E2E & speed comparison (honk vs sing-box / shoes / concord / trusttunnel)
         env:
           HONK_SYSCALL_PROFILE: vless-plain,ss-2022
           BENCH_PROTOCOLS: ${{ inputs.protocols }}
@@ -142,6 +154,7 @@ jobs:
             --sing-box ./sing-box \
             --shoes ./shoes \
             --concord ./concord \
+            --trusttunnel ./trusttunnel_endpoint \
             --json-out target/bench-server/report.json \
             --md-out target/bench-server/summary.md \
             "${proto_flags[@]}"

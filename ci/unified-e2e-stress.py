@@ -1488,6 +1488,80 @@ def run_shoes_server_group(shoes_bin, honk_bin, workdir, cert_path, key_path, pr
     return results
 
 
+def run_trusttunnel_server_group(tt_bin, honk_bin, workdir, cert_path, key_path, pub_b64, client_protocols, env):
+    """Benchmark the honk TrustTunnel client against the official trusttunnel_endpoint server."""
+    if not any(name == "trusttunnel" for name, _, _ in client_protocols):
+        return {}
+    sport = 24026
+    cport = 25026
+    creds_path = os.path.join(workdir, "tt_credentials.toml")
+    vpn_path = os.path.join(workdir, "tt_vpn.toml")
+    hosts_path = os.path.join(workdir, "tt_hosts.toml")
+    with open(creds_path, "w") as f:
+        f.write(f'[[client]]\nusername = "alice"\npassword = "{TROJAN_PASS}"\n')
+    with open(vpn_path, "w") as f:
+        f.write(f'listen_address = "127.0.0.1:{sport}"\ncredentials_file = "{creds_path}"\n')
+    with open(hosts_path, "w") as f:
+        f.write(
+            '[[main_hosts]]\n'
+            'hostname = "localhost"\n'
+            f'cert_chain_path = "{cert_path}"\n'
+            f'private_key_path = "{key_path}"\n'
+        )
+    log_path = os.path.join(workdir, "trusttunnel_server.log")
+    log = open(log_path, "w")
+    server = subprocess.Popen([tt_bin, vpn_path, hosts_path], stdout=log, stderr=subprocess.STDOUT)
+    client = None
+    results = {}
+    try:
+        wait_port(sport, timeout=15.0)
+        ccfg = os.path.join(workdir, "tt_official_client.json")
+        node = dict(node_for_protocol("trusttunnel", sport, pub_b64))
+        node["tag"] = "target_node"
+        with open(ccfg, "w") as f:
+            json.dump(
+                {
+                    "log": {"level": "warn"},
+                    "inbounds": [
+                        {"tag": "local_in", "type": "mixed", "listen": f"127.0.0.1:{cport}"}
+                    ],
+                    "outbounds": [
+                        node,
+                        {"tag": "proxy", "type": "selector", "outbounds": ["target_node"]},
+                    ],
+                    "route": {"final": "proxy"},
+                },
+                f,
+                indent=2,
+            )
+        clog = open(os.path.join(workdir, "tt_official_client.log"), "w")
+        client = subprocess.Popen([honk_bin, "--config", ccfg], stdout=clog, stderr=subprocess.STDOUT, env=env)
+        wait_port(cport, timeout=10.0)
+        print("[bench-trusttunnel] running trusttunnel (honk client <-> official trusttunnel_endpoint)...", flush=True)
+        body = http_get_via_socks5(cport, "/verify64k")
+        assert hashlib.sha256(body).hexdigest() == CHUNK_64K_SHA256, "SHA-256 mismatch"
+        results["trusttunnel"] = bench_protocol(
+            "trusttunnel_official/trusttunnel",
+            cport,
+            bulk_mb=32,
+            parallel_mb=16,
+            cpu_pids={"client": client.pid, "server": server.pid, "harness": os.getpid()},
+        )
+        print_par4_cpu("trusttunnel_official/trusttunnel", results["trusttunnel"])
+    except Exception as exc:
+        print(f"[bench-trusttunnel] WARN group error: {exc}", flush=True)
+    finally:
+        if client is not None:
+            client.terminate()
+        server.terminate()
+        log.close()
+        with open(log_path) as f:
+            tail = f.read()[-4000:]
+        if tail.strip():
+            print(f"--- trusttunnel_server.log ---\n{tail}", flush=True)
+    return results
+
+
 def node_for_protocol(name: str, sport: int, pub_b64: str) -> dict[str, object]:
     if name == "ss-aes256":
         return {"tag": name, "type": "shadowsocks", "server": "127.0.0.1", "server_port": sport, "method": "aes-256-gcm", "password": SS_PASS}
@@ -1657,6 +1731,7 @@ def main():
     parser.add_argument("--sing-box", dest="singbox_bin", default=None, help="Optional path to sing-box binary for server control group")
     parser.add_argument("--shoes", dest="shoes_bin", default=None, help="Optional path to shoes binary; benches the honk client against a shoes server")
     parser.add_argument("--concord", dest="concord_bin", default=None, help="Optional path to concord binary; benches the concord client against the honk server")
+    parser.add_argument("--trusttunnel", dest="trusttunnel_bin", default=None, help="Optional path to official trusttunnel_endpoint binary; benches the honk client against the official TrustTunnel server")
     parser.add_argument("--json-out", dest="json_out", default=None, help="Optional path to write structured JSON report")
     parser.add_argument("--md-out", dest="md_out", default=None, help="Optional path to write Markdown summary report")
     parser.add_argument("--protocols", dest="protocols", default="", help="Comma-separated protocol filter (empty = all)")
@@ -2021,6 +2096,13 @@ def main():
                     args.shoes_bin, honk_bin, workdir, cert_path, key_path, priv_b64, pub_b64, client_protocols, proc_env
                 )
 
+            tt_official_results = {}
+            if args.trusttunnel_bin and os.path.exists(args.trusttunnel_bin):
+                print("\n[server-swap] Starting official TrustTunnel server group...", flush=True)
+                tt_official_results = run_trusttunnel_server_group(
+                    args.trusttunnel_bin, honk_bin, workdir, cert_path, key_path, pub_b64, client_protocols, proc_env
+                )
+
             concord_results = {}
             if args.concord_bin and os.path.exists(args.concord_bin):
                 print("\n[client-swap] Starting concord client group...", flush=True)
@@ -2170,6 +2252,7 @@ def main():
                             "honk_server": bench_results,
                             "singbox_server": sb_results,
                             "shoes_server": shoes_results,
+                            "trusttunnel_server": tt_official_results,
                             "concord_client": concord_results,
                             "singbox_on_honk_client": sb_on_honk_results,
                         },
