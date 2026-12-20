@@ -1,10 +1,11 @@
 # Windows TUN / Server Bench (`bench-server.yml`)
 
-- **Runs**: `125` (valid: `125`)
+- **Runs**: `126` (valid: `126`)
 - Back to [README.md](../README.md) | [`index.json`](../index.json)
 
 | Date | Run | Commit | Honk | Competitors | Runner / Kernel | Valid |
 |---|---|---|---|---|---|---|
+| 2026-12-20 | [`windows-50577419033`](../runs/windows-50577419033/summary.md) | `07e8426b` | 22.95 MiB | sing-box: `sing-box version 1.15.0-beta.2-reF1nd` | windows | yes |
 | 2026-12-20 | [`windows-50576586189`](../runs/windows-50576586189/summary.md) | `07e8426b` | 22.95 MiB | sing-box: `sing-box version 1.15.0-beta.2-reF1nd` | windows | yes |
 | 2026-12-20 | [`windows-50574689675`](../runs/windows-50574689675/summary.md) | `07e8426b` | 22.95 MiB | sing-box: `sing-box version 1.15.0-beta.2-reF1nd` | windows | yes |
 | 2026-12-20 | [`windows-50570353795`](../runs/windows-50570353795/summary.md) | `07e8426b` | 22.95 MiB | sing-box: `sing-box version 1.15.0-beta.2-reF1nd` | windows | yes |
@@ -129,4 +130,4 @@
 | 2026-12-20 | [`windows-49166873771`](../runs/windows-49166873771/summary.md) | `07e8426b` | 13.46 MiB | sing-box: `sing-box version 1.14.9` | windows | yes |
 | 2026-12-20 | [`windows-49165001541`](../runs/windows-49165001541/summary.md) | `07e8426b` | 13.45 MiB | sing-box: `sing-box version 1.14.9` | windows | yes |
 | 2026-12-20 | [`windows-49161978875`](../runs/windows-49161978875/summary.md) | `07e8426b` | 13.44 MiB | sing-box: `sing-box version 1.14.9` | windows | yes |
-| - | [`windows-50577419033`](../runs/windows-50577419033/summary.md) | `-` | 22.95 MiB | sing-box: `sing-box version 1.15.0-beta.2-reF1nd` | windows | yes |
+| - | [`windows-50579148488`](../runs/windows-50579148488/summary.md) | `-` | 22.97 MiB | sing-box: `sing-box version 1.15.0-beta.2-reF1nd` | windows | yes |
