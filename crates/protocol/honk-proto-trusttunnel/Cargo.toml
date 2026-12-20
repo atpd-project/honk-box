@@ -1,0 +1,21 @@
+[package]
+name = "honk-proto-trusttunnel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "TrustTunnel protocol codec, Basic/client_random authentication, and HTTP/2 session helpers"
+
+[dependencies]
+honk-adapter.workspace = true
+aes.workspace = true
+base64.workspace = true
+bytes.workspace = true
+hkdf.workspace = true
+rand.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
