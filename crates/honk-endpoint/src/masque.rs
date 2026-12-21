@@ -490,7 +490,7 @@ fn forward_inbound_packet(
     pool: &MasqueServerPool,
     peers: &PeerTable,
     allowed_srcs: &[(IpAddr, u8)],
-    netstack: &honk_netstack::ShardedNetstack,
+    netstack: &honk_netstack::sharded::ShardedNetstack,
 ) {
     let Some(dst) = pool.validate_packet_for_lease(ip_pkt, allowed_srcs) else {
         return;
