@@ -114,15 +114,19 @@ impl LocalCertificateProvider {
                         return;
                     };
                     const PREFIX: &str = "/.well-known/acme-challenge/";
-                    if method == "GET"
+                    let key_auth = if method == "GET"
                         && let Some(token) = path.strip_prefix(PREFIX)
                         && !token.is_empty()
                         && token.len() <= 128
                         && token
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                        && let Some(key_auth) = challenges.read().get(token).cloned()
                     {
+                        challenges.read().get(token).cloned()
+                    } else {
+                        None
+                    };
+                    if let Some(key_auth) = key_auth {
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             key_auth.len(),
