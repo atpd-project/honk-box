@@ -77,8 +77,8 @@ impl IpPrefix {
         }
     }
 
-    fn to_range(&self) -> AddressRange {
-        match *self {
+    fn to_range(self) -> AddressRange {
+        match self {
             Self::V4 {
                 network,
                 prefix_len,
