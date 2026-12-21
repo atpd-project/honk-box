@@ -19,9 +19,9 @@ use honk_transport::quic::boring::BoringQuicServerConfig;
 use honk_transport::quic::congestion_factory;
 use parking_lot::Mutex;
 use quinn::{Endpoint as QuicEndpoint, ServerConfig, TransportConfig};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::bridge::L3Bridge;
 use crate::{Endpoint, EndpointStartStage};
@@ -34,6 +34,8 @@ const H3_SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = 0x08;
 const H3_SETTINGS_H3_DATAGRAM: u64 = 0x33;
 const CAPSULE_DATAGRAM: u64 = 0x00;
 const PEER_TX_QUEUE: usize = 256;
+const MAX_MASQUE_SESSIONS: usize = 256;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 type PeerTable = Arc<Mutex<HashMap<IpAddr, mpsc::Sender<Vec<u8>>>>>;
 
@@ -84,6 +86,7 @@ pub struct MasqueEndpoint {
     cfg: MasqueEndpointConfig,
     ready: AtomicBool,
     task: Mutex<Option<JoinHandle<()>>>,
+    cancel: Mutex<Option<watch::Sender<bool>>>,
 }
 
 impl MasqueEndpoint {
@@ -92,6 +95,7 @@ impl MasqueEndpoint {
             cfg,
             ready: AtomicBool::new(false),
             task: Mutex::new(None),
+            cancel: Mutex::new(None),
         }
     }
 }
@@ -159,6 +163,8 @@ impl Endpoint for MasqueEndpoint {
                 let pool =
                     Arc::new(MasqueServerPool::from_config(&self.cfg).map_err(anyhow::Error::msg)?);
                 let peers: PeerTable = Arc::new(Mutex::new(HashMap::new()));
+                let conn_limit = Arc::new(Semaphore::new(MAX_MASQUE_SESSIONS));
+                let (cancel_tx, cancel_rx) = watch::channel(false);
                 let endpoint = QuicEndpoint::server(server_cfg, listen)?;
                 let cfg = Arc::new(self.cfg.clone());
                 info!(
@@ -170,18 +176,28 @@ impl Endpoint for MasqueEndpoint {
 
                 let task = tokio::spawn(async move {
                     while let Some(incoming) = endpoint.accept().await {
+                        let Ok(permit) = Arc::clone(&conn_limit).try_acquire_owned() else {
+                            warn!(endpoint = %cfg.tag, "masque session limit reached; dropping connection");
+                            drop(incoming);
+                            continue;
+                        };
                         let cfg = Arc::clone(&cfg);
                         let pool = Arc::clone(&pool);
                         let peers = Arc::clone(&peers);
                         let router = Arc::clone(&router);
+                        let cancel_rx = cancel_rx.clone();
                         tokio::spawn(async move {
-                            if let Ok(conn) = incoming.await {
-                                handle_masque_conn(conn, cfg, pool, peers, router).await;
+                            let _permit = permit;
+                            if let Ok(Ok(conn)) =
+                                tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming).await
+                            {
+                                handle_masque_conn(conn, cfg, pool, peers, router, cancel_rx).await;
                             }
                         });
                     }
                 });
 
+                *self.cancel.lock() = Some(cancel_tx);
                 *self.task.lock() = Some(task);
                 self.ready.store(true, Ordering::Release);
                 Ok(())
@@ -192,6 +208,9 @@ impl Endpoint for MasqueEndpoint {
 
     async fn close(&self) -> anyhow::Result<()> {
         self.ready.store(false, Ordering::Release);
+        if let Some(cancel) = self.cancel.lock().take() {
+            let _ = cancel.send(true);
+        }
         if let Some(task) = self.task.lock().take() {
             task.abort();
         }
@@ -220,6 +239,9 @@ impl Endpoint for MasqueEndpoint {
 impl Drop for MasqueEndpoint {
     fn drop(&mut self) {
         self.ready.store(false, Ordering::Release);
+        if let Some(cancel) = self.cancel.lock().take() {
+            let _ = cancel.send(true);
+        }
         if let Some(task) = self.task.lock().take() {
             task.abort();
         }
@@ -249,6 +271,7 @@ async fn handle_masque_conn(
     pool: Arc<MasqueServerPool>,
     peers: PeerTable,
     router: Arc<dyn InboundRouter>,
+    mut cancel_rx: watch::Receiver<bool>,
 ) {
     let _control = match conn.open_uni().await {
         Ok(mut send) => {
@@ -271,15 +294,21 @@ async fn handle_masque_conn(
         }
     });
 
-    if let Ok((mut send, mut recv)) = conn.accept_bi().await {
+    if let Ok(Ok((mut send, mut recv))) =
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, conn.accept_bi()).await
+    {
         let quarter_stream_id = u64::from(send.id()) / 4;
-        if let Ok(H3_FRAME_HEADERS) = read_varint_stream(&mut recv).await
-            && let Ok(len) = read_varint_stream(&mut recv).await
+        if let Ok(Ok(H3_FRAME_HEADERS)) =
+            tokio::time::timeout(HANDSHAKE_TIMEOUT, read_varint_stream(&mut recv)).await
+            && let Ok(Ok(len)) =
+                tokio::time::timeout(HANDSHAKE_TIMEOUT, read_varint_stream(&mut recv)).await
             && len <= 64 * 1024
         {
             let mut payload = vec![0u8; len as usize];
-            if recv.read_exact(&mut payload).await.is_ok()
-                && let Ok(fields) = qpack_decode_field_section(&payload)
+            if matches!(
+                tokio::time::timeout(HANDSHAKE_TIMEOUT, recv.read_exact(&mut payload)).await,
+                Ok(Ok(()))
+            ) && let Ok(fields) = qpack_decode_field_section(&payload)
             {
                 let get = |name: &str| {
                     fields
@@ -302,6 +331,13 @@ async fn handle_masque_conn(
                 let auth_res = pool.authenticate(get("authorization"));
 
                 if !method_ok || auth_res.is_err() {
+                    if auth_res.is_err() {
+                        warn!(
+                            endpoint = %cfg.tag,
+                            peer = %conn.remote_address(),
+                            "masque authentication failed"
+                        );
+                    }
                     let fields: Vec<(&str, &str)> = if auth_res.is_err() {
                         vec![
                             (":status", "401"),
@@ -381,6 +417,11 @@ async fn handle_masque_conn(
 
                 loop {
                     tokio::select! {
+                        _ = cancel_rx.changed() => {
+                            if *cancel_rx.borrow() {
+                                break;
+                            }
+                        }
                         dgram = conn.read_datagram() => {
                             let Ok(bytes) = dgram else { break };
                             if let Some((qsid, ctx, ip_pkt)) = decode_h3_datagram(&bytes)
