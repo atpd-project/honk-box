@@ -838,12 +838,7 @@ pub async fn dial_with_tcp(
             honk_transport::flow_observation::milestone(
                 honk_transport::flow_observation::Milestone::TransportReady,
             );
-            (
-                Box::new(honk_transport::transport_quality::tcp::ObservedTcp::new(
-                    tcp,
-                )),
-                None,
-            )
+            (Box::new(tcp), None)
         };
     let wrapped = tokio::time::timeout(
         connect_timeout,
