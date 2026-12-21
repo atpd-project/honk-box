@@ -310,6 +310,18 @@ impl MasqueEndpointConfig {
                 )
             })?;
             match net {
+                ipnet::IpNet::V4(v4) if v4.prefix_len() == 0 || v4.prefix_len() >= 31 => {
+                    return Err(format!(
+                        "endpoint '{}': masque IPv4 pool prefix '{raw}' must be between /1 and /30",
+                        self.tag
+                    ));
+                }
+                ipnet::IpNet::V6(v6) if v6.prefix_len() == 0 || v6.prefix_len() >= 127 => {
+                    return Err(format!(
+                        "endpoint '{}': masque IPv6 pool prefix '{raw}' must be between /1 and /126",
+                        self.tag
+                    ));
+                }
                 ipnet::IpNet::V4(_) if pool_v4.replace(net).is_some() => {
                     return Err(format!(
                         "endpoint '{}': masque server allows at most one IPv4 address prefix",
@@ -341,6 +353,12 @@ impl MasqueEndpointConfig {
                 return Err(format!(
                     "endpoint '{}': masque user username must not be empty",
                     self.tag
+                ));
+            }
+            if user.username.contains(':') {
+                return Err(format!(
+                    "endpoint '{}': masque user '{}' must not contain ':'",
+                    self.tag, user.username
                 ));
             }
             if !seen_users.insert(user.username.as_str()) {
@@ -653,6 +671,11 @@ mod tests {
             r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","address":["172.16.0.2/32"]},{"username":"u2","address":["172.16.0.2/32"]}]}"#,
             // Duplicate username.
             r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1"},{"username":"u1"}]}"#,
+            // Username containing ':' breaks HTTP Basic auth framing.
+            r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u:1"}]}"#,
+            // Unusable IPv4 pool prefix (/32, /31, /0).
+            r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/32"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
+            r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/31"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
         ];
         for raw in bad_cases {
             let ep: EndpointConfig = serde_json::from_str(raw).expect("deserialize");
