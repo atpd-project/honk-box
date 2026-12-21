@@ -14,6 +14,7 @@ path = "src/lib.rs"
 honk-adapter.workspace = true
 honk-config.workspace = true
 honk-netstack = { workspace = true, features = ["sharded"] }
+honk-proto-masque.workspace = true
 honk-tailscale.workspace = true
 honk-transport.workspace = true
 anyhow.workspace = true

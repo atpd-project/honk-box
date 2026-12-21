@@ -1,15 +1,14 @@
 //! MASQUE (RFC 9484 `CONNECT-IP`) HTTP/3 server endpoint.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use base64::{Engine as _, engine::general_purpose};
 use bytes::Bytes;
 use honk_adapter::{InboundRouter, PacketTransport};
 use honk_config::endpoint::{EndpointType, MasqueEndpointConfig};
-use honk_config::node::parse_wireguard_local_ip;
+use honk_proto_masque::server::MasqueServerPool;
 use honk_transport::ProxyStream;
 use honk_transport::h3_wire::{
     h3_headers_frame, qpack_decode_field_section, qpack_encode_response_fields, read_varint_stream,
@@ -32,7 +31,6 @@ const H3_FRAME_SETTINGS: u64 = 0x04;
 const H3_SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = 0x08;
 const H3_SETTINGS_H3_DATAGRAM: u64 = 0x33;
 const CAPSULE_DATAGRAM: u64 = 0x00;
-const CAPSULE_ADDRESS_ASSIGN: u64 = 0x01;
 
 pub struct MasqueEndpoint {
     cfg: MasqueEndpointConfig,
@@ -99,6 +97,8 @@ impl Endpoint for MasqueEndpoint {
                 let mut server_cfg = ServerConfig::with_crypto(Arc::new(crypto));
                 server_cfg.transport_config(Arc::new(transport));
 
+                let pool =
+                    Arc::new(MasqueServerPool::from_config(&self.cfg).map_err(anyhow::Error::msg)?);
                 let endpoint = QuicEndpoint::server(server_cfg, listen)?;
                 let cfg = Arc::new(self.cfg.clone());
                 info!(
@@ -111,10 +111,11 @@ impl Endpoint for MasqueEndpoint {
                 let task = tokio::spawn(async move {
                     while let Some(incoming) = endpoint.accept().await {
                         let cfg = Arc::clone(&cfg);
+                        let pool = Arc::clone(&pool);
                         let router = Arc::clone(&router);
                         tokio::spawn(async move {
                             if let Ok(conn) = incoming.await {
-                                handle_masque_conn(conn, cfg, router).await;
+                                handle_masque_conn(conn, cfg, pool, router).await;
                             }
                         });
                     }
@@ -184,6 +185,7 @@ fn h3_masque_server_preface() -> Vec<u8> {
 async fn handle_masque_conn(
     conn: quinn::Connection,
     cfg: Arc<MasqueEndpointConfig>,
+    pool: Arc<MasqueServerPool>,
     router: Arc<dyn InboundRouter>,
 ) {
     let _control = match conn.open_uni().await {
@@ -207,14 +209,6 @@ async fn handle_masque_conn(
         }
     });
 
-    let expected_auth = match (&cfg.username, &cfg.password) {
-        (Some(u), Some(p)) => Some(format!(
-            "Basic {}",
-            general_purpose::STANDARD.encode(format!("{u}:{p}").as_bytes())
-        )),
-        _ => None,
-    };
-
     if let Ok((mut send, mut recv)) = conn.accept_bi().await {
         let quarter_stream_id = u64::from(send.id()) / 4;
         if let Ok(H3_FRAME_HEADERS) = read_varint_stream(&mut recv).await
@@ -231,20 +225,43 @@ async fn handle_masque_conn(
                         .find(|(k, _)| k.eq_ignore_ascii_case(name))
                         .map(|(_, v)| v.as_str())
                 };
-                let auth_ok = expected_auth
-                    .as_deref()
-                    .is_none_or(|exp| get("authorization") == Some(exp));
-                let method_ok =
-                    get(":method") == Some("CONNECT") && get(":protocol") == Some("connect-ip");
+                let path_ok =
+                    cfg.path
+                        .as_deref()
+                        .filter(|p| !p.is_empty())
+                        .is_none_or(|expected| {
+                            get(":path").is_some_and(|p| {
+                                p == expected || p.starts_with(&format!("{expected}?"))
+                            })
+                        });
+                let method_ok = get(":method") == Some("CONNECT")
+                    && get(":protocol") == Some("connect-ip")
+                    && path_ok;
+                let auth_res = pool.authenticate(get("authorization"));
 
-                if !auth_ok || !method_ok {
-                    let status = if !auth_ok { "407" } else { "400" };
+                if !method_ok || auth_res.is_err() {
+                    let status = if auth_res.is_err() { "407" } else { "400" };
                     let sec = qpack_encode_response_fields(&[(":status", status)]);
                     let _ = send.write_all(&h3_headers_frame(&sec)).await;
                     let _ = send.finish();
                     uni_task.abort();
                     return;
                 }
+                let username = auth_res.ok().flatten();
+                let lease = if cfg.address.is_empty() {
+                    None
+                } else {
+                    match pool.allocate(username.as_deref()) {
+                        Ok(lease) => Some(lease),
+                        Err(_) => {
+                            let sec = qpack_encode_response_fields(&[(":status", "503")]);
+                            let _ = send.write_all(&h3_headers_frame(&sec)).await;
+                            let _ = send.finish();
+                            uni_task.abort();
+                            return;
+                        }
+                    }
+                };
 
                 let sec =
                     qpack_encode_response_fields(&[(":status", "200"), ("capsule-protocol", "?1")]);
@@ -253,13 +270,20 @@ async fn handle_masque_conn(
                     return;
                 }
 
-                if let Some(assign_capsule) = encode_address_assign(&cfg.address) {
+                if let Some(lease) = &lease {
+                    let assign_capsule = lease.address_assign_capsule();
                     let mut frame = Vec::with_capacity(8 + assign_capsule.len());
                     write_varint(&mut frame, H3_FRAME_DATA);
                     write_varint(&mut frame, assign_capsule.len() as u64);
                     frame.extend_from_slice(&assign_capsule);
                     let _ = send.write_all(&frame).await;
                 }
+                let routes_capsule = pool.route_advertisement_capsule();
+                let mut routes_frame = Vec::with_capacity(8 + routes_capsule.len());
+                write_varint(&mut routes_frame, H3_FRAME_DATA);
+                write_varint(&mut routes_frame, routes_capsule.len() as u64);
+                routes_frame.extend_from_slice(&routes_capsule);
+                let _ = send.write_all(&routes_frame).await;
 
                 let mut bridge = L3Bridge::spawn(
                     cfg.effective_mtu(),
@@ -278,6 +302,7 @@ async fn handle_masque_conn(
                             if let Some((qsid, ctx, ip_pkt)) = decode_h3_datagram(&bytes)
                                 && qsid == quarter_stream_id
                                 && ctx == 0
+                                && pool.allows_packet(ip_pkt)
                             {
                                 bridge.netstack.deliver_inbound(ip_pkt);
                             }
@@ -336,34 +361,4 @@ fn decode_h3_datagram(mut buf: &[u8]) -> Option<(u64, u64, &[u8])> {
         return None;
     }
     Some((qsid, ctx, buf))
-}
-
-fn encode_address_assign(addrs: &[String]) -> Option<Vec<u8>> {
-    let mut body = Vec::new();
-    for (idx, raw) in addrs.iter().enumerate() {
-        let Some(ip) = parse_wireguard_local_ip(raw) else {
-            continue;
-        };
-        write_varint(&mut body, (idx as u64) + 1);
-        match ip {
-            IpAddr::V4(v4) => {
-                body.push(4);
-                body.extend_from_slice(&v4.octets());
-                body.push(32);
-            }
-            IpAddr::V6(v6) => {
-                body.push(6);
-                body.extend_from_slice(&v6.octets());
-                body.push(128);
-            }
-        }
-    }
-    if body.is_empty() {
-        return None;
-    }
-    let mut cap = Vec::with_capacity(8 + body.len());
-    write_varint(&mut cap, CAPSULE_ADDRESS_ASSIGN);
-    write_varint(&mut cap, body.len() as u64);
-    cap.extend_from_slice(&body);
-    Some(cap)
 }

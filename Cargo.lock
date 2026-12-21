@@ -2112,6 +2112,7 @@ dependencies = [
  "honk-adapter",
  "honk-config",
  "honk-netstack",
+ "honk-proto-masque",
  "honk-tailscale",
  "honk-transport",
  "ipnet",
