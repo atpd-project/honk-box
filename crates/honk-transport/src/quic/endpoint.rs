@@ -161,37 +161,63 @@ where
     )
 }
 
-/// Windows runs Hysteria2 endpoints, their connection drivers and the relays
-/// of their streams on one dedicated `current_thread` runtime: quinn's
+/// Windows runs QUIC endpoints on dedicated `current_thread` shards: quinn's
 /// per-connection lock and wakeups bouncing across worker threads cost 40-60%
-/// of 4-stream throughput there.
+/// of 4-stream throughput there, while a single global thread caps multiple
+/// endpoints to one core. Each endpoint is pinned to one shard for its lifetime.
 #[cfg(windows)]
-pub fn quic_thread() -> &'static tokio::runtime::Handle {
-    static HANDLE: std::sync::LazyLock<tokio::runtime::Handle> = std::sync::LazyLock::new(|| {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("build QUIC runtime");
-        let handle = runtime.handle().clone();
-        std::thread::Builder::new()
-            .name("honk-quic".into())
-            .spawn(move || runtime.block_on(std::future::pending::<()>()))
-            .expect("spawn QUIC runtime thread");
-        handle
-    });
-    &HANDLE
+fn quic_shards() -> &'static [tokio::runtime::Handle] {
+    static SHARDS: std::sync::LazyLock<Vec<tokio::runtime::Handle>> =
+        std::sync::LazyLock::new(|| {
+            let count = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(2)
+                .clamp(2, 4);
+            (0..count)
+                .map(|idx| {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("build QUIC runtime");
+                    let handle = runtime.handle().clone();
+                    std::thread::Builder::new()
+                        .name(format!("honk-quic-{idx}"))
+                        .spawn(move || runtime.block_on(std::future::pending::<()>()))
+                        .expect("spawn QUIC runtime thread");
+                    handle
+                })
+                .collect()
+        });
+    &SHARDS
 }
 
-/// Builds an endpoint on [`quic_thread`]: `build` creates its socket there and
-/// gets a runtime that keeps quinn's later tasks and timers there too.
+#[cfg(windows)]
+pub fn quic_thread() -> &'static tokio::runtime::Handle {
+    &quic_shards()[0]
+}
+
+#[cfg(windows)]
+fn next_quic_shard() -> &'static tokio::runtime::Handle {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let shards = quic_shards();
+    &shards[NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % shards.len()]
+}
+
+/// Builds an endpoint on a dedicated QUIC shard: `build` creates its socket
+/// there and gets a runtime that keeps quinn's later tasks and timers pinned
+/// to that exact same shard.
 #[cfg(windows)]
 pub fn on_quic_thread(
     build: impl FnOnce(Arc<dyn quinn::Runtime>) -> io::Result<Endpoint>,
 ) -> io::Result<Endpoint> {
-    let _enter = quic_thread().enter();
+    let shard = next_quic_shard();
+    let _enter = shard.enter();
     let runtime = quinn::default_runtime()
         .ok_or_else(|| io::Error::other("no async runtime available for QUIC"))?;
-    build(Arc::new(QuicThreadRuntime(runtime)))
+    build(Arc::new(QuicThreadRuntime {
+        inner: runtime,
+        shard,
+    }))
 }
 
 /// [`client_endpoint_with_mtu`] driven by `runtime`.
@@ -251,33 +277,37 @@ pub fn server_endpoint(
     })
 }
 
-/// Enters [`quic_thread`] so tasks, timers and sockets quinn creates land on it.
+/// Enters its assigned QUIC shard so tasks, timers and sockets quinn creates
+/// stay pinned to one core without bouncing across shards.
 #[cfg(windows)]
 #[derive(Debug)]
-struct QuicThreadRuntime(Arc<dyn quinn::Runtime>);
+struct QuicThreadRuntime {
+    inner: Arc<dyn quinn::Runtime>,
+    shard: &'static tokio::runtime::Handle,
+}
 
 #[cfg(windows)]
 impl quinn::Runtime for QuicThreadRuntime {
     fn new_timer(&self, deadline: std::time::Instant) -> Pin<Box<dyn quinn::AsyncTimer>> {
-        let _enter = quic_thread().enter();
-        self.0.new_timer(deadline)
+        let _enter = self.shard.enter();
+        self.inner.new_timer(deadline)
     }
 
     fn spawn(&self, future: Pin<Box<dyn Future<Output = ()> + Send>>) {
-        let _enter = quic_thread().enter();
-        self.0.spawn(future);
+        let _enter = self.shard.enter();
+        self.inner.spawn(future);
     }
 
     fn wrap_udp_socket(
         &self,
         socket: std::net::UdpSocket,
     ) -> io::Result<Arc<dyn quinn::AsyncUdpSocket>> {
-        let _enter = quic_thread().enter();
-        self.0.wrap_udp_socket(socket)
+        let _enter = self.shard.enter();
+        self.inner.wrap_udp_socket(socket)
     }
 
     fn now(&self) -> std::time::Instant {
-        self.0.now()
+        self.inner.now()
     }
 }
 
