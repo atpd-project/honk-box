@@ -36,13 +36,12 @@ use honk_proto_anytls::{
     OVERFLOW_STALL_GRACE, OverflowUsage, OverflowVictim, PaddingState, SILENT_SESSION_GRACE,
     STREAM_QUEUE_CAP, SYNACK_TIMEOUT, WRITER_BATCH_MAX_BYTES, WRITER_BATCH_MAX_FRAMES,
     WRITER_DATA_BYTES_CAP, WRITER_IO_TIMEOUT, WriterQueue, authentication_payload,
-    complete_frame_body, data_frame, data_frames, drain_frame_body, read_frame_body,
-    read_frame_header, server_synack_setting,
+    complete_frame_body, data_frames, server_synack_setting,
 };
 #[cfg(test)]
 use honk_proto_anytls::{
-    DEFAULT_PADDING_SCHEME, PaddingScheme, WRITER_CONTROL_RESERVED, WRITER_QUEUE_CAP, read_frame,
-    write_frame,
+    DEFAULT_PADDING_SCHEME, PaddingScheme, WRITER_CONTROL_RESERVED, WRITER_QUEUE_CAP, data_frame,
+    read_frame, read_frame_body, write_frame,
 };
 use session_io::{InboundPayloadBudget, session_demux, session_writer};
 pub(crate) use uot::AnyTlsUotTransport;
