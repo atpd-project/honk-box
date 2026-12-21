@@ -488,12 +488,14 @@ where
         inner.flush().await?;
         return Ok(Box::new(ResponseHeaderStrip::new(inner)));
     };
-    inner.write_all(&vision_request(header, uuid)).await?;
-    inner.flush().await?;
-    Ok(Box::new(VisionStream::new(
-        ResponseHeaderStrip::new(inner),
-        uuid,
-    )))
+    let inner = if defer_header {
+        ResponseHeaderStrip::with_request_header(inner, vision_request(header, uuid).to_vec())
+    } else {
+        inner.write_all(&vision_request(header, uuid)).await?;
+        inner.flush().await?;
+        ResponseHeaderStrip::new(inner)
+    };
+    Ok(Box::new(VisionStream::new(inner, uuid)))
 }
 
 /// The VLESS request followed by Vision's first frame.
