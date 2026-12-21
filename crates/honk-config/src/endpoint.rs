@@ -195,8 +195,12 @@ impl fmt::Debug for MasqueUserConfig {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Native MASQUE (`CONNECT-IP`) HTTP/3 server endpoint configuration.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MasqueEndpointConfig {
     pub tag: String,
@@ -215,6 +219,8 @@ pub struct MasqueEndpointConfig {
     pub mtu: Option<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub advertise_routes: Vec<String>,
+    #[serde(default = "default_true")]
+    pub allow_peer_forward: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls: Option<EndpointTlsConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -227,6 +233,25 @@ pub struct MasqueEndpointConfig {
     pub users: Vec<MasqueUserConfig>,
 }
 
+impl Default for MasqueEndpointConfig {
+    fn default() -> Self {
+        Self {
+            tag: String::new(),
+            listen: None,
+            listen_port: None,
+            address: Vec::new(),
+            mtu: None,
+            advertise_routes: Vec::new(),
+            allow_peer_forward: true,
+            tls: None,
+            path: None,
+            username: None,
+            password: None,
+            users: Vec::new(),
+        }
+    }
+}
+
 impl fmt::Debug for MasqueEndpointConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MasqueEndpointConfig")
@@ -236,6 +261,7 @@ impl fmt::Debug for MasqueEndpointConfig {
             .field("address", &self.address)
             .field("mtu", &self.mtu)
             .field("advertise_routes", &self.advertise_routes)
+            .field("allow_peer_forward", &self.allow_peer_forward)
             .field("tls", &self.tls)
             .field("path", &self.path)
             .field("username", &self.username)

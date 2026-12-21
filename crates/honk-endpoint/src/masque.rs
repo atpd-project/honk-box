@@ -388,10 +388,10 @@ async fn handle_masque_conn(
                                 && ctx == 0
                                 && let Some(dst) = pool.validate_packet_for_lease(ip_pkt, allowed_srcs)
                             {
-                                let peer_dst = {
+                                let peer_dst = cfg.allow_peer_forward.then(|| {
                                     let table = peers.lock();
                                     table.get(&dst).cloned()
-                                };
+                                }).flatten();
                                 if let Some(tx) = peer_dst {
                                     // Bounded try_send drops excess packets rather than blocking or OOMing.
                                     let _ = tx.try_send(ip_pkt.to_vec());
