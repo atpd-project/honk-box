@@ -8,6 +8,9 @@ authors.workspace = true
 
 [package.metadata.upstream]
 spec = "VLESS (Vision / XUDP / mlkem768x25519plus)"
+repo = "XTLS/Xray-core"
+version = "v26.11.9"
+checked = "2026-12-21"
 
 
 [features]

@@ -8,6 +8,9 @@ authors.workspace = true
 
 [package.metadata.upstream]
 spec = "Hysteria2"
+repo = "apernet/hysteria"
+version = "app/v2.14.1"
+checked = "2026-12-21"
 
 
 [features]

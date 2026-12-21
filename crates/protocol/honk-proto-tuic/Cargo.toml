@@ -8,6 +8,9 @@ authors.workspace = true
 
 [package.metadata.upstream]
 spec = "TUIC v5"
+repo = "EAimTY/tuic"
+version = "tuic-server-1.0.0"
+checked = "2026-12-21"
 
 
 [dependencies]

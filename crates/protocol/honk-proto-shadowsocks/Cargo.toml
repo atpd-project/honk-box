@@ -8,6 +8,9 @@ authors.workspace = true
 
 [package.metadata.upstream]
 spec = "SIP002 / SIP003 / SIP022 (SS-2022)"
+repo = "shadowsocks/shadowsocks-rust"
+version = "v1.25.0"
+checked = "2026-12-21"
 
 
 [dependencies]

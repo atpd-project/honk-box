@@ -8,6 +8,9 @@ authors.workspace = true
 
 [package.metadata.upstream]
 spec = "Trojan"
+repo = "trojan-gfw/trojan"
+version = "v1.16.0"
+checked = "2026-12-21"
 
 
 [dependencies]

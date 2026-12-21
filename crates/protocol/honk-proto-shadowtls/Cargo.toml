@@ -8,6 +8,9 @@ authors.workspace = true
 
 [package.metadata.upstream]
 spec = "ShadowTLS v3"
+repo = "ihciah/shadow-tls"
+version = "v0.2.25"
+checked = "2026-12-21"
 
 
 [dependencies]

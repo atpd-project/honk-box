@@ -8,6 +8,9 @@ authors.workspace = true
 
 [package.metadata.upstream]
 spec = "NaiveProxy (Variant 1 padding)"
+repo = "klzgrad/naiveproxy"
+version = "v154.0.8037.49-5"
+checked = "2026-12-21"
 
 
 [dependencies]

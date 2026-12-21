@@ -8,6 +8,10 @@ authors.workspace = true
 
 [package.metadata.upstream]
 spec = "Tailscale / Headscale"
+repo = "tailscale/tailscale"
+version = "v1.106.7"
+headscale_version = "v0.29.8"
+checked = "2026-12-21"
 
 
 [dependencies]
