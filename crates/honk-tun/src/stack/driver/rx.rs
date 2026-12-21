@@ -120,7 +120,7 @@ impl<D: Device> Driver<D> {
                 }
             }
             if gather.is_empty() && round.has_room() {
-                return true;
+                continue;
             }
         }
         false

@@ -25,21 +25,9 @@ impl Device for TunDevice {
         if segment != 0 {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        // Absorb transient ring-full bursts inline before queuing the already-checksummed
-        // frame in `TxPool` (mirrors `poll_send_batch` backoff).
-        for attempt in 0..36 {
-            match self.inner.try_send_vectored(parts) {
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock && attempt < 35 => {
-                    if attempt < 32 {
-                        std::hint::spin_loop();
-                    } else {
-                        std::thread::yield_now();
-                    }
-                }
-                res => return res,
-            }
-        }
-        unreachable!("loop returns on final attempt")
+        // Keep `try_send_parts` non-blocking so `Driver::poll_run` never stalls
+        // RX ACK draining with synchronous `thread::yield_now()` under lock.
+        self.inner.try_send_vectored(parts)
     }
 
     fn poll_recv_batch(
@@ -91,57 +79,31 @@ impl Device for TunDevice {
         }
         let budget = ready!(tokio::task::coop::poll_proceed(cx));
         // Drain any in-flight async fallback send before attempting `try_send`
-        // so `packets[0]` is never submitted twice.
+        // so `packets[0]` is never submitted twice, then immediately continue
+        // draining `&packets[1..]` to restore `direct = true` faster.
+        let mut consumed = 0usize;
         if let Some(pending) = self.inner.poll_pending_send(cx) {
-            return match pending {
+            match pending {
                 Poll::Ready(Ok(_)) => {
-                    budget.made_progress();
-                    Poll::Ready(1)
+                    consumed = 1;
                 }
                 Poll::Ready(Err(_)) => {
                     *failed += 1;
-                    budget.made_progress();
-                    Poll::Ready(1)
+                    consumed = 1;
                 }
-                Poll::Pending => Poll::Pending,
-            };
+                Poll::Pending => return Poll::Pending,
+            }
         }
-        let mut consumed = 0usize;
-        for &packet in packets {
+        let remaining = packets.get(consumed..).unwrap_or(&[]);
+        for &packet in remaining {
             match self.inner.try_send(packet) {
                 Ok(_) => consumed += 1,
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                    // If we already made progress, break immediately so `Driver::poll_run`
-                    // drains RX ACKs instead of stalling on `yield_now()`.
                     if consumed > 0 {
                         break;
                     }
-                    let mut sent = false;
-                    for attempt in 0..40 {
-                        if attempt < 32 {
-                            std::hint::spin_loop();
-                        } else {
-                            std::thread::yield_now();
-                        }
-                        match self.inner.try_send(packet) {
-                            Ok(_) => {
-                                sent = true;
-                                break;
-                            }
-                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                            Err(_) => {
-                                *failed += 1;
-                                sent = true;
-                                break;
-                            }
-                        }
-                    }
-                    if sent {
-                        consumed += 1;
-                        continue;
-                    }
-                    // Ring is still full on the very first packet: yield asynchronously
-                    // via `poll_send` so RX/other tasks keep running without dropping TCP data.
+                    // Ring is full on the very first packet: yield asynchronously
+                    // via `poll_send` without blocking the Tokio worker thread.
                     return match ready!(self.inner.poll_send(cx, packet)) {
                         Ok(_) => {
                             budget.made_progress();
