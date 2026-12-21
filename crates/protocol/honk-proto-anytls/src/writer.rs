@@ -106,6 +106,9 @@ pub async fn write_batch<W: AsyncWrite + Unpin + ?Sized>(
     buf: &mut bytes::BytesMut,
 ) -> std::io::Result<()> {
     buf.clear();
+    if let [FrameCommand::Data { frame, .. }] = batch {
+        return write.write_all(frame).await;
+    }
     for cmd in batch {
         let FrameCommand::Data { frame, .. } = cmd else {
             cmd.encode_into(buf);
