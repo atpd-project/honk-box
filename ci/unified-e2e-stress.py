@@ -1553,14 +1553,14 @@ def run_trusttunnel_server_group(tt_bin, honk_bin, workdir, cert_path, key_path,
         print("[bench-trusttunnel] running trusttunnel (honk client <-> official trusttunnel_endpoint)...", flush=True)
         body = http_get_via_socks5(cport, "/verify64k")
         assert hashlib.sha256(body).hexdigest() == CHUNK_64K_SHA256, "SHA-256 mismatch"
-        results["trusttunnel"] = bench_protocol(
-            "trusttunnel_official/trusttunnel",
+        results["trusttunnel-h2"] = bench_protocol(
+            "trusttunnel_official/trusttunnel-h2",
             cport,
             bulk_mb=32,
             parallel_mb=16,
             cpu_pids={"client": client.pid, "server": server.pid, "harness": os.getpid()},
         )
-        print_par4_cpu("trusttunnel_official/trusttunnel", results["trusttunnel"])
+        print_par4_cpu("trusttunnel_official/trusttunnel-h2", results["trusttunnel-h2"])
     except Exception as exc:
         print(f"[bench-trusttunnel] WARN group error: {exc}", flush=True)
     finally:
