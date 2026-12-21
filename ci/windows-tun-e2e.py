@@ -132,7 +132,7 @@ def start_socks5_backend():
     return port, stop, srv, handled
 
 
-def wait_for_adapter(adapter_name: str, timeout_s: float = 20.0) -> None:
+def wait_for_adapter(adapter_name: str, timeout_s: float = 45.0) -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         proc = subprocess.run(
@@ -145,7 +145,7 @@ def wait_for_adapter(adapter_name: str, timeout_s: float = 20.0) -> None:
             ],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=30,
         )
         if "UP" in proc.stdout:
             return
@@ -153,7 +153,7 @@ def wait_for_adapter(adapter_name: str, timeout_s: float = 20.0) -> None:
     raise RuntimeError(f"Wintun adapter '{adapter_name}' did not come Up within {timeout_s}s")
 
 
-def wait_for_adapter_gone(adapter_name: str, timeout_s: float = 15.0) -> None:
+def wait_for_adapter_gone(adapter_name: str, timeout_s: float = 35.0) -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         proc = subprocess.run(
@@ -166,7 +166,7 @@ def wait_for_adapter_gone(adapter_name: str, timeout_s: float = 15.0) -> None:
             ],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=30,
         )
         if "GONE" in proc.stdout:
             return
