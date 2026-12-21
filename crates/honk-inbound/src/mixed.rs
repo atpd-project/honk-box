@@ -198,13 +198,17 @@ async fn handle_socks5(
     users: &[(String, String)],
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()> {
-    let ver = stream.read_u8().await?;
-    if ver != 0x05 {
+    let mut greet = [0u8; 2];
+    stream.read_exact(&mut greet).await?;
+    if greet[0] != 0x05 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "bad SOCKS5 ver"));
     }
-    let nmethods = stream.read_u8().await? as usize;
-    let mut methods = vec![0u8; nmethods];
-    stream.read_exact(&mut methods).await?;
+    let nmethods = greet[1] as usize;
+    let mut methods_buf = [0u8; 255];
+    let Some(methods) = methods_buf.get_mut(..nmethods) else {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad nmethods"));
+    };
+    stream.read_exact(methods).await?;
 
     let auth_user = if !users.is_empty() {
         if !methods.contains(&0x02) {
