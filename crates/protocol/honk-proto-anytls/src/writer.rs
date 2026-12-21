@@ -55,6 +55,22 @@ pub fn data_frame(sid: u32, payload: &[u8]) -> bytes::Bytes {
     seal_data_frame(sid, frame)
 }
 
+/// Serialize one or more PSH frames (each capped at `max_frame_payload`) into
+/// one contiguous buffer so bulk writes pay one allocation, permit, queue lock,
+/// and TLS write call.
+pub fn data_frames(sid: u32, payload: &[u8], max_frame_payload: usize) -> bytes::Bytes {
+    if payload.len() <= max_frame_payload {
+        return data_frame(sid, payload);
+    }
+    let count = payload.len().div_ceil(max_frame_payload);
+    let mut buf = bytes::BytesMut::with_capacity(payload.len() + count * FRAME_HEADER_LEN);
+    for chunk in payload.chunks(max_frame_payload) {
+        buf.extend_from_slice(&header(CMD_PSH, sid, chunk.len()));
+        buf.extend_from_slice(chunk);
+    }
+    buf.freeze()
+}
+
 /// Write the PSH header into the `FRAME_HEADER_LEN` bytes reserved at the
 /// front of `frame`; the rest is the payload.
 pub fn seal_data_frame(sid: u32, mut frame: bytes::BytesMut) -> bytes::Bytes {

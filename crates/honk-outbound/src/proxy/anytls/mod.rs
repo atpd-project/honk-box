@@ -36,8 +36,8 @@ use honk_proto_anytls::{
     OVERFLOW_STALL_GRACE, OverflowUsage, OverflowVictim, PaddingState, SILENT_SESSION_GRACE,
     STREAM_QUEUE_CAP, SYNACK_TIMEOUT, WRITER_BATCH_MAX_BYTES, WRITER_BATCH_MAX_FRAMES,
     WRITER_DATA_BYTES_CAP, WRITER_IO_TIMEOUT, WriterQueue, authentication_payload,
-    complete_frame_body, data_frame, drain_frame_body, read_frame_body, read_frame_header,
-    server_synack_setting,
+    complete_frame_body, data_frame, data_frames, drain_frame_body, read_frame_body,
+    read_frame_header, server_synack_setting,
 };
 #[cfg(test)]
 use honk_proto_anytls::{

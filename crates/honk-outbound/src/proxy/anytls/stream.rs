@@ -90,7 +90,10 @@ impl tokio::io::AsyncWrite for AnyTlsStream {
         /// Largest PSH payload whose framed wire size (`FRAME_HEADER_LEN + payload`)
         /// fills four 16 KiB TLS records exactly without a 6-byte trailing record.
         const MAX_ALIGNED_FRAME_PAYLOAD: usize = 64 * 1024 - FRAME_HEADER_LEN;
-        let chunk = buf.len().min(MAX_ALIGNED_FRAME_PAYLOAD);
+        /// Pack up to four aligned frames (exact 16 x 16 KiB TLS records) into
+        /// one allocation, permit, queue lock, and TLS write (sing-anytls parity).
+        const MAX_WRITE_BATCH_PAYLOAD: usize = 4 * MAX_ALIGNED_FRAME_PAYLOAD;
+        let chunk = buf.len().min(MAX_WRITE_BATCH_PAYLOAD);
         if chunk == 0 {
             return std::task::Poll::Ready(Ok(0));
         }
@@ -102,7 +105,7 @@ impl tokio::io::AsyncWrite for AnyTlsStream {
             Some(wait) => wait,
             None => {
                 if let Some(permit) = this.session.try_data_permit(chunk) {
-                    let frame = data_frame(this.sid, &buf[..chunk]);
+                    let frame = data_frames(this.sid, &buf[..chunk], MAX_ALIGNED_FRAME_PAYLOAD);
                     return std::task::Poll::Ready(
                         this.session
                             .push(FrameCommand::Data {
@@ -135,7 +138,7 @@ impl tokio::io::AsyncWrite for AnyTlsStream {
         // smaller buffer leaves the difference reserved until the writer has
         // sent the frame.
         let n = chunk.min(reserved);
-        let frame = data_frame(this.sid, &buf[..n]);
+        let frame = data_frames(this.sid, &buf[..n], MAX_ALIGNED_FRAME_PAYLOAD);
         std::task::Poll::Ready(
             this.session
                 .enqueue_data_with_permit(this.sid, frame, permit)
