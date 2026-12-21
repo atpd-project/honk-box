@@ -103,18 +103,25 @@ impl Device for TunDevice {
                         break;
                     }
                     // Ring is full on the very first packet: yield asynchronously
-                    // via `poll_send` without blocking the Tokio worker thread.
-                    return match ready!(self.inner.poll_send(cx, packet)) {
-                        Ok(_) => {
-                            budget.made_progress();
-                            Poll::Ready(1)
+                    // via `poll_send`, then immediately drain the freed ring space
+                    // for the rest of this batch instead of returning 1 and paying
+                    // another coop budget tick per packet.
+                    if ready!(self.inner.poll_send(cx, packet)).is_err() {
+                        *failed += 1;
+                    }
+                    consumed = 1;
+                    for &next in packets.get(1..).unwrap_or(&[]) {
+                        match self.inner.try_send(next) {
+                            Ok(_) => consumed += 1,
+                            Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                            Err(_) => {
+                                *failed += 1;
+                                consumed += 1;
+                            }
                         }
-                        Err(_) => {
-                            *failed += 1;
-                            budget.made_progress();
-                            Poll::Ready(1)
-                        }
-                    };
+                    }
+                    budget.made_progress();
+                    return Poll::Ready(consumed);
                 }
                 Err(_) => {
                     *failed += 1;
