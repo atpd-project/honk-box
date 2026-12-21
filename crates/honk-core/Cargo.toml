@@ -78,6 +78,8 @@ userspace = ["dep:honk-inbound", "dep:honk-endpoint", "honk-service/ssmapi"]
 server = ["userspace", "honk-inbound/server_inbounds", "honk-provider/server"]
 # Enable built-in MCP stdio service (`service/mcp` and `mcp` CLI subcommand)
 mcp = ["dep:honk-mcp"]
+# Enable built-in RFC 8555 ACME client (`instant-acme` in `honk-service`)
+with_acme = ["honk-service/with_acme"]
 # Enable real eBPF support (requires Linux kernel 6.12+)
 ebpf = ["honk-ebpf-runtime/ebpf", "dep:honk-nfqueue", "honk-router/ebpf"]
 # Enable Clash API runtime hooks (HTTP/WS server lives in `crates/honk-clash-api`)

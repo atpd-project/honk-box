@@ -35,6 +35,7 @@ native_api = ["honk-core/native_api", "dep:honk-native-api", "honk-clash-api?/na
 native_ui = ["native_api", "honk-native-api/native_ui"]
 tailscale = ["honk-core/tailscale", "honk-native-api?/tailscale"]
 mcp = ["honk-core/mcp"]
+with_acme = ["honk-core/with_acme"]
 dns_syslog = ["core", "honk-core/dns_syslog"]
 
 [dependencies]
