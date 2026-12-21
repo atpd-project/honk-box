@@ -320,7 +320,7 @@ impl TunDevice {
             builder = builder
                 .wintun_file(wintun_path(options)?)
                 // 8 MiB ring matches sing-tun (`tun_windows.go:69`).
-                .ring_capacity(0x80_0000);
+                .ring_capacity(0x100_0000);
             if options.auto_route {
                 builder = builder.metric(0);
             }

@@ -78,11 +78,30 @@ impl<D: Device> Egress for PoolEgress<'_, D> {
         *first = IoSlice::new(head);
         tail.copy_from_slice(payload);
         let count = payload.len() + 1;
-        self.direct = self
-            .dev
-            .try_send_parts(parts.get(..count).unwrap_or_default(), segment)
-            .is_ok();
-        self.direct
+        let slices = parts.get(..count).unwrap_or_default();
+        if self.dev.try_send_parts(slices, segment).is_ok() {
+            return true;
+        }
+        // Queue the already-checksummed frame directly in `TxPool` so the stack
+        // does not rebuild the header and recompute the full TCP checksum.
+        let total: usize = slices.iter().map(|s| s.len()).sum();
+        let Some(mut slot) = self.pool.take_free() else {
+            self.direct = false;
+            return false;
+        };
+        if segment > 0 || total > slot.buf.len() {
+            slot.grow(total.max(MAX_FRAME));
+        }
+        let mut off = 0usize;
+        for slice in slices {
+            slot.buf[off..off + slice.len()].copy_from_slice(slice);
+            off += slice.len();
+        }
+        slot.len = off;
+        slot.segment = segment;
+        self.pool.push_filled_quiet(slot);
+        self.direct = false;
+        true
     }
 }
 

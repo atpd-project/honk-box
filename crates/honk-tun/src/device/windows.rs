@@ -25,12 +25,16 @@ impl Device for TunDevice {
         if segment != 0 {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        // Absorb transient ring-full bursts inline before flipping `PoolEgress::direct`
-        // to `false` (which triggers a second full TCP checksum + extra copy on Windows).
-        for attempt in 0..16 {
+        // Absorb transient ring-full bursts inline before queuing the already-checksummed
+        // frame in `TxPool` (mirrors `poll_send_batch` backoff).
+        for attempt in 0..36 {
             match self.inner.try_send_vectored(parts) {
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock && attempt < 15 => {
-                    std::hint::spin_loop();
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock && attempt < 35 => {
+                    if attempt < 32 {
+                        std::hint::spin_loop();
+                    } else {
+                        std::thread::yield_now();
+                    }
                 }
                 res => return res,
             }
