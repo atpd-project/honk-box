@@ -13,7 +13,7 @@ doctest = false
 
 [features]
 testing = []
-fuzzing = ["tokio/test_util"]
+fuzzing = ["tokio/test-util"]
 sharded = ["dep:bytes", "dep:parking_lot", "dep:thiserror"]
 
 [dependencies]
