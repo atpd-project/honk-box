@@ -6,6 +6,10 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[package.metadata.upstream]
+spec = "RFC 1928 / RFC 1929 (SOCKS4/4a/5)"
+
+
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true

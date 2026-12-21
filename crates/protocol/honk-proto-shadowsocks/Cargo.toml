@@ -6,6 +6,10 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[package.metadata.upstream]
+spec = "SIP002 / SIP003 / SIP022 (SS-2022)"
+
+
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true

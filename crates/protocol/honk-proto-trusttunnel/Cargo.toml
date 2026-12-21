@@ -7,6 +7,11 @@ repository.workspace = true
 authors.workspace = true
 description = "TrustTunnel protocol codec, Basic/client_random authentication, and HTTP/2 session helpers"
 
+[package.metadata.upstream]
+repo = "TrustTunnel/TrustTunnel"
+version = "v1.3.1"
+
+
 [dependencies]
 honk-adapter.workspace = true
 aes.workspace = true

@@ -6,6 +6,10 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[package.metadata.upstream]
+spec = "NaiveProxy (Variant 1 padding)"
+
+
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true

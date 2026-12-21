@@ -6,6 +6,10 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[package.metadata.upstream]
+spec = "TUIC v5"
+
+
 [dependencies]
 honk-transport.workspace = true
 anyhow.workspace = true
