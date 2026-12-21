@@ -7,7 +7,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use honk_adapter::{AsyncReadWrite, MultiTargetTransport, PacketRejection, PacketTransport};
 use honk_config::node::Node;
-use honk_transport::{FramePoison, ProxyStream, addr, stream::write_request};
+use honk_transport::{
+    FramePoison, ProxyStream, addr,
+    stream::{DeferredPrefixStream, write_request},
+};
 use sha2::{Digest, Sha224};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 
@@ -73,7 +76,7 @@ pub async fn send_tcp_request(
         let wrapped = honk_transport::flow_observation::request_write(std::pin::pin!(wrap)).await?;
         stream = Box::new(wrapped);
     } else {
-        write_request(&mut stream, header).await?;
+        stream = Box::new(DeferredPrefixStream::new(stream, header.to_vec()));
     }
     Ok(ProxyStream {
         stream,
