@@ -32,6 +32,7 @@ const SEND_BUF_CAP: usize = RELAY_BATCH + 16_384;
 const RECV_BUF_CAP: usize = RELAY_BATCH + 16_384;
 const RECV_BATCH_READ_LIMIT: usize = RELAY_BATCH + 16 * (2 + 2 * 16);
 /// Minimum decrypted chunk size to keep polling for additional ready chunks in one read.
+const BULK_COALESCE_MIN: usize = 16_000;
 /// Maximum plaintext bytes sealed per `TxPipeline` batch (covers 144 KiB
 /// `RELAY_BUF_SIZE` writes without splitting into a tiny tail chunk).
 const TX_PIPELINE_MAX_PLAIN: usize = 192 * 1024;
@@ -469,8 +470,9 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                     }
                     continue;
                 }
-                let _ = room;
-                break;
+                if out_len < BULK_COALESCE_MIN || room < min_full_chunk {
+                    break;
+                }
             }
             if rest > 0 {
                 this.ensure_recv_buf(rest);
