@@ -10,8 +10,10 @@ use async_trait::async_trait;
 use honk_adapter::{CertificateProvider, StartStage};
 use honk_config::experimental::CertificateProviderConfig;
 use parking_lot::{Mutex, RwLock};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
-use tracing::debug;
+use tracing::{debug, warn};
 
 /// Loaded PEM certificate chain and private key pair.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +59,86 @@ impl LocalCertificateProvider {
 
     pub fn clear_http01_challenge(&self, token: &str) {
         self.http01_challenges.write().remove(token);
+    }
+
+    /// Atomically persist certificate and private key PEM files (`0600` for the key on Unix).
+    pub fn write_pem_atomic(
+        cert_path: &std::path::Path,
+        key_path: &std::path::Path,
+        cert_pem: &[u8],
+        key_pem: &[u8],
+    ) -> anyhow::Result<()> {
+        for (path, data, is_key) in [(cert_path, cert_pem, false), (key_path, key_pem, true)] {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            let tmp = path.with_extension("tmp");
+            std::fs::write(&tmp, data)?;
+            #[cfg(unix)]
+            if is_key {
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+            }
+            #[cfg(not(unix))]
+            let _ = is_key;
+            std::fs::rename(&tmp, path)?;
+        }
+        Ok(())
+    }
+
+    /// Spawn a minimal HTTP-01 challenge responder serving `/.well-known/acme-challenge/<token>`.
+    pub async fn spawn_http01_server(
+        port: u16,
+        challenges: Arc<RwLock<HashMap<String, String>>>,
+    ) -> anyhow::Result<JoinHandle<()>> {
+        let listener = TcpListener::bind(("0.0.0.0", port)).await?;
+        Ok(tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let challenges = Arc::clone(&challenges);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        return;
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let Some(first_line) = req.lines().next() else {
+                        return;
+                    };
+                    let mut parts = first_line.split_whitespace();
+                    let (Some(method), Some(path)) = (parts.next(), parts.next()) else {
+                        return;
+                    };
+                    const PREFIX: &str = "/.well-known/acme-challenge/";
+                    if method == "GET"
+                        && let Some(token) = path.strip_prefix(PREFIX)
+                        && !token.is_empty()
+                        && token.len() <= 128
+                        && token
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                        && let Some(key_auth) = challenges.read().get(token).cloned()
+                    {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            key_auth.len(),
+                            key_auth
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        return;
+                    }
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        }))
     }
 
     pub fn reload(&self) -> anyhow::Result<()> {
@@ -219,6 +301,14 @@ impl CertificateProvider for LocalCertificateProvider {
             }
             StartStage::Start => {
                 self.reload()?;
+                if self.pair.read().is_none()
+                    && matches!(self.config, CertificateProviderConfig::Acme { .. })
+                {
+                    warn!(
+                        provider = %self.tag(),
+                        "ACME PEM files not found; built-in RFC 8555 issuance requires `with_acme` (instant-acme)"
+                    );
+                }
                 if let Some((cert_p, key_p)) = self.resolved_paths() {
                     let pair = Arc::clone(&self.pair);
                     let last_mtime = Arc::clone(&self.last_mtime);

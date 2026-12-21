@@ -320,6 +320,80 @@ fn default_resolved_tag() -> String {
     "resolved".to_owned()
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// ACME External Account Binding (EAB) credentials (e.g. ZeroSSL).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcmeExternalAccountConfig {
+    pub key_id: String,
+    pub mac_key: String,
+}
+
+impl std::fmt::Debug for AcmeExternalAccountConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AcmeExternalAccountConfig")
+            .field("key_id", &self.key_id)
+            .field("mac_key", &"<redacted>")
+            .finish()
+    }
+}
+
+/// ACME DNS-01 challenge provider configuration (matches sing-box `dns01_challenge`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "provider", rename_all = "snake_case")]
+pub enum AcmeDns01ChallengeConfig {
+    Cloudflare {
+        api_token: String,
+    },
+    Alidns {
+        access_key_id: String,
+        access_key_secret: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        region_id: Option<String>,
+    },
+    Acmedns {
+        username: String,
+        password: String,
+        subdomain: String,
+        server_url: String,
+    },
+}
+
+impl std::fmt::Debug for AcmeDns01ChallengeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cloudflare { .. } => f
+                .debug_struct("Cloudflare")
+                .field("api_token", &"<redacted>")
+                .finish(),
+            Self::Alidns {
+                access_key_id,
+                region_id,
+                ..
+            } => f
+                .debug_struct("Alidns")
+                .field("access_key_id", access_key_id)
+                .field("access_key_secret", &"<redacted>")
+                .field("region_id", region_id)
+                .finish(),
+            Self::Acmedns {
+                username,
+                subdomain,
+                server_url,
+                ..
+            } => f
+                .debug_struct("Acmedns")
+                .field("username", username)
+                .field("password", &"<redacted>")
+                .field("subdomain", subdomain)
+                .field("server_url", server_url)
+                .finish(),
+        }
+    }
+}
+
 /// Top-level `"certificate_providers": [...]` entry (`acme` / `origin_ca`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -339,6 +413,18 @@ pub enum CertificateProviderConfig {
         certificate_path: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key_path: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        disable_http_challenge: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        disable_tls_alpn_challenge: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alternative_http_port: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alternative_tls_port: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        external_account: Option<AcmeExternalAccountConfig>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dns01_challenge: Option<AcmeDns01ChallengeConfig>,
     },
     /// Origin CA / local PEM certificate provider.
     OriginCa {

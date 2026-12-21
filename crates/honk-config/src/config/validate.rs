@@ -918,6 +918,10 @@ impl Config {
                     domain,
                     certificate_path,
                     key_path,
+                    alternative_http_port,
+                    alternative_tls_port,
+                    external_account,
+                    dns01_challenge,
                     ..
                 } => {
                     let has_files = certificate_path
@@ -933,6 +937,74 @@ impl Config {
                             "invalid-config-value",
                             "acme certificate_provider requires domain or certificate_path+key_path",
                         ));
+                    }
+                    if *alternative_http_port == Some(0) {
+                        return Err(config_validation_error(
+                            source,
+                            SettingPath::new("certificate_providers")
+                                .index(index + 1)
+                                .field("alternative_http_port"),
+                            "invalid-config-value",
+                            "alternative_http_port must be greater than 0",
+                        ));
+                    }
+                    if *alternative_tls_port == Some(0) {
+                        return Err(config_validation_error(
+                            source,
+                            SettingPath::new("certificate_providers")
+                                .index(index + 1)
+                                .field("alternative_tls_port"),
+                            "invalid-config-value",
+                            "alternative_tls_port must be greater than 0",
+                        ));
+                    }
+                    if let Some(eab) = external_account
+                        && (eab.key_id.trim().is_empty() || eab.mac_key.trim().is_empty())
+                    {
+                        return Err(config_validation_error(
+                            source,
+                            SettingPath::new("certificate_providers")
+                                .index(index + 1)
+                                .field("external_account"),
+                            "invalid-config-value",
+                            "external_account requires non-empty key_id and mac_key",
+                        ));
+                    }
+                    if let Some(dns01) = dns01_challenge {
+                        let ok = match dns01 {
+                            crate::experimental::AcmeDns01ChallengeConfig::Cloudflare {
+                                api_token,
+                            } => !api_token.trim().is_empty(),
+                            crate::experimental::AcmeDns01ChallengeConfig::Alidns {
+                                access_key_id,
+                                access_key_secret,
+                                ..
+                            } => {
+                                !access_key_id.trim().is_empty()
+                                    && !access_key_secret.trim().is_empty()
+                            }
+                            crate::experimental::AcmeDns01ChallengeConfig::Acmedns {
+                                username,
+                                password,
+                                subdomain,
+                                server_url,
+                            } => {
+                                !username.trim().is_empty()
+                                    && !password.trim().is_empty()
+                                    && !subdomain.trim().is_empty()
+                                    && !server_url.trim().is_empty()
+                            }
+                        };
+                        if !ok {
+                            return Err(config_validation_error(
+                                source,
+                                SettingPath::new("certificate_providers")
+                                    .index(index + 1)
+                                    .field("dns01_challenge"),
+                                "invalid-config-value",
+                                "dns01_challenge credentials must not be empty",
+                            ));
+                        }
                     }
                 }
             }
