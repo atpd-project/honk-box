@@ -230,7 +230,7 @@ impl<T: SsTransport> SsStream<T> {
     }
 
     fn ensure_recv_buf(&mut self, min_len: usize) {
-        const RECV_BUF_INIT: usize = 8 * 1024;
+        const RECV_BUF_INIT: usize = 32 * 1024;
         let target = min_len.max(RECV_BUF_INIT);
         if self.recv_buf.len() < target {
             let grow = target.next_power_of_two().min(RECV_BUF_CAP).max(min_len);
