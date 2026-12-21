@@ -770,6 +770,9 @@ pub async fn client_config(
             mtud.upper_bound(mtu);
             transport.mtu_discovery_config(Some(mtud));
         }
+    } else {
+        // Match quic-go / endpoint.rs PPPoE-safe default instead of Quinn's 1200 B.
+        transport.initial_mtu(1252);
     }
     if options.disable_mtu_discovery {
         transport.mtu_discovery_config(None);
