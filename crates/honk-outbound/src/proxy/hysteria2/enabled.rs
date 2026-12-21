@@ -369,9 +369,10 @@ impl AsyncRead for Hy2TcpStream {
                         return Poll::Ready(Ok(()));
                     }
                     self.response.clear();
-                    // Fall straight through to `self.inner.poll_read` without
-                    // triggering a spurious `ReadDefer` yield after the tiny header tail.
-                    return AsyncRead::poll_read(Pin::new(&mut self.inner), cx, output);
+                    // Fall straight through to `self.inner.poll_read`, but never return
+                    // Pending/Err after already writing bytes into `output`.
+                    let _ = AsyncRead::poll_read(Pin::new(&mut self.inner), cx, output);
+                    return Poll::Ready(Ok(()));
                 }
                 self.response.clear();
                 #[cfg(windows)]
