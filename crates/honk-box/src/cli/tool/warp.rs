@@ -9,8 +9,12 @@ use boring::pkey::PKey;
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 
+use std::time::Duration;
+
 const CF_WARP_API_BASE: &str = "https://api.cloudflareclient.com/v0a2158";
+const CF_WARP_ENROLL_API_BASE: &str = "https://api.cloudflareclient.com/v0a4616";
 const DEFAULT_WARP_ENDPOINT: &str = "162.159.198.1:443";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Args)]
 pub struct WarpArgs {
@@ -54,6 +58,11 @@ struct RegisterRequest<'a> {
     locale: &'a str,
     #[serde(rename = "type")]
     device_type: &'a str,
+}
+
+#[derive(Deserialize)]
+struct EnrollResponse {
+    config: Option<WarpConfigBody>,
 }
 
 #[derive(Deserialize)]
@@ -112,9 +121,8 @@ fn generate_ecdsa_p256_keypair() -> anyhow::Result<(String, String)> {
 
 async fn register(opts: RegisterArgs) -> anyhow::Result<()> {
     let (private_key, public_key) = generate_ecdsa_p256_keypair()?;
-    let client = reqwest::Client::builder()
-        .user_agent("okhttp/3.12.1")
-        .build()?;
+    let client = honk_provider::marked_http::Client::new()
+        .context("failed to initialize HTTPS client for WARP registration")?;
 
     let payload = RegisterRequest {
         key: &public_key,
@@ -128,54 +136,109 @@ async fn register(opts: RegisterArgs) -> anyhow::Result<()> {
         locale: "en_US",
         device_type: "Android",
     };
+    let payload_bytes = serde_json::to_vec(&payload)?;
 
-    let mut req = client
-        .post(format!("{CF_WARP_API_BASE}/reg"))
-        .header("CF-Client-Version", "a-6.11-2223")
-        .json(&payload);
+    let mut reg_headers = vec![
+        ("User-Agent", "okhttp/3.12.1"),
+        ("CF-Client-Version", "a-6.11-2223"),
+        ("Content-Type", "application/json"),
+    ];
     if let Some(jwt) = opts.jwt.as_deref() {
-        req = req.header("Cf-Access-Jwt-Assertion", jwt);
+        reg_headers.push(("Cf-Access-Jwt-Assertion", jwt));
     }
 
-    let resp = req
-        .send()
+    let (status, body) = client
+        .request_json(
+            "POST",
+            &format!("{CF_WARP_API_BASE}/reg"),
+            &reg_headers,
+            &payload_bytes,
+            REQUEST_TIMEOUT,
+        )
         .await
         .context("Cloudflare WARP registration request failed")?;
-    let status = resp.status();
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(anyhow!("WARP registration failed ({status}): {body}"));
+    if !(200..300).contains(&status) {
+        let text = String::from_utf8_lossy(&body);
+        return Err(anyhow!("WARP registration failed (HTTP {status}): {text}"));
     }
-    let reg: RegisterResponse = resp
-        .json()
-        .await
-        .context("failed to decode WARP registration response")?;
+    let reg: RegisterResponse =
+        serde_json::from_slice(&body).context("failed to decode WARP registration response")?;
 
     if let Some(license) = opts.license.as_deref() {
-        let lic_resp = client
-            .put(format!("{CF_WARP_API_BASE}/reg/{}/account", reg.id))
-            .header("CF-Client-Version", "a-6.11-2223")
-            .bearer_auth(&reg.token)
-            .json(&serde_json::json!({ "license": license }))
-            .send()
+        let auth_header = format!("Bearer {}", reg.token);
+        let lic_body = serde_json::to_vec(&serde_json::json!({ "license": license }))?;
+        let (lic_status, lic_resp_body) = client
+            .request_json(
+                "PUT",
+                &format!("{CF_WARP_API_BASE}/reg/{}/account", reg.id),
+                &[
+                    ("User-Agent", "okhttp/3.12.1"),
+                    ("CF-Client-Version", "a-6.11-2223"),
+                    ("Content-Type", "application/json"),
+                    ("Authorization", &auth_header),
+                ],
+                &lic_body,
+                REQUEST_TIMEOUT,
+            )
             .await
             .context("WARP+ license binding request failed")?;
-        if !lic_resp.status().is_success() {
-            let status = lic_resp.status();
-            let body = lic_resp.text().await.unwrap_or_default();
-            return Err(anyhow!("WARP+ license binding failed ({status}): {body}"));
+        if !(200..300).contains(&lic_status) {
+            let text = String::from_utf8_lossy(&lic_resp_body);
+            return Err(anyhow!(
+                "WARP+ license binding failed (HTTP {lic_status}): {text}"
+            ));
         }
     }
 
-    let peer_public_key = reg
-        .config
+    // Enroll the device for MASQUE (ECDSA P-256) so Cloudflare returns a SPKI
+    // peer public key instead of a 32-byte WireGuard key.
+    let auth_header = format!("Bearer {}", reg.token);
+    let enroll_body = serde_json::to_vec(&serde_json::json!({
+        "key": public_key,
+        "tunnel_type": "masque",
+        "key_type": "secp256r1",
+    }))?;
+    let (enroll_status, enroll_resp_body) = client
+        .request_json(
+            "PATCH",
+            &format!("{CF_WARP_ENROLL_API_BASE}/reg/{}", reg.id),
+            &[
+                ("User-Agent", "WARP for Android"),
+                ("CF-Client-Version", "a-6.81-4616"),
+                ("Content-Type", "application/json; charset=UTF-8"),
+                ("Authorization", &auth_header),
+            ],
+            &enroll_body,
+            REQUEST_TIMEOUT,
+        )
+        .await
+        .context("WARP MASQUE enroll request failed")?;
+    if !(200..300).contains(&enroll_status) {
+        let text = String::from_utf8_lossy(&enroll_resp_body);
+        return Err(anyhow!(
+            "WARP MASQUE enroll failed (HTTP {enroll_status}): {text}"
+        ));
+    }
+    let enrolled: EnrollResponse = serde_json::from_slice(&enroll_resp_body)
+        .context("failed to decode WARP MASQUE enroll response")?;
+    let config = enrolled.config.unwrap_or(reg.config);
+
+    let peer_public_key = config
         .peers
         .first()
         .map(|p| p.public_key.clone())
         .unwrap_or_default();
+    let decoded_peer = general_purpose::STANDARD
+        .decode(peer_public_key.trim())
+        .context("WARP MASQUE peer_public_key is not valid base64")?;
+    if decoded_peer.len() == 32 {
+        return Err(anyhow!(
+            "WARP enroll returned a 32-byte WireGuard key instead of a MASQUE SPKI key"
+        ));
+    }
     let local_address = vec![
-        format!("{}/32", reg.config.interface.addresses.v4),
-        format!("{}/128", reg.config.interface.addresses.v6),
+        format!("{}/32", config.interface.addresses.v4),
+        format!("{}/128", config.interface.addresses.v6),
     ];
 
     let output = WarpOutput {

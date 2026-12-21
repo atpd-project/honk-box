@@ -219,6 +219,81 @@ impl Client {
             .map_err(Into::into)
     }
 
+    /// Execute one JSON request (`POST`/`PATCH`/`PUT`) over the same BoringSSL
+    /// TLS and environment-proxy stack as [`Self::get`], returning `(status, body)`.
+    pub async fn request_json(
+        &self,
+        method: &str,
+        url_str: &str,
+        extra_headers: &[(&str, &str)],
+        body: &[u8],
+        timeout: Duration,
+    ) -> anyhow::Result<(u16, Vec<u8>)> {
+        let url = url::Url::parse(url_str)?;
+        let mut header_map = http::HeaderMap::new();
+        for &(k, v) in extra_headers {
+            let name = http::header::HeaderName::from_bytes(k.as_bytes())?;
+            let value = http::header::HeaderValue::from_str(v)?;
+            header_map.insert(name, value);
+        }
+        let Prepared {
+            stream,
+            url,
+            target,
+            mut headers,
+        } = self.prepare(&url, &header_map, timeout).await?;
+        let host = url
+            .host_str()
+            .ok_or_else(|| anyhow::anyhow!("HTTP URL has no host"))?;
+        let host = match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        };
+        for (name, value) in [
+            (HOST, host.as_str()),
+            (CONNECTION, "close"),
+            (ACCEPT_ENCODING, "identity"),
+        ] {
+            if !headers.contains_key(&name) {
+                headers.insert(name, http::header::HeaderValue::from_str(value)?);
+            }
+        }
+        let method = http::Method::from_bytes(method.as_bytes())?;
+        let mut req = http::Request::builder()
+            .method(method)
+            .uri(target)
+            .version(http::Version::HTTP_11);
+        *req.headers_mut().expect("fresh request builder") = headers;
+        let payload = String::from_utf8(body.to_vec())
+            .map_err(|_| anyhow::anyhow!("JSON request body must be valid UTF-8"))?;
+        let request = req.body(payload)?;
+        let (mut sender, connection) =
+            hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+        let driver = Driver(tokio::spawn(async move {
+            let _ = connection.await;
+        }));
+        let response = timeout_at(Instant::now() + timeout, sender.send_request(request))
+            .await
+            .map_err(|_| Error::timeout())??;
+        let status = response.status().as_u16();
+        let mut resp_body = ResponseBody {
+            body: response.into_body(),
+            driver,
+        };
+        let mut out = Vec::new();
+        while let Some(chunk) = timeout_at(Instant::now() + timeout, resp_body.chunk())
+            .await
+            .map_err(|_| Error::timeout())??
+        {
+            anyhow::ensure!(
+                out.len() + chunk.len() <= 1024 * 1024,
+                "JSON response too large"
+            );
+            out.extend_from_slice(&chunk);
+        }
+        Ok((status, out))
+    }
+
     /// Prepare the direct GET, including environment proxy CONNECT and TLS.
     pub async fn prepare(
         &self,
