@@ -649,12 +649,12 @@ mod tests {
         // /126 leaves 1 client host (::2); second alloc fails on v6 and must free v4.
         let lease1 = pool.allocate(None).expect("first dual-stack lease");
         assert!(pool.allocate(None).is_err(), "v6 pool exhausted");
+        // Only server (.1, ::1) and lease1 (.2, ::2) may stay in_use; failed v4 must be rolled back.
+        assert_eq!(pool.state.lock().in_use.len(), 4);
         drop(lease1);
+        assert_eq!(pool.state.lock().in_use.len(), 2);
         let lease2 = pool.allocate(None).expect("v4 and v6 both reusable");
-        assert_eq!(
-            lease2.addresses()[0].0,
-            IpAddr::V4(Ipv4Addr::new(172, 16, 0, 2))
-        );
+        assert_eq!(lease2.addresses().len(), 2);
     }
 
     #[test]
