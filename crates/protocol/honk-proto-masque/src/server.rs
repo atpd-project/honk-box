@@ -19,10 +19,20 @@ use crate::wire::{
 };
 
 /// Parsed IPv4 or IPv6 CIDR prefix using only stdlib integer math.
+/// Preserves the originally written `host` address (matching `sing-box`
+/// host/prefix semantics for `address` and `users.address`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IpPrefix {
-    V4 { network: u32, prefix_len: u8 },
-    V6 { network: u128, prefix_len: u8 },
+    V4 {
+        host: u32,
+        network: u32,
+        prefix_len: u8,
+    },
+    V6 {
+        host: u128,
+        network: u128,
+        prefix_len: u8,
+    },
 }
 
 impl IpPrefix {
@@ -39,24 +49,28 @@ impl IpPrefix {
             .map_err(|_| format!("invalid prefix length in '{raw}'"))?;
         match ip {
             IpAddr::V4(v4) if prefix_len <= 32 => {
+                let host = u32::from(v4);
                 let mask = if prefix_len == 0 {
                     0
                 } else {
                     !0u32 << (32 - prefix_len)
                 };
                 Ok(Self::V4 {
-                    network: u32::from(v4) & mask,
+                    host,
+                    network: host & mask,
                     prefix_len,
                 })
             }
             IpAddr::V6(v6) if prefix_len <= 128 => {
+                let host = u128::from(v6);
                 let mask = if prefix_len == 0 {
                     0
                 } else {
                     !0u128 << (128 - prefix_len)
                 };
                 Ok(Self::V6 {
-                    network: u128::from(v6) & mask,
+                    host,
+                    network: host & mask,
                     prefix_len,
                 })
             }
@@ -66,8 +80,8 @@ impl IpPrefix {
 
     pub fn addr(&self) -> IpAddr {
         match *self {
-            Self::V4 { network, .. } => IpAddr::V4(Ipv4Addr::from(network)),
-            Self::V6 { network, .. } => IpAddr::V6(Ipv6Addr::from(network)),
+            Self::V4 { host, .. } => IpAddr::V4(Ipv4Addr::from(host)),
+            Self::V6 { host, .. } => IpAddr::V6(Ipv6Addr::from(host)),
         }
     }
 
@@ -82,6 +96,7 @@ impl IpPrefix {
             Self::V4 {
                 network,
                 prefix_len,
+                ..
             } => {
                 let host_bits = 32 - prefix_len;
                 let end = if host_bits == 32 {
@@ -98,6 +113,7 @@ impl IpPrefix {
             Self::V6 {
                 network,
                 prefix_len,
+                ..
             } => {
                 let host_bits = 128 - prefix_len;
                 let end = if host_bits == 128 {
@@ -117,24 +133,26 @@ impl IpPrefix {
     fn server_host_ip(&self) -> IpAddr {
         match *self {
             Self::V4 {
+                host,
                 network,
                 prefix_len,
             } => {
-                let ip = if prefix_len <= 30 {
-                    network + 1
+                let ip = if host != network || prefix_len > 30 {
+                    host
                 } else {
-                    network
+                    network + 1
                 };
                 IpAddr::V4(Ipv4Addr::from(ip))
             }
             Self::V6 {
+                host,
                 network,
                 prefix_len,
             } => {
-                let ip = if prefix_len <= 126 {
-                    network + 1
+                let ip = if host != network || prefix_len > 126 {
+                    host
                 } else {
-                    network
+                    network + 1
                 };
                 IpAddr::V6(Ipv6Addr::from(ip))
             }
@@ -169,6 +187,7 @@ impl IpPrefix {
             Self::V4 {
                 network,
                 prefix_len,
+                ..
             } => {
                 let host_bits = 32 - prefix_len;
                 if host_bits <= 1 {
@@ -178,13 +197,14 @@ impl IpPrefix {
                 if offset >= max {
                     return None;
                 }
-                // Offset 0 is reserved for the server itself; clients start at network + 2.
+                // `in_use` reserves the server's chosen host IP; iterate all usable hosts.
                 let host = network.checked_add(u32::try_from(offset + 1).ok()?)?;
                 Some(IpAddr::V4(Ipv4Addr::from(host)))
             }
             Self::V6 {
                 network,
                 prefix_len,
+                ..
             } => {
                 let host_bits = 128 - prefix_len;
                 if host_bits <= 1 {
@@ -635,5 +655,33 @@ mod tests {
             lease2.addresses()[0].0,
             IpAddr::V4(Ipv4Addr::new(172, 16, 0, 2))
         );
+    }
+
+    #[test]
+    fn preserves_host_bits_for_server_and_pinned_user_addresses() {
+        let mut cfg = base_cfg();
+        cfg.address = vec!["172.16.0.5/24".to_owned()];
+        cfg.users = vec![MasqueUserConfig {
+            username: "bob".to_owned(),
+            password: "pw".to_owned(),
+            address: vec!["172.16.0.2/24".to_owned()],
+        }];
+        let pool = MasqueServerPool::from_config(&cfg).unwrap();
+        assert_eq!(
+            pool.server_ips(),
+            &[IpAddr::V4(Ipv4Addr::new(172, 16, 0, 5))]
+        );
+        let pinned = pool.allocate(Some("bob")).unwrap();
+        assert_eq!(
+            pinned.addresses(),
+            &[(IpAddr::V4(Ipv4Addr::new(172, 16, 0, 2)), 24)]
+        );
+        // Dynamic allocation must never hand out server's .5 or bob's .2.
+        for _ in 0..8 {
+            let dyn_lease = pool.allocate(None).unwrap();
+            let ip = dyn_lease.addresses()[0].0;
+            assert_ne!(ip, IpAddr::V4(Ipv4Addr::new(172, 16, 0, 5)));
+            assert_ne!(ip, IpAddr::V4(Ipv4Addr::new(172, 16, 0, 2)));
+        }
     }
 }
