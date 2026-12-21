@@ -52,6 +52,8 @@ TROJAN_PORT = 14437
 VMESS_PORT = 14438
 ANYTLS_PORT = 14439
 TUIC_PORT = 14440
+NAIVE_PORT = 14441
+TRUSTTUNNEL_PORT = 14442
 SB_UPSTREAM_OFFSET = 1000
 SHOES_UPSTREAM_OFFSET = 2000
 VLESS_UUID = "00000000-0000-4000-8000-000000000001"
@@ -66,6 +68,7 @@ TROJAN_PASSWORD = "honk-bench-trojan-password"
 SHOES_SUPPORTED = {"vless-tls", "vless-vision", "ss-aead", "snell-v6", "hy2"}
 MEOW_SUPPORTED = {"direct", "vless-tls", "vless-vision", "ss-aead", "ss-2022", "snell-v6", "hy2", "trojan", "vmess", "anytls"}
 CONCORD_SUPPORTED = {"direct", "vless-tls", "vless-vision", "ss-aead", "ss-2022", "snell-v6", "hy2", "trojan"}
+HONK_ONLY = {"naive", "trusttunnel-h2", "trusttunnel-h3"}
 
 NUM_EXACT_RULES = 550
 NUM_SUFFIX_RULES = 550
@@ -613,6 +616,31 @@ http {{
                         "key_path": str(key),
                     },
                 },
+                {
+                    "tag": "in_naive",
+                    "type": "naive",
+                    "listen": f"{UPSTREAM_IP}:{NAIVE_PORT}",
+                    "users": [{"name": "alice", "credential": TROJAN_PASSWORD}],
+                    "tls": {
+                        "enabled": True,
+                        "certificate_path": str(cert),
+                        "key_path": str(key),
+                        "alpn": ["h2"],
+                    },
+                },
+                {
+                    "tag": "in_trusttunnel",
+                    "type": "trusttunnel",
+                    "listen": f"{UPSTREAM_IP}:{TRUSTTUNNEL_PORT}",
+                    "users": [{"name": "alice", "credential": TROJAN_PASSWORD}],
+                    "http3": True,
+                    "tls": {
+                        "enabled": True,
+                        "certificate_path": str(cert),
+                        "key_path": str(key),
+                        "alpn": ["h2"],
+                    },
+                },
             ],
             "route": {"final": "direct"},
         }, indent=2))
@@ -971,6 +999,41 @@ def write_honk_config(
             "uuid": VLESS_UUID,
             "password": TROJAN_PASSWORD,
             "congestion_control": "bbr",
+            "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True, "alpn": ["h3"]},
+        })
+        target_group = "proxy"
+    elif outbound_mode == "naive":
+        outbounds.append({
+            "type": "naive",
+            "tag": "naive_node",
+            "server": UPSTREAM_IP,
+            "server_port": NAIVE_PORT + port_offset,
+            "username": "alice",
+            "password": TROJAN_PASSWORD,
+            "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
+        })
+        target_group = "proxy"
+    elif outbound_mode == "trusttunnel-h2":
+        outbounds.append({
+            "type": "trusttunnel",
+            "tag": "trusttunnel_h2_node",
+            "server": UPSTREAM_IP,
+            "server_port": TRUSTTUNNEL_PORT + port_offset,
+            "username": "alice",
+            "password": TROJAN_PASSWORD,
+            "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True, "alpn": ["h2"]},
+        })
+        target_group = "proxy"
+    elif outbound_mode == "trusttunnel-h3":
+        outbounds.append({
+            "type": "trusttunnel",
+            "tag": "trusttunnel_h3_node",
+            "server": UPSTREAM_IP,
+            "server_port": TRUSTTUNNEL_PORT + port_offset,
+            "username": "alice",
+            "password": TROJAN_PASSWORD,
+            "quic": True,
+            "congestion_controller": "bbr",
             "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True, "alpn": ["h3"]},
         })
         target_group = "proxy"
@@ -2546,6 +2609,9 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
         ("VMess", "honk_vmess", "singbox_ebpf_vmess", "singbox_tun_go_vmess", "meow_tproxy_vmess", "meow_tun_system_vmess", "concord_tproxy_vmess", "concord_tun_system_vmess"),
         ("AnyTLS", "honk_anytls", "singbox_ebpf_anytls", "singbox_tun_go_anytls", "meow_tproxy_anytls", "meow_tun_system_anytls", "concord_tproxy_anytls", "concord_tun_system_anytls"),
         ("TUIC", "honk_tuic", "singbox_ebpf_tuic", "singbox_tun_go_tuic", "meow_tproxy_tuic", "meow_tun_system_tuic", "concord_tproxy_tuic", "concord_tun_system_tuic"),
+        ("Naive", "honk_naive", "-", "-", "-", "-", "-", "-"),
+        ("TrustTunnel H2", "honk_trusttunnel_h2", "-", "-", "-", "-", "-", "-"),
+        ("TrustTunnel H3", "honk_trusttunnel_h3", "-", "-", "-", "-", "-", "-"),
     ]
     def _cell(k: str) -> str:
         r = by_name.get(k)
@@ -2933,8 +2999,8 @@ def parse_protocols(raw: str) -> set[str] | None:
     tokens = [t.strip().lower().replace("_", "-") for t in raw.replace(",", " ").split() if t.strip()]
     if not tokens or tokens == ["all"]:
         return None
-    valid = {"direct", "vless-tls", "vless-vision", "ss-aead", "ss-2022", "snell-v6", "hy2", "trojan", "vmess", "anytls", "tuic"}
-    aliases = {"hysteria2": "hy2", "ss": "ss-aead", "snell": "snell-v6", "trojan-tls": "trojan", "tuic-v5": "tuic"}
+    valid = {"direct", "vless-tls", "vless-vision", "ss-aead", "ss-2022", "snell-v6", "hy2", "trojan", "vmess", "anytls", "tuic", "naive", "trusttunnel-h2", "trusttunnel-h3"}
+    aliases = {"hysteria2": "hy2", "ss": "ss-aead", "snell": "snell-v6", "trojan-tls": "trojan", "tuic-v5": "tuic", "trusttunnel": "trusttunnel-h2"}
     selected: set[str] = set()
     unknown: list[str] = []
     for tok in tokens:
@@ -3024,6 +3090,9 @@ def main() -> int:
             ("vmess", "vmess"),
             ("anytls", "anytls"),
             ("tuic", "tuic"),
+            ("naive", "naive"),
+            ("trusttunnel_h2", "trusttunnel-h2"),
+            ("trusttunnel_h3", "trusttunnel-h3"),
         ]:
             if selected_protocols is not None and mode_key not in selected_protocols:
                 continue
@@ -3032,7 +3101,7 @@ def main() -> int:
             plan.append((f"honk_{mode_slug}", "honk", "ebpf", mode_key, False))
             if args.compare_shoes and mode_key in SHOES_SUPPORTED:
                 plan.append((f"honk_shoes_{mode_slug}", "honk", "ebpf", mode_key, False))
-            if not args.server_compare_only:
+            if not args.server_compare_only and mode_key not in HONK_ONLY:
                 plan.extend([
                     (f"singbox_ebpf_{mode_slug}", "sing-box", "ebpf_socket_assign", mode_key, False),
                     (f"singbox_tun_go_{mode_slug}", "sing-box", "default_go", mode_key, False),
