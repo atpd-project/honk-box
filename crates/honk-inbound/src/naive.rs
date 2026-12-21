@@ -359,8 +359,11 @@ impl AsyncWrite for H2ConnectStream {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let _ = self.send.send_data(Bytes::new(), true);
-        Poll::Ready(Ok(()))
+        match self.send.send_data(Bytes::new(), true) {
+            Ok(()) => Poll::Ready(Ok(())),
+            Err(err) if err.is_reset() => Poll::Ready(Ok(())),
+            Err(err) => Poll::Ready(Err(io::Error::other(err))),
+        }
     }
 }
 
