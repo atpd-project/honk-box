@@ -190,6 +190,18 @@ impl TxPool {
         self.lock().filled.pop_front()
     }
 
+    /// Moves up to `most` filled slots into `into` under one lock.
+    pub fn pop_filled_up_to(&self, into: &mut VecDeque<Slot>, most: usize) {
+        if most == 0 {
+            return;
+        }
+        let mut state = self.lock();
+        let take = state.filled.len().min(most);
+        if take > 0 {
+            into.extend(state.filled.drain(..take));
+        }
+    }
+
     pub fn wake_driver(&self) {
         self.driver.wake();
     }
@@ -234,6 +246,21 @@ impl TxPool {
         let mut state = self.lock();
         state.free.push(slot);
         self.wake_waiters(state);
+    }
+
+    /// Returns a batch of slots to the free list under one lock.
+    pub fn release_batch(&self, slots: impl IntoIterator<Item = Slot>) {
+        let mut state = self.lock();
+        let mut freed = false;
+        for mut slot in slots {
+            slot.len = 0;
+            slot.segment = 0;
+            state.free.push(slot);
+            freed = true;
+        }
+        if freed {
+            self.wake_waiters(state);
+        }
     }
 
     fn wake_waiters(&self, mut state: MutexGuard<'_, PoolState>) {

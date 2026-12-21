@@ -169,10 +169,9 @@ impl<D: Device> Driver<D> {
         let batch = self.dev.send_batch().clamp(1, MAX_BATCH);
         let mut released = false;
         loop {
-            while self.inflight.len() < batch
-                && let Some(slot) = self.pool.pop_filled()
-            {
-                self.inflight.push_back(slot);
+            if self.inflight.len() < batch {
+                let need = batch - self.inflight.len();
+                self.pool.pop_filled_up_to(&mut self.inflight, need);
             }
             if self.inflight.is_empty() {
                 return released;
@@ -245,9 +244,8 @@ impl<D: Device> Driver<D> {
                 .stats
                 .tx_errors
                 .fetch_add(failed as u64, Ordering::Relaxed);
-            for slot in self.inflight.drain(..sent.min(self.inflight.len())) {
-                self.pool.release(slot);
-            }
+            self.pool
+                .release_batch(self.inflight.drain(..sent.min(self.inflight.len())));
             released = true;
         }
     }
