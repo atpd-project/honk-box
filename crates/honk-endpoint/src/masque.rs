@@ -33,6 +33,7 @@ const H3_FRAME_SETTINGS: u64 = 0x04;
 const H3_SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = 0x08;
 const H3_SETTINGS_H3_DATAGRAM: u64 = 0x33;
 const CAPSULE_DATAGRAM: u64 = 0x00;
+const MAX_CAPSULE_PAYLOAD: u64 = 65_536;
 const PEER_TX_QUEUE: usize = 256;
 const MAX_MASQUE_SESSIONS: usize = 256;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -415,6 +416,18 @@ async fn handle_masque_conn(
                 write_varint(&mut dgram_prefix, quarter_stream_id);
                 write_varint(&mut dgram_prefix, 0);
 
+                // Own `recv` in a dedicated task so `tokio::select!` never cancels mid-frame.
+                let (cap_tx, mut cap_rx) = mpsc::channel::<Vec<u8>>(64);
+                let cap_task = tokio::spawn(async move {
+                    while let Ok(item) = read_capsule_packet(&mut recv).await {
+                        if let Some(ip_pkt) = item
+                            && cap_tx.send(ip_pkt).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+
                 loop {
                     tokio::select! {
                         _ = cancel_rx.changed() => {
@@ -427,19 +440,27 @@ async fn handle_masque_conn(
                             if let Some((qsid, ctx, ip_pkt)) = decode_h3_datagram(&bytes)
                                 && qsid == quarter_stream_id
                                 && ctx == 0
-                                && let Some(dst) = pool.validate_packet_for_lease(ip_pkt, allowed_srcs)
                             {
-                                let peer_dst = cfg.allow_peer_forward.then(|| {
-                                    let table = peers.lock();
-                                    table.get(&dst).cloned()
-                                }).flatten();
-                                if let Some(tx) = peer_dst {
-                                    // Bounded try_send drops excess packets rather than blocking or OOMing.
-                                    let _ = tx.try_send(ip_pkt.to_vec());
-                                } else {
-                                    bridge.netstack.deliver_inbound(ip_pkt);
-                                }
+                                forward_inbound_packet(
+                                    ip_pkt,
+                                    &cfg,
+                                    &pool,
+                                    &peers,
+                                    allowed_srcs,
+                                    &bridge.netstack,
+                                );
                             }
+                        }
+                        maybe_cap = cap_rx.recv() => {
+                            let Some(ip_pkt) = maybe_cap else { break };
+                            forward_inbound_packet(
+                                &ip_pkt,
+                                &cfg,
+                                &pool,
+                                &peers,
+                                allowed_srcs,
+                                &bridge.netstack,
+                            );
                         }
                         maybe_peer = peer_rx.recv() => {
                             let Some(l3_out) = maybe_peer else { break };
@@ -455,11 +476,77 @@ async fn handle_masque_conn(
                         }
                     }
                 }
+                cap_task.abort();
                 bridge.netstack.shutdown().await;
             }
         }
     }
     uni_task.abort();
+}
+
+fn forward_inbound_packet(
+    ip_pkt: &[u8],
+    cfg: &MasqueEndpointConfig,
+    pool: &MasqueServerPool,
+    peers: &PeerTable,
+    allowed_srcs: &[(IpAddr, u8)],
+    netstack: &honk_netstack::ShardedNetstack,
+) {
+    let Some(dst) = pool.validate_packet_for_lease(ip_pkt, allowed_srcs) else {
+        return;
+    };
+    let peer_dst = cfg
+        .allow_peer_forward
+        .then(|| {
+            let table = peers.lock();
+            table.get(&dst).cloned()
+        })
+        .flatten();
+    if let Some(tx) = peer_dst {
+        // Bounded try_send drops excess packets rather than blocking or OOMing.
+        let _ = tx.try_send(ip_pkt.to_vec());
+    } else {
+        netstack.deliver_inbound(ip_pkt);
+    }
+}
+
+async fn read_capsule_packet(recv: &mut quinn::RecvStream) -> std::io::Result<Option<Vec<u8>>> {
+    let frame_type = read_varint_stream(recv).await?;
+    let frame_len = read_varint_stream(recv).await?;
+    if frame_len > MAX_CAPSULE_PAYLOAD + 16 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "MASQUE H3 frame exceeds limit",
+        ));
+    }
+    let mut frame = vec![0u8; frame_len as usize];
+    recv.read_exact(&mut frame)
+        .await
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::UnexpectedEof, e))?;
+    if frame_type != H3_FRAME_DATA {
+        return Ok(None);
+    }
+    let mut cursor = frame.as_slice();
+    let Some(cap_type) = read_varint_slice(&mut cursor) else {
+        return Ok(None);
+    };
+    let Some(cap_len) = read_varint_slice(&mut cursor) else {
+        return Ok(None);
+    };
+    if cap_type != CAPSULE_DATAGRAM
+        || cap_len > MAX_CAPSULE_PAYLOAD
+        || cursor.len() < cap_len as usize
+    {
+        return Ok(None);
+    }
+    let mut cap = &cursor[..cap_len as usize];
+    let Some(ctx) = read_varint_slice(&mut cap) else {
+        return Ok(None);
+    };
+    if ctx != 0 || cap.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(cap.to_vec()))
 }
 
 fn read_varint_slice(buf: &mut &[u8]) -> Option<u64> {
