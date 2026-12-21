@@ -4,6 +4,9 @@ all-features = false
 [advisories]
 version = 2
 yanked = "warn"
+ignore = [
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.2.0 via crypto_box 0.9.1 / x25519-dalek 2.0.1 only affects nightly unstable_avx512 Edwards/Ristretto scalar mul; stable builds only use x-only Montgomery mul. Remove once crypto_box 0.10 stabilizes (#46)." },
+]
 
 [licenses]
 version = 2
