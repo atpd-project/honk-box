@@ -413,7 +413,10 @@ pub(super) async fn session_writer(
             } else {
                 write_batch(&mut write, &batch, &mut buf).await?;
             }
-            write.flush().await
+            if queue.is_empty() {
+                write.flush().await?;
+            }
+            Ok::<(), std::io::Error>(())
         };
         let write_result = if control_only {
             tokio::time::timeout(WRITER_IO_TIMEOUT, write_op).await

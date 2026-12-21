@@ -87,7 +87,8 @@ impl tokio::io::AsyncWrite for AnyTlsStream {
         cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        let chunk = buf.len().min(u16::MAX as usize);
+        // Align with inbound MAX_FRAME_PAYLOAD so 64 KiB writes do not spill a 1-byte frame.
+        let chunk = buf.len().min(64 * 1024 - 7);
         if chunk == 0 {
             return std::task::Poll::Ready(Ok(0));
         }
