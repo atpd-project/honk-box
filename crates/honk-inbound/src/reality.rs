@@ -134,15 +134,22 @@ pub(crate) async fn accept(
         fallback_splice(stream, &raw, &cfg.dest).await?;
         return Ok(RealityAcceptResult::FallbackHandled);
     };
+    tracing::debug!("REALITY auth passed; starting BoringSSL accept");
 
-    let acceptor = build_ephemeral_acceptor(&auth_key).map_err(io::Error::other)?;
+    let acceptor = build_ephemeral_acceptor(&auth_key).map_err(|e| {
+        tracing::debug!(error = %e, "REALITY ephemeral acceptor build failed");
+        io::Error::other(e)
+    })?;
     let tls_stream = tokio::time::timeout_at(
         handshake_deadline,
         honk_transport::tls::accept_fast_tcp_with_prefill(&acceptor, stream, raw),
     )
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "REALITY handshake timed out"))?
-    .map_err(|e| io::Error::other(format!("REALITY BoringSSL accept failed: {e}")))?;
+    .map_err(|e| {
+        tracing::debug!(error = %e, "REALITY BoringSSL accept failed");
+        io::Error::other(format!("REALITY BoringSSL accept failed: {e}"))
+    })?;
     Ok(RealityAcceptResult::Authenticated(tls_stream))
 }
 
