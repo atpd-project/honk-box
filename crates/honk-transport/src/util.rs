@@ -6,6 +6,13 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::net::TcpStream;
 
+/// Shared socket buffer constants (SSOT across `honk-transport`, `honk-inbound`, `honk-core`).
+pub const WINDOWS_TCP_RECV_BUF: usize = 512 * 1024;
+pub const QUIC_UDP_RECV_BUF: usize = 4 * 1024 * 1024;
+pub const QUIC_UDP_SEND_BUF: usize = 8 * 1024 * 1024;
+pub const CONTROL_UDP_RECV_BUF: usize = 8 * 1024 * 1024;
+pub const DNS_UDP_RECV_BUF: usize = 4 * 1024 * 1024;
+
 /// Low-level socket options shared between [`crate::dialer::OutboundDialer`] and `util`.
 #[derive(Clone, Debug, Default)]
 pub struct SocketDialOptions {
@@ -250,7 +257,7 @@ fn new_tcp_socket_with_options(
     socket.set_tcp_nodelay(true)?;
     socket.set_keepalive(true)?;
     #[cfg(target_os = "windows")]
-    let _ = socket.set_recv_buffer_size(512 * 1024);
+    let _ = socket.set_recv_buffer_size(WINDOWS_TCP_RECV_BUF);
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         use std::os::fd::AsFd as _;

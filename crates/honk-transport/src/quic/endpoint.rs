@@ -249,8 +249,8 @@ pub fn server_endpoint_with(
         if dual_stack && listen.is_ipv6() {
             let _ = sock.set_only_v6(false);
         }
-        let _ = sock.set_recv_buffer_size(4 * 1024 * 1024);
-        let _ = sock.set_send_buffer_size(8 * 1024 * 1024);
+        let _ = sock.set_recv_buffer_size(crate::util::QUIC_UDP_RECV_BUF);
+        let _ = sock.set_send_buffer_size(crate::util::QUIC_UDP_SEND_BUF);
         sock.set_nonblocking(true)?;
         sock.bind(&listen.into())?;
         build(sock.into(), runtime)

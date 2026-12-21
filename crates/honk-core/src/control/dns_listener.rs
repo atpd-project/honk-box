@@ -310,7 +310,7 @@ fn bind_udp_listener(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
     if addr.is_ipv6() && addr.ip().is_unspecified() {
         socket.set_only_v6(false)?;
     }
-    let _ = socket.set_recv_buffer_size(4 << 20);
+    let _ = socket.set_recv_buffer_size(honk_transport::util::DNS_UDP_RECV_BUF);
     socket.bind(&addr.into())?;
     socket.set_nonblocking(true)?;
     let socket = std::net::UdpSocket::from(socket);

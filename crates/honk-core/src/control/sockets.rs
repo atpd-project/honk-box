@@ -219,7 +219,7 @@ fn build_tproxy_udp(
     // tunnel-saturating rates and the kernel drops the rest before we ever
     // see it. Same 8 MiB as the QUIC sockets (rmem_max is raised to 16 MiB
     // at startup).
-    let _ = socket.set_recv_buffer_size(8 << 20);
+    let _ = socket.set_recv_buffer_size(honk_transport::util::CONTROL_UDP_RECV_BUF);
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {

@@ -414,7 +414,7 @@ pub(crate) async fn bind_tcp_listener(
     // larger TCP receive window during the 3-way handshake, avoiding 64 KiB
     // AFD stalls on single-stream bulk transfers without disabling dynamic send
     // buffering (SO_SNDBUF stays untouched).
-    let _ = sock.set_recv_buffer_size(512 * 1024);
+    let _ = sock.set_recv_buffer_size(honk_transport::util::WINDOWS_TCP_RECV_BUF);
     sock.set_nonblocking(true)?;
     sock.bind(&listen.into())?;
     sock.listen(1024)?;
