@@ -2823,6 +2823,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "lru",
+ "nix 0.32.0",
  "parking_lot 0.13.0",
  "percent-encoding",
  "quinn",
