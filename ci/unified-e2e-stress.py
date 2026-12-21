@@ -98,7 +98,15 @@ class TargetHandler(BaseHTTPRequestHandler):
             self.end_headers()
 
 
-class BackloggedHTTPServer(ThreadingHTTPServer):
+class QuietThreadingHTTPServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address) -> None:
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
+
+
+class BackloggedHTTPServer(QuietThreadingHTTPServer):
     # The default backlog of 5 drops some of 32 simultaneous REALITY dials to
     # the fallback target, which then retry about a second later.
     request_queue_size = 128
@@ -113,7 +121,7 @@ BENCH_POOL = None
 
 def serve_target(ready) -> None:
     """Bench target HTTP server in its own process, so it never shares a GIL with the clients."""
-    srv = ThreadingHTTPServer(("127.0.0.1", TARGET_HTTP_PORT), TargetHandler)
+    srv = QuietThreadingHTTPServer(("127.0.0.1", TARGET_HTTP_PORT), TargetHandler)
     ready.set()
     srv.serve_forever()
 
@@ -1392,7 +1400,7 @@ def run_shoes_server_group(shoes_bin, honk_bin, workdir, cert_path, key_path, pr
                 "localhost": {
                     "private_key": priv_b64,
                     "short_ids": [SHORT_ID],
-                    "dest": f"127.0.0.1:{FALLBACK_TLS_PORT}",
+                    "dest": f"localhost:{FALLBACK_TLS_PORT}",
                     "vision": True,
                     "protocol": {"type": "vless", "user_id": UUID_STR},
                 }
@@ -1459,7 +1467,7 @@ def run_shoes_server_group(shoes_bin, honk_bin, workdir, cert_path, key_path, pr
                     indent=2,
                 )
             clog = open(os.path.join(workdir, f"shoes_client_{name}.log"), "w")
-            clients.append(subprocess.Popen([honk_bin, "--config", ccfg], stdout=clog, stderr=subprocess.STDOUT, env=env))
+            clients.append(subprocess.Popen([honk_bin, "--data-dir", os.path.join(workdir, f"state_shoes_{name}"), "--config", ccfg], stdout=clog, stderr=subprocess.STDOUT, env=env))
             wait_port(cport, timeout=10.0)
             print(f"[bench-shoes] running {name} (honk client <-> shoes server)...", flush=True)
             try:
@@ -1548,7 +1556,7 @@ def run_trusttunnel_server_group(tt_bin, honk_bin, workdir, cert_path, key_path,
                 indent=2,
             )
         clog = open(os.path.join(workdir, "tt_official_client.log"), "w")
-        client = subprocess.Popen([honk_bin, "--config", ccfg], stdout=clog, stderr=subprocess.STDOUT, env=env)
+        client = subprocess.Popen([honk_bin, "--data-dir", os.path.join(workdir, "state_tt_official"), "--config", ccfg], stdout=clog, stderr=subprocess.STDOUT, env=env)
         wait_port(cport, timeout=10.0)
         print("[bench-trusttunnel] running trusttunnel (honk client <-> official trusttunnel_endpoint)...", flush=True)
         body = http_get_via_socks5(cport, "/verify64k")
@@ -1928,7 +1936,7 @@ def main():
             "RUST_LOG": f"{proc_env['RUST_LOG']},{TLS_TRACE_TARGET}=debug",
         }
         server_proc = subprocess.Popen(
-            [honk_bin, "--config", server_cfg],
+            [honk_bin, "--data-dir", os.path.join(workdir, "state_server"), "--config", server_cfg],
             stdout=server_log,
             stderr=subprocess.STDOUT,
             env=server_env,
@@ -1993,7 +2001,7 @@ def main():
                     )
                 clog = open(os.path.join(workdir, f"client_{name}.log"), "w")
                 proc = subprocess.Popen(
-                    [honk_bin, "--config", ccfg],
+                    [honk_bin, "--data-dir", os.path.join(workdir, f"state_client_{name}"), "--config", ccfg],
                     stdout=clog,
                     stderr=subprocess.STDOUT,
                     env=proc_env,
