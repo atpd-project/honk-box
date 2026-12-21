@@ -620,6 +620,9 @@ impl ShapeProfile {
     /// Interleave `padding` with the sealed payload (tag included) of record
     /// `seq`. Applying it twice restores both buffers.
     pub fn interleave(&self, seq: u32, padding: &mut [u8], sealed: &mut [u8]) {
+        if padding.is_empty() || sealed.is_empty() {
+            return;
+        }
         let n = padding.len().min(sealed.len());
         let (a, b) = (&mut padding[..n], &mut sealed[..n]);
         for round in 0..self.interleave_rounds {
