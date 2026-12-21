@@ -7,7 +7,7 @@ use bytes::{BufMut, Bytes, BytesMut};
 use futures_util::task::AtomicWaker;
 use honk_adapter::AsyncReadWrite;
 use parking_lot::Mutex;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc};
 
 const MAX_DATA_CHUNK: usize = 32 * 1024;
@@ -263,7 +263,9 @@ impl FrameMuxCore {
         }
     }
 
-    async fn read_loop(self: Arc<Self>, mut rd: tokio::io::ReadHalf<Box<dyn AsyncReadWrite>>) {
+    async fn read_loop(self: Arc<Self>, rd: tokio::io::ReadHalf<Box<dyn AsyncReadWrite>>) {
+        // Buffer the split read half so 8/12-byte mux headers avoid per-frame BiLock churn.
+        let mut rd = tokio::io::BufReader::with_capacity(64 * 1024, rd);
         let res = match self.proto {
             FrameProto::Smux => self.read_smux_loop(&mut rd).await,
             FrameProto::Yamux => self.read_yamux_loop(&mut rd).await,
@@ -283,10 +285,7 @@ impl FrameMuxCore {
         }
     }
 
-    async fn read_smux_loop(
-        &self,
-        rd: &mut tokio::io::ReadHalf<Box<dyn AsyncReadWrite>>,
-    ) -> io::Result<()> {
+    async fn read_smux_loop<R: AsyncRead + Unpin>(&self, rd: &mut R) -> io::Result<()> {
         let mut hdr = [0u8; 8];
         loop {
             match rd.read_exact(&mut hdr).await {
@@ -339,10 +338,7 @@ impl FrameMuxCore {
         }
     }
 
-    async fn read_yamux_loop(
-        &self,
-        rd: &mut tokio::io::ReadHalf<Box<dyn AsyncReadWrite>>,
-    ) -> io::Result<()> {
+    async fn read_yamux_loop<R: AsyncRead + Unpin>(&self, rd: &mut R) -> io::Result<()> {
         let mut hdr = [0u8; 12];
         loop {
             match rd.read_exact(&mut hdr).await {
