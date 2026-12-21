@@ -774,6 +774,17 @@ impl<'de> Visitor<'de> for ServicesSeed<'_> {
                     if let Some(obj) = item.as_object_mut() {
                         obj.remove("type");
                         obj.remove("tag");
+                        if let Some(origin) = obj.remove("access_control_allow_origin")
+                            && !obj.contains_key("allow_origins")
+                        {
+                            obj.insert("allow_origins".to_owned(), origin);
+                        }
+                        obj.remove("access_control_allow_private_network");
+                        if let Some(dashboard) = obj.remove("dashboard")
+                            && !obj.contains_key("ui")
+                        {
+                            obj.insert("ui".to_owned(), dashboard);
+                        }
                         normalize_api_listen(obj)
                             .map_err(|e| A::Error::custom(format!("invalid api service: {e}")))?;
                     }

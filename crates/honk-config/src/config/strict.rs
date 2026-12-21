@@ -71,6 +71,7 @@ const DNS: &[&str] = &[
     "disable_expire",
     "independent_cache",
     "cache_capacity",
+    "optimistic",
     "client_subnet",
     // honk extensions
     "bind",
