@@ -414,18 +414,17 @@ async fn connect_h3_inner(
 
         let (mut send, mut recv) = conn.open_bi().await.context("MASQUE H3 request stream")?;
         let quarter_stream_id = u64::from(send.id()) / 4;
-        let auth_host = if config.warp {
-            server_name.as_str()
+        let (authority, protocol) = if config.warp {
+            ("cloudflareaccess.com".to_owned(), "cf-connect-ip")
         } else {
-            node.host()
+            (format_authority(node.host(), node.port, true), "connect-ip")
         };
-        let authority = format_authority(auth_host, node.port, true);
         let path = config.effective_path();
         let auth_hdr = basic_auth_header(config.username.as_deref(), config.password.as_deref());
 
         let mut fields: Vec<(&str, &str)> = vec![
             (":method", "CONNECT"),
-            (":protocol", "connect-ip"),
+            (":protocol", protocol),
             (":scheme", "https"),
             (":authority", &authority),
             (":path", &path),
@@ -744,7 +743,11 @@ async fn connect_h2_inner(
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
-    let authority = format_authority(&auth_host, node.port, config.tls.enabled);
+    let authority = if config.warp {
+        "cloudflareaccess.com".to_owned()
+    } else {
+        format_authority(&auth_host, node.port, config.tls.enabled)
+    };
     let path = config.effective_path();
     let uri = if plain_h2_connect {
         let host_part = if auth_host.contains(':') && !auth_host.starts_with('[') {
@@ -771,8 +774,13 @@ async fn connect_h2_inner(
         .version(http::Version::HTTP_2)
         .uri(uri);
     if !plain_h2_connect {
+        let proto = if config.warp {
+            "cf-connect-ip"
+        } else {
+            "connect-ip"
+        };
         req_builder = req_builder
-            .extension(h2::ext::Protocol::from_static("connect-ip"))
+            .extension(h2::ext::Protocol::from_static(proto))
             .header("capsule-protocol", "?1");
     }
     if config.warp {
