@@ -23,7 +23,7 @@ impl EndpointType {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "wireguard" | "wg" => Some(Self::WireGuard),
-            "masque" | "connect-ip" => Some(Self::Masque),
+            "masque" | "masque-server" | "connect-ip" => Some(Self::Masque),
             "tailscale" | "ts" => Some(Self::Tailscale),
             _ => None,
         }
@@ -170,6 +170,31 @@ impl WireGuardEndpointConfig {
     }
 }
 
+/// Authenticated client entry for a `masque` server endpoint (`sing-box` `masque-server` parity).
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MasqueUserConfig {
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_address_list"
+    )]
+    pub address: Vec<String>,
+}
+
+impl fmt::Debug for MasqueUserConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MasqueUserConfig")
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("address", &self.address)
+            .finish()
+    }
+}
+
 /// Native MASQUE (`CONNECT-IP`) HTTP/3 server endpoint configuration.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -198,6 +223,8 @@ pub struct MasqueEndpointConfig {
     pub username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<MasqueUserConfig>,
 }
 
 impl fmt::Debug for MasqueEndpointConfig {
@@ -213,6 +240,7 @@ impl fmt::Debug for MasqueEndpointConfig {
             .field("path", &self.path)
             .field("username", &self.username)
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("users", &self.users)
             .finish()
     }
 }
@@ -245,6 +273,87 @@ impl MasqueEndpointConfig {
                 self.tag
             ));
         }
+        let mut pool_v4 = None;
+        let mut pool_v6 = None;
+        let mut server_nets: Vec<ipnet::IpNet> = Vec::with_capacity(self.address.len());
+        for raw in &self.address {
+            let net = raw.parse::<ipnet::IpNet>().map_err(|_| {
+                format!(
+                    "endpoint '{}': invalid masque address prefix '{raw}'",
+                    self.tag
+                )
+            })?;
+            match net {
+                ipnet::IpNet::V4(_) if pool_v4.replace(net).is_some() => {
+                    return Err(format!(
+                        "endpoint '{}': masque server allows at most one IPv4 address prefix",
+                        self.tag
+                    ));
+                }
+                ipnet::IpNet::V6(_) if pool_v6.replace(net).is_some() => {
+                    return Err(format!(
+                        "endpoint '{}': masque server allows at most one IPv6 address prefix",
+                        self.tag
+                    ));
+                }
+                _ => {}
+            }
+            server_nets.push(net);
+        }
+        for route in &self.advertise_routes {
+            if route.parse::<ipnet::IpNet>().is_err() {
+                return Err(format!(
+                    "endpoint '{}': invalid advertise_routes prefix '{route}'",
+                    self.tag
+                ));
+            }
+        }
+        let mut seen_users = std::collections::HashSet::with_capacity(self.users.len());
+        let mut seen_user_nets = std::collections::HashSet::new();
+        for user in &self.users {
+            if user.username.trim().is_empty() {
+                return Err(format!(
+                    "endpoint '{}': masque user username must not be empty",
+                    self.tag
+                ));
+            }
+            if !seen_users.insert(user.username.as_str()) {
+                return Err(format!(
+                    "endpoint '{}': duplicate masque user '{}'",
+                    self.tag, user.username
+                ));
+            }
+            for raw in &user.address {
+                let net = raw.parse::<ipnet::IpNet>().map_err(|_| {
+                    format!(
+                        "endpoint '{}': masque user '{}' has invalid address '{raw}'",
+                        self.tag, user.username
+                    )
+                })?;
+                if !server_nets.iter().any(|pool| {
+                    matches!(
+                        (pool, &net),
+                        (ipnet::IpNet::V4(p), ipnet::IpNet::V4(n))
+                            if p.contains(&n.addr()) && n.prefix_len() >= p.prefix_len()
+                    ) || matches!(
+                        (pool, &net),
+                        (ipnet::IpNet::V6(p), ipnet::IpNet::V6(n))
+                            if p.contains(&n.addr()) && n.prefix_len() >= p.prefix_len()
+                    )
+                }) {
+                    return Err(format!(
+                        "endpoint '{}': masque user '{}' address '{raw}' is outside server address pool",
+                        self.tag, user.username
+                    ));
+                }
+                if !seen_user_nets.insert(net) {
+                    return Err(format!(
+                        "endpoint '{}': duplicate masque user address '{raw}'",
+                        self.tag
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -255,7 +364,7 @@ impl MasqueEndpointConfig {
 pub enum EndpointConfig {
     #[serde(rename = "wireguard", alias = "wg")]
     WireGuard(WireGuardEndpointConfig),
-    #[serde(rename = "masque")]
+    #[serde(rename = "masque", alias = "masque-server")]
     Masque(MasqueEndpointConfig),
     #[serde(rename = "tailscale")]
     Tailscale(Box<crate::tailscale::TailscaleConfig>),
@@ -481,6 +590,49 @@ mod tests {
             assert!(
                 serde_json::from_str::<EndpointConfig>(raw).is_err(),
                 "expected rejection for {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn masque_server_users_and_validation() {
+        let valid = r#"{
+            "tag": "mq_hub",
+            "type": "masque-server",
+            "listen": "::",
+            "listen_port": 443,
+            "address": ["172.16.0.1/24", "fd00::1/64"],
+            "advertise_routes": ["0.0.0.0/0", "::/0"],
+            "tls": {"certificate_path": "/tmp/cert.pem", "key_path": "/tmp/key.pem"},
+            "users": [
+                {"username": "u1", "password": "pw1", "address": ["172.16.0.2/32", "fd00::2/128"]},
+                {"username": "u2", "password": "pw2", "address": ["172.16.0.3/32"]}
+            ]
+        }"#;
+        let ep: EndpointConfig = serde_json::from_str(valid).expect("parse masque-server");
+        assert_eq!(ep.kind(), EndpointType::Masque);
+        ep.validate().expect("valid masque-server config");
+        let dbg = format!("{ep:?}");
+        assert!(!dbg.contains("pw1"));
+        assert!(!dbg.contains("pw2"));
+
+        let bad_cases = [
+            // Duplicate IPv4 pool prefix.
+            r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24","10.0.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
+            // Invalid advertise_routes prefix.
+            r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"advertise_routes":["not-a-cidr"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
+            // User address outside server pool.
+            r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","address":["10.0.0.2/32"]}]}"#,
+            // Duplicate user address.
+            r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","address":["172.16.0.2/32"]},{"username":"u2","address":["172.16.0.2/32"]}]}"#,
+            // Duplicate username.
+            r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1"},{"username":"u1"}]}"#,
+        ];
+        for raw in bad_cases {
+            let ep: EndpointConfig = serde_json::from_str(raw).expect("deserialize");
+            assert!(
+                ep.validate().is_err(),
+                "expected validation error for {raw}"
             );
         }
     }
