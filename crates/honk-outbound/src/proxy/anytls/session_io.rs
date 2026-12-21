@@ -502,7 +502,10 @@ where
     Ok(slab.split_to(len).freeze())
 }
 
-pub(super) async fn session_demux(session: Arc<AnyTlsSession>, mut read: BoxedReader) {
+pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader) {
+    // Buffer the split TLS read half so 7-byte frame headers do not bounce
+    // through `tokio::io::split`'s `BiLock` and `poll_read` on every frame.
+    let mut read = tokio::io::BufReader::with_capacity(256 * 1024, read);
     let mut body_slab = bytes::BytesMut::with_capacity(256 * 1024);
     let mut local_budget: Option<Arc<SessionLocalBudget>> = None;
     let mut local_avail: usize = 0;
