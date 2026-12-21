@@ -94,8 +94,14 @@ impl<D: Device> Egress for PoolEgress<'_, D> {
         }
         let mut off = 0usize;
         for slice in slices {
-            slot.buf[off..off + slice.len()].copy_from_slice(slice);
-            off += slice.len();
+            let end = off.saturating_add(slice.len());
+            let Some(dst) = slot.buf.get_mut(off..end) else {
+                self.pool.release(slot);
+                self.direct = false;
+                return false;
+            };
+            dst.copy_from_slice(slice);
+            off = end;
         }
         slot.len = off;
         slot.segment = segment;
