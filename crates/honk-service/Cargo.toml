@@ -14,6 +14,7 @@ path = "src/lib.rs"
 [features]
 default = ["ssmapi"]
 ssmapi = ["dep:honk-inbound", "dep:serde", "dep:serde_json"]
+with_acme = ["dep:base64", "dep:instant-acme", "dep:reqwest", "dep:serde", "dep:serde_json"]
 
 [dependencies]
 honk-adapter.workspace = true
@@ -22,9 +23,12 @@ honk-inbound = { workspace = true, default-features = false, optional = true }
 honk-netstack.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
+base64 = { workspace = true, optional = true }
 boring.workspace = true
+instant-acme = { workspace = true, optional = true }
 parking_lot.workspace = true
 rand.workspace = true
+reqwest = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio.workspace = true

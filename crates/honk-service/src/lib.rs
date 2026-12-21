@@ -10,3 +10,6 @@ pub mod resolved;
 
 #[cfg(feature = "ssmapi")]
 pub mod ssmapi;
+
+#[cfg(feature = "with_acme")]
+pub mod acme;

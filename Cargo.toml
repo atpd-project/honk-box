@@ -186,6 +186,7 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 glob = "0.3"
 base64 = "0.23"
+instant-acme = { version = "0.8.6", default-features = false, features = ["hyper-rustls", "rcgen", "ring"] }
 bytes = "1"
 rand = "0.10"
 lru = "0.19"

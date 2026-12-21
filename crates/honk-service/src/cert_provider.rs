@@ -304,6 +304,61 @@ impl CertificateProvider for LocalCertificateProvider {
                 Ok(())
             }
             StartStage::Start => {
+                #[cfg(feature = "with_acme")]
+                if let CertificateProviderConfig::Acme {
+                    tag,
+                    domain,
+                    email,
+                    data_directory,
+                    provider,
+                    disable_http_challenge,
+                    alternative_http_port,
+                    external_account,
+                    dns01_challenge,
+                    ..
+                } = &self.config
+                    && let Some((cert_p, key_p)) = self.resolved_paths()
+                    && !domain.is_empty()
+                {
+                    let data_dir = data_directory
+                        .as_deref()
+                        .map(PathBuf::from)
+                        .or_else(|| cert_p.parent().map(PathBuf::from))
+                        .unwrap_or_else(|| PathBuf::from("."));
+                    let req = crate::acme::AcmeRequest {
+                        tag: tag.clone(),
+                        domains: domain.clone(),
+                        email: email.clone(),
+                        provider: provider.clone(),
+                        data_directory: data_dir,
+                        cert_path: cert_p.clone(),
+                        key_path: key_p.clone(),
+                        disable_http_challenge: *disable_http_challenge,
+                        alternative_http_port: *alternative_http_port,
+                        external_account: external_account.clone(),
+                        dns01_challenge: dns01_challenge.clone(),
+                    };
+                    if crate::acme::needs_renewal(&req.cert_path, &req.key_path) {
+                        crate::acme::issue_or_renew(&req, Arc::clone(&self.http01_challenges))
+                            .await?;
+                    }
+                    let challenges = Arc::clone(&self.http01_challenges);
+                    tokio::spawn(async move {
+                        let mut renew_tick =
+                            tokio::time::interval(Duration::from_secs(12 * 60 * 60));
+                        renew_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                        renew_tick.tick().await;
+                        loop {
+                            renew_tick.tick().await;
+                            if crate::acme::needs_renewal(&req.cert_path, &req.key_path)
+                                && let Err(err) =
+                                    crate::acme::issue_or_renew(&req, Arc::clone(&challenges)).await
+                            {
+                                warn!(provider = %req.tag, error = %err, "ACME renewal attempt failed");
+                            }
+                        }
+                    });
+                }
                 self.reload()?;
                 if self.pair.read().is_none()
                     && matches!(self.config, CertificateProviderConfig::Acme { .. })
