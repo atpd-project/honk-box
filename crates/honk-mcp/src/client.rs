@@ -131,7 +131,7 @@ impl HonkApiClient {
                         buf.drain(..pos + 2);
                         if let Some(frame) = parse_sse_frame(&block) {
                             let data: Value = serde_json::from_str(&frame.data)
-                                .unwrap_or_else(|_| Value::String(frame.data));
+                                .unwrap_or(Value::String(frame.data));
                             events.push(serde_json::json!({
                                 "id": frame.id,
                                 "event": frame.event,
