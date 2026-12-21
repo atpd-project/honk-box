@@ -46,11 +46,12 @@ RFC 9484 `CONNECT-IP` HTTP/3 server endpoint supporting hub-and-spoke networking
 | Field | Description |
 | --- | --- |
 | `tag` | Unique endpoint identifier. |
-| `type` | `masque`, `masque-server`, or `connect-ip`. |
+| `type` | `masque` or `masque-server`. |
 | `listen` / `listen_port` | UDP listen address and port. |
-| `address` | At most one IPv4 prefix and one IPv6 prefix. The server reserves the first host IP; clients receive pinned or dynamic leases released on disconnect. |
+| `address` | At most one IPv4 prefix and one IPv6 prefix. The server reserves the configured host IP (or first host when a network address is given); clients receive pinned or dynamic leases released on disconnect. |
 | `advertise_routes` | CIDR prefixes advertised via `ROUTE_ADVERTISEMENT` and enforced on inbound client packets. Defaults to `0.0.0.0/0` and `::/0`. |
+| `allow_peer_forward` | Allow hub-and-spoke L3 forwarding between connected clients (default `true`). Set `false` to isolate clients. |
 | `path` | Optional HTTP `:path` constraint for `CONNECT-IP` requests. |
 | `tls.certificate_path` / `tls.key_path` | Required PEM certificate and private key for HTTP/3. |
-| `users[]` | Optional Basic auth users (`username`, `password`, optional pinned `address[]` inside `address`). When both `users` and top-level `username`/`password` are empty, anonymous connections are allowed. |
+| `users[]` | Optional Basic auth users (`username`, `password`, optional pinned `address[]` inside `address`). When both `users` and top-level `username`/`password` are empty, anonymous connections are allowed — **always configure `users` before exposing the listener publicly**. |
 | `mtu` | Tunnel MTU (`1280..=9000`, default `1280`). |

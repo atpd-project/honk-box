@@ -46,11 +46,12 @@ RFC 9484 `CONNECT-IP` HTTP/3 服务端端点，支持中心星型组网：多台
 | 字段 | 说明 |
 | --- | --- |
 | `tag` | 端点唯一标识。 |
-| `type` | `masque`、`masque-server` 或 `connect-ip`。 |
+| `type` | `masque` 或 `masque-server`。 |
 | `listen` / `listen_port` | UDP 监听地址与端口。 |
-| `address` | 最多 1 个 IPv4 网段与 1 个 IPv6 网段。服务端占用首个主机地址；客户端按 `users.address` 固定分配或从池中动态分配，断连自动回收。 |
+| `address` | 最多 1 个 IPv4 网段与 1 个 IPv6 网段。服务端占用配置的主机地址（若填写网络地址则占用首个主机地址）；客户端按 `users.address` 固定分配或从池中动态分配，断连自动回收。 |
 | `advertise_routes` | 通过 `ROUTE_ADVERTISEMENT` 通告的 CIDR 路由，并对客户端入站报文执行严格过滤。默认 `0.0.0.0/0` 与 `::/0`。 |
+| `allow_peer_forward` | 是否允许已接入客户端经中心节点进行三层互通转发（默认 `true`）；设为 `false` 可隔离客户端。 |
 | `path` | 可选，限制 `CONNECT-IP` 请求的 `:path`。 |
 | `tls.certificate_path` / `tls.key_path` | 必填，HTTP/3 使用的 PEM 证书与私钥路径。 |
-| `users[]` | 可选的 Basic 认证用户列表（`username`、`password` 及必须落在 `address` 网段内的固定 `address[]`）。当 `users` 与顶层 `username`/`password` 均为空时允许匿名接入。 |
+| `users[]` | 可选的 Basic 认证用户列表（`username`、`password` 及必须落在 `address` 网段内的固定 `address[]`）。当 `users` 与顶层 `username`/`password` 均为空时允许匿名接入——**公网暴露前务必配置 `users`**。 |
 | `mtu` | 隧道 MTU（`1280..=9000`，默认 `1280`）。 |
