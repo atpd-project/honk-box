@@ -45,6 +45,8 @@ pub(crate) fn spawn_h3(
     transport.send_window(32 * 1024 * 1024);
     transport.max_concurrent_bidi_streams(256u32.into());
     transport.max_concurrent_uni_streams(256u32.into());
+    transport.datagram_receive_buffer_size(Some(1024 * 1024));
+    transport.datagram_send_buffer_size(1024 * 1024);
     let mut cubic = quinn::congestion::CubicConfig::default();
     cubic.initial_window(256 * 1024);
     transport.congestion_controller_factory(Arc::new(cubic));
@@ -195,7 +197,7 @@ async fn serve_h3_connection(
                 return;
             }
 
-            let (client_io, bridge_io) = tokio::io::duplex(256 * 1024);
+            let (client_io, bridge_io) = tokio::io::duplex(1024 * 1024);
             let (mut b_read, mut b_write) = tokio::io::split(bridge_io);
             let (mut h3_send, mut h3_recv) = stream.split();
 

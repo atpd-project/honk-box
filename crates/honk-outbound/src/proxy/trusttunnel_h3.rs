@@ -93,6 +93,9 @@ async fn open_h3_session(
             .as_deref()
             .map(|c| honk_transport::quic::congestion_factory(Some(c))),
         keep_alive: Some(Duration::from_secs(10)),
+        initial_rtt: Some(Duration::from_millis(20)),
+        stream_receive_window: Some(16 * 1024 * 1024),
+        conn_receive_window: Some(32 * 1024 * 1024),
         ..Default::default()
     };
     let mut quic_node = node.clone();
@@ -121,9 +124,28 @@ async fn open_h3_session(
             let server_name = server_name.clone();
             let selection = selection.as_ref();
             async move {
-                let dialer =
-                    honk_transport::dialer::OutboundDialer::from_node(node, connect_timeout);
-                let endpoint = dialer.quic_endpoint(server_addr.is_ipv6(), 1252)?;
+                #[cfg(windows)]
+                let endpoint = {
+                    let dialer =
+                        honk_transport::dialer::OutboundDialer::from_node(node, connect_timeout);
+                    if dialer.has_custom_socket_options() {
+                        dialer.quic_endpoint(server_addr.is_ipv6(), 1252)?
+                    } else {
+                        honk_transport::quic::on_quic_thread(|runtime| {
+                            honk_transport::quic::client_endpoint_with_runtime(
+                                server_addr.is_ipv6(),
+                                1252,
+                                runtime,
+                            )
+                        })?
+                    }
+                };
+                #[cfg(not(windows))]
+                let endpoint = {
+                    let dialer =
+                        honk_transport::dialer::OutboundDialer::from_node(node, connect_timeout);
+                    dialer.quic_endpoint(server_addr.is_ipv6(), 1252)?
+                };
                 if let Some(selection) = selection {
                     selection.selected_ip(server_addr.ip());
                 }
@@ -145,10 +167,14 @@ async fn open_h3_session(
     .map_err(|_| anyhow::anyhow!("TrustTunnel H3 handshake timed out"))??;
 
     let node_name = node.name.clone();
-    tokio::spawn(async move {
+    let driver_fut = async move {
         let err = driver.wait_idle().await;
         debug!(node = %node_name, error = %err, "TrustTunnel H3 connection closed");
-    });
+    };
+    #[cfg(windows)]
+    honk_transport::quic::quic_thread().spawn(driver_fut);
+    #[cfg(not(windows))]
+    tokio::spawn(driver_fut);
 
     Ok(sender)
 }
@@ -202,11 +228,11 @@ async fn connect_via_h3(
         }
     }
 
-    let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+    let (client_io, server_io) = tokio::io::duplex(1024 * 1024);
     let (mut app_read, mut app_write) = tokio::io::split(server_io);
     let (mut h3_send, mut h3_recv) = stream.split();
 
-    tokio::spawn(async move {
+    let tx_fut = async move {
         let mut buf = bytes::BytesMut::with_capacity(128 * 1024);
         loop {
             buf.reserve(128 * 1024);
@@ -222,9 +248,8 @@ async fn connect_via_h3(
                 }
             }
         }
-    });
-
-    tokio::spawn(async move {
+    };
+    let rx_fut = async move {
         while let Ok(Some(mut chunk)) = h3_recv.recv_data().await {
             let bytes = chunk.copy_to_bytes(chunk.remaining());
             if app_write.write_all(&bytes).await.is_err() {
@@ -232,7 +257,18 @@ async fn connect_via_h3(
             }
         }
         let _ = app_write.shutdown().await;
-    });
+    };
+    #[cfg(windows)]
+    {
+        let handle = honk_transport::quic::quic_thread();
+        handle.spawn(tx_fut);
+        handle.spawn(rx_fut);
+    }
+    #[cfg(not(windows))]
+    {
+        tokio::spawn(tx_fut);
+        tokio::spawn(rx_fut);
+    }
 
     Ok(ProxyStream {
         stream: Box::new(client_io),
