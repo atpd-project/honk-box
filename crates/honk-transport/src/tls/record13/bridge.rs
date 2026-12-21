@@ -31,6 +31,12 @@ impl<S> ExactRecordBridge<S> {
         Self::new_with_fragment(stream, super::super::fragment::FragmentPolicy::default())
     }
 
+    pub(super) fn with_prefill(stream: S, prefill: Vec<u8>) -> Self {
+        let mut bridge = Self::new(stream);
+        bridge.rx_buf = prefill;
+        bridge
+    }
+
     pub(super) fn new_with_fragment(
         stream: S,
         policy: super::super::fragment::FragmentPolicy,

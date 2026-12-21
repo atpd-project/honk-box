@@ -52,7 +52,9 @@ pub use profile::{
     set_tls_mode, set_utls_imitate,
 };
 use profile::{HTTP11_ALPN_WIRE, USE_NEW_ALPS};
-pub use record13::{FastTlsStream, accept_fast_tcp, capture_tls13_keylog};
+pub use record13::{
+    FastTlsStream, accept_fast_tcp, accept_fast_tcp_with_prefill, capture_tls13_keylog,
+};
 #[cfg(test)]
 use session::session_tickets;
 use session::{

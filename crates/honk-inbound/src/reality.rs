@@ -92,7 +92,7 @@ impl RealityServerConfig {
 }
 
 pub(crate) enum RealityAcceptResult {
-    Authenticated(tokio_boring::SslStream<PrependStream<TcpStream>>),
+    Authenticated(honk_transport::tls::FastTlsStream<TcpStream>),
     /// Connection was transparently proxied to `reality_dest` and completed.
     FallbackHandled,
 }
@@ -130,10 +130,9 @@ pub(crate) async fn accept(
     };
 
     let acceptor = build_ephemeral_acceptor(&auth_key).map_err(io::Error::other)?;
-    let prepended = PrependStream::new(stream, raw);
     let tls_stream = tokio::time::timeout_at(
         handshake_deadline,
-        tokio_boring::accept(&acceptor, prepended),
+        honk_transport::tls::accept_fast_tcp_with_prefill(&acceptor, stream, raw),
     )
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "REALITY handshake timed out"))?
@@ -426,6 +425,7 @@ fn build_ephemeral_acceptor(auth_key: &[u8; 32]) -> anyhow::Result<SslAcceptor> 
 
     let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
     builder.set_read_ahead(true);
+    builder.set_keylog_callback(honk_transport::tls::capture_tls13_keylog);
     builder.set_min_proto_version(Some(SslVersion::TLS1_3))?;
     builder.set_max_proto_version(Some(SslVersion::TLS1_3))?;
     builder.set_certificate(&cert)?;

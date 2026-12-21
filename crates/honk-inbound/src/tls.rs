@@ -21,11 +21,11 @@ use tracing::{info, warn};
 
 const TLS_RELOAD_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 
-use crate::reality::{self, PrependStream, RealityAcceptResult, RealityServerConfig};
+use crate::reality::{self, RealityAcceptResult, RealityServerConfig};
 
 pub(crate) enum AcceptedTlsStream {
     Standard(FastTlsStream<TcpStream>),
-    Reality(crate::CoalescedRead<tokio_boring::SslStream<PrependStream<TcpStream>>>),
+    Reality(FastTlsStream<TcpStream>),
 }
 
 impl AsyncRead for AcceptedTlsStream {
@@ -348,9 +348,7 @@ impl ServerTlsAcceptor {
                     .map(|s| Some(AcceptedTlsStream::Standard(s)))
             }
             Self::Reality(rcfg) => match reality::accept(stream, rcfg).await? {
-                RealityAcceptResult::Authenticated(s) => Ok(Some(AcceptedTlsStream::Reality(
-                    crate::CoalescedRead::new(s),
-                ))),
+                RealityAcceptResult::Authenticated(s) => Ok(Some(AcceptedTlsStream::Reality(s))),
                 RealityAcceptResult::FallbackHandled => Ok(None),
             },
         }

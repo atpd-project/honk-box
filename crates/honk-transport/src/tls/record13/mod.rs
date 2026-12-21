@@ -261,9 +261,15 @@ pub(super) async fn connect_fast_config(
 async fn accept_fast_stream<S: AsyncRead + AsyncWrite + PipelineTcp + Unpin>(
     acceptor: &boring::ssl::SslAcceptor,
     stream: S,
+    prefill: Vec<u8>,
 ) -> std::io::Result<FastTlsStream<S>> {
+    let bridge = if prefill.is_empty() {
+        ExactRecordBridge::new(stream)
+    } else {
+        ExactRecordBridge::with_prefill(stream, prefill)
+    };
     let mut mid = acceptor
-        .setup_accept(ExactRecordBridge::new(stream))
+        .setup_accept(bridge)
         .map_err(|err| std::io::Error::other(err.to_string()))?;
     mid.ssl_mut()
         .set_ex_data(*TLS13_SECRETS_INDEX, Mutex::new(Tls13Secrets::default()));
@@ -293,7 +299,18 @@ pub async fn accept_fast_tcp(
     acceptor: &boring::ssl::SslAcceptor,
     stream: tokio::net::TcpStream,
 ) -> std::io::Result<FastTlsStream<tokio::net::TcpStream>> {
-    accept_fast_stream(acceptor, stream).await
+    accept_fast_stream(acceptor, stream, Vec::new()).await
+}
+
+/// Complete a BoringSSL server handshake on `stream` after replaying `prefill`
+/// bytes (e.g. an authenticated REALITY ClientHello) and promote TLS 1.3
+/// connections to [`Tls13RecordStream`].
+pub async fn accept_fast_tcp_with_prefill(
+    acceptor: &boring::ssl::SslAcceptor,
+    stream: tokio::net::TcpStream,
+    prefill: Vec<u8>,
+) -> std::io::Result<FastTlsStream<tokio::net::TcpStream>> {
+    accept_fast_stream(acceptor, stream, prefill).await
 }
 
 #[cfg(test)]
