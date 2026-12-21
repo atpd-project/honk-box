@@ -77,7 +77,7 @@ impl IpPrefix {
         }
     }
 
-    pub fn to_range(&self) -> AddressRange {
+    fn to_range(&self) -> AddressRange {
         match *self {
             Self::V4 {
                 network,
