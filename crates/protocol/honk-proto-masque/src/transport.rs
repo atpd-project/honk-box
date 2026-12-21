@@ -726,6 +726,24 @@ async fn connect_h2_inner(
         node.host().to_owned()
     };
     let plain_h2_connect = !config.warp && config.is_plain_h2_connect();
+    if !plain_h2_connect {
+        // RFC 8441 §3: wait for the peer's initial SETTINGS frame to advertise
+        // SETTINGS_ENABLE_CONNECT_PROTOCOL=1 before sending `:protocol`.
+        let settings_deadline =
+            tokio::time::Instant::now() + connect_timeout.min(Duration::from_secs(2));
+        while !client.is_extended_connect_protocol_enabled() {
+            if tokio::time::Instant::now() >= settings_deadline {
+                warn!(
+                    node = %node.name,
+                    "MASQUE HTTP/2 peer did not advertise SETTINGS_ENABLE_CONNECT_PROTOCOL=1 before timeout"
+                );
+                anyhow::bail!(
+                    "MASQUE HTTP/2 peer did not advertise SETTINGS_ENABLE_CONNECT_PROTOCOL=1"
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
     let authority = format_authority(&auth_host, node.port, config.tls.enabled);
     let path = config.effective_path();
     let uri = if plain_h2_connect {

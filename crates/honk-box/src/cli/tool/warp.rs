@@ -223,19 +223,20 @@ async fn register(opts: RegisterArgs) -> anyhow::Result<()> {
         .context("failed to decode WARP MASQUE enroll response")?;
     let config = enrolled.config.unwrap_or(reg.config);
 
-    let peer_public_key = config
+    let raw_peer_public_key = config
         .peers
         .first()
-        .map(|p| p.public_key.clone())
+        .map(|p| p.public_key.as_str())
         .unwrap_or_default();
-    let decoded_peer = general_purpose::STANDARD
-        .decode(peer_public_key.trim())
-        .context("WARP MASQUE peer_public_key is not valid base64")?;
+    let decoded_peer = decode_peer_public_key(raw_peer_public_key)?;
     if decoded_peer.len() == 32 {
         return Err(anyhow!(
             "WARP enroll returned a 32-byte WireGuard key instead of a MASQUE SPKI key"
         ));
     }
+    // Emit canonical single-line standard base64 SPKI DER so JSON output and
+    // `masque://...?masque_peer_public_key=...` share one uniform format.
+    let peer_public_key = general_purpose::STANDARD.encode(&decoded_peer);
     let local_address = vec![
         format!("{}/32", config.interface.addresses.v4),
         format!("{}/128", config.interface.addresses.v6),
@@ -255,6 +256,22 @@ async fn register(opts: RegisterArgs) -> anyhow::Result<()> {
         println!("{}", format_dae_snippet(&opts.name, &output));
     }
     Ok(())
+}
+
+fn decode_peer_public_key(raw: &str) -> anyhow::Result<Vec<u8>> {
+    let cleaned: String = raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("-----"))
+        .flat_map(str::chars)
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    if cleaned.is_empty() {
+        return Err(anyhow!("WARP MASQUE peer_public_key is empty"));
+    }
+    general_purpose::STANDARD
+        .decode(&cleaned)
+        .context("WARP MASQUE peer_public_key is not valid base64")
 }
 
 fn format_dae_snippet(name: &str, out: &WarpOutput) -> String {
@@ -297,5 +314,19 @@ mod tests {
         assert!(snippet.contains("masque_warp=true"));
         assert!(snippet.contains("masque_private_key="));
         assert!(snippet.contains("masque_peer_public_key="));
+    }
+
+    #[test]
+    fn decodes_pem_peer_public_key_and_rejects_wireguard_length() {
+        let (_priv_b64, pub_b64) = generate_ecdsa_p256_keypair().unwrap();
+        let pem = format!(
+            "-----BEGIN PUBLIC KEY-----\n{}\n{}\n-----END PUBLIC KEY-----\n",
+            &pub_b64[..pub_b64.len() / 2],
+            &pub_b64[pub_b64.len() / 2..],
+        );
+        let decoded = decode_peer_public_key(&pem).unwrap();
+        assert_eq!(general_purpose::STANDARD.encode(&decoded), pub_b64);
+        assert_eq!(decode_peer_public_key(&pub_b64).unwrap(), decoded);
+        assert!(decode_peer_public_key("   ").is_err());
     }
 }
