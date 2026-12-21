@@ -11,7 +11,7 @@ type ServerPin = (Box<str>, IpAddr);
 #[derive(Clone, Default)]
 pub struct PinnedServers(Option<Arc<(ServerPin, Option<ServerPin>)>>);
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 impl PinnedServers {
     pub fn new(primary: (&str, IpAddr), secondary: Option<(&str, IpAddr)>) -> Self {
         fn pin((host, ip): (&str, IpAddr)) -> Option<ServerPin> {
@@ -229,7 +229,7 @@ pub struct DialPermit {
 pub struct CapturedDialScope(
     Arc<DialScope>,
     Option<super::flow_observation::FlowObserver>,
-    #[cfg(feature = "owned-tasks")] Option<std::sync::Weak<super::tasks::TaskOwner>>,
+    #[cfg(feature = "owned_tasks")] Option<std::sync::Weak<super::tasks::TaskOwner>>,
 );
 
 impl CapturedDialScope {
@@ -248,7 +248,7 @@ impl CapturedDialScope {
                 progress: Arc::clone(&self.0.progress),
             }),
             self.1.clone(),
-            #[cfg(feature = "owned-tasks")]
+            #[cfg(feature = "owned_tasks")]
             self.2.clone(),
         )
     }
@@ -261,7 +261,7 @@ impl CapturedDialScope {
         Self(
             DialScope::new(DialAdmission::standalone(), None),
             super::flow_observation::current(),
-            #[cfg(feature = "owned-tasks")]
+            #[cfg(feature = "owned_tasks")]
             super::tasks::capture_owner(),
         )
     }
@@ -279,7 +279,7 @@ impl CapturedDialScope {
         async move {
             let future = DIAL_SCOPE.scope(captured.0, future);
             // Inert builds skip this wrapper so the dial future gains no state.
-            #[cfg(feature = "flow-observation")]
+            #[cfg(feature = "flow_observation")]
             let future = async {
                 if suppressed || super::flow_observation::is_suppressed() {
                     super::flow_observation::without(future).await
@@ -287,9 +287,9 @@ impl CapturedDialScope {
                     super::flow_observation::scope(captured.1, future).await
                 }
             };
-            #[cfg(feature = "owned-tasks")]
+            #[cfg(feature = "owned_tasks")]
             return super::tasks::scope_owner(captured.2, future).await;
-            #[cfg(not(feature = "owned-tasks"))]
+            #[cfg(not(feature = "owned_tasks"))]
             future.await
         }
     }
@@ -300,14 +300,14 @@ impl CapturedDialScope {
 #[derive(Clone)]
 pub struct CapturedDialAdmission(
     DialAdmission,
-    #[cfg(feature = "owned-tasks")] Option<std::sync::Weak<super::tasks::TaskOwner>>,
+    #[cfg(feature = "owned_tasks")] Option<std::sync::Weak<super::tasks::TaskOwner>>,
 );
 
 impl CapturedDialAdmission {
     fn standalone() -> Self {
         Self(
             DialAdmission::standalone(),
-            #[cfg(feature = "owned-tasks")]
+            #[cfg(feature = "owned_tasks")]
             super::tasks::capture_owner(),
         )
     }
@@ -318,9 +318,9 @@ impl CapturedDialAdmission {
     {
         let future = DIAL_SCOPE.scope(DialScope::new(self.0, None), future);
         let future = super::flow_observation::without(future);
-        #[cfg(feature = "owned-tasks")]
+        #[cfg(feature = "owned_tasks")]
         return super::tasks::scope_owner(self.1, future).await;
-        #[cfg(not(feature = "owned-tasks"))]
+        #[cfg(not(feature = "owned_tasks"))]
         future.await
     }
 }
@@ -331,7 +331,7 @@ pub fn capture_dial_scope() -> CapturedDialScope {
             CapturedDialScope(
                 Arc::clone(scope),
                 super::flow_observation::current(),
-                #[cfg(feature = "owned-tasks")]
+                #[cfg(feature = "owned_tasks")]
                 super::tasks::capture_owner(),
             )
         })
@@ -343,7 +343,7 @@ pub fn try_capture_dial_admission() -> Option<CapturedDialAdmission> {
         .try_with(|scope| {
             CapturedDialAdmission(
                 scope.admission.clone(),
-                #[cfg(feature = "owned-tasks")]
+                #[cfg(feature = "owned_tasks")]
                 super::tasks::capture_owner(),
             )
         })
@@ -426,7 +426,7 @@ pub async fn acquire_dial_permit_for_gates(
 }
 
 /// Bind pre-resolved entry addresses to this operation and its session factories.
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 pub async fn scope_server_pins_for_gates<F>(
     generation: &Arc<tokio::sync::Semaphore>,
     process: &Arc<tokio::sync::Semaphore>,
@@ -447,7 +447,7 @@ where
 }
 
 /// Pin one configured server against the standalone admission gate.
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 pub async fn scope_standalone_pinned_dials<F>(host: &str, ip: IpAddr, future: F) -> F::Output
 where
     F: Future,
@@ -501,11 +501,11 @@ where
 pub fn captured_dial_admission_for_gates(
     generation: &Arc<tokio::sync::Semaphore>,
     process: &Arc<tokio::sync::Semaphore>,
-    #[cfg(feature = "owned-tasks")] owner: Option<std::sync::Weak<super::tasks::TaskOwner>>,
+    #[cfg(feature = "owned_tasks")] owner: Option<std::sync::Weak<super::tasks::TaskOwner>>,
 ) -> CapturedDialAdmission {
     CapturedDialAdmission(
         DialAdmission::for_gates(generation, process),
-        #[cfg(feature = "owned-tasks")]
+        #[cfg(feature = "owned_tasks")]
         owner,
     )
 }

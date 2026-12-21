@@ -8,7 +8,7 @@ authors.workspace = true
 
 [features]
 default = []
-test-util = []
+test_util = []
 
 [dependencies]
 anyhow.workspace = true

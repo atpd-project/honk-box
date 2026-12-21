@@ -6,7 +6,7 @@ import subprocess
 
 
 SOURCE = Path("crates/honk-core/src/ebpf/real/kernel.rs")
-COMMON = ["cargo", "test", "--locked", "-p", "honk-core", "--lib", "--features", "ebpf,native-api"]
+COMMON = ["cargo", "test", "--locked", "-p", "honk-core", "--lib", "--features", "ebpf,native_api"]
 TEST = "ebpf::real::kernel::tests::android_floor_accepts_61_and_rejects_60"
 TESTS = {
     TEST,

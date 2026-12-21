@@ -15,7 +15,7 @@ use honk_config::types::SubscriptionType;
 
 mod clash;
 mod json;
-#[cfg(all(unix, feature = "native-api"))]
+#[cfg(all(unix, feature = "native_api"))]
 mod network;
 mod records;
 mod route;
@@ -24,7 +24,7 @@ mod store;
 #[cfg(unix)]
 mod supervisor;
 
-#[cfg(all(unix, feature = "native-api"))]
+#[cfg(all(unix, feature = "native_api"))]
 pub use store::StoredBodies;
 #[cfg(unix)]
 pub use store::SubscriptionStore;
@@ -42,17 +42,17 @@ pub fn prune_bodies(
     Ok(())
 }
 
-#[cfg(all(any(test, feature = "test-support"), feature = "native-api"))]
+#[cfg(all(any(test, feature = "test_support"), feature = "native_api"))]
 pub use route::FetchFailure;
 #[cfg(unix)]
 pub use route::{failure_code, failure_stage};
 #[cfg(unix)]
 pub use supervisor::SubscriptionMergeReply;
-#[cfg(all(unix, feature = "native-api"))]
+#[cfg(all(unix, feature = "native_api"))]
 pub use supervisor::same_subscription_source_spec;
 #[cfg(unix)]
 pub use supervisor::{AuthorizedSubscription, SubscriptionSupervisorHandle};
-#[cfg(all(unix, feature = "native-api"))]
+#[cfg(all(unix, feature = "native_api"))]
 pub use supervisor::{ProviderLoad, RefreshRefusal, RefreshReport};
 #[cfg(unix)]
 pub use supervisor::{
@@ -511,7 +511,7 @@ async fn fetch_following(
 
 enum SubscriptionHttp {
     Shared(crate::marked_http::Client),
-    #[cfg(all(unix, feature = "native-api"))]
+    #[cfg(all(unix, feature = "native_api"))]
     Owned(network::SubscriptionNetwork),
 }
 
@@ -530,7 +530,7 @@ impl SubscriptionManager {
         })
     }
 
-    #[cfg(all(unix, feature = "native-api"))]
+    #[cfg(all(unix, feature = "native_api"))]
     async fn new_owned() -> anyhow::Result<Self> {
         let network = network::SubscriptionNetwork::new()?;
         network.ready().await?;
@@ -547,7 +547,7 @@ impl SubscriptionManager {
 
     #[cfg(unix)]
     async fn pause_network(&self) -> anyhow::Result<()> {
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         if let SubscriptionHttp::Owned(network) = &self.http {
             network.pause().await?;
         }
@@ -598,7 +598,7 @@ impl SubscriptionManager {
         let (body, userinfo) = if route::direct(sub) {
             match &self.http {
                 SubscriptionHttp::Shared(client) => fetch_body(client, sub).await?,
-                #[cfg(all(unix, feature = "native-api"))]
+                #[cfg(all(unix, feature = "native_api"))]
                 SubscriptionHttp::Owned(network) => network.fetch(sub).await?,
             }
         } else {

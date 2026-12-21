@@ -13,11 +13,11 @@ path = "src/lib.rs"
 
 [features]
 default = []
-native-api = ["honk-group/flow-observation", "honk-group/owned-tasks", "honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
-dns-syslog = []
+native_api = ["honk-group/flow_observation", "honk-group/owned_tasks", "honk-outbound/flow_observation", "honk-outbound/owned_tasks", "honk-router/native_api"]
+dns_syslog = []
 tailscale = ["dep:honk-tailscale", "honk-outbound/tailscale"]
-dns-bench = []
-test-support = []
+dns_bench = []
+test_support = []
 
 [dependencies]
 honk-adapter.workspace = true
@@ -59,8 +59,8 @@ libc.workspace = true
 nix.workspace = true
 
 [dev-dependencies]
-honk-router = { workspace = true, features = ["test-support"] }
-tokio = { workspace = true, features = ["test-util"] }
+honk-router = { workspace = true, features = ["test_support"] }
+tokio = { workspace = true, features = ["test_util"] }
 tempfile.workspace = true
 rcgen.workspace = true
 tokio-rustls.workspace = true

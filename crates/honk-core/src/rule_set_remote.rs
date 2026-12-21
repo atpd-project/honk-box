@@ -33,9 +33,9 @@ pub(crate) fn spawn_rule_set_updater(
                     request_id,
                     config: Box::new(latest_cfg),
                     diagnostics: Vec::new(),
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     sources: None,
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     expected_group_revision: None,
                     result: tx,
                 };

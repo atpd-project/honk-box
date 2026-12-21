@@ -101,7 +101,7 @@ fn marked_downloads_netns() {
             let target = std::net::SocketAddr::new(address.parse().unwrap(), listener.local_addr().unwrap().port());
             assert!(tokio::net::TcpStream::connect(target).await.is_err(), "unmarked dial must have no route");
             // The direct fetch, the routed fetch when built, and the archive download.
-            let requests = if cfg!(feature = "native-api") { 3 } else { 2 };
+            let requests = if cfg!(feature = "native_api") { 3 } else { 2 };
             let server = tokio::spawn(async move {
                 for _ in 0..requests {
                     let (mut stream, _) = listener.accept().await.unwrap();
@@ -120,7 +120,7 @@ fn marked_downloads_netns() {
             let nodes = crate::subscription::SubscriptionManager::new().unwrap().fetch(&sub).await.unwrap();
             assert_eq!(nodes[0].name, "marked");
             // An empty detour leaves the fetch to routing, whose fallback here is `direct`.
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             {
                 let manager = crate::subscription::SubscriptionManager::new().unwrap();
                 manager.route_through(direct_routing());
@@ -137,7 +137,7 @@ fn marked_downloads_netns() {
     });
 }
 
-#[cfg(all(target_os = "linux", feature = "native-api"))]
+#[cfg(all(target_os = "linux", feature = "native_api"))]
 fn direct_routing() -> crate::download_route::SharedOutbounds {
     use std::sync::Arc;
     let config = honk_config::Config::default();

@@ -10,12 +10,12 @@ use super::query::{DnsRequestMeta, IngressProfile};
 use super::runtime::{DnsServiceProvider, RuntimeLease};
 
 mod cache_control;
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 mod diagnostic;
 mod name_resolution;
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub use diagnostic::{DiagnosticError, DiagnosticFailure};
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub use name_resolution::PinnedNameResolver;
 
 #[derive(Clone)]
@@ -73,12 +73,12 @@ impl OperationToken {
 }
 
 impl DnsService {
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn attach_observer(&self, observer: std::sync::Weak<crate::observe::DnsRecorder>) {
         self.observer.attach(observer);
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn observation_enabled(&self) -> bool {
         self.observer.recording()
     }

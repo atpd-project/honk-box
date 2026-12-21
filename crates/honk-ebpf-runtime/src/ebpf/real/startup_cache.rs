@@ -15,7 +15,7 @@ use nix::unistd::unlinkat;
 use sha2::{Digest as _, Sha256};
 
 use super::process_name::{PnameCaptureMode, ProcessNameOffsets};
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 use super::receive_trace::ReceiveTraceOffsets;
 
 const MAGIC: &[u8; 8] = b"HONKCAC1";
@@ -35,7 +35,7 @@ pub(super) struct VmlinuxStat {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CachedStartup {
     pub(super) process_name_offsets: Option<ProcessNameOffsets>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub(super) receive_trace_offsets: Option<ReceiveTraceOffsets>,
     pub(super) pname_mode: Option<PnameCaptureMode>,
     pub(super) use_redirect_peer: Option<bool>,
@@ -155,7 +155,7 @@ fn encode_record(
             }
         }
 
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         match entry.receive_trace_offsets {
             Some(rt) => {
                 let (cookie, priority, mark) = rt.raw_offsets();
@@ -169,7 +169,7 @@ fn encode_record(
                 push(&[0; 12]);
             }
         }
-        #[cfg(not(feature = "native-api"))]
+        #[cfg(not(feature = "native_api"))]
         {
             push(&[0]);
             push(&[0; 12]);
@@ -253,7 +253,7 @@ fn decode_record(
     let rt_cookie = read_u32(&mut off);
     let rt_priority = read_u32(&mut off);
     let rt_mark = read_u32(&mut off);
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let receive_trace_offsets = match has_rt {
         0 => None,
         1 => Some(ReceiveTraceOffsets::from_cached(
@@ -263,7 +263,7 @@ fn decode_record(
         )),
         _ => return None,
     };
-    #[cfg(not(feature = "native-api"))]
+    #[cfg(not(feature = "native_api"))]
     if has_rt > 1 {
         let _ = (rt_cookie, rt_priority, rt_mark);
         return None;
@@ -284,7 +284,7 @@ fn decode_record(
     };
     Some(CachedStartup {
         process_name_offsets,
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         receive_trace_offsets,
         pname_mode,
         use_redirect_peer,
@@ -389,7 +389,7 @@ mod tests {
                 task_mm: 1200,
                 mm_arg_start: 288,
             }),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             receive_trace_offsets: Some(ReceiveTraceOffsets::from_cached(56, 128, 176)),
             pname_mode: Some(PnameCaptureMode::Argv0),
             use_redirect_peer: Some(true),
@@ -397,7 +397,7 @@ mod tests {
         let encoded = encode_record(&fp, vmlinux, &obj, &entry);
         let decoded = decode_record(&encoded, &fp, vmlinux, &obj).expect("valid cache");
         assert_eq!(decoded.process_name_offsets, entry.process_name_offsets);
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         assert_eq!(
             decoded.receive_trace_offsets.unwrap().raw_offsets(),
             (56, 128, 176)

@@ -82,7 +82,7 @@ pub fn is_exact_dns_query(data: &[u8]) -> bool {
     validate_exact_dns_query(data).is_some()
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 /// Derive the response-size policy advertised by a UDP DNS query.
 pub fn udp_ingress_profile(data: &[u8]) -> IngressProfile {
     let advertised_size = QueryContext::parse(data)

@@ -34,7 +34,7 @@ def main(kind):
         source_path.write_text(source.replace(before, after))
         result = subprocess.run([
             "cargo", "test", "--locked", "-p", "honk-core", "--features",
-            "ebpf,native-api", "--lib", "--no-run", "--message-format=json",
+            "ebpf,native_api", "--lib", "--no-run", "--message-format=json",
         ], capture_output=True, text=True, timeout=1200)
         print(result.stderr, end="", flush=True)
         assert result.returncode == 0, "ownership probe ablation did not compile"

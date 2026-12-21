@@ -46,7 +46,7 @@ impl DnsController {
         validated: ValidatedDnsQuery,
         audit: Option<honk_dns::audit::DnsAuditQuery>,
     ) {
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let started = std::time::Instant::now();
         debug!(%client_addr, "DNS controller (UDP): forwarding query");
         let response = self
@@ -72,7 +72,7 @@ impl DnsController {
             |length| *length == response.wire().len(),
             "client_send_failed",
         );
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         self.dns_service.observer.observe_client(
             data,
             validated.ingress(),
@@ -161,7 +161,7 @@ impl DnsController {
         client_addr: SocketAddr,
         metadata: DnsRequestMeta,
     ) -> anyhow::Result<()> {
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let started = std::time::Instant::now();
         let audit = self
             .dns_service
@@ -189,7 +189,7 @@ impl DnsController {
                         Some("client_write_failed")
                     },
                 );
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 self.dns_service.observer.observe_client(
                     query,
                     IngressProfile::Tcp,
@@ -216,7 +216,7 @@ impl DnsController {
             .await
             .map_err(|_| anyhow::anyhow!("DNS runtime retired during TCP response write"));
         crate::observe::flows::dns::reply_delivery(&result, |_| true, "client_write_failed");
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         self.dns_service.observer.observe_client(
             query,
             IngressProfile::Tcp,

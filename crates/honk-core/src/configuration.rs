@@ -1,12 +1,12 @@
 //! Shared configuration activation; native HTTP only projects its typed completion.
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 mod accepted;
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub use accepted::*;
 mod operator;
 pub use operator::load_operator_config;
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub use operator::{admit_operator_config, load_operator_config_captured};
 
 use honk_config::{Config, diagnostic::DetailedDiagnostic};
@@ -19,17 +19,17 @@ use honk_provider::subscription::SubscriptionSupervisorHandle;
 pub struct ActivationRequest {
     pub candidate: Config,
     pub diagnostics: Vec<DetailedDiagnostic>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub sources: Option<SourceUpdate>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub expected_group_revision: Option<String>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub deferred_provider: Option<uuid::Uuid>,
 }
 
 pub struct PendingActivation {
     reply: oneshot::Receiver<ReloadReply>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     deferred_provider: Option<uuid::Uuid>,
 }
 
@@ -74,16 +74,16 @@ impl Activation {
                 config: Box::new(request.candidate),
                 diagnostics: request.diagnostics,
                 result,
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 sources: request.sources.map(std::sync::Arc::new),
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 expected_group_revision: request.expected_group_revision,
             })
             .await
             .map_err(|_| ActivationFailure::EngineUnavailable)?;
         Ok(PendingActivation {
             reply,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             deferred_provider: request.deferred_provider,
         })
     }
@@ -94,7 +94,7 @@ impl Activation {
             .await
             .map_err(|_| ActivationFailure::Unconfirmed)?;
         if reply.outcome.accepted() {
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             let reconciliation = match pending.deferred_provider {
                 Some(provider) => {
                     self.subscriptions
@@ -103,7 +103,7 @@ impl Activation {
                 }
                 None => self.subscriptions.reconcile(reply.authorized).await,
             };
-            #[cfg(not(feature = "native-api"))]
+            #[cfg(not(feature = "native_api"))]
             let reconciliation = self.subscriptions.reconcile(reply.authorized).await;
             if reconciliation.is_err() {
                 let _ = self.commands.send(ControlCommand::Shutdown).await;
@@ -127,5 +127,5 @@ impl Activation {
     }
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub use crate::digest::{digest, encode_digest};

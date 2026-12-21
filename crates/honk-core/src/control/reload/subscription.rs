@@ -149,7 +149,7 @@ impl ControlPlane {
             drain,
             diagnostic_update,
             None,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             None,
         )
         .await

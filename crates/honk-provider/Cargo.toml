@@ -13,10 +13,10 @@ path = "src/lib.rs"
 
 [features]
 default = []
-native-api = ["honk-dns/native-api", "honk-router/native-api"]
-test-support = ["honk-dns/test-support"]
+native_api = ["honk-dns/native_api", "honk-router/native_api"]
+test_support = ["honk-dns/test_support"]
 # Mirrors of the `honk-core` features that gate provider code paths.
-clash-api = []
+clash_api = []
 server = []
 tailscale = []
 
@@ -62,9 +62,9 @@ nix.workspace = true
 webpki-root-certs.workspace = true
 
 [dev-dependencies]
-honk-dns = { workspace = true, features = ["test-support"] }
-honk-router = { workspace = true, features = ["test-support"] }
-tokio = { workspace = true, features = ["test-util"] }
+honk-dns = { workspace = true, features = ["test_support"] }
+honk-router = { workspace = true, features = ["test_support"] }
+tokio = { workspace = true, features = ["test_util"] }
 reqwest.workspace = true
 tempfile.workspace = true
 

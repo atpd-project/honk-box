@@ -21,18 +21,18 @@ use honk_router::Router;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
-#[cfg(feature = "reload-alloc-bench")]
+#[cfg(feature = "reload_alloc_bench")]
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
-#[cfg(feature = "reload-alloc-bench")]
+#[cfg(feature = "reload_alloc_bench")]
 use std::alloc::System;
-#[cfg(feature = "reload-bench-counters")]
+#[cfg(feature = "reload_bench_counters")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[cfg(feature = "reload-alloc-bench")]
+#[cfg(feature = "reload_alloc_bench")]
 #[global_allocator]
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
-#[cfg(all(unix, not(feature = "reload-alloc-bench")))]
+#[cfg(all(unix, not(feature = "reload_alloc_bench")))]
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
@@ -45,13 +45,13 @@ async fn reload(control_plane: &ControlPlane, config: Config) -> bool {
 #[derive(Clone, Copy)]
 struct Observation {
     flag_writes: u64,
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     dns_generation: u64,
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     slow_path_entries: u64,
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     routing_writes: u64,
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     connectivity_writes: u64,
 }
 
@@ -59,22 +59,22 @@ impl Observation {
     fn since(self, earlier: Self) -> Self {
         Self {
             flag_writes: self.flag_writes.saturating_sub(earlier.flag_writes),
-            #[cfg(feature = "reload-bench-counters")]
+            #[cfg(feature = "reload_bench_counters")]
             dns_generation: self.dns_generation.saturating_sub(earlier.dns_generation),
-            #[cfg(feature = "reload-bench-counters")]
+            #[cfg(feature = "reload_bench_counters")]
             slow_path_entries: self
                 .slow_path_entries
                 .saturating_sub(earlier.slow_path_entries),
-            #[cfg(feature = "reload-bench-counters")]
+            #[cfg(feature = "reload_bench_counters")]
             routing_writes: self.routing_writes.saturating_sub(earlier.routing_writes),
-            #[cfg(feature = "reload-bench-counters")]
+            #[cfg(feature = "reload_bench_counters")]
             connectivity_writes: self
                 .connectivity_writes
                 .saturating_sub(earlier.connectivity_writes),
         }
     }
 
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     fn ebpf_writes(self) -> u64 {
         self.flag_writes + self.routing_writes + self.connectivity_writes
     }
@@ -86,9 +86,9 @@ struct Fixture {
     control_plane: ControlPlane,
     config: Config,
     flag_writes: Box<dyn Fn() -> u64>,
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     routing_writes: Arc<AtomicU64>,
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     connectivity_writes: Arc<AtomicU64>,
 }
 
@@ -141,9 +141,9 @@ impl Fixture {
                     .len() as u64
             }) as Box<dyn Fn() -> u64>
         };
-        #[cfg(feature = "reload-bench-counters")]
+        #[cfg(feature = "reload_bench_counters")]
         let routing_writes = backend.routing_map_write_counter();
-        #[cfg(feature = "reload-bench-counters")]
+        #[cfg(feature = "reload_bench_counters")]
         let connectivity_writes = backend.outbound_alive_write_counter();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -168,9 +168,9 @@ impl Fixture {
             control_plane,
             config,
             flag_writes,
-            #[cfg(feature = "reload-bench-counters")]
+            #[cfg(feature = "reload_bench_counters")]
             routing_writes,
-            #[cfg(feature = "reload-bench-counters")]
+            #[cfg(feature = "reload_bench_counters")]
             connectivity_writes,
         }
     }
@@ -182,13 +182,13 @@ impl Fixture {
     fn observation(&self) -> Observation {
         Observation {
             flag_writes: (self.flag_writes)(),
-            #[cfg(feature = "reload-bench-counters")]
+            #[cfg(feature = "reload_bench_counters")]
             dns_generation: self.control_plane.reload_benchmark_dns_generation(),
-            #[cfg(feature = "reload-bench-counters")]
+            #[cfg(feature = "reload_bench_counters")]
             slow_path_entries: self.control_plane.reload_slow_path_entries(),
-            #[cfg(feature = "reload-bench-counters")]
+            #[cfg(feature = "reload_bench_counters")]
             routing_writes: self.routing_writes.load(Ordering::Relaxed),
-            #[cfg(feature = "reload-bench-counters")]
+            #[cfg(feature = "reload_bench_counters")]
             connectivity_writes: self.connectivity_writes.load(Ordering::Relaxed),
         }
     }
@@ -200,7 +200,7 @@ impl Fixture {
         let expect_noop = std::env::var("HONK_RELOAD_EXPECT_NOOP").as_deref() != Ok("0");
         if expect_noop {
             assert_eq!(identical.flag_writes, 0, "identical reload wrote flags");
-            #[cfg(feature = "reload-bench-counters")]
+            #[cfg(feature = "reload_bench_counters")]
             {
                 assert_eq!(
                     identical.dns_generation, 0,
@@ -227,7 +227,7 @@ impl Fixture {
             changed.flag_writes > 0,
             "changed reload did not write flags"
         );
-        #[cfg(feature = "reload-bench-counters")]
+        #[cfg(feature = "reload_bench_counters")]
         {
             assert!(
                 changed.dns_generation > 0,
@@ -253,7 +253,7 @@ impl Fixture {
     }
 }
 
-#[cfg(feature = "reload-bench-counters")]
+#[cfg(feature = "reload_bench_counters")]
 fn contract_counter_suffix(identical: Observation, changed: Observation) -> String {
     format!(
         " identical_dns_publications={} identical_slow_paths={} identical_ebpf_writes={} changed_dns_publications={} changed_slow_paths={} changed_ebpf_writes={}",
@@ -266,7 +266,7 @@ fn contract_counter_suffix(identical: Observation, changed: Observation) -> Stri
     )
 }
 
-#[cfg(not(feature = "reload-bench-counters"))]
+#[cfg(not(feature = "reload_bench_counters"))]
 fn contract_counter_suffix(_: Observation, _: Observation) -> String {
     String::new()
 }
@@ -401,22 +401,22 @@ fn bench_reload(c: &mut Criterion) {
 
     let mut wall_ns = [0; METRIC_SAMPLES];
     let mut cpu_ns = [0; METRIC_SAMPLES];
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     let mut dns_publications = [0; METRIC_SAMPLES];
     let mut flag_writes = [0; METRIC_SAMPLES];
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     let mut ebpf_writes = [0; METRIC_SAMPLES];
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     let mut slow_path_entries = [0; METRIC_SAMPLES];
-    #[cfg(feature = "reload-alloc-bench")]
+    #[cfg(feature = "reload_alloc_bench")]
     let mut allocations = [0; METRIC_SAMPLES];
-    #[cfg(feature = "reload-alloc-bench")]
+    #[cfg(feature = "reload_alloc_bench")]
     let mut bytes_allocated = [0; METRIC_SAMPLES];
 
     for index in 0..METRIC_SAMPLES {
         let config = black_box(fixture.config.clone());
         let before = fixture.observation();
-        #[cfg(feature = "reload-alloc-bench")]
+        #[cfg(feature = "reload_alloc_bench")]
         let region = Region::new(GLOBAL);
         let cpu_start = cpu_time_ns();
         let wall_start = Instant::now();
@@ -424,17 +424,17 @@ fn bench_reload(c: &mut Criterion) {
         wall_ns[index] = wall_start.elapsed().as_nanos() as u64;
         cpu_ns[index] = (cpu_time_ns() - cpu_start) as u64;
         let writes = fixture.observation().since(before);
-        #[cfg(feature = "reload-bench-counters")]
+        #[cfg(feature = "reload_bench_counters")]
         {
             dns_publications[index] = writes.dns_generation;
             slow_path_entries[index] = writes.slow_path_entries;
         }
         flag_writes[index] = writes.flag_writes;
-        #[cfg(feature = "reload-bench-counters")]
+        #[cfg(feature = "reload_bench_counters")]
         {
             ebpf_writes[index] = writes.ebpf_writes();
         }
-        #[cfg(feature = "reload-alloc-bench")]
+        #[cfg(feature = "reload_alloc_bench")]
         {
             let allocation = region.change();
             allocations[index] = allocation.allocations as u64;
@@ -448,7 +448,7 @@ fn bench_reload(c: &mut Criterion) {
         median(&mut cpu_ns),
         *flag_writes.iter().max().unwrap(),
     );
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     {
         use std::fmt::Write as _;
         write!(
@@ -460,7 +460,7 @@ fn bench_reload(c: &mut Criterion) {
         )
         .unwrap();
     }
-    #[cfg(feature = "reload-alloc-bench")]
+    #[cfg(feature = "reload_alloc_bench")]
     {
         use std::fmt::Write as _;
         write!(

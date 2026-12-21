@@ -1060,7 +1060,7 @@ async fn alias_keeps_target_request_and_response_rejections_without_target_ident
                 assert_eq!(outcome.final_upstream(), None);
                 assert!(outcome.requery_history().is_empty());
             }
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             {
                 assert_eq!(outcome.cache_entry_id(), None);
                 assert_eq!(

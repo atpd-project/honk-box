@@ -28,7 +28,7 @@ pub const QUIET_LOG_TARGETS: &str = "quinn::endpoint=off";
 
 /// The target [`QUIET_LOG_TARGETS`] silences; Clash and native log capture
 /// always exclude it.
-#[cfg(any(feature = "clash-api", feature = "native-api"))]
+#[cfg(any(feature = "clash_api", feature = "native_api"))]
 pub const QUIET_TARGET: &str = "quinn::endpoint";
 
 /// WARN when a persisting state is entered, DEBUG for its repeats, so a

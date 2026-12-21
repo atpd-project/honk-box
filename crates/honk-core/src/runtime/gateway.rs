@@ -5,19 +5,19 @@ pub const REVISION: &str = env!("HONK_REVISION");
 /// The target triple this binary was built for.
 pub const TARGET: &str = env!("HONK_TARGET");
 
-#[cfg(any(feature = "clash-api", feature = "native-api"))]
+#[cfg(any(feature = "clash_api", feature = "native_api"))]
 use honk_group::group;
 use honk_outbound::proxy;
 pub use honk_platform::configure_process_environment;
 
 use crate::box_runtime;
-#[cfg(feature = "clash-api")]
+#[cfg(feature = "clash_api")]
 use crate::clash_log;
 use crate::configuration;
 pub use crate::configuration::load_operator_config;
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub use crate::configuration::{admit_operator_config, load_operator_config_captured};
-#[cfg(any(feature = "clash-api", feature = "native-api"))]
+#[cfg(any(feature = "clash_api", feature = "native_api"))]
 use crate::connection_tracker;
 use crate::control;
 #[cfg(feature = "server")]
@@ -31,19 +31,19 @@ use crate::logging::{
     LOG_FILE_LIMIT, LocalTime, QUIET_LOG_TARGETS, console_ansi, resolved_log_file_path,
 };
 use crate::mode;
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 use crate::native_bridge;
-#[cfg(any(feature = "clash-api", feature = "native-api"))]
+#[cfg(any(feature = "clash_api", feature = "native_api"))]
 use crate::pool;
 use crate::rule_set_remote;
-#[cfg(any(feature = "clash-api", feature = "native-api"))]
+#[cfg(any(feature = "clash_api", feature = "native_api"))]
 use crate::stats;
 #[cfg(feature = "tailscale")]
 use crate::tailscale;
 use honk_config::Config;
 use honk_config::diagnostic::{DetailedDiagnostic, report_detailed_diagnostics};
 use honk_config::error::DetailedConfigError;
-#[cfg(not(feature = "dns-syslog"))]
+#[cfg(not(feature = "dns_syslog"))]
 use honk_dns::audit;
 use honk_ebpf_runtime::degradations;
 use honk_ebpf_runtime::ebpf;
@@ -160,7 +160,7 @@ pub(crate) fn prepare_runtime_data_dir(
 }
 
 /// A cached Clash mode still in `modes`, else `default_mode`, else `Rule`.
-#[cfg(feature = "clash-api")]
+#[cfg(feature = "clash_api")]
 pub(crate) fn startup_clash_mode(
     mode_db: Option<&honk_provider::state::cache::CacheDb>,
     modes: &[String],
@@ -357,7 +357,7 @@ async fn prepare_control_plane_inputs(
 
 /// Runtime handles passed from `honk-core` into the external `honk-clash-api`
 /// crate so `honk-core` stays free of Clash HTTP/WebSocket server dependencies.
-#[cfg(feature = "clash-api")]
+#[cfg(feature = "clash_api")]
 pub struct ClashApiLaunch {
     pub listen: std::net::SocketAddr,
     pub ready_rx: tokio::sync::oneshot::Receiver<()>,
@@ -382,16 +382,16 @@ pub struct ClashApiLaunch {
     pub dns_service: honk_dns::DnsService,
 }
 
-#[cfg(feature = "clash-api")]
+#[cfg(feature = "clash_api")]
 pub type ClashApiFactory =
     Box<dyn FnOnce(ClashApiLaunch) -> anyhow::Result<Arc<dyn honk_adapter::Lifecycle>> + Send>;
 
 pub async fn run(cli: Cli) -> anyhow::Result<()> {
-    #[cfg(feature = "clash-api")]
+    #[cfg(feature = "clash_api")]
     {
         run_with_clash_api(cli, None).await
     }
-    #[cfg(not(feature = "clash-api"))]
+    #[cfg(not(feature = "clash_api"))]
     {
         run_with_clash_api(cli).await
     }
@@ -399,13 +399,13 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
 
 pub async fn run_with_clash_api(
     cli: Cli,
-    #[cfg(feature = "clash-api")] clash_api_factory: Option<ClashApiFactory>,
+    #[cfg(feature = "clash_api")] clash_api_factory: Option<ClashApiFactory>,
 ) -> anyhow::Result<()> {
     run_with_apis(
         cli,
-        #[cfg(feature = "clash-api")]
+        #[cfg(feature = "clash_api")]
         clash_api_factory,
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         None,
     )
     .await
@@ -413,22 +413,22 @@ pub async fn run_with_clash_api(
 
 pub async fn run_with_apis(
     cli: Cli,
-    #[cfg(feature = "clash-api")] clash_api_factory: Option<ClashApiFactory>,
-    #[cfg(feature = "native-api")] native_api_bridge: Option<
+    #[cfg(feature = "clash_api")] clash_api_factory: Option<ClashApiFactory>,
+    #[cfg(feature = "native_api")] native_api_bridge: Option<
         Box<dyn native_bridge::NativeApiBridge>,
     >,
 ) -> anyhow::Result<()> {
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let started_at = std::time::SystemTime::now();
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let started = std::time::Instant::now();
     // Load the configuration before initializing logging so `log_level` in
     // the config file is honored (previously only --debug/RUST_LOG had any
     // effect and config log_level was silently ignored).
     let mut diagnostics = Vec::new();
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let mut native_sources = None;
-    #[cfg(not(feature = "native-api"))]
+    #[cfg(not(feature = "native_api"))]
     anyhow::ensure!(
         cli.store == ConfigStore::File,
         "--store db needs the native-api feature"
@@ -443,10 +443,10 @@ pub async fn run_with_apis(
             Some(&cli.data_dir),
         )
     });
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let mut db_startup_meta: Option<(Arc<honk_provider::state::StateDb>, PathBuf)> = None;
     let startup = (|| -> anyhow::Result<_> {
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let mut config = if cli.store == ConfigStore::Db {
             // DbStore needs an absolute, lexically normal entry; a missing -c
             // is fine once the db holds a revision.
@@ -468,14 +468,14 @@ pub async fn run_with_apis(
             native_sources = sources;
             config
         };
-        #[cfg(not(feature = "native-api"))]
+        #[cfg(not(feature = "native_api"))]
         let mut config = load_operator_config(cli.config.to_str().unwrap(), &mut diagnostics)?;
-        #[cfg(not(feature = "native-api"))]
+        #[cfg(not(feature = "native_api"))]
         anyhow::ensure!(
             !config.experimental.native_api.enabled,
             "native-api feature is required"
         );
-        #[cfg(not(feature = "dns-syslog"))]
+        #[cfg(not(feature = "dns_syslog"))]
         audit::validate_config(&config.log)?;
         platform::validate_android_datapath_config(
             &config,
@@ -484,14 +484,14 @@ pub async fn run_with_apis(
         let requested_data_dir = PathBuf::from(&config.runtime().data_dir);
         let (runtime_data_dir, data_dir_creation_error) =
             prepare_runtime_data_dir(&requested_data_dir)?;
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         anyhow::ensure!(
             cli.store == ConfigStore::File || runtime_data_dir == requested_data_dir,
             "the configuration db needs its data directory {}; refusing to fall back to {}",
             requested_data_dir.display(),
             runtime_data_dir.display()
         );
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         anyhow::ensure!(
             !(config.experimental.native_api.enabled
                 && config.experimental.native_api.password_auth
@@ -565,9 +565,9 @@ pub async fn run_with_apis(
 
     // Console, optional file, and Clash API output use independent layers.
     // With no `/logs` subscription, the API layer contributes no callsite interest.
-    #[cfg(feature = "clash-api")]
+    #[cfg(feature = "clash_api")]
     let (clash_log_layer, clash_log_handle) = clash_log::layer();
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let native_log_layer = native_api_bridge
         .as_deref()
         .map(|bridge| bridge.tracing_layer());
@@ -576,7 +576,7 @@ pub async fn run_with_apis(
     let (console_filter, console_level) =
         tracing_subscriber::reload::Layer::new(env_filter.clone());
     let registry = tracing_subscriber::registry();
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let registry = registry.with(native_log_layer);
     let registry = registry
         .with(console_log_layer(
@@ -589,10 +589,10 @@ pub async fn run_with_apis(
             console_filter,
         ))
         .with(log_file_layer);
-    #[cfg(feature = "clash-api")]
+    #[cfg(feature = "clash_api")]
     let registry = registry.with(clash_log_layer);
     registry.init();
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let engine_level = {
         let mut engine = native_bridge::EngineLevel::default();
         engine.push(console_level, env_filter.clone());
@@ -601,7 +601,7 @@ pub async fn run_with_apis(
         }
         engine
     };
-    #[cfg(not(feature = "native-api"))]
+    #[cfg(not(feature = "native_api"))]
     let _ = (console_level, log_file_level, env_filter);
 
     info!(
@@ -637,9 +637,9 @@ pub async fn run_with_apis(
         Option<daens::Dae0Guard>,
         Option<std::thread::JoinHandle<anyhow::Result<()>>>,
     ) = (None, None);
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let db_store_state = db_startup_meta.as_ref().map(|(state, _)| Arc::clone(state));
-    #[cfg(not(feature = "native-api"))]
+    #[cfg(not(feature = "native_api"))]
     let db_store_state: Option<Arc<honk_provider::state::StateDb>> = None;
     let state_db_task = if db_store_state.is_none() {
         spawn_open_state_db(
@@ -653,7 +653,7 @@ pub async fn run_with_apis(
     };
     let legacy_cache = {
         let config_dir = cli.config.parent();
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let config_dir = db_startup_meta
             .as_ref()
             .map_or(config_dir, |(_, entry)| entry.parent());
@@ -742,7 +742,7 @@ pub async fn run_with_apis(
         info!("Bootstrap resolver: {}", bootstrap_server);
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     if let Some(bridge) = native_api_bridge.as_deref() {
         bridge.record_db()?;
     }
@@ -801,7 +801,7 @@ pub async fn run_with_apis(
                     .ok()
             })
             .flatten();
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let native_enabled = config.experimental.native_api.enabled;
     #[cfg(feature = "ebpf")]
     let (startup_tproxy_port, startup_lan_interface, startup_wan_interface) = (
@@ -1011,7 +1011,7 @@ pub async fn run_with_apis(
             .startup_downgrades()
             .record_nfqueue_unavailable();
     }
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     if native_enabled {
         let bridge = native_api_bridge.as_deref().ok_or_else(|| {
             anyhow::anyhow!(
@@ -1278,7 +1278,7 @@ pub async fn run_with_apis(
         }
     };
 
-    #[cfg(feature = "clash-api")]
+    #[cfg(feature = "clash_api")]
     let clash_cfg = control_plane
         .config_handle()
         .read()
@@ -1294,7 +1294,7 @@ pub async fn run_with_apis(
         .clash_api
         .effective_modes()
         .into();
-    let native_mode = cfg!(feature = "native-api")
+    let native_mode = cfg!(feature = "native_api")
         && control_plane
             .config_handle()
             .read()
@@ -1303,16 +1303,16 @@ pub async fn run_with_apis(
             .native_api
             .enabled;
     let mode_value = match native_mode {
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         true => mode::ModeState::native(clash_modes.clone()),
-        #[cfg(not(feature = "native-api"))]
+        #[cfg(not(feature = "native_api"))]
         true => unreachable!("native mode needs the native-api feature"),
         false => {
             let mode_db = control_plane.mode_db();
-            #[cfg(feature = "clash-api")]
+            #[cfg(feature = "clash_api")]
             let mode =
                 startup_clash_mode(mode_db.as_deref(), &clash_modes, &clash_cfg.default_mode);
-            #[cfg(not(feature = "clash-api"))]
+            #[cfg(not(feature = "clash_api"))]
             let mode = "Rule".to_owned();
             let (default_selection, valid_global_selections) = {
                 let config = control_plane.config_handle();
@@ -1343,7 +1343,7 @@ pub async fn run_with_apis(
         return Err(abort_startup(&mut control_plane, subscription_supervisor, error).await);
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let native_started = if native_enabled {
         let bridge = native_api_bridge.as_deref().ok_or_else(|| {
             anyhow::anyhow!(
@@ -1361,7 +1361,7 @@ pub async fn run_with_apis(
         false
     };
 
-    #[cfg(not(feature = "clash-api"))]
+    #[cfg(not(feature = "clash_api"))]
     anyhow::ensure!(
         control_plane
             .config_handle()
@@ -1377,9 +1377,9 @@ pub async fn run_with_apis(
 
     // Starts only when external_controller is configured; bind/parse
     // failures are logged and never abort startup.
-    #[cfg(feature = "clash-api")]
+    #[cfg(feature = "clash_api")]
     let mut clash_api_component: Option<Arc<dyn honk_adapter::Lifecycle>> = None;
-    #[cfg(feature = "clash-api")]
+    #[cfg(feature = "clash_api")]
     if !clash_cfg.external_controller.is_empty() {
         let external_ui = if clash_cfg.external_ui.is_empty() {
             String::new()
@@ -1461,10 +1461,10 @@ pub async fn run_with_apis(
     subscription_supervisor.start(cmd_tx.clone());
     let _rule_set_updater_handle =
         rule_set_remote::spawn_rule_set_updater(updater_outbounds, cmd_tx.clone());
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     control_plane.attach_subscriptions(subscription_supervisor.handle());
     let reload_subscription_supervisor = subscription_supervisor.handle();
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let native_configuration = if native_started {
         match native_api_bridge.as_deref() {
             Some(bridge) => Some(
@@ -1504,7 +1504,7 @@ pub async fn run_with_apis(
             sighup.recv().await;
             request_id = request_id.wrapping_add(1).max(1);
             info!("SIGHUP reload request {request_id} received");
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             if let Some(service) = &native_configuration {
                 if service.request_sighup().is_err() {
                     warn!("SIGHUP reload coordinator is unavailable or busy");
@@ -1524,11 +1524,11 @@ pub async fn run_with_apis(
                         .activate(configuration::ActivationRequest {
                             candidate: new_config,
                             diagnostics,
-                            #[cfg(feature = "native-api")]
+                            #[cfg(feature = "native_api")]
                             sources: None,
-                            #[cfg(feature = "native-api")]
+                            #[cfg(feature = "native_api")]
                             expected_group_revision: None,
-                            #[cfg(feature = "native-api")]
+                            #[cfg(feature = "native_api")]
                             deferred_provider: None,
                         })
                         .await
@@ -1591,7 +1591,7 @@ pub async fn run_with_apis(
         info!("honk-core is running.");
     }
     let control_result = control_plane.run().await;
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     if let Some(bridge) = native_api_bridge.as_deref() {
         bridge
             .shutdown(&control_plane, control_result.is_err())
@@ -1609,7 +1609,7 @@ pub async fn run_with_apis(
     let _ = sig_handle.await;
     let _ = sighup_handle.await;
     let subscription_result = subscription_supervisor.shutdown().await;
-    #[cfg(feature = "clash-api")]
+    #[cfg(feature = "clash_api")]
     if let Some(component) = clash_api_component.take() {
         let _ = component.close().await;
     }

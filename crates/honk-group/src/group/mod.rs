@@ -35,7 +35,7 @@ use crate::alive::{AliveDialerSet, IpVersion, ProbeDomain};
 
 use state::{SelectorState, SelectorStorage, UrlTestSelections};
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 pub use resolver::GroupSelection;
 pub use score::{
     ScoreAttempt, ScoreAttribution, ScoreBudgetCounters, ScoreBusinessGuard, ScoreCacheSnapshot,

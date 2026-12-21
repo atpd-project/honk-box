@@ -21,7 +21,7 @@ async fn udp_client_limit_cannot_consume_the_combined_query_ceiling() {
     drop((udp, tcp));
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn native_log_captures_transparent_udp_completion_with_full_source() {
     let query = query_with_txid("example.com", 0x1111);
@@ -52,7 +52,7 @@ async fn native_log_captures_transparent_udp_completion_with_full_source() {
     assert!(entries[0].response.ends_with(&[192, 0, 2, 5]));
 }
 
-#[cfg(feature = "dns-syslog")]
+#[cfg(feature = "dns_syslog")]
 #[tokio::test]
 async fn transparent_udp_completion_is_exported_to_dns_syslog() {
     let (audit, mut worker, mut receiver) = honk_dns::audit::tests::receiver().await;

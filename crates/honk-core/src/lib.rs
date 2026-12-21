@@ -13,7 +13,7 @@
 //!   Clash/Native APIs, and control plane.
 
 pub mod box_runtime;
-#[cfg(all(unix, feature = "clash-api"))]
+#[cfg(all(unix, feature = "clash_api"))]
 pub mod clash_log;
 #[cfg(unix)]
 #[doc(hidden)]
@@ -23,7 +23,7 @@ pub mod connection_tracker;
 pub mod control;
 #[doc(hidden)]
 pub mod digest;
-#[cfg(all(unix, feature = "dns-bench"))]
+#[cfg(all(unix, feature = "dns_bench"))]
 pub mod dns;
 #[cfg(all(unix, test, feature = "ebpf"))]
 mod ebpf_routing_tests;
@@ -35,9 +35,9 @@ pub mod inbound;
 pub mod logging;
 pub mod rule_set_remote;
 pub use experimental::mode;
-#[cfg(all(unix, feature = "native-api"))]
+#[cfg(all(unix, feature = "native_api"))]
 pub mod native_bridge;
-#[cfg_attr(not(feature = "native-api"), path = "observe/inert.rs")]
+#[cfg_attr(not(feature = "native_api"), path = "observe/inert.rs")]
 #[doc(hidden)]
 pub mod observe;
 pub mod pool;
@@ -58,7 +58,7 @@ pub mod userspace;
 #[cfg(not(unix))]
 pub const VERSION: &str = env!("HONK_VERSION");
 
-#[cfg(all(unix, any(test, feature = "test-support")))]
+#[cfg(all(unix, any(test, feature = "test_support")))]
 #[doc(hidden)]
 pub mod test_support;
 

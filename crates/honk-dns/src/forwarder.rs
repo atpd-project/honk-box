@@ -166,7 +166,7 @@ pub struct DnsForwarder {
     flights: Singleflight,
     refresh_tasks: Arc<refresh::RefreshTasks>,
     prefetch_tasks: Arc<prefetch::PrefetchTasks>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     configured_upstreams: Arc<[String]>,
 }
 
@@ -198,7 +198,7 @@ impl DnsForwarder {
             flights: Singleflight::default(),
             refresh_tasks: refresh::RefreshTasks::new(),
             prefetch_tasks: prefetch::PrefetchTasks::new(),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             configured_upstreams: Arc::from([]),
         }
     }
@@ -279,9 +279,9 @@ impl DnsForwarder {
     }
 
     pub fn with_policy_from_config(self, config: &DnsConfig) -> anyhow::Result<Self> {
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let this = self.with_configured_upstreams(config);
-        #[cfg(not(feature = "native-api"))]
+        #[cfg(not(feature = "native_api"))]
         let this = self;
         let sources = hosts::HostsSourceSet::load(config)?;
         let policy_id = PolicyId::from_config_with_artifacts(config, &sources.fingerprint())
@@ -291,7 +291,7 @@ impl DnsForwarder {
     }
 
     pub fn with_configured_upstreams(self, _config: &DnsConfig) -> Self {
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         {
             let mut this = self;
             this.configured_upstreams = _config
@@ -301,20 +301,20 @@ impl DnsForwarder {
                 .collect();
             this
         }
-        #[cfg(not(feature = "native-api"))]
+        #[cfg(not(feature = "native_api"))]
         {
             self
         }
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn has_configured_upstream(&self, name: &str) -> bool {
         self.configured_upstreams
             .iter()
             .any(|configured| configured == name)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn with_hosts_from_config(self, config: &DnsConfig) -> anyhow::Result<Self> {
         let sources = hosts::HostsSourceSet::load(config)?;
         let snapshot = sources.parse().map_err(anyhow::Error::new)?;
@@ -398,7 +398,7 @@ impl DnsForwarder {
             flights: self.flights.clone(),
             refresh_tasks: Arc::clone(&self.refresh_tasks),
             prefetch_tasks: prefetch::PrefetchTasks::closed(),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             configured_upstreams: Arc::clone(&self.configured_upstreams),
         }
     }

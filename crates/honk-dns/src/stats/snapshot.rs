@@ -32,7 +32,7 @@ pub struct DnsStatsSnapshot {
 }
 
 impl DnsStatsSnapshot {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub const fn delta(self, earlier: Self) -> Self {
         Self {
             cache_hit: self.cache_hit.saturating_sub(earlier.cache_hit),

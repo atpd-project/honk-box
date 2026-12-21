@@ -37,7 +37,7 @@ impl PreparedControlPlane {
         dns_upstream_pool: Arc<honk_dns::upstream_pool::UpstreamPool>,
         resource_budget: ResourceBudget,
     ) -> anyhow::Result<Self> {
-        #[cfg(not(feature = "dns-syslog"))]
+        #[cfg(not(feature = "dns_syslog"))]
         honk_dns::audit::validate_config(&config.log)?;
         config.validate_assembled()?;
         let dns_socket_budget = dns_upstream_pool.socket_budget().clone();
@@ -133,7 +133,7 @@ impl PreparedControlPlane {
         install_url_member_resolver(
             &alive_set,
             group_manager.clone(),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             None,
         );
 
@@ -415,26 +415,26 @@ impl ControlPlane {
             #[cfg(feature = "ebpf")]
             nfqueue_prebind: None,
             datapath_healthy: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             phase: None,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             configuration: None,
             native: None,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             native_owner: None,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             subscriptions: None,
             shutdown_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            #[cfg(feature = "clash-api")]
+            #[cfg(feature = "clash_api")]
             ui_download: Arc::new(tokio::sync::Mutex::new(None)),
-            #[cfg(feature = "clash-api")]
+            #[cfg(feature = "clash_api")]
             clash_api_ready: None,
             active_routing_plan: Arc::new(parking_lot::RwLock::new(initial_routing_plan)),
-            #[cfg(feature = "reload-bench-counters")]
+            #[cfg(feature = "reload_bench_counters")]
             reload_slow_path_entries: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             pre_dns_publication_hook: parking_lot::Mutex::new(None),
-            #[cfg(all(any(test, feature = "test-support"), feature = "clash-api"))]
+            #[cfg(all(any(test, feature = "test_support"), feature = "clash_api"))]
             clash_publication_pause: parking_lot::Mutex::new(None),
             #[cfg(feature = "ebpf")]
             iface_watcher: None,
@@ -451,7 +451,7 @@ impl ControlPlane {
             &control_plane.connection_tracker,
             &control_plane.diagnostics,
             0,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             None,
         );
         install_selector_warm_callback(
@@ -508,7 +508,7 @@ impl ControlPlane {
     }
 
     /// Makes the engine record into `native`; runs before the engine serves traffic.
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub async fn attach_observation(
         &mut self,
         native: Arc<crate::observe::Observation>,
@@ -559,11 +559,11 @@ impl ControlPlane {
 fn install_url_member_resolver(
     alive_set: &honk_group::alive::AliveDialerSet,
     group_manager: SharedGroupManager,
-    #[cfg(feature = "native-api")] native: Option<Arc<crate::observe::Observation>>,
+    #[cfg(feature = "native_api")] native: Option<Arc<crate::observe::Observation>>,
 ) {
     alive_set.set_url_member_resolver(Some(Arc::new(move |group: &str| {
         let manager = group_manager.read();
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         if let Some(native) = &native {
             let identity = native.catalog.snapshot();
             let group_id = identity

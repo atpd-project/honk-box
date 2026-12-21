@@ -6,7 +6,7 @@ const RETRY_BASE: Duration = Duration::from_secs(30);
 const RETRY_MAX: Duration = Duration::from_secs(600);
 
 pub(super) enum ProviderSchedule {
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     Deferred,
     RefreshEligible(Option<Instant>),
 }
@@ -44,7 +44,7 @@ impl Provider {
                     .then(|| now.checked_add(delay))
                     .flatten();
             }
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             ProviderSchedule::Deferred => {}
         }
     }
@@ -56,7 +56,7 @@ impl Provider {
     }
 
     pub(super) fn finished(&mut self, now: Instant, error: Option<&str>) {
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         if matches!(self.schedule, ProviderSchedule::Deferred) {
             return;
         }

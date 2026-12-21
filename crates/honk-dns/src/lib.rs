@@ -41,13 +41,13 @@ pub(crate) mod logging {
     pub(crate) use warn_throttled;
 }
 
-#[cfg_attr(not(feature = "dns-syslog"), path = "audit/inert.rs")]
+#[cfg_attr(not(feature = "dns_syslog"), path = "audit/inert.rs")]
 pub mod audit;
-#[cfg(all(test, not(feature = "dns-syslog")))]
+#[cfg(all(test, not(feature = "dns_syslog")))]
 #[path = "audit/inert_tests.rs"]
 mod audit_feature_tests;
 
-#[cfg_attr(not(feature = "native-api"), path = "observe/inert.rs")]
+#[cfg_attr(not(feature = "native_api"), path = "observe/inert.rs")]
 pub mod observe;
 
 pub mod stats;
@@ -76,7 +76,7 @@ pub mod wire;
 
 pub use resolver::{DnsResolver, ResolvedAddr};
 pub use service::DnsService;
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub use service::{DiagnosticError, DiagnosticFailure, PinnedNameResolver};
 
 #[cfg(test)]

@@ -194,7 +194,7 @@ impl ControlPlane {
             self.datapath_healthy
                 .store(false, std::sync::atomic::Ordering::Release);
         }
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         self.publish_phase(if fatal.is_some() {
             EnginePhase::Failed
         } else {
@@ -227,11 +227,11 @@ impl ControlPlane {
             );
         }
         retain_error(&mut fatal, joined(&mut self.health_task).await);
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         if let Some(owner) = &self.native_owner {
             retain_error(&mut fatal, cleanup_stage(owner.pause_probes()).await);
         }
-        #[cfg(feature = "clash-api")]
+        #[cfg(feature = "clash_api")]
         {
             let mut slot = self.ui_download.lock().await;
             if let Some(download) = slot.as_mut() {

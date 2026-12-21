@@ -1,12 +1,12 @@
 use super::*;
 use crate::ebpf::DomainRouteWriteError;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 use crate::ebpf::interface::TcProgram;
 use crate::ebpf::maps::DOMAIN_MAP_CAPACITY;
 use anyhow::Context as _;
 use aya::maps::{ArrayOfMaps as AyaArrayOfMaps, IterableMap};
 use aya::programs::{ProgramFd, SchedClassifier};
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 use aya::programs::{TestRun, TestRunOptions};
 use aya_obj::btf::{Btf, BtfKind};
 use aya_obj::generated::{
@@ -34,7 +34,7 @@ pub(super) struct RoutingGeneration {
     _mac: RoutingLpm,
     descriptor: RoutingDescriptor,
     pub(super) trace_policy: u32,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub(super) fingerprint: [u8; 32],
     _btf: OwnedFd,
     program: OwnedFd,
@@ -66,7 +66,7 @@ impl Target {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 pub(super) fn prepare_targets(program: &SchedClassifier) -> anyhow::Result<[Target; 2]> {
     let cache = parking_lot::Mutex::new(None);
     prepare_targets_cached(program, &cache)
@@ -120,7 +120,7 @@ pub(super) fn prepare_targets_cached(
     ])
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 pub(super) fn prepare_test_target(bpf: &mut Ebpf) -> anyhow::Result<Option<[Target; 2]>> {
     let Some(program) = bpf.program_mut("routing_test") else {
         return Ok(None);
@@ -185,7 +185,7 @@ fn btf_bytes(fd: &OwnedFd) -> anyhow::Result<Vec<u8>> {
 }
 
 /// Validate the freplace input and output before reading or writing generated fields.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 pub fn validate_routing_decision_abi(data: &[u8], slot: &str) -> anyhow::Result<()> {
     let parsed = btf::Btf::parse(data).ok_or_else(|| {
         anyhow::anyhow!("incompatible RoutingDecision ABI for {slot}; rebuild the eBPF object")
@@ -667,7 +667,7 @@ impl RealEbpfBackend {
 
     pub fn routing_targets(&self, slot: usize) -> anyhow::Result<Vec<Target>> {
         let targets = self.bindings.routing_targets(slot);
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(any(test, feature = "test_support"))]
         let targets = targets.chain(
             self.routing_test_targets
                 .as_ref()
@@ -740,7 +740,7 @@ impl RealEbpfBackend {
             _mac: maps.mac,
             descriptor,
             trace_policy,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             fingerprint: plan.fingerprint,
             _btf: btf,
             program,
@@ -766,7 +766,7 @@ impl RealEbpfBackend {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 impl RealEbpfBackend {
     /// Load the production object without attaching any network or cgroup hook.
     /// The resulting backend can publish a real generated policy and exercise
@@ -830,7 +830,7 @@ impl RealEbpfBackend {
         let (programs, maps) = programs::ProgramLoader::new(
             bpf,
             retained_maps,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             false,
         )?;
         Ok(Self {
@@ -866,7 +866,7 @@ impl RealEbpfBackend {
             routing_generation_counter: 0,
             routing_generation_sequence: AyaArray::create(1, 0)?,
             next_trace_policy: 0,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             trace_dictionaries: Default::default(),
             udp_staging_quiesce_incomplete: false,
             aux_deletes: Default::default(),

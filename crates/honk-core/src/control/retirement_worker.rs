@@ -438,9 +438,9 @@ mod tests {
             source: client.to_string(),
             destination: destination.to_string(),
             proxy: "direct".to_string(),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             routed_outbound: None,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             native_flow_id: None,
             rule: "Fallback".to_string(),
             rule_payload: String::new(),

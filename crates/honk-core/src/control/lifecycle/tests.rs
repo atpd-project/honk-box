@@ -330,7 +330,7 @@ async fn ordinary_shutdown_preserves_live_tcp_until_graceful_completion() -> any
     Ok(())
 }
 
-#[cfg(all(feature = "native-api", feature = "ebpf", target_os = "linux"))]
+#[cfg(all(feature = "native_api", feature = "ebpf", target_os = "linux"))]
 #[tokio::test]
 async fn a_socket_without_any_receive_trace_is_untraced() {
     use std::os::fd::{FromRawFd, IntoRawFd};
@@ -350,7 +350,7 @@ async fn a_socket_without_any_receive_trace_is_untraced() {
     );
 }
 
-#[cfg(all(feature = "native-api", feature = "ebpf", target_os = "linux"))]
+#[cfg(all(feature = "native_api", feature = "ebpf", target_os = "linux"))]
 #[test]
 fn udp_trace_is_reported_until_a_listener_generation_traces() {
     let degradations = honk_ebpf_runtime::degradations::Degradations::default();
@@ -428,7 +428,7 @@ async fn shutdown_detaches_hooks_only_after_udp_cleanup() -> anyhow::Result<()> 
     Ok(())
 }
 
-#[cfg(feature = "clash-api")]
+#[cfg(feature = "clash_api")]
 #[tokio::test(start_paused = true)]
 async fn shutdown_waits_for_a_slow_ui_download_past_the_stage_deadline() -> anyhow::Result<()> {
     let mut plane = mock_plane(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()).await;

@@ -340,7 +340,7 @@ async fn confirmed_waits_for_lower_flush_and_returns_its_error() {
     }
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 #[tokio::test]
 async fn shared_header_and_each_flow_have_separate_observation() {
     use crate::proxy::MultiTargetTransport;
@@ -387,7 +387,7 @@ async fn shared_header_and_each_flow_have_separate_observation() {
     .unwrap();
 }
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn owner_closing_during_uot_publication_cancels_commit_without_header() {
     let owner = Arc::new(crate::runtime::TaskOwner::production());
@@ -427,7 +427,7 @@ async fn xhttp_speculative_winner_exchanges_data_and_losers_close_without_a_head
     enum Outcome {
         Drop,
         Retire,
-        #[cfg(feature = "owned-tasks")]
+        #[cfg(feature = "owned_tasks")]
         ClosedOwner,
         Commit,
     }
@@ -435,7 +435,7 @@ async fn xhttp_speculative_winner_exchanges_data_and_losers_close_without_a_head
         for outcome in [
             Outcome::Drop,
             Outcome::Retire,
-            #[cfg(feature = "owned-tasks")]
+            #[cfg(feature = "owned_tasks")]
             Outcome::ClosedOwner,
             Outcome::Commit,
         ] {
@@ -487,9 +487,9 @@ async fn xhttp_speculative_winner_exchanges_data_and_losers_close_without_a_head
                             .await
                     }
                 };
-                #[cfg(feature = "owned-tasks")]
+                #[cfg(feature = "owned_tasks")]
                 let owner = Arc::new(crate::runtime::TaskOwner::production());
-                #[cfg(feature = "owned-tasks")]
+                #[cfg(feature = "owned_tasks")]
                 let prepare = owner.scope(prepare);
                 let prepared = prepare.await.unwrap();
                 let (mut body, mut response) = rx.await.unwrap();
@@ -500,7 +500,7 @@ async fn xhttp_speculative_winner_exchanges_data_and_losers_close_without_a_head
                         generation.retire_reusable_state().await;
                         assert!(prepared.commit().await.is_err());
                     }
-                    #[cfg(feature = "owned-tasks")]
+                    #[cfg(feature = "owned_tasks")]
                     Outcome::ClosedOwner => {
                         owner.close().await;
                         let err = prepared.commit().await.unwrap_err();

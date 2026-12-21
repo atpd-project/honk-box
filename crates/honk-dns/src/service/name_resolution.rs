@@ -70,7 +70,7 @@ impl<T> FamilyResponses<T> {
     }
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub struct PinnedNameResolver {
     service: DnsService,
     runtime: Option<crate::runtime::RuntimeLease>,
@@ -78,7 +78,7 @@ pub struct PinnedNameResolver {
     bootstrap: Option<BootstrapResolver>,
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 impl PinnedNameResolver {
     async fn resolve_pinned_alias(&self, alias: NodeHostAlias) -> anyhow::Result<Vec<IpAddr>> {
         resolve_alias(
@@ -235,7 +235,7 @@ impl PinnedNameResolver {
 }
 
 impl DnsService {
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn pin_name_resolution(
         &self,
         bootstrap: Option<BootstrapResolver>,
@@ -650,13 +650,13 @@ fn resolve_family<'a>(
     Box::pin(async move {
         match metadata {
             Some((metadata, _source)) => {
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 let started = std::time::Instant::now();
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 let mut route = crate::outcome::RouteSource::Default;
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 let evidence = _service.observation_enabled().then_some(&mut route);
-                #[cfg(not(feature = "native-api"))]
+                #[cfg(not(feature = "native_api"))]
                 let evidence = None;
                 let result = forwarder
                     .resolve_inner(
@@ -668,7 +668,7 @@ fn resolve_family<'a>(
                         evidence,
                     )
                     .await;
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 if _service.observation_enabled() {
                     match &result {
                         Ok(outcome) => _service.observer.observe_client(

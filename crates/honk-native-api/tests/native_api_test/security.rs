@@ -470,7 +470,7 @@ async fn preflight_uses_route_methods_but_never_grants_authorization() {
     app.shutdown().await;
 }
 
-#[cfg(feature = "clash-api")]
+#[cfg(feature = "clash_api")]
 #[tokio::test]
 async fn native_and_clash_tokens_do_not_cross_authorize() {
     use honk_clash_api::gateway::{self as clash_api, ClashState};

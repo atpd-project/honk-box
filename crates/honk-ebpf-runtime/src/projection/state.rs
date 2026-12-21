@@ -13,7 +13,7 @@ type OwnerKey = Arc<str>;
 /// shares its IPv4 key, so one IP may belong to both families of a name.
 type FamilyOwner = (OwnerKey, usize);
 
-#[cfg(any(test, feature = "dns-bench"))]
+#[cfg(any(test, feature = "dns_bench"))]
 pub(super) fn family_of(ip: IpAddr) -> IpVersion {
     if ip.is_ipv4() {
         IpVersion::V4

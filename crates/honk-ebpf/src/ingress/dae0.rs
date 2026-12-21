@@ -81,7 +81,7 @@ pub(super) fn do_tproxy_dae0peer_ingress(ctx: &TcContext) -> Verdict {
         let key = udp_assign_key(ctx, marker);
         // BPF_PROG_TEST_RUN never runs at TC ingress, so assignment cannot take
         // effect there; fixtures read the chosen map key back from cb[4].
-        #[cfg(feature = "routing-test")]
+        #[cfg(feature = "routing_test")]
         unsafe {
             (*raw_skb(ctx)).cb[4] = key.unwrap_or(0)
         };

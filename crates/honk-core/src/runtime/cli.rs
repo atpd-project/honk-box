@@ -152,7 +152,7 @@ pub fn preload_startup_btf(cli: &Cli) {
 pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
     handle_clash_command_with_native(
         cli,
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         None,
     )
     .await
@@ -160,7 +160,7 @@ pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
 
 pub async fn handle_clash_command_with_native(
     cli: &Cli,
-    #[cfg(feature = "native-api")] native_bridge: Option<
+    #[cfg(feature = "native_api")] native_bridge: Option<
         &dyn crate::native_bridge::NativeApiBridge,
     >,
 ) -> anyhow::Result<()> {
@@ -181,7 +181,7 @@ pub async fn handle_clash_command_with_native(
                 let text = std::fs::read_to_string(&cli.config)?;
                 parse_strict(&text)
             }
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             ConfigStore::Db => {
                 let bridge = native_bridge.ok_or_else(|| {
                     anyhow::anyhow!("--store db requires a registered native-api bridge")
@@ -189,7 +189,7 @@ pub async fn handle_clash_command_with_native(
                 let text = bridge.export_db(&cli.data_dir, true)?;
                 parse_strict(&text)
             }
-            #[cfg(not(feature = "native-api"))]
+            #[cfg(not(feature = "native_api"))]
             ConfigStore::Db => anyhow::bail!("--store db needs the native-api feature"),
         }
     };
@@ -198,7 +198,7 @@ pub async fn handle_clash_command_with_native(
         #[cfg(feature = "mcp")]
         ClashCommand::Mcp(args) => crate::service::mcp::run_from_args(args.clone()).await?,
         ClashCommand::AndroidCheck { so_mark } => android_check(cli, *so_mark)?,
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         ClashCommand::Config {
             action:
                 ConfigCommand::Export {
@@ -215,7 +215,7 @@ pub async fn handle_clash_command_with_native(
                 out.display()
             );
         }
-        #[cfg(not(feature = "native-api"))]
+        #[cfg(not(feature = "native_api"))]
         ClashCommand::Config { .. } => anyhow::bail!("config export needs the native-api feature"),
         ClashCommand::Admin {
             action: AdminCommand::Reset,

@@ -325,7 +325,7 @@ mod tests {
             quic_ep: SharedQuicEndpoint::new(),
             connection: LifecycleSlot::new(),
         });
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let store = {
             use crate::observe::TestEvents as EventHub;
             use crate::observe::flows::FlowStore;
@@ -337,7 +337,7 @@ mod tests {
         };
         for (index, name) in ["cold.example", "warm.example"].into_iter().enumerate() {
             let query = build_dns_query(name, 1);
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             let flow = Arc::new(
                 store
                     .begin(
@@ -347,15 +347,15 @@ mod tests {
                     )
                     .unwrap(),
             );
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             let observer = flow.observer(13, None, "intercepted_query").unwrap();
             let exchange = client.exchange(&query, None);
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             let exchange = observer.scope(exchange);
             let response = exchange.await.unwrap();
             assert!(super::super::is_valid_response(&query, &response));
             assert_eq!(&response[..2], &query[..2]);
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             {
                 let view = store.test_detail(flow.id());
                 assert_eq!(view["trace"]["status"], "complete", "{view:#}");
@@ -395,7 +395,7 @@ mod tests {
                             || step["data"]["milestone"] == "first_reply")
                 );
             }
-            #[cfg(not(feature = "native-api"))]
+            #[cfg(not(feature = "native_api"))]
             let _ = index;
         }
         assert_eq!(runtime_dials.load(Ordering::SeqCst), 1);

@@ -16,7 +16,7 @@ mod compiler {
     pub(super) struct CompiledRequestRule {
         pub(super) conditions: Vec<CompiledCond>,
         pub(super) action: DnsRequestAction,
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         pub(super) source_conditions: Vec<honk_config::dns::DnsCond>,
     }
 
@@ -24,16 +24,16 @@ mod compiler {
     pub(super) struct CompiledResponseRule {
         pub(super) conditions: Vec<CompiledCond>,
         pub(super) action: DnsResponseAction,
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         pub(super) source_conditions: Vec<honk_config::dns::DnsCond>,
     }
 
     pub(super) struct CompiledRouting {
         pub(super) request_rules: Vec<CompiledRequestRule>,
         pub(super) response_rules: Vec<CompiledResponseRule>,
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         pub(super) observed_request_rules: Option<Vec<CompiledRequestRule>>,
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         pub(super) observed_response_rules: Option<Vec<CompiledResponseRule>>,
     }
 
@@ -139,7 +139,7 @@ mod compiler {
             |conditions, action, _source| CompiledRequestRule {
                 conditions,
                 action: action.clone(),
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 source_conditions: _source.to_vec(),
             },
             &mut ctx,
@@ -152,12 +152,12 @@ mod compiler {
             |conditions, action, _source| CompiledResponseRule {
                 conditions,
                 action: action.clone(),
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 source_conditions: _source.to_vec(),
             },
             &mut ctx,
         )?;
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let observed_request_rules = (request_rules.len() < request.rules.len())
             .then(|| {
                 request
@@ -173,7 +173,7 @@ mod compiler {
                     .collect::<anyhow::Result<Vec<_>>>()
             })
             .transpose()?;
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let observed_response_rules = (response_rules.len() < response.rules.len())
             .then(|| {
                 response
@@ -192,9 +192,9 @@ mod compiler {
         Ok(CompiledRouting {
             request_rules,
             response_rules,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             observed_request_rules,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             observed_response_rules,
         })
     }
@@ -601,11 +601,11 @@ pub enum DnsResponseDecision {
 #[derive(Clone)]
 pub struct DnsRouter {
     request_rules: Vec<CompiledRequestRule>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     observed_request_rules: Option<Vec<CompiledRequestRule>>,
     request_fallback: DnsRequestAction,
     response_rules: Vec<CompiledResponseRule>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     observed_response_rules: Option<Vec<CompiledResponseRule>>,
     response_fallback: DnsResponseAction,
     fixed_domain_ttl: HashMap<String, u32>,
@@ -666,11 +666,11 @@ impl DnsRouter {
         Ok(Self {
             rule_count: request.rules.len() + response.rules.len(),
             request_rules: compiled.request_rules,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             observed_request_rules: compiled.observed_request_rules,
             request_fallback: request.fallback.clone(),
             response_rules: compiled.response_rules,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             observed_response_rules: compiled.observed_response_rules,
             response_fallback: response.fallback.clone(),
             fixed_domain_ttl: fixed_domain_ttl.clone(),
@@ -689,7 +689,7 @@ impl DnsRouter {
             .0
     }
 
-    #[cfg_attr(not(feature = "native-api"), allow(clippy::unused_enumerate_index))]
+    #[cfg_attr(not(feature = "native_api"), allow(clippy::unused_enumerate_index))]
     pub fn select_request_with_source(
         &self,
         domain: &str,
@@ -700,7 +700,7 @@ impl DnsRouter {
         let evaluation = Evaluation::request(domain, qtype, source_ip, clash_mode);
         let mut capture =
             crate::observe::flows::dns::RuleCapture::request(domain, qtype, source_ip);
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let rules = if capture.is_some() {
             self.observed_request_rules
                 .as_deref()
@@ -708,10 +708,10 @@ impl DnsRouter {
         } else {
             &self.request_rules
         };
-        #[cfg(not(feature = "native-api"))]
+        #[cfg(not(feature = "native_api"))]
         let rules = &self.request_rules;
         for (_index, rule) in rules.iter().enumerate() {
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             if let Some(capture) = &mut capture {
                 capture.begin_rule(Some(_index), &rule.source_conditions);
             }
@@ -758,7 +758,7 @@ impl DnsRouter {
 
     /// Select a response route for a domain that has already been normalized
     /// to ASCII lowercase by the DNS query parser.
-    #[cfg_attr(not(feature = "native-api"), allow(clippy::unused_enumerate_index))]
+    #[cfg_attr(not(feature = "native_api"), allow(clippy::unused_enumerate_index))]
     pub fn select_response_normalized(
         &self,
         domain: &str,
@@ -780,7 +780,7 @@ impl DnsRouter {
             answer_ips,
             from_upstream,
         );
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let rules = if capture.is_some() {
             self.observed_response_rules
                 .as_deref()
@@ -788,10 +788,10 @@ impl DnsRouter {
         } else {
             &self.response_rules
         };
-        #[cfg(not(feature = "native-api"))]
+        #[cfg(not(feature = "native_api"))]
         let rules = &self.response_rules;
         for (_index, rule) in rules.iter().enumerate() {
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             if let Some(capture) = &mut capture {
                 capture.begin_rule(Some(_index), &rule.source_conditions);
             }
@@ -867,7 +867,7 @@ impl DnsRouter {
         self.rule_count
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn answer_ip_tries(&self) -> Vec<&std::sync::Arc<honk_router::BinaryLpmTrie>> {
         self.response_rules
             .iter()

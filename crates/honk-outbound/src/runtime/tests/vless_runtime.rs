@@ -181,7 +181,7 @@ fn vless_source_id_normalizes_client_and_partitions_scope() {
     );
 }
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 fn cold_probe_vless_node(name: &str) -> Node {
     let limit = std::num::NonZeroU16::new(8).unwrap();
     vless_node(
@@ -313,7 +313,7 @@ fn parsed_equivalent_vless_udp_fallbacks_reuse_runtime() {
     }
 }
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 #[tokio::test]
 async fn native_production_cool_factory_joins_carrier_io_before_shutdown_returns() {
     use futures_util::FutureExt as _;

@@ -216,14 +216,14 @@ async fn scope_tasks<T, F>(host: &dyn XhttpHost, future: F) -> anyhow::Result<T>
 where
     F: Future<Output = anyhow::Result<T>>,
 {
-    #[cfg(feature = "owned-tasks")]
+    #[cfg(feature = "owned_tasks")]
     {
         match host.task_owner() {
             Some(owner) => owner.scope(future).await,
             None => crate::tasks::scope_owner(None, future).await,
         }
     }
-    #[cfg(not(feature = "owned-tasks"))]
+    #[cfg(not(feature = "owned_tasks"))]
     {
         let _ = host;
         future.await

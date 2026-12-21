@@ -111,7 +111,7 @@ impl<S: ManagedSession + 'static> SessionPool<S> {
         }
     }
 
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn is_warm_retained(&self) -> bool {
         self.pool.lock().warm_retained
     }

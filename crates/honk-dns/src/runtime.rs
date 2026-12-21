@@ -150,11 +150,11 @@ pub struct DnsRuntime {
     cancellation: Notify,
     closed: Notify,
     cleanup_failed: AtomicBool,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     lifecycle_enabled: AtomicBool,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     network_tasks: std::sync::LazyLock<Arc<honk_outbound::runtime::TaskOwner>>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     flow_catalog: std::sync::OnceLock<Arc<crate::observe::catalog::CatalogIdentity>>,
 }
 
@@ -170,13 +170,13 @@ impl DnsRuntime {
             cancellation: Notify::new(),
             closed: Notify::new(),
             cleanup_failed: AtomicBool::new(false),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             lifecycle_enabled: AtomicBool::new(false),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             network_tasks: std::sync::LazyLock::new(|| {
                 Arc::new(honk_outbound::runtime::TaskOwner::production())
             }),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             flow_catalog: std::sync::OnceLock::new(),
         })
     }
@@ -185,7 +185,7 @@ impl DnsRuntime {
         self.parts.generation
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn bind_flow_catalog(&self, identity: Arc<crate::observe::catalog::CatalogIdentity>) {
         assert!(
             self.flow_catalog.set(identity).is_ok(),
@@ -245,7 +245,7 @@ impl DnsRuntime {
     fn request_cancellation(&self) {
         self.cancellation_requested.store(true, Ordering::Release);
         self.parts.forwarder.request_background_shutdown();
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         if let Some(owner) = std::sync::LazyLock::get(&self.network_tasks) {
             owner.abort();
         }
@@ -259,7 +259,7 @@ impl DnsRuntime {
         }
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     fn network_tasks(&self) -> &Arc<honk_outbound::runtime::TaskOwner> {
         let owner = std::sync::LazyLock::force(&self.network_tasks);
         // Cancellation can race the first lookup scope's lazy initialization.
@@ -306,7 +306,7 @@ impl DnsRuntime {
             self.cleanup_failed.store(true, Ordering::Release);
         }
         self.parts.transport.close().await;
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         if let Some(owner) = std::sync::LazyLock::get(&self.network_tasks) {
             owner.close().await;
         }
@@ -339,7 +339,7 @@ impl DnsRuntime {
     }
 
     fn cleanup_result(&self) -> Result<(), DnsPauseError> {
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         if std::sync::LazyLock::get(&self.network_tasks).is_some_and(|owner| owner.has_failed()) {
             return Err(DnsPauseError::TaskFailed);
         }
@@ -399,13 +399,13 @@ impl RuntimeLease {
         if self.runtime.cancellation_requested.load(Ordering::Acquire) {
             return Err(self.cancelled().await);
         }
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let observer = honk_outbound::runtime::flow_observation::current().map(|observer| {
             let mut context = observer.context();
             context.generation = self.runtime.generation().get();
             observer.with_context(context)
         });
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let operation = async {
             match observer {
                 Some(observer) => {
@@ -418,9 +418,9 @@ impl RuntimeLease {
                 None => operation.await,
             }
         };
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let operation = std::pin::pin!(operation);
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let operation = async {
             if self.runtime.lifecycle_enabled.load(Ordering::Acquire) {
                 self.runtime

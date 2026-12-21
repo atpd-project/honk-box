@@ -186,9 +186,9 @@ impl Fixture {
             self.family,
             Some(reporter),
         );
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let mut endpoint = endpoint;
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         endpoint
             .native
             .set_observer(honk_outbound::runtime::flow_observation::current());
@@ -509,7 +509,7 @@ async fn hy2_source_sends_empty_request_but_rejects_empty_reply() {
     f.shutdown().await;
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn native_quic_source_records_current_view_and_reused_peer() {
     use crate::control::tests::support::NativeFlowApi;

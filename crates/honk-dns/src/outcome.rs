@@ -59,20 +59,20 @@ impl EffectiveExpiry {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "native-api", derive(serde::Serialize))]
+#[cfg_attr(feature = "native_api", derive(serde::Serialize))]
 pub enum RouteSource {
     #[default]
-    #[cfg_attr(feature = "native-api", serde(rename = "default"))]
+    #[cfg_attr(feature = "native_api", serde(rename = "default"))]
     Default,
-    #[cfg_attr(feature = "native-api", serde(rename = "dns.routing"))]
+    #[cfg_attr(feature = "native_api", serde(rename = "dns.routing"))]
     Routing,
-    #[cfg_attr(feature = "native-api", serde(rename = "forced"))]
+    #[cfg_attr(feature = "native_api", serde(rename = "forced"))]
     Forced,
 }
 
 #[derive(Debug, Clone, Default)]
-#[cfg(feature = "native-api")]
-#[cfg_attr(feature = "native-api", derive(serde::Serialize))]
+#[cfg(feature = "native_api")]
+#[cfg_attr(feature = "native_api", derive(serde::Serialize))]
 pub struct RequestRoute {
     pub source: RouteSource,
     pub rule: Option<String>,
@@ -94,9 +94,9 @@ pub struct DnsOutcome {
     rendered: Vec<u8>,
     template: Option<ResponseTemplate>,
     policy_id: Option<PolicyId>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     request_route: RequestRoute,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     cache_entry_id: Option<String>,
 }
 
@@ -118,7 +118,7 @@ pub struct OutcomeParts {
 }
 
 impl DnsOutcome {
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn client_error(
         query: &[u8],
         ingress: super::query::IngressProfile,
@@ -169,30 +169,30 @@ impl DnsOutcome {
             rendered: parts.rendered,
             template: parts.template,
             policy_id: parts.policy_id,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             request_route: RequestRoute::default(),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             cache_entry_id: None,
         }
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn request_route(&self) -> &RequestRoute {
         &self.request_route
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn cache_entry_id(&self) -> Option<&str> {
         self.cache_entry_id.as_deref()
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn with_route(mut self, source: RouteSource) -> Self {
         self.request_route.source = source;
         self
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn with_cache_entry_id(mut self, id: Option<String>) -> Self {
         self.cache_entry_id = id;
         self

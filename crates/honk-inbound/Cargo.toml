@@ -7,8 +7,8 @@ repository.workspace = true
 authors.workspace = true
 
 [features]
-default = ["server-inbounds"]
-server-inbounds = []
+default = ["server_inbounds"]
+server_inbounds = []
 
 [dependencies]
 honk-adapter.workspace = true

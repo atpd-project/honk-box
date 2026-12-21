@@ -10,7 +10,7 @@ use tokio::net::TcpStream;
 
 use super::AsyncReadWrite;
 
-#[cfg(any(feature = "rprx", all(test, feature = "flow-observation")))]
+#[cfg(any(feature = "rprx", all(test, feature = "flow_observation")))]
 pub(crate) use honk_transport::stream::write_request;
 pub(crate) use inner::TransportPreparation;
 #[cfg(feature = "rprx")]
@@ -38,7 +38,7 @@ impl inner::xhttp::XhttpHost for crate::runtime::NodeRuntime {
         crate::runtime::NodeRuntime::acquire_carrier_permit(self)
     }
 
-    #[cfg(feature = "owned-tasks")]
+    #[cfg(feature = "owned_tasks")]
     fn task_owner(&self) -> Option<Arc<honk_transport::tasks::TaskOwner>> {
         crate::runtime::NodeRuntime::task_owner_arc(self)
     }

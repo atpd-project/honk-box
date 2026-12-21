@@ -7,7 +7,7 @@ use honk_config::diagnostic::{
 };
 use honk_config::error::{DetailedConfigError, ErrorCategory};
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 use super::SourceUpdate;
 use honk_provider::subscription;
 
@@ -49,7 +49,7 @@ pub fn admit_operator_config(
     finish_attempt(result.map(|()| config), diagnostics)
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub fn load_operator_config_captured(
     path: &std::path::Path,
     diagnostics: &mut Vec<DetailedDiagnostic>,

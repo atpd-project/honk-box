@@ -75,9 +75,9 @@ fn tracked_entry(id: &str) -> ConnectionEntry {
         source: "192.0.2.1:50000".to_string(),
         destination: "203.0.113.2:443".to_string(),
         proxy: "direct".to_string(),
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         routed_outbound: None,
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         native_flow_id: None,
         rule: "Fallback".to_string(),
         rule_payload: String::new(),
@@ -320,7 +320,7 @@ async fn adoption_retries_a_child_proof_that_is_still_being_published() -> anyho
             .adopt_tcp_flow(
                 stream,
                 tuples,
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 &ConnectionObservation::default(),
             )
             .await;

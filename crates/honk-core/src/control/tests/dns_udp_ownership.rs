@@ -737,7 +737,7 @@ async fn direct_dns_carrier_pins_packet_mark_not_latest_tuple_handoff() {
             target,
             first,
             udp_endpoint::queue_now(),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             None,
         )
         .await
@@ -753,7 +753,7 @@ async fn direct_dns_carrier_pins_packet_mark_not_latest_tuple_handoff() {
                 target,
                 second,
                 udp_endpoint::queue_now(),
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 None,
             )
             .await,
@@ -768,7 +768,7 @@ async fn direct_dns_carrier_pins_packet_mark_not_latest_tuple_handoff() {
             target,
             second,
             udp_endpoint::queue_now(),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             None,
         )
         .await
@@ -789,7 +789,7 @@ async fn direct_dns_carrier_pins_packet_mark_not_latest_tuple_handoff() {
                     target,
                     invalid,
                     udp_endpoint::queue_now(),
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     None,
                 )
                 .await,

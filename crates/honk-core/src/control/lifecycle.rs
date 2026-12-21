@@ -401,7 +401,7 @@ impl ControlPlane {
                 )?);
             }
             #[cfg(all(
-                feature = "native-api",
+                feature = "native_api",
                 feature = "ebpf",
                 any(target_os = "linux", target_os = "android")
             ))]
@@ -414,13 +414,13 @@ impl ControlPlane {
                     .native_api
                     .record_flows;
             #[cfg(all(
-                feature = "native-api",
+                feature = "native_api",
                 feature = "ebpf",
                 any(target_os = "linux", target_os = "android")
             ))]
             let mut trace_error = None;
             #[cfg(all(
-                feature = "native-api",
+                feature = "native_api",
                 feature = "ebpf",
                 any(target_os = "linux", target_os = "android")
             ))]
@@ -437,13 +437,13 @@ impl ControlPlane {
                 let socket = Arc::clone(socket);
                 let batch = sockets::UdpRecvBatch::new()?;
                 #[cfg(all(
-                    feature = "native-api",
+                    feature = "native_api",
                     feature = "ebpf",
                     any(target_os = "linux", target_os = "android")
                 ))]
                 let mut batch = batch;
                 #[cfg(all(
-                    feature = "native-api",
+                    feature = "native_api",
                     feature = "ebpf",
                     any(target_os = "linux", target_os = "android")
                 ))]
@@ -468,13 +468,13 @@ impl ControlPlane {
                 });
             }
             #[cfg(all(
-                feature = "native-api",
+                feature = "native_api",
                 feature = "ebpf",
                 any(target_os = "linux", target_os = "android")
             ))]
             let trace_degraded = record_udp_trace(&self.degradations, trace_unavailable);
             #[cfg(all(
-                feature = "native-api",
+                feature = "native_api",
                 feature = "ebpf",
                 any(target_os = "linux", target_os = "android")
             ))]
@@ -649,7 +649,7 @@ impl ControlPlane {
 /// Whether `socket` records kernel UDP receive traces: `SO_RCVPRIORITY` where
 /// the kernel has it, otherwise the eBPF receive trace.
 #[cfg(all(
-    feature = "native-api",
+    feature = "native_api",
     feature = "ebpf",
     any(target_os = "linux", target_os = "android")
 ))]
@@ -673,7 +673,7 @@ async fn enable_receive_trace(
 
 /// Kernel UDP receive tracing is only needed while flows are recorded.
 #[cfg(all(
-    feature = "native-api",
+    feature = "native_api",
     feature = "ebpf",
     any(target_os = "linux", target_os = "android")
 ))]
@@ -882,11 +882,11 @@ impl ControlPlane {
         if fatal.is_none() {
             let active = epoch.as_mut().expect("startup epoch");
             self.start_epoch_maintenance(active).await;
-            #[cfg(feature = "clash-api")]
+            #[cfg(feature = "clash_api")]
             if let Some(ready_tx) = self.clash_api_ready.take() {
                 let _ = ready_tx.send(());
             }
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             self.publish_phase(EnginePhase::Running);
             #[cfg(target_os = "linux")]
             if let Err(error) =
@@ -957,7 +957,7 @@ impl ControlPlane {
     }
 }
 
-#[cfg(all(test, feature = "native-api"))]
+#[cfg(all(test, feature = "native_api"))]
 mod tests;
 
 #[cfg(test)]

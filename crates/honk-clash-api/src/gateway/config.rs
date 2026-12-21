@@ -79,7 +79,7 @@ pub(super) async fn patch_configs(State(s): State<Arc<ClashState>>, body: Bytes)
                 "invalid mode (expected a mode-list entry)",
             );
         };
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         if s.datapath_flags.snapshot().is_native() {
             let Some(control) = &s.control else {
                 return error_response(

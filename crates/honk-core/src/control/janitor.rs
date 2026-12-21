@@ -130,7 +130,7 @@ struct PressureState {
     last_tcp_overflow: u64,
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[derive(Debug, Clone, Default)]
 pub struct JanitorTelemetrySnapshot {
     pub sweeps_total: u64,
@@ -208,7 +208,7 @@ impl JanitorTelemetry {
         *self.last_sweep_at.lock() = Some(SystemTime::now());
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn snapshot(&self) -> JanitorTelemetrySnapshot {
         let cadence_mode = match self.cadence_mode.load(Ordering::Relaxed) {
             2 => "pressure_2s",

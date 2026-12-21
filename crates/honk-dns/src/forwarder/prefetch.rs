@@ -68,7 +68,7 @@ impl PrefetchTasks {
             active: Arc::clone(&self.active),
             idle: Arc::clone(&self.idle),
         };
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let task = honk_outbound::runtime::TaskScope::capture().scope_owned(task);
         registry.tasks.spawn(async move {
             let _active = active;

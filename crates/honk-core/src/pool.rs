@@ -399,7 +399,7 @@ impl ConnectionPool {
         })
     }
 
-    #[cfg(any(test, feature = "clash-api"))]
+    #[cfg(any(test, feature = "clash_api"))]
     pub fn ready_metrics(&self) -> ReadyPoolMetrics {
         let state = self.state.lock();
         ReadyPoolMetrics {

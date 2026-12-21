@@ -262,7 +262,7 @@ impl<E> InboundPayload<E> {
         }
     }
 
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn for_test(data: Vec<u8>) -> Self {
         let permits = Arc::new(tokio::sync::Semaphore::new(data.len()));
         let credit = permits
@@ -312,7 +312,7 @@ impl<E> std::ops::Deref for InboundPayload<E> {
     }
 }
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 impl<E> PartialEq<Vec<u8>> for InboundPayload<E> {
     fn eq(&self, other: &Vec<u8>) -> bool {
         self.data.as_ref() == other.as_slice()

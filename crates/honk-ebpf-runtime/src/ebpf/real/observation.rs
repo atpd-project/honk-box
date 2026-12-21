@@ -518,13 +518,13 @@ impl RealEbpfBackend {
             None
         };
 
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let receive_trace = self
             .programs
             .as_ref()
             .map(|loader| loader.trace_diagnostics())
             .unwrap_or_default();
-        #[cfg(not(feature = "native-api"))]
+        #[cfg(not(feature = "native_api"))]
         let receive_trace = crate::ebpf::ReceiveTraceDiagnostics::default();
 
         let tc_attach_mode = Some(match self.bindings.mode() {

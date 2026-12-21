@@ -297,7 +297,7 @@ impl StateDb {
         self.max_page_count - STRICT_HEADROOM_PAGES
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn open_for_test(data_dir: &Path, max_page_count: i64) -> Self {
         Self::open_with_ceiling(data_dir, max_page_count).expect("state db")
     }
@@ -637,7 +637,7 @@ pub fn reset_corrupt(data_dir: &Path) -> Result<Option<StateDb>, StateError> {
 /// only write it can cause is rolling back a rollback journal left by a crash.
 /// Only `application_id` and `user_version` are checked, so it can read a file
 /// that fails `quick_check`.
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub fn open_read_only(data_dir: &Path) -> Result<(File, Connection), StateError> {
     let directory = state_directory(data_dir, false, private)?;
     let file = existing(&directory)?;

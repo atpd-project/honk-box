@@ -90,7 +90,7 @@ fn kernel_btf_override_controls_startup() {
                 )
                 .unwrap();
                 assert_eq!(storage.get(&receiver, 0).unwrap().pid, std::process::id());
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 {
                     let trace = backend
                         .prepare_receive_trace()

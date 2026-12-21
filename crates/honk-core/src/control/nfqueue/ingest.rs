@@ -49,7 +49,7 @@ impl PendingUdpVerdicts {
                 destination,
                 route,
                 enqueued_at,
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 packet.priority,
             ),
         )

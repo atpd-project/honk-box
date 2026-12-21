@@ -7,7 +7,7 @@ use std::future::{Future, poll_fn};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 mod closure;
 mod cross_source;
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 mod native_flow_tests;
 mod regressions;
 mod score;

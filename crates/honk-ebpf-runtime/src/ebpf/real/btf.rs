@@ -33,7 +33,7 @@ pub(super) fn read_kernel_bytes() -> anyhow::Result<Vec<u8>> {
     }
 }
 
-#[cfg(any(target_os = "android", test, feature = "test-support"))]
+#[cfg(any(target_os = "android", test, feature = "test_support"))]
 pub(super) fn load_kernel() -> anyhow::Result<(Vec<u8>, aya::Btf)> {
     #[cfg(target_os = "android")]
     return load_running_kernel();
@@ -49,7 +49,7 @@ pub(super) fn load_kernel() -> anyhow::Result<(Vec<u8>, aya::Btf)> {
 
 /// Parses the kernel BTF only when it declares `function`, so an attach that
 /// cannot find its target skips a parse of tens of MiB in small allocations.
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub(super) fn load_kernel_declaring(function: &str) -> anyhow::Result<Option<aya::Btf>> {
     #[cfg(target_os = "android")]
     let data = read_running_kernel()?;
@@ -63,7 +63,7 @@ pub(super) fn load_kernel_declaring(function: &str) -> anyhow::Result<Option<aya
         .map(Some)
 }
 
-#[cfg(any(test, feature = "native-api"))]
+#[cfg(any(test, feature = "native_api"))]
 fn declares_function(data: &[u8], function: &str) -> bool {
     const BTF_KIND_FUNC: u32 = 12;
     Btf::parse(data)

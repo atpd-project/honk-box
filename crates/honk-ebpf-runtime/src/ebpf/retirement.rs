@@ -5,7 +5,7 @@ use super::{
     udp_state_is_legacy_userspace_owned, udp_state_is_staged, udp_state_is_userspace_owned,
 };
 use honk_ebpf_common::conn::{REDIRECT_TRACK_TIMEOUT_NS, ROUTING_HANDOFF_TIMEOUT_NS};
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 use honk_ebpf_common::redirect_need::TcpSocketBinding;
 use honk_ebpf_common::{ConnState, RedirectEntry, RoutingHandoffEntry, TuplesKey};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,7 +24,7 @@ pub struct FlowExpiryHint {
     pub incarnation: u64,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 #[derive(Debug, Clone, Copy)]
 pub enum TcpSocketOwnership {
     Kernel(TcpSocketBinding),
@@ -602,7 +602,7 @@ pub fn account_retirement(result: &Result<RetireCounts, RetireError>) {
     USERSPACE_CONN_STATE_DELETES.fetch_add(conn_deletes(result), Ordering::Relaxed);
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 pub fn retire_fixture(
     backend: &mut dyn EbpfBackend,
     key: TuplesKey,

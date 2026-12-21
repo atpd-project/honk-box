@@ -11,7 +11,7 @@ set -euo pipefail
 repo_root=$(cd "$(dirname "$0")/.." && pwd -P)
 target=aarch64-linux-android
 api_level=${ANDROID_API_LEVEL:-29}
-features=${HONK_ANDROID_FEATURES:-ebpf,rprx,clash-api,native-api,tailscale}
+features=${HONK_ANDROID_FEATURES:-ebpf,rprx,clash_api,native_api,tailscale}
 
 : "${ANDROID_NDK_HOME:?ANDROID_NDK_HOME must point to Android NDK r29}"
 toolchain="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"

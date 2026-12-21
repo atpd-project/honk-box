@@ -496,7 +496,7 @@ async fn node_host_lookup_uses_its_subtag_upstream_without_response_requery_or_c
     };
     let provider = Arc::new(DnsServiceProvider::new(runtime(1, forwarder)));
     let service = DnsService::with_provider(Arc::clone(&provider));
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let pinned = service.pin_name_resolution(None).unwrap();
 
     for _ in 0..2 {
@@ -562,7 +562,7 @@ async fn node_host_lookup_uses_its_subtag_upstream_without_response_requery_or_c
             .is_some()
     );
     assert_eq!(pool.0.lock().unwrap().last().unwrap(), "shared");
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     {
         assert_eq!(
             pinned

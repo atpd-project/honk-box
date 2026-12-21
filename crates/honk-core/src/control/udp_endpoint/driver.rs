@@ -382,7 +382,7 @@ fn report_flow_failure(
     }
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 impl UdpEndpoint {
     fn finish_native_driver(&self, result: &io::Result<()>) {
         if let EndpointTransport::Source(source) = &self.transport
@@ -555,7 +555,7 @@ pub(super) async fn run_endpoint_driver(
         let mut result = Err(failure.into_io_error());
         // Health reporting can synchronously retire and mark this endpoint dead.
         let outcome = score_driver_outcome(&endpoint, &result);
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         endpoint.finish_native_driver(&result);
         if let Err(error) = &result
             && !neutral
@@ -589,7 +589,7 @@ pub(super) async fn run_endpoint_driver(
             Err(PacketSendFailure::Rejected(error)) => {
                 let mut result = Err(error);
                 let outcome = score_driver_outcome(&endpoint, &result);
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 endpoint.finish_native_driver(&result);
                 let _ = first_ack.send(result.as_mut().map(|_| ()).map_err(duplicate_send_error));
                 return UdpDriverResult { result, outcome };
@@ -597,7 +597,7 @@ pub(super) async fn run_endpoint_driver(
             Err(PacketSendFailure::Transport(error)) => {
                 let mut result = Err(error);
                 let outcome = score_driver_outcome(&endpoint, &result);
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 endpoint.finish_native_driver(&result);
                 if let Err(error) = &result
                     && !endpoint.is_source()
@@ -646,7 +646,7 @@ pub(super) async fn run_endpoint_driver(
             result = &mut receiver => result,
         }
     };
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     endpoint.finish_native_driver(&result);
     if endpoint.is_source() && result.as_ref().err().is_some_and(is_reply_idle_timeout) {
         endpoint.source_flow_idle_expired();

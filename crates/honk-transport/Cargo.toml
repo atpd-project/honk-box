@@ -52,15 +52,15 @@ webpki-root-certs.workspace = true
 [dev-dependencies]
 rcgen.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["test_util"] }
 tokio-rustls.workspace = true
 tracing-subscriber.workspace = true
 
 [features]
 rprx = []
-flow-observation = []
-owned-tasks = []
-test-util = ["dep:rcgen", "dep:tokio-rustls"]
+flow_observation = []
+owned_tasks = []
+test_util = ["dep:rcgen", "dep:tokio-rustls"]
 
 [lints]
 workspace = true

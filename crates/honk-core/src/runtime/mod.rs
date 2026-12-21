@@ -7,7 +7,7 @@ pub use cli::{
     handle_clash_command_with_native, preload_startup_btf,
 };
 pub(crate) use gateway::report_runtime_admission_error;
-#[cfg(all(test, feature = "clash-api"))]
+#[cfg(all(test, feature = "clash_api"))]
 pub(crate) use gateway::startup_clash_mode;
 pub use gateway::*;
 #[cfg(test)]

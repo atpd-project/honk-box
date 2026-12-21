@@ -259,7 +259,7 @@ impl ControlPlane {
     }
 
     /// The state database, when `init_cache_db` had one.
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn state_db(&self) -> Option<Arc<StateDb>> {
         self.state_db.clone()
     }
@@ -410,7 +410,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "clash-api")]
+    #[cfg(feature = "clash_api")]
     #[tokio::test]
     async fn a_cached_clash_mode_is_restored_only_when_enabled_explicitly() {
         let directory = tempfile::tempdir().unwrap();
@@ -436,7 +436,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "clash-api")]
+    #[cfg(feature = "clash_api")]
     #[tokio::test]
     async fn a_cached_clash_mode_restores_only_while_declared() {
         let directory = tempfile::tempdir().unwrap();

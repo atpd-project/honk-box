@@ -373,5 +373,5 @@ fn frame(
     Ok(bytes)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 pub mod tests;

@@ -92,7 +92,7 @@ pub enum RoutingPushPhase {
     Root,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectionMapOperation {
     Set,
@@ -113,7 +113,7 @@ impl DomainRouteWriteError {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum DatapathFlagsWriteOrigin {
     #[default]
@@ -123,7 +123,7 @@ pub enum DatapathFlagsWriteOrigin {
     ReopenNfqueue,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DatapathFlagsWriteTrace {
     pub ordinal: usize,
@@ -232,7 +232,7 @@ pub trait EbpfBackend: Send + Sync {
     ) -> anyhow::Result<()> {
         anyhow::bail!("routing fault injection is unsupported")
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn inject_projection_fault(
         &mut self,
         _operation: ProjectionMapOperation,
@@ -244,19 +244,19 @@ pub trait EbpfBackend: Send + Sync {
     /// Fail the next `times` `add_domain_ip_bitmap` writes (the sniffed-
     /// domain writeback path).  Test-only, mirroring
     /// `inject_projection_fault`.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn inject_domain_bitmap_add_fault(&mut self, _times: usize) -> anyhow::Result<()> {
         anyhow::bail!("domain bitmap add fault injection is unsupported")
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn projection_map_snapshot(&self) -> Vec<([u8; 20], DomainRouting)> {
         Vec::new()
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn projection_write_log(&self) -> Vec<ProjectionMapOperation> {
         Vec::new()
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn clear_projection_write_log(&mut self) {}
     fn detach_hooks(&mut self) -> anyhow::Result<()> {
         Ok(())
@@ -291,23 +291,23 @@ pub trait EbpfBackend: Send + Sync {
     fn set_datapath_flags(&mut self, _flags: u32) -> anyhow::Result<()> {
         Ok(())
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn arm_datapath_flags_write_fault(&mut self, _nth: usize) -> anyhow::Result<()> {
         anyhow::bail!("datapath flag fault injection is unsupported")
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn mark_datapath_flags_write_origin(&mut self, _origin: DatapathFlagsWriteOrigin) {}
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn arm_quiesce_fault(&mut self) {}
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn datapath_flags_write_log(&self) -> Vec<u32> {
         Vec::new()
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn datapath_flags_write_trace(&self) -> Vec<DatapathFlagsWriteTrace> {
         Vec::new()
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn clear_datapath_flags_write_log(&mut self) {}
 
     /// After READY has been cleared, wait for every kernel invocation that
@@ -439,11 +439,11 @@ pub trait EbpfBackend: Send + Sync {
     fn conn_state_lookup(&self, key: &TuplesKey) -> anyhow::Result<Option<ConnState>>;
     /// Raw fixture writes bypass fencing; production mutation goes through
     /// `commit_udp_decision`, `commit_udp_batch` and `retire_batch`.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn tcp_conn_state_store(&mut self, _key: &TuplesKey, _state: &ConnState) -> anyhow::Result<()> {
         anyhow::bail!("raw TCP conn-state fixture writes are unsupported")
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn udp_conn_state_store(&mut self, _key: &TuplesKey, _state: &ConnState) -> anyhow::Result<()> {
         anyhow::bail!("raw UDP conn-state fixture writes are unsupported")
     }
@@ -533,7 +533,7 @@ pub trait EbpfBackend: Send + Sync {
         tuples: &TuplesKey,
         errors: TcpPinErrorSink,
     ) -> anyhow::Result<TcpAdoption>;
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn tcp_socket_ownership(
         &self,
         fd: std::os::fd::BorrowedFd<'_>,
@@ -557,7 +557,7 @@ pub trait EbpfBackend: Send + Sync {
     ) -> anyhow::Result<Option<RoutingHandoffEntry>>;
 
     fn redirect_track_lookup(&self, key: &RedirectTuple) -> anyhow::Result<Option<RedirectEntry>>;
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn redirect_track_store(
         &mut self,
         _key: &RedirectTuple,
@@ -566,10 +566,10 @@ pub trait EbpfBackend: Send + Sync {
         anyhow::bail!("raw redirect-track fixture writes are unsupported")
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     fn bind_kernel_trace_dictionary(&mut self, _dictionary: crate::kernel::KernelTraceDictionary) {}
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     fn capture_kernel_route(
         &self,
         _key: &TuplesKey,
@@ -578,7 +578,7 @@ pub trait EbpfBackend: Send + Sync {
         Err("kernel_trace_unsupported")
     }
 
-    #[cfg(all(feature = "ebpf", feature = "native-api"))]
+    #[cfg(all(feature = "ebpf", feature = "native_api"))]
     fn prepare_receive_trace(&self) -> Option<real::programs::ReceiveTracePreparation> {
         None
     }

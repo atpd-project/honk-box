@@ -39,12 +39,12 @@ macro_rules! scope_pin {
 }
 pub use crate::scope_pin;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 pub struct TestEvents {
     published: parking_lot::Mutex<Vec<&'static str>>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 impl TestEvents {
     pub fn new(_instance_id: String) -> Self {
         Self {
@@ -57,7 +57,7 @@ impl TestEvents {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 impl Events for TestEvents {
     fn publish(&self, kind: &'static str, _data: Value, _flow_id: Option<&str>) {
         self.published.lock().push(kind);

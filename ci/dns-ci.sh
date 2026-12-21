@@ -21,22 +21,22 @@ step "cargo fmt --check"
 cargo fmt -p honk-config -p honk-core -p honk-outbound -- --check
 
 step "cargo clippy -D warnings"
-cargo clippy -p honk-config -p honk-core -p honk-outbound --all-targets --features honk-core/udp-bench,honk-core/dns-bench,honk-core/dns-syslog -- -D warnings
+cargo clippy -p honk-config -p honk-core -p honk-outbound --all-targets --features honk-core/udp_bench,honk-core/dns_bench,honk-core/dns_syslog -- -D warnings
 
 step "cargo test -p honk-config"
 cargo test -p honk-config
 
 step "cargo test -p honk-core (all DNS unit tests)"
-cargo test -p honk-core --features dns-syslog --lib dns::
+cargo test -p honk-core --features dns_syslog --lib dns::
 
-step "cargo test -p honk-core --features dns-syslog --test dns_runtime_test"
-cargo test -p honk-core --features dns-syslog --test dns_runtime_test
+step "cargo test -p honk-core --features dns_syslog --test dns_runtime_test"
+cargo test -p honk-core --features dns_syslog --test dns_runtime_test
 
 step "cargo test -p honk-core (control resolver wiring)"
-cargo test -p honk-core --features dns-syslog --lib control
+cargo test -p honk-core --features dns_syslog --lib control
 
 step "cargo test -p honk-core (DNS audit sender)"
-cargo test -p honk-core --features dns-syslog --lib audit::
+cargo test -p honk-core --features dns_syslog --lib audit::
 
 step "cargo test -p honk-core (DNS audit feature disabled)"
 cargo test -p honk-core --no-default-features --lib audit_feature_tests::

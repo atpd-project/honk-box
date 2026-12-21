@@ -114,12 +114,12 @@ impl TlsConnector {
         self.ech_discovery && ech_discovery_name(domain).is_some()
     }
 
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn context_ptr(&self) -> usize {
         self.connector.context().as_ptr() as usize
     }
 
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn is_chrome(&self) -> bool {
         self.utls.is_enabled()
     }

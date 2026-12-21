@@ -171,7 +171,7 @@ impl TcpPublisher {
     }
 
     /// Deterministic competing-SYN driver: bypass retransmission classification explicitly.
-    #[cfg(feature = "routing-test")]
+    #[cfg(feature = "routing_test")]
     #[inline(always)]
     pub fn acquire_fresh(&mut self) -> bool {
         self.claim() && self.select_fresh()

@@ -12,7 +12,7 @@ pub use salamander::{
     HopState, Hy2ObfsMode, Hy2UdpSocket, SALAMANDER_MIN_PSK_LEN, SALAMANDER_SALT_LEN,
     hy2_endpoint_factory_with_mode,
 };
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub use salamander::{blake2b256, salamander_open, salamander_seal};
 pub use udp::{PreparedPackets, encode_non_default_target, encode_prepared};
 pub use wire::{

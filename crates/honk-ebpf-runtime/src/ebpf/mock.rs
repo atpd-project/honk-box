@@ -6,14 +6,14 @@
 
 #[cfg(test)]
 use super::RetireKind;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 use super::TcpSocketOwnership;
 #[cfg(test)]
 use super::retirement::retire_fixture;
 use super::retirement::{
     Owners, RedirectEffect, account_retirement, plan_retirement, plan_udp_commit, retire_staged_udp,
 };
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 use super::{DatapathFlagsWriteOrigin, DatapathFlagsWriteTrace, ProjectionMapOperation};
 use super::{
     EbpfBackend, RoutingPushPhase, UdpDecisionCommitResult, UdpDecisionSequenceStatus,
@@ -87,7 +87,7 @@ struct MockRoutingGeneration {
     domain: HashMap<[u32; 4], DomainRouting>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 #[derive(Debug, Default)]
 pub struct MockTelemetryFaults {
     pub stats: bool,
@@ -98,7 +98,7 @@ pub struct MockTelemetryFaults {
 /// In-memory transactional routing backend used by control-plane tests.
 #[derive(Debug, Default)]
 pub struct MockEbpfBackend {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub android_config_profile: bool,
     /// Only the generation selected by the stable root remains resident.
     routing_generation: Option<MockRoutingGeneration>,
@@ -107,12 +107,12 @@ pub struct MockEbpfBackend {
     next_generation: u64,
     next_domain_map_id: u32,
     next_trace_policy: u32,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     trace_dictionaries: crate::kernel::KernelTraceDictionaries,
     pub route_witnesses: HashMap<u32, KernelRouteWitness>,
     next_trace_id: u32,
     /// Remaining `adopt_tcp` calls that report the child proof as not published yet.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub adopt_proof_pending: std::sync::atomic::AtomicU32,
     /// TCP connection states (TuplesKey → ConnState)
     pub tcp_conn_states: HashMap<[u8; 40], ConnState>,
@@ -125,36 +125,36 @@ pub struct MockEbpfBackend {
     /// Tuple fences retained by model fixtures for allocator conflict checks.
     retire_fences: HashMap<[u8; 40], RetirementFence>,
     /// Model grace latency; a batch waits once rather than once per item.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub commit_delay: Option<std::time::Duration>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub commit_barrier_fault: bool,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub commit_release_fault: bool,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub commit_release_delay: Option<std::time::Duration>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub commit_fence_unresolved: bool,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub commit_item_delay: Option<(usize, std::time::Duration)>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub commit_batch_sizes: std::sync::Arc<parking_lot::Mutex<Vec<usize>>>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub commit_trace: std::sync::Arc<parking_lot::Mutex<Vec<(u32, UdpDecisionTransition)>>>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub retire_fault_after: Option<usize>,
     /// Outbound alive bitmap: (outbound*6 + domain*2 + ipver) → 0|1
     pub outbound_alive: HashMap<u32, u32>,
     /// BPF statistics overflow counters
     pub bpf_stats: HashMap<u32, u64>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub telemetry_faults: std::sync::Arc<parking_lot::Mutex<MockTelemetryFaults>>,
     /// Whether TC entry points may redirect traffic into the control plane.
     pub datapath_ready: bool,
     pub admission_pressure: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub listener_sockets_published: bool,
     listener_socket_slots: HashMap<u32, std::os::fd::RawFd>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub listener_clear_fault_at: Option<u32>,
     /// Every mode-policy write, shared so tests can inspect boxed backends.
     pub datapath_flags_writes: std::sync::Arc<parking_lot::Mutex<Vec<u32>>>,
@@ -169,37 +169,37 @@ pub struct MockEbpfBackend {
         crate::ebpf::interface::OwnedLink,
     )>,
     pub routing_publication_order: Vec<MockRoutingPublicationWrite>,
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     routing_map_writes: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     outbound_alive_writes: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Persistent allocator state; cleanup intentionally leaves this intact.
     pub udp_decision_sequence_next: u32,
     pub udp_decision_sequence_generation: u32,
     routing_fault: Option<(RoutingPushPhase, usize)>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     projection_fault: Option<(ProjectionMapOperation, usize, bool)>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     projection_writes: Vec<ProjectionMapOperation>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     domain_bitmap_add_faults: usize,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fail_next_quiesce: bool,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub quiesce_datapath_ready: std::sync::Arc<parking_lot::Mutex<Vec<bool>>>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     datapath_flags_fault_nth: Option<usize>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     datapath_flags_writes_after_arm: usize,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     datapath_flags_write_origin: DatapathFlagsWriteOrigin,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     datapath_flags_write_trace: Vec<DatapathFlagsWriteTrace>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub datapath_observation_fixture: Option<super::DatapathObservation>,
-    #[cfg(all(any(test, feature = "test-support"), feature = "ebpf"))]
+    #[cfg(all(any(test, feature = "test_support"), feature = "ebpf"))]
     pub tc_program_preparation: super::real::programs::TcProgramPreparationFixture,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub pname_support: super::PnameSupport,
     pub vpn_server_bypass: Option<super::VpnServerBypassObservation>,
 }
@@ -229,33 +229,33 @@ impl MockEbpfBackend {
         id
     }
 
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     pub fn routing_map_write_counter(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
         std::sync::Arc::clone(&self.routing_map_writes)
     }
 
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     pub fn outbound_alive_write_counter(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
         std::sync::Arc::clone(&self.outbound_alive_writes)
     }
 
     #[inline]
     fn count_routing_writes(&self, count: u64) {
-        #[cfg(feature = "reload-bench-counters")]
+        #[cfg(feature = "reload_bench_counters")]
         self.routing_map_writes
             .fetch_add(count, std::sync::atomic::Ordering::Relaxed);
-        #[cfg(not(feature = "reload-bench-counters"))]
+        #[cfg(not(feature = "reload_bench_counters"))]
         let _ = count;
     }
 
     #[inline]
     fn count_outbound_alive_write(&self) {
-        #[cfg(feature = "reload-bench-counters")]
+        #[cfg(feature = "reload_bench_counters")]
         self.outbound_alive_writes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn seed_staged_udp_flow(&mut self, key: &TuplesKey, state: ConnState) {
         let token = state.decision_token;
         assert_ne!(token, 0);
@@ -364,7 +364,7 @@ impl MockEbpfBackend {
             "unresolved model retirement fences"
         );
         for (index, (request, outcome)) in requests.iter().zip(outcomes).enumerate() {
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(any(test, feature = "test_support"))]
             if self.retire_fault_after == Some(index) {
                 self.retire_fault_after = None;
                 anyhow::bail!("injected retirement failure");
@@ -450,7 +450,7 @@ impl MockEbpfBackend {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn take_projection_fault(
         &mut self,
         operation: ProjectionMapOperation,

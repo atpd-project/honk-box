@@ -13,7 +13,7 @@ default: build
 build:
     cargo build --release
 
-# Build honk-core with eBPF (clash-api is in the default features)
+# Build honk-core with eBPF (clash_api is in the default features)
 build-core:
     cargo build --release -p honk-core --features "ebpf"
 
@@ -26,10 +26,10 @@ build-core-perf:
     cargo build --profile release-perf -p honk-core --features "ebpf"
 
 # Build honk-core for VyOS/Debian (static musl, portable) inside Alpine 3.24.
-# The features argument adds to the crate defaults (clash-api,jemalloc,rprx),
+# The features argument adds to the crate defaults (clash_api,jemalloc,rprx),
 # so `just build-musl ebpf` is the clash-api-only shape; use build-musl-native
 # for the exact native-api-only feature set. Requires docker or podman.
-build-musl features="ebpf,native-api":
+build-musl features="ebpf,native_api":
     #!/usr/bin/env bash
     set -euo pipefail
     if [[ ",{{features}}," == *,ebpf,* ]]; then
@@ -37,18 +37,18 @@ build-musl features="ebpf,native-api":
     fi
     ci/build-musl.sh honk-core --features "{{features}}"
 
-# build-musl with the pinned doona UI embedded (native-ui implies native-api);
+# build-musl with the pinned doona UI embedded (native_ui implies native_api);
 # fetches it unless HONK_DOONA_DIR is set
 build-musl-embedded-ui:
     #!/usr/bin/env bash
     set -euo pipefail
     doona="${HONK_DOONA_DIR:-$(ci/fetch-doona.sh)}"
-    HONK_DOONA_DIR="$doona" {{just_executable()}} build-musl "ebpf,native-ui"
+    HONK_DOONA_DIR="$doona" {{just_executable()}} build-musl "ebpf,native_ui"
 
 # Native-api-only musl build (no clash-api), matching the release asset.
 # Unlike build-musl, this passes --no-default-features for an exact set.
 build-musl-native: build-ebpf
-    ci/build-musl.sh honk-box --no-default-features --features "core,ebpf,native-api,rprx,jemalloc"
+    ci/build-musl.sh honk-box --no-default-features --features "core,ebpf,native_api,rprx,jemalloc"
 
 # Build eBPF object standalone (optional; honk-core build.rs auto-builds it)
 # NOTE: an environment RUSTFLAGS overrides crates/honk-ebpf/.cargo/config.toml
@@ -72,7 +72,7 @@ check:
 
 # Clippy lint all (fetches the pinned doona for native-ui unless HONK_DOONA_DIR is set)
 lint:
-    HONK_DOONA_DIR="${HONK_DOONA_DIR:-$(ci/fetch-doona.sh)}" cargo clippy --all --all-targets --features honk-native-api/native-ui,honk-core/dns-syslog,honk-core/udp-bench,honk-core/dns-bench -- -D warnings
+    HONK_DOONA_DIR="${HONK_DOONA_DIR:-$(ci/fetch-doona.sh)}" cargo clippy --all --all-targets --features honk-native-api/native_ui,honk-core/dns_syslog,honk-core/udp_bench,honk-core/dns_bench -- -D warnings
 
 # Format all
 fmt:
@@ -90,10 +90,10 @@ test:
 
 # Workspace CI gate (requires cargo-nextest).
 test-ci:
-    # Without nextest: cargo test --workspace --features honk-native-api/native-ui,honk-core/dns-syslog --no-fail-fast
-    HONK_DOONA_DIR="${HONK_DOONA_DIR:-$(ci/fetch-doona.sh)}" cargo nextest run --workspace --features honk-native-api/native-ui,honk-core/dns-syslog --profile ci
+    # Without nextest: cargo test --workspace --features honk-native-api/native_ui,honk-core/dns_syslog --no-fail-fast
+    HONK_DOONA_DIR="${HONK_DOONA_DIR:-$(ci/fetch-doona.sh)}" cargo nextest run --workspace --features honk-native-api/native_ui,honk-core/dns_syslog --profile ci
     cargo test -p honk-core --no-default-features --lib audit_feature_tests::
-    cargo test -p honk-core --no-default-features --features dns-syslog --lib -- audit:: syslog
+    cargo test -p honk-core --no-default-features --features dns_syslog --lib -- audit:: syslog
 
 # Run core + outbound tests
 test-core:

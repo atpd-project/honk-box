@@ -28,8 +28,8 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-honk-outbound = { workspace = true, features = ["test-util"] }
-honk-transport = { workspace = true, features = ["test-util"] }
+honk-outbound = { workspace = true, features = ["test_util"] }
+honk-transport = { workspace = true, features = ["test_util"] }
 base64.workspace = true
 boring.workspace = true
 jiff.workspace = true
@@ -39,14 +39,14 @@ serde_json.workspace = true
 sha2.workspace = true
 socket2.workspace = true
 stats_alloc = "0.1.10"
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["test_util"] }
 tokio-rustls.workspace = true
 tracing-subscriber.workspace = true
 
 [features]
 rprx = ["honk-outbound/rprx"]
-flow-observation = ["honk-outbound/flow-observation"]
-owned-tasks = ["honk-outbound/owned-tasks"]
+flow_observation = ["honk-outbound/flow_observation"]
+owned_tasks = ["honk-outbound/owned_tasks"]
 
 [[bench]]
 name = "group_selection"

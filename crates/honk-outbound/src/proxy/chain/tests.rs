@@ -1654,7 +1654,7 @@ async fn a_generation_shut_down_during_the_dial_publishes_nothing() {
     }
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 async fn observed_milestones(
     land_reports: bool,
 ) -> Vec<crate::runtime::flow_observation::Milestone> {
@@ -1695,7 +1695,7 @@ async fn observed_milestones(
 
 /// The front's transport readiness reaches the flow; its target milestones
 /// describe the next hop's server and are dropped.
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 #[tokio::test]
 async fn only_the_last_hop_reports_target_milestones() {
     use crate::runtime::flow_observation::Milestone;

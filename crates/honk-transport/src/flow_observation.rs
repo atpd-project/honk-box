@@ -1,9 +1,9 @@
 //! Source-owned, optional evidence for one observed business operation.
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 use std::sync::Arc;
 
 use uuid::Uuid;
@@ -40,7 +40,7 @@ wire_enum! {
     }
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 impl Milestone {
     const fn bit(self) -> u8 {
         1 << self as u8
@@ -138,7 +138,7 @@ pub struct FlowContext {
     pub dns_purpose: &'static str,
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 #[derive(Clone)]
 pub struct FlowObserver {
     context: FlowContext,
@@ -149,7 +149,7 @@ pub struct FlowObserver {
     request_lifetime: Option<std::sync::Weak<QuicSubmissions>>,
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 impl std::fmt::Debug for FlowObserver {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -159,7 +159,7 @@ impl std::fmt::Debug for FlowObserver {
     }
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 impl FlowObserver {
     pub fn new(
         context: FlowContext,
@@ -223,14 +223,14 @@ impl FlowObserver {
     }
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 tokio::task_local! {
     static FLOW_OBSERVER: Option<FlowObserver>;
     static SUPPRESSED: bool;
     static REQUEST_WRITE: Option<RequestWrite>;
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 pub fn current() -> Option<FlowObserver> {
     if is_suppressed() {
         return None;
@@ -238,14 +238,14 @@ pub fn current() -> Option<FlowObserver> {
     FLOW_OBSERVER.try_with(Clone::clone).ok().flatten()
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 pub fn is_suppressed() -> bool {
     SUPPRESSED
         .try_with(|suppressed| *suppressed)
         .unwrap_or(false)
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 pub fn scope<F: Future>(
     observer: Option<FlowObserver>,
     future: F,
@@ -253,7 +253,7 @@ pub fn scope<F: Future>(
     FLOW_OBSERVER.scope(observer, future)
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 pub fn without<F: Future>(future: F) -> impl Future<Output = F::Output> {
     SUPPRESSED.scope(true, scope(None, future))
 }
@@ -261,7 +261,7 @@ pub fn without<F: Future>(future: F) -> impl Future<Output = F::Output> {
 /// Run a proxy chain hop other than the last. Its target is the next hop's
 /// server, so its target milestones are dropped; transport events and
 /// `TransportReady` still reach the flow, deduplicated with the other hops.
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 pub fn without_target_milestones<F: Future>(future: F) -> impl Future<Output = F::Output> {
     let observer = current().map(|flow| FlowObserver {
         dropped: flow.dropped
@@ -272,18 +272,18 @@ pub fn without_target_milestones<F: Future>(future: F) -> impl Future<Output = F
     scope(observer, future)
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 pub fn milestone(milestone: Milestone) {
     if let Some(observer) = current() {
         observer.milestone_once(milestone);
     }
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 mod request;
-#[cfg(all(feature = "flow-observation", any(test, feature = "test-util")))]
+#[cfg(all(feature = "flow_observation", any(test, feature = "test_util")))]
 pub use request::RequestDelivery;
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 pub use request::{
     ChainRequestAttempt, DriverRequest, QuicSubmissions, RelayedPipe, RequestWrite,
     observe_chain_request_with, request_write,
@@ -335,14 +335,14 @@ pub struct DnsLookup {
     pub error: Option<&'static str>,
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 /// Lookup facts captured by this resolution operation, never recovered by name.
 pub struct LookupSelection {
     observer: FlowObserver,
     lookups: Arc<parking_lot::Mutex<Vec<(FlowContext, DnsLookup)>>>,
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 impl LookupSelection {
     pub fn selected_ip(&self, ip: IpAddr) {
         let (selected, ambiguous) = {
@@ -369,7 +369,7 @@ impl LookupSelection {
     }
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 /// Preserve source identity until a consumer chooses an address from the result.
 pub async fn observe_resolution<F: Future>(future: F) -> (F::Output, Option<LookupSelection>) {
     let future = std::pin::pin!(future);
@@ -415,7 +415,7 @@ pub async fn observe_resolution<F: Future>(future: F) -> (F::Output, Option<Look
     (result, Some(LookupSelection { observer, lookups }))
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 /// One real physical attempt. Capture before starting I/O, not before admission.
 pub struct TransportAttempt {
     observer: FlowObserver,
@@ -425,7 +425,7 @@ pub struct TransportAttempt {
     finished: bool,
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 impl TransportAttempt {
     pub fn start(
         server_addr: Option<SocketAddr>,
@@ -461,7 +461,7 @@ impl TransportAttempt {
     }
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 impl Drop for TransportAttempt {
     fn drop(&mut self) {
         self.finish(TransportStatus::Cancelled, Some(TransportError::Cancelled));
@@ -470,7 +470,7 @@ impl Drop for TransportAttempt {
 
 /// Inert twin: uninhabited types keep `Option<_>` fields zero-sized and every
 /// hook folds away, so call sites need no feature gates.
-#[cfg(not(feature = "flow-observation"))]
+#[cfg(not(feature = "flow_observation"))]
 mod inert {
     use std::future::Future;
     use std::net::{IpAddr, SocketAddr};
@@ -651,13 +651,13 @@ mod inert {
     const _: () = assert!(size_of::<DriverRequest>() == 0);
 }
 
-#[cfg(all(not(feature = "flow-observation"), feature = "rprx"))]
+#[cfg(all(not(feature = "flow_observation"), feature = "rprx"))]
 pub use inert::scope;
-#[cfg(not(feature = "flow-observation"))]
+#[cfg(not(feature = "flow_observation"))]
 pub use inert::{
     DriverRequest, RelayedPipe, is_suppressed, request_write, without_target_milestones,
 };
-#[cfg(not(feature = "flow-observation"))]
+#[cfg(not(feature = "flow_observation"))]
 pub use inert::{
     FlowObserver, LookupSelection, TransportAttempt, current, milestone, observe_resolution,
     without,

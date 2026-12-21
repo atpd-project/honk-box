@@ -94,7 +94,7 @@ fn unresolved_hops_fail_admission() {
     ));
 }
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 #[tokio::test]
 async fn private_chain_close_joins_hop_work_and_leaves_reused_registry_children_live() {
     use futures_util::FutureExt as _;

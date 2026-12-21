@@ -199,7 +199,7 @@ impl DnsSocketBudget {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn available_sockets(&self) -> usize {
         self.sockets.available_permits()
     }

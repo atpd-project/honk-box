@@ -607,7 +607,7 @@ impl FlowStore {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn test_detail(&self, flow_id: &str) -> Value {
         self.get(flow_id).unwrap()
     }

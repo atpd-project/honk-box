@@ -27,7 +27,7 @@ use linux::BatchIo;
 
 use cipher::Cipher;
 pub use cipher::SALAMANDER_SALT_LEN;
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub use cipher::blake2b256;
 
 pub const SALAMANDER_MIN_PSK_LEN: usize = 4;
@@ -214,14 +214,14 @@ impl GeckoState {
     }
 }
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub fn salamander_seal(password: &[u8], data: &[u8]) -> Vec<u8> {
     let mut out = vec![0; SALAMANDER_SALT_LEN + data.len()];
     Cipher::new(password).seal(rand::rng().random::<u64>().to_ne_bytes(), data, &mut out);
     out
 }
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub fn salamander_open(password: &[u8], buf: &mut [u8]) -> Option<usize> {
     Cipher::new(password).open(buf)
 }
@@ -340,7 +340,7 @@ impl Hy2UdpSocket {
         )))
     }
 
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn from_socket(
         socket: tokio::net::UdpSocket,
         password: Option<Arc<[u8]>>,
@@ -690,7 +690,7 @@ pub struct HopState {
 }
 
 impl HopState {
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn new(ports: Arc<[u16]>, interval: Duration) -> Self {
         Self::with_interval_range(ports, interval, interval)
     }

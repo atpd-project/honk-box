@@ -48,7 +48,7 @@ impl<T: ?Sized + Send + Sync + 'static> PreparedUdpTransport<T> {
         self.commit.await
     }
 }
-#[cfg(feature = "with-quic")]
+#[cfg(feature = "with_quic")]
 pub(super) async fn prepare_detached_quic_transport<T, P, F, Fut>(
     runtime: Arc<crate::runtime::NodeRuntime>,
     client: Arc<T>,

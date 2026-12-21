@@ -195,7 +195,7 @@ fn digest_bytes(words: &[u64; 4]) -> [u8; 32] {
 
 /// BLAKE2b with a 32-byte digest and no key (what Go's `blake2b.Sum256`
 /// computes, `salamander.go:50`).
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub fn blake2b256(data: &[u8]) -> [u8; 32] {
     let mut h = blake2b_init();
     let mut t = 0u128;

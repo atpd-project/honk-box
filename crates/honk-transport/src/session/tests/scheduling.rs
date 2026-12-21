@@ -428,9 +428,9 @@ async fn stream_capacity_race_is_a_health_neutral_refusal() {
         || async { unreachable!("the offered session has capacity") },
         |_session, _permit| async { Ok::<_, OpenError>(()) },
     );
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     let (observer, events) = observation::capture();
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     let open = observer.scope(open);
     let error = open
         .await
@@ -440,7 +440,7 @@ async fn stream_capacity_race_is_a_health_neutral_refusal() {
         Some(honk_adapter::PacketRejection::Capacity)
     );
     assert_eq!(session.state(), SessionState::Active);
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     assert_eq!(
         observation::outcomes(&events.lock()),
         [
@@ -488,7 +488,7 @@ async fn offer_registers_before_checking_capacity() {
     assert_eq!(session.active_streams(), 0);
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 mod observation {
     use super::*;
     use crate::flow_observation::{FlowContext, FlowEvent, FlowObserver};

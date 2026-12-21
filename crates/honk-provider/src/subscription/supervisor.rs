@@ -49,7 +49,7 @@ pub struct ProviderLoad {
 }
 
 /// Why the supervisor refused an explicit provider refresh.
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[derive(Clone, Copy, Debug)]
 pub enum RefreshRefusal {
     /// No supervised worker owns the provider.
@@ -62,7 +62,7 @@ pub enum RefreshRefusal {
 
 /// Receives the lifecycle of one explicit provider refresh, so the supervisor
 /// reports progress without depending on the API that asked for it.
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub trait RefreshReport: Send + Sync {
     fn accept(&self);
     fn running(&self);
@@ -158,7 +158,7 @@ impl SubscriptionAuthorizations {
         self.active.get(&subscription_id) == Some(&revision)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn revision(&self, subscription_id: uuid::Uuid) -> Option<u64> {
         self.active.get(&subscription_id).copied()
     }
@@ -288,7 +288,7 @@ struct Flight {
     authorized: AuthorizedSubscription,
     userinfo: SubscriptionUserinfo,
     failure: Option<FetchFailure>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     operation: Option<Box<dyn RefreshReport>>,
 }
 
@@ -329,7 +329,7 @@ impl SupervisorState {
         let Some(provider) = self.providers.get(&id) else {
             return;
         };
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         if matches!(provider.schedule, ProviderSchedule::Deferred) {
             return;
         }
@@ -342,7 +342,7 @@ impl SupervisorState {
                 authorized: provider.authorized.clone(),
                 userinfo: SubscriptionUserinfo::default(),
                 failure: None,
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 operation: None,
             },
         );
@@ -355,7 +355,7 @@ impl SupervisorState {
                 break;
             };
             let flight = &self.flights[&id];
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             if let Some(operation) = &flight.operation {
                 operation.running();
             }
@@ -505,9 +505,9 @@ impl SupervisorState {
                 &fallback
             }
         };
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let report = flight.operation.map(|operation| (operation, load.clone()));
-        #[cfg(not(feature = "native-api"))]
+        #[cfg(not(feature = "native_api"))]
         let _ = load;
         drop(observations);
         if current {
@@ -516,7 +516,7 @@ impl SupervisorState {
                 .unwrap()
                 .finished(Instant::now(), result.as_ref().err().copied());
         }
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         if let Some((operation, load)) = report {
             operation.finish(&flight.authorized.subscription, load, result);
         }
@@ -585,7 +585,7 @@ impl SupervisorState {
         self.finish(id, Err(code));
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     fn refresh(&mut self, subscription: Subscription, operation: Box<dyn RefreshReport>) {
         let id = subscription.id;
         let Some(provider) = self.providers.get_mut(&id) else {
@@ -681,7 +681,7 @@ impl SupervisorState {
         }
         self.providers.clear();
         self.pending.clear();
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         for (_, flight) in self.flights.drain() {
             if let Some(operation) = flight.operation {
                 operation.finish(
@@ -691,7 +691,7 @@ impl SupervisorState {
                 );
             }
         }
-        #[cfg(not(feature = "native-api"))]
+        #[cfg(not(feature = "native_api"))]
         self.flights.clear();
         self.fetch_ids.clear();
         result
@@ -716,7 +716,7 @@ impl SupervisorState {
                         self.reconcile(authorized);
                         let _ = done.send(());
                     }
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     Some(SupervisorCommand::DeferredSubscriptions { done }) => {
                         let deferred = self.providers.values()
                             .filter(|provider| matches!(provider.schedule, ProviderSchedule::Deferred))
@@ -724,7 +724,7 @@ impl SupervisorState {
                             .collect();
                         let _ = done.send(deferred);
                     }
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     Some(SupervisorCommand::ReconcileManaged { authorized, deferred, done }) => {
                         let result = if let Some(provider) = authorized.iter().find(|a| a.subscription.id == deferred) {
                             if self.providers.contains_key(&deferred) || self.flights.contains_key(&deferred) {
@@ -741,7 +741,7 @@ impl SupervisorState {
                         } else { Err(anyhow::anyhow!("managed provider was not authorized")) };
                         let _ = done.send(result);
                     }
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     Some(SupervisorCommand::Refresh { subscription, operation }) => self.refresh(subscription, operation),
                     Some(SupervisorCommand::Shutdown { done }) => {
                         commands.close();
@@ -801,17 +801,17 @@ enum SupervisorCommand {
         authorized: Vec<AuthorizedSubscription>,
         done: oneshot::Sender<()>,
     },
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     ReconcileManaged {
         authorized: Vec<AuthorizedSubscription>,
         deferred: uuid::Uuid,
         done: oneshot::Sender<anyhow::Result<()>>,
     },
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     DeferredSubscriptions {
         done: oneshot::Sender<Vec<Subscription>>,
     },
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     Refresh {
         subscription: Subscription,
         operation: Box<dyn RefreshReport>,
@@ -824,25 +824,25 @@ enum SupervisorCommand {
 #[derive(Clone)]
 pub struct SubscriptionSupervisorHandle {
     command_tx: mpsc::Sender<SupervisorCommand>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     observations: Observations,
     /// A subscription store is open, so `cache` has an effect.
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     caches: bool,
 }
 
 impl SubscriptionSupervisorHandle {
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn running(&self) -> bool {
         !self.command_tx.is_closed()
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn caches(&self) -> bool {
         self.caches
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn observation(&self, subscription: &Subscription) -> ProviderLoad {
         self.observations
             .read()
@@ -852,7 +852,7 @@ impl SubscriptionSupervisorHandle {
             .unwrap_or_default()
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn refresh(
         &self,
         subscription: Subscription,
@@ -880,7 +880,7 @@ impl SubscriptionSupervisorHandle {
             .map_err(|_| anyhow::anyhow!("subscription supervisor stopped during reconcile"))
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub async fn reconcile_managed(
         &self,
         authorized: Vec<AuthorizedSubscription>,
@@ -899,7 +899,7 @@ impl SubscriptionSupervisorHandle {
             .map_err(|_| anyhow::anyhow!("subscription supervisor stopped during reconcile"))?
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub async fn deferred_subscriptions(&self) -> anyhow::Result<Vec<Subscription>> {
         let (done, wait) = oneshot::channel();
         self.command_tx
@@ -914,9 +914,9 @@ impl SubscriptionSupervisorHandle {
 pub struct SubscriptionSupervisor {
     prepared: Option<SupervisorState>,
     startup_diagnostics: Option<DiagnosticBuckets>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     observations: Observations,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     caches: bool,
     command_tx: Option<mpsc::Sender<SupervisorCommand>>,
     task: Option<JoinHandle<()>>,
@@ -930,22 +930,22 @@ impl SubscriptionSupervisor {
     ) -> anyhow::Result<Self> {
         let authorizations = SubscriptionAuthorizations::new(&config.subscriptions)?;
         let initial = authorizations.committed(&config.subscriptions);
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let manager = if config.experimental.native_api.enabled {
             SubscriptionManager::new_owned().await?
         } else {
             SubscriptionManager::new()?
         };
-        #[cfg(not(feature = "native-api"))]
+        #[cfg(not(feature = "native_api"))]
         let manager = SubscriptionManager::new()?;
         let mut state = SupervisorState::new(Arc::new(manager), store);
         state.reconcile(initial);
         let startup_diagnostics = state.prepare_startup(config, static_diagnostics).await;
 
         Ok(Self {
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             observations: Arc::clone(&state.observations),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             caches: state.store.is_some(),
             prepared: Some(state),
             startup_diagnostics: Some(startup_diagnostics),
@@ -966,7 +966,7 @@ impl SubscriptionSupervisor {
                         .map(|provider| &provider.authorized.subscription),
                 );
             }
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             {
                 self.caches = store.is_some();
             }
@@ -1012,9 +1012,9 @@ impl SubscriptionSupervisor {
 
     pub fn handle(&self) -> SubscriptionSupervisorHandle {
         SubscriptionSupervisorHandle {
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             observations: Arc::clone(&self.observations),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             caches: self.caches,
             command_tx: self
                 .command_tx

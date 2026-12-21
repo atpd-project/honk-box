@@ -16,7 +16,7 @@ use honk_ebpf_common::redirect_need::{
 use honk_ebpf_common::{
     BypassMarkTable, DaeParam, RedirectEntry, RedirectTuple, RoutingPolicyDescriptor,
 };
-#[cfg(feature = "routing-test")]
+#[cfg(feature = "routing_test")]
 use honk_ebpf_common::{RoutingInput, RoutingTestResult};
 
 use crate::transport::ParsedPacket;
@@ -236,11 +236,11 @@ pub static ROUTE_TRACE_MAP: LruHashMap<
 #[btf_map]
 pub static ROUTING_POLICY_ROOT: ArrayOfMaps<Array<RoutingPolicyDescriptor, 1>, 1> =
     ArrayOfMaps::new();
-#[cfg(feature = "routing-test")]
+#[cfg(feature = "routing_test")]
 #[btf_map]
 pub static ROUTING_TEST_INPUT: Array<RoutingInput, 1> = Array::new();
 
-#[cfg(feature = "routing-test")]
+#[cfg(feature = "routing_test")]
 #[btf_map]
 pub static ROUTING_TEST_OUTPUT: Array<RoutingTestResult, 1> = Array::new();
 

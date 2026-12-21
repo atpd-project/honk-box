@@ -133,7 +133,7 @@ fn a_reset_state_db_backs_the_subscription_store() {
     assert!(state_dir.join("honk.db.corrupt").exists());
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[tokio::test(flavor = "current_thread")]
 async fn a_native_bind_failure_rolls_back_started_owners_before_returning() {
     const CHILD: &str = "HONK_NATIVE_BIND_ROLLBACK_CHILD";
@@ -256,7 +256,7 @@ async fn a_native_bind_failure_rolls_back_started_owners_before_returning() {
 
     let error = crate::run_with_apis(
         cli,
-        #[cfg(feature = "clash-api")]
+        #[cfg(feature = "clash_api")]
         None,
         Some(Box::new(BindTestNativeBridge)),
     )

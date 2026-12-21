@@ -419,7 +419,7 @@ pub async fn connect_with_options(
     let resolution = crate::bootstrap::resolve(host);
     // Lookup observation enlarges the resolver future embedded by every dial
     // wrapper above this one; inert builds keep their unboxed resolver.
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     let resolution = Box::pin(resolution);
     let (resolution, selection) = crate::flow_observation::observe_resolution(resolution).await;
     let addrs: Vec<_> = resolution?

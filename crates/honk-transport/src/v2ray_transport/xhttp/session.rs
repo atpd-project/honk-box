@@ -224,7 +224,7 @@ pub(super) enum RecvBodyKind {
 }
 
 impl ResponseFutureKind {
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn h2_response_mut(&mut self) -> &mut h2::client::ResponseFuture {
         match self {
             Self::H2(response) => response,
@@ -232,7 +232,7 @@ impl ResponseFutureKind {
         }
     }
 
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn into_h2_response(self) -> h2::client::ResponseFuture {
         match self {
             Self::H2(response) => response,
@@ -273,7 +273,7 @@ impl XhttpSession {
     fn terminal_state(&self) -> TerminalState {
         TerminalState::from_raw(self.state.load(Ordering::Acquire))
     }
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn is_clean_end(&self) -> bool {
         self.terminal_state() == TerminalState::CleanEnd
     }
@@ -558,7 +558,7 @@ impl Drop for XhttpSession {
     }
 }
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub async fn connect(inner: Box<dyn AsyncReadWrite>) -> anyhow::Result<Arc<XhttpSession>> {
     connect_h2_with_settings(inner, CarrierSettings::default()).await
 }

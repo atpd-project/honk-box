@@ -2,7 +2,7 @@
 
 pub use honk_transport::flow_observation::*;
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 pub(crate) async fn observe_chain_request<
     F: std::future::Future<Output = anyhow::Result<crate::proxy::ProxyStream>>,
 >(
@@ -18,11 +18,11 @@ pub(crate) async fn observe_chain_request<
     .await
 }
 
-#[cfg(not(feature = "flow-observation"))]
+#[cfg(not(feature = "flow_observation"))]
 #[inline]
 pub(crate) fn observe_chain_request<F: std::future::Future>(future: F) -> F {
     future
 }
 
-#[cfg(all(test, feature = "flow-observation"))]
+#[cfg(all(test, feature = "flow_observation"))]
 mod tests;

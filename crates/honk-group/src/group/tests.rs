@@ -2,7 +2,7 @@ use super::*;
 
 mod exit;
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 mod observation;
 mod selector_networks;
 mod udp_selection;

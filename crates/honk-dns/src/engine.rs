@@ -59,7 +59,7 @@ pub struct PreparedQuery {
     domain: Arc<str>,
     qtype: u16,
     plan: RequestPlan,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     request_source: super::outcome::RouteSource,
 }
 
@@ -177,7 +177,7 @@ impl DnsEngine {
             ),
             result => result?,
         };
-        #[cfg(not(feature = "native-api"))]
+        #[cfg(not(feature = "native_api"))]
         let _ = source;
         Ok(PreparedQuery {
             key_identity: KeyIdentity::new(&query, self.policy_id.clone()),
@@ -185,7 +185,7 @@ impl DnsEngine {
             domain,
             qtype,
             plan,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             request_source: source,
         })
     }
@@ -295,7 +295,7 @@ impl ParsedQuery {
 }
 
 impl PreparedQuery {
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub const fn request_source(&self) -> super::outcome::RouteSource {
         self.request_source
     }

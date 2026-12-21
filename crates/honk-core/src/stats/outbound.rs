@@ -24,7 +24,7 @@ impl OutboundKind {
         }
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Builtin => "builtin",
@@ -34,7 +34,7 @@ impl OutboundKind {
     }
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub struct NativeOutboundCounters {
     pub name: String,
     pub kind: OutboundKind,
@@ -89,14 +89,14 @@ impl ShardedCounter {
         })
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn checked_sum(&self) -> Option<u64> {
         self.shards
             .iter()
             .try_fold(0u64, |acc, s| acc.checked_add(s.0.load(Ordering::Relaxed)))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn store_for_test(&self, bytes: u64) {
         self.shards[0].0.store(bytes, Ordering::Relaxed);
         for shard in &self.shards[1..] {

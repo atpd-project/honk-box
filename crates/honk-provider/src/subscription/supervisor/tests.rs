@@ -69,7 +69,7 @@ fn rejected_publication_ends_pending_fetch_backoff() {
 fn next_deadline(provider: &Provider) -> Option<Instant> {
     match &provider.schedule {
         ProviderSchedule::RefreshEligible(next) => *next,
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         ProviderSchedule::Deferred => None,
     }
 }
@@ -248,7 +248,7 @@ async fn shutdown_waits_for_admitted_merge_acknowledgement() {
     assert_eq!(state.owned_task_count(), 0);
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn refresh_queue_refusal_wakes_idempotent_waiters_and_shutdown_settles_accepted_jobs() {
     #[derive(Default)]
@@ -445,7 +445,7 @@ fn shutdown_joins_queued_blocking_persistence() {
     });
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn shutdown_cancels_periodic_and_explicit_fetches_without_losing_replay() {
     #[derive(Default)]
@@ -577,7 +577,7 @@ async fn shutdown_preserves_a_completed_http_failure() {
     );
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn native_startup_backpressures_all_subscriptions_without_dropping_them() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -649,7 +649,7 @@ async fn native_startup_backpressures_all_subscriptions_without_dropping_them() 
     assert_eq!(supervisor.shutdown().await.unwrap(), 0);
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn deferred_provider_survives_same_revision_reconcile_until_replaced() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -75,9 +75,9 @@ class PrepareTests(unittest.TestCase):
             self.assertEqual(shlex.split(value), [f"/tmp/VM test's binaries/{target}"])
         calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
         self.assertEqual(calls, [
-            ["test", "-p", "honk-core", "--features", "ebpf,native-api", "--lib",
+            ["test", "-p", "honk-core", "--features", "ebpf,native_api", "--lib",
              "--test", "ebpf_datapath_test", "--no-run", "--message-format=json-render-diagnostics"],
-            ["test", "-p", "honk-ebpf-runtime", "--features", "ebpf,native-api", "--lib",
+            ["test", "-p", "honk-ebpf-runtime", "--features", "ebpf,native_api", "--lib",
              "--no-run", "--message-format=json-render-diagnostics"],
             ["test", "-p", "honk-nfqueue", "--lib", "--no-run", "--message-format=json-render-diagnostics"],
             ["test", "-p", "honk-outbound", "--lib", "--no-run", "--message-format=json-render-diagnostics"],

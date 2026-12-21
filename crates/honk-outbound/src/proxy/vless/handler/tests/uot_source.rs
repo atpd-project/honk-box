@@ -174,7 +174,7 @@ async fn checked_uot_send_retains_setup_before_custody_and_completes_after_custo
     }
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 #[tokio::test]
 async fn checked_uot_first_range_carries_confirmed_request_observation() {
     use crate::proxy::request_observation_support::{DeferringCarrier, milestones, observed};

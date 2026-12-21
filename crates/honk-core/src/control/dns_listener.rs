@@ -177,9 +177,9 @@ impl BoundDnsListener {
                 standalone_tcp_limit,
                 drain,
                 phase_rx,
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 native,
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 diagnostics,
             ));
         }
@@ -429,7 +429,7 @@ async fn run_udp_supervisor(
                         continue;
                     };
                     let audit = controller.dns_audit().begin_udp(query, client_addr);
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     let started = std::time::Instant::now();
                     let observation = crate::control::connection::observation::ConnectionObservation::begin(
                         native.as_deref(), crate::observe::vocab::Network::Udp, client_addr, SocketAddr::new(response_source.0, local_addr.port()),
@@ -440,12 +440,12 @@ async fn run_udp_supervisor(
                         let refused = minimal_dns_error_response(query, 5);
                         if let Some(audit) = audit { audit.finish(&refused, None); }
                         let operation = async { Ok(send_udp_refused(socket.as_ref(), &refused, response_source, client_addr).await) };
-                        #[cfg(feature = "native-api")]
+                        #[cfg(feature = "native_api")]
                         let operation = observe_bound_error(&observation, observer, query, client_addr, "draining", operation);
-                        #[cfg(not(feature = "native-api"))]
+                        #[cfg(not(feature = "native_api"))]
                         let operation = async { operation.await.map_err(|_: honk_dns::runtime::RuntimeCancelled| ()) };
                         let _ = operation.await;
-                        #[cfg(feature = "native-api")]
+                        #[cfg(feature = "native_api")]
                         controller.dns_service().observer.observe_client(query, honk_dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &refused, started.elapsed());
                         continue;
                     }
@@ -464,10 +464,10 @@ async fn run_udp_supervisor(
                             let refused = minimal_dns_error_response(query, 5);
                             if let Some(audit) = audit { audit.finish(&refused, None); }
                             let operation = error.run_reply(send_udp_refused(socket.as_ref(), &refused, response_source, client_addr));
-                            #[cfg(feature = "native-api")]
+                            #[cfg(feature = "native_api")]
                             let operation = observe_bound_error(&observation, observer, query, client_addr, "admission_refused", operation);
                             let _ = operation.await;
-                            #[cfg(feature = "native-api")]
+                            #[cfg(feature = "native_api")]
                             controller.dns_service().observer.observe_client(query, honk_dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &refused, started.elapsed());
                             continue;
                         }
@@ -478,12 +478,12 @@ async fn run_udp_supervisor(
                         let operation = admission.run_reply(send_bound_udp_response(
                             socket.as_ref(), &response, response_source, client_addr,
                         ));
-                        #[cfg(feature = "native-api")]
+                        #[cfg(feature = "native_api")]
                         let operation = observe_bound_error(&observation, observer, query, client_addr, "invalid_query", operation);
                         if let Ok(Err(error)) = operation.await {
                             debug!(error_kind = ?error.kind(), %client_addr, "standalone UDP DNS FORMERR send failed");
                         }
-                        #[cfg(feature = "native-api")]
+                        #[cfg(feature = "native_api")]
                         controller.dns_service().observer.observe_client(query, honk_dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &response, started.elapsed());
                         continue;
                     };
@@ -527,7 +527,7 @@ async fn run_udp_supervisor(
                                     crate::observe::flows::dns::delivery("delivered", None);
                                 }
                             }
-                            #[cfg(feature = "native-api")]
+                            #[cfg(feature = "native_api")]
                             controller.dns_service().observer.observe_client(
                                 query,
                                 ingress,
@@ -576,7 +576,7 @@ async fn run_udp_supervisor(
                                 crate::observe::flows::dns::delivery("delivered", None);
                             }
                         }
-                        #[cfg(feature = "native-api")]
+                        #[cfg(feature = "native_api")]
                         child_controller.dns_service().observer.observe_client(&query, ingress, Some(client_addr), response.outcome(), response.wire(), started.elapsed());
                         };
                         crate::observe::scope_pin!(operation);
@@ -650,7 +650,7 @@ async fn send_udp_refused(
     result
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 async fn observe_bound_error(
     observation: &crate::control::connection::observation::ConnectionObservation,
     observer: Option<honk_outbound::runtime::flow_observation::FlowObserver>,
@@ -697,8 +697,8 @@ async fn run_tcp_supervisor(
     standalone_tcp_limit: Arc<Semaphore>,
     drain: Arc<DrainTracker>,
     mut phase: watch::Receiver<ListenerPhase>,
-    #[cfg(feature = "native-api")] native: Option<Arc<crate::observe::Observation>>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")] native: Option<Arc<crate::observe::Observation>>,
+    #[cfg(feature = "native_api")]
     diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
 ) -> anyhow::Result<()> {
     let mut children = JoinSet::new();
@@ -751,13 +751,13 @@ async fn run_tcp_supervisor(
                 };
                 let guard = ConnectionGuard::new(Arc::clone(&drain));
                 let child_controller = Arc::clone(&controller);
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 let observation = stream.local_addr().ok().map(|destination| {
                     crate::control::connection::observation::ConnectionObservation::begin(
                         native.as_deref(), crate::observe::vocab::Network::Tcp, client_addr, destination,
                     )
                 });
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 let observer = observation.as_ref().and_then(|observation|
                     observation.observer(|| diagnostics.read().generation, "client_dns"));
                 children.spawn(async move {
@@ -765,15 +765,15 @@ async fn run_tcp_supervisor(
                     let _standalone_permit = standalone_permit;
                     let _guard = guard;
                     let operation = child_controller.serve_bound_tcp_dns(&mut stream, client_addr);
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     let result = match observer {
                         Some(observer) => observer.scope(operation).await,
                         None => operation.await,
                     };
-                    #[cfg(not(feature = "native-api"))]
+                    #[cfg(not(feature = "native_api"))]
                     let result = operation.await;
                     drop(stream);
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     if let Some(observation) = observation {
                         observation.finish(
                             if result.is_ok() { crate::observe::vocab::ConnectionState::Closed } else { crate::observe::vocab::ConnectionState::Failed },

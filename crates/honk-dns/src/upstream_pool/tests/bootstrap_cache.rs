@@ -507,7 +507,7 @@ async fn delayed_direct_udp_reply_fences_invalidation_and_reuses_live_shards() {
     task1.abort();
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn flow_observation_records_bootstrap_only_for_leader() {
     use honk_outbound::runtime::flow_observation::{FlowContext, FlowEvent, FlowObserver};

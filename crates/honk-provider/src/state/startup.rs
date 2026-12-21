@@ -55,7 +55,7 @@ fn open_state_db_inner(
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 pub fn open_state_db(
     db_store: bool,
     config: &Config,
@@ -175,8 +175,8 @@ impl DeferredClaimSpec {
 pub fn clash_owner_active(config: &Config) -> bool {
     let experimental = &config.experimental;
     experimental.cache_file.stores_mode()
-        && cfg!(feature = "clash-api")
-        && !(cfg!(feature = "native-api") && experimental.native_api.enabled)
+        && cfg!(feature = "clash_api")
+        && !(cfg!(feature = "native_api") && experimental.native_api.enabled)
         && !experimental.clash_api.external_controller.is_empty()
 }
 

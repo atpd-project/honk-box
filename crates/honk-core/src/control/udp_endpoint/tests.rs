@@ -1,7 +1,7 @@
 use super::*;
 pub(super) mod closure;
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 mod native_flow_tests;
 
 mod reclamation;

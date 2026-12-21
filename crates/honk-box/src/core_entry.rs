@@ -57,11 +57,11 @@ pub fn run_with_args(args: Vec<String>) -> anyhow::Result<()> {
 
 async fn async_main(cli: Cli) -> anyhow::Result<()> {
     if cli.command.is_some() {
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let bridge = honk_native_api::gateway::GatewayNativeApiBridge::new();
         return honk_core::handle_clash_command_with_native(
             &cli,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             Some(&bridge),
         )
         .await;
@@ -69,9 +69,9 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
 
     let result = honk_core::run_with_apis(
         cli,
-        #[cfg(feature = "clash-api")]
+        #[cfg(feature = "clash_api")]
         Some(Box::new(honk_clash_api::gateway::from_launch)),
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         Some(Box::new(
             honk_native_api::gateway::GatewayNativeApiBridge::new(),
         )),

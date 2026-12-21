@@ -57,7 +57,7 @@ async fn a_subscription_with_cache_off_is_neither_stored_nor_restored_nor_kept()
     );
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn the_offline_lookup_skips_a_subscription_with_cache_off() {
     let temp = tempfile::tempdir().unwrap();

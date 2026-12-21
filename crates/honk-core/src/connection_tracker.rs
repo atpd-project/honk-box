@@ -197,9 +197,9 @@ pub struct ConnectionEntry {
     pub source: String,
     pub destination: String,
     pub proxy: String,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub routed_outbound: Option<String>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub native_flow_id: Option<String>,
     pub rule: String,
     pub rule_payload: String,
@@ -226,9 +226,9 @@ impl Default for ConnectionEntry {
             source: String::new(),
             destination: String::new(),
             proxy: String::new(),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             routed_outbound: None,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             native_flow_id: None,
             rule: String::new(),
             rule_payload: String::new(),
@@ -279,7 +279,7 @@ pub struct ConnectionTracker {
 
 const API_CONSUMER: u8 = 1;
 const INTERRUPT_CONSUMER: u8 = 2;
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 const NATIVE_CONSUMER: u8 = 4;
 
 impl ConnectionTracker {
@@ -295,7 +295,7 @@ impl ConnectionTracker {
     }
 
     /// Enable tracking for the Clash/Native API.
-    #[cfg(any(feature = "clash-api", feature = "userspace", test))]
+    #[cfg(any(feature = "clash_api", feature = "userspace", test))]
     pub fn enable(&self) {
         let _transition = self.consumer_transition.lock();
         self.consumers.fetch_or(API_CONSUMER, Ordering::AcqRel);
@@ -309,7 +309,7 @@ impl ConnectionTracker {
     }
 
     /// Stop API-only tracking after its server terminates.
-    #[cfg(any(feature = "clash-api", feature = "userspace", test))]
+    #[cfg(any(feature = "clash_api", feature = "userspace", test))]
     pub fn disable_api(&self) {
         let _transition = self.consumer_transition.lock();
         let previous = self.consumers.fetch_and(!API_CONSUMER, Ordering::AcqRel);
@@ -326,13 +326,13 @@ impl ConnectionTracker {
         self.consumers.load(Ordering::Acquire) & (API_CONSUMER | INTERRUPT_CONSUMER) != 0
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn enable_native(&self) {
         let _transition = self.consumer_transition.lock();
         self.consumers.fetch_or(NATIVE_CONSUMER, Ordering::AcqRel);
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn disable_native(&self) {
         let _transition = self.consumer_transition.lock();
         let previous = self.consumers.fetch_and(!NATIVE_CONSUMER, Ordering::AcqRel);
@@ -341,13 +341,13 @@ impl ConnectionTracker {
         }
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub(crate) fn native_enabled(&self) -> bool {
         self.consumers.load(Ordering::Acquire) & NATIVE_CONSUMER != 0
     }
 
     /// The visitor must not re-enter the tracker or acquire control-plane locks.
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn visit(&self, mut visitor: impl FnMut(&ConnectionEntry, Option<u32>)) {
         for entry in &self.entries {
             let tracked = entry.value();
@@ -460,7 +460,7 @@ impl ConnectionTracker {
             .collect()
     }
 
-    #[cfg(any(test, feature = "native-api", feature = "clash-api"))]
+    #[cfg(any(test, feature = "native_api", feature = "clash_api"))]
     pub async fn close_id(&self, id: &str) -> CloseOutcome {
         let selected = self.entries.get(id).map(|tracked| SelectedConnection {
             id: id.to_owned(),
@@ -472,7 +472,7 @@ impl ConnectionTracker {
         }
     }
 
-    #[cfg(any(test, feature = "native-api", feature = "clash-api"))]
+    #[cfg(any(test, feature = "native_api", feature = "clash_api"))]
     pub(crate) async fn close_selected(&self, selected: SelectedConnection) -> CloseOutcome {
         self.start_close(selected).wait().await
     }
@@ -572,7 +572,7 @@ impl ConnectionTracker {
     }
 
     /// Return cumulative upload/download bytes of connections removed so far.
-    #[cfg(any(feature = "clash-api", test))]
+    #[cfg(any(feature = "clash_api", test))]
     pub fn closed_totals(&self) -> (u64, u64) {
         (
             self.closed_upload.load(Ordering::Relaxed),
@@ -611,9 +611,9 @@ impl ConnectionTracker {
             source: src.to_string(),
             destination: destination.clone(),
             proxy: proxy.clone(),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             routed_outbound: Some(proxy.clone()),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             native_flow_id: None,
             rule,
             rule_payload: domain.clone().unwrap_or(destination),
@@ -752,7 +752,7 @@ mod tests {
         assert!(tracker.is_enabled());
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     #[test]
     fn native_consumer_preserves_other_observers() {
         let tracker = ConnectionTracker::new();
@@ -771,7 +771,7 @@ mod tests {
         assert!(tracker.needs_rule_details());
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     #[test]
     fn native_enable_cannot_overtake_last_consumer_clear() {
         use super::*;

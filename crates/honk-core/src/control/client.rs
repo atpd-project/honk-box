@@ -1,12 +1,12 @@
 //! Shared command client for state changes that must serialize with reload.
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 use honk_group::group::SelectorMember;
-#[cfg(any(feature = "native-api", feature = "clash-api"))]
+#[cfg(any(feature = "native_api", feature = "clash_api"))]
 use honk_group::group::SelectorNetworks;
 use std::sync::Arc;
 use tokio::sync::mpsc;
-#[cfg(any(feature = "native-api", feature = "clash-api"))]
+#[cfg(any(feature = "native_api", feature = "clash_api"))]
 use tokio::sync::oneshot;
 
 #[derive(Clone)]
@@ -14,49 +14,49 @@ pub struct ControlClient {
     sender: mpsc::Sender<super::ControlCommand>,
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[derive(Debug)]
 pub enum ModeRequest {
     ClashMode(String),
-    #[cfg(feature = "clash-api")]
+    #[cfg(feature = "clash_api")]
     ClashSelection(String),
 }
 
-#[cfg(any(feature = "native-api", feature = "clash-api"))]
+#[cfg(any(feature = "native_api", feature = "clash_api"))]
 #[derive(Debug)]
 pub enum SelectionRequest {
-    #[cfg(feature = "clash-api")]
+    #[cfg(feature = "clash_api")]
     Name { group: String, member: String },
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     Native {
         group_id: String,
         member_id: String,
         networks: SelectorNetworks,
     },
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     ClearOverride {
         group_id: String,
         networks: SelectorNetworks,
     },
 }
 
-#[cfg(any(feature = "native-api", feature = "clash-api"))]
+#[cfg(any(feature = "native_api", feature = "clash_api"))]
 #[derive(Debug)]
 pub struct SelectionResult {
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub revision: u64,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub interrupted: bool,
     /// The group is automatic, so the choice is a runtime pin.
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub overridden: bool,
     /// A cleared group's selections, read under the same reload lock as the
     /// clear so they match `revision`.
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub selection: Option<serde_json::Value>,
 }
 
-#[cfg(any(feature = "native-api", feature = "clash-api"))]
+#[cfg(any(feature = "native_api", feature = "clash_api"))]
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 pub enum ControlError {
     #[error("resource not found")]
@@ -82,7 +82,7 @@ impl ControlClient {
         Self { sender }
     }
 
-    #[cfg(any(feature = "native-api", feature = "clash-api"))]
+    #[cfg(any(feature = "native_api", feature = "clash_api"))]
     pub async fn select(&self, request: SelectionRequest) -> Result<SelectionResult, ControlError> {
         let (reply, response) = oneshot::channel();
         self.sender
@@ -91,7 +91,7 @@ impl ControlClient {
         response.await.map_err(|_| ControlError::Unavailable)?
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub async fn mode(&self, request: ModeRequest) -> Result<crate::mode::ModeState, ControlError> {
         let (reply, response) = oneshot::channel();
         self.sender
@@ -122,13 +122,13 @@ impl super::ControlPlane {
         }
         Ok(())
     }
-    #[cfg(any(feature = "native-api", feature = "clash-api"))]
+    #[cfg(any(feature = "native_api", feature = "clash_api"))]
     pub(super) async fn apply_selector_request(
         &self,
         request: SelectionRequest,
     ) -> Result<SelectionResult, ControlError> {
         let _reload = self.reload_lock.lock().await;
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         if self.native.is_some() {
             match self.phase.as_ref().map(|phase| *phase.borrow()) {
                 Some(super::EnginePhase::Running) if self.is_datapath_healthy() => {}
@@ -138,14 +138,14 @@ impl super::ControlPlane {
         let config = self.config.read().await;
         let manager = self.group_manager.read().clone();
         let (name, member, networks) = match request {
-            #[cfg(feature = "clash-api")]
+            #[cfg(feature = "clash_api")]
             SelectionRequest::Name { group, member } => {
                 let selected = manager
                     .selector_member_by_name(&group, &member)
                     .map_err(selection_error)?;
                 (group, Some(selected), SelectorNetworks::Both)
             }
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             SelectionRequest::Native {
                 group_id,
                 member_id,
@@ -171,7 +171,7 @@ impl super::ControlPlane {
                     .ok_or(ControlError::Unsupported)?;
                 (name, Some(selected), networks)
             }
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             SelectionRequest::ClearOverride { group_id, networks } => {
                 let catalog = self.native_catalog()?;
                 let name = native_group_name(&catalog, &group_id)?;
@@ -184,7 +184,7 @@ impl super::ControlPlane {
             .last()
             .ok_or(ControlError::NotFound)?;
         let group_id = group.id.to_string();
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let group_id = if let Some(native) = &self.native {
             native
                 .catalog
@@ -218,9 +218,9 @@ impl super::ControlPlane {
             None => manager.clear_override(&name, networks),
         }
         .map_err(selection_error)?;
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let revision = update.revision;
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let selection = match (&member, &self.native) {
             (None, Some(native)) => Some(crate::observe::catalog::runtime_selection(
                 &manager,
@@ -239,13 +239,13 @@ impl super::ControlPlane {
             .flat_map(|(_, connections)| connections)
             .map(|connection| self.connection_tracker.start_close(connection).wait())
             .collect();
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let mut interrupted = false;
         let mut uncertain = false;
         while let Some(outcome) = pending.next().await {
             match outcome {
                 crate::connection_tracker::CloseOutcome::Closed => {
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     {
                         interrupted = true;
                     }
@@ -258,18 +258,18 @@ impl super::ControlPlane {
             return Err(ControlError::InterruptionFailed);
         }
         Ok(SelectionResult {
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             revision,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             interrupted,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             overridden,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             selection,
         })
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     fn native_catalog(
         &self,
     ) -> Result<Arc<crate::observe::catalog::CatalogIdentity>, ControlError> {
@@ -282,7 +282,7 @@ impl super::ControlPlane {
     }
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 fn native_group_name(
     catalog: &crate::observe::catalog::CatalogIdentity,
     group_id: &str,
@@ -295,7 +295,7 @@ fn native_group_name(
         .ok_or(ControlError::NotFound)
 }
 
-#[cfg(any(feature = "native-api", feature = "clash-api"))]
+#[cfg(any(feature = "native_api", feature = "clash_api"))]
 fn selection_error(error: honk_group::group::SelectorError) -> ControlError {
     match error {
         honk_group::group::SelectorError::GroupNotFound => ControlError::NotFound,

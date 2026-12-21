@@ -129,7 +129,7 @@ pub struct ProjectionCounters {
 }
 
 impl ProjectionCounters {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn snapshot(&self) -> ProjectionCounterSnapshot {
         ProjectionCounterSnapshot {
             write_failures: self.write_failures.load(Ordering::Relaxed),
@@ -141,7 +141,7 @@ impl ProjectionCounters {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProjectionCounterSnapshot {
     pub write_failures: u64,
@@ -247,7 +247,7 @@ impl RoutingProjection {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn update_snapshot(&self, snapshot: Arc<RoutingProjectionSnapshot>) {
         assert!(self.try_mutate(snapshot.generation(), |state| {
             state.update_snapshot(&snapshot);
@@ -255,7 +255,7 @@ impl RoutingProjection {
         }));
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn submit(
         &self,
         snapshot: Arc<RoutingProjectionSnapshot>,
@@ -267,7 +267,7 @@ impl RoutingProjection {
         );
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn project(&self, snapshot: &RoutingProjectionSnapshot) -> Vec<(IpAddr, DomainRouting)> {
         self.state.lock().project(snapshot).into_iter().collect()
     }
@@ -381,7 +381,7 @@ impl RoutingProjection {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn counters(&self) -> ProjectionCounterSnapshot {
         self.counters.snapshot()
     }
@@ -468,7 +468,7 @@ impl RoutingProjection {
     }
 }
 
-#[cfg(feature = "dns-bench")]
+#[cfg(feature = "dns_bench")]
 pub struct ProjectionReplacementBenchmark {
     state: DesiredState,
     domains: Vec<Arc<str>>,
@@ -477,7 +477,7 @@ pub struct ProjectionReplacementBenchmark {
     now: tokio::time::Instant,
 }
 
-#[cfg(feature = "dns-bench")]
+#[cfg(feature = "dns_bench")]
 impl ProjectionReplacementBenchmark {
     /// Observes `domains` round-robin on one shared IP; more names than the
     /// owner capacity make every observation insert one owner and evict another.

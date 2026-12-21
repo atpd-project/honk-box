@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-#[cfg(any(feature = "native-api", test))]
+#[cfg(any(feature = "native_api", test))]
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-#[cfg(any(feature = "native-api", test))]
+#[cfg(any(feature = "native_api", test))]
 use super::PersistInvalidation;
 use super::codec;
 use super::{COMMAND_CAPACITY, Command, CounterSet, PersistControlError, Put};
@@ -141,7 +141,7 @@ async fn run_loop(
                         );
                         let _ = ack.send(result);
                     }
-                    #[cfg(any(feature = "native-api", test))]
+                    #[cfg(any(feature = "native_api", test))]
                     Command::Invalidate { epoch, selection, ack } => {
                         let result = invalidate(db.as_ref(), &mut pending, &mut active_epoch,
                             epoch, selection, &counters);
@@ -286,7 +286,7 @@ fn flush(
     write_active(db, pending, *active_epoch, counters)
 }
 
-#[cfg(any(feature = "native-api", test))]
+#[cfg(any(feature = "native_api", test))]
 fn invalidate(
     db: &dyn DnsCacheStore,
     pending: &mut HashMap<String, Pending>,

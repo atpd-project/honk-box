@@ -61,7 +61,7 @@ pub fn builtin_registry() -> ProtocolRegistry {
     #[cfg(feature = "tailscale")]
     let _ = reg.register(ProtocolKind::Endpoint, "tailscale");
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let _ = reg.register(ProtocolKind::Service, "api");
 
     #[cfg(feature = "mcp")]
@@ -82,7 +82,7 @@ mod tests {
         assert!(reg.contains(ProtocolKind::Outbound, "hysteria2"));
         #[cfg(feature = "rprx")]
         assert!(reg.contains(ProtocolKind::Outbound, "vless"));
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         assert!(reg.contains(ProtocolKind::Service, "api"));
         #[cfg(feature = "tailscale")]
         assert!(reg.contains(ProtocolKind::Endpoint, "tailscale"));

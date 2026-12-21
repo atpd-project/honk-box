@@ -87,7 +87,7 @@ pub struct PreparedPublication<'a> {
 
 impl PreparedPublication<'_> {
     pub fn commit(mut self) {
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         self.replacement.lifecycle_enabled.store(
             self.state
                 .current
@@ -183,7 +183,7 @@ impl DnsServiceProvider {
         Arc::clone(&self.state.read().current)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn publish(&self, replacement: Arc<DnsRuntime>) {
         self.prepare_publication(replacement).commit();
     }
@@ -201,7 +201,7 @@ impl DnsServiceProvider {
         self.state.read().current.generation()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn retired_count(&self) -> usize {
         self.state.read().retired.len()
     }
@@ -210,7 +210,7 @@ impl DnsServiceProvider {
     pub fn supervisor_count(&self) -> usize {
         self.supervisors.lock().len()
     }
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn enable_lifecycle(&self) {
         self.state
             .write()

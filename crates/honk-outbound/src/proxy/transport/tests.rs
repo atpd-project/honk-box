@@ -240,7 +240,7 @@ async fn ws_upgrade_target_and_host(node: &Node) -> (String, String) {
     seen
 }
 
-#[cfg(all(feature = "rprx", feature = "flow-observation"))]
+#[cfg(all(feature = "rprx", feature = "flow_observation"))]
 #[tokio::test(start_paused = true)]
 async fn websocket_close_waits_for_the_vmess_upload_not_its_response() {
     use crate::proxy::vmess::test_support::UploadPeer;
@@ -503,7 +503,7 @@ async fn nested_websocket_shutdown_drains_the_last_binary_and_close() {
     }).await.unwrap();
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 #[tokio::test]
 async fn websocket_request_event_waits_for_real_frame_flush() {
     use crate::runtime::flow_observation::{FlowContext, FlowEvent, FlowObserver};
@@ -571,7 +571,7 @@ async fn websocket_request_event_waits_for_real_frame_flush() {
     }
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 mod ws_lifetime {
     use super::*;
     use crate::proxy::{ProxyStream, TcpOutbound, TunnelDialOptions};

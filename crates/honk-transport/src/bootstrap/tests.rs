@@ -63,7 +63,7 @@ async fn local_answers_bypass_network_admission_even_after_its_deadline() {
             .unwrap();
         assert_eq!(got.ips, expected);
     }
-    #[cfg(feature = "owned-tasks")]
+    #[cfg(feature = "owned_tasks")]
     {
         let address = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2));
         let fut = resolve_records_with_admission(None, "pinned.invalid", fam, now, refuse);
@@ -235,7 +235,7 @@ async fn claimed_node_host_replaces_bootstrap_only_on_the_global_path() {
 
 #[tokio::test]
 async fn truncated_udp_answer_retries_over_tcp() {
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     if run_global_test_in_child("bootstrap::tests::truncated_udp_answer_retries_over_tcp") {
         return;
     }
@@ -273,11 +273,11 @@ async fn truncated_udp_answer_retries_over_tcp() {
     });
 
     let resolver = BootstrapResolver::parse(&format!("udp://{server}")).unwrap();
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     let events = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     let parent = uuid::Uuid::new_v4();
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     let observer = {
         use crate::flow_observation::{FlowContext, FlowObserver};
         let events = std::sync::Arc::clone(&events);
@@ -293,12 +293,12 @@ async fn truncated_udp_answer_retries_over_tcp() {
         )
     };
     let query = resolver.query("many-records.invalid");
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     let ips = observer.scope(query).await.unwrap();
-    #[cfg(not(feature = "flow-observation"))]
+    #[cfg(not(feature = "flow_observation"))]
     let ips = query.await.unwrap();
     assert_eq!(ips, vec![a]);
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     {
         use crate::flow_observation::FlowEvent;
 
@@ -478,7 +478,7 @@ async fn test_query_ech_config_via_bootstrap_udp() {
     assert_eq!(query_ech_config("1.2.3.4").await.unwrap(), None);
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 #[tokio::test]
 async fn observed_bootstrap_lookup_preserves_source_lineage_and_cancellation() {
     use crate::flow_observation::{FlowContext, FlowEvent, FlowObserver};

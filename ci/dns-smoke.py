@@ -73,7 +73,7 @@ def _build_release_binary(project_root: Path) -> Path:
                     "honk-box",
                     "--no-default-features",
                     "--features",
-                    "core,clash-api,native-api,jemalloc,rprx,tailscale",
+                    "core,clash_api,native_api,jemalloc,rprx,tailscale",
                 ],
                 cwd=project_root,
                 stdin=subprocess.DEVNULL,

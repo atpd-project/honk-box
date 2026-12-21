@@ -258,7 +258,7 @@ pub(super) async fn quic_connect_endpoint(
     .await
 }
 
-#[cfg(all(test, feature = "native-api"))]
+#[cfg(all(test, feature = "native_api"))]
 mod tests;
 #[cfg(all(unix, test))]
 mod direct_endpoint_tests {

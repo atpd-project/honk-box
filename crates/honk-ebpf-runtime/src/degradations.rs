@@ -17,7 +17,7 @@ pub enum Component {
     PnameRouting,
     #[cfg_attr(
         not(all(
-            feature = "native-api",
+            feature = "native_api",
             feature = "ebpf",
             any(target_os = "linux", target_os = "android")
         )),
@@ -32,7 +32,7 @@ pub enum Component {
 impl Component {
     const COUNT: usize = 7;
 
-    #[cfg_attr(not(feature = "native-api"), allow(dead_code))]
+    #[cfg_attr(not(feature = "native_api"), allow(dead_code))]
     pub fn id(self) -> &'static str {
         match self {
             Self::Persistence => "persistence",
@@ -55,7 +55,7 @@ pub struct Issue {
     pub reason: &'static str,
 }
 
-#[cfg_attr(not(feature = "native-api"), allow(dead_code))]
+#[cfg_attr(not(feature = "native_api"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Degradation {
     pub component: Component,
@@ -115,9 +115,9 @@ impl Degradations {
 
     #[cfg(any(
         test,
-        feature = "test-support",
+        feature = "test_support",
         all(
-            feature = "native-api",
+            feature = "native_api",
             feature = "ebpf",
             any(target_os = "linux", target_os = "android")
         )
@@ -128,13 +128,13 @@ impl Degradations {
             .map(|entry| entry.issue)
     }
 
-    #[cfg_attr(not(feature = "native-api"), allow(dead_code))]
+    #[cfg_attr(not(feature = "native_api"), allow(dead_code))]
     pub fn snapshot(&self) -> Vec<Degradation> {
         self.entries.lock().iter().flatten().cloned().collect()
     }
 
     /// Runs `notify` after every change; it must not call back into the registry.
-    #[cfg_attr(not(feature = "native-api"), allow(dead_code))]
+    #[cfg_attr(not(feature = "native_api"), allow(dead_code))]
     pub fn set_notify(&self, notify: Notify) {
         *self.notify.lock() = Some(notify);
     }

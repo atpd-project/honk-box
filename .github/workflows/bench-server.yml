@@ -336,7 +336,7 @@ jobs:
         run: |
           $extraFeatures = @()
           if ($env:BENCH_PROTOCOLS -match '(^|,)\s*trusttunnel(-h3)?\s*(,|$)') {
-            $extraFeatures += @("--features", "server-inbounds")
+            $extraFeatures += @("--features", "server_inbounds")
           }
           cargo build --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features @extraFeatures
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

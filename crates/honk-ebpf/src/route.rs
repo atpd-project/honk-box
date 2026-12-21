@@ -4,7 +4,7 @@
 //! hand a fixed POD input to exactly one generation-selected extension slot;
 //! there is deliberately no interpreter or fallback evaluator here.
 
-#[cfg(feature = "routing-test")]
+#[cfg(feature = "routing_test")]
 use aya_ebpf::bindings::__sk_buff;
 
 use aya_ebpf_cty::c_long;
@@ -280,7 +280,7 @@ pub fn route_lan(
 }
 
 /// Test-run-only classifier for real generated-policy differential checks.
-#[cfg(feature = "routing-test")]
+#[cfg(feature = "routing_test")]
 #[unsafe(no_mangle)]
 #[unsafe(link_section = "classifier")]
 pub fn routing_test(_ctx: *mut __sk_buff) -> c_long {

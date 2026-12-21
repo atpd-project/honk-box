@@ -54,7 +54,7 @@ mio.workspace = true
 rtnetlink.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["test_util"] }
 
 [lints]
 workspace = true

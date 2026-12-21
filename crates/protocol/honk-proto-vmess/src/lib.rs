@@ -337,7 +337,7 @@ pub fn create_auth_id(cmd_key: &[u8; 16], ts: u64, rand4: [u8; 4]) -> [u8; 16] {
 }
 
 /// Header plaintext per `EncodeRequestHeader` (fnv checksum included).
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub fn build_header_plain(
     session: &Session,
     padding_len: u8,
@@ -467,7 +467,7 @@ pub fn open(
     )
 }
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub fn open_aad(
     key: &[u8; 16],
     nonce: &[u8; 12],
@@ -756,12 +756,12 @@ pub struct BodyChunks {
 }
 
 impl BodyChunks {
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn new(key: &[u8; 16], iv: &[u8; 16]) -> anyhow::Result<Self> {
         Self::for_security(VmessSecurity::Aes128Gcm, key, iv)
     }
 
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn for_security(
         security: VmessSecurity,
         key: &[u8; 16],
@@ -770,7 +770,7 @@ impl BodyChunks {
         Self::for_security_with_options(security, key, iv, key, iv, VmessChunkOptions::default())
     }
 
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn set_next_nonce(&mut self, value: Option<u16>) {
         match &mut self.cipher {
             BodyCipher::Encrypted { next, .. } => *next = value,
@@ -778,7 +778,7 @@ impl BodyChunks {
         }
     }
 
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn encode_chunk_len_bytes(&mut self, payload_and_tag_len: usize) -> io::Result<Vec<u8>> {
         let mut out = Vec::with_capacity(self.size.len_field_size());
         self.size.encode_chunk_len(payload_and_tag_len, &mut out)?;
@@ -932,7 +932,7 @@ impl BodyChunks {
         Ok(out)
     }
 
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn decode_len(&mut self, encoded: [u8; 2]) -> u16 {
         self.size
             .decode_chunk_len(&encoded)
@@ -944,7 +944,7 @@ impl BodyChunks {
         self.size.decode_chunk_len(encoded)
     }
 
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub async fn read_chunk(
         &mut self,
         reader: &mut (impl AsyncRead + Unpin),

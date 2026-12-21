@@ -805,7 +805,7 @@ pub async fn survives_auth_close_window(conn: &Connection) -> bool {
 #[cfg(test)]
 mod path_health_tests;
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub mod testutil;
 
 #[cfg(test)]

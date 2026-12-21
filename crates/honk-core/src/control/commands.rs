@@ -13,14 +13,14 @@ pub struct ReloadReply {
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum ControlCommand {
-    #[cfg(any(feature = "native-api", feature = "clash-api"))]
+    #[cfg(any(feature = "native_api", feature = "clash_api"))]
     SetSelector {
         request: super::client::SelectionRequest,
         reply: tokio::sync::oneshot::Sender<
             Result<super::client::SelectionResult, super::client::ControlError>,
         >,
     },
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     SetRuntimeMode {
         request: super::client::ModeRequest,
         reply: tokio::sync::oneshot::Sender<
@@ -31,9 +31,9 @@ pub enum ControlCommand {
         request_id: u64,
         config: Box<Config>,
         diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         sources: Option<std::sync::Arc<crate::configuration::SourceUpdate>>,
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         expected_group_revision: Option<String>,
         result: tokio::sync::oneshot::Sender<ReloadReply>,
     },

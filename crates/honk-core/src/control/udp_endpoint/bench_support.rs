@@ -6,7 +6,7 @@
 //! `real_io` (feature `udp-bench`) is the exception: it owns loopback sockets
 //! and spawns the production driver for the real-I/O benchmark.
 
-#[cfg(feature = "udp-bench")]
+#[cfg(feature = "udp_bench")]
 pub mod real_io;
 
 use super::{

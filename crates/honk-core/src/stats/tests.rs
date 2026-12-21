@@ -351,7 +351,7 @@ fn nfqueue_kernel_stats_failures_are_visible() {
     assert_eq!(unavailable.socket_receive_buffer_bytes, 8192);
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[test]
 fn native_traffic_overflow_is_unknown_not_wrapped() {
     let stats = StatsManager::new();
@@ -361,7 +361,7 @@ fn native_traffic_overflow_is_unknown_not_wrapped() {
     assert_eq!(stats.traffic_totals(), None);
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[test]
 fn native_counters_retain_kind_and_full_width_across_config_changes() {
     let stats = StatsManager::new();

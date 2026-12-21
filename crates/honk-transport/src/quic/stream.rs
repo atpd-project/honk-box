@@ -71,7 +71,7 @@ impl QuicBiStream {
     ) -> Poll<io::Result<usize>> {
         use std::future::Future;
 
-        #[cfg(feature = "flow-observation")]
+        #[cfg(feature = "flow_observation")]
         if let Some(request) = crate::flow_observation::RequestWrite::current() {
             // Hy2's lazy opener belongs to the intermediate hop. Only the accepted suffix
             // can provide evidence for the final request.
@@ -88,7 +88,7 @@ impl QuicBiStream {
             }
             return Poll::Ready(Ok(written.bytes));
         }
-        #[cfg(not(feature = "flow-observation"))]
+        #[cfg(not(feature = "flow_observation"))]
         let _ = unobserved_prefix;
         let result = std::pin::pin!(self.send.write_chunks(chunks)).poll(cx);
         result.map(|result| {
@@ -101,7 +101,7 @@ impl QuicBiStream {
     /// Split into the raw quinn halves plus the drop guard (open-stream
     /// accounting) — for users that drive the halves separately, e.g. UDP
     /// session bridges.
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn into_parts(self) -> (SendStream, RecvStream, StreamDropGuard) {
         (self.send, self.recv, self.guard)
     }
@@ -125,7 +125,7 @@ impl AsyncWrite for QuicBiStream {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        #[cfg(feature = "flow-observation")]
+        #[cfg(feature = "flow_observation")]
         if let Some(request) = crate::flow_observation::RequestWrite::current() {
             let (n, receipt) =
                 std::task::ready!(std::pin::pin!(self.send.write_with_receipt(buf)).poll(cx))

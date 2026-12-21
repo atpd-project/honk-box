@@ -79,17 +79,17 @@ mod compatibility {
             self.service.is_empty()
         }
 
-        #[cfg(feature = "dns-bench")]
+        #[cfg(feature = "dns_bench")]
         pub fn benchmark_get(&self, key: &str) -> Option<CachedEntry> {
             self.service.get(key)
         }
 
-        #[cfg(feature = "dns-bench")]
+        #[cfg(feature = "dns_bench")]
         pub fn benchmark_put(&self, key: String, response: Vec<u8>, min_ttl: u32) {
             self.service.put(key, response, min_ttl);
         }
 
-        #[cfg(feature = "dns-bench")]
+        #[cfg(feature = "dns_bench")]
         pub fn benchmark_shard_index(&self, key: &str) -> usize {
             self.service
                 .shard_index(&super::service::CacheSlot::Legacy(key.to_owned()))
@@ -356,13 +356,13 @@ mod storage {
 }
 mod store;
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub use control::CacheInspection;
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub use control::ExactCacheEntry;
-#[cfg(any(feature = "native-api", test))]
+#[cfg(any(feature = "native_api", test))]
 pub use control::question_matches;
-#[cfg(any(feature = "native-api", test))]
+#[cfg(any(feature = "native_api", test))]
 pub use control::{CacheInspectionError, CacheUsage};
 pub use control::{CacheInvalidation, CacheMutation};
 pub use counters::CacheCounters;

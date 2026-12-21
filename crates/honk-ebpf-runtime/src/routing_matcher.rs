@@ -358,7 +358,7 @@ impl RoutingPushPlan {
         (*slot == outbound).then_some(name.as_str())
     }
 
-    #[cfg(any(feature = "ebpf", test, feature = "test-support"))]
+    #[cfg(any(feature = "ebpf", test, feature = "test_support"))]
     pub fn group_index(&self, name: &str) -> Option<u8> {
         // The compiler uses the last declaration when names repeat.
         self.group_slots

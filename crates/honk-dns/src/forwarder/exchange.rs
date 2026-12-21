@@ -76,7 +76,7 @@ impl DnsForwarder {
             requery_history,
             mode,
         )?;
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let outcome = outcome.with_route(prepared.request_source());
         Ok(outcome)
     }
@@ -174,7 +174,7 @@ impl DnsForwarder {
         let cache = self.cache_service().await;
         let (entry, revision) =
             cache.get_stale_exact(cache_key, matches!(mode, ResolveMode::Strict))?;
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         crate::observe::flows::dns::cache_state("stale");
         let mut response = entry.response.to_vec();
         if self.stale_reply_ttl != 0 {

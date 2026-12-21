@@ -220,7 +220,7 @@ fn evidence_budget_stops_only_evidence_and_disabled_invocations_do_not_leak() {
     let mut backend =
         RealEbpfBackend::load_routing_test_fixture(&object(), DaeParam::default()).unwrap();
     backend.publish_routing_plan(&plan, &[]).unwrap();
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let dictionaries = {
         use honk_ebpf_runtime::kernel::{KernelTraceDictionaries, KernelTraceDictionary};
         let mut config = honk_config::Config::from_json_str(&source).unwrap();
@@ -281,7 +281,7 @@ fn evidence_budget_stops_only_evidence_and_disabled_invocations_do_not_leak() {
                     "port {port}, slot {slot}"
                 );
             }
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             {
                 use honk_ebpf_runtime::kernel::KernelRouteReference;
                 let addr = |ip: std::net::IpAddr| match ip {

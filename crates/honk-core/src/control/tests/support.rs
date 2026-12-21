@@ -732,12 +732,12 @@ pub(in crate::control) fn score_reload_config(revision: u64) -> Config {
     config
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub(in crate::control) struct NativeFlowApi {
     pub(in crate::control) flows: Arc<crate::observe::flows::FlowStore>,
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 impl NativeFlowApi {
     pub(in crate::control) async fn new() -> Self {
         let mut config = Config::default();

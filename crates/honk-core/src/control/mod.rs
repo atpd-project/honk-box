@@ -98,16 +98,16 @@ pub use commands::{ControlCommand, ReloadReply};
 use connection::*;
 use honk_adapter::ReloadOutcome;
 use probers::*;
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub use reload::restart_required_fields;
 use reload::*;
 pub use reload::{LogFiles, StartupDowngrades};
 pub(crate) use resource_budget::{MAX_EFFECTIVE_NOFILE, ResourceBudget};
 use sockets::*;
-#[cfg(all(any(test, feature = "test-support"), feature = "native-api"))]
+#[cfg(all(any(test, feature = "test_support"), feature = "native_api"))]
 #[path = "tests/reload_harness.rs"]
 mod reload_harness;
-#[cfg(all(any(test, feature = "test-support"), feature = "native-api"))]
+#[cfg(all(any(test, feature = "test_support"), feature = "native_api"))]
 pub use reload_harness::ReloadBehavior;
 
 /// Re-send `NetworkChanged` with bounded backoff after a rejected refresh.
@@ -128,13 +128,13 @@ fn spawn_network_refresh_retry(tx: mpsc::Sender<ControlCommand>) -> tokio::task:
 #[cfg(test)]
 type PreDnsPublicationHook = Box<dyn FnOnce(&Arc<GroupManager>) + Send>;
 
-#[cfg(all(any(test, feature = "test-support"), feature = "clash-api"))]
+#[cfg(all(any(test, feature = "test_support"), feature = "clash_api"))]
 struct ClashPublicationPause {
     unlocked: Arc<tokio::sync::Notify>,
     resume: std::sync::mpsc::Receiver<()>,
 }
 
-#[cfg(all(any(test, feature = "test-support"), feature = "clash-api"))]
+#[cfg(all(any(test, feature = "test_support"), feature = "clash_api"))]
 impl Drop for ClashPublicationPause {
     fn drop(&mut self) {
         self.unlocked.notify_one();
@@ -146,7 +146,7 @@ impl Drop for ClashPublicationPause {
     }
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnginePhase {
     Starting,
@@ -237,26 +237,26 @@ pub struct ControlPlane {
         std::thread::JoinHandle<Result<honk_nfqueue::PreparedNfqueue, honk_nfqueue::StartError>>,
     >,
     datapath_healthy: Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     phase: Option<tokio::sync::watch::Sender<EnginePhase>>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     configuration: Option<Arc<crate::configuration::AcceptedSources>>,
     native: Option<Arc<crate::observe::Observation>>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     native_owner: Option<Arc<dyn crate::observe::Owner>>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     subscriptions: Option<honk_provider::subscription::SubscriptionSupervisorHandle>,
     shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(feature = "clash-api")]
+    #[cfg(feature = "clash_api")]
     ui_download: Arc<tokio::sync::Mutex<Option<ui_download::UiDownloadTask>>>,
-    #[cfg(feature = "clash-api")]
+    #[cfg(feature = "clash_api")]
     clash_api_ready: Option<tokio::sync::oneshot::Sender<()>>,
     active_routing_plan: routing_matcher::SharedRoutingPlan,
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     reload_slow_path_entries: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pre_dns_publication_hook: parking_lot::Mutex<Option<PreDnsPublicationHook>>,
-    #[cfg(all(any(test, feature = "test-support"), feature = "clash-api"))]
+    #[cfg(all(any(test, feature = "test_support"), feature = "clash_api"))]
     clash_publication_pause: parking_lot::Mutex<Option<ClashPublicationPause>>,
     /// Interface watcher, stopped and joined before `detach_hooks` during
     /// shutdown so it cannot re-attach hooks mid-drain.
@@ -270,14 +270,14 @@ pub struct ControlPlane {
 pub(in crate::control) use retirement_worker::spawn_retirement_worker;
 
 impl ControlPlane {
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn observe_phase(&mut self) -> tokio::sync::watch::Receiver<EnginePhase> {
         self.phase
             .get_or_insert_with(|| tokio::sync::watch::channel(EnginePhase::Starting).0)
             .subscribe()
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn publish_phase(&self, phase: EnginePhase) {
         if let Some(native) = &self.native
             && phase == EnginePhase::Running
@@ -294,17 +294,17 @@ impl ControlPlane {
         }
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn degradations_handle(&self) -> Arc<honk_ebpf_runtime::degradations::Degradations> {
         Arc::clone(&self.degradations)
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn datapath_health_handle(&self) -> Arc<std::sync::atomic::AtomicBool> {
         Arc::clone(&self.datapath_healthy)
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn janitor_telemetry_handle(&self) -> Arc<janitor::JanitorTelemetry> {
         Arc::clone(&self.janitor_telemetry)
     }
@@ -376,7 +376,7 @@ impl ControlPlane {
     pub fn config_handle(&self) -> Arc<RwLock<Arc<Config>>> {
         self.config.clone()
     }
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn log_files(&self) -> LogFiles {
         self.log_files.clone()
     }
@@ -392,7 +392,7 @@ impl ControlPlane {
         self.diagnostics.write().buckets = buckets;
     }
 
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     pub fn reload_slow_path_entries(&self) -> u64 {
         self.reload_slow_path_entries
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -462,21 +462,21 @@ impl ControlPlane {
         ControlClient::new(self.command_sender())
     }
 
-    #[cfg(feature = "clash-api")]
+    #[cfg(feature = "clash_api")]
     pub fn ui_download_handle(
         &self,
     ) -> Arc<tokio::sync::Mutex<Option<ui_download::UiDownloadTask>>> {
         Arc::clone(&self.ui_download)
     }
 
-    #[cfg(feature = "clash-api")]
+    #[cfg(feature = "clash_api")]
     pub fn subscribe_clash_api_ready(&mut self) -> tokio::sync::oneshot::Receiver<()> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.clash_api_ready = Some(tx);
         rx
     }
 
-    #[cfg(all(any(test, feature = "test-support"), feature = "clash-api"))]
+    #[cfg(all(any(test, feature = "test_support"), feature = "clash_api"))]
     pub fn install_clash_publication_pause(
         &self,
         unlocked: Arc<tokio::sync::Notify>,
@@ -485,17 +485,17 @@ impl ControlPlane {
         *self.clash_publication_pause.lock() = Some(ClashPublicationPause { unlocked, resume });
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub async fn reload_group_manager_for_test(&self) -> anyhow::Result<()> {
         self.reload_group_manager().await
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub async fn lock_udp_warm_task_for_test(&self) -> impl Drop + '_ {
         self.udp_warm_task.lock().await
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub async fn inject_routing_fault_for_test(
         &self,
         phase: honk_ebpf_runtime::ebpf::RoutingPushPhase,
@@ -507,7 +507,7 @@ impl ControlPlane {
             .inject_routing_fault(phase, countdown)
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn attach_subscriptions(
         &mut self,
         subscriptions: honk_provider::subscription::SubscriptionSupervisorHandle,
@@ -553,7 +553,7 @@ impl honk_adapter::DatapathDiagnosticsProvider for ControlPlane {
 }
 
 impl ControlPlane {
-    #[cfg(feature = "reload-bench-counters")]
+    #[cfg(feature = "reload_bench_counters")]
     #[doc(hidden)]
     pub fn reload_benchmark_dns_generation(&self) -> u64 {
         self.dns_controller
@@ -603,12 +603,12 @@ impl ControlPlane {
             })
             .collect();
         plan.enable_trace(
-            cfg!(feature = "native-api")
+            cfg!(feature = "native_api")
                 && config.experimental.native_api.enabled
                 && config.experimental.native_api.record_flows,
         );
         // Witnesses of a policy without a dictionary could not be decoded.
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         if plan.trace_enabled()
             && !honk_ebpf_runtime::kernel::KernelTraceDictionary::fits(router, config, &plan)
         {

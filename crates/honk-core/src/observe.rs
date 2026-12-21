@@ -1,7 +1,7 @@
 //! Engine-side observation contract: identities and evidence the data path
 //! records, independent of the native HTTP surface that serves them.
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 pub use honk_dns::observe::TestEvents;
 pub use honk_dns::observe::{
     DnsObserver, DnsOperation, DnsRecorder, Events, MAX_SAFE_UINT, catalog, dns, rules, scope_pin,

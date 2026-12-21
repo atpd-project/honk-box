@@ -19,7 +19,7 @@ static TEST_ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> =
 pub mod daens;
 #[cfg(unix)]
 pub mod ebpf;
-#[cfg(all(unix, feature = "native-api"))]
+#[cfg(all(unix, feature = "native_api"))]
 pub mod kernel;
 #[cfg(all(unix, feature = "ebpf"))]
 pub mod netlink;
@@ -28,7 +28,7 @@ pub mod projection;
 #[cfg(all(unix, feature = "ebpf"))]
 pub mod sysctl;
 
-#[cfg(all(unix, any(test, feature = "test-support"), feature = "ebpf"))]
+#[cfg(all(unix, any(test, feature = "test_support"), feature = "ebpf"))]
 #[doc(hidden)]
 pub mod test_support {
     pub mod optmem;

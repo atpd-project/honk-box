@@ -13,11 +13,11 @@ pub(super) type KernelMaps = HashMap<String, Map>;
 pub type TcProgramBatch = Vec<(TcProgram, anyhow::Result<PreparedTcProgram>)>;
 pub type TcProgramPreparation = Box<dyn FnOnce() -> TcProgramBatch + Send>;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 #[derive(Default)]
 pub struct TcProgramPreparationFixture(pub Mutex<Option<TcProgramPreparation>>);
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 impl std::fmt::Debug for TcProgramPreparationFixture {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -26,7 +26,7 @@ impl std::fmt::Debug for TcProgramPreparationFixture {
             .finish()
     }
 }
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub type ReceiveTracePreparation =
     Box<dyn FnOnce() -> Option<Arc<super::receive_trace::ReceiveTrace>> + Send>;
 
@@ -34,13 +34,13 @@ pub type ReceiveTracePreparation =
 pub struct ProgramLoader {
     object: Mutex<Ebpf>,
     _maps: KernelMaps,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     trace: Mutex<TraceState>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     trace_available: bool,
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[derive(Default)]
 struct TraceState {
     result: Option<Option<Arc<super::receive_trace::ReceiveTrace>>>,
@@ -70,7 +70,7 @@ impl ProgramLoader {
     pub(super) fn new(
         mut object: Ebpf,
         mut maps: KernelMaps,
-        #[cfg(feature = "native-api")] trace_available: bool,
+        #[cfg(feature = "native_api")] trace_available: bool,
     ) -> anyhow::Result<(Arc<Self>, KernelMaps)> {
         let names: Vec<_> = object.maps().map(|(name, _)| name.to_owned()).collect();
         for name in names {
@@ -89,9 +89,9 @@ impl ProgramLoader {
         let loader = Arc::new(Self {
             object: Mutex::new(object),
             _maps: maps,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             trace: Mutex::new(TraceState::default()),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             trace_available,
         });
         Ok((loader, backend_maps))
@@ -105,7 +105,7 @@ impl ProgramLoader {
         self.object.try_lock()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn object(&self) -> parking_lot::MutexGuard<'_, Ebpf> {
         self.object.lock()
     }
@@ -118,7 +118,7 @@ impl ProgramLoader {
         })
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub(super) fn prepare_receive_trace(self: &Arc<Self>) -> ReceiveTracePreparation {
         let loader = Arc::clone(self);
         Box::new(move || {
@@ -198,7 +198,7 @@ impl ProgramLoader {
         })
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub(super) fn trace_diagnostics(&self) -> crate::ebpf::ReceiveTraceDiagnostics {
         let state = self.trace.lock();
         if let Some(Some(trace)) = &state.result {
@@ -207,7 +207,7 @@ impl ProgramLoader {
         state.diagnostics.clone()
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub(super) fn close_receive_trace(&self) {
         let result = {
             let mut state = self.trace.lock();

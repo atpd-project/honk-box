@@ -183,7 +183,7 @@ impl UdpEndpointPool {
                 EndpointEntry::Retiring { io, .. } if removal.matches(entry.value()) => io.clone(),
                 _ => None,
             });
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         if !success
             && let Some(entry) = self
                 .endpoints
@@ -339,7 +339,7 @@ impl UdpEndpointPool {
                     EndpointEntry::Ready(ready) => Some(Arc::clone(&ready.endpoint.retirement.0)),
                     _ => None,
                 };
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 let native_terminal = match occupied.get() {
                     EndpointEntry::Initializing(initializing) => {
                         initializing.native_terminal.get().cloned()
@@ -352,7 +352,7 @@ impl UdpEndpointPool {
                     generation,
                     owner,
                     io,
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     native_terminal,
                 })
             }
@@ -394,7 +394,7 @@ impl UdpEndpointPool {
                         if *found == generation && *current == owner
                 ) =>
             {
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 if let EndpointEntry::Retiring {
                     native_terminal: Some(terminal),
                     ..

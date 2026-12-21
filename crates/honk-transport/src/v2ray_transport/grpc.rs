@@ -165,7 +165,7 @@ impl FlushProgress for IoProgress {
 
 impl DataProgress for Arc<IoProgress> {
     fn released(&self, remaining: usize) {
-        let state = if cfg!(any(feature = "rprx", feature = "flow-observation")) && remaining != 0 {
+        let state = if cfg!(any(feature = "rprx", feature = "flow_observation")) && remaining != 0 {
             DISCARDED
         } else {
             RELEASED

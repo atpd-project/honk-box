@@ -15,9 +15,9 @@ pub(super) struct TcpDialWinner {
     pub(super) target: OwnedTarget,
     pub(super) reporter: Option<honk_group::group::ScoreReporter>,
     pub(super) route_traffic: Option<RouteTraffic>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub(super) attempt_id: Option<uuid::Uuid>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub(super) observer: Option<honk_outbound::runtime::flow_observation::FlowObserver>,
 }
 
@@ -46,15 +46,15 @@ impl ControlPlaneHandle {
         route_revision: RouteHealthRevision,
         feedback: &HashMap<DialKey, honk_group::group::ScoreAttempt>,
         cold_urltest: bool,
-        #[cfg(feature = "native-api")] selection_chains: &HashMap<DialKey, Vec<String>>,
-        #[cfg(feature = "native-api")] native: &ConnectionObservation,
+        #[cfg(feature = "native_api")] selection_chains: &HashMap<DialKey, Vec<String>>,
+        #[cfg(feature = "native_api")] native: &ConnectionObservation,
     ) -> anyhow::Result<Option<TcpDialWinner>> {
         anyhow::ensure!(
             !runtime_generation.is_shutdown(),
             "outbound runtime generation is shut down"
         );
         if tokio::time::Instant::now() >= dial_deadline {
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             native.tcp_deadline();
             return Ok(None);
         }
@@ -71,12 +71,12 @@ impl ControlPlaneHandle {
             let key = candidate.key();
             let feedback = feedback.get(&key).cloned();
             let started_reporters = Arc::clone(&started_reporters);
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             let chain = selection_chains
                 .get(&key)
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             if candidates.len() == 1 {
                 native.selected(chain, &candidate);
             }
@@ -86,10 +86,10 @@ impl ControlPlaneHandle {
                         // Unreleased parent-owned futures hold no dial permit.
                         wait_for_cold_urltest_release(idx).await;
                     }
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     let mut native_attempt =
                         native.attempt(chain, &candidate, target_domain.as_deref());
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     let native_observer = native_attempt
                         .as_ref()
                         .and_then(|attempt| attempt.observer());
@@ -101,13 +101,13 @@ impl ControlPlaneHandle {
                         Ok(business) => business,
                         Err(error) => {
                             let error: anyhow::Error = error.into();
-                            #[cfg(feature = "native-api")]
+                            #[cfg(feature = "native_api")]
                             if let Some(attempt) = &mut native_attempt {
                                 attempt.tcp_finished(Some(&error), &candidate.node);
                             }
-                            #[cfg(feature = "native-api")]
+                            #[cfg(feature = "native_api")]
                             let native = (None, None);
-                            #[cfg(not(feature = "native-api"))]
+                            #[cfg(not(feature = "native_api"))]
                             let native = ();
                             return (
                                 Err(error),
@@ -153,7 +153,7 @@ impl ControlPlaneHandle {
                             direct_mark,
                             &scope,
                         );
-                        #[cfg(feature = "native-api")]
+                        #[cfg(feature = "native_api")]
                         let dial = match &native_observer {
                             Some(observer) => futures::future::Either::Left(observer.scope(dial)),
                             None => futures::future::Either::Right(dial),
@@ -198,16 +198,16 @@ impl ControlPlaneHandle {
                             }
                         }
                     }
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     if let Some(attempt) = &mut native_attempt {
                         attempt.tcp_finished(result.as_ref().err(), &candidate.node);
                     }
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     let native = (
                         native_attempt.as_ref().map(|attempt| attempt.id()),
                         native_observer,
                     );
-                    #[cfg(not(feature = "native-api"))]
+                    #[cfg(not(feature = "native_api"))]
                     let native = ();
                     (result, idx, elapsed, candidate, reporter, native, stamp)
                 })
@@ -300,7 +300,7 @@ impl ControlPlaneHandle {
                 },
                 Ok(None) => break,
                 Err(_elapsed) => {
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     native.tcp_deadline();
                     if runtime_generation.is_shutdown() {
                         for (reporter, _) in started_reporters.lock().iter() {
@@ -509,9 +509,9 @@ impl ControlPlaneHandle {
                     target,
                     reporter,
                     route_traffic,
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     attempt_id: _native.0,
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     observer: _native.1,
                 })
             }

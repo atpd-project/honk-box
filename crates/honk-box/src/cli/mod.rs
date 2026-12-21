@@ -414,13 +414,13 @@ fn cmd_version() {
         "core",
         #[cfg(feature = "ebpf")]
         "ebpf",
-        #[cfg(feature = "server-inbounds")]
+        #[cfg(feature = "server_inbounds")]
         "server-inbounds",
-        #[cfg(feature = "clash-api")]
+        #[cfg(feature = "clash_api")]
         "clash-api",
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         "native-api",
-        #[cfg(feature = "native-ui")]
+        #[cfg(feature = "native_ui")]
         "native-ui",
         #[cfg(feature = "tailscale")]
         "tailscale",

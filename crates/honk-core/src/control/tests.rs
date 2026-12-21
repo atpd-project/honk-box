@@ -1809,7 +1809,7 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
         nodes: node_ids,
         ..Default::default()
     });
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     {
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.allow_anonymous_loopback = true;
@@ -1828,9 +1828,9 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
         .read()
         .set_selector_choice("G", "direct", honk_group::group::SelectorNetworks::Both)
         .unwrap();
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let mut plane = plane;
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     {
         plane.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
             4,
@@ -1848,7 +1848,7 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
     let handle = plane.spawn_handle();
     let retirement = support::TestRetirement::start(&handle);
     handle.connection_tracker.disable_api();
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     handle.connection_tracker.enable_native();
     store_active_tcp_flow(&handle, destination, peer).await?;
     let worker = handle.clone();
@@ -1867,7 +1867,7 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
     assert!(!task.is_finished());
     let totals = handle.stats.snapshot();
     assert_eq!((totals["G"].tx_bytes, totals["G"].rx_bytes), (6, 8));
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     {
         let mut before = Vec::new();
         handle.connection_tracker.visit(|entry, _| {
@@ -1896,7 +1896,7 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
     tokio::time::timeout(Duration::from_secs(5), task).await???;
     let totals = handle.stats.snapshot();
     assert_eq!((totals["G"].tx_bytes, totals["G"].rx_bytes), (6, 8));
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     {
         handle
             .group_manager
@@ -4977,7 +4977,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
         let client_netns = fresh_test_netns();
         let server_netns = fresh_test_netns();
         let mut netlink = honk_ebpf_runtime::netlink::NlSock::new()?;
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         {
             let (loopback, _) = netlink.get_link("lo")?;
             netlink.set_link_up(loopback, true)?;
@@ -5067,7 +5067,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
             config.ebpf_inbound_mut().dial_mode = "domain++".into();
             config.ebpf_inbound_mut().wan_interface = vec!["honk-wan0".into()];
             config.ebpf_inbound_mut().nfqueue_enable = true;
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             {
                 config.experimental.native_api.enabled = true;
                 config.experimental.native_api.allow_anonymous_loopback = true;
@@ -5113,7 +5113,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
                 DnsResolver::new(&honk_config::dns::DnsConfig::default())?,
                 udp_test_forwarder(),
             )?;
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             let native_obs = {
                 let cfg = control.config.read().await.as_ref().clone();
                 let obs = crate::observe::Observation::for_test(&cfg);
@@ -5256,7 +5256,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
                 anyhow::ensure!(proxy_stats.proxy_copied == 1);
                 anyhow::ensure!(proxy_stats.proxy_dropped == 1);
                 anyhow::ensure!(removal_fatal_rx.try_recv().is_err());
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 {
                     let listing = native_obs
                         .flows

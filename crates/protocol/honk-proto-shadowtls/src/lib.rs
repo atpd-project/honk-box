@@ -4,7 +4,7 @@
 mod hmac;
 mod stream;
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub mod test_support;
 
 #[cfg(test)]

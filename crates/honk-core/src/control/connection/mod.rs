@@ -37,7 +37,7 @@ pub(crate) use handoff::build_tuples_key;
 
 mod context;
 
-#[cfg_attr(not(feature = "native-api"), path = "observation/inert.rs")]
+#[cfg_attr(not(feature = "native_api"), path = "observation/inert.rs")]
 pub(in crate::control) mod observation;
 
 pub(super) use context::{ConnectionGuard, ControlPlaneHandle};

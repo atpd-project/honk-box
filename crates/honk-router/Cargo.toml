@@ -31,8 +31,8 @@ tempfile.workspace = true
 
 [features]
 ebpf = []
-native-api = []
-test-support = []
+native_api = []
+test_support = []
 
 [lints]
 workspace = true

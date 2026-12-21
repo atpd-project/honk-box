@@ -28,7 +28,7 @@ fn registry_test_node(name: &str, protocol: NodeProtocol) -> Node {
 use super::*;
 
 /// Closes the QUIC carrier under an open UDP relay and requires both directions to report node failure.
-#[cfg(feature = "with-quic")]
+#[cfg(feature = "with_quic")]
 pub(super) async fn assert_udp_carrier_close_is_node_failure(
     conn: quinn::Connection,
     transport: &dyn PacketTransport,
@@ -50,7 +50,7 @@ pub(super) async fn assert_udp_carrier_close_is_node_failure(
     );
 }
 
-#[cfg(feature = "with-quic")]
+#[cfg(feature = "with_quic")]
 pub(super) async fn assert_pmtud_after_echo(
     conn: &quinn::Connection,
     mut stream: ProxyStream,

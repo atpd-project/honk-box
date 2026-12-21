@@ -30,7 +30,7 @@ rcgen.workspace = true
 tokio-rustls.workspace = true
 
 [features]
-test-util = ["dep:rcgen", "dep:tokio-rustls"]
+test_util = ["dep:rcgen", "dep:tokio-rustls"]
 
 [lints]
 workspace = true

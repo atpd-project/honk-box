@@ -474,7 +474,7 @@ impl<S> Drop for DialGuard<S> {
 }
 
 /// Aggregate pool metrics used by behavioral tests.
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 #[derive(Debug, Clone, Default)]
 pub struct PoolMetrics {
     pub sessions: usize,
@@ -566,7 +566,7 @@ impl<S: ManagedSession + 'static> SessionPool<S> {
             .map(|permit| permit.with_capacity_notify(Arc::clone(&self.capacity_notify)))
     }
 
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn is_retired(&self) -> bool {
         self.state() != PoolState::Running
     }
@@ -1032,7 +1032,7 @@ impl<S: ManagedSession + 'static> SessionPool<S> {
     }
 
     /// Seed a session for tests that exercise the production pool paths.
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn insert(&self, session: &Arc<S>) {
         session.bind_capacity_notify(Arc::clone(&self.capacity_notify));
         self.pool.lock().sessions.push(Arc::clone(session));
@@ -1040,7 +1040,7 @@ impl<S: ManagedSession + 'static> SessionPool<S> {
     }
 
     /// Current metrics snapshot.
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(any(test, feature = "test_util"))]
     pub fn metrics(&self) -> PoolMetrics {
         let pool = self.pool.lock();
         PoolMetrics {

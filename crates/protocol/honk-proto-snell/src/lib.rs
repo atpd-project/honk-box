@@ -4,7 +4,7 @@
 pub mod aead;
 pub mod cipher;
 pub mod dial;
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub mod obfs_server;
 pub mod pool;
 pub mod protocol;

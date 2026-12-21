@@ -11,7 +11,7 @@ use std::collections::HashSet;
 const IPPROTO_TCP: u8 = libc::IPPROTO_TCP as u8;
 const IPPROTO_UDP: u8 = libc::IPPROTO_UDP as u8;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 #[derive(Default)]
 pub struct RetirementFaults {
     pub acquire: Option<usize>,
@@ -21,7 +21,7 @@ pub struct RetirementFaults {
     pub quiesce_after_scan: Option<fn(&mut RealEbpfBackend) -> anyhow::Result<()>>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 pub(super) fn inject_indexed_fault(index: &mut Option<usize>, kind: &str) -> anyhow::Result<()> {
     if let Some(remaining) = index {
         if *remaining == 0 {
@@ -57,7 +57,7 @@ impl RealEbpfBackend {
             !self.retirement_failed,
             "retirement ownership is unresolved"
         );
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(any(test, feature = "test_support"))]
         if std::mem::take(&mut self.retirement_faults.barrier) {
             anyhow::bail!("injected retirement barrier failure");
         }
@@ -127,10 +127,10 @@ impl RealEbpfBackend {
                 decision_token: *token,
                 padding: 0,
             };
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(any(test, feature = "test_support"))]
             let acquisition = inject_indexed_fault(&mut self.retirement_faults.acquire, "acquire")
                 .and_then(|()| self.hash_insert_noexist(RETIRE_FENCE_MAP, &canonical, &fence));
-            #[cfg(not(any(test, feature = "test-support")))]
+            #[cfg(not(any(test, feature = "test_support")))]
             let acquisition = self.hash_insert_noexist(RETIRE_FENCE_MAP, &canonical, &fence);
             match acquisition {
                 Ok(()) => {
@@ -167,7 +167,7 @@ impl RealEbpfBackend {
         }
         for key in &acquired {
             let release = (|| {
-                #[cfg(any(test, feature = "test-support"))]
+                #[cfg(any(test, feature = "test_support"))]
                 inject_indexed_fault(&mut self.retirement_faults.release, "release")?;
                 let current = self.hash_lookup::<_, RetirementFence>(RETIRE_FENCE_MAP, key)?;
                 anyhow::ensure!(
@@ -346,7 +346,7 @@ impl RealEbpfBackend {
             }));
             true
         })?;
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(any(test, feature = "test_support"))]
         if let Some(complete_publication) = self.retirement_faults.quiesce_after_scan.take() {
             complete_publication(self)?;
         }

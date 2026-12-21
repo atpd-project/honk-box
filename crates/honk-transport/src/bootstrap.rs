@@ -722,7 +722,7 @@ impl Drop for LookupObservation {
     }
 }
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub fn run_global_test_in_child(name: &str) -> bool {
     const CHILD: &str = "HONK_GLOBAL_BOOTSTRAP_TEST_CHILD";
     if std::env::var(CHILD).as_deref() == Ok(name) {

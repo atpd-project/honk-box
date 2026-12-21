@@ -1,50 +1,50 @@
 //! `honk-inbound`: Multi-protocol proxy server listeners built on the same
 //! BoringSSL 5.2 + `quinn` stack as `honk-outbound`.
 
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 mod anytls;
 mod auto_redirect;
 mod cloudflared;
 mod direct;
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 mod hysteria2;
 mod mixed;
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 mod mux;
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 mod naive;
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 mod reality;
 mod redirect;
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 mod shadow_tls;
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 mod snell;
 mod socks_addr;
 #[cfg(target_os = "linux")]
 mod splice;
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 mod ss;
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 mod ss2022;
 pub mod ss_managed;
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 mod tls;
 mod tproxy;
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 mod transport;
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 mod trojan;
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 mod trusttunnel;
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 mod trusttunnel_h3;
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 mod tuic;
 pub mod tun;
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 mod vless;
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 mod vmess;
 
 use std::collections::HashMap;
@@ -277,7 +277,7 @@ impl InboundServer {
                 InboundConfig::Mixed(c) => {
                     self.tasks.push(mixed::spawn(*c, listen, router).await?);
                 }
-                #[cfg(feature = "server-inbounds")]
+                #[cfg(feature = "server_inbounds")]
                 InboundConfig::Ss(c) => {
                     if let Some(cipher) = c.method.as_deref().and_then(ss2022::Ss2022Cipher::parse)
                     {
@@ -287,49 +287,49 @@ impl InboundServer {
                         self.tasks.extend(ss::spawn(*c, listen, router).await?);
                     }
                 }
-                #[cfg(feature = "server-inbounds")]
+                #[cfg(feature = "server_inbounds")]
                 InboundConfig::Vless(c) => {
                     self.tasks.push(vless::spawn(*c, listen, router).await?);
                 }
-                #[cfg(feature = "server-inbounds")]
+                #[cfg(feature = "server_inbounds")]
                 InboundConfig::Vmess(c) => {
                     self.tasks.push(vmess::spawn(*c, listen, router).await?);
                 }
-                #[cfg(feature = "server-inbounds")]
+                #[cfg(feature = "server_inbounds")]
                 InboundConfig::Hysteria2(c) => {
                     self.tasks.push(hysteria2::spawn(*c, listen, router).await?);
                 }
-                #[cfg(feature = "server-inbounds")]
+                #[cfg(feature = "server_inbounds")]
                 InboundConfig::Trojan(c) => {
                     self.tasks.push(trojan::spawn(*c, listen, router).await?);
                 }
-                #[cfg(feature = "server-inbounds")]
+                #[cfg(feature = "server_inbounds")]
                 InboundConfig::AnyTls(c) => {
                     self.tasks.push(anytls::spawn(*c, listen, router).await?);
                 }
-                #[cfg(feature = "server-inbounds")]
+                #[cfg(feature = "server_inbounds")]
                 InboundConfig::Tuic(c) => {
                     self.tasks.push(tuic::spawn(*c, listen, router).await?);
                 }
-                #[cfg(feature = "server-inbounds")]
+                #[cfg(feature = "server_inbounds")]
                 InboundConfig::Naive(c) => {
                     self.tasks
                         .push(naive::spawn(*c, listen, router, shutdown.clone()).await?);
                 }
-                #[cfg(feature = "server-inbounds")]
+                #[cfg(feature = "server_inbounds")]
                 InboundConfig::TrustTunnel(c) => {
                     self.tasks
                         .push(trusttunnel::spawn(*c, listen, router, shutdown.clone()).await?);
                 }
-                #[cfg(feature = "server-inbounds")]
+                #[cfg(feature = "server_inbounds")]
                 InboundConfig::Snell(c) => {
                     self.tasks.push(snell::spawn(*c, listen, router).await?);
                 }
-                #[cfg(feature = "server-inbounds")]
+                #[cfg(feature = "server_inbounds")]
                 InboundConfig::ShadowTls(c) => {
                     self.tasks.push(shadow_tls::spawn(*c, listen).await?);
                 }
-                #[cfg(not(feature = "server-inbounds"))]
+                #[cfg(not(feature = "server_inbounds"))]
                 InboundConfig::Ss(_)
                 | InboundConfig::Vless(_)
                 | InboundConfig::Vmess(_)
@@ -709,7 +709,7 @@ async fn relay_on_runtime(
     }
 }
 
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 pub(crate) struct TtlReplayFilter<K> {
     ttl: Duration,
     max_entries: usize,
@@ -717,7 +717,7 @@ pub(crate) struct TtlReplayFilter<K> {
     order: std::collections::VecDeque<(K, std::time::Instant)>,
 }
 
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 impl<K: Copy + Eq + std::hash::Hash> TtlReplayFilter<K> {
     pub(crate) fn new(ttl: Duration, max_entries: usize) -> Self {
         Self {
@@ -763,7 +763,7 @@ impl<K: Copy + Eq + std::hash::Hash> TtlReplayFilter<K> {
     }
 }
 
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 pub(crate) async fn copy_one_way_adaptive<R, W>(reader: &mut R, writer: &mut W) -> io::Result<()>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -776,7 +776,7 @@ where
 
 /// Inline stack/future head pre-reader avoiding a `512 B` heap `BufReader` and
 /// `Vec` copy on every accepted VLESS/Trojan connection.
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 pub(crate) struct HeadBuf<S> {
     inner: S,
     buf: [u8; 512],
@@ -785,7 +785,7 @@ pub(crate) struct HeadBuf<S> {
     bypass: bool,
 }
 
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 impl<S> HeadBuf<S> {
     pub(crate) fn new(inner: S) -> Self {
         Self {
@@ -810,7 +810,7 @@ impl<S> HeadBuf<S> {
     }
 }
 
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for HeadBuf<S> {
     fn poll_read(
         mut self: std::pin::Pin<&mut Self>,
@@ -843,7 +843,7 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for HeadBuf<S> {
     }
 }
 
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for HeadBuf<S> {
     fn poll_write(
         mut self: std::pin::Pin<&mut Self>,
@@ -1073,14 +1073,14 @@ where
 ///
 /// Only loops when a full 16 KiB record is returned so small HTTP keep-alive
 /// requests never pay an extra `WouldBlock` poll.
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 pub(crate) struct CoalescedRead<S> {
     inner: S,
     pending_err: Option<io::Error>,
     eof: bool,
 }
 
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 impl<S> std::fmt::Debug for CoalescedRead<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CoalescedRead")
@@ -1089,7 +1089,7 @@ impl<S> std::fmt::Debug for CoalescedRead<S> {
     }
 }
 
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 impl<S> CoalescedRead<S> {
     pub(crate) fn new(inner: S) -> Self {
         Self {
@@ -1100,7 +1100,7 @@ impl<S> CoalescedRead<S> {
     }
 }
 
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for CoalescedRead<S> {
     #[inline]
     fn poll_read(
@@ -1151,7 +1151,7 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for CoalescedRead<S> 
     }
 }
 
-#[cfg(feature = "server-inbounds")]
+#[cfg(feature = "server_inbounds")]
 impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for CoalescedRead<S> {
     #[inline]
     fn poll_write(

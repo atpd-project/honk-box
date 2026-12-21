@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 #[cfg(unix)]
 pub(crate) use honk_dns::stats::{DnsStatEvent, record_dns_event};
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub use outbound::NativeOutboundCounters;
 pub use outbound::{ActiveConnectionGuard, OutboundKind, OutboundTracker, ShardedCounter};
 use udp::UdpStats;
@@ -32,7 +32,7 @@ struct TcpStats {
     capacity_rejections: AtomicU64,
 }
 
-#[cfg(any(feature = "clash-api", test))]
+#[cfg(any(feature = "clash_api", test))]
 /// Fixed TCP admission metrics exposed by `/stats`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TcpStatsSnapshot {
@@ -61,7 +61,7 @@ pub struct StatsManager {
     trackers: [DashMap<String, OutboundTracker>; 3],
     udp: UdpStats,
     tcp: TcpStats,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     counter_since: std::time::SystemTime,
     /// Warm-reason attribution bits per node id, pruned at snapshot time to
     /// nodes that still hold warm resources.
@@ -74,7 +74,7 @@ impl StatsManager {
             trackers: std::array::from_fn(|_| DashMap::new()),
             udp: UdpStats::default(),
             tcp: TcpStats::default(),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             counter_since: std::time::SystemTime::now(),
             warm_marks: DashMap::new(),
         }
@@ -153,7 +153,7 @@ impl StatsManager {
         (Arc::clone(&tracker.tx_bytes), Arc::clone(&tracker.rx_bytes))
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn traffic_totals(&self) -> Option<(u64, u64)> {
         self.trackers
             .iter()
@@ -166,7 +166,7 @@ impl StatsManager {
             })
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn counter_since(&self) -> std::time::SystemTime {
         self.counter_since
     }
@@ -199,7 +199,7 @@ impl StatsManager {
         snapshot
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn native_snapshot(&self) -> Vec<NativeOutboundCounters> {
         let mut snapshot = Vec::new();
         for kind in [
@@ -227,7 +227,7 @@ impl StatsManager {
         snapshot
     }
 
-    #[cfg(any(feature = "clash-api", test))]
+    #[cfg(any(feature = "clash_api", test))]
     pub fn tcp_snapshot(&self) -> TcpStatsSnapshot {
         TcpStatsSnapshot {
             limit: self.tcp.limit.load(Ordering::Relaxed),

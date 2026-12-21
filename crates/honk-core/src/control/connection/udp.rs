@@ -8,7 +8,7 @@ use honk_group::group::SelectionNetwork;
 
 use super::observation::ConnectionObservation;
 
-#[cfg(all(feature = "native-api", feature = "ebpf"))]
+#[cfg(all(feature = "native_api", feature = "ebpf"))]
 fn kernel_enforcement(
     observation: &ConnectionObservation,
     action: &'static str,
@@ -54,7 +54,7 @@ impl ControlPlaneHandle {
         if lease.decision_token() != 0 {
             anyhow::bail!("staged UDP lease requires the ebpf feature");
         }
-        #[cfg_attr(not(feature = "native-api"), allow(unused_mut))]
+        #[cfg_attr(not(feature = "native_api"), allow(unused_mut))]
         let mut observation = ConnectionObservation::begin(
             self.native.as_deref(),
             crate::observe::vocab::Network::Udp,
@@ -82,7 +82,7 @@ impl ControlPlaneHandle {
                 }
                 result = self.initialize_udp_connection(
                     lease,
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     &mut observation,
                 ) => {
                     let Err(error) = result else {
@@ -121,13 +121,13 @@ impl ControlPlaneHandle {
     async fn initialize_udp_connection(
         &self,
         mut lease: UdpInitLease,
-        #[cfg(feature = "native-api")] observation: &mut ConnectionObservation,
+        #[cfg(feature = "native_api")] observation: &mut ConnectionObservation,
     ) -> anyhow::Result<()> {
         // Inert observation is a zero-sized value, so no borrow joins this future's state.
-        #[cfg(not(feature = "native-api"))]
+        #[cfg(not(feature = "native_api"))]
         let mut observation = ConnectionObservation;
         let native_terminal = lease.native_terminal();
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         if let Some(capture) = lease.take_packet_route() {
             observation.packet_route(capture);
         }
@@ -218,12 +218,12 @@ impl ControlPlaneHandle {
             self.lookup_udp_handoff(
                 &tuples,
                 lease.owner(),
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 observation,
             )
             .await?
         };
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let handoff = handoff.map(|mut handoff| {
             if lease.decision_token() == 0 && lease.packet_trace_id() != Some(handoff.trace_id) {
                 // A queued socket datagram cannot identify a later token-zero tuple incarnation.
@@ -307,7 +307,7 @@ impl ControlPlaneHandle {
                 mark,
                 matched_rule: None,
                 reroute_by_sniffed_domain: false,
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 native_route: None,
             }
         } else {
@@ -325,7 +325,7 @@ impl ControlPlaneHandle {
                 domain_verified,
                 handoff.as_ref(),
                 handoff_group,
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 observation.is_recording(),
             )
             .await
@@ -378,14 +378,14 @@ impl ControlPlaneHandle {
                         )
                         .await
                         .inspect_err(|_| {
-                            #[cfg(feature = "native-api")]
+                            #[cfg(feature = "native_api")]
                             kernel_enforcement(
                                 observation,
                                 "activate_direct",
                                 Some("direct_activation_failed"),
                             );
                         })?;
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     kernel_enforcement(observation, "activate_direct", None);
                     if let Some(domain) = &quic_domain
                         && Self::should_write_sniffed_domain_bitmap(
@@ -414,10 +414,10 @@ impl ControlPlaneHandle {
                 }
                 "block" if !matches!(mode_constraint, OutboundConstraint::Group) => {
                     verdicts.block(*identity, lease).await.inspect_err(|_| {
-                        #[cfg(feature = "native-api")]
+                        #[cfg(feature = "native_api")]
                         kernel_enforcement(observation, "drop", Some("block_failed"));
                     })?;
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     kernel_enforcement(observation, "drop", None);
                     if let Some(terminal) = &native_terminal {
                         terminal.outcome(UdpTerminal::PolicyBlock);
@@ -443,7 +443,7 @@ impl ControlPlaneHandle {
             connect_timeout,
         ) = {
             let config = self.config.read().await;
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             let mode_constraint = if let Some(expected) = &mode_decision.group_id {
                 if self.native.as_ref().is_some_and(|native| {
                     native.catalog.snapshot().groups.get(&outbound_name) == Some(expected)
@@ -455,7 +455,7 @@ impl ControlPlaneHandle {
             } else {
                 mode_constraint
             };
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             if observation.is_recording()
                 && let Some(native) = &self.native
             {
@@ -512,18 +512,18 @@ impl ControlPlaneHandle {
                     Some(observer) => observer.sync_scope(select),
                     None => select(),
                 };
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             observation.selection_observed(plan.observation.as_ref(), plan.health_family);
             let selection_chains = &plan.selection_chains;
             let close_group_ids: std::collections::HashMap<String, String> =
                 if self.connection_tracker.is_enabled() {
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     let catalog = self.native.as_ref().map(|native| native.catalog.snapshot());
                     selection_chains
                         .iter()
                         .flatten()
                         .filter_map(|name| {
-                            #[cfg(feature = "native-api")]
+                            #[cfg(feature = "native_api")]
                             if let Some(catalog) = &catalog {
                                 return catalog
                                     .groups
@@ -581,14 +581,14 @@ impl ControlPlaneHandle {
                 )
                 .await
                 .inspect_err(|_| {
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     kernel_enforcement(
                         observation,
                         "activate_proxy",
                         Some("proxy_activation_failed"),
                     );
                 })?;
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             kernel_enforcement(observation, "activate_proxy", None);
         }
 
@@ -610,7 +610,7 @@ impl ControlPlaneHandle {
                 transport_deadline,
                 &runtime_generation,
                 &selection_manager,
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 observation,
             )
             .await?
@@ -639,10 +639,10 @@ impl ControlPlaneHandle {
             reporter: score_reporter,
             chain: selection_chain,
             evidence,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             mut attempt,
         } = prepared;
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let target_observer = attempt.as_ref().and_then(|attempt| attempt.observer());
         observation.udp_dial_mode(
             dial_mode,
@@ -700,12 +700,12 @@ impl ControlPlaneHandle {
         // Final promotion remains pre-publication and inside the unchanged
         // absolute preparation deadline.
         let source_pool = Arc::clone(&self.udp_pool);
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let commit_observer = target_observer.clone();
         let transport = tokio::select! {
             biased;
             _ = tokio::time::sleep_until(transport_deadline) => {
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 if let Some(attempt) = &mut attempt {
                     attempt.finish(honk_outbound::runtime::flow_observation::TransportStatus::Failed, Some(crate::observe::flows::record::FlowError::Code("udp_commit_timeout")));
                     if let Some(terminal) = &native_terminal { terminal.outcome(UdpTerminal::UdpCommitTimeout); }
@@ -732,7 +732,7 @@ impl ControlPlaneHandle {
                         .await
                         .map(CommittedEndpointTransport::Source),
                 }};
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 if let Some(observer) = commit_observer {
                     return observer.scope(operation).await;
                 }
@@ -740,7 +740,7 @@ impl ControlPlaneHandle {
             } => match result {
                 Ok(transport) => transport,
                 Err(error) => {
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     if let Some(attempt) = &mut attempt {
                     attempt.finish(honk_outbound::runtime::flow_observation::TransportStatus::Failed, Some(crate::observe::flows::record::FlowError::Code("udp_commit_failed")));
                     if let Some(terminal) = &native_terminal { terminal.outcome(UdpTerminal::UdpCommitFailed); }
@@ -759,7 +759,7 @@ impl ControlPlaneHandle {
                 }
             }
         };
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         {
             if let Some(attempt) = &mut attempt {
                 attempt.udp_finished(true);
@@ -831,7 +831,7 @@ impl ControlPlaneHandle {
             &self.udp_pool,
             native_terminal.clone(),
         );
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         endpoint.native.set_observer(target_observer);
         let endpoint = Arc::new(endpoint);
 
@@ -916,12 +916,12 @@ impl ControlPlaneHandle {
                         source: client_addr.to_string(),
                         destination: original_dst.to_string(),
                         proxy: node.name.clone(),
-                        #[cfg(feature = "native-api")]
+                        #[cfg(feature = "native_api")]
                         routed_outbound: self
                             .connection_tracker
                             .native_enabled()
                             .then(|| outbound_name.clone()),
-                        #[cfg(feature = "native-api")]
+                        #[cfg(feature = "native_api")]
                         native_flow_id: endpoint.native.flow().map(|flow| flow.id().to_owned()),
                         rule,
                         rule_payload,

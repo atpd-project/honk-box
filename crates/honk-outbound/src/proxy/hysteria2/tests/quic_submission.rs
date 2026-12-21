@@ -223,7 +223,7 @@ async fn hy2_ipv6_gso_and_recvmmsg_roundtrip() {
     .unwrap();
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 mod flow {
     use super::*;
     use crate::proxy::request_observation_support::{milestones, observed};

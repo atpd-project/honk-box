@@ -11,7 +11,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::path::{Path, PathBuf};
 use tracing::{debug, info, warn};
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 use super::TcpSocketOwnership;
 use super::retirement::AuxDeleteTally;
 use super::{
@@ -55,7 +55,7 @@ fn kernel_version() -> Option<(u32, u32, u32)> {
 pub struct RealEbpfBackend {
     maps: Option<programs::KernelMaps>,
     pub programs: Option<std::sync::Arc<programs::ProgramLoader>>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     routing_test_targets: Option<[routing::Target; 2]>,
     pin_root: PathBuf,
     /// Map names this instance claimed at attach, so cleanup unlinks what it owns instead of
@@ -85,7 +85,7 @@ pub struct RealEbpfBackend {
     retirement_grace_inner: AyaArray<AyaMapData, u32>,
     retirement_owner: u64,
     pub retirement_failed: bool,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub retirement_faults: retirement::RetirementFaults,
     tcp_proof_link: Option<aya::programs::sock_ops::SockOpsLink>,
     #[cfg(target_os = "android")]
@@ -100,7 +100,7 @@ pub struct RealEbpfBackend {
     routing_generation_counter: u64,
     pub routing_generation_sequence: AyaArray<AyaMapData, u64>,
     next_trace_policy: u32,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     trace_dictionaries: crate::kernel::KernelTraceDictionaries,
     udp_staging_quiesce_incomplete: bool,
     aux_deletes: AuxDeleteTally,
@@ -270,7 +270,7 @@ impl RealEbpfBackend {
         Ok(programs.startup_object_mut())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn bpf(&self) -> anyhow::Result<parking_lot::MutexGuard<'_, Ebpf>> {
         Ok(self
             .programs
@@ -279,7 +279,7 @@ impl RealEbpfBackend {
             .object())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn bpf_mut(&mut self) -> anyhow::Result<&mut Ebpf> {
         self.startup_object_mut()
     }
@@ -302,7 +302,7 @@ mod observation;
 mod preflight;
 mod process_name;
 pub mod programs;
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub mod receive_trace;
 pub mod retirement;
 pub mod routing;
@@ -317,14 +317,14 @@ mod tests;
 
 pub use events::*;
 pub use iface_watch::IfaceWatcher;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 pub use interface_startup::start_interfaces;
 pub use interface_startup::start_interfaces_with_btf;
 
 pub struct KernelBtfPreload {
     kernel_btf: Option<aya::Btf>,
     process_name_offsets: Option<process_name::ProcessNameOffsets>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     receive_trace_offsets: Option<receive_trace::ReceiveTraceOffsets>,
     prevalidated_object: Option<(usize, usize)>,
     #[cfg(not(target_os = "android"))]
@@ -343,12 +343,12 @@ pub type KernelBtfTask = std::thread::JoinHandle<anyhow::Result<KernelBtfPreload
 
 struct DetectedOffsets {
     process_name: Option<process_name::ProcessNameOffsets>,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     receive_trace: Option<receive_trace::ReceiveTraceOffsets>,
 }
 
 fn detect_kernel_offsets_from_btf(parsed_btf: &btf::Btf<'_>) -> DetectedOffsets {
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     {
         let [task_struct, mm_struct, sock, sock_common, sk_buff] =
             parsed_btf.find_structs(["task_struct", "mm_struct", "sock", "sock_common", "sk_buff"]);
@@ -362,7 +362,7 @@ fn detect_kernel_offsets_from_btf(parsed_btf: &btf::Btf<'_>) -> DetectedOffsets 
             ),
         }
     }
-    #[cfg(not(feature = "native-api"))]
+    #[cfg(not(feature = "native_api"))]
     {
         let [task_struct, mm_struct] = parsed_btf.find_structs(["task_struct", "mm_struct"]);
         DetectedOffsets {
@@ -376,7 +376,7 @@ fn detect_kernel_offsets(kernel_data: &[u8]) -> DetectedOffsets {
     let Some(parsed_btf) = btf::Btf::parse(kernel_data) else {
         return DetectedOffsets {
             process_name: None,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             receive_trace: None,
         };
     };
@@ -449,7 +449,7 @@ fn spawn_kernel_btf_task(obj: Option<&'static [u8]>, cache_dir: Option<PathBuf>)
                 return Ok(KernelBtfPreload {
                     kernel_btf: None,
                     process_name_offsets: cached.process_name_offsets,
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     receive_trace_offsets: cached.receive_trace_offsets,
                     prevalidated_object: obj.map(|bytes| (bytes.as_ptr() as usize, bytes.len())),
                     cache_dir,
@@ -502,7 +502,7 @@ fn spawn_kernel_btf_task(obj: Option<&'static [u8]>, cache_dir: Option<PathBuf>)
             return Ok(KernelBtfPreload {
                 kernel_btf,
                 process_name_offsets: offsets.process_name,
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 receive_trace_offsets: offsets.receive_trace,
                 prevalidated_object,
                 cache_dir,
@@ -543,7 +543,7 @@ fn spawn_kernel_btf_task(obj: Option<&'static [u8]>, cache_dir: Option<PathBuf>)
             Ok(KernelBtfPreload {
                 kernel_btf,
                 process_name_offsets: offsets.process_name,
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 receive_trace_offsets: offsets.receive_trace,
                 prevalidated_object,
             })
@@ -795,7 +795,7 @@ impl RealEbpfBackend {
     }
 
     fn hash_remove_present<K: Pod, V: Pod>(&mut self, name: &str, key: &K) -> anyhow::Result<bool> {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(any(test, feature = "test_support"))]
         if name != RETIRE_FENCE_MAP {
             retirement::inject_indexed_fault(&mut self.retirement_faults.delete, "delete")?;
         }
@@ -1043,11 +1043,11 @@ impl EbpfBackend for RealEbpfBackend {
     fn conn_state_lookup(&self, key: &TuplesKey) -> anyhow::Result<Option<ConnState>> {
         self.flow_lookup("CONN_STATE_MAP", key)
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn tcp_conn_state_store(&mut self, k: &TuplesKey, s: &ConnState) -> anyhow::Result<()> {
         self.flow_insert("CONN_STATE_MAP", k, s)
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn udp_conn_state_store(&mut self, k: &TuplesKey, s: &ConnState) -> anyhow::Result<()> {
         self.flow_insert("CONN_STATE_MAP", k, s)
     }
@@ -1105,7 +1105,7 @@ impl EbpfBackend for RealEbpfBackend {
         tcp_binding::adopt(self, fd, tuples, errors)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn tcp_socket_ownership(&self, fd: BorrowedFd<'_>) -> anyhow::Result<TcpSocketOwnership> {
         anyhow::ensure!(
             !self.retirement_failed,
@@ -1204,12 +1204,12 @@ impl EbpfBackend for RealEbpfBackend {
     fn redirect_track_lookup(&self, k: &RedirectTuple) -> anyhow::Result<Option<RedirectEntry>> {
         self.flow_lookup("REDIRECT_TRACK", k)
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     fn redirect_track_store(&mut self, k: &RedirectTuple, e: &RedirectEntry) -> anyhow::Result<()> {
         self.flow_insert("REDIRECT_TRACK", k, e)
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     fn bind_kernel_trace_dictionary(&mut self, dictionary: crate::kernel::KernelTraceDictionary) {
         if let Some(owner) = &self.routing_generation {
             self.trace_dictionaries
@@ -1217,7 +1217,7 @@ impl EbpfBackend for RealEbpfBackend {
         }
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     fn capture_kernel_route(
         &self,
         key: &TuplesKey,
@@ -1252,7 +1252,7 @@ impl EbpfBackend for RealEbpfBackend {
         honk_platform::validate_android_datapath_config(config, cfg!(target_os = "android"))
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     fn prepare_receive_trace(&self) -> Option<programs::ReceiveTracePreparation> {
         self.programs
             .as_ref()
@@ -1537,7 +1537,7 @@ impl EbpfBackend for RealEbpfBackend {
             h.abort();
             let _ = h.await;
         }
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         if let Some(programs) = &self.programs {
             programs.close_receive_trace();
         }
@@ -1572,7 +1572,7 @@ impl Drop for RealEbpfBackend {
         if let Some(handle) = self.log_flush_handle.take() {
             handle.abort();
         }
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         if let Some(programs) = &self.programs {
             programs.close_receive_trace();
         }

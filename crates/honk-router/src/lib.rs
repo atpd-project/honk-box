@@ -9,11 +9,11 @@ use std::{net::IpAddr, sync::Arc};
 mod domain;
 mod fingerprint;
 mod ir;
-#[cfg(any(feature = "ebpf", feature = "test-support", test))]
+#[cfg(any(feature = "ebpf", feature = "test_support", test))]
 mod lan_protection;
 mod lpm;
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub mod native;
 pub mod rule_set_handle;
 pub mod srs;
@@ -62,7 +62,7 @@ pub struct CompiledRoute {
     /// every API projection shows the same spelling without touching matchers.
     pub expression: String,
     /// Source-spelled conditions in compiled order; never expanded GeoIP networks.
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub condition_expressions: Vec<String>,
 }
 
@@ -275,11 +275,11 @@ impl Router {
                     direct_mark_index: None,
                 },
                 expression: String::new(),
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 condition_expressions: Vec::new(),
             });
         }
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         for route in &mut compiled {
             route.condition_expressions = route
                 .conditions
@@ -1106,5 +1106,5 @@ fn parse_port_ranges(ports: &[String]) -> anyhow::Result<Vec<PortRange>> {
 #[cfg(test)]
 mod tests;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test_support"))]
 pub mod golden;

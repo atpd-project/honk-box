@@ -583,7 +583,7 @@ async fn exchange_http_probe(
 /// `timeout` bounds each phase; the caller owns any absolute deadline,
 /// cancellation and runtime teardown. HTTP/2 is driven inline, so dropping this
 /// future releases its connection without a detached driver task.
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 pub async fn measure_pinned_http_probe(
     runtime: &Arc<honk_outbound::runtime::NodeRuntime>,
     handler: &dyn TcpOutbound,

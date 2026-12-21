@@ -20,7 +20,7 @@ const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
 pub(super) enum Ui {
     Directory(Box<(ServeDir, ServeFile)>),
-    #[cfg(feature = "native-ui")]
+    #[cfg(feature = "native_ui")]
     Embedded(&'static [(&'static str, EmbeddedAsset)]),
 }
 
@@ -29,7 +29,7 @@ pub(super) async fn load(path: &str) -> anyhow::Result<Option<Ui>> {
         return Ok(None);
     }
     if matches!(path, "embedded" | "embedded-lite") {
-        #[cfg(feature = "native-ui")]
+        #[cfg(feature = "native_ui")]
         {
             static STANDARD: &[(&str, EmbeddedAsset)] =
                 include!(concat!(env!("OUT_DIR"), "/native_ui_assets.rs"));
@@ -41,7 +41,7 @@ pub(super) async fn load(path: &str) -> anyhow::Result<Option<Ui>> {
                 STANDARD
             })));
         }
-        #[cfg(not(feature = "native-ui"))]
+        #[cfg(not(feature = "native_ui"))]
         anyhow::bail!("{path} native UI requires the native-ui feature");
     }
 
@@ -129,7 +129,7 @@ impl Ui {
             );
         let (files, index) = match self {
             Self::Directory(directory) => (&directory.0, &directory.1),
-            #[cfg(feature = "native-ui")]
+            #[cfg(feature = "native_ui")]
             Self::Embedded(files) => {
                 return embedded_response(
                     files,
@@ -237,7 +237,7 @@ fn cache_control(hashed: bool, status: StatusCode) -> &'static str {
     }
 }
 
-#[cfg(feature = "native-ui")]
+#[cfg(feature = "native_ui")]
 pub(super) enum EmbeddedAsset {
     /// Formats that do not compress, embedded as stored.
     Identity(&'static [u8]),
@@ -249,7 +249,7 @@ pub(super) enum EmbeddedAsset {
     },
 }
 
-#[cfg(feature = "native-ui")]
+#[cfg(feature = "native_ui")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Encoding {
     Brotli,
@@ -262,7 +262,7 @@ enum Encoding {
 /// gzip. Unlisted identity stays acceptable below any listed coding. When the header
 /// refuses everything, identity is served anyway: RFC 9110 lets a server disregard the
 /// header, and a 406 would only leave the UI blank.
-#[cfg(feature = "native-ui")]
+#[cfg(feature = "native_ui")]
 fn negotiate(headers: &axum::http::HeaderMap) -> Encoding {
     let (mut br, mut gzip, mut identity, mut any) = (None, None, None, None);
     for value in headers.get_all(header::ACCEPT_ENCODING) {
@@ -308,7 +308,7 @@ fn negotiate(headers: &axum::http::HeaderMap) -> Encoding {
     }
 }
 
-#[cfg(feature = "native-ui")]
+#[cfg(feature = "native_ui")]
 fn embedded_response(
     files: &'static [(&'static str, EmbeddedAsset)],
     path: &str,
@@ -456,7 +456,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "native-ui")]
+    #[cfg(feature = "native_ui")]
     #[test]
     fn accept_encoding_picks_the_best_stored_coding() {
         use Encoding::{Brotli, Gzip, Identity};

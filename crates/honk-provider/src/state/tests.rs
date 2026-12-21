@@ -170,7 +170,7 @@ fn created_directory_and_file_are_private() {
     );
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[test]
 fn readers_refuse_readable_modes_and_leave_them() {
     let directory = tempfile::tempdir().unwrap();
@@ -370,7 +370,7 @@ fn another_process_closing_the_db_keeps_the_wal_of_an_open_one() {
 
 /// A reader opened inside the daemon, as offline validation does, must not
 /// release the daemon's own locks when its checks close their descriptor.
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[test]
 fn a_reader_inside_the_daemon_keeps_its_locks() {
     if run_lock_probe() {

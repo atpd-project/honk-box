@@ -53,7 +53,7 @@ impl TcpPressure {
     }
 }
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 impl TcpPressure {
     /// The socket sample the carrier sampler holds as its baseline; `None`
     /// without a sampler or before the first sample.

@@ -109,12 +109,12 @@ impl SubscriptionStore {
     }
 
     /// A store over a new state db in `data_dir`.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn in_dir(data_dir: &Path) -> Self {
         Self::new(Arc::new(StateDb::open(data_dir).expect("state db")))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn key(sub: &Subscription) -> String {
         subscription_filename(sub)
     }
@@ -124,7 +124,7 @@ impl SubscriptionStore {
         &self.state
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test_support"))]
     pub fn remove_body(&self, sub: &Subscription) {
         self.state
             .strict()
@@ -153,14 +153,14 @@ impl SubscriptionStore {
 }
 
 /// Stored bodies read through a read-only connection, for offline validation.
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub struct StoredBodies {
     data_dir: PathBuf,
     connection: Connection,
     _directory: File,
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 impl StoredBodies {
     /// `None` when `data_dir` has no state db: nothing was ever stored.
     pub fn open(data_dir: &Path) -> io::Result<Option<Self>> {
@@ -201,7 +201,7 @@ impl StoredBodies {
     }
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub struct StoredBody<'a> {
     /// The dependency label naming the body.
     pub label: PathBuf,
@@ -209,7 +209,7 @@ pub struct StoredBody<'a> {
     blob: rusqlite::blob::Blob<'a>,
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 impl StoredBody<'_> {
     /// Allocated once at its final size and filled in place.
     pub fn read(mut self) -> io::Result<Arc<[u8]>> {

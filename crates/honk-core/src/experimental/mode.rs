@@ -21,7 +21,7 @@ pub struct ModeState {
     /// Effective mode list, fixed for the process (`mode_list` is restart-required).
     modes: Arc<[String]>,
     pub selection: Selection,
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub source: ModeSource,
 }
 
@@ -30,7 +30,7 @@ pub struct ModeState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selection {
     Name(String),
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     Target(Option<ModeTarget>),
 }
 
@@ -53,17 +53,17 @@ fn publish_mode(slot: &SharedModeState, mode: ModeState) {
     *slot.write() = mode;
 }
 
-#[cfg(feature = "native-api")]
-#[cfg_attr(not(any(feature = "clash-api", test)), allow(dead_code))]
+#[cfg(feature = "native_api")]
+#[cfg_attr(not(any(feature = "clash_api", test)), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModeTarget {
     Node { id: uuid::Uuid, name: String },
     Group { id: String, name: String },
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 impl ModeTarget {
-    #[cfg(any(feature = "clash-api", test))]
+    #[cfg(any(feature = "clash_api", test))]
     pub fn from_name(
         name: &str,
         config: &honk_config::Config,
@@ -106,14 +106,14 @@ impl ModeTarget {
     }
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModeSource {
     Config,
     Runtime,
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModeOverride {
     Unchanged,
@@ -145,7 +145,7 @@ impl ModeState {
             mode_id: 0,
             modes,
             selection: Selection::Name(global_selection.into()),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             source: ModeSource::Config,
         };
         if let Some((name, id)) = state.resolve(mode) {
@@ -154,7 +154,7 @@ impl ModeState {
         state
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn native(modes: Arc<[String]>) -> Self {
         Self {
             selection: Selection::Target(None),
@@ -193,7 +193,7 @@ impl ModeState {
         self.selection = Selection::Name(name);
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn is_native(&self) -> bool {
         matches!(self.selection, Selection::Target(_))
     }
@@ -202,14 +202,14 @@ impl ModeState {
     pub fn global_selection(&self) -> &str {
         match &self.selection {
             Selection::Name(name) => name,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             Selection::Target(target) => target.as_ref().map_or("", ModeTarget::name),
         }
     }
 
     /// Call with the accepted config and catalog under the config read barrier.
     /// The returned node identity must remain typed through candidate selection.
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub fn native_override(
         &self,
         outbound: &str,
@@ -264,7 +264,7 @@ impl ModeState {
         if self.is_global() {
             let direct = match &self.selection {
                 Selection::Name(name) => name == "direct",
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 Selection::Target(target) => {
                     matches!(target, Some(ModeTarget::Node { id, .. }) if *id == honk_config::config::DIRECT_NODE_ID)
                 }
@@ -307,7 +307,7 @@ impl ModeState {
                 }
                 Selection::Name(_) => {}
                 // Native callers must carry the identity, not downgrade to a display name.
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 Selection::Target(_) => return "block".to_owned(),
             }
         }
@@ -316,7 +316,7 @@ impl ModeState {
 }
 
 /// Apply a request under the command owner's reload lock and config read barrier.
-#[cfg(all(unix, feature = "native-api"))]
+#[cfg(all(unix, feature = "native_api"))]
 pub async fn apply_mode_request(
     config: &honk_config::Config,
     groups: &std::collections::HashMap<String, String>,
@@ -332,7 +332,7 @@ pub async fn apply_mode_request(
             }
             flags.set_clash_mode(&mode, config, groups).await
         }
-        #[cfg(feature = "clash-api")]
+        #[cfg(feature = "clash_api")]
         ModeRequest::ClashSelection(selection) => {
             if flags.snapshot().is_native()
                 && ModeTarget::from_name(&selection, config, groups).is_none()
@@ -350,7 +350,7 @@ pub async fn apply_mode_request(
     })
 }
 
-#[cfg(all(unix, test, feature = "native-api"))]
+#[cfg(all(unix, test, feature = "native_api"))]
 mod request_tests;
 
 #[cfg(unix)]
@@ -442,7 +442,7 @@ impl DatapathFlagsHandle {
     }
 
     /// Clash participates in the same transient identity owner when native is enabled.
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub async fn set_clash_mode(
         &self,
         mode: &str,
@@ -486,7 +486,7 @@ impl DatapathFlagsHandle {
         .await
     }
 
-    #[cfg(all(feature = "native-api", any(feature = "clash-api", test)))]
+    #[cfg(all(feature = "native_api", any(feature = "clash_api", test)))]
     pub async fn set_clash_global_selection(
         &self,
         selection: String,
@@ -510,7 +510,7 @@ impl DatapathFlagsHandle {
     }
 
     /// Lock after config, before backend. Drop before calling any other flags method.
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub async fn publication(&self) -> DatapathFlagsPublication<'_> {
         DatapathFlagsPublication {
             inner: self.inner.lock().await,
@@ -547,9 +547,9 @@ impl DatapathFlagsHandle {
         publish_mode(&inner.mode_state, mode.clone());
         // The flags write already fenced READY even if staged-state cleanup failed.
         quiescence?;
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         let persist = !mode.is_native();
-        #[cfg(not(feature = "native-api"))]
+        #[cfg(not(feature = "native_api"))]
         let persist = true;
         if let Some(db) = &inner.cache_db
             && persist
@@ -596,7 +596,7 @@ impl DatapathFlagsHandle {
     /// Optional observation only: retain the applied state on write failure and
     /// retry on the next maintenance pass without fencing business traffic.
     /// `recording` must be a side-effect-free effective Settings snapshot.
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     pub async fn reconcile_kernel_trace(&self, recording: impl Fn() -> bool) -> anyhow::Result<()> {
         let mut inner = self.inner.lock().await;
         if !inner.state.initialized || inner.state.trace_enabled == recording() {
@@ -624,7 +624,7 @@ impl DatapathFlagsHandle {
     pub async fn set_mode(&self, mode: &str) -> anyhow::Result<()> {
         self.update(false, move |state, current| {
             anyhow::ensure!(state.initialized, "datapath flags are not initialized");
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             anyhow::ensure!(
                 !current.is_native(),
                 "native mode requires identity-aware control"
@@ -640,7 +640,7 @@ impl DatapathFlagsHandle {
     pub async fn set_global_selection(&self, selection: String) -> anyhow::Result<()> {
         self.update(false, move |state, mode| {
             anyhow::ensure!(state.initialized, "datapath flags are not initialized");
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             anyhow::ensure!(
                 !mode.is_native(),
                 "native selection requires identity-aware control"
@@ -692,12 +692,12 @@ impl DatapathFlagsHandle {
     }
 }
 
-#[cfg(all(unix, feature = "native-api"))]
+#[cfg(all(unix, feature = "native_api"))]
 pub struct DatapathFlagsPublication<'a> {
     inner: tokio::sync::MutexGuard<'a, DatapathFlagsInner>,
 }
 
-#[cfg(all(unix, feature = "native-api"))]
+#[cfg(all(unix, feature = "native_api"))]
 impl DatapathFlagsPublication<'_> {
     /// No await or flags/backend acquisition; uses the already-owned publication backend.
     /// Failure leaves the previous mode/source intact. After routing-root commit the
@@ -1036,7 +1036,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     #[tokio::test]
     async fn trace_publication_retries_failure_without_changing_mode_or_nfqueue() {
         use honk_ebpf_common::{
@@ -1099,7 +1099,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     #[tokio::test]
     async fn trace_publication_rechecks_demand_after_backend_wait() {
         use honk_ebpf_common::DATAPATH_FLAG_TRACE_ENABLED as TRACE;

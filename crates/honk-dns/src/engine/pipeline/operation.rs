@@ -129,7 +129,7 @@ pub(super) async fn run(context: &ExecutionContext<'_>) -> Result<DnsOutcome, Dn
     } else {
         (EffectiveExpiry::do_not_cache(), None)
     };
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let entry_id = if cache::entry_id_demanded(context)
         && let Some(revision) = _revision
     {
@@ -141,7 +141,7 @@ pub(super) async fn run(context: &ExecutionContext<'_>) -> Result<DnsOutcome, Dn
     } else {
         None
     };
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     crate::observe::flows::dns::cache_entry(entry_id.as_deref());
     debug!(
         ttl = expiry.ttl().as_secs(),
@@ -173,7 +173,7 @@ pub(super) async fn run(context: &ExecutionContext<'_>) -> Result<DnsOutcome, Dn
         traversal_strings(&traversal),
         context.mode,
     )?;
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let outcome = outcome.with_cache_entry_id(entry_id);
     Ok(outcome)
 }
@@ -190,7 +190,7 @@ async fn stale_outcome(
     else {
         return Ok(None);
     };
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let entry_id = if cache::entry_id_demanded(context) {
         context
             .forwarder
@@ -200,7 +200,7 @@ async fn stale_outcome(
     } else {
         None
     };
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     crate::observe::flows::dns::cache_entry(entry_id.as_deref());
     let stale = context
         .forwarder
@@ -235,7 +235,7 @@ async fn stale_outcome(
             context.mode,
         )
         .map(|outcome| {
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             let outcome = outcome.with_cache_entry_id(entry_id);
             Some(outcome)
         })

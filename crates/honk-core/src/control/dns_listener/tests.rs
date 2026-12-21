@@ -25,9 +25,9 @@ fn socket_registration_failure_prevents_host_dns_bind() {
     assert_eq!(error.raw_os_error(), Some(libc::ENOSPC));
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 mod native_dns;
-#[cfg(feature = "dns-syslog")]
+#[cfg(feature = "dns_syslog")]
 mod syslog;
 
 struct FixedAddressUpstream {
@@ -282,7 +282,7 @@ fn wildcard_ipv6_sockets_explicitly_enable_dual_stack() {
     }
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn native_log_feed_admits_the_listener_start() {
     struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);

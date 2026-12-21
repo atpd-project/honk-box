@@ -181,7 +181,7 @@ async fn ui_serves_only_its_directory_with_navigation_and_static_cache_policy() 
     app.shutdown().await;
 }
 
-#[cfg(feature = "native-ui")]
+#[cfg(feature = "native_ui")]
 #[tokio::test]
 async fn embedded_ui_preserves_assets_head_and_safe_navigation() {
     use std::io::Read;
@@ -402,9 +402,9 @@ async fn ui_without_available_assets_rejects_startup() {
     let directory = tempfile::tempdir().unwrap();
     for path in [
         directory.path().to_str().unwrap(),
-        #[cfg(not(feature = "native-ui"))]
+        #[cfg(not(feature = "native_ui"))]
         "embedded",
-        #[cfg(not(feature = "native-ui"))]
+        #[cfg(not(feature = "native_ui"))]
         "embedded-lite",
     ] {
         let mut config = Config::default();

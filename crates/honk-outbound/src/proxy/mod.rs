@@ -45,13 +45,13 @@ pub use error::{
     node_failure, node_failure_cause, node_failure_episode, packet_error_class, packet_rejection,
     retain_typed_io_error, shared_failure_cause, target_failure, tunnel_unsupported,
 };
-#[cfg(any(feature = "with-quic", test))]
+#[cfg(any(feature = "with_quic", test))]
 pub(crate) use honk_transport::error::quic_carrier_io_error;
 pub use outbound::{
     PacketOutbound, ProbeableOutbound, SharedSourceOutbound, TcpOutbound, TunnelDialOptions,
     WarmOutcome, WarmRequirement, WarmableOutbound,
 };
-#[cfg(feature = "with-quic")]
+#[cfg(feature = "with_quic")]
 use packet::prepare_detached_quic_transport;
 pub(crate) use packet::{FramePoison, MuxSession};
 pub use packet::{
@@ -60,7 +60,7 @@ pub use packet::{
 };
 pub use registry::{DialRef, ProtocolEntry, ProxyRegistry};
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub fn test_prefix_refusal(next: usize) -> anyhow::Error {
     error::IntermediateTargetFailure::dial(
         next,
@@ -161,7 +161,7 @@ pub fn try_unwrap_plain_tcp(
 
 pub use honk_transport::ProxyStream;
 
-#[cfg(all(test, feature = "flow-observation"))]
+#[cfg(all(test, feature = "flow_observation"))]
 mod request_observation_support;
 #[cfg(test)]
 mod tests;

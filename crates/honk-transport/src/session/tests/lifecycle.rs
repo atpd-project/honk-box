@@ -6,9 +6,9 @@ use super::*;
 async fn caller_cancel_does_not_stop_shared_dial() {
     let pool = Arc::new(pool(SessionPoolConfig::default()));
     let (tx, rx) = tokio::sync::oneshot::channel::<Arc<TestSession>>();
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     let events = Arc::new(Mutex::new(Vec::new()));
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     let observer = {
         use crate::flow_observation::{FlowContext, FlowObserver};
         let events = Arc::clone(&events);
@@ -29,14 +29,14 @@ async fn caller_cancel_does_not_stop_shared_dial() {
             let s: anyhow::Result<Arc<TestSession>> = Ok(rx.await.expect("trigger"));
             s
         });
-        #[cfg(feature = "flow-observation")]
+        #[cfg(feature = "flow_observation")]
         let dial = observer.scope(dial);
         dial.await
     });
     tokio::time::sleep(Duration::from_millis(50)).await;
     leader.abort();
     let _ = leader.await;
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     assert!(matches!(
         events.lock().as_slice(),
         [crate::flow_observation::FlowEvent::Gap(
@@ -70,7 +70,7 @@ async fn caller_cancel_does_not_stop_shared_dial() {
     assert_eq!(pool.pool.lock().dial_failures, 0);
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 #[tokio::test]
 async fn shared_physical_setup_survives_creator_cancellation_without_reparenting() {
     use crate::flow_observation::{FlowContext, FlowEvent, FlowObserver};
@@ -317,7 +317,7 @@ async fn shutdown_before_ensure_does_not_register_janitor_or_prewarm() {
     assert_eq!(prewarm_calls.load(Ordering::Relaxed), 0);
 }
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 #[tokio::test]
 async fn refused_janitor_spawn_does_not_register_a_running_worker() {
     let owner = Arc::new(crate::tasks::TaskOwner::default());
@@ -781,7 +781,7 @@ async fn dead_on_arrival_session_engages_the_breaker() {
     }
 }
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 #[tokio::test(start_paused = true)]
 async fn refused_dial_spawn_leaves_no_phantom_dial() {
     let owner = Arc::new(crate::tasks::TaskOwner::default());
@@ -878,7 +878,7 @@ async fn retirement_rejects_new_work_but_drains_live_sessions() {
     assert_eq!(pool.metrics().sessions, 0);
 }
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 #[tokio::test]
 async fn refused_retirement_spawn_closes_sessions_without_a_worker() {
     let owner = Arc::new(crate::tasks::TaskOwner::default());

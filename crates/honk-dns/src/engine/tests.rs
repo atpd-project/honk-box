@@ -246,7 +246,7 @@ async fn typed_outcome_tracks_positive_requery_and_caller_rendering() {
     assert_eq!(outcome.status(), OutcomeStatus::Accepted);
     assert_eq!(outcome.response_class(), ResponseClass::Positive);
     assert_eq!(outcome.provenance(), Provenance::Upstream);
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     assert_eq!(
         [outcome.cache_entry_id(), cached.cache_entry_id()],
         [None, None]
@@ -501,7 +501,7 @@ async fn stale_outcome_covers_upstream_error_and_servfail_without_sleeping() {
     // Then
     assert_eq!(on_error.provenance(), Provenance::Stale);
     assert_eq!(on_servfail.provenance(), Provenance::Stale);
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     assert_eq!(
         [on_error.cache_entry_id(), on_servfail.cache_entry_id()],
         [None, None]
@@ -751,7 +751,7 @@ async fn negative_outcome_expiry_matches_insert_and_cache_hit_lifetime() {
     assert_eq!(inserted.response_class(), ResponseClass::Nxdomain);
     assert_eq!(inserted.expiry().ttl(), std::time::Duration::from_secs(20));
     assert_eq!(hit.provenance(), Provenance::Cache);
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     assert_eq!(hit.cache_entry_id(), None);
     assert!(hit.expiry().is_cacheable());
     assert!(

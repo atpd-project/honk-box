@@ -29,13 +29,13 @@ impl LeafWalk {
     };
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 pub struct GroupSelection<'a> {
     pub member: GroupMember<'a>,
     pub leaf: Option<&'a Node>,
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 impl GroupManager {
     /// Apply the same last-definition and cycle rules as the runtime graph.
     pub fn effective_groups(groups: &[Group]) -> HashMap<String, Group> {
@@ -771,7 +771,7 @@ impl GroupManager {
     }
 }
 
-#[cfg(all(test, feature = "flow-observation"))]
+#[cfg(all(test, feature = "flow_observation"))]
 mod native_probe_tests {
     use super::*;
     use honk_config::node::OutboundConfig;

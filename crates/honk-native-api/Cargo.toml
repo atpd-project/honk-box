@@ -14,11 +14,11 @@ path = "src/lib.rs"
 [features]
 default = ["gateway"]
 # Full Unix gateway Native API (observation, config coordinator, probes, DNS, auth, MCP)
-gateway = ["honk-core/native-api"]
+gateway = ["honk-core/native_api"]
 # Embed pinned doona from HONK_DOONA_DIR and doona lite from its -lite sibling.
-native-ui = ["gateway", "dep:brotli", "dep:flate2"]
+native_ui = ["gateway", "dep:brotli", "dep:flate2"]
 tailscale = ["honk-core/tailscale"]
-clash-api = ["honk-core/clash-api"]
+clash_api = ["honk-core/clash_api"]
 ebpf = ["honk-core/ebpf"]
 
 [dependencies]
@@ -73,7 +73,7 @@ brotli = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 
 [dev-dependencies]
-honk-core = { workspace = true, features = ["test-support"] }
+honk-core = { workspace = true, features = ["test_support"] }
 h2.workspace = true
 tempfile.workspace = true
 tower.workspace = true
@@ -82,14 +82,14 @@ tower.workspace = true
 brotli.workspace = true
 flate2.workspace = true
 honk-clash-api.workspace = true
-honk-core = { workspace = true, default-features = false, features = ["userspace", "native-api", "test-support"] }
+honk-core = { workspace = true, default-features = false, features = ["userspace", "native_api", "test_support"] }
 jsonschema = { version = "0.64", default-features = false }
 rcgen.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 serde_yaml.workspace = true
 socket2.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["test_util"] }
 tokio-rustls.workspace = true
 
 [lints]

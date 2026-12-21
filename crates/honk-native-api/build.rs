@@ -6,18 +6,18 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
-    #[cfg(all(unix, feature = "native-ui"))]
+    #[cfg(all(unix, feature = "native_ui"))]
     embed_native_ui().expect("failed to embed native UI assets");
 }
 
-#[cfg(all(unix, feature = "native-ui"))]
+#[cfg(all(unix, feature = "native_ui"))]
 #[path = "src/gateway/hashed_asset.rs"]
 mod hashed_asset;
 
-#[cfg(all(unix, feature = "native-ui"))]
+#[cfg(all(unix, feature = "native_ui"))]
 type BuildResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-#[cfg(all(unix, feature = "native-ui"))]
+#[cfg(all(unix, feature = "native_ui"))]
 fn embed_native_ui() -> BuildResult<()> {
     println!("cargo:rerun-if-env-changed=HONK_DOONA_DIR");
     let root = std::path::PathBuf::from(std::env::var_os("HONK_DOONA_DIR").ok_or(
@@ -40,7 +40,7 @@ fn embed_native_ui() -> BuildResult<()> {
     embed_ui_assets(&root.with_file_name(lite_name), "native_ui_lite")
 }
 
-#[cfg(all(unix, feature = "native-ui"))]
+#[cfg(all(unix, feature = "native_ui"))]
 fn embed_ui_assets(root: &std::path::Path, name: &str) -> BuildResult<()> {
     use std::{fmt::Write, fs, path::Path};
 
@@ -168,14 +168,14 @@ fn embed_ui_assets(root: &std::path::Path, name: &str) -> BuildResult<()> {
     Ok(())
 }
 
-#[cfg(all(unix, feature = "native-ui"))]
+#[cfg(all(unix, feature = "native_ui"))]
 struct Compressed {
     br: Vec<u8>,
     gzip: Vec<u8>,
     len: usize,
 }
 
-#[cfg(all(unix, feature = "native-ui"))]
+#[cfg(all(unix, feature = "native_ui"))]
 fn encode(file: &std::path::Path) -> BuildResult<Option<Compressed>> {
     use std::io::Write;
 

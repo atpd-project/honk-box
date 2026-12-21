@@ -209,13 +209,13 @@ jobs:
           mkdir -p target/release
           if ldd --version 2>&1 | grep -qi musl; then
             cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-box --bin honk-box \
-              --no-default-features --features core,ebpf,jemalloc,rprx,clash-api,native-api,server
+              --no-default-features --features core,ebpf,jemalloc,rprx,clash_api,native_api,server
             cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-core
             cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-box --bin honk-box
             cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-server
           else
             cargo build --profile "$profile" -p honk-box --bin honk-box \
-              --no-default-features --features core,ebpf,jemalloc,rprx,clash-api,native-api,server
+              --no-default-features --features core,ebpf,jemalloc,rprx,clash_api,native_api,server
             cp "target/$profile/honk-box" target/release/honk-core
             cargo build --profile "$profile" -p honk-box --bin honk-box
             cp "target/$profile/honk-box" target/release/honk-server

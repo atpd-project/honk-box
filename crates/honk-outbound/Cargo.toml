@@ -65,19 +65,19 @@ h3.workspace = true
 h3-quinn.workspace = true
 
 [dev-dependencies]
-honk-proto-anytls = { workspace = true, features = ["test-util"] }
-honk-proto-hysteria2 = { workspace = true, features = ["test-util"] }
-honk-proto-shadowtls = { workspace = true, features = ["test-util"] }
-honk-proto-snell = { workspace = true, features = ["test-util"] }
-honk-proto-vless = { workspace = true, features = ["test-util"] }
-honk-proto-vmess = { workspace = true, features = ["test-util"] }
-honk-transport = { workspace = true, features = ["test-util"] }
+honk-proto-anytls = { workspace = true, features = ["test_util"] }
+honk-proto-hysteria2 = { workspace = true, features = ["test_util"] }
+honk-proto-shadowtls = { workspace = true, features = ["test_util"] }
+honk-proto-snell = { workspace = true, features = ["test_util"] }
+honk-proto-vless = { workspace = true, features = ["test_util"] }
+honk-proto-vmess = { workspace = true, features = ["test_util"] }
+honk-transport = { workspace = true, features = ["test_util"] }
 jiff.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true
 serde_json.workspace = true
 tracing-subscriber.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["test_util"] }
 criterion = { version = "0.8", features = ["async_tokio", "html_reports"] }
 stats_alloc = "0.1.10"
 # rustls: test-only — loopback TLS/QUIC servers prove wire interop with the
@@ -85,9 +85,9 @@ stats_alloc = "0.1.10"
 tokio-rustls.workspace = true
 
 [features]
-default = ["with-naive-outbound", "with-quic"]
-with-naive-outbound = ["dep:honk-proto-naive"]
-with-quic = ["dep:honk-proto-hysteria2", "dep:honk-proto-tuic"]
+default = ["with_naive_outbound", "with_quic"]
+with_naive_outbound = ["dep:honk-proto-naive"]
+with_quic = ["dep:honk-proto-hysteria2", "dep:honk-proto-tuic"]
 tailscale = [
     "honk-proto-tailscale/tailscale",
     "dep:honk-proto-wireguard",
@@ -97,9 +97,9 @@ tailscale = [
 # descriptor facts stay unconditional; normal feature-off builds have neither
 # handlers nor VLESS runtime pools/carrier semaphores. Unit backend tests remain.
 rprx = ["honk-transport/rprx", "dep:honk-proto-vless", "dep:honk-proto-vmess"]
-flow-observation = ["honk-transport/flow-observation"]
-owned-tasks = ["honk-transport/owned-tasks"]
-test-util = ["honk-transport/test-util"]
+flow_observation = ["honk-transport/flow_observation"]
+owned_tasks = ["honk-transport/owned_tasks"]
+test_util = ["honk-transport/test_util"]
 
 [[bench]]
 name = "ss_aead"

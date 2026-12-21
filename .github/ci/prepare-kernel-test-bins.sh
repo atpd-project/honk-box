@@ -6,8 +6,8 @@ cd "$repo"
 mkdir -p "${GITHUB_WORKSPACE:?}/target"
 
 {
-  cargo test -p honk-core --features ebpf,native-api --lib --test ebpf_datapath_test --no-run --message-format=json-render-diagnostics || exit $?
-  cargo test -p honk-ebpf-runtime --features ebpf,native-api --lib --no-run --message-format=json-render-diagnostics || exit $?
+  cargo test -p honk-core --features ebpf,native_api --lib --test ebpf_datapath_test --no-run --message-format=json-render-diagnostics || exit $?
+  cargo test -p honk-ebpf-runtime --features ebpf,native_api --lib --no-run --message-format=json-render-diagnostics || exit $?
   cargo test -p honk-nfqueue --lib --no-run --message-format=json-render-diagnostics || exit $?
   cargo test -p honk-outbound --lib --no-run --message-format=json-render-diagnostics || exit $?
 } | jq -sr '

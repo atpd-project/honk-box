@@ -62,9 +62,9 @@ async fn race_to(
             manager.route_health_revision("proxy"),
             &HashMap::new(),
             false,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             &HashMap::new(),
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             &ConnectionObservation::default(),
         )
         .await;
@@ -363,7 +363,7 @@ async fn a_staggered_route_cannot_recover_health_after_its_selector_changes() {
 
     let candidates = [immediate, delayed];
     let generation = handle.runtime_registry.read().clone();
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let observation = ConnectionObservation::default();
     tokio::time::pause();
     let race = handle.race_candidates(
@@ -381,9 +381,9 @@ async fn a_staggered_route_cannot_recover_health_after_its_selector_changes() {
         revision,
         &feedback,
         true,
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         &_chains,
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         &observation,
     );
     tokio::pin!(race);
@@ -493,7 +493,7 @@ async fn a_routed_score_deadline_preserves_observed_leaf_availability() {
     let generation = handle.runtime_registry.read().clone();
     let feedback = HashMap::from([(path.key(), source.business())]);
     let paths = [&path];
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let (chains, observer) = (HashMap::new(), ConnectionObservation::default());
     let dial = handle.race_candidates(
         &paths,
@@ -510,9 +510,9 @@ async fn a_routed_score_deadline_preserves_observed_leaf_availability() {
         manager.route_health_revision("score"),
         &feedback,
         false,
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         &chains,
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         &observer,
     );
     tokio::pin!(dial);
@@ -851,9 +851,9 @@ async fn a_losing_route_deposits_nothing_for_its_leaf() -> anyhow::Result<()> {
                     manager.route_health_revision("proxy"),
                     &HashMap::new(),
                     false,
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     &HashMap::new(),
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     &ConnectionObservation::default(),
                 )
                 .await

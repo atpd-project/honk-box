@@ -215,13 +215,13 @@ mod userspace_entry {
                 ),
             ));
         }
-        #[cfg(feature = "clash-api")]
+        #[cfg(feature = "clash_api")]
         if let Some(clash_api) =
             honk_clash_api::UserspaceClashApiComponent::from_config(&cfg, Arc::clone(&userspace))
         {
             box_rt.register_component(Arc::new(clash_api));
         }
-        #[cfg(not(feature = "clash-api"))]
+        #[cfg(not(feature = "clash_api"))]
         anyhow::ensure!(
             cfg.experimental
                 .clash_api
@@ -230,13 +230,13 @@ mod userspace_entry {
                 .is_empty(),
             "experimental.clash_api.external_controller is configured, but this build was compiled without the clash-api feature"
         );
-        #[cfg(feature = "native-api")]
+        #[cfg(feature = "native_api")]
         if let Some(native_api) =
             honk_native_api::UserspaceNativeApiComponent::from_config(&cfg, Arc::clone(&userspace))
         {
             box_rt.register_component(Arc::new(native_api));
         }
-        #[cfg(not(feature = "native-api"))]
+        #[cfg(not(feature = "native_api"))]
         anyhow::ensure!(
             !cfg.experimental.native_api.enabled,
             "experimental.native_api.enabled is true, but this build was compiled without the native-api feature"

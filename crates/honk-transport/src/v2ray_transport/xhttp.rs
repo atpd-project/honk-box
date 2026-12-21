@@ -17,52 +17,52 @@ const CONNECTION_WINDOW: u32 = 4 * 1024 * 1024;
 pub trait XhttpHost: Send + Sync + std::fmt::Debug + 'static {
     fn transport_quality(&self) -> Arc<crate::transport_quality::TransportQuality>;
     fn acquire_carrier_permit(&self) -> anyhow::Result<Option<tokio::sync::OwnedSemaphorePermit>>;
-    #[cfg(feature = "owned-tasks")]
+    #[cfg(feature = "owned_tasks")]
     fn task_owner(&self) -> Option<Arc<crate::tasks::TaskOwner>>;
     fn error_retainer(&self) -> ErrorRetainer {
         ErrorRetainer::NONE
     }
 }
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub mod browser;
-#[cfg(not(any(test, feature = "test-util")))]
+#[cfg(not(any(test, feature = "test_util")))]
 mod browser;
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub mod preparation;
-#[cfg(not(any(test, feature = "test-util")))]
+#[cfg(not(any(test, feature = "test_util")))]
 mod preparation;
 pub use preparation::XhttpPreparation;
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub mod runtime;
-#[cfg(not(any(test, feature = "test-util")))]
+#[cfg(not(any(test, feature = "test_util")))]
 mod runtime;
 pub use runtime::{Peer, XhttpRuntime};
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub mod request;
-#[cfg(not(any(test, feature = "test-util")))]
+#[cfg(not(any(test, feature = "test_util")))]
 mod request;
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub mod session;
-#[cfg(not(any(test, feature = "test-util")))]
+#[cfg(not(any(test, feature = "test_util")))]
 mod session;
 pub use session::XhttpSession;
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub mod response;
-#[cfg(not(any(test, feature = "test-util")))]
+#[cfg(not(any(test, feature = "test_util")))]
 mod response;
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub mod stream;
-#[cfg(not(any(test, feature = "test-util")))]
+#[cfg(not(any(test, feature = "test_util")))]
 mod stream;
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test_util"))]
 pub mod upload;
-#[cfg(not(any(test, feature = "test-util")))]
+#[cfg(not(any(test, feature = "test_util")))]
 mod upload;

@@ -357,7 +357,7 @@ impl ControlPlane {
         subscription_authorizations: &mut honk_provider::subscription::SubscriptionAuthorizations,
     ) -> bool {
         match command {
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             ControlCommand::SetRuntimeMode { request, reply } => {
                 let _reload = self.reload_lock.lock().await;
                 let config = self.config.read().await;
@@ -375,7 +375,7 @@ impl ControlPlane {
                     };
                 let _ = reply.send(result);
             }
-            #[cfg(any(feature = "native-api", feature = "clash-api"))]
+            #[cfg(any(feature = "native_api", feature = "clash_api"))]
             ControlCommand::SetSelector { request, reply } => {
                 let result = self.apply_selector_request(request).await;
                 let _ = reply.send(result);
@@ -384,9 +384,9 @@ impl ControlPlane {
                 request_id,
                 config,
                 diagnostics,
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 sources,
-                #[cfg(feature = "native-api")]
+                #[cfg(feature = "native_api")]
                 expected_group_revision,
                 result,
             } => {
@@ -397,9 +397,9 @@ impl ControlPlane {
                         diagnostics,
                         drain,
                         subscription_authorizations,
-                        #[cfg(feature = "native-api")]
+                        #[cfg(feature = "native_api")]
                         sources.as_deref(),
-                        #[cfg(feature = "native-api")]
+                        #[cfg(feature = "native_api")]
                         expected_group_revision.as_deref(),
                     )
                     .await
@@ -503,7 +503,7 @@ impl ControlPlane {
                                 drain,
                                 honk_provider::config_diagnostics::DiagnosticUpdate::Preserve,
                                 None,
-                                #[cfg(feature = "native-api")]
+                                #[cfg(feature = "native_api")]
                                 None,
                             )
                             .await

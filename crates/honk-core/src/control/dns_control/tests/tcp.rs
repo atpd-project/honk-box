@@ -1,6 +1,6 @@
 use super::*;
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn native_log_records_one_client_completion_not_internal_resolution() {
     let (controller, _) =
@@ -39,7 +39,7 @@ async fn native_log_records_one_client_completion_not_internal_resolution() {
     assert_eq!(entries[0].question.name, "example.com.");
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn native_log_keeps_admission_refusal_and_forward_failure() {
     let upstream = Arc::new(SlowUpstream {
@@ -367,7 +367,7 @@ async fn bound_tcp_connection_closes_after_idle_timeout() {
         .expect("idle timeout closes cleanly");
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 fn dns_flow_observer() -> (
     honk_outbound::runtime::flow_observation::FlowObserver,
     Arc<parking_lot::Mutex<Vec<honk_outbound::runtime::flow_observation::DnsLookup>>>,
@@ -392,7 +392,7 @@ fn dns_flow_observer() -> (
     (observer, rows)
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn dns_flow_tracks_each_persistent_frame_and_actual_delivery() {
     let (controller, _) = test_controller(response_with_txid("example.com", 0), Duration::ZERO);
@@ -430,7 +430,7 @@ async fn dns_flow_tracks_each_persistent_frame_and_actual_delivery() {
     }
 }
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn dns_flow_does_not_promote_answer_to_failed_client_delivery() {
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -483,10 +483,10 @@ async fn dns_flow_does_not_promote_answer_to_failed_client_delivery() {
 }
 
 /// `TCP_CLOSE` from the kernel's `tcp_states.h`; libc does not export it for Linux.
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 const TCP_CLOSE: u8 = 7;
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 fn tcp_state(socket: &socket2::Socket) -> u8 {
     use std::os::fd::AsRawFd as _;
     let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };

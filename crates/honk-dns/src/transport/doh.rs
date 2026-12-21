@@ -447,7 +447,7 @@ mod tests {
         .expect("both H2 streams must retain the same carrier cause");
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     #[tokio::test]
     async fn native_h2_reuse_and_stale_readiness_keep_inner_retry_evidence() {
         use super::*;

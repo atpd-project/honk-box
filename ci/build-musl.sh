@@ -147,7 +147,7 @@ fi
 
 # Pre-flight: doona standard + -lite sibling directories for native-ui.
 doona_args=()
-if [[ "$pkg" == "honk-box" ]] && has_feature native-ui; then
+if [[ "$pkg" == "honk-box" ]] && has_feature native_ui; then
   if [[ -z "${HONK_DOONA_DIR:-}" ]]; then
     echo "error: native-ui requires HONK_DOONA_DIR (run 'export HONK_DOONA_DIR=\$(ci/fetch-doona.sh)')" >&2
     exit 1

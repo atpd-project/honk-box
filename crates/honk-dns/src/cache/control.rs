@@ -1,19 +1,19 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-#[cfg(any(feature = "native-api", test))]
+#[cfg(any(feature = "native_api", test))]
 use std::time::Instant;
 
-#[cfg(any(feature = "native-api", test))]
+#[cfg(any(feature = "native_api", test))]
 use sha2::{Digest, Sha256};
 
-#[cfg(any(feature = "native-api", test))]
+#[cfg(any(feature = "native_api", test))]
 use super::{CacheKey, CacheSlot, CacheValue};
 use super::{DnsCacheService, lock};
 use crate::persist::{PersistControlError, PersistInvalidation};
-#[cfg(any(feature = "native-api", test))]
+#[cfg(any(feature = "native_api", test))]
 use crate::query::QueryContext;
 
-#[cfg(any(feature = "native-api", test))]
+#[cfg(any(feature = "native_api", test))]
 #[derive(Debug, Clone)]
 pub struct ExactCacheEntry {
     pub id: String,
@@ -26,21 +26,21 @@ pub struct ExactCacheEntry {
 }
 
 /// Whole-cache occupancy beside its effective bounds, unaffected by listing filters.
-#[cfg(any(feature = "native-api", test))]
+#[cfg(any(feature = "native_api", test))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CacheUsage {
     pub entries: usize,
     pub entry_capacity: usize,
 }
 
-#[cfg(any(feature = "native-api", test))]
+#[cfg(any(feature = "native_api", test))]
 #[derive(Debug)]
 pub struct CacheInspection {
     pub entries: Vec<ExactCacheEntry>,
     pub usage: CacheUsage,
 }
 
-#[cfg(any(feature = "native-api", test))]
+#[cfg(any(feature = "native_api", test))]
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("DNS cache snapshot exceeds its retained byte budget")]
 pub struct CacheInspectionError;
@@ -48,9 +48,9 @@ pub struct CacheInspectionError;
 #[derive(Debug, Clone)]
 pub enum CacheInvalidation {
     All,
-    #[cfg(any(feature = "native-api", test))]
+    #[cfg(any(feature = "native_api", test))]
     Id(String),
-    #[cfg(any(feature = "native-api", test))]
+    #[cfg(any(feature = "native_api", test))]
     Name {
         name: String,
         types: Vec<u16>,
@@ -59,7 +59,7 @@ pub enum CacheInvalidation {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheMutation {
-    #[cfg(any(feature = "native-api", test))]
+    #[cfg(any(feature = "native_api", test))]
     pub deleted: usize,
     pub persistent: bool,
 }
@@ -82,7 +82,7 @@ impl Drop for PublicationFence<'_> {
 }
 
 impl DnsCacheService {
-    #[cfg(any(feature = "native-api", test))]
+    #[cfg(any(feature = "native_api", test))]
     fn incarnation_id(&self, revision: u64) -> String {
         let mut digest = Sha256::new();
         digest.update(self.identity_nonce.as_bytes());
@@ -90,7 +90,7 @@ impl DnsCacheService {
         crate::digest::encode_digest(&digest.finalize())
     }
 
-    #[cfg(any(test, all(feature = "test-support", feature = "native-api")))]
+    #[cfg(any(test, all(feature = "test_support", feature = "native_api")))]
     pub fn entry_id(&self, key: &CacheKey) -> Option<String> {
         let slot = CacheSlot::Exact(key.clone());
         let shard = lock(&self.shards[self.shard_index(&slot)]);
@@ -99,7 +99,7 @@ impl DnsCacheService {
             .map(|value| self.incarnation_id(value.revision))
     }
 
-    #[cfg(any(feature = "native-api", test))]
+    #[cfg(any(feature = "native_api", test))]
     pub fn entry_id_for_revision(&self, key: &CacheKey, revision: u64) -> Option<String> {
         let slot = CacheSlot::Exact(key.clone());
         let shard = lock(&self.shards[self.shard_index(&slot)]);
@@ -112,7 +112,7 @@ impl DnsCacheService {
     ///
     /// Every shard stays locked until the listing and usage are both taken, so
     /// they describe one instant of the whole cache rather than per-shard reads.
-    #[cfg(any(feature = "native-api", test))]
+    #[cfg(any(feature = "native_api", test))]
     pub fn inspect_exact(
         &self,
         max_bytes: usize,
@@ -195,7 +195,7 @@ impl DnsCacheService {
         };
         let fence;
         let pending;
-        #[cfg(any(feature = "native-api", test))]
+        #[cfg(any(feature = "native_api", test))]
         let mut deleted = 0usize;
         {
             let mut publication = lock(&self.publication);
@@ -207,19 +207,19 @@ impl DnsCacheService {
             self.publication_epoch.store(next_epoch, Ordering::Release);
             publication.accepting = false;
             fence = PublicationFence(self);
-            #[cfg(any(feature = "native-api", test))]
+            #[cfg(any(feature = "native_api", test))]
             let mut exact_keys = Vec::new();
             for shard in &self.shards {
                 let mut shard = lock(shard);
                 if matches!(selection, CacheInvalidation::All) {
-                    #[cfg(any(feature = "native-api", test))]
+                    #[cfg(any(feature = "native_api", test))]
                     {
                         deleted += shard.len();
                     }
                     shard.clear();
                     continue;
                 }
-                #[cfg(any(feature = "native-api", test))]
+                #[cfg(any(feature = "native_api", test))]
                 {
                     let selected: Vec<_> = shard
                         .iter()
@@ -252,9 +252,9 @@ impl DnsCacheService {
             }
             let target = match selection {
                 CacheInvalidation::All => PersistInvalidation::All,
-                #[cfg(any(feature = "native-api", test))]
+                #[cfg(any(feature = "native_api", test))]
                 CacheInvalidation::Id(_) => PersistInvalidation::Keys(exact_keys),
-                #[cfg(any(feature = "native-api", test))]
+                #[cfg(any(feature = "native_api", test))]
                 CacheInvalidation::Name { name, types } => {
                     PersistInvalidation::Name { name, types }
                 }
@@ -267,14 +267,14 @@ impl DnsCacheService {
         }
         drop(fence);
         Ok(CacheMutation {
-            #[cfg(any(feature = "native-api", test))]
+            #[cfg(any(feature = "native_api", test))]
             deleted,
             persistent: persister.is_some(),
         })
     }
 }
 
-#[cfg(any(feature = "native-api", test))]
+#[cfg(any(feature = "native_api", test))]
 fn inspection_cost(key: &CacheKey, value: &CacheValue) -> usize {
     let scope = match key.scope() {
         crate::planner::RequestScope::Upstream(tag) => tag.as_str().len(),
@@ -292,7 +292,7 @@ fn inspection_cost(key: &CacheKey, value: &CacheValue) -> usize {
         .saturating_add(value.response_bytes())
 }
 
-#[cfg(any(feature = "native-api", test))]
+#[cfg(any(feature = "native_api", test))]
 pub fn question_matches(wire: &[u8], name: &str, types: &[u16]) -> bool {
     let Ok(query) = QueryContext::parse(wire) else {
         return false;
@@ -310,7 +310,7 @@ pub fn question_matches(wire: &[u8], name: &str, types: &[u16]) -> bool {
             .is_some_and(|kind| types.is_empty() || types.contains(&kind.get()))
 }
 
-#[cfg(any(feature = "native-api", test))]
+#[cfg(any(feature = "native_api", test))]
 pub fn legacy_matches(key: &str, name: &str, types: &[u16]) -> bool {
     key.rsplit_once(':').is_some_and(|(candidate, kind)| {
         candidate

@@ -448,9 +448,9 @@ async fn chain_provider_refresh_rebinds_before_rebase_and_rejects_a_missing_hop(
             Vec::new(),
             &drain,
             &mut authorizations,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             None,
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             None,
         )
         .await

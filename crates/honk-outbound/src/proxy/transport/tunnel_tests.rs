@@ -477,7 +477,7 @@ async fn default_dial_over_refuses_the_tunnel() {
     );
 }
 
-#[cfg(all(feature = "rprx", feature = "flow-observation"))]
+#[cfg(all(feature = "rprx", feature = "flow_observation"))]
 mod relayed_request {
     use futures_util::StreamExt;
     use honk_config::node::VmessConfig;
@@ -678,5 +678,5 @@ async fn generic_quic_transport_opens_bi_stream_and_rejects_tunneled_wrap() {
     server_task.await.unwrap();
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 mod quic_submission;

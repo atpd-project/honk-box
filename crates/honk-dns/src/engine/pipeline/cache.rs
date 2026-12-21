@@ -10,10 +10,10 @@ use crate::forwarder::{
     extract_soa_negative_ttl, rewrite_answer_ttls,
 };
 use crate::outcome::{DnsOutcome, EffectiveExpiry, OutcomeStatus, Provenance, ResponseClass};
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 use crate::query::IngressProfile;
 
-#[cfg(feature = "native-api")]
+#[cfg(feature = "native_api")]
 pub(super) fn entry_id_demanded(context: &ExecutionContext<'_>) -> bool {
     matches!(context.prepared.query().ingress(), IngressProfile::Api)
         || crate::observe::flows::dns::cache_entry_demanded()
@@ -38,13 +38,13 @@ pub(super) async fn lookup(
             revision: _revision,
         } => {
             crate::observe::flows::dns::cache_state("hit");
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             let entry_id = if entry_id_demanded(context) {
                 cache.entry_id_for_revision(&context.cache_key, _revision)
             } else {
                 None
             };
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             crate::observe::flows::dns::cache_entry(entry_id.as_deref());
             let response = crate::response::build_dns_error_response(context.raw_query, rcode);
             let response = context
@@ -77,7 +77,7 @@ pub(super) async fn lookup(
                     context.mode,
                 )
                 .map(|outcome| {
-                    #[cfg(feature = "native-api")]
+                    #[cfg(feature = "native_api")]
                     let outcome = outcome.with_cache_entry_id(entry_id);
                     Some(outcome)
                 });
@@ -88,13 +88,13 @@ pub(super) async fn lookup(
         }
         ExactLookup::Miss => return Ok(None),
     };
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     let entry_id = if entry_id_demanded(context) {
         cache.entry_id_for_revision(&context.cache_key, revision)
     } else {
         None
     };
-    #[cfg(feature = "native-api")]
+    #[cfg(feature = "native_api")]
     crate::observe::flows::dns::cache_entry(entry_id.as_deref());
     let remaining = entry.remaining_ttl_secs();
     let expires_at = entry.expires_at;
@@ -142,7 +142,7 @@ pub(super) async fn lookup(
             context.mode,
         )
         .map(|outcome| {
-            #[cfg(feature = "native-api")]
+            #[cfg(feature = "native_api")]
             let outcome = outcome.with_cache_entry_id(entry_id);
             Some(outcome)
         })
