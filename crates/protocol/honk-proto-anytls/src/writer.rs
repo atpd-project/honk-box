@@ -140,12 +140,12 @@ pub const WRITER_QUEUE_CAP: usize = 1024;
 /// fill the queue past `WRITER_QUEUE_CAP - WRITER_CONTROL_RESERVED`.
 pub const WRITER_CONTROL_RESERVED: usize = 128;
 /// Payload bytes queued ahead of the TLS writer, per session.
-pub const WRITER_DATA_BYTES_CAP: usize = 1024 * 1024;
+pub const WRITER_DATA_BYTES_CAP: usize = 4 * 1024 * 1024;
 /// sing-anytls bounds control writes at five seconds.
 pub const WRITER_IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Batch caps for the writer's opportunistic gather.
 pub const WRITER_BATCH_MAX_FRAMES: usize = 64;
-pub const WRITER_BATCH_MAX_BYTES: usize = 256 * 1024;
+pub const WRITER_BATCH_MAX_BYTES: usize = 512 * 1024;
 
 /// Session writer queue: every frame goes out in enqueue order through a
 /// single task — no cross-stream mutex, and a cancelled caller can never
