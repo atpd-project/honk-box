@@ -59,22 +59,28 @@ pub(crate) fn spawn_h3(
     let mut server_cfg = ServerConfig::with_crypto(Arc::new(crypto));
     server_cfg.transport_config(Arc::clone(&transport));
 
-    let domain = if listen.is_ipv6() {
-        Domain::IPV6
-    } else {
-        Domain::IPV4
+    let build_endpoint = |runtime: Arc<dyn quinn::Runtime>| -> std::io::Result<Endpoint> {
+        let domain = if listen.is_ipv6() {
+            Domain::IPV6
+        } else {
+            Domain::IPV4
+        };
+        let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
+        let _ = sock.set_recv_buffer_size(4 * 1024 * 1024);
+        let _ = sock.set_send_buffer_size(8 * 1024 * 1024);
+        sock.set_nonblocking(true)?;
+        sock.bind(&listen.into())?;
+        Endpoint::new(
+            EndpointConfig::default(),
+            Some(server_cfg),
+            sock.into(),
+            runtime,
+        )
     };
-    let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
-    let _ = sock.set_recv_buffer_size(4 * 1024 * 1024);
-    let _ = sock.set_send_buffer_size(8 * 1024 * 1024);
-    sock.set_nonblocking(true)?;
-    sock.bind(&listen.into())?;
-    let endpoint = Endpoint::new(
-        EndpointConfig::default(),
-        Some(server_cfg),
-        sock.into(),
-        Arc::new(quinn::TokioRuntime),
-    )?;
+    #[cfg(windows)]
+    let endpoint = honk_transport::quic::on_quic_thread(build_endpoint)?;
+    #[cfg(not(windows))]
+    let endpoint = build_endpoint(Arc::new(quinn::TokioRuntime))?;
 
     Ok(tokio::spawn(async move {
         loop {
