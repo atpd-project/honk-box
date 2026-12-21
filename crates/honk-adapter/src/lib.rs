@@ -110,6 +110,98 @@ pub fn encode_path_segment(segment: &str) -> String {
     out
 }
 
+/// Canonical list of MCP tools shared between the embedded HTTP endpoint
+/// (`POST /mcp` in `honk-native-api`) and the `honk-mcp` stdio bridge.
+/// `list_devices` is intentionally stdio-only.
+pub const SHARED_MCP_TOOLS: &[&str] = &[
+    // --- Read-only diagnostic tools ---
+    "get_status",
+    "get_datapath_diagnostics",
+    "get_tailscale_status",
+    "list_groups",
+    "get_group",
+    "list_connections",
+    "get_dns_logs",
+    "trace_route",
+    "get_logs",
+    "get_config",
+    "validate_config",
+    "list_config_revisions",
+    "list_providers",
+    "list_nodes",
+    "get_node",
+    "list_rules",
+    "list_dns_rules",
+    "query_dns",
+    "list_dns_cache",
+    "list_flows",
+    "get_flow",
+    "get_memory",
+    "get_outbounds",
+    "get_runtime_settings",
+    "get_operation",
+    "run_diagnostics",
+    "watch_events",
+    // --- Mutating control tools ---
+    "set_mode",
+    "select_group_node",
+    "probe_delay",
+    "set_tailscale_exit_node",
+    "flush_dns_cache",
+    "close_connection",
+    "close_all_connections",
+    "reload_config",
+    "update_config_source",
+    "patch_config_source",
+    "activate_config_revision",
+    "patch_group_config",
+    "refresh_provider",
+    "patch_runtime_settings",
+    "suspend",
+    "resume",
+    "reauth_tailscale",
+];
+
+/// Parsed Server-Sent Events (SSE) frame with borrowed slices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SseFrame {
+    pub id: Option<String>,
+    pub event: Option<String>,
+    pub data: String,
+}
+
+/// Parse one complete SSE frame (lines separated by `\n`, without trailing blank line).
+/// Comment lines starting with `:` and empty frames without `data` return `None`.
+pub fn parse_sse_frame(block: &str) -> Option<SseFrame> {
+    let mut id = None;
+    let mut event = None;
+    let mut data_lines = Vec::new();
+    for line in block.lines() {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.is_empty() || line.starts_with(':') {
+            continue;
+        }
+        let (field, raw_val) = match line.split_once(':') {
+            Some((k, v)) => (k, v.strip_prefix(' ').unwrap_or(v)),
+            None => (line, ""),
+        };
+        match field {
+            "id" => id = Some(raw_val.to_owned()),
+            "event" => event = Some(raw_val.to_owned()),
+            "data" => data_lines.push(raw_val),
+            _ => {}
+        }
+    }
+    if data_lines.is_empty() {
+        return None;
+    }
+    Some(SseFrame {
+        id,
+        event,
+        data: data_lines.join("\n"),
+    })
+}
+
 /// Fail-closed allowlist of read-only diagnostic MCP tools permitted when
 /// `read_only` mode is enabled (`services[type="mcp"].read_only` or `--read-only`).
 pub fn is_read_only_mcp_tool(name: &str) -> bool {
@@ -140,6 +232,8 @@ pub fn is_read_only_mcp_tool(name: &str) -> bool {
             | "get_outbounds"
             | "get_runtime_settings"
             | "get_operation"
+            | "run_diagnostics"
+            | "watch_events"
     )
 }
 

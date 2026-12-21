@@ -1,9 +1,11 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Method, header};
-use honk_adapter::{encode_path_segment, redact_sensitive_lines};
+use futures::StreamExt as _;
+use honk_adapter::{encode_path_segment, parse_sse_frame, redact_sensitive_lines};
 use serde_json::{Map, Value, json};
 use tower::ServiceExt as _;
 
@@ -703,6 +705,235 @@ pub(super) async fn dispatch_tool(
                 None,
             )
             .await
+        }
+        "run_diagnostics" => {
+            let mut checks = Vec::new();
+            let mut pass = 0usize;
+            let mut warn = 0usize;
+            let mut fail = 0usize;
+            let mut record = |name: &str, status: &str, detail: String| {
+                match status {
+                    "pass" => pass += 1,
+                    "warn" => warn += 1,
+                    _ => fail += 1,
+                }
+                checks.push(json!({
+                    "name": name,
+                    "status": status,
+                    "detail": detail,
+                }));
+            };
+
+            let runtime =
+                match call_internal(state, req_id, Method::GET, "/api/v1/runtime", None).await {
+                    Ok(v) => {
+                        let mode = v.get("mode").and_then(Value::as_str).unwrap_or("unknown");
+                        let version = v
+                            .get("version")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown");
+                        record("runtime", "pass", format!("version={version} mode={mode}"));
+                        Some(v)
+                    }
+                    Err(e) => {
+                        record("runtime", "fail", e);
+                        None
+                    }
+                };
+
+            let datapath = match call_internal(
+                state,
+                req_id,
+                Method::GET,
+                "/api/v1/x-honk/datapath/diagnostics?detail=summary",
+                None,
+            )
+            .await
+            {
+                Ok(v) => {
+                    let healthy = v.get("healthy").and_then(Value::as_bool).unwrap_or(true);
+                    let status_str = if healthy { "pass" } else { "warn" };
+                    let summary = v
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or(if healthy { "healthy" } else { "degraded" });
+                    record("datapath", status_str, format!("status={summary}"));
+                    Some(v)
+                }
+                Err(e) => {
+                    record("datapath", "warn", e);
+                    None
+                }
+            };
+
+            match call_internal(state, req_id, Method::GET, "/api/v1/groups", None).await {
+                Ok(v) => {
+                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
+                    let status_str = if count > 0 { "pass" } else { "warn" };
+                    record("groups", status_str, format!("count={count}"));
+                }
+                Err(e) => record("groups", "fail", e),
+            }
+
+            match call_internal(state, req_id, Method::GET, "/api/v1/nodes?limit=200", None).await {
+                Ok(v) => {
+                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
+                    let status_str = if count > 0 { "pass" } else { "warn" };
+                    record("nodes", status_str, format!("sampled_count={count}"));
+                }
+                Err(e) => record("nodes", "fail", e),
+            }
+
+            match call_internal(state, req_id, Method::GET, "/api/v1/rules", None).await {
+                Ok(v) => {
+                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
+                    record("rules", "pass", format!("count={count}"));
+                }
+                Err(e) => record("rules", "fail", e),
+            }
+
+            match call_internal(state, req_id, Method::GET, "/api/v1/dns/rules", None).await {
+                Ok(v) => {
+                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
+                    record("dns_rules", "pass", format!("count={count}"));
+                }
+                Err(e) => record("dns_rules", "fail", e),
+            }
+
+            match call_internal(state, req_id, Method::GET, "/api/v1/x-honk/tailscale", None).await
+            {
+                Ok(v) => {
+                    let count = v
+                        .get("instances")
+                        .or_else(|| v.get("items"))
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    record("tailscale", "pass", format!("instances={count}"));
+                }
+                Err(e) => record("tailscale", "warn", e),
+            }
+
+            if let Some(domain) = args
+                .get("probe_domain")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let payload = json!({ "domain": domain });
+                match call_internal(
+                    state,
+                    req_id,
+                    Method::POST,
+                    "/api/v1/dns/query?detail=summary",
+                    Some(&payload),
+                )
+                .await
+                {
+                    Ok(_) => record("dns_probe", "pass", format!("resolved {domain}")),
+                    Err(e) => record("dns_probe", "fail", e),
+                }
+            }
+
+            let overall = if fail > 0 {
+                "fail"
+            } else if warn > 0 {
+                "warn"
+            } else {
+                "pass"
+            };
+            Ok(json!({
+                "overall": overall,
+                "summary": { "pass": pass, "warn": warn, "fail": fail },
+                "checks": checks,
+                "runtime": runtime,
+                "datapath": datapath,
+            }))
+        }
+        "watch_events" => {
+            let kinds: Option<Vec<String>> =
+                args.get("kinds").and_then(Value::as_array).map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                });
+            let flow_id = args
+                .get("flow_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let timeout_secs = args
+                .get("timeout_secs")
+                .and_then(Value::as_u64)
+                .unwrap_or(5)
+                .clamp(1, 30);
+            let max_events = args
+                .get("max_events")
+                .and_then(Value::as_u64)
+                .unwrap_or(20)
+                .clamp(1, 100) as usize;
+
+            let (filter, demand) = super::super::events::events_filter(kinds.as_deref(), flow_id)?;
+            let admit = || state.observation.events.subscribe(filter, None, req_id);
+            let mut sub = state
+                .observation
+                .settings
+                .subscribe(&state.observation, demand, admit)
+                .map_err(|e| format!("failed to subscribe to events: {:?}", e.error.code))?;
+
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
+            let mut buf = String::new();
+            let mut events = Vec::new();
+            let mut timed_out = false;
+
+            while events.len() < max_events {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    timed_out = true;
+                    break;
+                }
+                match tokio::time::timeout(remaining, sub.next()).await {
+                    Ok(Some(Ok(chunk))) => {
+                        buf.push_str(&String::from_utf8_lossy(&chunk));
+                        while let Some(pos) = buf.find("\n\n") {
+                            let block = buf[..pos].to_owned();
+                            buf.drain(..pos + 2);
+                            if let Some(frame) = parse_sse_frame(&block) {
+                                let data: Value = serde_json::from_str(&frame.data)
+                                    .unwrap_or_else(|_| Value::String(frame.data));
+                                events.push(json!({
+                                    "id": frame.id,
+                                    "event": frame.event,
+                                    "data": data,
+                                }));
+                                if events.len() >= max_events {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Ok(Some(Err(err))) => {
+                        if events.is_empty() {
+                            return Err(format!("event stream error: {err}"));
+                        }
+                        break;
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        timed_out = true;
+                        break;
+                    }
+                }
+            }
+            drop(sub);
+
+            Ok(json!({
+                "count": events.len(),
+                "timed_out": timed_out,
+                "timeout_secs": timeout_secs,
+                "events": events,
+            }))
         }
         other => Err(format!("unknown tool '{other}'")),
     }

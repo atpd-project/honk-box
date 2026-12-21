@@ -434,6 +434,40 @@ const TOOLS: &[ToolSpec] = &[
             })
         },
     },
+    ToolSpec {
+        name: "run_diagnostics",
+        description: "Run a one-shot pass/warn/fail self-check covering runtime health, datapath, groups, nodes, rules, DNS rules, Tailscale, and optional live DNS probe.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "probe_domain": { "type": "string", "description": "Optional domain to resolve through honk's internal DNS router during the check." }
+                }
+            })
+        },
+    },
+    ToolSpec {
+        name: "watch_events",
+        description: "Bounded long-poll for recent/live honk runtime events (stops on timeout or max_events; never streams indefinitely).",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "kinds": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": ["stream.ready", "runtime.updated", "flow.updated", "flow.gap", "operation.updated", "generation.changed"]
+                        },
+                        "description": "Optional event kind filter list."
+                    },
+                    "flow_id": { "type": "string", "description": "Optional flow ID filter." },
+                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 30, "default": 5 },
+                    "max_events": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+                }
+            })
+        },
+    },
 ];
 
 pub(super) fn list_tools_json() -> Vec<Value> {
@@ -447,4 +481,21 @@ pub(super) fn list_tools_json() -> Vec<Value> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn embedded_tools_match_shared_catalog() {
+        let actual: BTreeSet<&str> = TOOLS.iter().map(|t| t.name).collect();
+        let expected: BTreeSet<&str> = honk_adapter::SHARED_MCP_TOOLS.iter().copied().collect();
+        assert_eq!(
+            actual, expected,
+            "embedded MCP tools drifted from honk_adapter::SHARED_MCP_TOOLS"
+        );
+    }
 }

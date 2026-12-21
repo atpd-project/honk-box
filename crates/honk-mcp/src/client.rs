@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::config::DeviceProfile;
 pub use honk_adapter::encode_path_segment;
-use honk_adapter::redact_sensitive_lines;
+use honk_adapter::{parse_sse_frame, redact_sensitive_lines};
 
 pub struct HonkApiClient {
     http: Client,
@@ -53,12 +53,116 @@ impl HonkApiClient {
     }
 
     pub async fn put_json(&self, path: &str, body: &Value) -> Result<Value> {
-        let req = self.request(Method::PUT, path).json(body);
+        self.put_json_with_headers(path, body, &[]).await
+    }
+
+    pub async fn put_json_with_headers(
+        &self,
+        path: &str,
+        body: &Value,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<Value> {
+        let mut req = self.request(Method::PUT, path).json(body);
+        for &(name, value) in extra_headers {
+            req = req.header(name, value);
+        }
+        self.send_json(req).await
+    }
+
+    pub async fn patch_json(
+        &self,
+        path: &str,
+        body: &Value,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<Value> {
+        let mut req = self.request(Method::PATCH, path).json(body);
+        for &(name, value) in extra_headers {
+            req = req.header(name, value);
+        }
         self.send_json(req).await
     }
 
     pub async fn delete_json(&self, path: &str) -> Result<Value> {
         self.send_json(self.request(Method::DELETE, path)).await
+    }
+
+    /// Bounded long-poll over an SSE endpoint (e.g. `/api/v1/events`).
+    /// Never loops indefinitely: stops on `timeout` or when `max_events` are collected.
+    pub async fn get_sse_events(
+        &self,
+        path: &str,
+        timeout: Duration,
+        max_events: usize,
+    ) -> Result<Value> {
+        let url = format!("{}{}", self.base_url, path);
+        let mut req = self
+            .http
+            .request(Method::GET, url)
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .timeout(timeout + Duration::from_secs(2));
+        if let Some(secret) = &self.secret {
+            req = req.bearer_auth(secret);
+        }
+        let mut resp = req.send().await.context("honk SSE request failed")?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            let snippet = redact_sensitive_lines(&text);
+            let truncated: String = snippet.chars().take(600).collect();
+            bail!("honk API returned HTTP {}: {}", status.as_u16(), truncated);
+        }
+
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut buf = String::new();
+        let mut events = Vec::new();
+        let mut timed_out = false;
+
+        while events.len() < max_events {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                timed_out = true;
+                break;
+            }
+            match tokio::time::timeout(remaining, resp.chunk()).await {
+                Ok(Ok(Some(chunk))) => {
+                    buf.push_str(&String::from_utf8_lossy(&chunk));
+                    while let Some(pos) = buf.find("\n\n") {
+                        let block = buf[..pos].to_owned();
+                        buf.drain(..pos + 2);
+                        if let Some(frame) = parse_sse_frame(&block) {
+                            let data: Value = serde_json::from_str(&frame.data)
+                                .unwrap_or_else(|_| Value::String(frame.data));
+                            events.push(serde_json::json!({
+                                "id": frame.id,
+                                "event": frame.event,
+                                "data": data,
+                            }));
+                            if events.len() >= max_events {
+                                break;
+                            }
+                        }
+                    }
+                }
+                Ok(Ok(None)) => break,
+                Ok(Err(err)) => {
+                    if events.is_empty() {
+                        return Err(err).context("failed to read honk SSE chunk");
+                    }
+                    break;
+                }
+                Err(_) => {
+                    timed_out = true;
+                    break;
+                }
+            }
+        }
+
+        Ok(serde_json::json!({
+            "count": events.len(),
+            "timed_out": timed_out,
+            "timeout_secs": timeout.as_secs(),
+            "events": events,
+        }))
     }
 
     async fn send_json(&self, req: RequestBuilder) -> Result<Value> {

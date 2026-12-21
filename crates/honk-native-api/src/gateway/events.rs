@@ -67,6 +67,38 @@ pub(super) fn kind_names() -> [&'static str; KINDS.len()] {
     KINDS.map(Kind::name)
 }
 
+pub(in crate::gateway) fn events_filter(
+    kinds: Option<&[String]>,
+    flow_id: Option<String>,
+) -> Result<(Filter, super::settings::Demand), String> {
+    let kinds_mask = if let Some(list) = kinds {
+        let mut mask = 0u8;
+        for name in list {
+            let bit = Kind::parse(name.trim())
+                .ok_or_else(|| format!("unknown event kind '{name}'"))?
+                .bit();
+            mask |= bit;
+        }
+        if mask == 0 {
+            (1 << KINDS.len()) - 1
+        } else {
+            mask
+        }
+    } else {
+        (1 << KINDS.len()) - 1
+    };
+    let flow_demand = kinds_mask & (Kind::FlowUpdated.bit() | Kind::FlowGap.bit()) != 0
+        && (kinds.is_some() || flow_id.as_ref().is_some_and(|id| !id.trim().is_empty()));
+    Ok((
+        Filter::new(kinds_mask, flow_id),
+        if flow_demand {
+            super::settings::Demand::FLOWS
+        } else {
+            super::settings::Demand::NONE
+        },
+    ))
+}
+
 impl Kind {
     const fn name(self) -> &'static str {
         match self {
