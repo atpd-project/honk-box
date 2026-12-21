@@ -18,7 +18,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::debug;
 
-use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
+use crate::{InboundMeta, InboundRouter, TargetAddr};
 
 pub(crate) fn spawn_h3(
     tls: Option<&InboundTlsConfig>,
@@ -207,15 +207,14 @@ async fn serve_h3_connection(
                 return;
             }
 
-            let (client_io, bridge_io) = tokio::io::duplex(1024 * 1024);
-            let (mut b_read, mut b_write) = tokio::io::split(bridge_io);
+            let (mut out_read, mut out_write) = tokio::io::split(outbound);
             let (mut h3_send, mut h3_recv) = stream.split();
 
             let tx_task = tokio::spawn(async move {
                 let mut buf = bytes::BytesMut::with_capacity(128 * 1024);
                 loop {
                     buf.reserve(128 * 1024);
-                    match b_read.read_buf(&mut buf).await {
+                    match out_read.read_buf(&mut buf).await {
                         Ok(0) | Err(_) => {
                             let _ = h3_send.finish().await;
                             break;
@@ -230,20 +229,29 @@ async fn serve_h3_connection(
             });
             let rx_task = tokio::spawn(async move {
                 while let Ok(Some(mut chunk)) = h3_recv.recv_data().await {
-                    let bytes = chunk.copy_to_bytes(chunk.remaining());
-                    if b_write.write_all(&bytes).await.is_err() {
-                        break;
+                    while chunk.has_remaining() {
+                        let slice = chunk.chunk();
+                        if out_write.write_all(slice).await.is_err() {
+                            return;
+                        }
+                        let n = slice.len();
+                        chunk.advance(n);
                     }
                 }
-                let _ = b_write.shutdown().await;
+                let _ = out_write.shutdown().await;
             });
 
+            let tx_abort = tx_task.abort_handle();
+            let rx_abort = rx_task.abort_handle();
             tokio::select! {
-                _ = stream_shutdown.cancelled() => {}
-                _ = relay_bidirectional(client_io, outbound, &inbound_name) => {}
+                _ = stream_shutdown.cancelled() => {
+                    tx_abort.abort();
+                    rx_abort.abort();
+                }
+                _ = async {
+                    let _ = tokio::join!(tx_task, rx_task);
+                } => {}
             }
-            tx_task.abort();
-            rx_task.abort();
         });
     }
     Ok(())
