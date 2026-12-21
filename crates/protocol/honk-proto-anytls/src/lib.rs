@@ -23,7 +23,7 @@ pub use padding::{PaddingInstruction, PaddingScheme, PaddingState, write_padded}
 pub use writer::{
     DataPermit, FrameCommand, WRITER_BATCH_MAX_BYTES, WRITER_BATCH_MAX_FRAMES,
     WRITER_CONTROL_RESERVED, WRITER_DATA_BYTES_CAP, WRITER_IO_TIMEOUT, WRITER_QUEUE_CAP,
-    WriterQueue, data_frame, seal_data_frame, write_batch,
+    WriterQueue, data_frame, data_frames, seal_data_frame, write_batch,
 };
 
 pub const CMD_WASTE: u8 = 0;
