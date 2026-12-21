@@ -1085,6 +1085,7 @@ def run_singbox_client_against(
                         cport,
                     )
             except Exception as exc:
+                results[name] = {"failed": str(exc)}
                 print(f"[bench-singbox] WARN {tag}/{name} failed: {exc}", flush=True)
                 if server_log_path and os.path.exists(server_log_path):
                     with open(server_log_path) as f:
@@ -2279,6 +2280,12 @@ def main():
                     if not opp:
                         lines.append(
                             f"| `{b['name']}` | {rate_cell(b, 'single')} | N/A | N/A | {rate_cell(b, 'par4')} | N/A | N/A | {b['p50_ms']:.2f} / N/A ms |"
+                        )
+                        continue
+                    if opp.get("failed"):
+                        reason = str(opp["failed"]).replace("|", "/").replace("\n", " ")[:80]
+                        lines.append(
+                            f"| `{b['name']}` | {rate_cell(b, 'single')} | **FAIL** | {reason} | {rate_cell(b, 'par4')} | **FAIL** | — | {b['p50_ms']:.2f} / FAIL |"
                         )
                         continue
                     lines.append(
