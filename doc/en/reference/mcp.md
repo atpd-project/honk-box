@@ -1,0 +1,92 @@
+# MCP (Model Context Protocol) Reference
+
+`honk` exposes its control and diagnostic surface through the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) in two modes:
+
+1. **Embedded HTTP endpoint (`POST /mcp`)** — built directly into `honk-core` (`honk-native-api`), dispatching in-process with zero extra hops.
+2. **Stdio bridge (`honk-mcp`)** — standalone CLI binary that speaks MCP over stdio and proxies calls to one or more remote `honk-core` Native API endpoints over LAN or Tailscale.
+
+Both modes share the same canonical tool list (`honk_adapter::SHARED_MCP_TOOLS`, **44 tools**) and the same fail-closed read-only allowlist (`honk_adapter::is_read_only_mcp_tool`). Automated unit tests in both crates assert zero drift against that shared list.
+
+## Embedded vs. Stdio
+
+| Aspect | Embedded (`POST /mcp`) | Stdio bridge (`honk-mcp`) |
+| --- | --- | --- |
+| Transport | Streamable HTTP (`POST /mcp`) | JSON-RPC over stdin/stdout |
+| Target devices | Local `honk-core` instance | One or more remote profiles in `config.toml` |
+| Shared tools | All 44 tools in `SHARED_MCP_TOOLS` | All 44 tools in `SHARED_MCP_TOOLS` (with optional `device` parameter) |
+| Extra tools | None | `list_devices` (lists configured device names and URLs without secrets) |
+| Read-only gate | `services[type="mcp"].read_only: true` | `--read-only` CLI flag |
+| `watch_events` transport | In-process subscription on `observation.events` | Bounded chunked SSE over `GET /api/v1/events` |
+
+## Security & `read_only` Recommendation
+
+- **Start in `read_only` mode.** Enable `read_only: true` (embedded) or `--read-only` (stdio) when attaching AI assistants for troubleshooting, log inspection, routing traces, and diagnostics. Only disable `read_only` when you explicitly want the assistant to mutate modes, group selections, config sources, or runtime settings.
+- **Keep secrets out of config snippets.** Never embed bearer tokens directly in shared documentation or VCS. Pass secrets via environment variables or local non-committed config files.
+- **Redaction is always on.** `get_config(include_source=true)` and error snippets redact `auth_key`, secrets, and subscription tokens before returning text to the model.
+- **Restrict exposure to loopback or Tailscale.** Bind Native API to `127.0.0.1` or the host's Tailscale interface rather than `0.0.0.0`. Example Tailscale ACL policy restricting port `9080` to trusted operator devices:
+
+```json
+{
+  "acls": [
+    {
+      "action": "accept",
+      "src": ["tag:operator"],
+      "dst": ["tag:honk-node:9080"]
+    }
+  ]
+}
+```
+
+## Client Setup Examples
+
+### Stdio bridge (`honk-mcp`)
+
+```json
+{
+  "mcpServers": {
+    "honk": {
+      "command": "honk-mcp",
+      "args": ["--read-only"],
+      "env": {
+        "HONK_API_URL": "http://100.64.0.10:9080",
+        "HONK_API_SECRET": "<your-bearer-token>"
+      }
+    }
+  }
+}
+```
+
+### Embedded Streamable HTTP (`POST /mcp`)
+
+Enable the `mcp` service alongside Native API in `honk`'s JSON config:
+
+```json
+{
+  "services": [
+    {
+      "type": "mcp",
+      "read_only": true
+    }
+  ]
+}
+```
+
+Point an HTTP-capable MCP client at `http://<host>:9080/mcp` with header `Authorization: Bearer <your-bearer-token>`.
+
+## Tool Overview (44 Shared Tools + 1 Stdio-Only)
+
+### Read-Only Diagnostic Tools (27 shared + `list_devices`)
+
+- **Health & self-check**: `get_status`, `run_diagnostics` (one-shot `pass`/`warn`/`fail` check across runtime, datapath, groups, nodes, rules, DNS rules, Tailscale, and optional `probe_domain`), `get_datapath_diagnostics`, `get_memory`, `get_outbounds`, `get_tailscale_status`.
+- **Events & logs**: `watch_events` (bounded long-poll; `timeout_secs` 1–30 default 5, `max_events` 1–100 default 20; never streams indefinitely), `get_logs`, `get_dns_logs`.
+- **Routing & DNS inspection**: `trace_route`, `list_rules`, `list_dns_rules`, `query_dns`, `list_dns_cache`.
+- **Topology & traffic**: `list_groups`, `get_group`, `list_providers`, `list_nodes`, `get_node`, `list_connections`, `list_flows`, `get_flow`.
+- **Config & operations**: `get_config`, `validate_config`, `list_config_revisions`, `get_runtime_settings`, `get_operation`.
+- **Stdio-only**: `list_devices`.
+
+### Mutating Control Tools (17 shared; blocked when `read_only` is enabled)
+
+- **Runtime & traffic**: `set_mode`, `select_group_node`, `probe_delay`, `set_tailscale_exit_node`, `flush_dns_cache`, `close_connection`, `close_all_connections`, `patch_runtime_settings`, `suspend`, `resume`, `reauth_tailscale`.
+- **Configuration & providers**: `reload_config`, `update_config_source`, `patch_config_source`, `activate_config_revision`, `patch_group_config`, `refresh_provider`.
+
+See also [Native API & Clash API reference](./api.md) and [CLI reference](./cli.md).

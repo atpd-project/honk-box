@@ -1,0 +1,92 @@
+# MCP（Model Context Protocol）参考
+
+`honk` 通过两种方式对外提供 [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) 控制与诊断接口：
+
+1. **内置 HTTP 端点（`POST /mcp`）**：内置于 `honk-core`（`honk-native-api`），进程内直接分发，无额外网络跳转。
+2. **Stdio 桥接器（`honk-mcp`）**：独立命令行二进制，通过 stdio 对接 MCP 客户端，并经由局域网或 Tailscale 代理至一个或多个远端 `honk-core` Native API。
+
+两种模式共享同一份权威工具清单（`honk_adapter::SHARED_MCP_TOOLS`，共 **44 个工具**）和同一套 fail-closed 只读白名单（`honk_adapter::is_read_only_mcp_tool`）。两个 crate 内均包含单元测试，确保工具集零漂移。
+
+## 内置与 Stdio 差异
+
+| 维度 | 内置（`POST /mcp`） | Stdio 桥接（`honk-mcp`） |
+| --- | --- | --- |
+| 传输方式 | Streamable HTTP（`POST /mcp`） | stdin/stdout JSON-RPC |
+| 目标设备 | 当前 `honk-core` 进程 | `config.toml` 中配置的一个或多个设备 |
+| 共享工具 | `SHARED_MCP_TOOLS` 全部 44 个 | `SHARED_MCP_TOOLS` 全部 44 个（附加可选 `device` 参数） |
+| 独有工具 | 无 | `list_devices`（列出设备名与 URL，不返回密钥） |
+| 只读门禁 | `services[type="mcp"].read_only: true` | `--read-only` 启动参数 |
+| `watch_events` 实现 | 进程内订阅 `observation.events` | 基于 `GET /api/v1/events` 的有界分块 SSE |
+
+## 安全与 `read_only` 建议
+
+- **默认建议开启 `read_only`。** 将 AI 助手用于排障、日志分析、路由追踪和健康自检时，优先开启 `read_only: true`（内置）或 `--read-only`（stdio）。仅在确实需要助手修改模式、切换节点、更新配置或调整运行时参数时才关闭只读保护。
+- **避免明文密钥入库。** 不要将 Bearer Token 直接写入共享配置或版本库，建议通过环境变量或本地未提交的配置文件注入。
+- **默认脱敏。** `get_config(include_source=true)` 及错误片段会自动脱敏 `auth_key`、密钥与订阅链接中的敏感参数。
+- **仅暴露给回环地址或 Tailscale。** 建议将 Native API 绑定到 `127.0.0.1` 或 Tailscale 网卡，不要直接暴露至公网。以下 Tailscale ACL 示例仅允许受信任的运维设备访问 `9080` 端口：
+
+```json
+{
+  "acls": [
+    {
+      "action": "accept",
+      "src": ["tag:operator"],
+      "dst": ["tag:honk-node:9080"]
+    }
+  ]
+}
+```
+
+## 客户端配置示例
+
+### Stdio 桥接（`honk-mcp`）
+
+```json
+{
+  "mcpServers": {
+    "honk": {
+      "command": "honk-mcp",
+      "args": ["--read-only"],
+      "env": {
+        "HONK_API_URL": "http://100.64.0.10:9080",
+        "HONK_API_SECRET": "<your-bearer-token>"
+      }
+    }
+  }
+}
+```
+
+### 内置 Streamable HTTP（`POST /mcp`）
+
+在 `honk` 的 JSON 配置中启用 `mcp` 服务：
+
+```json
+{
+  "services": [
+    {
+      "type": "mcp",
+      "read_only": true
+    }
+  ]
+}
+```
+
+支持 HTTP MCP 的客户端可直接连接 `http://<host>:9080/mcp`，并携带请求头 `Authorization: Bearer <your-bearer-token>`。
+
+## 工具总览（44 个共享 + 1 个 stdio 独有）
+
+### 只读诊断工具（27 个共享 + `list_devices`）
+
+- **健康与自检**：`get_status`、`run_diagnostics`（一次性 `pass`/`warn`/`fail` 自检，覆盖 runtime、datapath、groups、nodes、rules、dns_rules、tailscale 及可选 `probe_domain`）、`get_datapath_diagnostics`、`get_memory`、`get_outbounds`、`get_tailscale_status`。
+- **事件与日志**：`watch_events`（有界长轮询，`timeout_secs` 1–30 默认 5，`max_events` 1–100 默认 20，绝不无限流式挂起）、`get_logs`、`get_dns_logs`。
+- **路由与 DNS 解释**：`trace_route`、`list_rules`、`list_dns_rules`、`query_dns`、`list_dns_cache`。
+- **拓扑与流量**：`list_groups`、`get_group`、`list_providers`、`list_nodes`、`get_node`、`list_connections`、`list_flows`、`get_flow`。
+- **配置与异步操作**：`get_config`、`validate_config`、`list_config_revisions`、`get_runtime_settings`、`get_operation`。
+- **stdio 独有**：`list_devices`。
+
+### 变更控制工具（17 个共享；开启 `read_only` 时全部拦截）
+
+- **运行时与连接**：`set_mode`、`select_group_node`、`probe_delay`、`set_tailscale_exit_node`、`flush_dns_cache`、`close_connection`、`close_all_connections`、`patch_runtime_settings`、`suspend`、`resume`、`reauth_tailscale`。
+- **配置与订阅源**：`reload_config`、`update_config_source`、`patch_config_source`、`activate_config_revision`、`patch_group_config`、`refresh_provider`。
+
+另见 [Native API 与 Clash API 参考](./api.md) 和 [CLI 参考](./cli.md)。
