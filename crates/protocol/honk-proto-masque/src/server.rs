@@ -450,6 +450,11 @@ impl MasqueServerPool {
     }
 }
 
+/// Extract the destination IP address from a well-formed IPv4/IPv6 packet.
+pub fn packet_dst(packet: &[u8]) -> Option<IpAddr> {
+    inspect_ip_packet(packet).map(|info| info.dst)
+}
+
 fn alloc_from_prefix(
     prefix: IpPrefix,
     cursor: &mut u128,

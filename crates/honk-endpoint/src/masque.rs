@@ -1,6 +1,7 @@
 //! MASQUE (RFC 9484 `CONNECT-IP`) HTTP/3 server endpoint.
 
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -8,7 +9,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use honk_adapter::{InboundRouter, PacketTransport};
 use honk_config::endpoint::{EndpointType, MasqueEndpointConfig};
-use honk_proto_masque::server::MasqueServerPool;
+use honk_proto_masque::server::{MasqueServerPool, packet_dst};
 use honk_transport::ProxyStream;
 use honk_transport::h3_wire::{
     h3_headers_frame, qpack_decode_field_section, qpack_encode_response_fields, read_varint_stream,
@@ -18,6 +19,7 @@ use honk_transport::quic::boring::BoringQuicServerConfig;
 use honk_transport::quic::congestion_factory;
 use parking_lot::Mutex;
 use quinn::{Endpoint as QuicEndpoint, ServerConfig, TransportConfig};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::info;
 
@@ -31,6 +33,48 @@ const H3_FRAME_SETTINGS: u64 = 0x04;
 const H3_SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = 0x08;
 const H3_SETTINGS_H3_DATAGRAM: u64 = 0x33;
 const CAPSULE_DATAGRAM: u64 = 0x00;
+const PEER_TX_QUEUE: usize = 256;
+
+type PeerTable = Arc<Mutex<HashMap<IpAddr, mpsc::Sender<Vec<u8>>>>>;
+
+struct PeerGuard {
+    peers: PeerTable,
+    ips: Vec<IpAddr>,
+}
+
+impl Drop for PeerGuard {
+    fn drop(&mut self) {
+        let mut table = self.peers.lock();
+        for ip in &self.ips {
+            table.remove(ip);
+        }
+    }
+}
+
+async fn send_l3_packet(
+    conn: &quinn::Connection,
+    send: &mut quinn::SendStream,
+    dgram_prefix: &[u8],
+    l3_out: &[u8],
+) -> bool {
+    let mut dgram = Vec::with_capacity(dgram_prefix.len() + l3_out.len());
+    dgram.extend_from_slice(dgram_prefix);
+    dgram.extend_from_slice(l3_out);
+    if conn.max_datagram_size().is_some_and(|m| dgram.len() <= m) {
+        conn.send_datagram(Bytes::from(dgram)).is_ok()
+    } else {
+        let mut cap = Vec::with_capacity(16 + l3_out.len());
+        write_varint(&mut cap, CAPSULE_DATAGRAM);
+        write_varint(&mut cap, (1 + l3_out.len()) as u64);
+        cap.push(0x00);
+        cap.extend_from_slice(l3_out);
+        let mut frame = Vec::with_capacity(8 + cap.len());
+        write_varint(&mut frame, H3_FRAME_DATA);
+        write_varint(&mut frame, cap.len() as u64);
+        frame.extend_from_slice(&cap);
+        send.write_all(&frame).await.is_ok()
+    }
+}
 
 pub struct MasqueEndpoint {
     cfg: MasqueEndpointConfig,
@@ -99,6 +143,7 @@ impl Endpoint for MasqueEndpoint {
 
                 let pool =
                     Arc::new(MasqueServerPool::from_config(&self.cfg).map_err(anyhow::Error::msg)?);
+                let peers: PeerTable = Arc::new(Mutex::new(HashMap::new()));
                 let endpoint = QuicEndpoint::server(server_cfg, listen)?;
                 let cfg = Arc::new(self.cfg.clone());
                 info!(
@@ -112,10 +157,11 @@ impl Endpoint for MasqueEndpoint {
                     while let Some(incoming) = endpoint.accept().await {
                         let cfg = Arc::clone(&cfg);
                         let pool = Arc::clone(&pool);
+                        let peers = Arc::clone(&peers);
                         let router = Arc::clone(&router);
                         tokio::spawn(async move {
                             if let Ok(conn) = incoming.await {
-                                handle_masque_conn(conn, cfg, pool, router).await;
+                                handle_masque_conn(conn, cfg, pool, peers, router).await;
                             }
                         });
                     }
@@ -186,6 +232,7 @@ async fn handle_masque_conn(
     conn: quinn::Connection,
     cfg: Arc<MasqueEndpointConfig>,
     pool: Arc<MasqueServerPool>,
+    peers: PeerTable,
     router: Arc<dyn InboundRouter>,
 ) {
     let _control = match conn.open_uni().await {
@@ -285,6 +332,19 @@ async fn handle_masque_conn(
                 routes_frame.extend_from_slice(&routes_capsule);
                 let _ = send.write_all(&routes_frame).await;
 
+                let (peer_tx, mut peer_rx) = mpsc::channel::<Vec<u8>>(PEER_TX_QUEUE);
+                let _peer_guard = lease.as_ref().map(|lease| {
+                    let ips: Vec<IpAddr> = lease.addresses().iter().map(|&(ip, _)| ip).collect();
+                    let mut table = peers.lock();
+                    for &ip in &ips {
+                        table.insert(ip, peer_tx.clone());
+                    }
+                    PeerGuard {
+                        peers: Arc::clone(&peers),
+                        ips,
+                    }
+                });
+
                 let mut bridge = L3Bridge::spawn(
                     cfg.effective_mtu(),
                     cfg.tag.clone(),
@@ -304,31 +364,28 @@ async fn handle_masque_conn(
                                 && ctx == 0
                                 && pool.allows_packet(ip_pkt)
                             {
-                                bridge.netstack.deliver_inbound(ip_pkt);
+                                let peer_dst = packet_dst(ip_pkt).and_then(|dst| {
+                                    let table = peers.lock();
+                                    table.get(&dst).cloned()
+                                });
+                                if let Some(tx) = peer_dst {
+                                    // Bounded try_send drops excess packets rather than blocking or OOMing.
+                                    let _ = tx.try_send(ip_pkt.to_vec());
+                                } else {
+                                    bridge.netstack.deliver_inbound(ip_pkt);
+                                }
+                            }
+                        }
+                        maybe_peer = peer_rx.recv() => {
+                            let Some(l3_out) = maybe_peer else { break };
+                            if !send_l3_packet(&conn, &mut send, &dgram_prefix, &l3_out).await {
+                                break;
                             }
                         }
                         maybe_out = bridge.out_rx.recv() => {
                             let Some(l3_out) = maybe_out else { break };
-                            let mut dgram = Vec::with_capacity(dgram_prefix.len() + l3_out.len());
-                            dgram.extend_from_slice(&dgram_prefix);
-                            dgram.extend_from_slice(&l3_out);
-                            if conn.max_datagram_size().is_some_and(|m| dgram.len() <= m) {
-                                if conn.send_datagram(Bytes::from(dgram)).is_err() {
-                                    break;
-                                }
-                            } else {
-                                let mut cap = Vec::with_capacity(16 + l3_out.len());
-                                write_varint(&mut cap, CAPSULE_DATAGRAM);
-                                write_varint(&mut cap, (1 + l3_out.len()) as u64);
-                                cap.push(0x00);
-                                cap.extend_from_slice(&l3_out);
-                                let mut frame = Vec::with_capacity(8 + cap.len());
-                                write_varint(&mut frame, H3_FRAME_DATA);
-                                write_varint(&mut frame, cap.len() as u64);
-                                frame.extend_from_slice(&cap);
-                                if send.write_all(&frame).await.is_err() {
-                                    break;
-                                }
+                            if !send_l3_packet(&conn, &mut send, &dgram_prefix, &l3_out).await {
+                                break;
                             }
                         }
                     }
