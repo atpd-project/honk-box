@@ -232,6 +232,10 @@ impl WriterQueue {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.queue.lock().is_empty()
+    }
+
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
