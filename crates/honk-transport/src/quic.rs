@@ -30,7 +30,7 @@ pub use endpoint::{
     MAX_QUIC_GSO_SEGMENTS, OwnedTaskRuntime, clamp_quic_payload_size, client_endpoint,
     client_endpoint_for_peer, client_endpoint_with_dialer, client_endpoint_with_mtu,
     client_endpoint_with_owner_and_tasks, endpoint_config_with_mtu, marked_udp_socket,
-    quic_gso_enabled,
+    quic_gso_enabled, server_endpoint, server_endpoint_with,
 };
 #[cfg(windows)]
 pub use endpoint::{client_endpoint_with_runtime, on_quic_thread, quic_thread};

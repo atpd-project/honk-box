@@ -13,8 +13,7 @@ use bytes::{Buf, Bytes};
 use honk_config::inbound::InboundTlsConfig;
 use honk_proto_trusttunnel::{ConnectTarget, parse_connect_authority, verify_request_auth};
 use http::{Method, Response, StatusCode};
-use quinn::{Endpoint, EndpointConfig, ServerConfig, TransportConfig};
-use socket2::{Domain, Protocol, Socket, Type};
+use quinn::{ServerConfig, TransportConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::debug;
 
@@ -59,28 +58,7 @@ pub(crate) fn spawn_h3(
     let mut server_cfg = ServerConfig::with_crypto(Arc::new(crypto));
     server_cfg.transport_config(Arc::clone(&transport));
 
-    let build_endpoint = |runtime: Arc<dyn quinn::Runtime>| -> std::io::Result<Endpoint> {
-        let domain = if listen.is_ipv6() {
-            Domain::IPV6
-        } else {
-            Domain::IPV4
-        };
-        let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
-        let _ = sock.set_recv_buffer_size(4 * 1024 * 1024);
-        let _ = sock.set_send_buffer_size(8 * 1024 * 1024);
-        sock.set_nonblocking(true)?;
-        sock.bind(&listen.into())?;
-        Endpoint::new(
-            EndpointConfig::default(),
-            Some(server_cfg),
-            sock.into(),
-            runtime,
-        )
-    };
-    #[cfg(windows)]
-    let endpoint = honk_transport::quic::on_quic_thread(build_endpoint)?;
-    #[cfg(not(windows))]
-    let endpoint = build_endpoint(Arc::new(quinn::TokioRuntime))?;
+    let endpoint = honk_transport::quic::server_endpoint(listen, server_cfg, false)?;
 
     Ok(tokio::spawn(async move {
         loop {

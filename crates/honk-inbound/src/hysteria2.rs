@@ -16,7 +16,6 @@ use honk_outbound::proxy::hysteria2::codec::{
     read_varint_stream, skip_bytes, write_varint,
 };
 use quinn::{Endpoint, EndpointConfig, ServerConfig, TransportConfig};
-use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, watch};
@@ -115,40 +114,26 @@ pub async fn spawn(
     let mut server_cfg = ServerConfig::with_crypto(Arc::new(crypto));
     server_cfg.transport_config(Arc::new(transport));
 
-    let build_endpoint = |runtime: Arc<dyn quinn::Runtime>| -> std::io::Result<Endpoint> {
-        let domain = if listen.is_ipv6() {
-            Domain::IPV6
-        } else {
-            Domain::IPV4
-        };
-        let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
-        let _ = sock.set_recv_buffer_size(4 * 1024 * 1024);
-        let _ = sock.set_send_buffer_size(8 * 1024 * 1024);
-        sock.set_nonblocking(true)?;
-        sock.bind(&listen.into())?;
-        let std_udp: std::net::UdpSocket = sock.into();
-        if let Some(mode) = obfs_mode {
-            let tokio_udp = tokio::net::UdpSocket::from_std(std_udp)?;
-            let wrapped = Hy2UdpSocket::wrap_bound_with_obfs(tokio_udp, Some(mode), 1452)?;
-            Endpoint::new_with_abstract_socket(
-                EndpointConfig::default(),
-                Some(server_cfg),
-                wrapped,
-                runtime,
-            )
-        } else {
-            Endpoint::new(
-                EndpointConfig::default(),
-                Some(server_cfg),
-                std_udp,
-                runtime,
-            )
-        }
-    };
-    #[cfg(windows)]
-    let endpoint = honk_transport::quic::on_quic_thread(build_endpoint)?;
-    #[cfg(not(windows))]
-    let endpoint = build_endpoint(Arc::new(quinn::TokioRuntime))?;
+    let endpoint =
+        honk_transport::quic::server_endpoint_with(listen, false, |std_udp, runtime| {
+            if let Some(mode) = obfs_mode {
+                let tokio_udp = tokio::net::UdpSocket::from_std(std_udp)?;
+                let wrapped = Hy2UdpSocket::wrap_bound_with_obfs(tokio_udp, Some(mode), 1452)?;
+                Endpoint::new_with_abstract_socket(
+                    EndpointConfig::default(),
+                    Some(server_cfg),
+                    wrapped,
+                    runtime,
+                )
+            } else {
+                Endpoint::new(
+                    EndpointConfig::default(),
+                    Some(server_cfg),
+                    std_udp,
+                    runtime,
+                )
+            }
+        })?;
     let name = cfg.tag.clone();
     Ok(tokio::spawn(async move {
         while let Some(incoming) = endpoint.accept().await {

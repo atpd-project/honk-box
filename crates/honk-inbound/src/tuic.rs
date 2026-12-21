@@ -9,8 +9,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use honk_adapter::{PacketTransport, constant_time_eq};
 use honk_config::inbound::TuicInboundConfig;
-use quinn::{Endpoint, EndpointConfig, ServerConfig, TransportConfig};
-use socket2::{Domain, Protocol, Socket, Type};
+use quinn::{ServerConfig, TransportConfig};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Mutex, Notify, RwLock};
 use tokio::task::JoinHandle;
@@ -254,32 +253,7 @@ pub async fn spawn(
     let mut server_cfg = ServerConfig::with_crypto(Arc::new(crypto));
     server_cfg.transport_config(Arc::new(transport));
 
-    let build_endpoint = |runtime: Arc<dyn quinn::Runtime>| -> std::io::Result<Endpoint> {
-        let domain = if listen.is_ipv6() {
-            Domain::IPV6
-        } else {
-            Domain::IPV4
-        };
-        let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
-        if listen.is_ipv6() {
-            let _ = sock.set_only_v6(false);
-        }
-        let _ = sock.set_recv_buffer_size(4 * 1024 * 1024);
-        let _ = sock.set_send_buffer_size(8 * 1024 * 1024);
-        sock.set_nonblocking(true)?;
-        sock.bind(&listen.into())?;
-        let std_udp: std::net::UdpSocket = sock.into();
-        Endpoint::new(
-            EndpointConfig::default(),
-            Some(server_cfg),
-            std_udp,
-            runtime,
-        )
-    };
-    #[cfg(windows)]
-    let endpoint = honk_transport::quic::on_quic_thread(build_endpoint)?;
-    #[cfg(not(windows))]
-    let endpoint = build_endpoint(Arc::new(quinn::TokioRuntime))?;
+    let endpoint = honk_transport::quic::server_endpoint(listen, server_cfg, true)?;
 
     let name = cfg.tag.clone();
     Ok(tokio::spawn(async move {
@@ -866,7 +840,7 @@ mod tests {
         .expect("boring quic client config");
         let client_cfg = quinn::ClientConfig::new(Arc::new(crypto));
         let mut endpoint =
-            Endpoint::client("127.0.0.1:0".parse().unwrap()).expect("client endpoint");
+            quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).expect("client endpoint");
         endpoint.set_default_client_config(client_cfg);
 
         let conn = endpoint

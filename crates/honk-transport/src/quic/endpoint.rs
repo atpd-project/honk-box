@@ -204,6 +204,53 @@ pub fn client_endpoint_with_runtime(
     client_endpoint_with_mtu_and_owner(ipv6, max_udp_payload_size, (), Some(runtime))
 }
 
+/// Bind a QUIC server UDP socket with consistent receive/send buffers and
+/// run the resulting endpoint on [`quic_thread`] on Windows so all inbound
+/// QUIC listeners share the same lock-free reactor discipline as outbounds.
+pub fn server_endpoint_with(
+    listen: std::net::SocketAddr,
+    dual_stack: bool,
+    build: impl FnOnce(std::net::UdpSocket, Arc<dyn quinn::Runtime>) -> io::Result<Endpoint>,
+) -> io::Result<Endpoint> {
+    let run = |runtime: Arc<dyn quinn::Runtime>| -> io::Result<Endpoint> {
+        let domain = if listen.is_ipv6() {
+            socket2::Domain::IPV6
+        } else {
+            socket2::Domain::IPV4
+        };
+        let sock =
+            socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+        if dual_stack && listen.is_ipv6() {
+            let _ = sock.set_only_v6(false);
+        }
+        let _ = sock.set_recv_buffer_size(4 * 1024 * 1024);
+        let _ = sock.set_send_buffer_size(8 * 1024 * 1024);
+        sock.set_nonblocking(true)?;
+        sock.bind(&listen.into())?;
+        build(sock.into(), runtime)
+    };
+    #[cfg(windows)]
+    return on_quic_thread(run);
+    #[cfg(not(windows))]
+    run(Arc::new(quinn::TokioRuntime))
+}
+
+/// Standard QUIC server endpoint bound with [`server_endpoint_with`].
+pub fn server_endpoint(
+    listen: std::net::SocketAddr,
+    server_cfg: quinn::ServerConfig,
+    dual_stack: bool,
+) -> io::Result<Endpoint> {
+    server_endpoint_with(listen, dual_stack, |std_udp, runtime| {
+        Endpoint::new(
+            quinn::EndpointConfig::default(),
+            Some(server_cfg),
+            std_udp,
+            runtime,
+        )
+    })
+}
+
 /// Enters [`quic_thread`] so tasks, timers and sockets quinn creates land on it.
 #[cfg(windows)]
 #[derive(Debug)]
