@@ -20,6 +20,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Notify, mpsc};
 use tracing::debug;
 
+pub mod server;
 #[cfg(test)]
 mod tests;
 mod transport;

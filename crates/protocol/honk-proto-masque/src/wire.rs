@@ -244,6 +244,14 @@ pub(super) fn decode_h3_datagram(frame: &[u8]) -> Option<(u64, u64, &[u8])> {
 }
 
 pub(super) fn encode_address_request(items: &[AssignedAddress]) -> Vec<u8> {
+    encode_address_capsule(CAPSULE_ADDRESS_REQUEST, items)
+}
+
+pub(super) fn encode_address_assign(items: &[AssignedAddress]) -> Vec<u8> {
+    encode_address_capsule(CAPSULE_ADDRESS_ASSIGN, items)
+}
+
+fn encode_address_capsule(capsule_type: u64, items: &[AssignedAddress]) -> Vec<u8> {
     let mut payload = Vec::with_capacity(items.len() * 20);
     for item in items {
         write_varint(&mut payload, item.request_id);
@@ -260,7 +268,7 @@ pub(super) fn encode_address_request(items: &[AssignedAddress]) -> Vec<u8> {
             }
         }
     }
-    encode_capsule(CAPSULE_ADDRESS_REQUEST, &payload)
+    encode_capsule(capsule_type, &payload)
 }
 
 pub(super) fn encode_route_advertisement(ranges: &[AddressRange]) -> Vec<u8> {
