@@ -343,6 +343,7 @@ impl<D: Device> Driver<D> {
             busy |= self.blocked_frame.is_none()
                 && self.tcp.has_blocked()
                 && self.pool.free_count() > 0;
+            busy |= self.tcp.has_dirty();
         }
         let now = self.tcp.now();
         self.fragments.expire(now);
@@ -366,7 +367,7 @@ impl<D: Device> Driver<D> {
         );
         self.retire_rx();
         // Nothing else wakes a source `drain` found no room for once the writes above free it.
-        busy |= replies_left || self.replies.servable();
+        busy |= replies_left || self.replies.servable() || self.tcp.has_dirty();
         self.drained = !busy;
         if busy {
             cx.waker().wake_by_ref();

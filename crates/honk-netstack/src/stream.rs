@@ -26,12 +26,17 @@ pub(crate) struct ConnId {
 #[derive(Default)]
 pub(crate) struct Notifier {
     dirty: Mutex<Vec<ConnId>>,
+    pending: AtomicBool,
     waker: AtomicWaker,
 }
 
 impl Notifier {
     pub fn push(&self, id: ConnId) {
-        lock(&self.dirty).push(id);
+        {
+            let mut dirty = lock(&self.dirty);
+            dirty.push(id);
+            self.pending.store(true, Ordering::Release);
+        }
         self.waker.wake();
     }
 
@@ -42,6 +47,11 @@ impl Notifier {
     pub fn take(&self, out: &mut Vec<ConnId>) {
         let mut dirty = lock(&self.dirty);
         std::mem::swap(&mut *dirty, out);
+        self.pending.store(false, Ordering::Release);
+    }
+
+    pub fn has_pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
     }
 }
 

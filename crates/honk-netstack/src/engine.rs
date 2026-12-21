@@ -751,6 +751,10 @@ impl TcpStack {
         !self.blocked.is_empty()
     }
 
+    pub fn has_dirty(&self) -> bool {
+        !self.dirty.is_empty() || self.notifier.has_pending()
+    }
+
     /// Closes every connection and resets its peer unless it is in TIME_WAIT; their streams
     /// fail with `ConnectionReset`.
     pub fn shutdown(&mut self, egress: &mut dyn Egress) {
