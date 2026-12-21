@@ -2,7 +2,7 @@
 //!
 //! 1. Reads the initial TLS ClientHello record from the accepted TCP stream.
 //! 2. Parses SNI, `client_random`, `session_id`, and X25519 `key_share`.
-//! 3. Authenticates the REALITY client using X25519 + HKDF-SHA256("REALITY") + AES-128-GCM.
+//! 3. Authenticates the REALITY client using X25519 + HKDF-SHA256("REALITY") + AES-256-GCM.
 //! 4. On authentication failure (active probe / browser), splices the raw ClientHello
 //!    and bidirectional TCP traffic transparently to `reality_dest`.
 //! 5. On authentication success, synthesizes a minimal Ed25519 X.509 v3 certificate
@@ -111,6 +111,12 @@ pub(crate) async fn accept(
     let record_len = u16::from_be_bytes([record_hdr[3], record_hdr[4]]) as usize;
     if record_hdr[0] != TLS_RECORD_HANDSHAKE || record_len == 0 || record_len > MAX_CLIENT_HELLO_LEN
     {
+        tracing::debug!(
+            record_type = record_hdr[0],
+            record_len,
+            dest = %cfg.dest,
+            "REALITY fallback: invalid ClientHello TLS record header"
+        );
         let mut raw = Vec::with_capacity(5);
         raw.extend_from_slice(&record_hdr);
         fallback_splice(stream, &raw, &cfg.dest).await?;
@@ -340,15 +346,25 @@ fn is_all_zero_secret(secret: &[u8]) -> bool {
 }
 
 fn authenticate_client_hello(hs: &[u8], cfg: &RealityServerConfig) -> Option<[u8; 32]> {
-    let parsed = parse_client_hello(hs)?;
+    let Some(parsed) = parse_client_hello(hs) else {
+        tracing::debug!(
+            len = hs.len(),
+            "REALITY auth rejected: failed to parse ClientHello"
+        );
+        return None;
+    };
 
     if !cfg.server_names.is_empty() {
-        let sni = parsed.sni?;
+        let Some(sni) = parsed.sni else {
+            tracing::debug!("REALITY auth rejected: missing SNI");
+            return None;
+        };
         if !cfg
             .server_names
             .iter()
             .any(|allowed| allowed.eq_ignore_ascii_case(sni))
         {
+            tracing::debug!(sni, "REALITY auth rejected: SNI not allowed");
             return None;
         }
     }
@@ -390,7 +406,10 @@ fn authenticate_client_hello(hs: &[u8], cfg: &RealityServerConfig) -> Option<[u8
     let nonce = &parsed.random[20..32];
 
     let aead = AeadCtx::new_default_tag(&AeadAlgorithm::aes_256_gcm(), &auth_key).ok()?;
-    aead.open_in_place(nonce, &mut plain, tag, &aad).ok()?;
+    if aead.open_in_place(nonce, &mut plain, tag, &aad).is_err() {
+        tracing::debug!("REALITY auth rejected: AEAD open failed");
+        return None;
+    }
 
     // Plaintext layout: [ver_x, ver_y, ver_z, 0, timestamp_u32_be(4..8), short_id(8..16)]
     let client_ts = u32::from_be_bytes(plain[4..8].try_into().ok()?) as i64;
@@ -398,12 +417,19 @@ fn authenticate_client_hello(hs: &[u8], cfg: &RealityServerConfig) -> Option<[u8
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    if (now_ts - client_ts).abs() > cfg.max_time_diff_secs {
+    let time_diff = (now_ts - client_ts).abs();
+    if time_diff > cfg.max_time_diff_secs {
+        tracing::debug!(
+            time_diff,
+            max_time_diff_secs = cfg.max_time_diff_secs,
+            "REALITY auth rejected: timestamp outside window"
+        );
         return None;
     }
 
     let short_id = &plain[8..16];
     if !cfg.short_ids.iter().any(|allowed| allowed == short_id) {
+        tracing::debug!("REALITY auth rejected: short_id mismatch");
         return None;
     }
 
