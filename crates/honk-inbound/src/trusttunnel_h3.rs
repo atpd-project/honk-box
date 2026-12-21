@@ -44,9 +44,9 @@ pub(crate) fn spawn_h3(
     let mut mtud = quinn::MtuDiscoveryConfig::default();
     mtud.upper_bound(1452);
     transport.mtu_discovery_config(Some(mtud));
-    transport.stream_receive_window((16 * 1024 * 1024u32).into());
-    transport.receive_window((32 * 1024 * 1024u32).into());
-    transport.send_window(32 * 1024 * 1024);
+    transport.stream_receive_window((8 * 1024 * 1024u32).into());
+    transport.receive_window((16 * 1024 * 1024u32).into());
+    transport.send_window(16 * 1024 * 1024);
     transport.max_concurrent_bidi_streams(256u32.into());
     transport.max_concurrent_uni_streams(256u32.into());
     transport.datagram_receive_buffer_size(Some(1024 * 1024));

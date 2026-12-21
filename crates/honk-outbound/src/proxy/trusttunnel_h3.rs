@@ -90,8 +90,8 @@ async fn open_h3_session(
             .map(|c| honk_transport::quic::congestion_factory(Some(c))),
         keep_alive: Some(Duration::from_secs(10)),
         initial_rtt: Some(Duration::from_millis(20)),
-        stream_receive_window: Some(16 * 1024 * 1024),
-        conn_receive_window: Some(32 * 1024 * 1024),
+        stream_receive_window: Some(8 * 1024 * 1024),
+        conn_receive_window: Some(16 * 1024 * 1024),
         ..Default::default()
     };
     let mut quic_node = node.clone();
