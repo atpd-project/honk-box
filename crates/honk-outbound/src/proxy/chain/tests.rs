@@ -1996,6 +1996,22 @@ async fn detour_leaf_dials_upstream_before_exit_for_tcp_and_udp() {
     assert_eq!(calls[0].hop, "front/runtime");
     assert_eq!(calls[1].hop, "land/over");
 
+    let _stream = registry
+        .dial_runtime(
+            Arc::clone(&generation),
+            land.id,
+            target(),
+            Some("example.com"),
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+
+    let calls: Vec<Call> = shared_calls.lock().unwrap().drain(..).collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].hop, "front/runtime");
+    assert_eq!(calls[1].hop, "land/over");
+
     let _udp = registry
         .dial_udp_transport_runtime(
             Arc::clone(&generation),

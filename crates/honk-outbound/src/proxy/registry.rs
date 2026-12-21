@@ -463,6 +463,11 @@ impl ProxyRegistry {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
+        if let Some(route) = Self::detour_route(&generation, node_id) {
+            return self
+                .dial_route(generation, &route, target, target_domain, connect_timeout)
+                .await;
+        }
         self.dial_generation(generation, node_id, |runtime, entry| {
             let tcp = Arc::clone(&entry.tcp);
             Ok(async move {
@@ -484,11 +489,6 @@ impl ProxyRegistry {
     ) -> anyhow::Result<ProxyStream> {
         match dial {
             DialRef::Node(node_id) => {
-                if let Some(route) = Self::detour_route(&generation, node_id) {
-                    return self
-                        .dial_route(generation, &route, target, target_domain, connect_timeout)
-                        .await;
-                }
                 self.dial_runtime(generation, node_id, target, target_domain, connect_timeout)
                     .await
             }
