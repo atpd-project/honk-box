@@ -64,7 +64,7 @@ webpki-root-certs.workspace = true
 [dev-dependencies]
 honk-dns = { workspace = true, features = ["test_support"] }
 honk-router = { workspace = true, features = ["test_support"] }
-tokio = { workspace = true, features = ["test_util"] }
+tokio = { workspace = true, features = ["test-util"] }
 reqwest.workspace = true
 tempfile.workspace = true
 

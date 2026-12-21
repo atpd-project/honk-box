@@ -23,7 +23,7 @@ tracing.workspace = true
 [dev-dependencies]
 honk-transport = { workspace = true, features = ["test_util"] }
 rcgen.workspace = true
-tokio = { workspace = true, features = ["test_util"] }
+tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
 
 [lints]

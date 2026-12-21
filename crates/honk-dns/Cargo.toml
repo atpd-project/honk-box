@@ -60,7 +60,7 @@ nix.workspace = true
 
 [dev-dependencies]
 honk-router = { workspace = true, features = ["test_support"] }
-tokio = { workspace = true, features = ["test_util"] }
+tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 rcgen.workspace = true
 tokio-rustls.workspace = true

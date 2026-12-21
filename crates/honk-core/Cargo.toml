@@ -101,7 +101,7 @@ honk-dns = { workspace = true, features = ["test_support"] }
 honk-provider = { workspace = true, features = ["test_support"] }
 honk-router = { workspace = true, features = ["test_support"] }
 # Test utilities
-tokio = { workspace = true, features = ["test_util"] }
+tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 
 [target.'cfg(not(unix))'.dev-dependencies]
