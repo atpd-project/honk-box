@@ -145,7 +145,8 @@ async fn serve_framed_mux<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (mut rd, mut wr) = tokio::io::split(stream);
+    let (rd, mut wr) = tokio::io::split(stream);
+    let mut rd = tokio::io::BufReader::with_capacity(64 * 1024, rd);
     let (tx_cmd, mut rx_cmd) = mpsc::channel::<FrameTxCmd>(FRAMED_MUX_TX_CAPACITY);
     let streams: Arc<Mutex<HashMap<u32, mpsc::Sender<io::Result<Bytes>>>>> =
         Arc::new(Mutex::new(HashMap::new()));

@@ -228,7 +228,8 @@ where
     }
     debug!(inbound = inbound_name, user = %user_name, %peer, "anytls session authenticated");
 
-    let (mut read_half, mut write_half) = tokio::io::split(stream);
+    let (read_half, mut write_half) = tokio::io::split(stream);
+    let mut read_half = tokio::io::BufReader::with_capacity(256 * 1024, read_half);
     let (writer_tx, mut writer_rx) = mpsc::channel::<OutboundFrame>(WRITER_QUEUE_CAP);
 
     let writer_task = tokio::spawn(async move {
