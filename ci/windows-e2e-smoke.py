@@ -594,9 +594,9 @@ def build_honk_client_protocols(server_host: str, base_port: int) -> list[tuple[
         ("http", 29013, f"http://{server_host}:{base_port + 1}#win-http"),
         ("socks", 29014, f"socks5://{server_host}:{base_port + 1}#win-socks"),
         (
-            "trusttunnel",
+            "trusttunnel-h2",
             29015,
-            f"trusttunnel://alice:{TROJAN_PASS}@{server_host}:{base_port + 15}#win-trusttunnel",
+            f"trusttunnel://alice:{TROJAN_PASS}@{server_host}:{base_port + 15}#win-trusttunnel-h2",
         ),
         (
             "trusttunnel-h3",
@@ -919,7 +919,7 @@ def win_node_for_protocol(name: str, host: str = "127.0.0.1", base: int = 28000)
         return {"tag": "target_node", "type": "http", "server": host, "server_port": base + 1}
     if name == "socks":
         return {"tag": "target_node", "type": "socks", "server": host, "server_port": base + 1}
-    if name == "trusttunnel":
+    if name == "trusttunnel-h2":
         return {
             "tag": "target_node",
             "type": "trusttunnel",
@@ -1483,7 +1483,7 @@ def parse_protocols(raw: str) -> set[str] | None:
         "tuic",
         "http",
         "socks",
-        "trusttunnel",
+        "trusttunnel-h2",
         "trusttunnel-h3",
     }
     aliases = {
@@ -1492,9 +1492,10 @@ def parse_protocols(raw: str) -> set[str] | None:
         "ss-aead": "ss-aes256",
         "snell": "snell-v6",
         "tuic-v5": "tuic",
+        "trusttunnel": "trusttunnel-h2",
     }
     # The same dispatch input reaches the Linux job; its Linux-only protocols are skipped here.
-    linux_only = {"ss-2022-multi", "vless-reality-vision"}
+    linux_only = {"ss-2022-multi", "vless-reality-vision", "naive"}
     selected: set[str] = set()
     unknown: list[str] = []
     for tok in tokens:
@@ -1625,7 +1626,7 @@ def main() -> int:
             ),
             ("http", 29013, "http://127.0.0.1:28001#win-http"),
             ("socks", 29014, "socks5://127.0.0.1:28001#win-socks"),
-            ("trusttunnel", 29015, f"trusttunnel://alice:{TROJAN_PASS}@127.0.0.1:28015#win-trusttunnel"),
+            ("trusttunnel-h2", 29015, f"trusttunnel://alice:{TROJAN_PASS}@127.0.0.1:28015#win-trusttunnel-h2"),
             ("trusttunnel-h3", 29016, f"trusttunnel://alice:{TROJAN_PASS}@127.0.0.1:28015?h3=true#win-trusttunnel-h3"),
         ]
         if selected_protocols is not None:

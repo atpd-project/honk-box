@@ -1490,7 +1490,7 @@ def run_shoes_server_group(shoes_bin, honk_bin, workdir, cert_path, key_path, pr
 
 def run_trusttunnel_server_group(tt_bin, honk_bin, workdir, cert_path, key_path, pub_b64, client_protocols, env):
     """Benchmark the honk TrustTunnel client against the official trusttunnel_endpoint server."""
-    if not any(name == "trusttunnel" for name, _, _ in client_protocols):
+    if not any(name == "trusttunnel-h2" for name, _, _ in client_protocols):
         return {}
     sport = 24026
     cport = 25026
@@ -1529,7 +1529,7 @@ def run_trusttunnel_server_group(tt_bin, honk_bin, workdir, cert_path, key_path,
     try:
         wait_port(sport, timeout=15.0)
         ccfg = os.path.join(workdir, "tt_official_client.json")
-        node = dict(node_for_protocol("trusttunnel", sport, pub_b64))
+        node = dict(node_for_protocol("trusttunnel-h2", sport, pub_b64))
         node["tag"] = "target_node"
         with open(ccfg, "w") as f:
             json.dump(
@@ -1610,7 +1610,7 @@ def node_for_protocol(name: str, sport: int, pub_b64: str) -> dict[str, object]:
         return {"tag": name, "type": "tuic", "server": "127.0.0.1", "server_port": sport, "uuid": UUID_STR, "password": TROJAN_PASS, "congestion_control": "bbr", "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h3"]}}
     if name == "naive":
         return {"tag": name, "type": "naive", "server": "127.0.0.1", "server_port": sport, "username": "alice", "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
-    if name == "trusttunnel":
+    if name == "trusttunnel-h2":
         return {"tag": name, "type": "trusttunnel", "server": "127.0.0.1", "server_port": sport, "username": "alice", "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h2"]}}
     if name == "trusttunnel-h3":
         return {"tag": name, "type": "trusttunnel", "server": "127.0.0.1", "server_port": 20026, "username": "alice", "password": TROJAN_PASS, "quic": True, "congestion_controller": "bbr", "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h3"]}}
@@ -1716,7 +1716,7 @@ def parse_protocols(raw: str) -> set[str] | None:
         "anytls",
         "tuic",
         "naive",
-        "trusttunnel",
+        "trusttunnel-h2",
         "trusttunnel-h3",
         "http",
         "socks",
@@ -1733,6 +1733,7 @@ def parse_protocols(raw: str) -> set[str] | None:
         "ss-aead": "ss-aes256",
         "snell": "snell-v6",
         "tuic-v5": "tuic",
+        "trusttunnel": "trusttunnel-h2",
     }
     selected: set[str] = set()
     unknown: list[str] = []
@@ -1903,9 +1904,9 @@ def main():
                 f"trojan://{TROJAN_PASS}@127.0.0.1:20025#shadowtls-trojan",
             ),
             (
-                "trusttunnel",
+                "trusttunnel-h2",
                 21026,
-                f"trusttunnel://alice:{TROJAN_PASS}@127.0.0.1:20026#trusttunnel",
+                f"trusttunnel://alice:{TROJAN_PASS}@127.0.0.1:20026#trusttunnel-h2",
             ),
             (
                 "trusttunnel-h3",
