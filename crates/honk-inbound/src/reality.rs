@@ -463,6 +463,7 @@ fn build_ephemeral_acceptor(auth_key: &[u8; 32]) -> anyhow::Result<SslAcceptor> 
     builder.set_max_proto_version(Some(SslVersion::TLS1_3))?;
     builder.set_certificate(&cert)?;
     builder.set_private_key(&pkey)?;
+    honk_transport::reality::set_allow_ed25519_sigalg_fallback(&mut builder, true);
     Ok(builder.build())
 }
 

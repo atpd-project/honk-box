@@ -469,6 +469,18 @@ ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:rsa_pss_rsae_sha512:
     Ok(())
 }
 
+/// Allow a TLS 1.3 server context presenting an Ed25519 certificate (e.g.
+/// REALITY) to sign `CertificateVerify` with Ed25519 even when the client's
+/// `signature_algorithms` extension omits it (such as uTLS Chrome).
+pub fn set_allow_ed25519_sigalg_fallback(
+    builder: &mut boring::ssl::SslAcceptorBuilder,
+    enabled: bool,
+) {
+    unsafe {
+        boring_sys::SSL_CTX_set_allow_ed25519_sigalg_fallback(builder.as_ptr(), i32::from(enabled));
+    }
+}
+
 /// REALITY server authentication: the Ed25519 leaf signature must equal
 /// HMAC-SHA512(authKey, raw public key), plus optional ML-DSA-65 extension
 /// verification and TLS 1.3 cipher suite enforcement.
