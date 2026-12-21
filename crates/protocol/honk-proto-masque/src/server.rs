@@ -425,8 +425,13 @@ impl MasqueServerPool {
             leased.push((ip, 32));
         }
         if let Some(pool) = self.pool_v6 {
-            let ip = alloc_from_prefix(pool, &mut state.cursor_v6, &mut state.in_use)
-                .ok_or_else(|| "IPv6 tunnel address pool exhausted".to_owned())?;
+            let Some(ip) = alloc_from_prefix(pool, &mut state.cursor_v6, &mut state.in_use) else {
+                // Roll back any IPv4 leased above so pool failures never leak addresses.
+                for &(prev_ip, _) in &leased {
+                    state.in_use.remove(&prev_ip);
+                }
+                return Err("IPv6 tunnel address pool exhausted".to_owned());
+            };
             leased.push((ip, 128));
         }
         if leased.is_empty() {
@@ -442,6 +447,21 @@ impl MasqueServerPool {
         encode_route_advertisement(&self.advertised_routes)
     }
 
+    /// Verify a client IP packet is well-formed, originates from `allowed_srcs`
+    /// (anti-spoofing), and targets an advertised route. Returns the destination IP
+    /// on success in a single parse pass.
+    pub fn validate_packet_for_lease(
+        &self,
+        packet: &[u8],
+        allowed_srcs: &[(IpAddr, u8)],
+    ) -> Option<IpAddr> {
+        let info = inspect_ip_packet(packet)?;
+        if !allowed_srcs.is_empty() && !allowed_srcs.iter().any(|&(ip, _)| ip == info.src) {
+            return None;
+        }
+        routes_contain(&self.advertised_routes, info.dst, info.l4_proto).then_some(info.dst)
+    }
+
     /// Verify a client IP packet is well-formed and targets an advertised route.
     pub fn allows_packet(&self, packet: &[u8]) -> bool {
         let Some(info) = inspect_ip_packet(packet) else {
@@ -449,11 +469,6 @@ impl MasqueServerPool {
         };
         routes_contain(&self.advertised_routes, info.dst, info.l4_proto)
     }
-}
-
-/// Extract the destination IP address from a well-formed IPv4/IPv6 packet.
-pub fn packet_dst(packet: &[u8]) -> Option<IpAddr> {
-    inspect_ip_packet(packet).map(|info| info.dst)
 }
 
 fn alloc_from_prefix(
@@ -594,5 +609,31 @@ mod tests {
         assert!(pool.allows_packet(&make_ipv4([10, 1, 2, 3])));
         assert!(!pool.allows_packet(&make_ipv4([8, 8, 8, 8])));
         assert!(!pool.allows_packet(&[0x45, 0x00]));
+
+        let allowed = [(IpAddr::V4(Ipv4Addr::new(172, 16, 0, 2)), 32)];
+        assert_eq!(
+            pool.validate_packet_for_lease(&make_ipv4([10, 1, 2, 3]), &allowed),
+            Some(IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3)))
+        );
+        // Spoofed source IP must be rejected even when destination is allowed.
+        let mut spoofed = make_ipv4([10, 1, 2, 3]);
+        spoofed[12..16].copy_from_slice(&[172, 16, 0, 99]);
+        assert_eq!(pool.validate_packet_for_lease(&spoofed, &allowed), None);
+    }
+
+    #[test]
+    fn dual_stack_alloc_rolls_back_v4_when_v6_exhausted() {
+        let mut cfg = base_cfg();
+        cfg.address = vec!["172.16.0.1/24".to_owned(), "fd00::1/126".to_owned()];
+        let pool = MasqueServerPool::from_config(&cfg).unwrap();
+        // /126 leaves 1 client host (::2); second alloc fails on v6 and must free v4.
+        let lease1 = pool.allocate(None).expect("first dual-stack lease");
+        assert!(pool.allocate(None).is_err(), "v6 pool exhausted");
+        drop(lease1);
+        let lease2 = pool.allocate(None).expect("v4 and v6 both reusable");
+        assert_eq!(
+            lease2.addresses()[0].0,
+            IpAddr::V4(Ipv4Addr::new(172, 16, 0, 2))
+        );
     }
 }

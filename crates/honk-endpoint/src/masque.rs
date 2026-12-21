@@ -9,7 +9,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use honk_adapter::{InboundRouter, PacketTransport};
 use honk_config::endpoint::{EndpointType, MasqueEndpointConfig};
-use honk_proto_masque::server::{MasqueServerPool, packet_dst};
+use honk_proto_masque::server::MasqueServerPool;
 use honk_transport::ProxyStream;
 use honk_transport::h3_wire::{
     h3_headers_frame, qpack_decode_field_section, qpack_encode_response_fields, read_varint_stream,
@@ -40,13 +40,17 @@ type PeerTable = Arc<Mutex<HashMap<IpAddr, mpsc::Sender<Vec<u8>>>>>;
 struct PeerGuard {
     peers: PeerTable,
     ips: Vec<IpAddr>,
+    tx: mpsc::Sender<Vec<u8>>,
 }
 
 impl Drop for PeerGuard {
     fn drop(&mut self) {
         let mut table = self.peers.lock();
         for ip in &self.ips {
-            table.remove(ip);
+            // Only remove the entry if it still belongs to this connection.
+            if table.get(ip).is_some_and(|cur| cur.same_channel(&self.tx)) {
+                table.remove(ip);
+            }
         }
     }
 }
@@ -136,6 +140,17 @@ impl Endpoint for MasqueEndpoint {
                 transport.keep_alive_interval(Some(Duration::from_secs(15)));
                 transport.datagram_receive_buffer_size(Some(2 * 1024 * 1024));
                 transport.datagram_send_buffer_size(2 * 1024 * 1024);
+                // Keep QUIC payload large enough for default 1280 B IP packets + H3 datagram header
+                // so normal traffic stays on datagrams instead of falling back to the capsule stream.
+                let upper_mtu = self
+                    .cfg
+                    .effective_mtu()
+                    .saturating_add(64)
+                    .clamp(1350, 1452);
+                transport.initial_mtu(upper_mtu);
+                let mut mtud = quinn::MtuDiscoveryConfig::default();
+                mtud.upper_bound(upper_mtu);
+                transport.mtu_discovery_config(Some(mtud));
                 transport.congestion_controller_factory(congestion_factory(Some("bbr")));
 
                 let mut server_cfg = ServerConfig::with_crypto(Arc::new(crypto));
@@ -287,8 +302,15 @@ async fn handle_masque_conn(
                 let auth_res = pool.authenticate(get("authorization"));
 
                 if !method_ok || auth_res.is_err() {
-                    let status = if auth_res.is_err() { "407" } else { "400" };
-                    let sec = qpack_encode_response_fields(&[(":status", status)]);
+                    let fields: Vec<(&str, &str)> = if auth_res.is_err() {
+                        vec![
+                            (":status", "401"),
+                            ("www-authenticate", "Basic realm=\"masque\""),
+                        ]
+                    } else {
+                        vec![(":status", "400")]
+                    };
+                    let sec = qpack_encode_response_fields(&fields);
                     let _ = send.write_all(&h3_headers_frame(&sec)).await;
                     let _ = send.finish();
                     uni_task.abort();
@@ -342,9 +364,11 @@ async fn handle_masque_conn(
                     PeerGuard {
                         peers: Arc::clone(&peers),
                         ips,
+                        tx: peer_tx.clone(),
                     }
                 });
 
+                let allowed_srcs: &[(IpAddr, u8)] = lease.as_ref().map_or(&[], |l| l.addresses());
                 let mut bridge = L3Bridge::spawn(
                     cfg.effective_mtu(),
                     cfg.tag.clone(),
@@ -362,12 +386,12 @@ async fn handle_masque_conn(
                             if let Some((qsid, ctx, ip_pkt)) = decode_h3_datagram(&bytes)
                                 && qsid == quarter_stream_id
                                 && ctx == 0
-                                && pool.allows_packet(ip_pkt)
+                                && let Some(dst) = pool.validate_packet_for_lease(ip_pkt, allowed_srcs)
                             {
-                                let peer_dst = packet_dst(ip_pkt).and_then(|dst| {
+                                let peer_dst = {
                                     let table = peers.lock();
                                     table.get(&dst).cloned()
-                                });
+                                };
                                 if let Some(tx) = peer_dst {
                                     // Bounded try_send drops excess packets rather than blocking or OOMing.
                                     let _ = tx.try_send(ip_pkt.to_vec());
