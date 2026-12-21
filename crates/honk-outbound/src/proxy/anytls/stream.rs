@@ -87,7 +87,10 @@ impl tokio::io::AsyncWrite for AnyTlsStream {
         cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        let chunk = buf.len().min(u16::MAX as usize);
+        /// Largest PSH payload whose framed wire size (`FRAME_HEADER_LEN + payload`)
+        /// fills four 16 KiB TLS records exactly without a 6-byte trailing record.
+        const MAX_ALIGNED_FRAME_PAYLOAD: usize = 64 * 1024 - FRAME_HEADER_LEN;
+        let chunk = buf.len().min(MAX_ALIGNED_FRAME_PAYLOAD);
         if chunk == 0 {
             return std::task::Poll::Ready(Ok(0));
         }
