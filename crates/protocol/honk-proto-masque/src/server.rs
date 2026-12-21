@@ -397,7 +397,8 @@ impl MasqueServerPool {
 
     /// Allocate pinned addresses for `username`, or lease free addresses from the pool.
     pub fn allocate(&self, username: Option<&str>) -> Result<AddressLease, String> {
-        let mut state = self.state.lock();
+        let mut guard = self.state.lock();
+        let state = &mut *guard;
         if let Some(name) = username
             && let Some(user) = self.users.get(name)
             && !user.pinned.is_empty()
