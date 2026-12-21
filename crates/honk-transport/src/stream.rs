@@ -3,11 +3,10 @@
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::task::{Context, Poll, ready};
+use std::task::{Context, Poll};
 
 use bytes::{Buf, Bytes};
 use honk_adapter::{AsyncReadWrite, RuntimeOwnedIo};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 #[derive(Debug)]
 pub struct ProxyStream {
@@ -206,108 +205,6 @@ pub async fn write_request<W: tokio::io::AsyncWrite + Unpin + ?Sized>(
         stream.flush().await
     };
     crate::flow_observation::request_write(std::pin::pin!(write)).await
-}
-
-/// Defers a protocol request header until the client's first write, read,
-/// flush, or shutdown so it coalesces with the first payload into one TLS
-/// record and skips an extra pre-reply round-trip.
-#[derive(Debug)]
-pub struct DeferredPrefixStream<S> {
-    inner: S,
-    prefix: Vec<u8>,
-    pos: usize,
-}
-
-impl<S> DeferredPrefixStream<S> {
-    pub fn new(inner: S, prefix: Vec<u8>) -> Self {
-        Self {
-            inner,
-            prefix,
-            pos: 0,
-        }
-    }
-
-    fn poll_flush_prefix(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>>
-    where
-        S: AsyncWrite + Unpin,
-    {
-        while self.pos < self.prefix.len() {
-            let Some(rest) = self.prefix.get(self.pos..) else {
-                break;
-            };
-            let n = ready!(Pin::new(&mut self.inner).poll_write(cx, rest))?;
-            if n == 0 {
-                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-            }
-            self.pos += n;
-        }
-        if !self.prefix.is_empty() {
-            self.prefix.clear();
-            self.prefix.shrink_to_fit();
-            self.pos = 0;
-        }
-        Poll::Ready(Ok(()))
-    }
-}
-
-impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for DeferredPrefixStream<S> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        if self.pos < self.prefix.len() {
-            ready!(self.poll_flush_prefix(cx))?;
-            ready!(Pin::new(&mut self.inner).poll_flush(cx))?;
-        }
-        Pin::new(&mut self.inner).poll_read(cx, buf)
-    }
-}
-
-impl<S: AsyncWrite + Unpin> AsyncWrite for DeferredPrefixStream<S> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        if self.pos < self.prefix.len() {
-            if buf.is_empty() {
-                ready!(self.poll_flush_prefix(cx))?;
-                return Poll::Ready(Ok(0));
-            }
-            let Some(rest) = self.prefix.get(self.pos..) else {
-                return Pin::new(&mut self.inner).poll_write(cx, buf);
-            };
-            let prefix_len = rest.len();
-            let mut merged = Vec::with_capacity(prefix_len.saturating_add(buf.len()));
-            merged.extend_from_slice(rest);
-            merged.extend_from_slice(buf);
-            let n = ready!(Pin::new(&mut self.inner).poll_write(cx, &merged))?;
-            if n == 0 {
-                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-            }
-            if n >= prefix_len {
-                self.prefix.clear();
-                self.prefix.shrink_to_fit();
-                self.pos = 0;
-                return Poll::Ready(Ok(n - prefix_len));
-            }
-            self.pos += n;
-            ready!(self.poll_flush_prefix(cx))?;
-            return Poll::Ready(Ok(0));
-        }
-        Pin::new(&mut self.inner).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        ready!(self.poll_flush_prefix(cx))?;
-        Pin::new(&mut self.inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        ready!(self.poll_flush_prefix(cx))?;
-        Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
 }
 
 /// Poison flag of a reliable stream that carries every destination's frames.
