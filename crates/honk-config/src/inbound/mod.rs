@@ -290,6 +290,21 @@ impl InboundConfig {
         }
     }
 
+    /// Mutable access to this inbound's TLS options, when the protocol supports TLS.
+    pub fn tls_mut(&mut self) -> Option<&mut InboundTlsConfig> {
+        match self {
+            Self::Hysteria2(c) => c.tls.as_mut(),
+            Self::Vless(c) => c.tls.as_mut(),
+            Self::Vmess(c) => c.tls.as_mut(),
+            Self::Trojan(c) => c.tls.as_mut(),
+            Self::AnyTls(c) => c.tls.as_mut(),
+            Self::Tuic(c) => c.tls.as_mut(),
+            Self::Naive(c) => c.tls.as_mut(),
+            Self::TrustTunnel(c) => c.tls.as_mut(),
+            _ => None,
+        }
+    }
+
     pub fn kind(&self) -> InboundType {
         match self {
             Self::Mixed(_) => InboundType::Mixed,

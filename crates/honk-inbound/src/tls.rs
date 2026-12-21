@@ -1,9 +1,11 @@
 //! Shared BoringSSL 5.2 inbound TLS & REALITY acceptor for TCP and QUIC listeners.
 
 use std::io;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context as _;
 use boring::ssl::{SslAcceptor, SslMethod, SslVerifyMode, SslVersion};
@@ -12,8 +14,12 @@ use honk_transport::quic::boring::{
     BoringQuicServerConfig, ServerClientAuth, configure_server_pem_and_client_auth,
 };
 use honk_transport::tls::FastTlsStream;
+use parking_lot::{Mutex, RwLock};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
+use tracing::{info, warn};
+
+const TLS_RELOAD_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 use crate::reality::{self, PrependStream, RealityAcceptResult, RealityServerConfig};
 
@@ -62,9 +68,193 @@ impl AsyncWrite for AcceptedTlsStream {
     }
 }
 
+struct ReloadState {
+    last_mtime: Option<SystemTime>,
+    last_checked: Instant,
+}
+
+struct TlsReloadSettings {
+    label: String,
+    alpn: Vec<Vec<u8>>,
+    client_ca: Option<Vec<u8>>,
+    verify_mode: SslVerifyMode,
+    accept_any: bool,
+    min_version: Option<SslVersion>,
+    max_version: Option<SslVersion>,
+}
+
+pub(crate) struct ReloadableSslAcceptor {
+    current: RwLock<Arc<SslAcceptor>>,
+    paths: Option<(PathBuf, PathBuf)>,
+    state: Mutex<ReloadState>,
+    settings: TlsReloadSettings,
+}
+
+impl ReloadableSslAcceptor {
+    fn load(&self) -> Arc<SslAcceptor> {
+        self.maybe_reload();
+        Arc::clone(&self.current.read())
+    }
+
+    fn maybe_reload(&self) {
+        let Some((cert_path, key_path)) = &self.paths else {
+            return;
+        };
+        let mtime = {
+            let mut st = self.state.lock();
+            if st.last_checked.elapsed() < TLS_RELOAD_CHECK_INTERVAL {
+                return;
+            }
+            st.last_checked = Instant::now();
+            let Ok(meta) = std::fs::metadata(cert_path) else {
+                return;
+            };
+            let Ok(mtime) = meta.modified() else {
+                return;
+            };
+            if st.last_mtime == Some(mtime) {
+                return;
+            }
+            mtime
+        };
+        let (Ok(cert_pem), Ok(key_pem)) = (std::fs::read(cert_path), std::fs::read(key_path))
+        else {
+            warn!(
+                inbound = %self.settings.label,
+                cert = %cert_path.display(),
+                "TLS cert reload failed to read PEM files; keeping previous certificate"
+            );
+            return;
+        };
+        match build_ssl_acceptor(&cert_pem, &key_pem, &self.settings) {
+            Ok(acceptor) => {
+                *self.current.write() = Arc::new(acceptor);
+                self.state.lock().last_mtime = Some(mtime);
+                info!(
+                    inbound = %self.settings.label,
+                    cert = %cert_path.display(),
+                    "reloaded inbound TLS certificate"
+                );
+            }
+            Err(err) => {
+                warn!(
+                    inbound = %self.settings.label,
+                    error = %err,
+                    "TLS cert reload failed validation; keeping previous certificate"
+                );
+            }
+        }
+    }
+}
+
+fn build_ssl_acceptor(
+    cert_pem: &[u8],
+    key_pem: &[u8],
+    settings: &TlsReloadSettings,
+) -> anyhow::Result<SslAcceptor> {
+    let alpn_refs: Vec<&[u8]> = settings.alpn.iter().map(Vec::as_slice).collect();
+    let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
+    builder.set_read_ahead(true);
+    builder.set_keylog_callback(honk_transport::tls::capture_tls13_keylog);
+    configure_server_pem_and_client_auth(
+        &mut builder,
+        cert_pem,
+        key_pem,
+        &alpn_refs,
+        ServerClientAuth {
+            ca_pem: settings.client_ca.as_deref(),
+            verify_mode: settings.verify_mode,
+            accept_any: settings.accept_any,
+        },
+        &settings.label,
+    )?;
+    if let Some(min_v) = settings.min_version {
+        builder.set_min_proto_version(Some(min_v))?;
+    }
+    if let Some(max_v) = settings.max_version {
+        builder.set_max_proto_version(Some(max_v))?;
+    }
+    Ok(builder.build())
+}
+
+pub(crate) struct QuicTlsReloader {
+    label: String,
+    cert_path: PathBuf,
+    key_path: PathBuf,
+    alpn: Vec<Vec<u8>>,
+    client_ca: Option<Vec<u8>>,
+    verify_mode: SslVerifyMode,
+    accept_any: bool,
+    last_mtime: Option<SystemTime>,
+    last_checked: Instant,
+}
+
+impl QuicTlsReloader {
+    pub(crate) fn maybe_reload(
+        &mut self,
+        endpoint: &quinn::Endpoint,
+        transport: &Arc<quinn::TransportConfig>,
+    ) {
+        if self.last_checked.elapsed() < TLS_RELOAD_CHECK_INTERVAL {
+            return;
+        }
+        self.last_checked = Instant::now();
+        let Ok(meta) = std::fs::metadata(&self.cert_path) else {
+            return;
+        };
+        let Ok(mtime) = meta.modified() else {
+            return;
+        };
+        if self.last_mtime == Some(mtime) {
+            return;
+        }
+        let (Ok(cert_pem), Ok(key_pem)) = (
+            std::fs::read(&self.cert_path),
+            std::fs::read(&self.key_path),
+        ) else {
+            warn!(
+                inbound = %self.label,
+                cert = %self.cert_path.display(),
+                "QUIC TLS cert reload failed to read PEM files; keeping previous certificate"
+            );
+            return;
+        };
+        let alpn_refs: Vec<&[u8]> = self.alpn.iter().map(Vec::as_slice).collect();
+        match BoringQuicServerConfig::from_pem_bytes_with_client_auth(
+            &cert_pem,
+            &key_pem,
+            &alpn_refs,
+            ServerClientAuth {
+                ca_pem: self.client_ca.as_deref(),
+                verify_mode: self.verify_mode,
+                accept_any: self.accept_any,
+            },
+        ) {
+            Ok(crypto) => {
+                let mut server_cfg = quinn::ServerConfig::with_crypto(Arc::new(crypto));
+                server_cfg.transport_config(Arc::clone(transport));
+                endpoint.set_server_config(Some(server_cfg));
+                self.last_mtime = Some(mtime);
+                info!(
+                    inbound = %self.label,
+                    cert = %self.cert_path.display(),
+                    "reloaded inbound QUIC TLS certificate"
+                );
+            }
+            Err(err) => {
+                warn!(
+                    inbound = %self.label,
+                    error = %err,
+                    "QUIC TLS cert reload failed validation; keeping previous certificate"
+                );
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum ServerTlsAcceptor {
-    Standard(Arc<SslAcceptor>),
+    Standard(Arc<ReloadableSslAcceptor>),
     Reality(Arc<RealityServerConfig>),
 }
 
@@ -112,39 +302,51 @@ impl ServerTlsAcceptor {
         let (cert_pem, key_pem) = resolve_pem_pair(tls, label)?;
         let client_ca = resolve_client_ca_pem(tls, label)?;
         let (verify_mode, accept_any) = client_auth_mode(tls.client_authentication);
-        let alpn_refs: Vec<&[u8]> = tls.alpn.iter().map(String::as_bytes).collect();
+        let min_version = tls
+            .min_version
+            .as_deref()
+            .map(|v| parse_ssl_version(v, label, "min_version"))
+            .transpose()?;
+        let max_version = tls
+            .max_version
+            .as_deref()
+            .map(|v| parse_ssl_version(v, label, "max_version"))
+            .transpose()?;
+        let settings = TlsReloadSettings {
+            label: label.to_owned(),
+            alpn: tls.alpn.iter().map(|s| s.as_bytes().to_vec()).collect(),
+            client_ca,
+            verify_mode,
+            accept_any,
+            min_version,
+            max_version,
+        };
+        let acceptor = build_ssl_acceptor(&cert_pem, &key_pem, &settings)?;
+        let paths = pem_file_paths(tls);
+        let last_mtime = paths
+            .as_ref()
+            .and_then(|(c, _)| std::fs::metadata(c).ok())
+            .and_then(|m| m.modified().ok());
 
-        let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
-        builder.set_read_ahead(true);
-        builder.set_keylog_callback(honk_transport::tls::capture_tls13_keylog);
-        configure_server_pem_and_client_auth(
-            &mut builder,
-            &cert_pem,
-            &key_pem,
-            &alpn_refs,
-            ServerClientAuth {
-                ca_pem: client_ca.as_deref(),
-                verify_mode,
-                accept_any,
-            },
-            label,
-        )?;
-
-        if let Some(min_v) = tls.min_version.as_deref() {
-            builder.set_min_proto_version(Some(parse_ssl_version(min_v, label, "min_version")?))?;
-        }
-        if let Some(max_v) = tls.max_version.as_deref() {
-            builder.set_max_proto_version(Some(parse_ssl_version(max_v, label, "max_version")?))?;
-        }
-
-        Ok(Some(Self::Standard(Arc::new(builder.build()))))
+        Ok(Some(Self::Standard(Arc::new(ReloadableSslAcceptor {
+            current: RwLock::new(Arc::new(acceptor)),
+            paths,
+            state: Mutex::new(ReloadState {
+                last_mtime,
+                last_checked: Instant::now(),
+            }),
+            settings,
+        }))))
     }
 
     pub(crate) async fn accept(&self, stream: TcpStream) -> io::Result<Option<AcceptedTlsStream>> {
         match self {
-            Self::Standard(acceptor) => honk_transport::tls::accept_fast_tcp(acceptor, stream)
-                .await
-                .map(|s| Some(AcceptedTlsStream::Standard(s))),
+            Self::Standard(reloadable) => {
+                let acceptor = reloadable.load();
+                honk_transport::tls::accept_fast_tcp(&acceptor, stream)
+                    .await
+                    .map(|s| Some(AcceptedTlsStream::Standard(s)))
+            }
             Self::Reality(rcfg) => match reality::accept(stream, rcfg).await? {
                 RealityAcceptResult::Authenticated(s) => Ok(Some(AcceptedTlsStream::Reality(
                     crate::CoalescedRead::new(s),
@@ -160,6 +362,14 @@ pub(crate) fn build_quic_server_config(
     label: &str,
     default_alpn: &[&[u8]],
 ) -> anyhow::Result<BoringQuicServerConfig> {
+    build_quic_server_config_with_reloader(tls, label, default_alpn).map(|(cfg, _)| cfg)
+}
+
+pub(crate) fn build_quic_server_config_with_reloader(
+    tls: Option<&InboundTlsConfig>,
+    label: &str,
+    default_alpn: &[&[u8]],
+) -> anyhow::Result<(BoringQuicServerConfig, Option<QuicTlsReloader>)> {
     let tls = tls.ok_or_else(|| anyhow::anyhow!("{label} inbound requires tls configuration"))?;
     if tls.ech.as_ref().is_some_and(|e| e.enabled) {
         anyhow::bail!("{label} inbound: tls.ech server keys are not yet supported");
@@ -173,7 +383,7 @@ pub(crate) fn build_quic_server_config(
     };
     let client_ca = resolve_client_ca_pem(tls, label)?;
     let (verify_mode, accept_any) = client_auth_mode(tls.client_authentication);
-    BoringQuicServerConfig::from_pem_bytes_with_client_auth(
+    let crypto = BoringQuicServerConfig::from_pem_bytes_with_client_auth(
         &cert_pem,
         &key_pem,
         alpn,
@@ -182,7 +392,36 @@ pub(crate) fn build_quic_server_config(
             verify_mode,
             accept_any,
         },
-    )
+    )?;
+    let reloader = pem_file_paths(tls).map(|(cert_path, key_path)| {
+        let last_mtime = std::fs::metadata(&cert_path)
+            .ok()
+            .and_then(|m| m.modified().ok());
+        QuicTlsReloader {
+            label: label.to_owned(),
+            cert_path,
+            key_path,
+            alpn: alpn.iter().map(|p| p.to_vec()).collect(),
+            client_ca,
+            verify_mode,
+            accept_any,
+            last_mtime,
+            last_checked: Instant::now(),
+        }
+    });
+    Ok((crypto, reloader))
+}
+
+fn pem_file_paths(tls: &InboundTlsConfig) -> Option<(PathBuf, PathBuf)> {
+    if !tls.certificate.is_empty() || !tls.key.is_empty() {
+        return None;
+    }
+    let cert_path = tls.certificate_path.as_deref()?;
+    let key_path = tls.key_path.as_deref()?;
+    Some((
+        honk_config::paths::resolve_dependency_path(cert_path),
+        honk_config::paths::resolve_dependency_path(key_path),
+    ))
 }
 
 fn client_auth_mode(auth: ClientAuthType) -> (SslVerifyMode, bool) {

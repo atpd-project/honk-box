@@ -167,6 +167,9 @@ pub struct InboundTlsConfig {
     pub key: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_path: Option<String>,
+    /// Tag referencing a top-level `"certificate_providers"` entry (sing-box 1.14+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_provider: Option<String>,
     #[serde(default, skip_serializing_if = "ClientAuthType::is_no")]
     pub client_authentication: ClientAuthType,
     #[serde(
@@ -196,6 +199,12 @@ impl InboundTlsConfig {
         !self.key.is_empty() || self.key_path.is_some()
     }
 
+    pub fn has_certificate_provider(&self) -> bool {
+        self.certificate_provider
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    }
+
     pub fn is_reality(&self) -> bool {
         self.reality
             .as_ref()
@@ -206,7 +215,12 @@ impl InboundTlsConfig {
         match self.enabled {
             Some(false) => false,
             Some(true) => true,
-            None => self.has_certificate() || self.has_key() || self.is_reality(),
+            None => {
+                self.has_certificate()
+                    || self.has_key()
+                    || self.has_certificate_provider()
+                    || self.is_reality()
+            }
         }
     }
 
@@ -218,6 +232,11 @@ impl InboundTlsConfig {
                 ));
             }
             return Ok(());
+        }
+        if self.has_certificate_provider() && (self.has_certificate() || self.has_key()) {
+            return Err(format!(
+                "inbound '{inbound_name}': tls certificate_provider cannot be combined with static certificate/key"
+            ));
         }
         if self.has_certificate() != self.has_key() {
             return Err(format!(
@@ -285,9 +304,9 @@ impl InboundTlsConfig {
                     "inbound '{inbound_name}': REALITY requires both handshake.server and private_key"
                 ));
             }
-            if self.has_certificate() || self.has_key() {
+            if self.has_certificate() || self.has_key() || self.has_certificate_provider() {
                 return Err(format!(
-                    "inbound '{inbound_name}': cannot combine REALITY with static tls certificate/key"
+                    "inbound '{inbound_name}': cannot combine REALITY with static tls certificate/key or certificate_provider"
                 ));
             }
             if let Some(raw) = &reality.max_time_difference
@@ -300,14 +319,16 @@ impl InboundTlsConfig {
                 ));
             }
         }
-        if self.enabled == Some(true) && !self.has_certificate() && !self.is_reality() {
+        let has_cert_source =
+            (self.has_certificate() && self.has_key()) || self.has_certificate_provider();
+        if self.enabled == Some(true) && !has_cert_source && !self.is_reality() {
             return Err(format!(
-                "inbound '{inbound_name}': tls enabled without certificate or reality"
+                "inbound '{inbound_name}': tls enabled without certificate, certificate_provider, or reality"
             ));
         }
-        if require_cert && (!self.has_certificate() || !self.has_key()) {
+        if require_cert && !has_cert_source {
             return Err(format!(
-                "inbound '{inbound_name}': requires TLS certificate and key"
+                "inbound '{inbound_name}': requires TLS certificate/key or certificate_provider"
             ));
         }
         Ok(())
@@ -388,6 +409,7 @@ impl fmt::Debug for InboundTlsConfig {
             .field("certificate_path", &self.certificate_path)
             .field("has_inline_key", &(!self.key.is_empty()))
             .field("key_path", &self.key_path)
+            .field("certificate_provider", &self.certificate_provider)
             .field("client_authentication", &self.client_authentication)
             .field("client_certificate_count", &self.client_certificate.len())
             .field("client_certificate_path", &self.client_certificate_path)

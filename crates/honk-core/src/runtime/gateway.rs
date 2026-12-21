@@ -1178,12 +1178,88 @@ pub async fn run_with_apis(
                         .with_endpoints(Arc::clone(&ep_mgr))
                         .with_connection_tracker(control_plane.connection_tracker()),
                 );
-                let userspace_inbounds: Vec<_> = cfg_snapshot
+                let mut userspace_inbounds: Vec<_> = cfg_snapshot
                     .inbounds
                     .iter()
                     .filter(|i| i.kind() != honk_config::inbound::InboundType::Ebpf)
                     .cloned()
                     .collect();
+                for inbound in &mut userspace_inbounds {
+                    let inbound_tag = inbound.tag().to_owned();
+                    if let Some(tls) = inbound.tls_mut()
+                        && let Some(provider_tag) = tls
+                            .certificate_provider
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    {
+                        let provider_cfg = cfg_snapshot
+                            .certificate_providers
+                            .iter()
+                            .find(|cp| cp.tag() == provider_tag)
+                            .ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "inbound '{inbound_tag}': certificate_provider '{provider_tag}' not found"
+                                )
+                            })?;
+                        match provider_cfg {
+                            honk_config::experimental::CertificateProviderConfig::OriginCa {
+                                certificate_path,
+                                key_path,
+                                certificate,
+                                key,
+                                ..
+                            } => {
+                                if !certificate.is_empty() && !key.is_empty() {
+                                    tls.certificate = certificate.clone();
+                                    tls.key = key.clone();
+                                } else if let (Some(c), Some(k)) =
+                                    (certificate_path.as_deref(), key_path.as_deref())
+                                {
+                                    tls.certificate_path = Some(c.to_owned());
+                                    tls.key_path = Some(k.to_owned());
+                                } else {
+                                    anyhow::bail!(
+                                        "inbound '{inbound_tag}': certificate_provider '{provider_tag}' has no certificate/key"
+                                    );
+                                }
+                            }
+                            honk_config::experimental::CertificateProviderConfig::Acme {
+                                domain,
+                                data_directory,
+                                certificate_path,
+                                key_path,
+                                ..
+                            } => {
+                                if let (Some(c), Some(k)) =
+                                    (certificate_path.as_deref(), key_path.as_deref())
+                                {
+                                    tls.certificate_path = Some(c.to_owned());
+                                    tls.key_path = Some(k.to_owned());
+                                } else if let (Some(dir), Some(primary)) =
+                                    (data_directory.as_deref(), domain.first())
+                                {
+                                    let base = std::path::PathBuf::from(dir);
+                                    tls.certificate_path = Some(
+                                        base.join(format!("{primary}.crt"))
+                                            .to_string_lossy()
+                                            .into_owned(),
+                                    );
+                                    tls.key_path = Some(
+                                        base.join(format!("{primary}.key"))
+                                            .to_string_lossy()
+                                            .into_owned(),
+                                    );
+                                } else {
+                                    anyhow::bail!(
+                                        "inbound '{inbound_tag}': acme certificate_provider '{provider_tag}' requires certificate_path/key_path or data_directory+domain"
+                                    );
+                                }
+                            }
+                        }
+                        tls.certificate_provider = None;
+                    }
+                }
                 if !userspace_inbounds.is_empty() {
                     rt.register_component(Arc::new(box_runtime::InboundComponent::new(
                         userspace_inbounds,
