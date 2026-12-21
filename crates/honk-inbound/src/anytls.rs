@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use bytes::{Buf, Bytes};
+use bytes::{Buf, Bytes, BytesMut};
 use honk_adapter::constant_time_eq;
 use honk_config::inbound::AnyTlsInboundConfig;
 use honk_transport::tasks::AbortOnDrop;
@@ -262,23 +262,37 @@ where
     });
 
     let mut streams: HashMap<u32, mpsc::Sender<Bytes>> = HashMap::new();
-    let mut hdr = [0u8; 7];
+    const RX_SLAB_CAP: usize = 256 * 1024;
+    let mut rx_slab = BytesMut::with_capacity(RX_SLAB_CAP);
     let inbound_name_owned = inbound_name.to_owned();
 
     let res = loop {
-        match read_half.read_exact(&mut hdr).await {
-            Ok(_) => {}
-            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => break Ok(()),
-            Err(err) => break Err(err),
+        while rx_slab.len() < 7 {
+            if rx_slab.capacity() - rx_slab.len() < 64 * 1024 {
+                rx_slab.reserve(RX_SLAB_CAP);
+            }
+            if read_half.read_buf(&mut rx_slab).await? == 0 {
+                break;
+            }
         }
+        if rx_slab.is_empty() {
+            break Ok(());
+        }
+        if rx_slab.len() < 7 {
+            break Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        let hdr = rx_slab.split_to(7);
         let cmd = hdr[0];
         let sid = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]);
         let len = u16::from_be_bytes([hdr[5], hdr[6]]) as usize;
         let payload = if len > 0 {
-            let mut buf = bytes::BytesMut::with_capacity(len);
             let mut eof = false;
-            while buf.len() < len {
-                if read_half.read_buf(&mut buf).await? == 0 {
+            while rx_slab.len() < len {
+                let need = len - rx_slab.len();
+                if rx_slab.capacity() - rx_slab.len() < need.max(64 * 1024) {
+                    rx_slab.reserve(RX_SLAB_CAP.max(need));
+                }
+                if read_half.read_buf(&mut rx_slab).await? == 0 {
                     eof = true;
                     break;
                 }
@@ -286,7 +300,7 @@ where
             if eof {
                 break Err(io::Error::from(io::ErrorKind::UnexpectedEof));
             }
-            buf.freeze()
+            rx_slab.split_to(len).freeze()
         } else {
             Bytes::new()
         };
