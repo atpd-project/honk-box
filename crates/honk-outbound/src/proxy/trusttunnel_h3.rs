@@ -202,24 +202,21 @@ async fn connect_via_h3(
         }
     }
 
-    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let (client_io, server_io) = tokio::io::duplex(256 * 1024);
     let (mut app_read, mut app_write) = tokio::io::split(server_io);
     let (mut h3_send, mut h3_recv) = stream.split();
 
     tokio::spawn(async move {
-        let mut buf = vec![0u8; 32 * 1024];
+        let mut buf = bytes::BytesMut::with_capacity(128 * 1024);
         loop {
-            match app_read.read(&mut buf).await {
+            buf.reserve(128 * 1024);
+            match app_read.read_buf(&mut buf).await {
                 Ok(0) | Err(_) => {
                     let _ = h3_send.finish().await;
                     break;
                 }
-                Ok(n) => {
-                    if h3_send
-                        .send_data(Bytes::copy_from_slice(&buf[..n]))
-                        .await
-                        .is_err()
-                    {
+                Ok(_) => {
+                    if h3_send.send_data(buf.split().freeze()).await.is_err() {
                         break;
                     }
                 }

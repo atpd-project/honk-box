@@ -232,8 +232,8 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let handshake = h2::server::Builder::new()
-        .initial_window_size(4 * 1024 * 1024)
-        .initial_connection_window_size(8 * 1024 * 1024)
+        .initial_window_size(16 * 1024 * 1024)
+        .initial_connection_window_size(32 * 1024 * 1024)
         .max_frame_size(64 * 1024)
         .max_concurrent_streams(1024)
         .handshake::<S, Bytes>(carrier);

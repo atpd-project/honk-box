@@ -176,8 +176,8 @@ where
     let (sender, conn) = tokio::time::timeout(
         connect_timeout,
         h2::client::Builder::new()
-            .initial_window_size(4 * 1024 * 1024)
-            .initial_connection_window_size(8 * 1024 * 1024)
+            .initial_window_size(16 * 1024 * 1024)
+            .initial_connection_window_size(32 * 1024 * 1024)
             .max_frame_size(64 * 1024)
             .handshake::<_, Bytes>(tls_stream),
     )

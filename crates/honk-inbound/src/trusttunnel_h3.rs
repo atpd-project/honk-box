@@ -40,8 +40,8 @@ pub(crate) fn spawn_h3(
     let mut mtud = quinn::MtuDiscoveryConfig::default();
     mtud.upper_bound(1452);
     transport.mtu_discovery_config(Some(mtud));
-    transport.stream_receive_window((8 * 1024 * 1024u32).into());
-    transport.receive_window((20 * 1024 * 1024u32).into());
+    transport.stream_receive_window((16 * 1024 * 1024u32).into());
+    transport.receive_window((32 * 1024 * 1024u32).into());
     transport.send_window(32 * 1024 * 1024);
     transport.max_concurrent_bidi_streams(256u32.into());
     transport.max_concurrent_uni_streams(256u32.into());
@@ -195,24 +195,21 @@ async fn serve_h3_connection(
                 return;
             }
 
-            let (client_io, bridge_io) = tokio::io::duplex(64 * 1024);
+            let (client_io, bridge_io) = tokio::io::duplex(256 * 1024);
             let (mut b_read, mut b_write) = tokio::io::split(bridge_io);
             let (mut h3_send, mut h3_recv) = stream.split();
 
             let tx_task = tokio::spawn(async move {
-                let mut buf = vec![0u8; 32 * 1024];
+                let mut buf = bytes::BytesMut::with_capacity(128 * 1024);
                 loop {
-                    match b_read.read(&mut buf).await {
+                    buf.reserve(128 * 1024);
+                    match b_read.read_buf(&mut buf).await {
                         Ok(0) | Err(_) => {
                             let _ = h3_send.finish().await;
                             break;
                         }
-                        Ok(n) => {
-                            if h3_send
-                                .send_data(Bytes::copy_from_slice(&buf[..n]))
-                                .await
-                                .is_err()
-                            {
+                        Ok(_) => {
+                            if h3_send.send_data(buf.split().freeze()).await.is_err() {
                                 break;
                             }
                         }
