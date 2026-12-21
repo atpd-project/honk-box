@@ -63,10 +63,12 @@ pub fn sum_bytes(sum: u64, data: &[u8]) -> u64 {
     let (quads, rem) = data.as_chunks::<32>();
     for q in quads {
         let (chunks, _) = q.as_chunks::<8>();
-        s0 += u128::from(u64::from_be_bytes(chunks[0]));
-        s1 += u128::from(u64::from_be_bytes(chunks[1]));
-        s2 += u128::from(u64::from_be_bytes(chunks[2]));
-        s3 += u128::from(u64::from_be_bytes(chunks[3]));
+        if let [a, b, c, d] = chunks {
+            s0 += u128::from(u64::from_be_bytes(*a));
+            s1 += u128::from(u64::from_be_bytes(*b));
+            s2 += u128::from(u64::from_be_bytes(*c));
+            s3 += u128::from(u64::from_be_bytes(*d));
+        }
     }
     let (chunks, rest) = rem.as_chunks::<8>();
     for chunk in chunks {
