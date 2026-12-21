@@ -18,7 +18,7 @@ pub mod quic;
 pub mod reality;
 pub mod session;
 pub mod shared_error;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod splice;
 pub mod stream;
 pub mod tasks;
