@@ -425,6 +425,7 @@ fn build_ephemeral_acceptor(auth_key: &[u8; 32]) -> anyhow::Result<SslAcceptor> 
     let cert = X509::from_der(&cert_der).context("parse synthesized REALITY X.509 cert")?;
 
     let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
+    builder.set_read_ahead(true);
     builder.set_min_proto_version(Some(SslVersion::TLS1_3))?;
     builder.set_max_proto_version(Some(SslVersion::TLS1_3))?;
     builder.set_certificate(&cert)?;

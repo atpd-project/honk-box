@@ -453,28 +453,10 @@ async fn relay_plain_tcp_tracked(
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn copy_lazy(
-    src: tokio::net::tcp::OwnedReadHalf,
-    mut dst: tokio::net::tcp::OwnedWriteHalf,
-) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-
-    // Idle connections hold no relay buffer until their first byte arrives.
-    src.readable().await?;
-    let mut src = tokio::io::BufReader::with_capacity(256 * 1024, src);
-    tokio::io::copy_buf(&mut src, &mut dst).await?;
-    dst.shutdown().await
-}
-
-#[cfg(not(target_os = "linux"))]
-async fn relay_plain_tcp(a: tokio::net::TcpStream, b: tokio::net::TcpStream, label: &str) {
-    let (ar, aw) = a.into_split();
-    let (br, bw) = b.into_split();
-    let res = tokio::task::coop::unconstrained(async {
-        tokio::try_join!(copy_lazy(ar, bw), copy_lazy(br, aw))
-    })
-    .await;
-    if let Err(err) = res {
+async fn relay_plain_tcp(mut a: tokio::net::TcpStream, mut b: tokio::net::TcpStream, label: &str) {
+    if let Err(err) =
+        tokio::task::coop::unconstrained(adaptive_copy_bidirectional(&mut a, &mut b, &[])).await
+    {
         warn!(inbound = label, error = %err, "inbound TCP relay ended with error");
     }
 }
@@ -873,7 +855,7 @@ const RELAY_BUF_MIN: usize = 4 * 1024;
 // plus carry headroom so steady-state reads avoid ~65 KiB tail double-copy.
 const RELAY_BUF_MAX: usize = 288 * 1024;
 #[cfg(target_os = "windows")]
-const RELAY_POLL_BUDGET: usize = 512 * 1024;
+const RELAY_POLL_BUDGET: usize = 2 * 1024 * 1024;
 #[cfg(not(target_os = "windows"))]
 const RELAY_POLL_BUDGET: usize = 4 * 1024 * 1024;
 

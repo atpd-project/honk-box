@@ -19,7 +19,7 @@ use tracing::{debug, warn};
 const PIPE_SIZE: usize = 1024 * 1024;
 const DEFAULT_PIPE_SIZE: usize = 64 * 1024;
 const PIPE_POOL_MAX: usize = 16;
-const MAX_COPY_BYTES_PER_YIELD: usize = 16 * 1024 * 1024;
+const MAX_COPY_BYTES_PER_YIELD: usize = 64 * 1024 * 1024;
 
 static PIPE_POOL: Mutex<Vec<Pipe>> = Mutex::new(Vec::new());
 
@@ -123,10 +123,7 @@ async fn pump_lazy(
                 }
                 let pipe = match pipe_opt.as_ref() {
                     Some(p) => p,
-                    None => {
-                        src.readable().await?;
-                        pipe_opt.insert(Pipe::acquire()?)
-                    }
+                    None => pipe_opt.insert(Pipe::acquire()?),
                 };
                 match src.try_io(Interest::READABLE, || {
                     raw_splice(
