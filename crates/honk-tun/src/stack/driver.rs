@@ -45,11 +45,7 @@ const RX_BUFFER: usize = 65_536 + 10;
 const MAX_FRAME: usize = 65_535;
 
 fn tx_pool_slots(mtu: usize) -> usize {
-    #[cfg(windows)]
-    let floor = MAX_BATCH.max(256);
-    #[cfg(not(windows))]
-    let floor = MAX_BATCH;
-    floor.max(most_reply_slots(mtu))
+    MAX_BATCH.max(most_reply_slots(mtu))
 }
 
 fn udp_table_limit(queue: &QueueRole) -> usize {
