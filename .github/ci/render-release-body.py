@@ -71,7 +71,7 @@ def main() -> None:
 
 ### Client & Gateway Builds
 - **Linux eBPF Gateway (Static musl)**: `honk-linux-x86_64-musl.tar.gz`, `honk-linux-aarch64-musl.tar.gz`
-- **Windows x86_64 (Embedded Wintun)**: `honk-windows-x86_64.zip`
+- **Windows x86_64 (TUN)**: `honk-windows-x86_64.zip`
 - **Android ARM64 (eBPF)**: `honk-android-arm64.tar.gz`
 {doona_line}- **Checksums**: Verify downloads with `sha256sum -c SHA256SUMS`.
 

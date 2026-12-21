@@ -1,6 +1,6 @@
 # Architecture overview
 
-`honk-box` is a transparent-proxy platform: a Linux/Android eBPF gateway datapath, a Windows Wintun userspace TUN datapath, and a standalone userspace server mode, in one binary. It is experimental alpha, licensed `GPL-3.0-only`, and developed in `atpd-project/honk-box`. This page describes its architecture and runtime invariants; the datapath sections below describe the Linux eBPF gateway path unless stated otherwise.
+`honk-box` is a transparent-proxy platform: a Linux/Android eBPF gateway datapath, a Windows userspace TUN datapath, and a standalone userspace server mode, in one binary. It is experimental alpha, licensed `GPL-3.0-only`, and developed in `atpd-project/honk-box`. This page describes its architecture and runtime invariants; the datapath sections below describe the Linux eBPF gateway path unless stated otherwise.
 
 The TC datapath derives from dae. Configuration is JSON (canonical `honk` JSON and native `sing-box` JSON); the legacy `.dae` DSL parser has been removed. Outbound handlers, groups, and the Clash API follow sing-box designs. `honk` is an independent implementation and has diverged substantially from both.
 
@@ -8,7 +8,7 @@ The TC datapath derives from dae. Configuration is JSON (canonical `honk` JSON a
 
 ### Goals
 
-- Intercept Linux/Android LAN-forwarded and host-originated traffic with an eBPF transparent-proxy datapath, and Windows traffic through a Wintun userspace TUN datapath.
+- Intercept Linux/Android LAN-forwarded and host-originated traffic with an eBPF transparent-proxy datapath, and Windows traffic through a Windows userspace TUN datapath.
 - Use JSON configuration (canonical `honk` JSON and native `sing-box` JSON) as the only documented configuration format.
 - Provide multi-protocol outbounds and inbounds, Selector/URLTest/LoadBalance/Fallback/Score groups, health checks, a FakeIP DNS server, and Clash-compatible and native control APIs.
 - Ship one `honk-box` binary (gateway, userspace server, endpoint, and management CLI) rather than a separate GraphQL service; optionally embed the pinned doona client with `native-ui`.
@@ -16,7 +16,7 @@ The TC datapath derives from dae. Configuration is JSON (canonical `honk` JSON a
 ### Non-goals
 
 - Full Clash Meta/mihomo parity.
-- A macOS datapath or release build. (Windows is supported through Wintun userspace TUN, not eBPF; the eBPF datapath is Linux/Android-only.)
+- A macOS datapath or release build. (Windows is supported through userspace TUN, not eBPF; the eBPF datapath is Linux/Android-only.)
 
 ## Crate map
 
@@ -29,7 +29,7 @@ The root workspace contains 15 crates. `honk-ebpf` is a separate Cargo project b
 | `honk-router` | member | Routing rule compilation and matching. |
 | `honk-inbound` | member | Multi-protocol proxy server inbounds. |
 | `honk-endpoint` | member | WireGuard / MASQUE / Tailscale L3 endpoints. |
-| `honk-tun` | member | Cross-platform TUN devices (Linux/Android, Windows Wintun), routes, and stack driver. |
+| `honk-tun` | member | Cross-platform TUN devices (Linux/Android, Windows TUN), routes, and stack driver. |
 | `honk-netstack` | member | Userspace TCP/IP stack. |
 | `honk-adapter` | member | sing-box/adapter-style lifecycle and service interfaces. |
 | `honk-platform` | member | Platform helpers: interface detection, instance lock, runtime directories, Android constraints. |

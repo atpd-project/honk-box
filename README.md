@@ -2,7 +2,7 @@
 
 # honk-box
 
-**A high-performance universal proxy platform (Linux eBPF, Windows Wintun, Android), written in Rust.**
+**A high-performance universal proxy platform (Linux eBPF, Windows TUN, Android), written in Rust.**
 
 **[Documentation](doc/README.md)** / **[Web UI demo](https://demo.daeuniverse.org/)** / **[Releases](https://github.com/atpd-project/honk-box/releases)**
 
@@ -24,7 +24,7 @@ English / [简体中文](README.zh.md)
 - DNS: UDP, TCP, DoT, DoH, DoQ, and DoH3 upstreams, optionally through a node or group, with routing and caching.
 - Configuration and control: canonical `honk` JSON & `sing-box` JSON configs, subscriptions, reload, a Clash-compatible REST/WebSocket API, and the `honk-box` management CLI (`run`, `check`, `format`, `merge`, `schema`, `rule-set`, `generate`, `geoip`, `geosite`, `api`, `tools`).
 
-A FakeIP DNS server (`"type": "fakeip"` with `inet4_range`/`inet6_range`, persistent mappings and reverse lookup) is available; there is no full mihomo parity and no macOS datapath or release build. Windows uses a Wintun userspace TUN datapath, not eBPF.
+A FakeIP DNS server (`"type": "fakeip"` with `inet4_range`/`inet6_range`, persistent mappings and reverse lookup) is available; there is no full mihomo parity and no macOS datapath or release build. Windows uses a userspace TUN datapath, not eBPF.
 
 ## Install
 
@@ -35,7 +35,7 @@ Download an archive for your platform from [Releases](https://github.com/atpd-pr
 | `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | Linux eBPF gateway build (static musl `honk-box`, example JSON configs) |
 | `honk-box-server-linux-x86_64-musl.tar.gz` / `honk-box-server-linux-aarch64-musl.tar.gz` | Standalone userspace server build (static musl, no eBPF) |
 | `honk-box-server-linux-x86_64.deb` / `honk-box-server-linux-aarch64.deb` | Debian package of the server build (`/usr/bin/honk-box`, `honk-box-server.service`, `/etc/honk-box/server.json`) |
-| `honk-box-windows-x86_64.zip` | Windows Wintun build (`honk-box.exe`) |
+| `honk-box-windows-x86_64.zip` | Windows TUN build (`honk-box.exe`) |
 | `honk-box-android-arm64.tar.gz` | Android arm64 build |
 
 Each release also publishes `SHA256SUMS`. For OpenWrt, use the [daeuniverse package feed](https://daeuniverse.org/openwrt/); see the [startup guide](doc/en/how-to-start.md) for installation details.
@@ -114,4 +114,4 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 ## TODO
 
 - [ ] Evaluate AF_XDP and XDP paths for further performance gains
-- [ ] Explore macOS support; there is currently no macOS TUN/datapath or release build (Linux/Android use eBPF, Windows uses Wintun)
+- [ ] Explore macOS support; there is currently no macOS TUN/datapath or release build (Linux/Android use eBPF, Windows uses TUN)

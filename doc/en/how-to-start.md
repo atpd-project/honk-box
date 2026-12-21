@@ -107,7 +107,7 @@ Download the archive matching the platform from [GitHub Releases](https://github
 | --- | --- |
 | `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | Linux eBPF gateway build: static musl `honk-box` with embedded eBPF, example `config.json`/`config.min.json` |
 | `honk-box-server-linux-x86_64-musl.tar.gz` / `honk-box-server-linux-aarch64-musl.tar.gz` | Standalone userspace server build (static musl, no eBPF) |
-| `honk-box-windows-x86_64.zip` | Windows Wintun build (`honk-box.exe`) |
+| `honk-box-windows-x86_64.zip` | Windows TUN build (`honk-box.exe`) |
 | `honk-box-android-arm64.tar.gz` | Android arm64 build |
 
 ```shell
@@ -731,7 +731,7 @@ cargo run --release -p honk-box --features core,ebpf -- \
 - `direct` and `block` are built-in nodes and must not be redeclared.
 - `nfqueue_enable` defaults to enabled, always uses queue 320, and exclusively owns `inet honk_nfqueue` / `udp_decision`. Firewall managers in the same network namespace must not modify those objects.
 - Mock builds and builds without the Cargo `ebpf` feature do not provide eBPF transparent proxying. Plain `cargo build --release` omits the real datapath; use `-p honk-box --features core,ebpf`.
-- Native VMess UDP (`CMD_UDP` or XUDP) and a rootless eBPF datapath are not currently supported. This guide covers the Linux gateway deployment; Windows (Wintun) and Android builds are published as separate release archives, and there is no macOS datapath or release build.
+- Native VMess UDP (`CMD_UDP` or XUDP) and a rootless eBPF datapath are not currently supported. This guide covers the Linux gateway deployment; Windows TUN and Android builds are published as separate release archives, and there is no macOS datapath or release build.
 
 ## Troubleshooting
 

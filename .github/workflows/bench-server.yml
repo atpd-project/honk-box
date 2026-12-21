@@ -36,7 +36,7 @@ on:
         type: string
         default: "18080"
       tun_only:
-        description: On Windows, run only the Wintun TUN benchmark (honk-box vs sing-box Go stack) and skip mixed-proxy protocol benchmarks
+        description: On Windows, run only the Windows TUN benchmark (honk-box vs sing-box Go stack) and skip mixed-proxy protocol benchmarks
         required: false
         type: boolean
         default: false
@@ -368,7 +368,7 @@ jobs:
           Copy-Item $src.FullName $bin -Force
           echo "CONCORD_EXE=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Run Windows real Wintun (--tun) E2E & Compare (honk vs sing-box Go stack)
+      - name: Run Windows real TUN (--tun) E2E & Compare (honk vs sing-box Go stack)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path target\bench-win-client | Out-Null

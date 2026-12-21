@@ -107,7 +107,7 @@ bpf /sys/fs/bpf bpf defaults 0 0
 | --- | --- |
 | `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | Linux eBPF 閘道器建置：靜態 musl `honk-box`（內嵌 eBPF）與範例 `config.json`/`config.min.json` |
 | `honk-box-server-linux-x86_64-musl.tar.gz` / `honk-box-server-linux-aarch64-musl.tar.gz` | 獨立使用者態伺服器建置（靜態 musl，無 eBPF） |
-| `honk-box-windows-x86_64.zip` | Windows Wintun 建置（`honk-box.exe`） |
+| `honk-box-windows-x86_64.zip` | Windows TUN 建置（`honk-box.exe`） |
 | `honk-box-android-arm64.tar.gz` | Android arm64 建置 |
 
 ```shell
@@ -731,7 +731,7 @@ cargo run --release -p honk-box --features core,ebpf -- \
 - `direct` 和 `block` 是內建節點，不要在設定中重複宣告。
 - `nfqueue_enable` 預設開啟，固定使用佇列 320，並獨佔 `inet honk_nfqueue` / `udp_decision`。同一網路命名空間中的防火牆管理器不能改動這些物件。
 - mock 建置，以及沒有啟用 Cargo `ebpf` feature 的建置，都不提供透明代理。一般的 `cargo build --release` 不含真實資料路徑，必須加上 `--features ebpf`。
-- 目前沒有 VMess 原生 UDP（`CMD_UDP` 或 XUDP）和無 root eBPF 資料路徑。本指南介紹 Linux 閘道器部署；Windows（Wintun）與 Android 建置以單獨的發行歸檔提供，目前沒有 macOS 資料路徑或發行建置。
+- 目前沒有 VMess 原生 UDP（`CMD_UDP` 或 XUDP）和無 root eBPF 資料路徑。本指南介紹 Linux 閘道器部署；Windows TUN 與 Android 建置以單獨的發行歸檔提供，目前沒有 macOS 資料路徑或發行建置。
 
 ## 常見問題
 

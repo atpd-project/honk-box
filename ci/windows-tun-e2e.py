@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real Windows Wintun (--tun) end-to-end smoke test & TUN benchmark for `honk-box.exe`.
+"""Real Windows TUN (--tun) end-to-end smoke test & TUN benchmark for `honk-box.exe`.
 
 Exercises the full userspace TUN datapath on an elevated Windows runner without
 touching the host default route (no `--auto-route`):
@@ -150,7 +150,7 @@ def wait_for_adapter(adapter_name: str, timeout_s: float = 45.0) -> None:
         if "UP" in proc.stdout:
             return
         time.sleep(0.5)
-    raise RuntimeError(f"Wintun adapter '{adapter_name}' did not come Up within {timeout_s}s")
+    raise RuntimeError(f"Windows TUN adapter '{adapter_name}' did not come Up within {timeout_s}s")
 
 
 def wait_for_adapter_gone(adapter_name: str, timeout_s: float = 35.0) -> None:
@@ -241,7 +241,7 @@ def verify_tcp_echo(target_ip: str, target_port: int, payload_bytes: int = 512 *
             )
     finally:
         sock.close()
-    print(f"[PASS] TCP echo through Wintun ({payload_bytes} bytes, sha256={expected_sha[:12]})")
+    print(f"[PASS] TCP echo through Windows TUN ({payload_bytes} bytes, sha256={expected_sha[:12]})")
     return expected_sha[:12]
 
 
@@ -381,7 +381,7 @@ def measure_tun_engine(
 
 def render_bench_markdown(bench_results: list[dict]) -> str:
     lines = [
-        "### Windows Wintun TUN Performance (`honk-box` vs `sing-box` Go stack, MTU 9000)",
+        "### Windows TUN Performance (`honk-box` vs `sing-box` Go stack, MTU 9000)",
         "",
         "| Engine | 1-Stream DL (MB/s) | 4-Stream DL (MB/s) | 1-Stream UL (MB/s) | RTT p50 / p99 (ms) | Peak Working Set (MiB) |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
@@ -424,7 +424,7 @@ def write_summary(rows: list[tuple[str, str, str]], bench_md: str = "") -> None:
     if not summary_path:
         return
     lines = [
-        "### E2E (Windows / Wintun)",
+        "### E2E (Windows / TUN)",
         "",
         "| Check | Status | Detail |",
         "| --- | --- | --- |",
@@ -510,9 +510,9 @@ def run_singbox_tun_bench(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Windows real Wintun (--tun) E2E smoke & benchmark")
+    parser = argparse.ArgumentParser(description="Windows real TUN (--tun) E2E smoke & benchmark")
     parser.add_argument("honk_exe", help="Path to honk-box.exe binary")
-    parser.add_argument("--adapter", default="honk-e2e", help="Wintun adapter name")
+    parser.add_argument("--adapter", default="honk-e2e", help="Windows TUN adapter name")
     parser.add_argument("--tun-ip", default="198.18.0.1", help="TUN interface IPv4 address")
     parser.add_argument("--peer-ip", default="198.18.0.2", help="In-subnet peer IPv4 target")
     parser.add_argument("--sing-box", dest="singbox_exe", default=None, help="Optional path to sing-box.exe for TUN Go stack comparison")
@@ -573,8 +573,8 @@ def main() -> int:
         bench_results: list[dict] = []
         try:
             wait_for_adapter(args.adapter, timeout_s=20.0)
-            print(f"[PASS] Wintun adapter '{args.adapter}' is Up")
-            rows.append(("Wintun adapter bring-up", "PASS", f"`{args.adapter}` (`{args.tun_ip}/24`) Up"))
+            print(f"[PASS] Windows TUN adapter '{args.adapter}' is Up")
+            rows.append(("Windows TUN adapter bring-up", "PASS", f"`{args.adapter}` (`{args.tun_ip}/24`) Up"))
             time.sleep(0.5)
             verify_icmp_echo(args.peer_ip)
             rows.append(("ICMP echo (in-subnet peer)", "PASS", f"`ping {args.peer_ip}` replied"))
@@ -593,8 +593,8 @@ def main() -> int:
                 )
                 bench_results.append(honk_bench)
         except Exception as exc:
-            print(f"[FAIL] Windows Wintun E2E failed: {exc}", file=sys.stderr)
-            rows.append(("Windows Wintun E2E", "FAIL", str(exc)))
+            print(f"[FAIL] Windows TUN E2E failed: {exc}", file=sys.stderr)
+            rows.append(("Windows TUN E2E", "FAIL", str(exc)))
             write_summary(rows)
             log_file.flush()
             try:
@@ -664,7 +664,7 @@ def main() -> int:
             Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)
             Path(args.json_out).write_text(json.dumps(bench_results, indent=2), encoding="utf-8")
 
-        print(f"[PASS] All Windows Wintun checks passed (socks5_conns={handled['count']})")
+        print(f"[PASS] All Windows TUN checks passed (socks5_conns={handled['count']})")
         write_summary(rows, bench_md=bench_md)
 
     stop_srv.set()

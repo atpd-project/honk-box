@@ -1,6 +1,6 @@
 # 架构概览
 
-`honk-box` 是透明代理平台：Linux/Android eBPF 网关数据面、Windows Wintun 用户态 TUN 数据面与独立用户态服务器模式合为一个二进制。项目处于实验性 alpha 阶段，使用 `GPL-3.0-only` 许可证，仓库为 `atpd-project/honk-box`。下文数据面章节如无说明均指 Linux eBPF 网关路径。
+`honk-box` 是透明代理平台：Linux/Android eBPF 网关数据面、Windows 用户态 TUN 数据面与独立用户态服务器模式合为一个二进制。项目处于实验性 alpha 阶段，使用 `GPL-3.0-only` 许可证，仓库为 `atpd-project/honk-box`。下文数据面章节如无说明均指 Linux eBPF 网关路径。
 
 TC 数据路径来自 dae。配置使用 JSON（标准 `honk` JSON 与原生 `sing-box` JSON），旧 `.dae` DSL 解析器已移除。出站 handler、代理组和 Clash API 采用 sing-box 风格的设计。它是独立实现，与两者都有明显差异。
 
@@ -8,7 +8,7 @@ TC 数据路径来自 dae。配置使用 JSON（标准 `honk` JSON 与原生 `si
 
 ### 目标
 
-- 在 Linux/Android 上通过 eBPF 透明代理数据路径代理 LAN 转发与本机流量，在 Windows 上通过 Wintun 用户态 TUN 数据面代理流量。
+- 在 Linux/Android 上通过 eBPF 透明代理数据路径代理 LAN 转发与本机流量，在 Windows 上通过用户态 TUN 数据面代理流量。
 - 以 JSON 配置（标准 `honk` JSON 与原生 `sing-box` JSON）作为唯一写入文档的配置格式。
 - 提供多协议出站与入站、Selector/URLTest/LoadBalance/Fallback/Score 组、健康检查、FakeIP DNS 服务器，以及 Clash 兼容与原生控制 API。
 - 只发布一个 `honk-box` 二进制（网关、用户态服务器、endpoint 与管理 CLI），不另设 GraphQL 服务。`native-ui` 可选内嵌固定版本的 doona 客户端。
@@ -16,7 +16,7 @@ TC 数据路径来自 dae。配置使用 JSON（标准 `honk` JSON 与原生 `si
 ### 非目标
 
 - 不追求与 Clash Meta/mihomo 完全对齐。
-- 不提供 macOS 数据面或发布构建。（Windows 通过 Wintun 用户态 TUN 支持，而非 eBPF；eBPF 数据面仅支持 Linux/Android。）
+- 不提供 macOS 数据面或发布构建。（Windows 通过用户态 TUN 支持，而非 eBPF；eBPF 数据面仅支持 Linux/Android。）
 
 ## Crate 分工
 
@@ -29,7 +29,7 @@ TC 数据路径来自 dae。配置使用 JSON（标准 `honk` JSON 与原生 `si
 | `honk-router` | 成员 | 路由规则编译与匹配。 |
 | `honk-inbound` | 成员 | 多协议代理服务器入站。 |
 | `honk-endpoint` | 成员 | WireGuard / MASQUE / Tailscale L3 endpoint。 |
-| `honk-tun` | 成员 | 跨平台 TUN 设备（Linux/Android、Windows Wintun）、路由与 stack driver。 |
+| `honk-tun` | 成员 | 跨平台 TUN 设备（Linux/Android、Windows TUN）、路由与 stack driver。 |
 | `honk-netstack` | 成员 | 用户态 TCP/IP 栈。 |
 | `honk-adapter` | 成员 | sing-box/adapter 风格生命周期与服务接口。 |
 | `honk-platform` | 成员 | 平台辅助：接口检测、实例锁、运行时目录、Android 约束。 |

@@ -2,7 +2,7 @@
 
 # honk-box
 
-**用 Rust 编写的高性能全平台通用代理平台（Linux eBPF / Windows Wintun / Android）。**
+**用 Rust 编写的高性能全平台通用代理平台（Linux eBPF / Windows TUN / Android）。**
 
 **[文档](doc/README.md)** / **[网页界面示范](https://demo.daeuniverse.org/)** / **[下载](https://github.com/atpd-project/honk-box/releases)**
 
@@ -24,7 +24,7 @@
 - DNS：支持 UDP、TCP、DoT、DoH、DoQ、DoH3 上游，可经节点或组出站，并提供路由和缓存。
 - 配置与控制：标准 `honk` JSON 与 `sing-box` JSON 配置、订阅、重载、Clash 兼容 REST/WebSocket API，以及 `honk-box` 管理 CLI（`run`、`check`、`format`、`merge`、`schema`、`rule-set`、`generate`、`geoip`、`geosite`、`api`、`tools`）。
 
-提供 FakeIP DNS 服务器（`"type": "fakeip"`，支持 `inet4_range`/`inet6_range`、映射持久化与反向查询）；不提供完整 mihomo 兼容性，也没有 macOS 数据面或发布构建。Windows 使用 Wintun 用户态 TUN 数据面，而非 eBPF。
+提供 FakeIP DNS 服务器（`"type": "fakeip"`，支持 `inet4_range`/`inet6_range`、映射持久化与反向查询）；不提供完整 mihomo 兼容性，也没有 macOS 数据面或发布构建。Windows 使用用户态 TUN 数据面，而非 eBPF。
 
 ## 安装
 
@@ -35,7 +35,7 @@
 | `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | Linux eBPF 网关构建（静态 musl `honk-box` 与示例 JSON 配置） |
 | `honk-box-server-linux-x86_64-musl.tar.gz` / `honk-box-server-linux-aarch64-musl.tar.gz` | 独立用户态服务器构建（静态 musl，无 eBPF） |
 | `honk-box-server-linux-x86_64.deb` / `honk-box-server-linux-aarch64.deb` | 服务器构建的 Debian 包（`/usr/bin/honk-box`、`honk-box-server.service`、`/etc/honk-box/server.json`） |
-| `honk-box-windows-x86_64.zip` | Windows Wintun 构建（`honk-box.exe`） |
+| `honk-box-windows-x86_64.zip` | Windows TUN 构建（`honk-box.exe`） |
 | `honk-box-android-arm64.tar.gz` | Android arm64 构建 |
 
 每个版本同时发布 `SHA256SUMS`。OpenWrt 用户可使用 [daeuniverse 软件源](https://daeuniverse.org/zh-CN/openwrt/)；安装细节见[启动指南](doc/zh/how-to-start.md)。
@@ -114,4 +114,4 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 ## TODO
 
 - [ ] 评估 AF_XDP 与 XDP 路径以进一步提升性能
-- [ ] 探索 macOS 支持；目前没有 macOS TUN/数据面或发布构建（Linux/Android 使用 eBPF，Windows 使用 Wintun）
+- [ ] 探索 macOS 支持；目前没有 macOS TUN/数据面或发布构建（Linux/Android 使用 eBPF，Windows 使用 TUN）
