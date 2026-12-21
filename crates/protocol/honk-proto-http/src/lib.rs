@@ -421,7 +421,7 @@ impl AsyncWrite for H3ConnectStream {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        let chunk = buf.len().min(32 * 1024);
+        let chunk = buf.len().min(64 * 1024);
         self.write_buf.reserve(1 + 8 + chunk);
         write_varint(&mut self.write_buf, 0x00); // H3_FRAME_DATA
         write_varint(&mut self.write_buf, chunk as u64);
@@ -448,12 +448,20 @@ pub async fn dial_h3_session(
     cc: Option<&str>,
     connect_timeout: Duration,
 ) -> anyhow::Result<Arc<H3Session>> {
-    node.validate_protocol()?;
     let opts = honk_transport::quic::QuicClientOptions {
         congestion: cc.map(|c| honk_transport::quic::congestion_factory(Some(c))),
         keep_alive: Some(Duration::from_secs(10)),
         ..Default::default()
     };
+    dial_h3_session_with_options(node, opts, connect_timeout).await
+}
+
+pub async fn dial_h3_session_with_options(
+    node: &Node,
+    opts: honk_transport::quic::QuicClientOptions,
+    connect_timeout: Duration,
+) -> anyhow::Result<Arc<H3Session>> {
+    node.validate_protocol()?;
     let client_cfg = honk_transport::quic::client_config(node, &[b"h3"], opts).await?;
     let resolution = honk_transport::bootstrap::resolve(node.host());
     let (resolved, selection) =
@@ -478,6 +486,19 @@ pub async fn dial_h3_session(
             async move {
                 let dialer =
                     honk_transport::dialer::OutboundDialer::from_node(node, connect_timeout);
+                #[cfg(windows)]
+                let endpoint = if dialer.has_custom_socket_options() {
+                    dialer.quic_endpoint(server_addr.is_ipv6(), 1252)?
+                } else {
+                    honk_transport::quic::on_quic_thread(|runtime| {
+                        honk_transport::quic::client_endpoint_with_runtime(
+                            server_addr.is_ipv6(),
+                            1252,
+                            runtime,
+                        )
+                    })?
+                };
+                #[cfg(not(windows))]
                 let endpoint = dialer.quic_endpoint(server_addr.is_ipv6(), 1252)?;
                 if let Some(selection) = selection {
                     selection.selected_ip(server_addr.ip());
