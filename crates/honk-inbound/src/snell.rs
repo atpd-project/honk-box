@@ -130,6 +130,7 @@ pub async fn spawn(
     let v6_mode = SnellV6Mode::parse(cfg.snell_mode.as_deref().unwrap_or("")).ok_or_else(|| {
         anyhow::anyhow!("invalid snell_mode (expected default, unshaped, or unsafe-raw)")
     })?;
+    let v6_codec = (version == 6).then(|| V6Codec::new(v6_mode, &psk));
     let users: Arc<Vec<InboundUser>> = Arc::new(cfg.users.clone());
     let listener = crate::bind_tcp_listener(listen).await?;
     let udp_sock = if cfg.udp && cfg.quic_proxy && version >= 5 {
@@ -166,9 +167,9 @@ pub async fn spawn(
             let users = Arc::clone(&users);
             let router = Arc::clone(&router);
             let name = name.clone();
+            let v6_codec = v6_codec.clone();
             tokio::spawn(async move {
-                let conn = if version == 6 {
-                    let codec = V6Codec::new(v6_mode, &psk);
+                let conn = if let Some(codec) = v6_codec {
                     ServerSnellStream::V6(V6Conn::new_stream(stream, psk, codec))
                 } else {
                     ServerSnellStream::V4(V4Conn::new(stream, psk))

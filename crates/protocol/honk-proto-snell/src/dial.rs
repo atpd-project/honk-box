@@ -310,7 +310,7 @@ pub fn build_snell_with_mode(
         }
         SnellVersion::V4 | SnellVersion::V5 => Snell::new(stream, psk_bytes),
         SnellVersion::V6 => {
-            let codec = V6Codec::new(mode, psk.as_bytes());
+            let codec = cached_v6_codec(mode, psk.as_bytes());
             if stream_mode {
                 Snell::new_v6_stream(stream, psk_bytes, codec)
             } else {
@@ -319,6 +319,34 @@ pub fn build_snell_with_mode(
         }
     };
     Ok((snell, version))
+}
+
+/// Reuse `V6Codec` (which wraps `Arc<ShapeProfile>`) across dials sharing the
+/// same `(mode, psk)` instead of re-deriving the BLAKE2b shaping profile per TCP
+/// connection. Bounded to 32 entries to prevent unbounded memory growth.
+fn cached_v6_codec(mode: SnellV6Mode, psk: &[u8]) -> V6Codec {
+    use std::sync::{Mutex, OnceLock};
+
+    const MAX_CACHE: usize = 32;
+    type CacheEntry = (SnellV6Mode, Vec<u8>, V6Codec);
+    static CACHE: OnceLock<Mutex<Vec<CacheEntry>>> = OnceLock::new();
+
+    let lock = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(entries) = lock.lock()
+        && let Some((_, _, codec)) = entries.iter().find(|(m, k, _)| *m == mode && k == psk)
+    {
+        return codec.clone();
+    }
+    let codec = V6Codec::new(mode, psk);
+    if let Ok(mut entries) = lock.lock()
+        && entries.iter().all(|(m, k, _)| *m != mode || k != psk)
+    {
+        if entries.len() >= MAX_CACHE {
+            entries.remove(0);
+        }
+        entries.push((mode, psk.to_vec(), codec.clone()));
+    }
+    codec
 }
 
 pub async fn open_udp_transport(
