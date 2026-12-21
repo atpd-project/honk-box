@@ -73,6 +73,9 @@ pub async fn wrap_httpupgrade(
         "HTTPUpgrade response missing Upgrade: websocket / Connection: Upgrade"
     );
 
+    if head.trailing.is_empty() {
+        return Ok(stream);
+    }
     Ok(Box::new(crate::stream::PrependStream {
         head: head.trailing,
         inner: stream,
@@ -165,6 +168,9 @@ pub async fn wrap_http(
         "HTTP transport rejected with status {}",
         head.status_code
     );
+    if head.trailing.is_empty() {
+        return Ok(stream);
+    }
     Ok(Box::new(crate::stream::PrependStream {
         head: head.trailing,
         inner: stream,
