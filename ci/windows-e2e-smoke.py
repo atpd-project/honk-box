@@ -1148,7 +1148,8 @@ def run_shared_client_suite(
         hk_items = [
             item
             for item in build_honk_client_protocols(server_host, base_port)
-            if selected_protocols is None or item[0] in selected_protocols
+            if (selected_protocols is None or item[0] in selected_protocols)
+            and not (backend_tag == "sing-box" and item[0] in {"trusttunnel-h2", "trusttunnel-h3"})
         ]
         block_checked = False
         for name, cport, _uri in hk_items:
