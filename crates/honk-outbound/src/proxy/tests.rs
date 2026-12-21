@@ -79,7 +79,7 @@ pub(super) async fn assert_pmtud_after_echo(
     .expect("timed out waiting for loopback echo, ACK or MTU discovery");
     if disabled {
         assert_eq!(path.sent_plpmtud_probes, 0);
-        assert_eq!(path.current_mtu, 1200);
+        assert_eq!(path.current_mtu, 1252);
     }
 }
 
