@@ -18,6 +18,8 @@ pub mod quic;
 pub mod reality;
 pub mod session;
 pub mod shared_error;
+#[cfg(target_os = "linux")]
+pub mod splice;
 pub mod stream;
 pub mod tasks;
 #[cfg(test)]

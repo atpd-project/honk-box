@@ -5,91 +5,25 @@
 //! `copy_bidirectional_with_sizes` if `splice(2)` or `pipe2(2)` is unavailable.
 
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
-use nix::fcntl::{FcntlArg, OFlag, SpliceFFlags};
-use nix::sys::socket::Shutdown;
-use parking_lot::Mutex;
+use honk_transport::splice::{
+    SpliceFFlags, SplicePipe, is_unsupported_errno, raw_splice, shutdown_write,
+};
 use tokio::io::Interest;
 use tokio::net::TcpStream;
 use tracing::{debug, warn};
 
 const PIPE_SIZE: usize = 1024 * 1024;
-const DEFAULT_PIPE_SIZE: usize = 64 * 1024;
-const PIPE_POOL_MAX: usize = 16;
 const MAX_COPY_BYTES_PER_YIELD: usize = 16 * 1024 * 1024;
-
-static PIPE_POOL: Mutex<Vec<Pipe>> = Mutex::new(Vec::new());
 
 const SPLICE_UNKNOWN: u8 = 0;
 const SPLICE_SUPPORTED: u8 = 1;
 const SPLICE_UNSUPPORTED: u8 = 2;
 static SPLICE_STATE: AtomicU8 = AtomicU8::new(SPLICE_UNKNOWN);
 
-fn is_unsupported_errno(err: &io::Error) -> bool {
-    matches!(
-        err.raw_os_error(),
-        Some(libc::EINVAL) | Some(libc::ENOSYS) | Some(libc::EXDEV) | Some(libc::EPERM)
-    )
-}
-
-fn raw_splice(
-    fd_in: &impl AsFd,
-    fd_out: &impl AsFd,
-    len: usize,
-    flags: SpliceFFlags,
-) -> io::Result<usize> {
-    loop {
-        match nix::fcntl::splice(fd_in, None, fd_out, None, len, flags) {
-            Ok(moved) => return Ok(moved),
-            Err(nix::errno::Errno::EINTR) => continue,
-            Err(err) => return Err(io::Error::from(err)),
-        }
-    }
-}
-
-struct Pipe {
-    read: OwnedFd,
-    write: OwnedFd,
-    capacity: usize,
-}
-
-impl Pipe {
-    fn acquire() -> io::Result<Self> {
-        if let Some(pipe) = PIPE_POOL.lock().pop() {
-            return Ok(pipe);
-        }
-        let (read, write) =
-            nix::unistd::pipe2(OFlag::O_NONBLOCK | OFlag::O_CLOEXEC).map_err(io::Error::from)?;
-        let _ = nix::fcntl::fcntl(&write, FcntlArg::F_SETPIPE_SZ(PIPE_SIZE as libc::c_int));
-        let capacity = nix::fcntl::fcntl(&write, FcntlArg::F_GETPIPE_SZ)
-            .ok()
-            .and_then(|c| usize::try_from(c).ok())
-            .filter(|c| *c > 0)
-            .unwrap_or(DEFAULT_PIPE_SIZE);
-        Ok(Self {
-            read,
-            write,
-            capacity,
-        })
-    }
-
-    /// Return a guaranteed-empty pipe to the pool (mirrors Go's `sync.Pool`).
-    fn release(self) {
-        let mut pool = PIPE_POOL.lock();
-        if pool.len() < PIPE_POOL_MAX {
-            pool.push(self);
-        }
-    }
-}
-
-fn shutdown_write(stream: &TcpStream) {
-    let _ = nix::sys::socket::shutdown(stream.as_raw_fd(), Shutdown::Write);
-}
-
-fn probe(src: &TcpStream, pipe: &Pipe) -> Result<usize, io::Error> {
+fn probe(src: &TcpStream, pipe: &SplicePipe) -> Result<usize, io::Error> {
     match raw_splice(
         src,
         &pipe.write,
@@ -105,7 +39,7 @@ fn probe(src: &TcpStream, pipe: &Pipe) -> Result<usize, io::Error> {
 async fn pump_lazy(
     src: &TcpStream,
     dst: &TcpStream,
-    initial: Option<(Pipe, usize)>,
+    initial: Option<(SplicePipe, usize)>,
     counter: Option<&AtomicU64>,
 ) -> io::Result<()> {
     let (mut pipe_opt, mut staged) = match initial {
@@ -125,7 +59,7 @@ async fn pump_lazy(
                     Some(p) => p,
                     None => {
                         src.readable().await?;
-                        pipe_opt.insert(Pipe::acquire()?)
+                        pipe_opt.insert(SplicePipe::acquire_pooled(PIPE_SIZE)?)
                     }
                 };
                 match src.try_io(Interest::READABLE, || {
@@ -181,7 +115,7 @@ async fn pump_lazy(
         && staged == 0
         && let Some(pipe) = pipe_opt
     {
-        pipe.release();
+        pipe.release_pooled();
     }
     res
 }
@@ -189,7 +123,7 @@ async fn pump_lazy(
 async fn run_parallel_splice(
     a: TcpStream,
     b: TcpStream,
-    initial_ab: Option<(Pipe, usize)>,
+    initial_ab: Option<(SplicePipe, usize)>,
     counters: Option<&(Arc<AtomicU64>, Arc<AtomicU64>)>,
     label: &str,
 ) {
@@ -225,7 +159,7 @@ pub(crate) async fn relay_tcp_splice_tracked(
         return;
     }
     if state == SPLICE_UNKNOWN
-        && let Ok(pipe_ab) = Pipe::acquire()
+        && let Ok(pipe_ab) = SplicePipe::acquire_pooled(PIPE_SIZE)
     {
         match probe(&a, &pipe_ab) {
             Ok(staged_ab) => {

@@ -23,13 +23,16 @@
 //! Go ref: `tcp_copy_linux.go` (340L), `tcp_copy_engine.go` (118L)
 
 use super::{RelayStats, relay_tcp};
+use honk_transport::splice::{SpliceFFlags, SplicePipe, is_unsupported_errno, shutdown_write};
 use std::io;
 use std::net::SocketAddr;
-use std::os::unix::io::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::Interest;
 use tokio::net::TcpStream;
 use tracing::debug;
+
+#[cfg(test)]
+use std::os::unix::io::AsRawFd;
 
 /// Upper bound requested for one active splice direction. A live pipe owns
 /// two FDs and at most this many kernel-buffer bytes; a full-duplex relay is
@@ -38,9 +41,6 @@ use tracing::debug;
 /// kernel-selected value.
 const PIPE_SIZE: usize = 512 * 1024;
 
-/// Conservative capacity used only when `F_GETPIPE_SZ` itself fails.
-const DEFAULT_PIPE_SIZE: usize = 64 * 1024;
-
 /// Set when the kernel rejects `splice(2)` for TCP sockets (e.g. seccomp).
 /// Once latched, every connection uses the userspace copy relay directly.
 static SPLICE_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
@@ -48,17 +48,6 @@ static SPLICE_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
 /// Whether `splice(2)` has worked so far on this host.
 pub fn splice_available() -> bool {
     !SPLICE_UNSUPPORTED.load(Ordering::Relaxed)
-}
-
-/// Whether an errno from the very first `splice(2)` attempt means "splice
-/// is not supported for these file descriptors" (as opposed to a regular
-/// connection error). Only checked before any byte has been moved, so
-/// falling back to the copy relay loses nothing.
-fn is_unsupported_errno(err: &io::Error) -> bool {
-    matches!(
-        err.raw_os_error(),
-        Some(libc::EINVAL) | Some(libc::ENOSYS) | Some(libc::EXDEV) | Some(libc::EPERM)
-    )
 }
 
 /// Outcome of a failed splice operation.
@@ -99,33 +88,29 @@ impl SpliceError {
     }
 }
 
-/// Thin wrapper over `splice(2)` (non-blocking, retries on EINTR).
+/// Thin wrapper over `honk_transport::splice::raw_splice` (move + non-blocking).
 fn raw_splice(
     fd_in: &impl std::os::fd::AsFd,
     fd_out: &impl std::os::fd::AsFd,
     len: usize,
 ) -> io::Result<usize> {
-    loop {
-        match nix::fcntl::splice(
-            fd_in,
-            None,
-            fd_out,
-            None,
-            len,
-            nix::fcntl::SpliceFFlags::SPLICE_F_MOVE | nix::fcntl::SpliceFFlags::SPLICE_F_NONBLOCK,
-        ) {
-            Ok(moved) => return Ok(moved),
-            Err(nix::errno::Errno::EINTR) => continue,
-            Err(error) => return Err(io::Error::from(error)),
-        }
-    }
+    honk_transport::splice::raw_splice(
+        fd_in,
+        fd_out,
+        len,
+        SpliceFFlags::SPLICE_F_MOVE | SpliceFFlags::SPLICE_F_NONBLOCK,
+    )
 }
 
 /// A kernel pipe used as the intermediate buffer for one splice direction.
-struct Pipe {
-    read: OwnedFd,
-    write: OwnedFd,
-    capacity: usize,
+struct Pipe(SplicePipe);
+
+impl std::ops::Deref for Pipe {
+    type Target = SplicePipe;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 impl Pipe {
@@ -134,30 +119,8 @@ impl Pipe {
         if test_hook::pipes_fail() {
             return Err(io::Error::from_raw_os_error(libc::EMFILE));
         }
-        let (read, write) =
-            nix::unistd::pipe2(nix::fcntl::OFlag::O_NONBLOCK | nix::fcntl::OFlag::O_CLOEXEC)
-                .map_err(io::Error::from)?;
-        // Best-effort: grow the pipe to reduce syscall frequency.
-        let _ = nix::fcntl::fcntl(
-            &write,
-            nix::fcntl::FcntlArg::F_SETPIPE_SZ(PIPE_SIZE as libc::c_int),
-        );
-        let capacity = nix::fcntl::fcntl(&write, nix::fcntl::FcntlArg::F_GETPIPE_SZ)
-            .ok()
-            .and_then(|capacity| usize::try_from(capacity).ok())
-            .filter(|capacity| *capacity > 0)
-            .unwrap_or(DEFAULT_PIPE_SIZE);
-        Ok(Pipe {
-            read,
-            write,
-            capacity,
-        })
+        SplicePipe::new(PIPE_SIZE).map(Self)
     }
-}
-
-/// Half-close the write side of a socket (best-effort).
-fn shutdown_write(stream: &TcpStream) {
-    let _ = nix::sys::socket::shutdown(stream.as_raw_fd(), nix::sys::socket::Shutdown::Write);
 }
 
 /// Perform the very first splice of a direction without waiting for
