@@ -186,6 +186,7 @@ impl TxPool {
         !self.lock().filled.is_empty()
     }
 
+    #[cfg(test)]
     pub fn pop_filled(&self) -> Option<Slot> {
         self.lock().filled.pop_front()
     }
