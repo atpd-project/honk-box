@@ -106,9 +106,6 @@ pub async fn write_batch<W: AsyncWrite + Unpin + ?Sized>(
     buf: &mut bytes::BytesMut,
 ) -> std::io::Result<()> {
     buf.clear();
-    if let [FrameCommand::Data { frame, .. }] = batch {
-        return write.write_all(frame).await;
-    }
     for cmd in batch {
         let FrameCommand::Data { frame, .. } = cmd else {
             cmd.encode_into(buf);
@@ -230,10 +227,6 @@ impl WriterQueue {
             out.push(queue.pop_front().expect("front checked"));
             taken += 1;
         }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.queue.lock().is_empty()
     }
 
     pub fn is_closed(&self) -> bool {
