@@ -365,7 +365,13 @@ impl AsyncRead for Hy2TcpStream {
                     let count = output.remaining().min(self.response.len() - offset);
                     output.put_slice(&self.response[offset..offset + count]);
                     self.body_offset = Some(offset + count);
-                    return Poll::Ready(Ok(()));
+                    if offset + count < self.response.len() || output.remaining() == 0 {
+                        return Poll::Ready(Ok(()));
+                    }
+                    self.response.clear();
+                    // Fall straight through to `self.inner.poll_read` without
+                    // triggering a spurious `ReadDefer` yield after the tiny header tail.
+                    return AsyncRead::poll_read(Pin::new(&mut self.inner), cx, output);
                 }
                 self.response.clear();
                 #[cfg(windows)]
@@ -775,6 +781,12 @@ impl Hysteria2Handler {
                 ),
             ),
         };
+        let default_mtu = if obfs_mode.is_some() || hop.is_some() {
+            1252
+        } else {
+            1452
+        };
+        let mtu = hy2.quic.mtu.unwrap_or(default_mtu);
         let config = crate::quic::client_config(
             node,
             &[b"h3"],
@@ -783,28 +795,19 @@ impl Hysteria2Handler {
                 keep_alive: Some(KEEP_ALIVE_INTERVAL),
                 initial_rtt: Some(Duration::from_millis(20)),
                 // Download throughput is capped by our advertised receive
-                // windows (window/RTT): quinn's 1.25 MiB stream default
-                // tops out around 2 Gbps on a LAN. Stream window keeps the
-                // single-flow ceiling high. The conn window starts at 8 MiB
-                // and quinn doubles it up to 32 MiB only while the
-                // application drains it faster than four RTTs per window.
-                stream_receive_window: hy2.init_stream_recv_window.or(Some(8 << 20)),
-                conn_receive_window: hy2.init_conn_recv_window.or(Some(20 << 20)),
+                // windows (window/RTT): 16 MiB / 32 MiB halves MAX_STREAM_DATA
+                // and MAX_DATA churn on bulk downloads.
+                stream_receive_window: hy2.init_stream_recv_window.or(Some(16 << 20)),
+                conn_receive_window: hy2.init_conn_recv_window.or(Some(32 << 20)),
                 disable_mtu_discovery: hy2.quic.disable_mtu_discovery,
-                max_udp_payload_size: hy2.quic.mtu,
+                max_udp_payload_size: Some(mtu),
                 ..Default::default()
             },
         )
         .await?;
         let quic = QuicClient::new(node.host().to_string(), node.port, server_name, config)
-            .with_flow_control_profiles(profiles);
-        let default_mtu = if obfs_mode.is_some() || hop.is_some() {
-            1252
-        } else {
-            1452
-        };
-        let mtu = hy2.quic.mtu.unwrap_or(default_mtu);
-        let quic = quic.with_max_udp_payload_size(mtu);
+            .with_flow_control_profiles(profiles)
+            .with_max_udp_payload_size(mtu);
         let dialer =
             honk_transport::dialer::OutboundDialer::from_node(node, Duration::from_secs(5));
         let quic = match (obfs_mode, hop) {
