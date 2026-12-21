@@ -390,7 +390,7 @@ impl TuicHandler {
             stream_receive_window: Some(tuic.init_stream_recv_window.unwrap_or(16 << 20)),
             conn_receive_window: Some(tuic.init_conn_recv_window.unwrap_or(32 << 20)),
             disable_mtu_discovery: tuic.quic.disable_mtu_discovery,
-            max_udp_payload_size: Some(mtu),
+            max_udp_payload_size: tuic.quic.mtu,
             ..Default::default()
         };
         let config = crate::quic::client_config(node, &alpn, options).await?;

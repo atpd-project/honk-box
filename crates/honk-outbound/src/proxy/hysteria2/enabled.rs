@@ -800,7 +800,7 @@ impl Hysteria2Handler {
                 stream_receive_window: hy2.init_stream_recv_window.or(Some(16 << 20)),
                 conn_receive_window: hy2.init_conn_recv_window.or(Some(32 << 20)),
                 disable_mtu_discovery: hy2.quic.disable_mtu_discovery,
-                max_udp_payload_size: Some(mtu),
+                max_udp_payload_size: hy2.quic.mtu,
                 ..Default::default()
             },
         )
