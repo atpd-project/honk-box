@@ -94,14 +94,10 @@ impl UserspaceState {
             .map(|n| {
                 // An exit may be reachable only through its front, so a failed
                 // direct connect says nothing about it.
-                let exit_only = cfg_groups
+                let is_exit = cfg_groups
                     .iter()
-                    .any(|g| g.exit.as_deref() == Some(n.name.as_str()))
-                    && !cfg_groups.iter().any(|g| {
-                        g.nodes.contains(&n.id)
-                            || g.final_outbound.as_deref() == Some(n.name.as_str())
-                    });
-                let address = (!exit_only && !n.dials_through_hops()).then_some(n.address.as_str());
+                    .any(|g| g.exit.as_deref() == Some(n.name.as_str()));
+                let address = (!is_exit && !n.dials_through_hops()).then_some(n.address.as_str());
                 (n.id, (n.name.as_str(), address))
             })
             .collect();
@@ -824,7 +820,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_health_never_connects_to_an_exit_only_node() {
+    fn raw_health_never_connects_to_an_exit() {
         let router = exit_router(
             "127.0.0.1:1080".parse().unwrap(),
             serde_json::json!({ "tag": "land", "type": "socks", "server": "127.0.0.1", "server_port": 1081 }),
@@ -845,7 +841,8 @@ mod tests {
                 { "tag": "front", "type": "socks", "server": front.ip(), "server_port": front.port() },
                 land,
                 { "tag": "inner", "type": "selector", "outbounds": ["front"], "exit": "land" },
-                { "tag": "proxy", "type": "selector", "outbounds": ["inner"] }
+                { "tag": "proxy", "type": "selector", "outbounds": ["inner"] },
+                { "tag": "all", "type": "selector", "outbounds": ["front", "land"] }
             ],
             "route": { "final": "proxy" }
         });
