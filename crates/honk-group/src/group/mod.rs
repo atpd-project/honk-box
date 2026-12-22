@@ -521,6 +521,43 @@ impl GroupManager {
         )
     }
 
+    /// [`Self::select_node_for_domain`] with the route through the exits of
+    /// the groups the node was selected through.
+    pub fn select_target_for_domain(
+        &self,
+        group_name: &str,
+        domain: ProbeDomain,
+        ipver: IpVersion,
+    ) -> Option<Target<'_>> {
+        let entry = self.groups.get(group_name)?;
+        if !entry.routes {
+            return self
+                .select_node_for_domain(group_name, domain, ipver)
+                .map(Target::node);
+        }
+        let network = SelectionNetwork::from_probe_domain(domain);
+        let candidate = self.pick_candidate_for_entry(
+            &entry.group,
+            Some(&entry.idle_activity),
+            &ScoreSelectionContext::aggregate(network, domain, ipver),
+            &mut Vec::with_capacity(MAX_GROUP_DEPTH),
+            0,
+            SelectionEffects::Apply,
+            score::selection::ScoreSelectionRules {
+                routes: true,
+                ..Default::default()
+            },
+        )?;
+        self.routed_chain(&candidate, network)
+    }
+
+    /// Whether selection from this group can cross a configured `exit`.
+    pub fn group_can_route(&self, group_name: &str) -> bool {
+        self.groups
+            .get(group_name)
+            .is_some_and(|entry| entry.routes)
+    }
+
     /// Select candidate node(s) for dialing, retaining the legacy Vec API.
     ///
     /// New callers that must distinguish a cold URLTest plan from a
