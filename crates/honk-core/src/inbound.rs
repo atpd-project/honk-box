@@ -332,30 +332,17 @@ impl InboundRouter for CoreInboundRouter {
                             io::Error::new(io::ErrorKind::AddrNotAvailable, "UDP DNS lookup empty")
                         })?,
                 };
-                let node = &proxy.target.node;
-                let entry = self
-                    .outbounds
-                    .proxy_registry
-                    .find(node.protocol())
-                    .ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::Unsupported,
-                            format!("no outbound handler for {:?}", node.protocol()),
-                        )
-                    })?;
                 let domain_opt = match effective_target {
                     TargetAddr::Domain(d, _) => Some(d.as_str()),
                     TargetAddr::Ip(_) => None,
                 };
-                let timeout = Duration::from_secs(10);
-                let packet = entry.packet.as_ref().ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        format!("outbound {:?} does not support UDP", node.protocol()),
+                proxy
+                    .dial_udp(
+                        &self.outbounds.proxy_registry,
+                        resolved_addr,
+                        domain_opt,
+                        Duration::from_secs(10),
                     )
-                })?;
-                packet
-                    .dial_udp_transport(node, resolved_addr, domain_opt, timeout)
                     .await
                     .map_err(io::Error::other)
             }
@@ -373,5 +360,102 @@ impl InboundRouter for CoreInboundRouter {
         dns.resolve_with_context(query, meta, validated.ingress())
             .await
             .ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::routed_udp::{PASSWORD, Peer, dns_reply, front, trojan_peer};
+    use honk_config::{Config, group::Group, node::Node};
+    use honk_group::group::GroupManager;
+    use honk_outbound::{proxy::ProxyRegistry, runtime::OutboundRuntimeRegistry};
+    use tokio::net::TcpListener;
+
+    /// UDP accepted by a server inbound leaves through every hop of its outbound.
+    #[tokio::test]
+    async fn inbound_udp_crosses_every_hop_of_its_outbound() {
+        for case in ["detour", "chain", "group exit"] {
+            let dns = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let target = dns.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let mut query = [0; 512];
+                let (len, peer) = dns.recv_from(&mut query).await.unwrap();
+                dns.send_to(&dns_reply(&query[..len]), peer).await.unwrap();
+            });
+            let exit = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let exit_addr = exit.local_addr().unwrap();
+            let exit = Peer::start(exit, move |stream, _| async move {
+                trojan_peer(stream, &[target], target).await
+            });
+            let entry = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let entry_addr = entry.local_addr().unwrap();
+            let entry = Peer::start(entry, move |stream, _| front(stream, exit_addr, false));
+
+            let front_node =
+                Node::from_share_link(&format!("socks5://{entry_addr}#front")).unwrap();
+            let mut land =
+                Node::from_share_link(&format!("trojan://{PASSWORD}@{exit_addr}#land")).unwrap();
+            land.tls_mut().unwrap().enabled = false;
+            if case == "detour" {
+                land.dialer.detour = Some("front".into());
+            }
+            land.id = land.derive_id();
+            let mut nodes = vec![front_node, land];
+            if case == "chain" {
+                nodes.push(Node::chain_from_nodes("via", &[&nodes[0], &nodes[1]]).unwrap());
+            }
+            honk_config::node::bind_node_collection(&mut nodes).unwrap();
+            let (member, group_exit) = match case {
+                "detour" => (nodes[1].id, None),
+                "chain" => (nodes[2].id, None),
+                _ => (nodes[0].id, Some("land".into())),
+            };
+            let mut config = Config::default();
+            config.push_group(Group {
+                name: "proxy".into(),
+                nodes: vec![member],
+                exit: group_exit,
+                ..Default::default()
+            });
+            config.extend_nodes(nodes.clone());
+            let router = CoreInboundRouter::new(SharedOutbounds {
+                router: Arc::new(tokio::sync::RwLock::new(
+                    honk_router::Router::new(&[], "proxy").unwrap(),
+                )),
+                group_manager: Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
+                    &config.groups_vec(),
+                    &nodes,
+                )))),
+                runtime_registry: Arc::new(parking_lot::RwLock::new(Arc::new(
+                    OutboundRuntimeRegistry::build(&nodes).unwrap(),
+                ))),
+                config: Arc::new(tokio::sync::RwLock::new(Arc::new(config))),
+                proxy_registry: Arc::new(ProxyRegistry::default_resolver().unwrap()),
+            });
+            let meta = InboundMeta {
+                inbound_name: "in".into(),
+                inbound_type: "socks",
+                protocol: "socks",
+                auth_user: None,
+                src_addr: "127.0.0.1:50000".parse().unwrap(),
+            };
+
+            let exchange = async {
+                let transport = router
+                    .open_udp(&meta, &TargetAddr::Ip(target))
+                    .await
+                    .unwrap_or_else(|error| panic!("{case}: {error}"));
+                honk_dns::forwarder::udp_dns_probe(&*transport)
+                    .await
+                    .unwrap_or_else(|error| panic!("{case}: {error:#}"));
+            };
+            tokio::time::timeout(Duration::from_secs(5), exchange)
+                .await
+                .unwrap_or_else(|_| panic!("{case}: no UDP answer"));
+            entry.finish(1).await;
+            exit.finish(1).await;
+            server.await.unwrap();
+        }
     }
 }
