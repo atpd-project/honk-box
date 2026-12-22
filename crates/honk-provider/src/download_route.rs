@@ -17,6 +17,8 @@ use honk_group::group::{
     ScoreSelectionContext, ScoreTarget, SelectionNetwork, SharedGroupManager, Target,
 };
 use honk_outbound::proxy::{AsyncReadWrite, ProxyRegistry, TcpOutbound};
+#[cfg(feature = "server")]
+use honk_outbound::proxy::{DialRef, PacketTransport};
 use honk_outbound::runtime::{
     EphemeralRuntimeGuard, NodeRuntime, OutboundRuntimeRegistry, SharedRuntimeRegistry,
 };
@@ -406,6 +408,31 @@ impl DownloadProxy {
                     stamp,
                     error,
                 );
+            }
+        }
+    }
+
+    /// Framed UDP through `target`. Dialing by its reference keeps the group
+    /// exits, chain hops or detour the target was selected with.
+    #[cfg(feature = "server")]
+    pub async fn dial_udp(
+        &self,
+        registry: &ProxyRegistry,
+        target: SocketAddr,
+        domain: Option<&str>,
+        connect_timeout: Duration,
+    ) -> anyhow::Result<std::sync::Arc<dyn PacketTransport>> {
+        let generation = std::sync::Arc::clone(&self.generation);
+        match self.target.dial_ref() {
+            DialRef::Node(id) => {
+                registry
+                    .dial_udp_transport_runtime(generation, id, target, domain, connect_timeout)
+                    .await
+            }
+            DialRef::Route(route) => {
+                registry
+                    .dial_udp_route(generation, route, target, domain, connect_timeout)
+                    .await
             }
         }
     }
