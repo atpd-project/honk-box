@@ -68,6 +68,8 @@ All keys are optional. `omitted` in the Default column marks a key you may leave
 
 A SIGHUP reload rejects a change to the `bind` host, port or transport set as restart-required; see [`bind`](#standalone-listener-bind).
 
+The userspace router (Windows, `tun` and server inbounds) resolves names through these servers. With no `dns` settings it falls back to the operating system's resolver when the default server fails. Once `dns` is configured, a failed, empty or rejected lookup fails the connection instead. Use a `"type": "local"` server to ask the operating system on purpose; `as_is` does so too, because a name lookup has no original DNS destination. When `servers` lists only `hosts` or `rcode` entries, rules still apply and other names go to the operating system; the entries themselves are not used. A `tailscale` server, or a `detour` naming an endpoint, does not work here: honk warns at startup and those lookups fail.
+
 ## Standalone listener (`bind`)
 
 The standalone listener uses ordinary, unmarked sockets in the host network namespace. Disabling it does not disable transparent TCP/UDP port-53 interception, which follows [traffic-rule ownership](./routing.md#outbound-targets-and-must).
