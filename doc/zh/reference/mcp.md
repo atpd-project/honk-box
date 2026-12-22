@@ -5,7 +5,7 @@
 1. **内置 HTTP 端点（`POST /mcp`）**：内置于 `honk-core`（`honk-native-api`），进程内直接分发，无额外网络跳转。
 2. **Stdio 桥接器（`honk-mcp`）**：独立命令行二进制，通过 stdio 对接 MCP 客户端，并经由局域网或 Tailscale 代理至一个或多个远端 `honk-core` Native API。
 
-两种模式共享同一份权威工具清单（`honk_adapter::SHARED_MCP_TOOLS`，共 **45 个工具**）和同一套 fail-closed 只读白名单（`honk_adapter::is_read_only_mcp_tool`）。两个 crate 内均包含单元测试，确保工具集零漂移并校验各工具的 `description` 与 `inputSchema`。
+两种模式共享同一份单源工具定义（`honk_adapter::mcp_tools::SHARED_MCP_TOOL_SPECS`，共 **45 个工具**）、`annotations`（`readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`）、对象型返回值的 `structuredContent`、只读资源（`SHARED_MCP_RESOURCES`）、可复用提示模板（`SHARED_MCP_PROMPTS`），以及同一套 fail-closed 只读白名单（`honk_adapter::is_read_only_mcp_tool`）。单元测试确保工具集与 `SHARED_MCP_TOOLS` 零漂移，并校验 `description`、`inputSchema`、resources 与 prompts。
 
 ## 内置与 Stdio 差异
 
@@ -87,6 +87,11 @@
 ### 变更控制工具（17 个共享；开启 `read_only` 时全部拦截）
 
 - **运行时与连接**：`set_mode`、`select_group_node`、`probe_delay`、`set_tailscale_exit_node`、`flush_dns_cache`、`close_connection`、`close_all_connections`、`patch_runtime_settings`、`suspend`、`resume`、`reauth_tailscale`。
-- **配置与订阅源**：`reload_config`、`update_config_source`、`patch_config_source`、`activate_config_revision`、`patch_group_config`、`refresh_provider`。
+- **配置与订阅源**：`reload_config`、`update_config_source`、`patch_config_source`（支持 `dry_run: true` 仅校验不落盘）、`activate_config_revision`、`patch_group_config`（支持 `dry_run: true` 仅预览不落盘）、`refresh_provider`。
+
+## Resources 与 Prompts
+
+- **Resources（`resources/list`、`resources/read`）**：`honk://runtime`、`honk://config`、`honk://groups`、`honk://rules`、`honk://rule-sets`、`honk://dns/rules`（均返回 `application/json`）。
+- **Prompts（`prompts/list`、`prompts/get`）**：`diagnose_connectivity`、`explain_domain_routing`、`review_config_health`。
 
 另见 [Native API 与 Clash API 参考](./api.md) 和 [CLI 参考](./cli.md)。

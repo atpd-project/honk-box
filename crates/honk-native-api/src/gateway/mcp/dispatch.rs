@@ -12,7 +12,7 @@ use tower::ServiceExt as _;
 use super::super::types::RequestId;
 use super::super::{NativeState, Peer, handlers};
 
-async fn call_internal(
+pub(super) async fn call_internal(
     state: &Arc<NativeState>,
     req_id: &RequestId,
     method: Method,
@@ -397,6 +397,10 @@ pub(super) async fn dispatch_tool(
                 .get("replace_all")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let dry_run = args
+                .get("dry_run")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let source_id = resolve_source_id(state, req_id, args).await?;
             let src = call_internal(
                 state,
@@ -429,6 +433,26 @@ pub(super) async fn dispatch_tool(
                 .and_then(Value::as_str)
                 .map(|sha| format!("\"{sha}\""))
                 .unwrap_or_else(|| "*".to_owned());
+            if dry_run {
+                let validation = call_internal(
+                    state,
+                    req_id,
+                    Method::POST,
+                    "/api/v1/config/validate",
+                    Some(&json!({
+                        "sources": [{ "content": updated }],
+                        "mode": "full",
+                    })),
+                )
+                .await?;
+                return Ok(json!({
+                    "dry_run": true,
+                    "source_id": source_id,
+                    "matches": matches,
+                    "if_match": if_match,
+                    "validation": validation,
+                }));
+            }
             call_internal_with_headers(
                 state,
                 req_id,
@@ -470,6 +494,10 @@ pub(super) async fn dispatch_tool(
                 .get("patch")
                 .filter(|v| v.is_object())
                 .ok_or_else(|| "missing required object parameter 'patch'".to_owned())?;
+            let dry_run = args
+                .get("dry_run")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let group = call_internal(
                 state,
                 req_id,
@@ -483,6 +511,14 @@ pub(super) async fn dispatch_tool(
                 .and_then(Value::as_str)
                 .map(|rev| format!("\"{rev}\""))
                 .unwrap_or_else(|| "*".to_owned());
+            if dry_run {
+                return Ok(json!({
+                    "dry_run": true,
+                    "group_id": group_id,
+                    "if_match": if_match,
+                    "patch": patch,
+                }));
+            }
             call_internal_with_headers(
                 state,
                 req_id,

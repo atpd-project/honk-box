@@ -6,9 +6,11 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Args;
+use honk_adapter::mcp_tools;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+use crate::client::HonkApiClient;
 use crate::config::McpConfig;
 
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -99,7 +101,9 @@ pub async fn handle_line(cfg: &McpConfig, line: &str) -> Option<Value> {
             json!({
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {
-                    "tools": {}
+                    "tools": {},
+                    "resources": {},
+                    "prompts": {}
                 },
                 "serverInfo": {
                     "name": "honk-mcp",
@@ -141,6 +145,61 @@ pub async fn handle_line(cfg: &McpConfig, line: &str) -> Option<Value> {
                         "isError": true,
                     }),
                 ),
+            }
+        }
+        "resources/list" => json_rpc_result(
+            id,
+            json!({
+                "resources": mcp_tools::shared_resources_json(),
+            }),
+        ),
+        "resources/read" => {
+            let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+            let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+            let device = params.get("device").and_then(Value::as_str);
+            match mcp_tools::resource_api_path(uri) {
+                Some(path) => match cfg
+                    .resolve(device)
+                    .and_then(|(_, profile)| HonkApiClient::from_profile(profile))
+                {
+                    Ok(client) => match client.get_json(path).await {
+                        Ok(value) => {
+                            let text = serde_json::to_string_pretty(&value)
+                                .unwrap_or_else(|_| value.to_string());
+                            json_rpc_result(
+                                id,
+                                json!({
+                                    "contents": [{
+                                        "uri": uri,
+                                        "mimeType": "application/json",
+                                        "text": text,
+                                    }]
+                                }),
+                            )
+                        }
+                        Err(err) => json_rpc_error(id, -32000, &err.to_string()),
+                    },
+                    Err(err) => json_rpc_error(id, -32000, &err.to_string()),
+                },
+                None => json_rpc_error(id, -32602, &format!("unknown resource uri: {uri}")),
+            }
+        }
+        "prompts/list" => json_rpc_result(
+            id,
+            json!({
+                "prompts": mcp_tools::shared_prompts_json(),
+            }),
+        ),
+        "prompts/get" => {
+            let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+            let prompt_name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let arguments = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            match mcp_tools::build_prompt_messages(prompt_name, &arguments) {
+                Ok(result) => json_rpc_result(id, result),
+                Err(msg) => json_rpc_error(id, -32602, &msg),
             }
         }
         other => json_rpc_error(id, -32601, &format!("method not found: {other}")),
@@ -208,5 +267,26 @@ mod tests {
             .await
             .unwrap();
         assert!(list["result"]["tools"].as_array().unwrap().len() >= 18);
+
+        let resources = handle_line(
+            &cfg,
+            r#"{"jsonrpc":"2.0","id":4,"method":"resources/list"}"#,
+        )
+        .await
+        .unwrap();
+        assert!(resources["result"]["resources"].as_array().unwrap().len() >= 6);
+
+        let prompts = handle_line(&cfg, r#"{"jsonrpc":"2.0","id":5,"method":"prompts/list"}"#)
+            .await
+            .unwrap();
+        assert!(prompts["result"]["prompts"].as_array().unwrap().len() >= 3);
+
+        let prompt = handle_line(
+            &cfg,
+            r#"{"jsonrpc":"2.0","id":6,"method":"prompts/get","params":{"name":"explain_domain_routing","arguments":{"domain":"example.com"}}}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(prompt["result"]["messages"][0]["role"], "user");
     }
 }

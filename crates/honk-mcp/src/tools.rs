@@ -304,6 +304,10 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
                 .get("replace_all")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let dry_run = args
+                .get("dry_run")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let source_id = resolve_source_id(&client, args).await?;
             let src = client
                 .get_json(&format!(
@@ -332,6 +336,24 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
                 .and_then(Value::as_str)
                 .map(|sha| format!("\"{sha}\""))
                 .unwrap_or_else(|| "*".to_owned());
+            if dry_run {
+                let validation = client
+                    .post_json(
+                        "/api/v1/config/validate",
+                        Some(&json!({
+                            "sources": [{ "content": updated }],
+                            "mode": "full",
+                        })),
+                    )
+                    .await?;
+                return Ok(json!({
+                    "dry_run": true,
+                    "source_id": source_id,
+                    "matches": matches,
+                    "if_match": if_match,
+                    "validation": validation,
+                }));
+            }
             client
                 .put_json_with_headers(
                     &format!("/api/v1/config/sources/{}", encode_path_segment(&source_id)),
@@ -360,6 +382,10 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
                 .get("patch")
                 .filter(|v| v.is_object())
                 .ok_or_else(|| anyhow::anyhow!("missing required object parameter 'patch'"))?;
+            let dry_run = args
+                .get("dry_run")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let group = client
                 .get_json(&format!("/api/v1/groups/{}", encode_path_segment(group_id)))
                 .await?;
@@ -368,6 +394,14 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
                 .and_then(Value::as_str)
                 .map(|rev| format!("\"{rev}\""))
                 .unwrap_or_else(|| "*".to_owned());
+            if dry_run {
+                return Ok(json!({
+                    "dry_run": true,
+                    "group_id": group_id,
+                    "if_match": if_match,
+                    "patch": patch,
+                }));
+            }
             client
                 .patch_json(
                     &format!("/api/v1/groups/{}/config", encode_path_segment(group_id)),

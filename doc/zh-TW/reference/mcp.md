@@ -5,7 +5,7 @@
 1. **內建 HTTP 端點（`POST /mcp`）**：內建於 `honk-core`（`honk-native-api`），行程內直接分發，無額外網路跳轉。
 2. **Stdio 橋接器（`honk-mcp`）**：獨立命令列二進位檔，透過 stdio 對接 MCP 用戶端，並經由區域網路或 Tailscale 代理至一個或多個遠端 `honk-core` Native API。
 
-兩種模式共享同一份權威工具清單（`honk_adapter::SHARED_MCP_TOOLS`，共 **45 個工具**）與同一套 fail-closed 唯讀白名單（`honk_adapter::is_read_only_mcp_tool`）。兩個 crate 內皆包含單元測試，確保工具集零漂移並驗證各工具的 `description` 與 `inputSchema`。
+兩種模式共享同一份單源工具定義（`honk_adapter::mcp_tools::SHARED_MCP_TOOL_SPECS`，共 **45 個工具**）、`annotations`（`readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`）、物件型回傳值的 `structuredContent`、唯讀資源（`SHARED_MCP_RESOURCES`）、可重複使用提示範本（`SHARED_MCP_PROMPTS`），以及同一套 fail-closed 唯讀白名單（`honk_adapter::is_read_only_mcp_tool`）。單元測試確保工具集與 `SHARED_MCP_TOOLS` 零漂移，並驗證 `description`、`inputSchema`、resources 與 prompts。
 
 ## 內建與 Stdio 差異
 
@@ -87,6 +87,11 @@
 ### 變更控制工具（17 個共享；開啟 `read_only` 時全部攔截）
 
 - **執行期與連線**：`set_mode`、`select_group_node`、`probe_delay`、`set_tailscale_exit_node`、`flush_dns_cache`、`close_connection`、`close_all_connections`、`patch_runtime_settings`、`suspend`、`resume`、`reauth_tailscale`。
-- **設定與訂閱源**：`reload_config`、`update_config_source`、`patch_config_source`、`activate_config_revision`、`patch_group_config`、`refresh_provider`。
+- **設定與訂閱源**：`reload_config`、`update_config_source`、`patch_config_source`（支援 `dry_run: true` 僅驗證不落盤）、`activate_config_revision`、`patch_group_config`（支援 `dry_run: true` 僅預覽不落盤）、`refresh_provider`。
+
+## Resources 與 Prompts
+
+- **Resources（`resources/list`、`resources/read`）**：`honk://runtime`、`honk://config`、`honk://groups`、`honk://rules`、`honk://rule-sets`、`honk://dns/rules`（皆回傳 `application/json`）。
+- **Prompts（`prompts/list`、`prompts/get`）**：`diagnose_connectivity`、`explain_domain_routing`、`review_config_health`。
 
 另見 [Native API 與 Clash API 參考](./api.md) 與 [CLI 參考](./cli.md)。

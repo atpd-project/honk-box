@@ -241,7 +241,8 @@ pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
                     "target": { "type": "string" },
                     "replacement": { "type": "string" },
                     "source_id": { "type": "string" },
-                    "replace_all": { "type": "boolean", "default": false }
+                    "replace_all": { "type": "boolean", "default": false },
+                    "dry_run": { "type": "boolean", "default": false }
                 },
                 "required": ["target", "replacement"]
             })
@@ -271,7 +272,8 @@ pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
                 "type": "object",
                 "properties": {
                     "group_id": { "type": "string" },
-                    "patch": { "type": "object" }
+                    "patch": { "type": "object" },
+                    "dry_run": { "type": "boolean", "default": false }
                 },
                 "required": ["group_id", "patch"]
             })
@@ -522,6 +524,192 @@ pub fn shared_tool_specs_json(with_device: bool) -> Vec<Value> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+pub struct McpResourceSpec {
+    pub uri: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub api_path: &'static str,
+}
+
+pub const SHARED_MCP_RESOURCES: &[McpResourceSpec] = &[
+    McpResourceSpec {
+        uri: "honk://runtime",
+        name: "Runtime status",
+        description: "Live honk runtime status, version, mode, memory, and traffic summary.",
+        api_path: "/api/v1/runtime",
+    },
+    McpResourceSpec {
+        uri: "honk://config",
+        name: "Active config metadata",
+        description: "Metadata for active configuration sources and revisions.",
+        api_path: "/api/v1/config",
+    },
+    McpResourceSpec {
+        uri: "honk://groups",
+        name: "Outbound proxy groups",
+        description: "All configured proxy groups, policies, selections, and members.",
+        api_path: "/api/v1/groups",
+    },
+    McpResourceSpec {
+        uri: "honk://rules",
+        name: "Traffic routing rules",
+        description: "Active traffic routing rules.",
+        api_path: "/api/v1/rules",
+    },
+    McpResourceSpec {
+        uri: "honk://rule-sets",
+        name: "Configured rule sets",
+        description: "Configured rule sets and their status.",
+        api_path: "/api/v1/rule-sets",
+    },
+    McpResourceSpec {
+        uri: "honk://dns/rules",
+        name: "DNS routing rules",
+        description: "Active DNS routing rules.",
+        api_path: "/api/v1/dns/rules",
+    },
+];
+
+pub fn shared_resources_json() -> Vec<Value> {
+    SHARED_MCP_RESOURCES
+        .iter()
+        .map(|spec| {
+            json!({
+                "uri": spec.uri,
+                "name": spec.name,
+                "description": spec.description,
+                "mimeType": "application/json",
+            })
+        })
+        .collect()
+}
+
+pub fn resource_api_path(uri: &str) -> Option<&'static str> {
+    SHARED_MCP_RESOURCES
+        .iter()
+        .find(|spec| spec.uri == uri)
+        .map(|spec| spec.api_path)
+}
+
+#[derive(Clone, Copy)]
+pub struct McpPromptSpec {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub arguments: fn() -> Value,
+}
+
+pub const SHARED_MCP_PROMPTS: &[McpPromptSpec] = &[
+    McpPromptSpec {
+        name: "diagnose_connectivity",
+        description: "Run a structured connectivity self-check and summarize root causes.",
+        arguments: || {
+            json!([
+                {
+                    "name": "domain",
+                    "description": "Optional domain to probe via honk DNS and routing trace.",
+                    "required": false
+                }
+            ])
+        },
+    },
+    McpPromptSpec {
+        name: "explain_domain_routing",
+        description: "Trace how honk routes a domain (DNS + rule match + outbound chain).",
+        arguments: || {
+            json!([
+                {
+                    "name": "domain",
+                    "description": "Domain name to trace.",
+                    "required": true
+                },
+                {
+                    "name": "dst_port",
+                    "description": "Destination port (default 443).",
+                    "required": false
+                },
+                {
+                    "name": "network",
+                    "description": "Network protocol: tcp or udp (default tcp).",
+                    "required": false
+                }
+            ])
+        },
+    },
+    McpPromptSpec {
+        name: "review_config_health",
+        description: "Inspect active config metadata, rules, rule sets, groups, and recent warnings.",
+        arguments: || json!([]),
+    },
+];
+
+pub fn shared_prompts_json() -> Vec<Value> {
+    SHARED_MCP_PROMPTS
+        .iter()
+        .map(|spec| {
+            json!({
+                "name": spec.name,
+                "description": spec.description,
+                "arguments": (spec.arguments)(),
+            })
+        })
+        .collect()
+}
+
+pub fn build_prompt_messages(name: &str, args: &Value) -> Result<Value, String> {
+    let prompt_text = match name {
+        "diagnose_connectivity" => {
+            let domain = args
+                .get("domain")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match domain {
+                Some(d) => format!(
+                    "Run run_diagnostics(probe_domain=\"{d}\"), get_datapath_diagnostics, and trace_route(domain=\"{d}\"). Summarize any warn/fail checks and propose concrete next steps."
+                ),
+                None => "Run run_diagnostics, get_datapath_diagnostics, and list_groups. Summarize any warn/fail checks, unhealthy groups, and recent error logs from get_logs(level=\"warn\").".to_owned(),
+            }
+        }
+        "explain_domain_routing" => {
+            let domain = args
+                .get("domain")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "missing required argument 'domain'".to_owned())?;
+            let dst_port = args.get("dst_port").and_then(Value::as_u64).unwrap_or(443);
+            let network = args
+                .get("network")
+                .and_then(Value::as_str)
+                .filter(|s| *s == "tcp" || *s == "udp")
+                .unwrap_or("tcp");
+            format!(
+                "Call query_dns(domain=\"{domain}\") and trace_route(domain=\"{domain}\", dst_port={dst_port}, network=\"{network}\", resolve=\"live\"). Explain the matched DNS rule, traffic rule, target group, and final outbound."
+            )
+        }
+        "review_config_health" => "Read honk://config, honk://groups, honk://rules, honk://rule-sets, and honk://dns/rules. Check for empty rule lists, unused or unhealthy groups, and recent warnings via get_logs(level=\"warn\").".to_owned(),
+        other => return Err(format!("unknown prompt '{other}'")),
+    };
+
+    Ok(json!({
+        "description": SHARED_MCP_PROMPTS
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.description)
+            .unwrap_or(""),
+        "messages": [
+            {
+                "role": "user",
+                "content": {
+                    "type": "text",
+                    "text": prompt_text,
+                }
+            }
+        ]
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -576,5 +764,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn shared_resources_and_prompts_are_well_formed() {
+        let resources = shared_resources_json();
+        assert_eq!(resources.len(), SHARED_MCP_RESOURCES.len());
+        assert_eq!(
+            resource_api_path("honk://rule-sets"),
+            Some("/api/v1/rule-sets")
+        );
+        assert_eq!(resource_api_path("honk://unknown"), None);
+
+        let prompts = shared_prompts_json();
+        assert_eq!(prompts.len(), SHARED_MCP_PROMPTS.len());
+        assert!(build_prompt_messages("diagnose_connectivity", &json!({})).is_ok());
+        assert!(
+            build_prompt_messages(
+                "explain_domain_routing",
+                &json!({ "domain": "example.com" })
+            )
+            .is_ok()
+        );
+        assert!(build_prompt_messages("explain_domain_routing", &json!({})).is_err());
+        assert!(build_prompt_messages("review_config_health", &json!({})).is_ok());
+        assert!(build_prompt_messages("missing_prompt", &json!({})).is_err());
     }
 }

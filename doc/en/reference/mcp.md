@@ -5,7 +5,7 @@
 1. **Embedded HTTP endpoint (`POST /mcp`)** — built directly into `honk-core` (`honk-native-api`), dispatching in-process with zero extra hops.
 2. **Stdio bridge (`honk-mcp`)** — standalone CLI binary that speaks MCP over stdio and proxies calls to one or more remote `honk-core` Native API endpoints over LAN or Tailscale.
 
-Both modes share the same canonical tool list (`honk_adapter::SHARED_MCP_TOOLS`, **45 tools**) and the same fail-closed read-only allowlist (`honk_adapter::is_read_only_mcp_tool`). Automated unit tests in both crates assert zero drift against that shared list and validate each tool's description and `inputSchema`.
+Both modes share the same canonical tool definitions (`honk_adapter::mcp_tools::SHARED_MCP_TOOL_SPECS`, **45 tools**), `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), `structuredContent` on object tool results, read-only resources (`SHARED_MCP_RESOURCES`), reusable prompts (`SHARED_MCP_PROMPTS`), and the same fail-closed read-only allowlist (`honk_adapter::is_read_only_mcp_tool`). Automated unit tests assert zero drift against `SHARED_MCP_TOOLS` and validate descriptions, `inputSchema`, resources, and prompts.
 
 ## Embedded vs. Stdio
 
@@ -87,6 +87,11 @@ Point an HTTP-capable MCP client at `http://<host>:9080/mcp` with header `Author
 ### Mutating Control Tools (17 shared; blocked when `read_only` is enabled)
 
 - **Runtime & traffic**: `set_mode`, `select_group_node`, `probe_delay`, `set_tailscale_exit_node`, `flush_dns_cache`, `close_connection`, `close_all_connections`, `patch_runtime_settings`, `suspend`, `resume`, `reauth_tailscale`.
-- **Configuration & providers**: `reload_config`, `update_config_source`, `patch_config_source`, `activate_config_revision`, `patch_group_config`, `refresh_provider`.
+- **Configuration & providers**: `reload_config`, `update_config_source`, `patch_config_source` (supports `dry_run: true` to validate without saving), `activate_config_revision`, `patch_group_config` (supports `dry_run: true` to preview without saving), `refresh_provider`.
+
+## Resources & Prompts
+
+- **Resources (`resources/list`, `resources/read`)**: `honk://runtime`, `honk://config`, `honk://groups`, `honk://rules`, `honk://rule-sets`, `honk://dns/rules` (all return `application/json`).
+- **Prompts (`prompts/list`, `prompts/get`)**: `diagnose_connectivity`, `explain_domain_routing`, `review_config_health`.
 
 See also [Native API & Clash API reference](./api.md) and [CLI reference](./cli.md).
