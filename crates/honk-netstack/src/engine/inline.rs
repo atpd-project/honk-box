@@ -143,9 +143,9 @@ impl TcpStack {
             && slot.generation == done.id.generation
             && let Some(conn) = slot.conn.as_deref_mut()
         {
+            let mut tcb = conn.tcb();
             let mut state = conn.shared.lock();
-            conn.tcb
-                .commit_received(done.written, done.written, &mut state);
+            tcb.commit_received(done.written, done.written, &mut state);
         }
     }
 
@@ -178,21 +178,20 @@ impl TcpStack {
         let Some(conn) = slot.conn.as_deref() else {
             return false;
         };
-        if !conn.tcb.can_inline_receive()
-            || conn.tcb.acks_unsent(seg.ack)
-            || conn.tcb.stale_timestamp(&seg)
-        {
+        let tcb = conn.tcb();
+        if !tcb.can_inline_receive() || tcb.acks_unsent(seg.ack) || tcb.stale_timestamp(&seg) {
             return false;
         }
-        let expected_seq = conn.tcb.rcv_nxt();
+        let expected_seq = tcb.rcv_nxt();
         if !seg_inline_eligible(
             &seg,
             expected_seq,
-            conn.tcb.receive_window_room(expected_seq),
+            tcb.receive_window_room(expected_seq),
             buf_cap,
         ) {
             return false;
         }
+        drop(tcb);
         let Some(state) = conn.shared.try_lock() else {
             return false;
         };
@@ -360,7 +359,7 @@ mod tests {
                 .input(view.src, view.dst, view.l4, &mut sink, |_, _| Admit::Reject);
         }
         let conn = h.tcp.slots[0].conn.as_deref().unwrap();
-        assert_eq!(conn.tcb.rcv_nxt().0, h.peer_seq);
+        assert_eq!(conn.tcb().rcv_nxt().0, h.peer_seq);
 
         let good = make_pkt(
             h.remote,
@@ -608,7 +607,7 @@ mod tests {
             );
             h.peer_sock.set_nonblocking(false).unwrap();
             let conn = h.tcp.slots[0].conn.as_deref().unwrap();
-            assert_eq!(conn.tcb.rcv_nxt().0, h.peer_seq);
+            assert_eq!(conn.tcb().rcv_nxt().0, h.peer_seq);
 
             let mut sink = Sink::default();
             let v = parse_ip(&pkt).unwrap();
@@ -751,7 +750,7 @@ mod tests {
         let expected_ack = h.peer_seq.wrapping_add(20);
         let conn = h.tcp.slots[0].conn.as_deref().unwrap();
         assert_eq!(
-            conn.tcb.rcv_nxt().0,
+            conn.tcb().rcv_nxt().0,
             expected_ack,
             "rcv_nxt must already cover both segments before poll()"
         );

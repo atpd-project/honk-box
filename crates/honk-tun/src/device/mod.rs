@@ -71,6 +71,12 @@ pub trait Device: Send + Sync + 'static {
         Ok(self)
     }
 
+    /// Thread-safe direct egress for caller-side TX (matching `sing-tun`'s
+    /// `goEngineTransmits = false` on Windows).
+    fn direct_egress(&self) -> Option<std::sync::Arc<dyn honk_netstack::DirectEgress>> {
+        None
+    }
+
     fn socket_owner(&self) -> Option<std::sync::Arc<dyn honk_netstack::SocketOwner>> {
         None
     }
@@ -187,6 +193,12 @@ fn send_one<D: Device + ?Sized>(
     Poll::Ready(1)
 }
 
+#[cfg(windows)]
+enum DeviceIo {
+    Tokio(std::sync::Arc<tun_rs::AsyncDevice>),
+}
+
+#[cfg(not(windows))]
 enum DeviceIo {
     Tokio(tun_rs::AsyncDevice),
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -252,6 +264,13 @@ impl DeviceIo {
     fn try_send_with(&self, total: usize, fill: &mut dyn FnMut(&mut [u8])) -> io::Result<usize> {
         match self {
             Self::Tokio(device) => device.try_send_with(total, fill),
+        }
+    }
+
+    #[cfg(windows)]
+    fn clone_tokio(&self) -> std::sync::Arc<tun_rs::AsyncDevice> {
+        match self {
+            Self::Tokio(device) => std::sync::Arc::clone(device),
         }
     }
 
@@ -440,6 +459,9 @@ impl TunDevice {
         #[cfg(target_os = "android")]
         let (name, index) = (String::new(), None);
         TunDevice {
+            #[cfg(windows)]
+            inner: DeviceIo::Tokio(std::sync::Arc::new(inner)),
+            #[cfg(not(windows))]
             inner: DeviceIo::Tokio(inner),
             name,
             index,

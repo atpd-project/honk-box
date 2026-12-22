@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::hash::BuildHasher;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::Waker;
 use std::time::Duration;
 
@@ -19,10 +19,11 @@ use tokio::time::Instant;
 use crate::attach::{Attachment, Gather};
 use crate::buffer::{ChunkPool, POOL_LIMIT};
 use crate::cc::Congestion;
+use crate::compat::sync::lock;
 use crate::readiness::SocketOwner;
 use crate::seq::Seq;
-use crate::stream::{ConnId, NetStream, Notifier, Shared};
-use crate::tcp::{Egress, Output, Tcb, TcpConfig, Wakes};
+use crate::stream::{ConnId, DirectTx, NetStream, Notifier, Shared};
+use crate::tcp::{DirectEgress, Egress, Output, Tcb, TcpConfig, Wakes};
 use crate::wire::{DropReason, IpView, TcpSegment, parse_tcp};
 
 pub use arrival::TcpArrival;
@@ -89,7 +90,9 @@ impl Default for StackConfig {
 }
 
 struct Conn {
-    tcb: Tcb,
+    tcb: Arc<Mutex<Tcb>>,
+    local: SocketAddr,
+    remote: SocketAddr,
     shared: Arc<Shared>,
     tag: u32,
     passive: bool,
@@ -101,6 +104,11 @@ struct Conn {
 }
 
 impl Conn {
+    /// Always acquire `tcb` before `shared.lock()`.
+    fn tcb(&self) -> MutexGuard<'_, Tcb> {
+        lock(&self.tcb)
+    }
+
     /// Closed but still owing an attached socket bytes, or not yet holding one it was given.
     fn draining(&self) -> bool {
         let state = self.shared.lock();
@@ -142,6 +150,7 @@ pub struct TcpStack {
     batch_now: Option<u64>,
     resets_left: u32,
     flow_owner: Option<Arc<dyn FlowOwner>>,
+    direct_egress: Option<Arc<dyn DirectEgress>>,
     inline: InlineSlot,
 }
 
@@ -170,8 +179,14 @@ impl TcpStack {
             batch_now: None,
             resets_left: RESET_BURST,
             flow_owner: None,
+            direct_egress: None,
             inline: InlineSlot::default(),
         }
+    }
+
+    pub fn with_direct_egress(mut self, egress: Option<Arc<dyn DirectEgress>>) -> Self {
+        self.direct_egress = egress;
+        self
     }
 
     pub fn set_batch_now(&mut self, now: Option<u64>) {
@@ -248,18 +263,28 @@ impl TcpStack {
             .get(index as usize)
             .map_or(0, |slot| slot.generation);
         let id = ConnId { index, generation };
+        let (local, remote) = (tcb.local, tcb.remote);
+        let tcb = Arc::new(Mutex::new(tcb));
+        let direct_tx = self.direct_egress.as_ref().map(|egress| DirectTx {
+            tcb: Arc::clone(&tcb),
+            egress: Arc::clone(egress),
+            start: self.start,
+        });
         let shared = Arc::new(Shared::new(
             id,
             Arc::clone(&self.notifier),
             Arc::clone(&self.pool),
             0,
+            direct_tx,
         ));
-        self.by_addr.insert((tcb.local, tcb.remote), index);
+        self.by_addr.insert((local, remote), index);
         self.live += 1;
         self.receiving += 1;
         if let Some(slot) = self.slots.get_mut(index as usize) {
             slot.conn = Some(Box::new(Conn {
                 tcb,
+                local,
+                remote,
                 shared: Arc::clone(&shared),
                 tag,
                 passive,
@@ -306,11 +331,15 @@ impl TcpStack {
             return false;
         }
         let (mut victim, mut next) = self.scan_evict_window(self.evict_cursor % len, |conn| {
-            (conn.tcb.is_closed() || conn.tcb.is_time_wait()) && !conn.draining()
+            let (closed, tw) = {
+                let tcb = conn.tcb();
+                (tcb.is_closed(), tcb.is_time_wait())
+            };
+            (closed || tw) && !conn.draining()
         });
         if victim.is_none()
             && let (Some(id), after) =
-                self.scan_evict_window(next, |conn| conn.tcb.is_syn_received())
+                self.scan_evict_window(next, |conn| conn.tcb().is_syn_received())
         {
             (victim, next) = (Some(id), after);
         }
@@ -350,8 +379,8 @@ impl TcpStack {
 
     fn remove(&mut self, id: ConnId, mut conn: Box<Conn>) {
         self.stop_receiving(&mut conn.receiving);
-        if self.by_addr.get(&(conn.tcb.local, conn.tcb.remote)) == Some(&id.index) {
-            self.by_addr.remove(&(conn.tcb.local, conn.tcb.remote));
+        if self.by_addr.get(&(conn.local, conn.remote)) == Some(&id.index) {
+            self.by_addr.remove(&(conn.local, conn.remote));
         }
         self.live -= 1;
         {
@@ -444,11 +473,10 @@ impl TcpStack {
             return true;
         };
         let id = self.id_of(index);
-        let Some(mut conn) = self.take(id) else {
+        let Some(conn) = self.take(id) else {
             return true;
         };
-        conn.tcb
-            .on_icmp_error(error, quoted.seq, &mut conn.shared.lock(), &mut self.wakes);
+        lock(&conn.tcb).on_icmp_error(error, quoted.seq, &mut conn.shared.lock(), &mut self.wakes);
         self.settle(id, conn, egress);
         true
     }
@@ -509,8 +537,9 @@ impl TcpStack {
         gather: &mut Gather<'a>,
     ) {
         let established = {
+            let mut tcb = lock(&conn.tcb);
             let mut state = conn.shared.lock();
-            let established = conn.tcb.input(
+            let established = tcb.input(
                 seg,
                 payload,
                 now,
@@ -519,7 +548,7 @@ impl TcpStack {
                 &mut self.wakes,
                 gather,
             );
-            if state.recv_eof || state.error.is_some() || conn.tcb.is_closed() {
+            if state.recv_eof || state.error.is_some() || tcb.is_closed() {
                 self.stop_receiving(&mut conn.receiving);
                 gather.write(&mut state, &self.pool);
             }
@@ -527,10 +556,10 @@ impl TcpStack {
         };
         if established && conn.passive {
             self.accepted.push_back(Accepted {
-                local: conn.tcb.local,
-                remote: conn.tcb.remote,
+                local: conn.local,
+                remote: conn.remote,
                 tag: conn.tag,
-                stream: NetStream::new(Arc::clone(&conn.shared), conn.tcb.local, conn.tcb.remote),
+                stream: NetStream::new(Arc::clone(&conn.shared), conn.local, conn.remote),
             });
         }
     }
@@ -538,17 +567,22 @@ impl TcpStack {
     fn settle(&mut self, id: ConnId, mut conn: Box<Conn>, egress: &mut dyn Egress) {
         if let Some(socket) = conn.socket.as_mut() {
             let finished = {
+                let mut tcb = lock(&conn.tcb);
                 let mut state = conn.shared.lock();
-                socket.pump(&mut conn.tcb, &mut state, &self.pool, &mut self.wakes)
+                socket.pump(&mut tcb, &mut state, &self.pool, &mut self.wakes)
             };
             if finished {
                 conn.socket = None;
             }
         }
-        if let Some((local, remote, reset)) = conn.tcb.take_reset() {
+        let (reset, closed) = {
+            let mut tcb = conn.tcb();
+            (tcb.take_reset(), tcb.is_closed())
+        };
+        if let Some((local, remote, reset)) = reset {
             self.send_reset(egress, local, remote, reset);
         }
-        if conn.tcb.is_closed() && !conn.draining() {
+        if closed && !conn.draining() {
             self.remove(id, conn);
             return;
         }
@@ -612,6 +646,7 @@ impl TcpStack {
             };
             conn.shared.clear_queued();
             {
+                let mut tcb = lock(&conn.tcb);
                 let mut state = conn.shared.lock();
                 if let Some(socket) = state.attach.take() {
                     match socket.activate(self.socket_owner.as_deref()) {
@@ -620,7 +655,7 @@ impl TcpStack {
                             conn.socket = Some(Box::new(socket));
                         }
                         Err(error) => {
-                            conn.tcb.abort(&mut state, &mut self.wakes, error.kind());
+                            tcb.abort(&mut state, &mut self.wakes, error.kind());
                         }
                     }
                 }
@@ -630,15 +665,15 @@ impl TcpStack {
                     .is_some_and(|socket| socket.cancelled())
                 {
                     let kind = io::ErrorKind::ConnectionAborted;
-                    conn.tcb.abort(&mut state, &mut self.wakes, kind);
+                    tcb.abort(&mut state, &mut self.wakes, kind);
                     state.passthrough = None;
                     if let Some(socket) = conn.socket.take() {
                         socket.finish(Err(kind));
                     }
                 }
-                let aborted = conn.tcb.on_app_dropped(now, &mut state, &mut self.wakes);
+                let aborted = tcb.on_app_dropped(now, &mut state, &mut self.wakes);
                 if !aborted {
-                    conn.tcb.on_window_update(&mut state);
+                    tcb.on_window_update(&mut state);
                 }
             }
             self.settle(id, conn, egress);
@@ -661,9 +696,11 @@ impl TcpStack {
                 continue;
             }
             conn.sched_at = None;
-            if conn.tcb.next_deadline().is_some_and(|due| due <= now) {
-                conn.tcb
-                    .on_timer(now, &mut conn.shared.lock(), egress, &mut self.wakes);
+            {
+                let mut tcb = conn.tcb();
+                if tcb.next_deadline().is_some_and(|due| due <= now) {
+                    tcb.on_timer(now, &mut conn.shared.lock(), egress, &mut self.wakes);
+                }
             }
             self.settle(id, conn, egress);
         }
@@ -692,8 +729,9 @@ impl TcpStack {
                 self.blocked.push(id);
             } else {
                 let sent = {
+                    let mut tcb = conn.tcb();
                     let mut state = conn.shared.lock();
-                    let sent = conn.tcb.output(now, &mut state, egress);
+                    let sent = tcb.output(now, &mut state, egress);
                     if state.send_room() > 0 {
                         self.wakes.add(state.wake_writer());
                         if conn.socket.as_ref().is_some_and(|socket| socket.limited()) {
@@ -714,11 +752,15 @@ impl TcpStack {
                     }
                 }
             }
-            if conn.tcb.is_closed() && !conn.draining() {
+            let (closed, deadline) = {
+                let tcb = conn.tcb();
+                (tcb.is_closed(), tcb.next_deadline())
+            };
+            if closed && !conn.draining() {
                 self.remove(id, conn);
                 continue;
             }
-            if let Some(due) = conn.tcb.next_deadline()
+            if let Some(due) = deadline
                 && conn.sched_at.is_none_or(|at| due < at)
             {
                 conn.sched_at = Some(due);
@@ -762,9 +804,10 @@ impl TcpStack {
         self.inline.disable();
         let kind = io::ErrorKind::ConnectionReset;
         for index in 0..self.slots.len() {
-            let Some(mut conn) = self.slots.get_mut(index).and_then(|slot| slot.conn.take()) else {
+            let Some(conn) = self.slots.get_mut(index).and_then(|slot| slot.conn.take()) else {
                 continue;
             };
+            let mut tcb = conn.tcb();
             let mut state = conn.shared.lock();
             let unclaimed = state.attach.take();
             if let Some(socket) = conn.socket.as_deref() {
@@ -773,15 +816,17 @@ impl TcpStack {
                 socket.close(&mut state, Err(kind));
             }
             state.passthrough = None;
-            if conn.tcb.is_time_wait() {
+            if tcb.is_time_wait() {
                 for waker in state.fail(kind) {
                     self.wakes.add(waker);
                 }
             } else {
-                conn.tcb.abort(&mut state, &mut self.wakes, kind);
+                tcb.abort(&mut state, &mut self.wakes, kind);
             }
             drop(state);
-            if let Some((local, remote, reset)) = conn.tcb.take_reset() {
+            let reset = tcb.take_reset();
+            drop(tcb);
+            if let Some((local, remote, reset)) = reset {
                 self.send_reset(egress, local, remote, reset);
             }
         }

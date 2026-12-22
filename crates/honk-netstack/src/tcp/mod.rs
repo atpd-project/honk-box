@@ -49,6 +49,15 @@ impl Reset {
     }
 }
 
+/// Thread-safe direct packet sink for caller-side TX on platforms without a
+/// central kernel transmit ring (matching `sing-tun`'s `goEngineTransmits = false`
+/// on Windows).
+pub trait DirectEgress: Send + Sync + 'static {
+    /// Writes `head` (containing the TCP pseudo-header checksum at offset 16..18)
+    /// and `payload` into the device ring with the full TCP checksum fused in one pass.
+    fn send_fused(&self, head: &[u8], payload: &[IoSlice<'_>]) -> bool;
+}
+
 /// Where the stack writes the packets it sends.
 pub trait Egress {
     /// Builds one packet: `build` gets a buffer of at least the MTU and returns the packet's
@@ -520,6 +529,10 @@ impl Tcb {
 
     pub fn is_closed(&self) -> bool {
         self.state == State::Closed
+    }
+
+    pub(crate) fn is_established(&self) -> bool {
+        self.state == State::Established
     }
 
     pub fn is_time_wait(&self) -> bool {

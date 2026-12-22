@@ -34,6 +34,22 @@ impl Device for TunDevice {
         true
     }
 
+    fn direct_egress(&self) -> Option<std::sync::Arc<dyn honk_netstack::DirectEgress>> {
+        struct WindowsDirectEgress(std::sync::Arc<tun_rs::AsyncDevice>);
+        impl honk_netstack::DirectEgress for WindowsDirectEgress {
+            fn send_fused(&self, head: &[u8], payload: &[IoSlice<'_>]) -> bool {
+                let total = head.len() + payload.iter().map(|s| s.len()).sum::<usize>();
+                let mut fill = |dst: &mut [u8]| {
+                    crate::stack::driver::tx::write_tcp_with_checksum(dst, head, payload);
+                };
+                self.0.try_send_with(total, &mut fill).is_ok()
+            }
+        }
+        Some(std::sync::Arc::new(WindowsDirectEgress(
+            self.inner.clone_tokio(),
+        )))
+    }
+
     fn try_send_with(
         &self,
         total: usize,

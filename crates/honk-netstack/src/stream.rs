@@ -13,6 +13,8 @@ use tokio::net::TcpStream;
 
 use crate::attach::{Handle, PendingAttachment, Socket};
 use crate::buffer::{ByteQueue, ChunkPool};
+use crate::tcp::{DirectEgress, Egress, Output, Tcb};
+use crate::wire::L4Checksum;
 
 const DIRECT_SLICES: usize = 8;
 
@@ -131,16 +133,49 @@ impl SharedState {
     }
 }
 
+struct DirectEgressAdapter<'a>(&'a dyn DirectEgress);
+
+impl Egress for DirectEgressAdapter<'_> {
+    fn send(&mut self, _build: &mut dyn FnMut(&mut [u8]) -> Option<usize>) -> bool {
+        false
+    }
+
+    fn checksum(&self) -> L4Checksum {
+        L4Checksum::Full
+    }
+
+    fn fuses_checksum(&self) -> bool {
+        true
+    }
+
+    fn send_in_place(&mut self, segment: u16, head: &[u8], payload: &[IoSlice<'_>]) -> bool {
+        segment == 0 && self.0.send_fused(head, payload)
+    }
+}
+
+pub(crate) struct DirectTx {
+    pub tcb: Arc<Mutex<Tcb>>,
+    pub egress: Arc<dyn DirectEgress>,
+    pub start: tokio::time::Instant,
+}
+
 pub(crate) struct Shared {
     state: Mutex<SharedState>,
     queued: AtomicBool,
     pub id: ConnId,
     notifier: Arc<Notifier>,
     pub pool: Arc<ChunkPool>,
+    direct_tx: Option<DirectTx>,
 }
 
 impl Shared {
-    pub fn new(id: ConnId, notifier: Arc<Notifier>, pool: Arc<ChunkPool>, send_cap: usize) -> Self {
+    pub fn new(
+        id: ConnId,
+        notifier: Arc<Notifier>,
+        pool: Arc<ChunkPool>,
+        send_cap: usize,
+        direct_tx: Option<DirectTx>,
+    ) -> Self {
         Shared {
             state: Mutex::new(SharedState {
                 send_cap,
@@ -150,6 +185,7 @@ impl Shared {
             id,
             notifier,
             pool,
+            direct_tx,
         }
     }
 
@@ -174,6 +210,30 @@ impl Shared {
     /// Called by the engine when it takes the connection off the dirty list.
     pub fn clear_queued(&self) {
         self.queued.store(false, Ordering::Release);
+    }
+
+    /// Attempts caller-side transmission on platforms providing [`DirectEgress`].
+    /// Acquires `tcb` strictly before `state` (matching the engine's lock order)
+    /// and returns `true` when the engine does not need to be woken.
+    pub(crate) fn try_direct_transmit(&self) -> bool {
+        let Some(tx) = &self.direct_tx else {
+            return false;
+        };
+        let Ok(mut tcb) = tx.tcb.try_lock() else {
+            return false;
+        };
+        if !tcb.is_established() {
+            return false;
+        }
+        let had_deadline = tcb.next_deadline();
+        let now = u64::try_from(tx.start.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let mut adapter = DirectEgressAdapter(tx.egress.as_ref());
+        let out = {
+            let mut state = self.lock();
+            tcb.output(now, &mut state, &mut adapter)
+        };
+        let need_notify = !matches!(out, Output::Done) || tcb.next_deadline() != had_deadline;
+        !need_notify
     }
 }
 
@@ -327,7 +387,9 @@ fn poll_write_to(shared: &Shared, cx: &mut Context<'_>, data: &[u8]) -> Poll<io:
         state.send.push(&shared.pool, take);
     }
     drop(state);
-    shared.notify();
+    if !shared.try_direct_transmit() {
+        shared.notify();
+    }
     Poll::Ready(Ok(n))
 }
 

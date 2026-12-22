@@ -17,25 +17,26 @@ impl TcpStack {
                 continue;
             };
             live += 1;
-            let key = (conn.tcb.local, conn.tcb.remote);
+            let key = (conn.local, conn.remote);
             assert_eq!(
                 self.by_addr.get(&key).copied(),
                 Some(index as u32),
                 "a live connection is not the one its addresses find"
             );
+            let tcb = conn.tcb();
             assert!(
-                !conn.tcb.lingers_in_time_wait(now),
+                !tcb.lingers_in_time_wait(now),
                 "a connection in TIME_WAIT has no deadline to end it"
             );
             let state = conn.shared.lock();
-            let (ranges, held) = conn.tcb.out_of_order();
+            let (ranges, held) = tcb.out_of_order();
             assert!(ranges <= MAX_RANGES, "{ranges} out-of-order ranges held");
-            let past = conn.tcb.held_past_offer(&state);
+            let past = tcb.held_past_offer(&state);
             assert_eq!(
                 past, 0,
                 "received data reaches {past} bytes past the published edge"
             );
-            let cap = conn.tcb.rcv_cap_max() as usize;
+            let cap = tcb.rcv_cap_max() as usize;
             assert!(
                 state.recv.len() + held <= cap,
                 "{} unread and {held} out-of-order bytes exceed the receive cap {cap}",
