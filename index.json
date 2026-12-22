@@ -1,14 +1,31 @@
 {
   "schema_version": 1,
-  "total_runs": 478,
+  "total_runs": 479,
   "counts_by_suite": {
     "stress": 84,
     "server": 206,
-    "windows": 180,
+    "windows": 181,
     "android": 7,
     "nfqueue": 1
   },
   "runs": [
+    {
+      "suite": "windows",
+      "run_id": "windows-50978531870",
+      "path": "runs/windows-50978531870",
+      "date": "2026-12-22",
+      "commit": "656a90d3",
+      "honk_version": "23.22 MiB",
+      "competitors": {
+        "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
+      },
+      "runner": "windows",
+      "kernel": "",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/windows-50978531870/summary.md",
+      "report_path": "runs/windows-50978531870/report.json"
+    },
     {
       "suite": "server",
       "run_id": "server-50978531870",
@@ -7721,20 +7738,18 @@
     },
     {
       "suite": "windows",
-      "run_id": "windows-50978531870",
-      "path": "runs/windows-50978531870",
+      "run_id": "windows-50979398969",
+      "path": "runs/windows-50979398969",
       "date": "",
       "commit": "",
-      "honk_version": "23.22 MiB",
-      "competitors": {
-        "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
-      },
-      "runner": "windows",
+      "honk_version": "",
+      "competitors": {},
+      "runner": "",
       "kernel": "",
-      "valid": true,
-      "note": "",
-      "summary_path": "runs/windows-50978531870/summary.md",
-      "report_path": "runs/windows-50978531870/report.json"
+      "valid": false,
+      "note": "missing report.json",
+      "summary_path": "",
+      "report_path": ""
     }
   ]
 }
