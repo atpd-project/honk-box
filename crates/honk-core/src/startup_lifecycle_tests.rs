@@ -554,7 +554,7 @@ fn startup_load_reports_duplicate_node_identity() {
 }
 
 #[tokio::test]
-async fn delay_without_a_url_refuses_a_chain() {
+async fn delay_without_a_url_refuses_a_chain_or_a_detoured_node() {
     let front = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     front.set_nonblocking(true).unwrap();
     let front_addr = front.local_addr().unwrap();
@@ -567,22 +567,25 @@ async fn delay_without_a_url_refuses_a_chain() {
             "outbounds": [
                 {"tag":"front","type":"socks","server":ip.to_string(),"server_port":port},
                 {"tag":"land","type":"socks","server":"127.0.0.1","server_port":1},
-                {"tag":"via","type":"chain","hops":["front","land"]}
+                {"tag":"via","type":"chain","hops":["front","land"]},
+                {"tag":"behind","type":"socks","server":ip.to_string(),"server_port":port,"detour":"land"}
             ]
         })
         .to_string(),
     )
     .unwrap();
     let config = file.path().to_str().unwrap();
-    let cli = Cli::try_parse_from(["honk-core", "-c", config, "delay", "via"]).unwrap();
-    let error = super::handle_clash_command(&cli)
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("proxy chain") && error.contains("URL"),
-        "{error}"
-    );
+    for node in ["via", "behind"] {
+        let cli = Cli::try_parse_from(["honk-core", "-c", config, "delay", node]).unwrap();
+        let error = super::handle_clash_command(&cli)
+            .await
+            .expect_err(node)
+            .to_string();
+        assert!(
+            error.contains("proxy chain") && error.contains("URL"),
+            "{error}"
+        );
+    }
     assert_eq!(
         front.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock

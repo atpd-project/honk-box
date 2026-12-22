@@ -278,7 +278,7 @@ pub async fn handle_clash_command_with_native(
                 u.clone()
             } else if target_node.dials_through_hops() {
                 anyhow::bail!(
-                    "Node '{}' is only reached through other nodes; pass a URL",
+                    "Node '{}' is only reached through a proxy chain or detour; pass a URL",
                     node
                 );
             } else {
