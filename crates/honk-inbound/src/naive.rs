@@ -11,11 +11,11 @@ use bytes::{Buf, Bytes};
 use honk_adapter::constant_time_eq;
 use honk_config::inbound::NaiveInboundConfig;
 use honk_outbound::proxy::naive::{NaivePaddingStream, PaddingType, generate_padding_header};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::task::JoinHandle;
 use tracing::debug;
 
-use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
+use crate::{InboundMeta, InboundRouter, TargetAddr};
 
 pub(crate) async fn spawn(
     cfg: NaiveInboundConfig,
@@ -275,11 +275,37 @@ where
             let client_stream = NaivePaddingStream::new(h2_io, padding_type);
             tokio::select! {
                 _ = stream_shutdown.cancelled() => {}
-                _ = relay_bidirectional(client_stream, outbound, &inbound_name) => {}
+                _ = relay_naive(client_stream, outbound, &inbound_name) => {}
             }
         });
     }
     Ok(())
+}
+
+/// Relay an H2 CONNECT tunnel using 64 KiB buffers. Matches `forwardproxy` /
+/// `sing-box` (`net/http2`): return once `target -> client` completes and sends
+/// `END_STREAM`, because Chromium/Cronet clients may not send their own
+/// `END_STREAM` until the server closes the stream.
+async fn relay_naive<A, B>(client: A, outbound: B, label: &str)
+where
+    A: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    B: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (c_rd, mut c_wr) = tokio::io::split(client);
+    let (o_rd, mut o_wr) = tokio::io::split(outbound);
+    let mut upload = tokio::spawn(async move {
+        let mut c_rd = BufReader::with_capacity(64 * 1024, c_rd);
+        let res = tokio::io::copy_buf(&mut c_rd, &mut o_wr).await;
+        let _ = o_wr.shutdown().await;
+        res
+    });
+    let mut o_rd = BufReader::with_capacity(64 * 1024, o_rd);
+    if let Err(err) = tokio::io::copy_buf(&mut o_rd, &mut c_wr).await {
+        debug!(inbound = label, error = %err, "naive H2 download relay ended with error");
+    }
+    let _ = c_wr.shutdown().await;
+    upload.abort();
+    let _ = (&mut upload).await;
 }
 
 struct H2ConnectStream {
