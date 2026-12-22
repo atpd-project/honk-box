@@ -36,7 +36,7 @@ wildcards = "warn"
 unknown-registry = "warn"
 unknown-git = "warn"
 allow-git = [
-    "https://github.com/Glassyiris/boring-sys",
+    "https://github.com/atpd-project/honk-boring-sys",
     "https://github.com/atpd-project/honk-mio",
     "https://github.com/atpd-project/honk-tokio",
     "https://github.com/atpd-project/honk-quinn",

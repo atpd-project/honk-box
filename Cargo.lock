@@ -576,7 +576,7 @@ dependencies = [
 [[package]]
 name = "boring-sys"
 version = "5.2.0"
-source = "git+https://github.com/Glassyiris/boring-sys?rev=3beb573b65ecaa69b7eefe3c2fecd074b97facd2#3beb573b65ecaa69b7eefe3c2fecd074b97facd2"
+source = "git+https://github.com/atpd-project/honk-boring-sys?rev=187e5ff06433245d1464c6732fcce5d94fefc04b#187e5ff06433245d1464c6732fcce5d94fefc04b"
 dependencies = [
  "bindgen",
  "cmake",
