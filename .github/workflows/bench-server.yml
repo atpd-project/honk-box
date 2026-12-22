@@ -176,17 +176,9 @@ jobs:
           bench_dir="$RUNNER_TEMP/bench-branch"
           rm -rf "$bench_dir"
           git clone --depth 1 --branch bench "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" "$bench_dir"
-          dest="$bench_dir/runs/server-${{ github.run_id }}"
-          mkdir -p "$dest"
-          cp target/bench-server/summary.md "$dest/summary.md"
-          cp target/bench-server/report.json "$dest/report.json"
           short_sha="${GITHUB_SHA::8}"
-          RUN_ID="${{ github.run_id }}" \
-          SHORT_SHA="$short_sha" \
-          TEST_DATE="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')" \
-          REPORT_JSON="$dest/report.json" \
-          README_PATH="$bench_dir/README.md" \
-          python3 - <<'PYEOF'
+          update_py="$RUNNER_TEMP/update_server_readme.py"
+          cat > "$update_py" <<'PYEOF'
           import json, os
 
           with open(os.environ["REPORT_JSON"]) as f:
@@ -278,16 +270,40 @@ jobs:
           with open(readme_path, "w") as f:
               f.write(text)
           PYEOF
+          src_dir="$PWD/target/bench-server"
+          test_date="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')"
           cd "$bench_dir"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "runs/server-${{ github.run_id }}" README.md
-          if ! git diff --cached --quiet; then
+          pushed=0
+          for attempt in 1 2 3 4 5; do
+            dest="$bench_dir/runs/server-${{ github.run_id }}"
+            mkdir -p "$dest"
+            cp "$src_dir/summary.md" "$dest/summary.md"
+            cp "$src_dir/report.json" "$dest/report.json"
+            RUN_ID="${{ github.run_id }}" \
+            SHORT_SHA="$short_sha" \
+            TEST_DATE="$test_date" \
+            REPORT_JSON="$dest/report.json" \
+            README_PATH="$bench_dir/README.md" \
+            python3 "$update_py"
+            git add "runs/server-${{ github.run_id }}" README.md
+            if git diff --cached --quiet; then
+              pushed=1
+              break
+            fi
             TZ=Asia/Tokyo git commit --no-gpg-sign -m "chore(bench): archive server compare run ${GITHUB_RUN_ID} (${short_sha})"
-            for attempt in 1 2 3; do
-              if git push origin bench; then exit 0; fi
-              git pull --rebase origin bench
-            done
+            if git push origin bench; then
+              pushed=1
+              break
+            fi
+            sleep "$attempt"
+            git fetch origin bench
+            git reset --hard origin/bench
+          done
+          if [[ "$pushed" -ne 1 ]]; then
+            echo "::error::Failed to push archived server benchmark results to bench branch"
+            exit 1
           fi
 
   windows-client-compare:
@@ -427,35 +443,51 @@ jobs:
           bench_dir="$RUNNER_TEMP/bench-branch-win"
           rm -rf "$bench_dir"
           git clone --depth 1 --branch bench "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" "$bench_dir"
-          dest="$bench_dir/runs/windows-${{ github.run_id }}"
-          mkdir -p "$dest"
-          copied=0
+          src_dir="$PWD/target/bench-win-client"
+          found=0
           for f in summary.md report.json tun-compare.md tun-compare.json; do
-            if [[ -f "target/bench-win-client/$f" ]]; then
-              cp "target/bench-win-client/$f" "$dest/$f"
-              copied=1
+            if [[ -f "$src_dir/$f" ]]; then
+              found=1
+              break
             fi
           done
-          if [[ "$copied" -eq 0 ]]; then
+          if [[ "$found" -eq 0 ]]; then
             echo "No Windows benchmark report files found; skipping archive."
             exit 0
           fi
           short_sha="${GITHUB_SHA::8}"
           cd "$bench_dir"
-          if command -v python3 >/dev/null 2>&1; then
-            python3 tools/generate_index.py
-          else
-            python tools/generate_index.py
-          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "runs/windows-${{ github.run_id }}" index.json index/ README.md
-          if ! git diff --cached --quiet; then
-            TZ=Asia/Tokyo git commit --no-gpg-sign -m "chore(bench): archive windows compare run ${GITHUB_RUN_ID} (${short_sha})"
-            for attempt in 1 2 3; do
-              if git push origin bench; then exit 0; fi
-              git pull --rebase origin bench
+          pushed=0
+          for attempt in 1 2 3 4 5; do
+            dest="$bench_dir/runs/windows-${{ github.run_id }}"
+            mkdir -p "$dest"
+            for f in summary.md report.json tun-compare.md tun-compare.json; do
+              if [[ -f "$src_dir/$f" ]]; then
+                cp "$src_dir/$f" "$dest/$f"
+              fi
             done
+            if command -v python3 >/dev/null 2>&1; then
+              python3 tools/generate_index.py
+            else
+              python tools/generate_index.py
+            fi
+            git add "runs/windows-${{ github.run_id }}" index.json index/ README.md
+            if git diff --cached --quiet; then
+              pushed=1
+              break
+            fi
+            TZ=Asia/Tokyo git commit --no-gpg-sign -m "chore(bench): archive windows compare run ${GITHUB_RUN_ID} (${short_sha})"
+            if git push origin bench; then
+              pushed=1
+              break
+            fi
+            sleep "$attempt"
+            git fetch origin bench
+            git reset --hard origin/bench
+          done
+          if [[ "$pushed" -ne 1 ]]; then
             echo "::error::Failed to push archived Windows benchmark results to bench branch"
             exit 1
           fi
