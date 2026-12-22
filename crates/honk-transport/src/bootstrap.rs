@@ -234,9 +234,16 @@ where
     if let Some(err) = deadline_expired_error(deadline, &mut configured_error) {
         return Err(err);
     }
-    let server = system_nameserver().await.ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, "no numeric system DNS nameserver")
-    })?;
+    let Some(server) = system_nameserver().await else {
+        if cfg!(windows) {
+            let _guard = admit().await?;
+            return os_records(host, families, deadline).await;
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no numeric system DNS nameserver",
+        ));
+    };
     if let Some(err) = deadline_expired_error(deadline, &mut configured_error) {
         return Err(err);
     }
@@ -250,6 +257,25 @@ where
         return Err(io::Error::new(io::ErrorKind::NotFound, "no DNS addresses"));
     }
     Ok(records)
+}
+
+/// Windows has no `/etc/resolv.conf` naming a server, so its own resolver answers.
+async fn os_records(
+    host: &str,
+    families: QueryFamilies,
+    deadline: Option<tokio::time::Instant>,
+) -> io::Result<ResolvedRecords> {
+    let cap = tokio::time::Instant::now() + QUERY_TIMEOUT;
+    let deadline = deadline.map_or(cap, |deadline| deadline.min(cap));
+    let ips: Vec<_> = tokio::time::timeout_at(deadline, tokio::net::lookup_host((host, 0)))
+        .await??
+        .map(|addr| addr.ip())
+        .filter(|ip| families.matches(*ip))
+        .collect();
+    if ips.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "no DNS addresses"));
+    }
+    Ok(ResolvedRecords { ips, min_ttl: None })
 }
 
 fn deadline_expired_error(
