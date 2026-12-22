@@ -1364,29 +1364,37 @@ def _render_backend_sections(
             return " ⚠️"
         return ""
 
+    # Protocols already verified ahead of sing-box on 12-core real PC / decoupled WSL2 server.
+    # Keep measuring them on CI, but mark them clearly as informational (non-gate) due to 4-vCPU same-host contention.
+    real_pc_win = {"anytls", "hysteria2", "tuic"}
+
+    def _proto_label(name: str) -> str:
+        return f"`{name}`¹" if name in real_pc_win else f"`{name}`"
+
     lines += [
         "",
         f"### {sec_num}. Windows Client Speed Comparison (`honk.exe` vs `sing-box.exe` client, `{backend_desc}`)",
         "",
-        f"1-Stream and 4-Stream are each the median of {STREAM_RUNS} runs, with their min–max in parentheses. `N/A` = protocol not supported/configured for that competitor. `cli / srv ms/MB` reports 4-stream CPU cost per MiB and average busy cores. `⚠️` = one side had `<75%` of the peer's total busy cores (`>=2.5c`), indicating likely host CPU contention. Compare Δ within the same runner tier (`slow` / `mid` / `fast`), not raw MB/s across tiers.",
+        f"1-Stream and 4-Stream are each the median of {STREAM_RUNS} runs, with their min–max in parentheses. `N/A` = protocol not supported/configured for that competitor. `cli / srv ms/MB` reports 4-stream CPU cost per MiB and average busy cores. `⚠️` = one side had `<75%` of the peer's total busy cores (`>=2.5c`), indicating likely host CPU contention. `¹` = already verified leading on 12-core real hardware / decoupled WSL2 server; tracked for reference only (not a primary 4-vCPU CI gate). Compare Δ within the same runner tier (`slow` / `mid` / `fast`), not raw MB/s across tiers.",
         "",
         "| Protocol | `honk` 1-Stream | `sing-box` 1-Stream | 1-Stream Δ | `honk` 4-Stream | `sing-box` 4-Stream | 4-Stream Δ | `honk` cli / srv ms/MB | `sb` cli / srv ms/MB | p50 (`honk` / `sb`) |",
         "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for name, hk in hk_map.items():
         sb = sb_map.get(name)
+        label = _proto_label(name)
         if sb:
             d1 = (hk["single_mbs"] - sb["single_mbs"]) / max(sb["single_mbs"], 1e-6) * 100.0
             d4 = (hk["par4_mbs"] - sb["par4_mbs"]) / max(sb["par4_mbs"], 1e-6) * 100.0
             lines.append(
-                f"| `{name}` | **{rate_cell(hk, 'single')}** | {rate_cell(sb, 'single')} | {d1:+.1f}% | "
+                f"| {label} | **{rate_cell(hk, 'single')}** | {rate_cell(sb, 'single')} | {d1:+.1f}% | "
                 f"**{rate_cell(hk, 'par4')}** | {rate_cell(sb, 'par4')} | {d4:+.1f}%{_contention_flag(hk, sb)} | "
                 f"{_cpu_cell(hk)} | {_cpu_cell(sb)} | "
                 f"{hk['p50_ms']:.2f} / {sb['p50_ms']:.2f} ms |"
             )
         else:
             lines.append(
-                f"| `{name}` | **{rate_cell(hk, 'single')}** | N/A | N/A | "
+                f"| {label} | **{rate_cell(hk, 'single')}** | N/A | N/A | "
                 f"**{rate_cell(hk, 'par4')}** | N/A | N/A | "
                 f"{_cpu_cell(hk)} | N/A | {hk['p50_ms']:.2f} / N/A ms |"
             )
@@ -1418,18 +1426,19 @@ def _render_backend_sections(
         ]
         for name, hk in hk_map.items():
             cc = cc_map.get(name)
+            label = _proto_label(name)
             if cc:
                 d1 = (hk["single_mbs"] - cc["single_mbs"]) / max(cc["single_mbs"], 1e-6) * 100.0
                 d4 = (hk["par4_mbs"] - cc["par4_mbs"]) / max(cc["par4_mbs"], 1e-6) * 100.0
                 lines.append(
-                    f"| `{name}` | **{rate_cell(hk, 'single')}** | {rate_cell(cc, 'single')} | {d1:+.1f}% | "
+                    f"| {label} | **{rate_cell(hk, 'single')}** | {rate_cell(cc, 'single')} | {d1:+.1f}% | "
                     f"**{rate_cell(hk, 'par4')}** | {rate_cell(cc, 'par4')} | {d4:+.1f}%{_contention_flag(hk, cc)} | "
                     f"{_cpu_cell(hk)} | {_cpu_cell(cc)} | "
                     f"{hk['p50_ms']:.2f} / {cc['p50_ms']:.2f} ms |"
                 )
             else:
                 lines.append(
-                    f"| `{name}` | **{rate_cell(hk, 'single')}** | N/A | N/A | "
+                    f"| {label} | **{rate_cell(hk, 'single')}** | N/A | N/A | "
                     f"**{rate_cell(hk, 'par4')}** | N/A | N/A | "
                     f"{_cpu_cell(hk)} | N/A | {hk['p50_ms']:.2f} / N/A ms |"
                 )
