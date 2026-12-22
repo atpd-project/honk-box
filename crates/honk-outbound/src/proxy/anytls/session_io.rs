@@ -660,13 +660,13 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
                         drop(budget_wait);
                         continue;
                     }
-                    let data = match complete_frame_body(
+                    let (mut data, mut credit) = match complete_frame_body(
                         budget_wait.is_some(),
                         read_frame_body_slab(&mut read, &mut body_slab, payload_len),
                     )
                     .await
                     {
-                        Ok(data) => data,
+                        Ok(data) => (data, credit),
                         Err(e) => {
                             fail_reason = Some(anyhow::Error::new(e).context("demux read failed"));
                             break;
@@ -674,6 +674,57 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
                     };
                     session.rx_frame_seq.fetch_add(1, Ordering::Relaxed);
                     drop(budget_wait);
+                    // Coalesce consecutive PSH frames for the same stream that are
+                    // already sitting in BufReader so we pay one mpsc send, one
+                    // cross-thread wakeup, and one budget credit per burst.
+                    const COALESCE_MAX_BYTES: usize = 128 * 1024;
+                    if matches!(&credit, PayloadCredit::Local(_)) && data.len() < COALESCE_MAX_BYTES
+                    {
+                        let mut extra = 0usize;
+                        let mut merged: Option<bytes::BytesMut> = None;
+                        while data.len() + extra < COALESCE_MAX_BYTES {
+                            let [next_cmd, s0, s1, s2, s3, l0, l1, rest @ ..] = read.buffer()
+                            else {
+                                break;
+                            };
+                            let next_sid = u32::from_be_bytes([*s0, *s1, *s2, *s3]);
+                            let next_len = u16::from_be_bytes([*l0, *l1]) as usize;
+                            let Some(next_body) = rest.get(..next_len) else {
+                                break;
+                            };
+                            if *next_cmd != CMD_PSH
+                                || next_sid != sid
+                                || next_len == 0
+                                || data.len() + extra + next_len > COALESCE_MAX_BYTES
+                                || local_avail < next_len
+                            {
+                                break;
+                            }
+                            let out = merged.get_or_insert_with(|| {
+                                let mut m = bytes::BytesMut::with_capacity(
+                                    COALESCE_MAX_BYTES.min(data.len() + next_len + 64 * 1024),
+                                );
+                                m.extend_from_slice(&data);
+                                m
+                            });
+                            out.extend_from_slice(next_body);
+                            read.consume(7 + next_len);
+                            local_avail -= next_len;
+                            extra += next_len;
+                            session.rx_frame_seq.fetch_add(1, Ordering::Relaxed);
+                        }
+                        if let Some(out) = merged
+                            && let Some(pool) = &local_budget
+                        {
+                            let total = data.len() + extra;
+                            drop(credit);
+                            credit = PayloadCredit::Local(LocalBudgetCredit::new(
+                                Arc::clone(pool),
+                                total,
+                            ));
+                            data = out.freeze();
+                        }
+                    }
                     session
                         .dispatch_payload_with_tx(
                             sid,
