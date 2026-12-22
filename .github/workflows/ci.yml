@@ -131,6 +131,9 @@ jobs:
             ebpf:
               - 'crates/honk-ebpf*/**'
               - 'crates/honk-core/src/ebpf/**'
+              - 'crates/honk-core/src/ebpf_routing_tests.rs'
+              - 'crates/honk-core/src/ebpf_routing_tests/**'
+              - 'crates/honk-router/**'
               - 'crates/honk-core/src/control/routing_matcher/**'
               - 'crates/honk-core/src/control/routing_matcher.rs'
               - 'crates/honk-core/src/control/tests.rs'
