@@ -434,7 +434,7 @@ impl DownloadProxy {
                 let node = &self.target.node;
                 let protocol = node.protocol();
                 let entry = registry
-                    .find(protocol)
+                    .find_for(node)
                     .ok_or(honk_outbound::proxy::MissingProtocolHandler(protocol))?;
                 let (runtime, guard) = honk_group::urltest::try_probe_runtime(
                     &self.generation,

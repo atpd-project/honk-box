@@ -148,3 +148,51 @@ async fn private_chain_close_joins_hop_work_and_leaves_reused_registry_children_
     next.shutdown().await;
     assert!(live.is_finished());
 }
+
+fn detoured() -> [Node; 2] {
+    let front = node("front", NodeProtocol::Socks5);
+    let mut land = node("land", NodeProtocol::Trojan);
+    land.dialer.detour = Some("front".into());
+    land.id = land.derive_id();
+    let mut nodes = [front, land];
+    honk_config::node::bind_node_collection(&mut nodes).unwrap();
+    nodes
+}
+
+#[test]
+fn a_detoured_node_composes_its_admitted_hops() {
+    let [front, land] = detoured();
+    let generation = OutboundRuntimeRegistry::build(&[front.clone(), land.clone()]).unwrap();
+    let runtime = generation.composed_runtime(&land).unwrap();
+    runtime.validate_for_probe().unwrap();
+    assert_eq!(runtime.node.id, land.id);
+    for (held, hop) in runtime.chain_hops().iter().zip([&front, &land]) {
+        assert!(Arc::ptr_eq(held, &generation.get(&hop.id).unwrap()));
+    }
+    assert_eq!(runtime.chain_hops().len(), 2);
+
+    // Alone it would dial its own server, so it has no single-node runtime.
+    assert!(NodeRuntime::try_ephemeral(&land).is_err());
+    let mut rebound = land.clone();
+    rebound.dialer.resolved_detour = Some(Arc::from([land.id]));
+    assert!(matches!(
+        generation.composed_runtime(&rebound),
+        Err(RuntimeRegistryError::ChainBinding)
+    ));
+}
+
+#[cfg(feature = "owned_tasks")]
+#[tokio::test]
+async fn a_private_detoured_runtime_borrows_no_live_hop() {
+    let [front, land] = detoured();
+    let generation = OutboundRuntimeRegistry::build(&[front.clone(), land.clone()]).unwrap();
+    let mut guard = generation.try_ephemeral_guarded(&land).unwrap();
+    let private = guard.runtime();
+    private.validate_for_probe().unwrap();
+    assert_eq!(private.chain_hops().len(), 2);
+    for (held, hop) in private.chain_hops().iter().zip([&front, &land]) {
+        assert_eq!(held.node.id, hop.id);
+        assert!(!Arc::ptr_eq(held, &generation.get(&hop.id).unwrap()));
+    }
+    guard.close().await.unwrap();
+}

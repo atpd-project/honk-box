@@ -543,19 +543,18 @@ impl NodeRuntime {
             return Self::validate_for_ephemeral(&self.node);
         };
         let node = &self.node;
-        let names = node
-            .chain_hops()
-            .ok_or(RuntimeRegistryError::ChainBinding)?;
-        let ids = node
-            .resolved_chain_hops()
-            .ok_or(RuntimeRegistryError::ChainBinding)?;
-        if node.validate().is_err()
-            || node.id != node.derive_id()
-            || !names
+        let bound = match (node.chain_hops(), node.resolved_chain_hops()) {
+            (Some(names), Some(ids)) => names
                 .iter()
                 .zip(ids)
-                .eq(chain.0.iter().map(|hop| (&hop.node.name, &hop.node.id)))
-        {
+                .eq(chain.0.iter().map(|hop| (&hop.node.name, &hop.node.id))),
+            _ => node.resolved_detour_hops().is_some_and(|ids| {
+                ids.iter()
+                    .chain([&node.id])
+                    .eq(chain.0.iter().map(|hop| &hop.node.id))
+            }),
+        };
+        if node.validate().is_err() || node.id != node.derive_id() || !bound {
             return Err(RuntimeRegistryError::ChainBinding);
         }
         Ok(())
@@ -983,16 +982,47 @@ impl OutboundRuntimeRegistry {
             .ok_or(RuntimeRegistryError::ChainBinding)
     }
 
+    /// The runtime that dials `node` over this generation's hop runtimes: the
+    /// admitted chain, or a detoured node as the chain of its detour and itself.
+    /// Only the chain handler dials it; see `ProxyRegistry::find_for`.
+    pub fn composed_runtime(&self, node: &Node) -> Result<Arc<NodeRuntime>, RuntimeRegistryError> {
+        if node.dialer.detour.is_none() {
+            return self.admitted_chain_runtime(node);
+        }
+        let hops = self
+            .get_ref(&node.id)
+            .filter(|leaf| leaf.matches_config(node))
+            .and_then(|leaf| {
+                leaf.node
+                    .resolved_detour_hops()?
+                    .iter()
+                    .chain([&node.id])
+                    .map(|id| self.get(id))
+                    .collect()
+            })
+            .ok_or(RuntimeRegistryError::ChainBinding)?;
+        Ok(NodeRuntime::build(
+            node,
+            false,
+            #[cfg(feature = "owned_tasks")]
+            None,
+            #[cfg(any(feature = "rprx", test))]
+            Arc::clone(&self.vless_carrier_semaphore),
+            Some(hops),
+        ))
+    }
+
     /// Admit a private one-shot runtime using this generation's carrier budget.
-    /// A chain owns fresh runtimes for only its admitted physical hops. The
-    /// caller scopes dials to this registry and closes the returned guard.
+    /// A chain or detoured node owns fresh runtimes for only its admitted
+    /// physical hops. The caller scopes dials to this registry and closes the
+    /// returned guard.
     #[cfg(feature = "owned_tasks")]
     pub fn try_ephemeral_guarded(
         &self,
         node: &Node,
     ) -> Result<EphemeralRuntimeGuard, RuntimeRegistryError> {
-        if node.chain_hops().is_some() {
-            let admitted = self.admitted_chain_runtime(node)?;
+        if node.dials_through_hops() {
+            let admitted = self.composed_runtime(node)?;
             let owner = Arc::new(tasks::TaskOwner::default());
             let build = |node: &Node, hops| {
                 NodeRuntime::build(

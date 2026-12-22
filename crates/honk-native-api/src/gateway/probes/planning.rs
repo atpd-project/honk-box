@@ -209,7 +209,7 @@ fn plan(
     for member in members {
         let member_id = member_id(member, &identity).ok_or_else(not_found)?;
         if let GroupMember::Node(node) = member {
-            if request.kind == Kind::TcpConnect && (group.is_none() || !is_chain(node)) {
+            if request.kind == Kind::TcpConnect && (group.is_none() || !node.dials_through_hops()) {
                 tcp_connect_target(node)?;
             }
             if request.transport.contains(&Transport::Udp) && !registry.udp_capable(node) {
@@ -225,11 +225,11 @@ fn plan(
                 };
                 // A group row measures its selected leaf's own transport.
                 let leaf = manager.probe_leaf(member, domain, family.ip());
-                // A chain in a group gets its own row rather than failing the
-                // other members' TCP connect probes.
+                // A chain or detoured node in a group gets its own row rather
+                // than failing the other members' TCP connect probes.
                 let unavailable = match leaf {
                     None => Some("no_eligible_leaf"),
-                    Some(node) if request.kind == Kind::TcpConnect && is_chain(node) => {
+                    Some(node) if request.kind == Kind::TcpConnect && node.dials_through_hops() => {
                         Some("no_node_address")
                     }
                     Some(_) => None,
@@ -395,12 +395,12 @@ fn tcp_connect_target(node: &honk_config::node::Node) -> Result<(), ApiError> {
             "TCP connect probes need a node address, which chain nodes do not have",
             json!({"field":"kind","allowed":["http","dns"]}),
         )),
+        _ if node.dials_through_hops() => Err(unsupported(
+            "TCP connect probes dial the node address, which a detoured node never does itself",
+            json!({"field":"kind","allowed":["http","dns"]}),
+        )),
         _ => Ok(()),
     }
-}
-
-fn is_chain(node: &honk_config::node::Node) -> bool {
-    node.protocol() == honk_config::types::NodeProtocol::Chain
 }
 
 fn tcp_only() -> ApiError {
@@ -487,12 +487,12 @@ pub(super) async fn prepare(plan: Plan) -> Result<PreparedPlan, ApiError> {
             && context.spec.kind != Kind::TcpConnect
             && candidate.node.protocol() != honk_config::types::NodeProtocol::Direct;
         let servers = if needs_server {
-            let chain = if is_chain(&candidate.node) {
+            let chain = if candidate.node.dials_through_hops() {
                 Some(
                     context
                         .registry
-                        .get(&candidate.node.id)
-                        .ok_or_else(missing_entry)?,
+                        .composed_runtime(&candidate.node)
+                        .map_err(|_| missing_entry())?,
                 )
             } else {
                 None
@@ -527,7 +527,7 @@ pub(super) async fn prepare(plan: Plan) -> Result<PreparedPlan, ApiError> {
 
 fn missing_entry() -> ApiError {
     unsupported(
-        "The probed chain has no admitted entry node",
+        "The probed node has no admitted entry node",
         json!({"field":"target"}),
     )
 }

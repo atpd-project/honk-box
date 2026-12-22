@@ -68,15 +68,21 @@ async fn a_group_override_goes_through_the_group_whatever_the_rules_say() {
 async fn a_fetch_through_a_chain_crosses_every_hop() {
     use crate::test_support::{socks5_chain, socks5_relay};
 
-    for group_exit in [false, true] {
+    for case in ["chain", "group exit", "detour"] {
         let (address, requests) = server().await;
         let front = socks5_relay().await;
         let land = socks5_relay().await;
-        let [chain, leaf, exit] = socks5_chain(&front, &land);
-        let (nodes, exit) = if group_exit {
-            (vec![leaf, exit], Some("land".into()))
-        } else {
-            (vec![chain, leaf, exit], None)
+        let [chain, leaf, mut exit] = socks5_chain(&front, &land);
+        let (nodes, exit) = match case {
+            "chain" => (vec![chain, leaf, exit], None),
+            "group exit" => (vec![leaf, exit], Some("land".into())),
+            _ => {
+                exit.dialer.detour = Some("front".into());
+                exit.id = exit.derive_id();
+                let mut nodes = vec![exit, leaf];
+                honk_config::node::bind_node_collection(&mut nodes).unwrap();
+                (nodes, None)
+            }
         };
         let mut config = Config::default();
         config.push_group(Group {
@@ -105,8 +111,8 @@ async fn a_fetch_through_a_chain_crosses_every_hop() {
             .unwrap();
         assert!(matches!(fetched.as_slice(), [node] if node.name == "node"));
         assert_eq!(requests.lock().len(), 1);
-        assert_eq!(*front.requests.lock(), [land.addr]);
-        assert_eq!(*land.requests.lock(), [address]);
+        assert_eq!(*front.requests.lock(), [land.addr], "{case}");
+        assert_eq!(*land.requests.lock(), [address], "{case}");
     }
 }
 

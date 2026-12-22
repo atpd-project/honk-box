@@ -2027,6 +2027,32 @@ async fn detour_leaf_dials_upstream_before_exit_for_tcp_and_udp() {
     assert_eq!(udp_calls.len(), 2);
     assert_eq!(udp_calls[0].hop, "front/runtime");
     assert_eq!(udp_calls[1].hop, "land/over");
+
+    // Probes hold the runtime and pick the handler themselves.
+    let runtime = generation.composed_runtime(&land).unwrap();
+    registry
+        .find_for(&land)
+        .unwrap()
+        .tcp
+        .dial_runtime(Arc::clone(&runtime), target(), None, Duration::from_secs(1))
+        .await
+        .unwrap();
+    let (packet, terminal) = registry.udp_probe_target(&generation, &land).unwrap();
+    assert_eq!(terminal.id, land.id);
+    packet
+        .dial_udp_transport_runtime(runtime, target(), None, Duration::from_secs(1))
+        .await
+        .unwrap();
+    let hops: Vec<_> = shared_calls
+        .lock()
+        .unwrap()
+        .drain(..)
+        .map(|call| call.hop)
+        .collect();
+    assert_eq!(
+        hops,
+        ["front/runtime", "land/over", "front/runtime", "land/over"]
+    );
 }
 
 /// What the client wrote to `server` up to and including `payload`.

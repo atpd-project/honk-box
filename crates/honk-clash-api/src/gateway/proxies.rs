@@ -419,7 +419,7 @@ async fn proxy_delay(
             (Arc::clone(&manager), generation, ticket)
         };
         drop(config);
-        let Some(entry) = s.proxy_registry.find(node.protocol()) else {
+        let Some(entry) = s.proxy_registry.find_for(&node) else {
             return error_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "no handler for the node protocol",

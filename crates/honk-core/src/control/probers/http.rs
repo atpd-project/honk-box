@@ -106,7 +106,7 @@ impl honk_group::alive::HttpProber for ProxyHttpProber {
                     .into();
             };
             let protocol = node.protocol();
-            let Some(entry) = registry.find(protocol) else {
+            let Some(entry) = registry.find_for(&node) else {
                 return honk_group::alive::HttpProbeResult::SetupFailure(format!(
                     "no handler for protocol {:?}",
                     protocol
