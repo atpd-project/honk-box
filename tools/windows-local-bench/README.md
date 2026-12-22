@@ -36,23 +36,49 @@ Windows host (12+ cores)                      WSL2 Linux
 - **WSL2 Linux side:**
   - `python3`, `openssl`, and `/usr/bin/sing-box`
 
+## Prebuilt Binary Download URLs (Verified 2026-12-22)
+
+AI agents can run `./download_bins.sh` directly, or fetch any individual artifact from the canonical URLs below:
+
+| Binary | Platform | Latest Tag (2026-12-22) | Direct Download URL |
+| --- | --- | --- | --- |
+| `honk-box.exe` | Windows x86_64 | `v0.1.0-beta.20` | https://github.com/atpd-project/honk-box/releases/download/v0.1.0-beta.20/honk-box-windows-x86_64.zip |
+| `sing-box.exe` (client) | Windows amd64 | `v1.15.0-beta.2-reF1nd` | https://github.com/reF1nd/sing-box-releases/releases/download/v1.15.0-beta.2-reF1nd/sing-box-1.15.0-beta.2-reF1nd-windows-amd64.zip |
+| `sing-box` (WSL2 server) | Linux amd64 glibc | `v1.15.0-beta.2-reF1nd` | https://github.com/reF1nd/sing-box-releases/releases/download/v1.15.0-beta.2-reF1nd/sing-box-1.15.0-beta.2-reF1nd-linux-amd64-glibc.tar.gz |
+| `concord.exe` (client) | Windows x86_64 | `v0.1.1+3` | https://github.com/concord-net/concord/releases/download/v0.1.1%2B3/concord-v0.1.1.3-x86_64-pc-windows-msvc.exe |
+
+*(Note: `wintun.dll` is already embedded inside `honk-box.exe` — do not download it separately.)*
+
+Dynamic latest-tag resolution (preferred for automated agents):
+
+```bash
+gh api repos/atpd-project/honk-box/releases --jq '.[0].tag_name'
+gh api repos/reF1nd/sing-box-releases/releases --jq '[.[] | select(.prerelease == true)][0].tag_name'
+gh api repos/concord-net/concord/releases --jq '.[0].tag_name'
+```
+
 ## Quick Start (One Command in WSL2)
 
 ```bash
 cd /path/to/bench/tools/windows-local-bench
 
-# Minimal QUIC verification (hysteria2 + tuic)
+# 1. Fetch all prebuilt binaries (honk-box.exe, sing-box.exe, Linux sing-box, concord.exe)
+./download_bins.sh ./bins
+
+# 2. Minimal QUIC verification (hysteria2 + tuic)
 python3 run_bench.py \
-  --honk-exe /path/to/honk-box.exe \
-  --sing-box-win "/mnt/c/Users/EricZhang/AppData/Local/sing-box-windows/sing-box/sing-box.exe" \
+  --honk-exe ./bins/honk-box.exe \
+  --sing-box-win ./bins/sing-box.exe \
+  --sing-box-linux ./bins/sing-box \
   --protocols hysteria2,tuic \
   --bytes-mb 32 --rounds 3 \
   --md-out results/quic.md --json-out results/quic.json
 
-# Full proxy protocol sweep
+# 3. Full proxy protocol sweep
 python3 run_bench.py \
-  --honk-exe /path/to/honk-box.exe \
-  --sing-box-win "/mnt/c/Users/EricZhang/AppData/Local/sing-box-windows/sing-box/sing-box.exe" \
+  --honk-exe ./bins/honk-box.exe \
+  --sing-box-win ./bins/sing-box.exe \
+  --sing-box-linux ./bins/sing-box \
   --md-out results/full.md --json-out results/full.json
 ```
 
