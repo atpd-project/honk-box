@@ -371,6 +371,16 @@ impl ProxyRegistry {
             .find(|entry| entry.descriptor.protocol == protocol)
     }
 
+    /// The entry that dials `node`'s probe runtime. A detoured node uses the
+    /// chain's: its own handler would connect straight to its server.
+    pub fn find_for(&self, node: &Node) -> Option<&ProtocolEntry> {
+        self.find(if node.dials_through_hops() {
+            NodeProtocol::Chain
+        } else {
+            node.protocol()
+        })
+    }
+
     /// Preflight the leaf against the installed handlers and return its
     /// packet handler and the node that owns destination-port policy.
     pub fn udp_probe_target<'a>(
@@ -380,9 +390,15 @@ impl ProxyRegistry {
     ) -> anyhow::Result<(&dyn PacketOutbound, &'a Node)> {
         let protocol = node.protocol();
         let packet = self
-            .find(protocol)
+            .find_for(node)
             .and_then(|entry| entry.packet.as_deref())
             .ok_or(MissingProtocolHandler(protocol))?;
+        if node.dialer.detour.is_some() {
+            let route =
+                Self::detour_route(generation, node.id).ok_or(PacketRejection::Cancelled)?;
+            let terminal = self.udp_framing_node(generation, DialRef::Route(&route))?;
+            return Ok((packet, terminal));
+        }
         if protocol == NodeProtocol::Chain {
             let runtime = generation.admitted_chain_runtime_ref(node)?;
             let terminal = self

@@ -618,6 +618,15 @@ async fn measure_dns_exchange(bind: &str, host: &str, family: &str) {
 /// Both probes use a private chain runtime.
 #[tokio::test]
 async fn http_and_tcp_dns_probes_of_a_chain_cross_every_hop() {
+    http_and_tcp_dns_probes_cross_every_hop(false).await;
+}
+
+#[tokio::test]
+async fn http_and_tcp_dns_probes_of_a_detoured_node_cross_its_detour() {
+    http_and_tcp_dns_probes_cross_every_hop(true).await;
+}
+
+async fn http_and_tcp_dns_probes_cross_every_hop(detour: bool) {
     use honk_core::test_support::{socks5_chain, socks5_relay};
 
     let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -643,8 +652,13 @@ async fn http_and_tcp_dns_probes_of_a_chain_cross_every_hop() {
     });
     let front = socks5_relay().await;
     let land = socks5_relay().await;
-    let nodes = socks5_chain(&front, &land);
-    let via = nodes[0].id;
+    let [chain, front_node, land_node] = socks5_chain(&front, &land);
+    let (via, nodes) = if detour {
+        let nodes = detoured(front_node, land_node);
+        (nodes[1].id, nodes.to_vec())
+    } else {
+        (chain.id, vec![chain, front_node, land_node])
+    };
     let mut config = Config::default();
     config.extend_nodes(nodes);
     config.runtime_mut().tcp_check_url = vec![format!("http://{http_addr}/check")];
@@ -682,6 +696,37 @@ async fn http_and_tcp_dns_probes_of_a_chain_cross_every_hop() {
     assert_eq!(*land.requests.lock(), [http_addr, dns_addr]);
 }
 
+/// `[front, land]` with `land` dialed through `front`.
+fn detoured(front: Node, mut land: Node) -> [Node; 2] {
+    land.dialer.detour = Some(front.name.clone());
+    land.id = land.derive_id();
+    let mut nodes = [front, land];
+    honk_config::node::bind_node_collection(&mut nodes).unwrap();
+    nodes
+}
+
+#[tokio::test]
+async fn a_tcp_connect_probe_refuses_a_detoured_node() {
+    let front = Node::from_share_link("socks5://127.0.0.1:1080#front").unwrap();
+    let land = Node::from_share_link("socks5://127.0.0.1:1081#land").unwrap();
+    let nodes = detoured(front, land);
+    let land_id = nodes[1].id;
+    let mut config = Config::default();
+    config.extend_nodes(nodes);
+    let state = state(config).await;
+    let input = request(
+        json!({"type":"node","node_id":land_id.to_string()}),
+        "tcp_connect",
+        json!(["tcp"]),
+        "ipv4",
+    );
+    assert!(
+        capture(&state, serde_json::from_value(input).unwrap())
+            .await
+            .is_err()
+    );
+}
+
 #[tokio::test]
 async fn a_group_tcp_connect_probe_reports_its_chain_member_unavailable() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -690,11 +735,15 @@ async fn a_group_tcp_connect_probe_reports_its_chain_member_unavailable() {
     let mut land = Node::from_share_link("socks5://127.0.0.1:1081").unwrap();
     land.name = "land".into();
     let via = Node::chain_from_nodes("via", &[&front, &land]).unwrap();
-    let (front_id, via_id) = (front.id, via.id);
+    let mut behind = Node::from_share_link("socks5://127.0.0.1:1082").unwrap();
+    behind.name = "behind".into();
+    let [front, behind] = detoured(front, behind);
+    let (front_id, via_id, behind_id) = (front.id, via.id, behind.id);
     let mut config = Config::default();
-    config.extend_nodes([front, land, via]);
+    config.extend_nodes([front, land, via, behind]);
     config.push_group(
-        serde_json::from_value(json!({"tag":"pool","nodes":[front_id, via_id]})).unwrap(),
+        serde_json::from_value(json!({"tag":"pool","nodes":[front_id, via_id, behind_id]}))
+            .unwrap(),
     );
     let state = state(config).await;
     let identity = state.observation.core.catalog.snapshot();
@@ -724,14 +773,16 @@ async fn a_group_tcp_connect_probe_reports_its_chain_member_unavailable() {
             .find(|row| row.resolved_leaf_node_id == Some(id.to_string()))
             .unwrap()
     };
-    assert_eq!(plan.result.results.len(), 2);
+    assert_eq!(plan.result.results.len(), 3);
     let measured = row(front_id);
     assert!(measured.state == "healthy" && measured.latency_ms.is_some());
-    let chain = row(via_id);
-    assert_eq!(
-        (chain.state, chain.error, chain.latency_ms),
-        ("unavailable", Some("no_node_address"), None)
-    );
+    for id in [via_id, behind_id] {
+        let row = row(id);
+        assert_eq!(
+            (row.state, row.error, row.latency_ms),
+            ("unavailable", Some("no_node_address"), None)
+        );
+    }
     let _connection = listener.accept().await.unwrap();
 }
 

@@ -260,9 +260,9 @@ pub fn try_probe_runtime(
     ),
     honk_outbound::runtime::RuntimeRegistryError,
 > {
-    if node.chain_hops().is_some() {
+    if node.dials_through_hops() {
         return generation
-            .admitted_chain_runtime(node)
+            .composed_runtime(node)
             .map(|runtime| (runtime, None));
     }
     // Validate before looking up a warm runtime: a stale ID must not buy a
@@ -671,7 +671,7 @@ async fn urltest_group_impl(
                     Err(honk_outbound::proxy::PacketRejection::Cancelled.into()),
                 );
             };
-            let result = match registry.find(node.protocol()) {
+            let result = match registry.find_for(&node) {
                 Some(entry) => {
                     urltest_node_in_generation_impl(
                         &generation,

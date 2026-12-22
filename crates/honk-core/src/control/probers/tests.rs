@@ -517,6 +517,66 @@ async fn udp_capability_and_policy_gates_skip_target_resolution_and_health_feedb
     }
 }
 
+/// A server reachable only through its detour must not fail its health check.
+#[tokio::test]
+async fn http_health_of_a_detoured_node_crosses_its_detour() {
+    use crate::test_support::{socks5_chain, socks5_relay};
+
+    let front = socks5_relay().await;
+    let land = socks5_relay().await;
+    let [_, front_node, mut land_node] = socks5_chain(&front, &land);
+    land_node.dialer.detour = Some("front".into());
+    land_node.id = land_node.derive_id();
+    let land_id = land_node.id;
+    let mut nodes = [front_node, land_node];
+    honk_config::node::bind_node_collection(&mut nodes).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        for _ in 0..2 {
+            read_request_head(&mut stream).await;
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        }
+    });
+    let mut config = Config::default();
+    config.extend_nodes(nodes.to_vec());
+    let prober = ProxyHttpProber::new(
+        Arc::new(RwLock::new(Arc::new(config))),
+        Arc::new(ProxyRegistry::default_resolver().unwrap()),
+        Arc::new(parking_lot::RwLock::new(Arc::new(
+            honk_outbound::runtime::OutboundRuntimeRegistry::build(&nodes).unwrap(),
+        ))),
+        "HEAD".into(),
+        Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
+            &[],
+            &nodes,
+        )))),
+    );
+
+    let outcome = prober
+        .probe_http(
+            land_id,
+            addr,
+            &format!("http://{addr}/ready"),
+            Duration::from_secs(2),
+            honk_group::alive::ProbeCancellation::default(),
+        )
+        .await;
+
+    assert!(
+        matches!(&outcome.result, HttpProbeResult::WarmSuccess(_)),
+        "{:?}",
+        outcome.result
+    );
+    finish_server(server).await;
+    assert_eq!(*front.requests.lock(), [land.addr]);
+    assert_eq!(*land.requests.lock(), [addr]);
+}
+
 /// The configured chain must have an eligible framing exit before local resolution.
 #[tokio::test]
 async fn a_chain_whose_exit_cannot_carry_udp_is_not_probed_for_udp() {

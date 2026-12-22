@@ -234,7 +234,7 @@ async fn attempt_wire(
         .and_then(|result| result);
         return AttemptOutcome::completed(result, deadline, &cancel);
     }
-    let Some(entry) = plan.proxy_registry.find(candidate.node.protocol()) else {
+    let Some(entry) = plan.proxy_registry.find_for(&candidate.node) else {
         return AttemptOutcome::refused();
     };
     let Ok(mut ephemeral) = plan.registry.try_ephemeral_guarded(&candidate.node) else {

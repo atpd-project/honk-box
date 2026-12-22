@@ -349,6 +349,45 @@ fn clash_group_delay_is_registration_scoped() {
     run_with_large_stack(delay_is_registration_scoped("/group/pool/delay", "via"));
 }
 
+#[test]
+fn clash_delay_of_a_detoured_node_crosses_its_detour() {
+    run_with_large_stack(async {
+        let front = socks5_relay().await;
+        let exit = socks5_http_exit().await;
+        let [_, front_node, mut land] = socks5_chain(&front, &exit);
+        land.dialer.detour = Some("front".into());
+        land.id = land.derive_id();
+        let land_id = land.id;
+        let mut nodes = [front_node, land];
+        honk_config::node::bind_node_collection(&mut nodes).unwrap();
+        let mut config = Config::default();
+        config.extend_nodes(nodes);
+        config.push_group(Group {
+            name: "pool".into(),
+            nodes: vec![land_id],
+            ..Default::default()
+        });
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        let (_control, api, server) = spawn_clash(config).await;
+        for (path, result_name) in [
+            ("/proxies/land/delay", "delay"),
+            ("/group/pool/delay", "land"),
+        ] {
+            front.requests.lock().clear();
+            let exit = Socks5Relay {
+                addr: exit.addr,
+                requests: Arc::clone(&exit.requests),
+            };
+            let exit_addr = exit.addr;
+            let delay = ClashDelay::new(api, Some(exit), path, result_name);
+            let (response, ()) = delay.measure("204 No Content", async {}).await;
+            delay.success(response);
+            assert_eq!(*front.requests.lock(), [exit_addr], "{path}");
+        }
+        server.abort();
+    });
+}
+
 async fn spawn_clash(config: Config) -> (Arc<ControlPlane>, SocketAddr, JoinHandle<()>) {
     let mut control = control_plane(config);
     let mode_state = Arc::new(parking_lot::RwLock::new(ModeState::new("Rule", "pool")));

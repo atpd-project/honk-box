@@ -190,6 +190,42 @@ async fn relay_entry(listener: Arc<TcpListener>, tls: TlsAcceptor, exit: SocketA
     tokio::join!(upload, download);
 }
 
+/// Only the first detour hop's name is looked up locally: `ProbeDns` refuses
+/// the detoured node's own server name.
+#[tokio::test]
+async fn a_detoured_probe_pins_the_server_of_its_first_hop() {
+    let front = Node::from_share_link(&format!("socks5://{ENTRY}:1080#front")).unwrap();
+    let land = Node::from_share_link(&format!("socks5://{EXIT}:1081#land")).unwrap();
+    let nodes = detoured(front, land);
+    let land_id = nodes[1].id;
+    let mut config = Config::default();
+    config.extend_nodes(nodes);
+    config.runtime_mut().tcp_check_url = vec![format!("http://{CHECK}:80/probe")];
+    let mut state = state_with_control(config).await.0;
+    let dns = honk_config::dns::DnsConfig::default();
+    let provider = Arc::new(DnsServiceProvider::new(dns_runtime(
+        0,
+        Arc::new(ProbeDns {
+            entry: CAPTURED,
+            destination: LIVE,
+        }),
+        &dns,
+    )));
+    state.dns = DnsService::with_provider(Arc::clone(&provider));
+    let input = request(
+        json!({"type":"node","node_id":land_id.to_string()}),
+        "http",
+        json!(["tcp"]),
+        "ipv4",
+    );
+    let plan = capture(&state, serde_json::from_value(input).unwrap())
+        .await
+        .unwrap();
+    let plan = prepare(plan).await.unwrap();
+    assert_eq!((plan.attempts.len(), plan.skipped.len()), (1, 0));
+    provider.shutdown().await;
+}
+
 #[derive(Clone, Copy)]
 enum Completion {
     Success,

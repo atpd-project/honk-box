@@ -145,6 +145,12 @@ impl Node {
         self.dialer.resolved_detour.as_deref()
     }
 
+    /// Whether other nodes carry this node's dials: a chain, or a node with a
+    /// `detour`. Its own address is then not something to connect to directly.
+    pub fn dials_through_hops(&self) -> bool {
+        self.chain_hops().is_some() || self.dialer.detour.is_some()
+    }
+
     pub(crate) fn bind_detour(&mut self, hops: std::sync::Arc<[uuid::Uuid]>) {
         self.dialer.resolved_detour = Some(hops);
     }

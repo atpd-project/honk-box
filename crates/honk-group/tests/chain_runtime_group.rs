@@ -84,6 +84,18 @@ fn composed_udp_requires_the_entry_to_support_tunneled_dial() {
             "{link}"
         );
 
+        let mut behind = nodes[2].clone();
+        behind.dialer.detour = Some(nodes[0].name.clone());
+        behind.id = behind.derive_id();
+        let mut detoured = [nodes[0].clone(), behind];
+        honk_config::node::bind_node_collection(&mut detoured).unwrap();
+        let behind = OutboundRuntimeRegistry::build(&detoured).unwrap();
+        assert_eq!(
+            proxy.udp_probe_target(&behind, &detoured[1]).is_ok(),
+            capable,
+            "{link}"
+        );
+
         let (_, framing) = proxy.udp_probe_target(&generation, &nodes[0]).unwrap();
         assert_eq!(framing.id, front_id);
         let bound = proxy
