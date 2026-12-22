@@ -11,7 +11,7 @@ on:
           - both
           - linux
           - windows
-        default: "both"
+        default: "linux"
       protocols:
         description: Comma-separated protocol filter (e.g. hysteria2,vless-plain); empty runs all
         required: false
@@ -308,7 +308,9 @@ jobs:
 
   windows-client-compare:
     name: Windows Client Compare (honk vs sing-box vs concord)
-    if: ${{ github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'windows' }}
+    # Windows client benchmarking runs locally on real hardware (see bench:tools/windows-local-bench/).
+    # Keep manual workflow_dispatch opt-in only; never auto-run on push.
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.platform == 'both' || inputs.platform == 'windows') }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
