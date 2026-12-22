@@ -15,7 +15,7 @@ const MAX_HEAD: usize = IPV6_HEADER + TCP_HEADER + 40;
 const DIRECT_BURST_MAX: usize = 16;
 
 thread_local! {
-    static SCRATCH: RefCell<Vec<u8>> = RefCell::new(Vec::new());
+    static SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Non-blocking platform sink used by callers to transmit steady-state TCP data
@@ -206,9 +206,7 @@ pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) {
             if scratch.len() < len {
                 scratch.resize(len, 0);
             }
-            let Some(buf) = scratch.get_mut(..len) else {
-                return None;
-            };
+            let buf = scratch.get_mut(..len)?;
             if !state.send.copy_at(offset, buf) {
                 return None;
             }
@@ -272,6 +270,7 @@ pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) {
                     let new_off = (sent_end.since(base) as usize).min(state.send.len());
                     if new_off > state.transmitted {
                         state.transmitted = new_off;
+                        state.direct_pending = true;
                     }
                 }
             }

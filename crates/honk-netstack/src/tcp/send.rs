@@ -230,8 +230,15 @@ impl Tcb {
 
     /// Reconciles segments transmitted directly on the caller's thread with `Tcb`'s
     /// sequence counter, `Sent` retransmit queue, and RTO deadline.
-    pub(crate) fn sync_direct_tx(&mut self, state: &SharedState, now: u64) {
-        let direct_end = Seq(state.send_base) + state.transmitted as u32;
+    pub(crate) fn sync_direct_tx(&mut self, state: &mut SharedState, now: u64) {
+        if !state.direct_pending {
+            return;
+        }
+        state.direct_pending = false;
+        if state.send_base != self.send_base.0 {
+            return;
+        }
+        let direct_end = self.send_base + state.transmitted as u32;
         if !direct_end.gt(self.snd_nxt) {
             return;
         }

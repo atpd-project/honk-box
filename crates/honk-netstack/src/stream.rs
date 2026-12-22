@@ -65,6 +65,8 @@ pub(crate) struct SharedState {
     pub transmitted: usize,
     /// Sequence number corresponding to byte offset 0 of `send`.
     pub send_base: u32,
+    /// Set by caller-side direct TX when it advances `transmitted` ahead of `Tcb::snd_nxt`.
+    pub direct_pending: bool,
     pub write_closed: bool,
     /// In-order bytes the application has not read.
     pub recv: ByteQueue,
