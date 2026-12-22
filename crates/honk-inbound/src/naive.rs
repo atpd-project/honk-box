@@ -217,6 +217,7 @@ where
                 .iter()
                 .find(|(_, expected)| constant_time_eq(auth_val.as_bytes(), expected.as_bytes()))
             else {
+                debug!(inbound = %inbound_name, %peer, "naive auth rejected");
                 let resp = http::Response::builder()
                     .status(http::StatusCode::PROXY_AUTHENTICATION_REQUIRED)
                     .header(http::header::PROXY_AUTHENTICATE, "Basic realm=\"naive\"")
@@ -243,6 +244,16 @@ where
             };
 
             let (padding_type, reply_padding_header) = negotiate_request_padding(req.headers());
+            debug!(
+                inbound = %inbound_name,
+                %peer,
+                %authority,
+                ?padding_type,
+                reply_padding_header,
+                padding_hdr = ?req.headers().get("padding"),
+                padding_req_hdr = ?req.headers().get("padding-type-request"),
+                "naive CONNECT accepted"
+            );
             let meta = InboundMeta {
                 inbound_name: inbound_name.clone(),
                 inbound_type: "naive",
@@ -251,6 +262,7 @@ where
                 src_addr: peer,
             };
             let Ok(outbound) = router.open_tcp(&meta, &target).await else {
+                debug!(inbound = %inbound_name, %peer, ?target, "naive open_tcp failed");
                 let resp = http::Response::builder()
                     .status(http::StatusCode::BAD_GATEWAY)
                     .body(())
