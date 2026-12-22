@@ -582,6 +582,17 @@ pub(super) fn routes() -> Router<Arc<NativeState>> {
             ),
         )
         .route(
+            "/api/v1/x-honk/logs",
+            resource(
+                get(
+                    |State(state): App, Extension(id): Id, uri: Uri| async move {
+                        respond(logs::recent(&state, &uri, &id), id)
+                    },
+                ),
+                &["GET"],
+            ),
+        )
+        .route(
             "/api/v1/runtime/settings",
             resource(
                 get(
@@ -606,6 +617,17 @@ pub(super) fn routes() -> Router<Arc<NativeState>> {
                     },
                 ),
                 &["POST"],
+            ),
+        )
+        .route(
+            "/api/v1/rule-sets",
+            resource(
+                get(
+                    |State(state): App, Extension(id): Id, uri: Uri| async move {
+                        respond(routing::rule_sets(&state, &uri, &id).await, id)
+                    },
+                ),
+                &["GET"],
             ),
         )
         .route(

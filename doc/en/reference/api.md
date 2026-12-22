@@ -56,7 +56,9 @@ Source administration needs a captured JSON startup. Writes also need `config_wr
 | POST | `/api/v1/routing/trace` | Generation-pinned simulation with `resolve: "none"`. |
 | GET | `/api/v1/rules` | Complete generation-scoped rule dictionary including fallback. |
 | GET | `/api/v1/dns/rules` | Running generation's DNS request and response rules, each list ending with its fallback. |
+| GET | `/api/v1/rule-sets` | Rule sets the running configuration declares: `{"rule_sets":[{tag,type,format,rule_count,url,path,update_interval}]}`; URLs keep only scheme and host. |
 | GET | `/api/v1/logs` | Sanitized structured-log SSE, separate from Clash logs and native events. |
+| GET | `/api/v1/x-honk/logs?level=&limit=` | The newest buffered log records, oldest first, as `{count,logs}`. `limit` is 1–1000 (default 100). Reading keeps recording on for 60 seconds. |
 | GET, PATCH | `/api/v1/runtime/settings` | Read or atomically merge supported transient recorder settings. |
 | GET, PUT | `/api/v1/x-honk/runtime/mode` | Gated with `404 capability_not_supported` pending a complete failure contract. |
 | GET | `/api/v1/x-honk/tailscale` | Live pure-Rust Tailscale/Headscale instance snapshots, readiness, `AuthURL`, `exit_node` state, and peer routes. |

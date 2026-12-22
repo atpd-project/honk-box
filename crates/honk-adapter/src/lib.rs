@@ -120,8 +120,6 @@ pub const SHARED_MCP_TOOLS: &[&str] = &[
     "patch_group_config",
     "refresh_provider",
     "patch_runtime_settings",
-    "suspend",
-    "resume",
     "reauth_tailscale",
 ];
 

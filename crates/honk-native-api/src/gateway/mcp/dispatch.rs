@@ -41,7 +41,12 @@ async fn call_internal_with_headers(
         builder = builder.header(name, value);
     }
     let body = if let Some(payload) = json_body {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
+        if !extra_headers
+            .iter()
+            .any(|(name, _)| *name == "content-type")
+        {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
         let bytes = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
         Body::from(bytes)
     } else {
@@ -83,6 +88,7 @@ pub(super) async fn dispatch_tool(
     name: &str,
     args: &Value,
 ) -> Result<Value, String> {
+    mcp_tools::validate_args(name, args, false)?;
     match name {
         "get_status" => call_internal(state, req_id, Method::GET, "/api/v1/runtime", None).await,
         "get_datapath_diagnostics" => {
@@ -115,25 +121,22 @@ pub(super) async fn dispatch_tool(
             .await
         }
         "list_connections" => {
-            let mut data =
-                call_internal(state, req_id, Method::GET, "/api/v1/connections", None).await?;
-            let filter = args
-                .get("filter")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty());
+            let filter = args.get("filter").and_then(Value::as_str);
             let limit = args
                 .get("limit")
                 .and_then(Value::as_u64)
-                .map(|n| n.clamp(1, 500) as usize);
-            if let Some(items) = data.get_mut("items").and_then(Value::as_array_mut) {
-                if let Some(needle) = &filter {
-                    items.retain(|item| item.to_string().to_ascii_lowercase().contains(needle));
-                }
-                if let Some(max) = limit {
-                    items.truncate(max);
-                }
-            }
+                .unwrap_or(100)
+                .clamp(1, 500) as usize;
+            // The API limits before this filter runs, so read as much as it allows.
+            let mut data = call_internal(
+                state,
+                req_id,
+                Method::GET,
+                "/api/v1/connections?detail=full&limit=1000",
+                None,
+            )
+            .await?;
+            mcp_tools::filter_connections(&mut data, filter, limit);
             Ok(data)
         }
         "get_dns_logs" => {
@@ -147,10 +150,6 @@ pub(super) async fn dispatch_tool(
         "trace_route" => {
             let network = args.get("network").and_then(Value::as_str).unwrap_or("tcp");
             let dst_port = args.get("dst_port").and_then(Value::as_u64).unwrap_or(443);
-            let resolve = args
-                .get("resolve")
-                .and_then(Value::as_str)
-                .unwrap_or("none");
             let mut input = Map::new();
             input.insert("network".into(), json!(network));
             input.insert("dst_port".into(), json!(dst_port));
@@ -178,7 +177,6 @@ pub(super) async fn dispatch_tool(
             let detail = args.get("detail").and_then(Value::as_str).unwrap_or("full");
             let payload = json!({
                 "input": Value::Object(input),
-                "resolve": resolve,
             });
             let result = call_internal(
                 state,
@@ -195,21 +193,14 @@ pub(super) async fn dispatch_tool(
             }
         }
         "get_logs" => {
-            state
-                .observation
-                .settings
-                .renew(&state.observation, super::super::settings::Demand::LOGS);
-            let level = args.get("level").and_then(Value::as_str);
-            let limit = args
-                .get("limit")
-                .and_then(Value::as_u64)
-                .unwrap_or(100)
-                .clamp(1, 500) as usize;
-            let entries = state.observation.logs.snapshot(level, limit);
-            Ok(json!({
-                "count": entries.len(),
-                "logs": entries,
-            }))
+            call_internal(
+                state,
+                req_id,
+                Method::GET,
+                &mcp_tools::logs_path(args),
+                None,
+            )
+            .await
         }
         "get_config" => {
             let mut meta =
@@ -270,7 +261,10 @@ pub(super) async fn dispatch_tool(
         "select_group_node" => {
             let group_id = required_str(args, "group_id")?;
             let member_id = required_str(args, "member_id")?;
-            let network = args.get("network").and_then(Value::as_str).unwrap_or("all");
+            let network = args
+                .get("network")
+                .and_then(Value::as_str)
+                .unwrap_or("both");
             call_internal(
                 state,
                 req_id,
@@ -342,7 +336,14 @@ pub(super) async fn dispatch_tool(
             .await
         }
         "close_all_connections" => {
-            call_internal(state, req_id, Method::DELETE, "/api/v1/connections", None).await
+            call_internal(
+                state,
+                req_id,
+                Method::DELETE,
+                "/api/v1/connections?all=true",
+                None,
+            )
+            .await
         }
         "reload_config" => {
             call_internal(
@@ -355,31 +356,12 @@ pub(super) async fn dispatch_tool(
             .await
         }
         "update_config_source" => {
-            let content = required_str(args, "content")?;
+            required_str(args, "content")?;
+            // Saved as sent: the check above returns trimmed text.
+            let content = args["content"].as_str().unwrap_or_default();
             refuse_placeholder(content)?;
             let source_id = resolve_source_id(state, req_id, args).await?;
-            let if_match = match args
-                .get("if_match")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(v) => v.to_owned(),
-                None => {
-                    let src = call_internal(
-                        state,
-                        req_id,
-                        Method::GET,
-                        &format!("/api/v1/config/sources/{}", encode_path_segment(&source_id)),
-                        None,
-                    )
-                    .await?;
-                    src.get("sha256")
-                        .and_then(Value::as_str)
-                        .map(|sha| format!("\"{sha}\""))
-                        .unwrap_or_else(|| "*".to_owned())
-                }
-            };
+            let if_match = mcp_tools::if_match(Some(required_str(args, "if_match")?))?;
             call_internal_with_headers(
                 state,
                 req_id,
@@ -436,19 +418,17 @@ pub(super) async fn dispatch_tool(
             } else {
                 current.replacen(target, replacement, 1)
             };
-            let if_match = src
-                .get("sha256")
-                .and_then(Value::as_str)
-                .map(|sha| format!("\"{sha}\""))
-                .unwrap_or_else(|| "*".to_owned());
+            let if_match = mcp_tools::if_match(src["content_sha256"].as_str())?;
             if dry_run {
+                let config =
+                    call_internal(state, req_id, Method::GET, "/api/v1/config", None).await?;
                 let validation = call_internal(
                     state,
                     req_id,
                     Method::POST,
                     "/api/v1/config/validate",
                     Some(&json!({
-                        "sources": [{ "content": updated }],
+                        "sources": mcp_tools::candidate_sources(&config, &src, &updated),
                         "mode": "full",
                     })),
                 )
@@ -500,8 +480,8 @@ pub(super) async fn dispatch_tool(
             let group_id = required_str(args, "group_id")?;
             let patch = args
                 .get("patch")
-                .filter(|v| v.is_object())
-                .ok_or_else(|| "missing required object parameter 'patch'".to_owned())?;
+                .filter(|v| v.is_array())
+                .ok_or_else(|| "missing required array parameter 'patch'".to_owned())?;
             let dry_run = args
                 .get("dry_run")
                 .and_then(Value::as_bool)
@@ -514,11 +494,7 @@ pub(super) async fn dispatch_tool(
                 None,
             )
             .await?;
-            let if_match = group
-                .get("config_revision")
-                .and_then(Value::as_str)
-                .map(|rev| format!("\"{rev}\""))
-                .unwrap_or_else(|| "*".to_owned());
+            let if_match = mcp_tools::if_match(group["config_revision"].as_str())?;
             if dry_run {
                 return Ok(json!({
                     "dry_run": true,
@@ -533,7 +509,10 @@ pub(super) async fn dispatch_tool(
                 Method::PATCH,
                 &format!("/api/v1/groups/{}/config", encode_path_segment(group_id)),
                 Some(patch),
-                &[("if-match", &if_match)],
+                &[
+                    ("if-match", &if_match),
+                    ("content-type", "application/json-patch+json"),
+                ],
             )
             .await
         }
@@ -619,7 +598,7 @@ pub(super) async fn dispatch_tool(
             let mut payload = Map::new();
             payload.insert("domain".into(), json!(domain));
             if let Some(types) = args.get("types").and_then(Value::as_array) {
-                payload.insert("types".into(), Value::Array(types.clone()));
+                payload.insert("type".into(), Value::Array(types.clone()));
             }
             call_internal(
                 state,
@@ -719,26 +698,6 @@ pub(super) async fn dispatch_tool(
             )
             .await
         }
-        "suspend" => {
-            call_internal(
-                state,
-                req_id,
-                Method::POST,
-                "/api/v1/operations/suspend",
-                None,
-            )
-            .await
-        }
-        "resume" => {
-            call_internal(
-                state,
-                req_id,
-                Method::POST,
-                "/api/v1/operations/resume",
-                None,
-            )
-            .await
-        }
         "reauth_tailscale" => {
             let ts_name = required_str(args, "name")?;
             call_internal(
@@ -765,7 +724,7 @@ pub(super) async fn dispatch_tool(
             .await;
             let groups = call_internal(state, req_id, Method::GET, "/api/v1/groups", None).await;
             let nodes =
-                call_internal(state, req_id, Method::GET, "/api/v1/nodes?limit=200", None).await;
+                call_internal(state, req_id, Method::GET, "/api/v1/nodes?limit=1000", None).await;
             let rules = call_internal(state, req_id, Method::GET, "/api/v1/rules", None).await;
             let rule_sets =
                 call_internal(state, req_id, Method::GET, "/api/v1/rule-sets", None).await;
@@ -784,7 +743,7 @@ pub(super) async fn dispatch_tool(
                     state,
                     req_id,
                     Method::POST,
-                    "/api/v1/dns/query?detail=summary",
+                    "/api/v1/dns/query?detail=full",
                     Some(&payload),
                 )
                 .await;

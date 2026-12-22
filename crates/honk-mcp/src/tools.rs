@@ -21,12 +21,8 @@ pub fn list_tools_json(read_only: bool) -> Vec<Value> {
 }
 
 pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Result<Value> {
-    let known = name == "list_devices"
-        || mcp_tools::SHARED_MCP_TOOL_SPECS
-            .iter()
-            .any(|t| t.name == name);
-    if !known {
-        bail!("unknown tool '{name}'");
+    if name != "list_devices" {
+        mcp_tools::validate_args(name, args, true).map_err(anyhow::Error::msg)?;
     }
     if config.read_only && name != "list_devices" && !is_read_only_mcp_tool(name) {
         bail!("tool '{name}' is disabled because honk-mcp is running in --read-only mode");
@@ -78,25 +74,17 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
                 .await
         }
         "list_connections" => {
-            let mut data = client.get_json("/api/v1/connections").await?;
-            let filter = args
-                .get("filter")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty());
+            let filter = args.get("filter").and_then(Value::as_str);
             let limit = args
                 .get("limit")
                 .and_then(Value::as_u64)
-                .map(|n| n.clamp(1, 500) as usize);
-
-            if let Some(items) = data.get_mut("items").and_then(Value::as_array_mut) {
-                if let Some(needle) = &filter {
-                    items.retain(|item| item.to_string().to_ascii_lowercase().contains(needle));
-                }
-                if let Some(max) = limit {
-                    items.truncate(max);
-                }
-            }
+                .unwrap_or(100)
+                .clamp(1, 500) as usize;
+            // The API limits before this filter runs, so read as much as it allows.
+            let mut data = client
+                .get_json("/api/v1/connections?detail=full&limit=1000")
+                .await?;
+            mcp_tools::filter_connections(&mut data, filter, limit);
             Ok(data)
         }
         "get_dns_logs" => {
@@ -109,10 +97,6 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
         "trace_route" => {
             let network = args.get("network").and_then(Value::as_str).unwrap_or("tcp");
             let dst_port = args.get("dst_port").and_then(Value::as_u64).unwrap_or(443);
-            let resolve = args
-                .get("resolve")
-                .and_then(Value::as_str)
-                .unwrap_or("none");
             let mut input = Map::new();
             input.insert("network".into(), json!(network));
             input.insert("dst_port".into(), json!(dst_port));
@@ -140,7 +124,6 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
             let detail = args.get("detail").and_then(Value::as_str).unwrap_or("full");
             let body = json!({
                 "input": Value::Object(input),
-                "resolve": resolve,
             });
             let result = client
                 .post_json("/api/v1/routing/trace", Some(&body))
@@ -151,13 +134,7 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
                 Ok(result)
             }
         }
-        "get_logs" => {
-            let mut path = "/api/v1/logs".to_owned();
-            if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
-                path.push_str(&format!("?limit={}", limit.clamp(1, 500)));
-            }
-            client.get_json(&path).await
-        }
+        "get_logs" => client.get_json(&mcp_tools::logs_path(args)).await,
         "get_config" => {
             let mut meta = client.get_json("/api/v1/config").await?;
             drop_config_content(&mut meta);
@@ -204,7 +181,10 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
         "select_group_node" => {
             let group_id = required_str(args, "group_id")?;
             let member_id = required_str(args, "member_id")?;
-            let network = args.get("network").and_then(Value::as_str).unwrap_or("all");
+            let network = args
+                .get("network")
+                .and_then(Value::as_str)
+                .unwrap_or("both");
             client
                 .put_json(
                     &format!("/api/v1/groups/{}/selection", encode_path_segment(group_id)),
@@ -260,32 +240,16 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
                 ))
                 .await
         }
-        "close_all_connections" => client.delete_json("/api/v1/connections").await,
+        "close_all_connections" => client.delete_json("/api/v1/connections?all=true").await,
         "reload_config" => client.post_json("/api/v1/operations/reload", None).await,
         "update_config_source" => {
-            let content = required_str(args, "content")?;
+            required_str(args, "content")?;
+            // Saved as sent: the check above returns trimmed text.
+            let content = args["content"].as_str().unwrap_or_default();
             refuse_placeholder(content).map_err(anyhow::Error::msg)?;
             let source_id = resolve_source_id(&client, args).await?;
-            let if_match = match args
-                .get("if_match")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(v) => v.to_owned(),
-                None => {
-                    let src = client
-                        .get_json(&format!(
-                            "/api/v1/config/sources/{}",
-                            encode_path_segment(&source_id)
-                        ))
-                        .await?;
-                    src.get("sha256")
-                        .and_then(Value::as_str)
-                        .map(|sha| format!("\"{sha}\""))
-                        .unwrap_or_else(|| "*".to_owned())
-                }
-            };
+            let if_match = mcp_tools::if_match(Some(required_str(args, "if_match")?))
+                .map_err(anyhow::Error::msg)?;
             client
                 .put_json_with_headers(
                     &format!("/api/v1/config/sources/{}", encode_path_segment(&source_id)),
@@ -338,17 +302,15 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
             } else {
                 current.replacen(target, replacement, 1)
             };
-            let if_match = src
-                .get("sha256")
-                .and_then(Value::as_str)
-                .map(|sha| format!("\"{sha}\""))
-                .unwrap_or_else(|| "*".to_owned());
+            let if_match =
+                mcp_tools::if_match(src["content_sha256"].as_str()).map_err(anyhow::Error::msg)?;
             if dry_run {
+                let config = client.get_json("/api/v1/config").await?;
                 let validation = client
                     .post_json(
                         "/api/v1/config/validate",
                         Some(&json!({
-                            "sources": [{ "content": updated }],
+                            "sources": mcp_tools::candidate_sources(&config, &src, &updated),
                             "mode": "full",
                         })),
                     )
@@ -387,8 +349,8 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
             let group_id = required_str(args, "group_id")?;
             let patch = args
                 .get("patch")
-                .filter(|v| v.is_object())
-                .ok_or_else(|| anyhow::anyhow!("missing required object parameter 'patch'"))?;
+                .filter(|v| v.is_array())
+                .ok_or_else(|| anyhow::anyhow!("missing required array parameter 'patch'"))?;
             let dry_run = args
                 .get("dry_run")
                 .and_then(Value::as_bool)
@@ -396,11 +358,8 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
             let group = client
                 .get_json(&format!("/api/v1/groups/{}", encode_path_segment(group_id)))
                 .await?;
-            let if_match = group
-                .get("config_revision")
-                .and_then(Value::as_str)
-                .map(|rev| format!("\"{rev}\""))
-                .unwrap_or_else(|| "*".to_owned());
+            let if_match = mcp_tools::if_match(group["config_revision"].as_str())
+                .map_err(anyhow::Error::msg)?;
             if dry_run {
                 return Ok(json!({
                     "dry_run": true,
@@ -413,7 +372,10 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
                 .patch_json(
                     &format!("/api/v1/groups/{}/config", encode_path_segment(group_id)),
                     patch,
-                    &[("if-match", &if_match)],
+                    &[
+                        ("if-match", &if_match),
+                        ("content-type", "application/json-patch+json"),
+                    ],
                 )
                 .await
         }
@@ -483,7 +445,7 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
             let mut payload = Map::new();
             payload.insert("domain".into(), json!(domain));
             if let Some(types) = args.get("types").and_then(Value::as_array) {
-                payload.insert("types".into(), Value::Array(types.clone()));
+                payload.insert("type".into(), Value::Array(types.clone()));
             }
             client
                 .post_json(
@@ -551,8 +513,6 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
                 ))
                 .await
         }
-        "suspend" => client.post_json("/api/v1/operations/suspend", None).await,
-        "resume" => client.post_json("/api/v1/operations/resume", None).await,
         "reauth_tailscale" => {
             let ts_name = required_str(args, "name")?;
             client
@@ -579,7 +539,7 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
                 .await
                 .map_err(|e| e.to_string());
             let nodes = client
-                .get_json("/api/v1/nodes?limit=200")
+                .get_json("/api/v1/nodes?limit=1000")
                 .await
                 .map_err(|e| e.to_string());
             let rules = client
@@ -606,7 +566,7 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
             {
                 let payload = json!({ "domain": domain });
                 let result = client
-                    .post_json("/api/v1/dns/query?detail=summary", Some(&payload))
+                    .post_json("/api/v1/dns/query?detail=full", Some(&payload))
                     .await
                     .map_err(|e| e.to_string());
                 Some((domain.to_owned(), result))

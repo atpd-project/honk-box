@@ -9,7 +9,11 @@ use std::{
     time::SystemTime,
 };
 
-use axum::{extract::Request, http::StatusCode, response::Response};
+use axum::{
+    extract::Request,
+    http::{StatusCode, Uri},
+    response::{IntoResponse, Response},
+};
 use bytes::Bytes;
 use parking_lot::RwLock;
 use serde_json::{Map, Value, json};
@@ -115,15 +119,6 @@ impl LogStore {
         tracing::callsite::rebuild_interest_cache();
     }
 
-    pub(super) fn snapshot(&self, level: Option<&str>, limit: usize) -> Vec<Value> {
-        if !self.allowed || self.stopped.load(Ordering::Acquire) {
-            return Vec::new();
-        }
-        let max_level = level.and_then(level_number).unwrap_or(5);
-        self.hub
-            .snapshot_logs(max_level, limit.clamp(1, MAX_RECORDS))
-    }
-
     pub(crate) fn capability(&self) -> Value {
         json!({
             "available": self.allowed && !self.stopped.load(Ordering::Acquire),
@@ -198,6 +193,18 @@ impl LogStore {
         Ok(events::http::stream_response(self.subscribe(request, id)?))
     }
 
+    fn require_recording(&self, id: &RequestId) -> Result<(), ApiError> {
+        if self.allowed {
+            return Ok(());
+        }
+        Err(error(
+            StatusCode::NOT_FOUND,
+            ErrorCode::CapabilityNotSupported,
+            "Log recording is disabled",
+            id,
+        ))
+    }
+
     fn subscribe(
         self: &Arc<Self>,
         request: &Request,
@@ -215,14 +222,7 @@ impl LogStore {
         }
         let cursor = events::http::request_cursor(request, id)?;
         let filter = events::Filter::logs(level, target);
-        if !self.allowed {
-            return Err(error(
-                StatusCode::NOT_FOUND,
-                ErrorCode::CapabilityNotSupported,
-                "Log recording is disabled",
-                id,
-            ));
-        }
+        self.require_recording(id)?;
         self.hub.subscribe(filter, cursor.as_deref(), id)
     }
 }
@@ -617,6 +617,23 @@ pub(super) async fn serve(
     } else {
         state.observation.logs.response(&request, id)
     }
+}
+
+/// The buffered records, oldest first. A snapshot also keeps recording on for a while.
+pub(super) fn recent(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Response, ApiError> {
+    let values = parse_query(uri, &["level", "limit"], id)?;
+    let level = values.get("level").map_or(Ok(5), |value| {
+        level_number(value).ok_or_else(|| invalid(id))
+    })?;
+    let limit = super::pages::limit(&values, id)?;
+    let store = &state.observation.logs;
+    store.require_recording(id)?;
+    state
+        .observation
+        .settings
+        .renew(&state.observation, super::settings::Demand::LOGS);
+    let logs = store.hub.snapshot_logs(level, limit);
+    Ok(axum::Json(json!({"count": logs.len(), "logs": logs})).into_response())
 }
 
 #[cfg(test)]
