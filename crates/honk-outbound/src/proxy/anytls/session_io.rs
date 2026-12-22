@@ -681,8 +681,7 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
                     const COALESCE_MAX_BYTES: usize = 128 * 1024;
                     let mut extra = 0usize;
                     if matches!(&credit, PayloadCredit::Local(_))
-                        && payload_len >= COALESCE_MIN_BYTES
-                        && payload_len < COALESCE_MAX_BYTES
+                        && (COALESCE_MIN_BYTES..COALESCE_MAX_BYTES).contains(&payload_len)
                     {
                         while payload_len + extra < COALESCE_MAX_BYTES {
                             let [next_cmd, s0, s1, s2, s3, l0, l1, rest @ ..] = read.buffer()
