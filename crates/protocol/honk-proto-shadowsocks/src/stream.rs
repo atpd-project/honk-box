@@ -25,18 +25,18 @@ use super::{
 };
 use honk_transport::tx_pipeline::{PIPELINE_BULK_THRESHOLD, PIPELINE_MIN_WRITE, TxPipeline};
 
-/// Send/recv batch buffers (256 KiB aligned batch + chunk/tag overhead), allocated
-/// lazily so idle connections keep near-zero staging memory while bulk streams
-/// flush 16 full AEAD chunks in a single socket write.
-const SEND_BUF_CAP: usize = RELAY_BATCH + 16_384;
+/// Send batch buffer sized to hold a full 288 KiB `RELAY_BUF_SIZE` read in
+/// whole SS-2022 chunks (5 × 65,535 = 327,675 B + framing overhead) without
+/// splitting off a 32 KiB runt chunk on every cycle; allocated lazily on write.
+const SEND_BUF_CAP: usize = TX_PIPELINE_MAX_PLAIN_2022 + 16_384;
 const RECV_BUF_CAP: usize = RELAY_BATCH + 16_384;
 const RECV_BATCH_READ_LIMIT: usize = RELAY_BATCH + 16 * (2 + 2 * 16);
 /// Minimum decrypted chunk size to keep polling for additional ready chunks in one read.
 const BULK_COALESCE_MIN: usize = 16_000;
 /// Maximum plaintext bytes sealed per `TxPipeline` batch, aligned to whole
-/// AEAD chunks so bulk writes never emit a tiny trailing runt chunk (SS-2022:
-/// 4 × 65,535 = 262,140 B; legacy: 12 × 16,383 = 196,596 B).
-const TX_PIPELINE_MAX_PLAIN_2022: usize = 4 * CHUNK_MAX_LEN_2022;
+/// AEAD chunks so bulk `288 KiB` reads never emit a tiny trailing runt chunk
+/// (SS-2022: 5 × 65,535 = 327,675 B; legacy: 12 × 16,383 = 196,596 B).
+const TX_PIPELINE_MAX_PLAIN_2022: usize = 5 * CHUNK_MAX_LEN_2022;
 const TX_PIPELINE_MAX_PLAIN_LEGACY: usize = 12 * CHUNK_MAX_LEN;
 
 #[inline]
