@@ -1471,3 +1471,57 @@ fn inbound_inbound_type_and_auth_user_routing() {
     };
     assert_eq!(router.route(&kernel_conn), "direct");
 }
+
+#[test]
+fn unsupported_protocol_matcher_fails_closed() {
+    for proto in ["tls", "http", "quic", "dns"] {
+        let rules = vec![RoutingRule {
+            name: format!("bad-{proto}"),
+            condition: RoutingCondition {
+                protocol: vec![proto.into()],
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("proxy".into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        }];
+        let err = Router::new(&rules, "direct")
+            .expect_err("L7 protocol matcher must not silently compile to mask 0");
+        assert!(
+            err.to_string().contains(proto),
+            "error should name unsupported protocol {proto:?}: {err}"
+        );
+    }
+
+    // Negated unsupported protocol must also fail closed (otherwise !false matches all traffic).
+    let negated = vec![RoutingRule {
+        name: "bad-negated-tls".into(),
+        condition: RoutingCondition {
+            not: honk_config::routing::RoutingNotCondition {
+                protocol: vec!["tls".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        outbound: RoutingOutbound::Simple("proxy".into()),
+        priority: 0,
+        must: false,
+        mark: 0,
+    }];
+    assert!(Router::new(&negated, "direct").is_err());
+
+    // Valid L4 protocol matchers remain accepted.
+    let valid = vec![RoutingRule {
+        name: "valid-l4".into(),
+        condition: RoutingCondition {
+            protocol: vec!["TCP".into(), "udp".into()],
+            ..Default::default()
+        },
+        outbound: RoutingOutbound::Simple("proxy".into()),
+        priority: 0,
+        must: false,
+        mark: 0,
+    }];
+    assert!(Router::new(&valid, "direct").is_ok());
+}
