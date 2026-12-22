@@ -42,7 +42,22 @@ impl Device for TunDevice {
                 let mut fill = |dst: &mut [u8]| {
                     crate::stack::driver::tx::write_tcp_with_checksum(dst, head, payload);
                 };
-                self.0.try_send_with(total, &mut fill).is_ok()
+                // Mirror `sing-tun`'s `writeData` short retry on ring overflow so transient
+                // `ERROR_BUFFER_OVERFLOW` does not bounce the connection back to the driver.
+                for attempt in 0..32u32 {
+                    match self.0.try_send_with(total, &mut fill) {
+                        Ok(_) => return true,
+                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                            if attempt < 16 {
+                                std::hint::spin_loop();
+                            } else {
+                                std::thread::yield_now();
+                            }
+                        }
+                        Err(_) => return false,
+                    }
+                }
+                false
             }
         }
         Some(std::sync::Arc::new(WindowsDirectEgress(
