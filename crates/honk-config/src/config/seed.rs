@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -107,6 +107,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         let mut auto_detect_interface = false;
         let mut default_interface: Option<String> = None;
         let mut service_native_api: Option<crate::experimental::NativeApiConfig> = None;
+        let mut builtin_tags = HashMap::new();
         while let Some(raw_key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
             if raw_key.starts_with('_') {
                 map.next_value::<serde::de::IgnoredAny>()?;
@@ -168,6 +169,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     config.outbounds = map.next_value_seed(OutboundsSeed {
                         diagnostics: self.diagnostics,
                         source: self.source.clone(),
+                        builtin_tags: &mut builtin_tags,
                     })?;
                 }
                 Field::Endpoints => {
@@ -235,16 +237,19 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             auto_detect_interface,
             default_interface,
         );
+        resolve_builtin_tags(&mut config, builtin_tags);
         Ok(config)
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Config, A::Error> {
         let log_input: Option<crate::config::LogConfig> = seq.next_element()?.unwrap_or(None);
         let inbounds: Vec<crate::inbound::InboundConfig> = seq.next_element()?.unwrap_or_default();
+        let mut builtin_tags = HashMap::new();
         let outbounds = seq
             .next_element_seed(OutboundsSeed {
                 diagnostics: self.diagnostics,
                 source: self.source.clone(),
+                builtin_tags: &mut builtin_tags,
             })?
             .unwrap_or_default();
         let endpoints = seq.next_element()?.unwrap_or_default();
@@ -278,6 +283,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             auto_detect_interface,
             default_interface,
         );
+        resolve_builtin_tags(&mut config, builtin_tags);
         Ok(config)
     }
 }
@@ -463,6 +469,35 @@ fn apply_log_and_route_hints(
     }
 }
 
+/// The loader keeps no entry for a `direct` or `block` outbound, so a reference
+/// to one by its own tag is rewritten to the built-in name.
+fn resolve_builtin_tags(config: &mut Config, mut tags: HashMap<String, &'static str>) {
+    // A tag spelled `direct` or `block` must not redefine the built-in, and a
+    // node or group keeps its own name.
+    tags.retain(|tag, _| {
+        !["direct", "block"]
+            .iter()
+            .any(|builtin| tag.eq_ignore_ascii_case(builtin))
+            && !config.nodes().any(|node| node.name == *tag)
+            && !config.groups().any(|group| group.name == *tag)
+    });
+    let resolve = |name: &mut String| {
+        if let Some(builtin) = tags.get(name.as_str()) {
+            *name = (*builtin).to_owned();
+        }
+    };
+    for rule in &mut config.routing.rules {
+        let crate::routing::RoutingOutbound::Simple(name) = &mut rule.outbound;
+        resolve(name);
+    }
+    resolve(&mut config.routing.default_outbound);
+    for server in &mut config.dns.servers {
+        if let Some(detour) = server.detour_mut() {
+            resolve(detour);
+        }
+    }
+}
+
 pub(super) fn is_group_type(kind: &str) -> bool {
     matches!(
         kind,
@@ -478,6 +513,7 @@ enum RawOutboundItem {
 struct OutboundsSeed<'a> {
     diagnostics: &'a mut Vec<DetailedDiagnostic>,
     source: SourceRef,
+    builtin_tags: &'a mut HashMap<String, &'static str>,
 }
 
 impl<'de> DeserializeSeed<'de> for OutboundsSeed<'_> {
@@ -505,7 +541,17 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_ascii_lowercase())
                 .ok_or_else(|| A::Error::custom("outbound type is missing or not a string"))?;
-            if matches!(kind.as_str(), "direct" | "block" | "dns") {
+            let builtin = match kind.as_str() {
+                "direct" => Some("direct"),
+                "block" => Some("block"),
+                _ => None,
+            };
+            if let Some(builtin) = builtin
+                && let Some(tag) = obj.get("tag").and_then(|v| v.as_str())
+            {
+                self.builtin_tags.insert(tag.to_owned(), builtin);
+            }
+            if builtin.is_some() || kind == "dns" {
                 continue;
             }
             if is_group_type(&kind) {

@@ -501,3 +501,43 @@ fn providers_use_sing_box_names() {
         "top-level assets must be rejected in strict mode"
     );
 }
+
+#[test]
+fn builtin_outbounds_answer_to_their_own_tags() {
+    let config = Config::from_json_str(
+        r#"{
+          "dns": { "servers": [{ "type": "udp", "tag": "d", "server": "1.1.1.1", "detour": "out" }] },
+          "route": {
+            "rules": [
+              { "port": [1], "outbound": "REJECT" },
+              { "port": [2], "outbound": "out" },
+              { "port": [3], "outbound": "block" },
+              { "port": [4], "outbound": "shared" }
+            ],
+            "final": "out"
+          },
+          "outbounds": [
+            { "type": "block", "tag": "REJECT" },
+            { "type": "direct", "tag": "out" },
+            { "type": "direct", "tag": "block" },
+            { "type": "direct", "tag": "shared" },
+            { "type": "socks", "tag": "s", "server": "127.0.0.1", "server_port": 1080 },
+            { "type": "selector", "tag": "shared", "outbounds": ["s"] }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let outbounds: Vec<_> = config
+        .routing
+        .rules
+        .iter()
+        .map(|rule| rule.outbound.as_str())
+        .collect();
+    assert_eq!(outbounds, ["block", "direct", "block", "shared"]);
+    assert_eq!(config.routing.default_outbound, "direct");
+    assert_eq!(
+        config.dns.upstreams()[0].outbound.as_deref(),
+        Some("direct")
+    );
+    config.validate().unwrap();
+}
