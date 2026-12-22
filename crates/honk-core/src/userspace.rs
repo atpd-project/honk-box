@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -755,10 +755,7 @@ impl InboundRouter for UserspaceRouter {
         );
         let target = match decision {
             RouteDecision::Direct => {
-                let bind_addr: SocketAddr = match resolved {
-                    SocketAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
-                    SocketAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
-                };
+                let bind_addr = honk_transport::util::udp_bind_addr(resolved)?;
                 let sock = UdpSocket::bind(bind_addr).await?;
                 sock.connect(resolved).await?;
                 return Ok(Arc::new(UdpSocketTransport::new(Arc::new(sock), resolved)));

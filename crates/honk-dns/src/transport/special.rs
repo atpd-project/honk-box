@@ -171,11 +171,7 @@ async fn exchange_udp_once(
     raw_query: &[u8],
     timeout: Duration,
 ) -> anyhow::Result<Vec<u8>> {
-    let bind_addr: SocketAddr = if target.is_ipv6() {
-        "[::]:0".parse().expect("v6 bind")
-    } else {
-        "0.0.0.0:0".parse().expect("v4 bind")
-    };
+    let bind_addr = honk_transport::util::udp_bind_addr(target)?;
     let std_sock = honk_transport::util::marked_udp_socket(bind_addr)?;
     let sock = UdpSocket::from_std(std_sock)?;
     sock.connect(target).await?;

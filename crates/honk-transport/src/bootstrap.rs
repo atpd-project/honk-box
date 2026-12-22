@@ -15,7 +15,7 @@
 //! deliberately not used.
 
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -509,11 +509,7 @@ impl BootstrapResolver {
     }
 
     async fn exchange_udp(&self, query: &[u8]) -> io::Result<Vec<u8>> {
-        let bind: SocketAddr = if self.server.is_ipv4() {
-            (Ipv4Addr::UNSPECIFIED, 0).into()
-        } else {
-            (Ipv6Addr::UNSPECIFIED, 0).into()
-        };
+        let bind = crate::util::udp_bind_addr(self.server)?;
         let socket = crate::util::udp_marked_bind(bind).await?;
         socket.connect(self.server).await?;
         let started = tokio::time::Instant::now();

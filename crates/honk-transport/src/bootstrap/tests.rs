@@ -1,4 +1,5 @@
 use super::*;
+use std::net::Ipv4Addr;
 
 #[test]
 fn test_parse_resolver() {

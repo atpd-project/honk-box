@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -289,12 +289,7 @@ impl UdpPool {
         )?;
         #[cfg(any(target_os = "linux", target_os = "android"))]
         error_queue::enable(&socket, address.is_ipv6())?;
-        let unspecified = if address.is_ipv4() {
-            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-        } else {
-            IpAddr::V6(Ipv6Addr::UNSPECIFIED)
-        };
-        socket.bind(&SocketAddr::new(unspecified, 0).into())?;
+        socket.bind(&honk_transport::util::udp_bind_addr(address)?.into())?;
         let socket = Arc::new(SocketOwner {
             socket: UdpSocket::from_std(socket.into())?,
             _permit: permit,

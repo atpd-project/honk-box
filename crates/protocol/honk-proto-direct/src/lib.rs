@@ -1,6 +1,6 @@
 //! Direct (bypass) TCP and UDP outbound dialing primitives.
 
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -61,15 +61,7 @@ pub fn dial_direct_udp(
     dialer: &OutboundDialer,
 ) -> anyhow::Result<Arc<UdpSocketTransport>> {
     debug!("Direct UDP to {}", target);
-    let bind_addr = SocketAddr::new(
-        if target.is_ipv4() {
-            Ipv4Addr::UNSPECIFIED.into()
-        } else {
-            Ipv6Addr::UNSPECIFIED.into()
-        },
-        0,
-    );
-    let socket = dialer.bind_udp(bind_addr)?;
+    let socket = dialer.bind_udp_to(target)?;
     milestone(Milestone::TransportReady);
     Ok(Arc::new(UdpSocketTransport::new(Arc::new(socket), target)))
 }

@@ -104,6 +104,10 @@ pub fn client_endpoint_for_peer(
         let socket = crate::util::marked_udp_socket(bind_addr)?;
         return client_endpoint_from_socket(socket, max_udp_payload_size, (), None);
     }
+    if let Some(source) = crate::util::source_for(peer.ip())? {
+        let socket = crate::util::marked_udp_socket(SocketAddr::new(source, 0))?;
+        return client_endpoint_from_socket(socket, max_udp_payload_size, (), None);
+    }
     client_endpoint_with_mtu(peer.is_ipv6(), max_udp_payload_size)
 }
 

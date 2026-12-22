@@ -279,11 +279,32 @@ pub fn build_tun_options(
     Ok((opts, congestion))
 }
 
+/// Keeps honk's own direct connections off the TUN that `opts` describes. Windows only: other
+/// systems route by socket mark.
+pub fn keep_direct_off_tun(opts: &mut TunOptions) {
+    if !cfg!(windows) || !opts.auto_route {
+        return;
+    }
+    exclude_off_tun_ranges(opts);
+    let addresses = opts.inet4_address.iter().chain(&opts.inet6_address);
+    honk_transport::util::keep_off_tun(addresses.map(Prefix::addr));
+}
+
+fn exclude_off_tun_ranges(opts: &mut TunOptions) {
+    let ranges = honk_transport::util::OFF_TUN_RANGES;
+    opts.route_exclude_address.extend(
+        ranges
+            .into_iter()
+            .filter_map(|(ip, len)| Prefix::new(ip, len)),
+    );
+}
+
 pub(crate) async fn spawn(
     tun: TunInboundConfig,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<JoinHandle<()>> {
-    let (opts, congestion) = build_tun_options(&tun.tag, &tun)?;
+    let (mut opts, congestion) = build_tun_options(&tun.tag, &tun)?;
+    keep_direct_off_tun(&mut opts);
 
     #[cfg(unix)]
     let source = if let Some(raw_fd) = tun.fd {
@@ -436,6 +457,15 @@ mod tests {
         assert_eq!(opts.udp_timeout, Duration::from_secs(120));
         assert!(opts.disable_icmp_forwarding);
         assert_eq!(cc, Congestion::Bbr);
+    }
+
+    #[test]
+    fn off_tun_ranges_are_excluded_in_both_families() {
+        let mut opts = TunOptions::default();
+        exclude_off_tun_ranges(&mut opts);
+        for (ip, _) in honk_transport::util::OFF_TUN_RANGES {
+            assert!(opts.route_exclude_address.iter().any(|p| p.contains(ip)));
+        }
     }
 
     #[test]
