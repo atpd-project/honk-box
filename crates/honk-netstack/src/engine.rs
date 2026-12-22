@@ -711,11 +711,15 @@ impl TcpStack {
             if out_of_room {
                 self.blocked.push(id);
             } else {
-                let direct_guard = conn
+                let direct_shared = conn
                     .shared
                     .direct_tx
+                    .is_some()
+                    .then(|| Arc::clone(&conn.shared));
+                let direct_guard = direct_shared
                     .as_ref()
-                    .map(|direct| direct.try_acquire());
+                    .and_then(|s| s.direct_tx.as_ref())
+                    .map(DirectTx::try_acquire);
                 if matches!(direct_guard, Some(None)) {
                     // Caller holds `tx_active` for an active non-blocking direct burst.
                     // Never block the driver on caller TX; pick it up on the next pass.
