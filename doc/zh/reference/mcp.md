@@ -22,7 +22,8 @@
 
 - **默认建议开启 `read_only`。** 将 AI 助手用于排障、日志分析、路由追踪和健康自检时，优先开启 `read_only: true`（内置）或 `--read-only`（stdio）。仅在确实需要助手修改模式、切换节点、更新配置或调整运行时参数时才关闭只读保护。
 - **避免明文密钥入库。** 不要将 Bearer Token 直接写入共享配置或版本库，建议通过环境变量或本地未提交的配置文件注入。
-- **默认脱敏。** `get_config(include_source=true)` 及错误片段会自动脱敏 `auth_key`、密钥与订阅链接中的敏感参数。
+- **始终脱敏。** `get_config` 与 `honk://config` 只返回元数据。`get_config(include_source=true)` 额外返回主配置源，其中的密码、密钥、UUID、令牌、用户名、请求头和分享链接都替换为 `<redacted>`；HTTP(S) URL 只保留主机。含注释或其他非 JSON 内容的配置源会整体隐藏。`update_config_source` 与 `patch_config_source` 拒绝包含 `<redacted>` 的文本，因此占位符不会覆盖真实值。
+- **脱敏是过滤，不是保证。** 位于不常见键名、标签或文件路径中的凭据无法识别。能够编辑配置的客户端也可以推断出被隐藏的值，例如用 `patch_config_source` 试探文本。不应获知这些值的客户端请使用 `read_only`。
 - **仅暴露给回环地址或 Tailscale。** 建议将 Native API 绑定到 `127.0.0.1` 或 Tailscale 网卡，不要直接暴露至公网。以下 Tailscale ACL 示例仅允许受信任的运维设备访问 `9080` 端口：
 
 ```json
@@ -65,13 +66,19 @@
   "services": [
     {
       "type": "mcp",
+      "enabled": true,
+      "secret": "<your-mcp-token>",
       "read_only": true
     }
   ]
 }
 ```
 
-支持 HTTP MCP 的客户端可直接连接 `http://<host>:9080/mcp`，并携带请求头 `Authorization: Bearer <your-bearer-token>`。
+支持 HTTP MCP 的客户端可直接连接 `http://<host>:9080/mcp`，并携带请求头 `Authorization: Bearer <your-mcp-token>`。
+
+MCP 的 `secret` 只能访问 MCP 路径，Native API 的其余部分会拒绝它。Native API 的凭据（其 `secret` 或密码登录会话）也能访问 MCP 路径。未设置 MCP `secret` 时，只接受该凭据。两者都未设置时，端点遵循 [`native_api`](./experimental.md#native_api) 的匿名访问设置。
+
+设置 `listen`（例如 `"127.0.0.1:9081"`）可让 MCP 使用独立地址，凭据规则相同。MCP 服务的 `deny_public` 与 `allow_tailscale` 只对该地址生效；共用监听地址时，以 `native_api` 的设置为准。在 Windows 和用户态引擎中，只有禁用 `native_api` 时才使用 `listen`，且该监听地址只提供 MCP。
 
 ## 工具总览（45 个共享 + 1 个 stdio 独有）
 

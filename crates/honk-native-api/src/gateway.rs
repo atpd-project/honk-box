@@ -60,7 +60,7 @@ use types::*;
 pub struct NativeState {
     settings: NativeApiConfig,
     pub(crate) mcp: Option<honk_config::experimental::McpServiceConfig>,
-    security: security::Security,
+    security: Arc<security::Security>,
     /// Present only in password mode: the administrator record, the live sessions and login admission.
     pub(crate) auth: Option<Arc<auth::Auth>>,
     ui: Option<ui::Ui>,
@@ -212,7 +212,12 @@ impl NativeState {
         let phase = control.observe_phase();
         observation.configuration.attach_phase(phase.clone());
         Ok(Self {
-            security: security::Security::new(&settings, listen),
+            security: Arc::new(
+                security::Security::new(&settings, listen).with_mcp(
+                    mcp.as_ref()
+                        .filter(|mcp| mcp.enabled && mcp.listen.is_empty()),
+                ),
+            ),
             auth,
             ui: ui::load(&settings.ui).await?,
             settings,
@@ -344,7 +349,10 @@ pub fn router(state: Arc<NativeState>) -> Router {
             observation_request,
         ))
         .layer(axum::middleware::from_fn_with_state(
-            Arc::clone(&state),
+            security::Boundary {
+                state: Arc::clone(&state),
+                security: Arc::clone(&state.security),
+            },
             security::boundary,
         ))
         .with_state(state)
@@ -352,7 +360,7 @@ pub fn router(state: Arc<NativeState>) -> Router {
 
 /// Standalone router exposing ONLY the configured MCP Streamable HTTP endpoint
 /// (used when `services[type="mcp"].listen` specifies a dedicated socket).
-pub fn mcp_only_router(state: Arc<NativeState>) -> Router {
+fn mcp_only_router(state: Arc<NativeState>, security: Arc<security::Security>) -> Router {
     let path = state
         .mcp
         .as_ref()
@@ -366,7 +374,10 @@ pub fn mcp_only_router(state: Arc<NativeState>) -> Router {
             observation_request,
         ))
         .layer(axum::middleware::from_fn_with_state(
-            Arc::clone(&state),
+            security::Boundary {
+                state: Arc::clone(&state),
+                security,
+            },
             security::boundary,
         ))
         .with_state(state)

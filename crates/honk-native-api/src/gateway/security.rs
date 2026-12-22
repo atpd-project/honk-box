@@ -14,7 +14,9 @@ use axum::response::{IntoResponse, Response};
 use bytes::BytesMut;
 use futures::StreamExt;
 use futures::future::poll_fn;
-use honk_config::experimental::{NativeApiConfig, parse_native_authority, parse_native_origin};
+use honk_config::experimental::{
+    McpServiceConfig, NativeApiConfig, parse_native_authority, parse_native_origin,
+};
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -77,6 +79,14 @@ pub(super) struct Security {
     tailscale_port: Option<u16>,
     /// Reject globally routable public peer IPs at TCP accept.
     deny_public: bool,
+    /// Set only on the listener that serves the MCP endpoint.
+    mcp: Option<McpAccess>,
+}
+
+struct McpAccess {
+    path: String,
+    /// Admits the MCP path only, never the rest of the API.
+    expected: Option<[u8; 32]>,
 }
 
 impl Security {
@@ -124,7 +134,34 @@ impl Security {
             wildcard_port: listen.ip().is_unspecified().then_some(listen.port()),
             tailscale_port: config.allow_tailscale.then_some(listen.port()),
             deny_public: config.deny_public,
+            mcp: None,
         }
+    }
+
+    pub(super) fn with_mcp(mut self, mcp: Option<&McpServiceConfig>) -> Self {
+        self.mcp = mcp.map(|mcp| McpAccess {
+            path: mcp.path.clone(),
+            expected: (!mcp.secret.is_empty())
+                .then(|| Sha256::digest(mcp.secret.as_bytes()).into()),
+        });
+        self
+    }
+
+    /// The boundary of a dedicated MCP listener: its own address and peer policy, the native
+    /// credentials.
+    pub(super) fn dedicated_mcp(
+        config: &NativeApiConfig,
+        mcp: &McpServiceConfig,
+        listen: SocketAddr,
+    ) -> Self {
+        let mut security = Self::new(config, listen).with_mcp(Some(mcp));
+        security.tailscale_port = mcp.allow_tailscale.then_some(listen.port());
+        security.deny_public = mcp.deny_public;
+        security
+    }
+
+    fn mcp_access(&self, path: &str) -> Option<&McpAccess> {
+        self.mcp.as_ref().filter(|mcp| mcp.path == path)
     }
 
     pub(super) fn allows_peer(&self, ip: std::net::IpAddr) -> bool {
@@ -247,6 +284,22 @@ impl Security {
     ) -> Result<Option<SessionLease>, ApiError> {
         let authorization = single_header(request.headers(), "authorization")
             .map_err(|()| unauthorized(request_id))?;
+        if let Some(expected) = self
+            .mcp_access(request.uri().path())
+            .and_then(|mcp| mcp.expected.as_ref())
+        {
+            if self
+                .bearer(request)
+                .is_some_and(|token| token_matches(expected, token))
+            {
+                self.reject_query_credentials(request, request_id)?;
+                return Ok(None);
+            }
+            // Anonymous native access does not open an endpoint that has its own secret.
+            if authorization.is_none() {
+                return Err(unauthorized(request_id));
+            }
+        }
         if let Some(sessions) = sessions {
             let lease = self
                 .bearer(request)
@@ -260,8 +313,7 @@ impl Security {
                 let token = self
                     .bearer(request)
                     .ok_or_else(|| unauthorized(request_id))?;
-                let actual: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-                if !bool::from(expected.ct_eq(&actual)) {
+                if !token_matches(expected, token) {
                     return Err(unauthorized(request_id));
                 }
             }
@@ -288,6 +340,11 @@ impl Security {
     }
 }
 
+fn token_matches(expected: &[u8; 32], token: &str) -> bool {
+    let actual: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+    expected.ct_eq(&actual).into()
+}
+
 /// Whether the query names `token` or `access_token`, decoded with the same form parser as API
 /// queries; `None` when the query is malformed.
 fn query_credential(request: &Request) -> Option<bool> {
@@ -309,10 +366,7 @@ fn carries_credential(request: &Request) -> bool {
 
 /// Discovery and the password endpoints answer a request that carries no credential; everything else, and
 /// any request that does carry one, is authenticated.
-fn public_route(method: &Method, path: &str, anonymous_mcp_path: Option<&str>) -> bool {
-    if anonymous_mcp_path.is_some_and(|p| p == path) {
-        return matches!(*method, Method::POST | Method::DELETE);
-    }
+fn public_route(method: &Method, path: &str) -> bool {
     match path {
         "/api" => matches!(*method, Method::GET | Method::HEAD),
         "/api/v1/auth/setup" | "/api/v1/auth/login" => *method == Method::POST,
@@ -320,8 +374,14 @@ fn public_route(method: &Method, path: &str, anonymous_mcp_path: Option<&str>) -
     }
 }
 
+#[derive(Clone)]
+pub(super) struct Boundary {
+    pub(super) state: Arc<NativeState>,
+    pub(super) security: Arc<Security>,
+}
+
 pub(super) async fn boundary(
-    State(state): State<Arc<NativeState>>,
+    State(Boundary { state, security }): State<Boundary>,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -329,13 +389,8 @@ pub(super) async fn boundary(
     let request_id = uuid::Uuid::new_v4().to_string();
     let method = request.method().clone();
     let path = request.uri().path();
-    let active_mcp = state.mcp.as_ref().filter(|m| m.enabled);
-    let anonymous_mcp_path = active_mcp
-        .filter(|m| m.secret.is_empty())
-        .map(|m| m.path.as_str());
-    let is_mcp_path = active_mcp.is_some_and(|m| m.path == path);
-    let public = public_route(&method, path, anonymous_mcp_path);
-    let is_api = path == "/api" || path.starts_with("/api/") || is_mcp_path;
+    let public = public_route(&method, path);
+    let is_api = path == "/api" || path.starts_with("/api/") || security.mcp_access(path).is_some();
     let is_ui = state.ui.is_some() && (matches!(path, "/" | "/ui") || path.starts_with("/ui/"));
     let route = request.extensions().get::<MatchedPath>().cloned();
     let template = route.as_ref().map_or("unmatched", MatchedPath::as_str);
@@ -346,9 +401,7 @@ pub(super) async fn boundary(
     let mut lease = None;
     let result: Result<Response, ApiError> = async {
         let header_bytes = check_bounds(&request, &request_id)?;
-        origin = state
-            .security
-            .check_origin(request.headers(), &request_id)?;
+        origin = security.check_origin(request.headers(), &request_id)?;
         if is_api && method == Method::OPTIONS {
             return if route.is_some() {
                 Ok(next.run(request).await)
@@ -358,7 +411,7 @@ pub(super) async fn boundary(
         }
         if is_api {
             // A public route still records whether the caller is admitted, so discovery can withhold detail.
-            match state.security.authenticate(
+            match security.authenticate(
                 &request,
                 state.auth.as_ref().map(|auth| &auth.sessions),
                 &request_id,

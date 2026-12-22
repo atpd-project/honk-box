@@ -22,7 +22,8 @@ Both modes share the same canonical tool definitions (`honk_adapter::mcp_tools::
 
 - **Start in `read_only` mode.** Enable `read_only: true` (embedded) or `--read-only` (stdio) when attaching AI assistants for troubleshooting, log inspection, routing traces, and diagnostics. Only disable `read_only` when you explicitly want the assistant to mutate modes, group selections, config sources, or runtime settings.
 - **Keep secrets out of config snippets.** Never embed bearer tokens directly in shared documentation or VCS. Pass secrets via environment variables or local non-committed config files.
-- **Redaction is always on.** `get_config(include_source=true)` and error snippets redact `auth_key`, secrets, and subscription tokens before returning text to the model.
+- **Redaction is always on.** `get_config` and `honk://config` return metadata only. `get_config(include_source=true)` adds the primary source with passwords, keys, UUIDs, tokens, user names, headers and share links replaced by `<redacted>`; an HTTP(S) URL keeps only its host. A source with comments or other non-JSON text is withheld whole. `update_config_source` and `patch_config_source` refuse text that contains `<redacted>`, so the placeholder never overwrites a real value.
+- **Redaction is a filter, not a guarantee.** A credential under an unusual key, in a tag or in a file path is not recognized. A client that may edit the configuration can also work out hidden values, for example by testing text with `patch_config_source`. Use `read_only` for a client that must not learn them.
 - **Restrict exposure to loopback or Tailscale.** Bind Native API to `127.0.0.1` or the host's Tailscale interface rather than `0.0.0.0`. Example Tailscale ACL policy restricting port `9080` to trusted operator devices:
 
 ```json
@@ -65,13 +66,19 @@ Enable the `mcp` service alongside Native API in `honk`'s JSON config:
   "services": [
     {
       "type": "mcp",
+      "enabled": true,
+      "secret": "<your-mcp-token>",
       "read_only": true
     }
   ]
 }
 ```
 
-Point an HTTP-capable MCP client at `http://<host>:9080/mcp` with header `Authorization: Bearer <your-bearer-token>`.
+Point an HTTP-capable MCP client at `http://<host>:9080/mcp` with header `Authorization: Bearer <your-mcp-token>`.
+
+The MCP `secret` opens only the MCP path; the rest of the Native API refuses it. The Native API credential (its `secret`, or a password-login session) opens the MCP path too. Without an MCP `secret`, only that credential does. Without either, the endpoint follows the anonymous settings of [`native_api`](./experimental.md#native_api).
+
+Set `listen` (for example `"127.0.0.1:9081"`) to serve MCP on its own address, with the same credentials. The `deny_public` and `allow_tailscale` settings of the MCP service apply only to that address; on the shared listener those of `native_api` apply. On Windows and in the userspace engine, `listen` is used only when `native_api` is disabled, and that listener then serves nothing but MCP.
 
 ## Tool Overview (45 Shared Tools + 1 Stdio-Only)
 

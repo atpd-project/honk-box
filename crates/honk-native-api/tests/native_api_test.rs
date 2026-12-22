@@ -8,6 +8,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use honk_config::Config;
+use honk_config::experimental::McpServiceConfig;
 use honk_core::connection_tracker::ConnectionEntry;
 use honk_core::control::ControlPlane;
 use honk_dns::DnsResolver;

@@ -5,7 +5,10 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Method, header};
 use futures::StreamExt as _;
-use honk_adapter::{encode_path_segment, mcp_tools, parse_sse_frame, redact_sensitive_lines};
+use honk_adapter::{
+    drop_config_content, encode_path_segment, mcp_tools, parse_sse_frame, redact_sensitive_lines,
+    refuse_placeholder,
+};
 use serde_json::{Map, Value, json};
 use tower::ServiceExt as _;
 
@@ -211,6 +214,7 @@ pub(super) async fn dispatch_tool(
         "get_config" => {
             let mut meta =
                 call_internal(state, req_id, Method::GET, "/api/v1/config", None).await?;
+            drop_config_content(&mut meta);
             let include_source = args
                 .get("include_source")
                 .and_then(Value::as_bool)
@@ -223,7 +227,7 @@ pub(super) async fn dispatch_tool(
                     .and_then(|s| s.get("id"))
                     .and_then(Value::as_str)
                     .map(str::to_owned)
-                && let Ok(mut src) = call_internal(
+                && let Ok(src) = call_internal(
                     state,
                     req_id,
                     Method::GET,
@@ -231,13 +235,9 @@ pub(super) async fn dispatch_tool(
                     None,
                 )
                 .await
+                && let Some(obj) = meta.as_object_mut()
             {
-                if let Some(content) = src.get("content").and_then(Value::as_str) {
-                    src["content"] = Value::String(redact_sensitive_lines(content));
-                }
-                if let Some(obj) = meta.as_object_mut() {
-                    obj.insert("primary_source".into(), src);
-                }
+                obj.insert("primary_source".into(), src);
             }
             Ok(meta)
         }
@@ -356,6 +356,7 @@ pub(super) async fn dispatch_tool(
         }
         "update_config_source" => {
             let content = required_str(args, "content")?;
+            refuse_placeholder(content)?;
             let source_id = resolve_source_id(state, req_id, args).await?;
             let if_match = match args
                 .get("if_match")
@@ -399,6 +400,7 @@ pub(super) async fn dispatch_tool(
                 .get("replacement")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "missing required string parameter 'replacement'".to_owned())?;
+            refuse_placeholder(replacement)?;
             let replace_all = args
                 .get("replace_all")
                 .and_then(Value::as_bool)

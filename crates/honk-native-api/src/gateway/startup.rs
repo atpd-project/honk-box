@@ -72,8 +72,7 @@ impl NativeRuntime {
                 .await
                 .map_err(|_| anyhow::anyhow!("standalone MCP listener bind failed"))?;
             let mcp_addr = mcp_listener.local_addr()?;
-            let mcp_router = super::mcp_only_router(Arc::clone(&state));
-            let srv = NativeServer::start_with_router(mcp_listener, Arc::clone(&state), mcp_router);
+            let srv = NativeServer::start_mcp(mcp_listener, Arc::clone(&state), mcp_cfg)?;
             info!(
                 target: "honk_core",
                 listen = %mcp_addr,

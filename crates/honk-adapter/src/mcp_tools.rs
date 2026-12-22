@@ -117,7 +117,7 @@ pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
     },
     McpToolSpec {
         name: "get_config",
-        description: "Read active config metadata and optionally redacted config source text (auth_keys, secrets, and subscription tokens are always redacted).",
+        description: "Read active config metadata and, with include_source, the primary source text. Credentials and everything after the host in URLs read <redacted>; do not write that placeholder back.",
         schema: || {
             json!({
                 "type": "object",
