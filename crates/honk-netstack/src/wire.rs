@@ -53,10 +53,10 @@ pub(crate) fn put32(out: &mut [u8], at: usize, value: u32) -> Option<()> {
 }
 
 /// The one's-complement sum of `data` added to `sum`, not yet folded.
-/// Uses four independent `u128` accumulators to break the serial carry
-/// dependency chain on large (e.g. MTU 9000) packets without `unsafe`.
+/// Uses four independent `u128` accumulators with native-endian loads to avoid
+/// per-word byte swaps on little-endian CPUs (e.g. MTU 9000 packets) without `unsafe`.
 pub fn sum_bytes(sum: u64, data: &[u8]) -> u64 {
-    let mut s0 = u128::from(sum);
+    let mut s0 = 0u128;
     let mut s1 = 0u128;
     let mut s2 = 0u128;
     let mut s3 = 0u128;
@@ -64,28 +64,35 @@ pub fn sum_bytes(sum: u64, data: &[u8]) -> u64 {
     for q in quads {
         let (chunks, _) = q.as_chunks::<8>();
         if let [a, b, c, d] = chunks {
-            s0 += u128::from(u64::from_be_bytes(*a));
-            s1 += u128::from(u64::from_be_bytes(*b));
-            s2 += u128::from(u64::from_be_bytes(*c));
-            s3 += u128::from(u64::from_be_bytes(*d));
+            s0 += u128::from(u64::from_ne_bytes(*a));
+            s1 += u128::from(u64::from_ne_bytes(*b));
+            s2 += u128::from(u64::from_ne_bytes(*c));
+            s3 += u128::from(u64::from_ne_bytes(*d));
         }
     }
     let (chunks, rest) = rem.as_chunks::<8>();
     for chunk in chunks {
-        s0 += u128::from(u64::from_be_bytes(*chunk));
+        s0 += u128::from(u64::from_ne_bytes(*chunk));
     }
     if !rest.is_empty() {
         let mut tail = [0u8; 8];
         if let Some(head) = tail.get_mut(..rest.len()) {
             head.copy_from_slice(rest);
         }
-        s0 += u128::from(u64::from_be_bytes(tail));
+        s0 += u128::from(u64::from_ne_bytes(tail));
     }
     let mut total = (s0 + s1) + (s2 + s3);
     while total >> 64 != 0 {
         total = (total & u128::from(u64::MAX)) + (total >> 64);
     }
-    total as u64
+    let folded = fold(total as u64);
+    let chunk_be = u64::from(if cfg!(target_endian = "little") {
+        folded.swap_bytes()
+    } else {
+        folded
+    });
+    let (added, carry) = sum.overflowing_add(chunk_be);
+    added + u64::from(carry)
 }
 
 /// The one's-complement sum of `slices` added to `sum`, preserving odd-byte alignment across slices.
