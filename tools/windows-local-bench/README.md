@@ -40,19 +40,21 @@ Windows host (12+ cores)                      WSL2 Linux
 
 AI agents can run `./download_bins.sh` directly, or fetch any individual artifact from the canonical URLs below:
 
-| Binary | Platform | Latest Tag (2026-12-22) | Direct Download URL |
+| Binary | Source | Latest / Artifact | URL / Command |
 | --- | --- | --- | --- |
-| `honk-box.exe` | Windows x86_64 | `v0.1.0-beta.20` | https://github.com/atpd-project/honk-box/releases/download/v0.1.0-beta.20/honk-box-windows-x86_64.zip |
+| `honk-box.exe` (Windows x86_64, **`wintun.dll` embedded**) | **CI `build.yml` artifact** *(default)* | `honk-box-windows-x86_64` (`release-perf`, 7-day retention) | `gh run download <run_id> -R atpd-project/honk-box -n honk-box-windows-x86_64` *(trigger: `gh workflow run build.yml -R atpd-project/honk-box --ref <branch>`)* |
+| `honk-box.exe` *(optional release fallback)* | GitHub Release | `v0.1.0-beta.20` | https://github.com/atpd-project/honk-box/releases/download/v0.1.0-beta.20/honk-box-windows-x86_64.zip |
 | `sing-box.exe` (client) | Windows amd64 | `v1.15.0-beta.2-reF1nd` | https://github.com/reF1nd/sing-box-releases/releases/download/v1.15.0-beta.2-reF1nd/sing-box-1.15.0-beta.2-reF1nd-windows-amd64.zip |
 | `sing-box` (WSL2 server) | Linux amd64 glibc | `v1.15.0-beta.2-reF1nd` | https://github.com/reF1nd/sing-box-releases/releases/download/v1.15.0-beta.2-reF1nd/sing-box-1.15.0-beta.2-reF1nd-linux-amd64-glibc.tar.gz |
 | `concord.exe` (client) | Windows x86_64 | `v0.1.1+3` | https://github.com/concord-net/concord/releases/download/v0.1.1%2B3/concord-v0.1.1.3-x86_64-pc-windows-msvc.exe |
 
 *(Note: `wintun.dll` is already embedded inside `honk-box.exe` — do not download it separately.)*
 
-Dynamic latest-tag resolution (preferred for automated agents):
+Dynamic latest-run / latest-tag resolution (preferred for automated agents):
 
 ```bash
-gh api repos/atpd-project/honk-box/releases --jq '.[0].tag_name'
+# Latest successful Windows build.yml run for a branch (default: testing)
+gh run list -R atpd-project/honk-box --workflow build.yml --branch testing --status success --limit 1 --json databaseId,headSha,url
 gh api repos/reF1nd/sing-box-releases/releases --jq '[.[] | select(.prerelease == true)][0].tag_name'
 gh api repos/concord-net/concord/releases --jq '.[0].tag_name'
 ```
@@ -62,8 +64,10 @@ gh api repos/concord-net/concord/releases --jq '.[0].tag_name'
 ```bash
 cd /path/to/bench/tools/windows-local-bench
 
-# 1. Fetch all prebuilt binaries (honk-box.exe, sing-box.exe, Linux sing-box, concord.exe)
+# 1. Fetch honk-box.exe from latest successful CI build.yml on `testing` (or pass HONK_RUN_ID=<id> / HONK_BRANCH=<branch>)
 ./download_bins.sh ./bins
+# Example pinning a specific CI run:
+# HONK_RUN_ID=<build_yml_run_id> ./download_bins.sh ./bins
 
 # 2. Minimal QUIC verification (hysteria2 + tuic)
 python3 run_bench.py \

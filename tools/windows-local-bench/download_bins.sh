@@ -8,11 +8,22 @@ mkdir -p "$OUT_DIR"
 
 echo "==> Target directory: $OUT_DIR"
 
-# 1. honk-box.exe (Windows)
-HONK_TAG="${HONK_TAG:-$(gh api repos/atpd-project/honk-box/releases --jq '.[0].tag_name' 2>/dev/null || echo 'v0.1.0-beta.20')}"
-echo "==> Downloading honk-box.exe ($HONK_TAG)..."
+# 1. honk-box.exe (Windows) — from CI build.yml artifact (preferred) or explicit HONK_TAG release
 mkdir -p "$OUT_DIR/honk"
-gh release download "$HONK_TAG" -R atpd-project/honk-box -p 'honk-box-windows-x86_64.zip' -D "$OUT_DIR/honk" --clobber
+if [[ -n "${HONK_TAG:-}" ]]; then
+  echo "==> Downloading honk-box.exe from release tag $HONK_TAG..."
+  gh release download "$HONK_TAG" -R atpd-project/honk-box -p 'honk-box-windows-x86_64.zip' -D "$OUT_DIR/honk" --clobber
+else
+  HONK_BRANCH="${HONK_BRANCH:-testing}"
+  HONK_RUN_ID="${HONK_RUN_ID:-$(gh run list -R atpd-project/honk-box --workflow build.yml --branch "$HONK_BRANCH" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')}"
+  if [[ -z "$HONK_RUN_ID" ]]; then
+    echo "ERROR: no successful build.yml run found for branch '$HONK_BRANCH'." >&2
+    echo "Trigger one first: gh workflow run build.yml -R atpd-project/honk-box --ref $HONK_BRANCH" >&2
+    exit 1
+  fi
+  echo "==> Downloading honk-box-windows-x86_64 artifact from build.yml run $HONK_RUN_ID ($HONK_BRANCH)..."
+  gh run download "$HONK_RUN_ID" -R atpd-project/honk-box -n 'honk-box-windows-x86_64' -D "$OUT_DIR/honk"
+fi
 unzip -qo "$OUT_DIR/honk/honk-box-windows-x86_64.zip" -d "$OUT_DIR/honk"
 cp -f "$OUT_DIR/honk/honk-box.exe" "$OUT_DIR/honk-box.exe"
 
