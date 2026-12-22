@@ -137,11 +137,19 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
             {
                 input.insert("pname".into(), json!(pname));
             }
+            let detail = args.get("detail").and_then(Value::as_str).unwrap_or("full");
             let body = json!({
                 "input": Value::Object(input),
                 "resolve": resolve,
             });
-            client.post_json("/api/v1/routing/trace", Some(&body)).await
+            let result = client
+                .post_json("/api/v1/routing/trace", Some(&body))
+                .await?;
+            if detail == "summary" {
+                Ok(mcp_tools::summarize_trace_route(&result))
+            } else {
+                Ok(result)
+            }
         }
         "get_logs" => {
             let mut path = "/api/v1/logs".to_owned();
@@ -559,145 +567,66 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
                 .await
         }
         "run_diagnostics" => {
-            let mut checks = Vec::new();
-            let mut pass = 0usize;
-            let mut warn = 0usize;
-            let mut fail = 0usize;
-            let mut record = |name: &str, status: &str, detail: String| {
-                match status {
-                    "pass" => pass += 1,
-                    "warn" => warn += 1,
-                    _ => fail += 1,
-                }
-                checks.push(json!({
-                    "name": name,
-                    "status": status,
-                    "detail": detail,
-                }));
-            };
-
-            let runtime = match client.get_json("/api/v1/runtime").await {
-                Ok(v) => {
-                    let mode = v.get("mode").and_then(Value::as_str).unwrap_or("unknown");
-                    let version = v
-                        .get("version")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown");
-                    record("runtime", "pass", format!("version={version} mode={mode}"));
-                    Some(v)
-                }
-                Err(e) => {
-                    record("runtime", "fail", e.to_string());
-                    None
-                }
-            };
-
-            let datapath = match client
+            let runtime = client
+                .get_json("/api/v1/runtime")
+                .await
+                .map_err(|e| e.to_string());
+            let datapath = client
                 .get_json("/api/v1/x-honk/datapath/diagnostics?detail=summary")
                 .await
-            {
-                Ok(v) => {
-                    let healthy = v.get("healthy").and_then(Value::as_bool).unwrap_or(true);
-                    let status_str = if healthy { "pass" } else { "warn" };
-                    let summary = v
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or(if healthy { "healthy" } else { "degraded" });
-                    record("datapath", status_str, format!("status={summary}"));
-                    Some(v)
-                }
-                Err(e) => {
-                    record("datapath", "warn", e.to_string());
-                    None
-                }
-            };
-
-            match client.get_json("/api/v1/groups").await {
-                Ok(v) => {
-                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    let status_str = if count > 0 { "pass" } else { "warn" };
-                    record("groups", status_str, format!("count={count}"));
-                }
-                Err(e) => record("groups", "fail", e.to_string()),
-            }
-
-            match client.get_json("/api/v1/nodes?limit=200").await {
-                Ok(v) => {
-                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    let status_str = if count > 0 { "pass" } else { "warn" };
-                    record("nodes", status_str, format!("sampled_count={count}"));
-                }
-                Err(e) => record("nodes", "fail", e.to_string()),
-            }
-
-            match client.get_json("/api/v1/rules").await {
-                Ok(v) => {
-                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    let status_str = if count > 0 { "pass" } else { "warn" };
-                    record("rules", status_str, format!("count={count}"));
-                }
-                Err(e) => record("rules", "fail", e.to_string()),
-            }
-
-            match client.get_json("/api/v1/rule-sets").await {
-                Ok(v) => {
-                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    record("rule_sets", "pass", format!("count={count}"));
-                }
-                Err(e) => record("rule_sets", "warn", e.to_string()),
-            }
-
-            match client.get_json("/api/v1/dns/rules").await {
-                Ok(v) => {
-                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    let status_str = if count > 0 { "pass" } else { "warn" };
-                    record("dns_rules", status_str, format!("count={count}"));
-                }
-                Err(e) => record("dns_rules", "fail", e.to_string()),
-            }
-
-            match client.get_json("/api/v1/x-honk/tailscale").await {
-                Ok(v) => {
-                    let count = v
-                        .get("instances")
-                        .or_else(|| v.get("items"))
-                        .and_then(Value::as_array)
-                        .map_or(0, Vec::len);
-                    record("tailscale", "pass", format!("instances={count}"));
-                }
-                Err(e) => record("tailscale", "warn", e.to_string()),
-            }
-
-            if let Some(domain) = args
+                .map_err(|e| e.to_string());
+            let groups = client
+                .get_json("/api/v1/groups")
+                .await
+                .map_err(|e| e.to_string());
+            let nodes = client
+                .get_json("/api/v1/nodes?limit=200")
+                .await
+                .map_err(|e| e.to_string());
+            let rules = client
+                .get_json("/api/v1/rules")
+                .await
+                .map_err(|e| e.to_string());
+            let rule_sets = client
+                .get_json("/api/v1/rule-sets")
+                .await
+                .map_err(|e| e.to_string());
+            let dns_rules = client
+                .get_json("/api/v1/dns/rules")
+                .await
+                .map_err(|e| e.to_string());
+            let tailscale = client
+                .get_json("/api/v1/x-honk/tailscale")
+                .await
+                .map_err(|e| e.to_string());
+            let dns_probe = if let Some(domain) = args
                 .get("probe_domain")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
                 let payload = json!({ "domain": domain });
-                match client
+                let result = client
                     .post_json("/api/v1/dns/query?detail=summary", Some(&payload))
                     .await
-                {
-                    Ok(_) => record("dns_probe", "pass", format!("resolved {domain}")),
-                    Err(e) => record("dns_probe", "fail", e.to_string()),
-                }
-            }
-
-            let overall = if fail > 0 {
-                "fail"
-            } else if warn > 0 {
-                "warn"
+                    .map_err(|e| e.to_string());
+                Some((domain.to_owned(), result))
             } else {
-                "pass"
+                None
             };
-            Ok(json!({
-                "overall": overall,
-                "summary": { "pass": pass, "warn": warn, "fail": fail },
-                "checks": checks,
-                "runtime": runtime,
-                "datapath": datapath,
-            }))
+            Ok(mcp_tools::evaluate_diagnostics(
+                mcp_tools::DiagnosticsInputs {
+                    runtime,
+                    datapath,
+                    groups,
+                    nodes,
+                    rules,
+                    rule_sets,
+                    dns_rules,
+                    tailscale,
+                    dns_probe,
+                },
+            ))
         }
         "watch_events" => {
             let mut params = Vec::new();

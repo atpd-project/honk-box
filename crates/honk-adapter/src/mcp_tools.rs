@@ -96,7 +96,8 @@ pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
                     "dst_port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 443 },
                     "network": { "type": "string", "enum": ["tcp", "udp"], "default": "tcp" },
                     "pname": { "type": "string" },
-                    "resolve": { "type": "string", "enum": ["none", "live"], "default": "none" }
+                    "resolve": { "type": "string", "enum": ["none", "live"], "default": "none" },
+                    "detail": { "type": "string", "enum": ["summary", "full"], "default": "full" }
                 }
             })
         },
@@ -710,6 +711,233 @@ pub fn build_prompt_messages(name: &str, args: &Value) -> Result<Value, String> 
     }))
 }
 
+pub struct DiagnosticsInputs {
+    pub runtime: Result<Value, String>,
+    pub datapath: Result<Value, String>,
+    pub groups: Result<Value, String>,
+    pub nodes: Result<Value, String>,
+    pub rules: Result<Value, String>,
+    pub rule_sets: Result<Value, String>,
+    pub dns_rules: Result<Value, String>,
+    pub tailscale: Result<Value, String>,
+    pub dns_probe: Option<(String, Result<Value, String>)>,
+}
+
+pub fn evaluate_diagnostics(inputs: DiagnosticsInputs) -> Value {
+    let mut checks = Vec::new();
+    let mut pass = 0usize;
+    let mut warn = 0usize;
+    let mut fail = 0usize;
+    let mut record = |name: &str, status: &str, detail: String| {
+        match status {
+            "pass" => pass += 1,
+            "warn" => warn += 1,
+            _ => fail += 1,
+        }
+        checks.push(json!({
+            "name": name,
+            "status": status,
+            "detail": detail,
+        }));
+    };
+
+    let runtime = match inputs.runtime {
+        Ok(v) => {
+            let mode = v.get("mode").and_then(Value::as_str).unwrap_or("unknown");
+            let version = v
+                .get("version")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            record("runtime", "pass", format!("version={version} mode={mode}"));
+            Some(v)
+        }
+        Err(e) => {
+            record("runtime", "fail", e);
+            None
+        }
+    };
+
+    let datapath = match inputs.datapath {
+        Ok(v) => {
+            let healthy = v.get("healthy").and_then(Value::as_bool).unwrap_or(true);
+            let status_str = if healthy { "pass" } else { "warn" };
+            let summary = v
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or(if healthy { "healthy" } else { "degraded" });
+            record("datapath", status_str, format!("status={summary}"));
+            Some(v)
+        }
+        Err(e) => {
+            record("datapath", "warn", e);
+            None
+        }
+    };
+
+    match inputs.groups {
+        Ok(v) => {
+            let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
+            let status_str = if count > 0 { "pass" } else { "warn" };
+            record("groups", status_str, format!("count={count}"));
+        }
+        Err(e) => record("groups", "fail", e),
+    }
+
+    match inputs.nodes {
+        Ok(v) => {
+            let items = v
+                .get("items")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let count = items.len();
+            let mut healthy = 0usize;
+            let mut degraded = 0usize;
+            let mut unknown = 0usize;
+            for node in items {
+                let health = node
+                    .get("health")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                if health.iter().any(|h| {
+                    h.get("state")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.eq_ignore_ascii_case("healthy"))
+                }) {
+                    healthy += 1;
+                } else if health.iter().any(|h| {
+                    h.get("state").and_then(Value::as_str).is_some_and(|s| {
+                        s.eq_ignore_ascii_case("degraded")
+                            || s.eq_ignore_ascii_case("unhealthy")
+                            || s.eq_ignore_ascii_case("failed")
+                    })
+                }) {
+                    degraded += 1;
+                } else {
+                    unknown += 1;
+                }
+            }
+            let status_str = if count == 0 {
+                "warn"
+            } else if healthy == 0 && degraded > 0 {
+                "fail"
+            } else if degraded > 0 {
+                "warn"
+            } else {
+                "pass"
+            };
+            record(
+                "nodes",
+                status_str,
+                format!(
+                    "sampled_count={count} healthy={healthy} degraded={degraded} unknown={unknown}"
+                ),
+            );
+        }
+        Err(e) => record("nodes", "fail", e),
+    }
+
+    match inputs.rules {
+        Ok(v) => {
+            let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
+            let status_str = if count > 0 { "pass" } else { "warn" };
+            record("rules", status_str, format!("count={count}"));
+        }
+        Err(e) => record("rules", "fail", e),
+    }
+
+    match inputs.rule_sets {
+        Ok(v) => {
+            let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
+            let status_str = if count > 0 { "pass" } else { "warn" };
+            record("rule_sets", status_str, format!("count={count}"));
+        }
+        Err(e) => record("rule_sets", "warn", e),
+    }
+
+    match inputs.dns_rules {
+        Ok(v) => {
+            let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
+            let status_str = if count > 0 { "pass" } else { "warn" };
+            record("dns_rules", status_str, format!("count={count}"));
+        }
+        Err(e) => record("dns_rules", "fail", e),
+    }
+
+    match inputs.tailscale {
+        Ok(v) => {
+            let count = v
+                .get("instances")
+                .or_else(|| v.get("items"))
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            record("tailscale", "pass", format!("instances={count}"));
+        }
+        Err(e) => record("tailscale", "warn", e),
+    }
+
+    if let Some((domain, result)) = inputs.dns_probe {
+        match result {
+            Ok(_) => record("dns_probe", "pass", format!("resolved {domain}")),
+            Err(e) => record("dns_probe", "fail", e),
+        }
+    }
+
+    let overall = if fail > 0 {
+        "fail"
+    } else if warn > 0 {
+        "warn"
+    } else {
+        "pass"
+    };
+    json!({
+        "overall": overall,
+        "summary": { "pass": pass, "warn": warn, "fail": fail },
+        "checks": checks,
+        "runtime": runtime,
+        "datapath": datapath,
+    })
+}
+
+pub fn summarize_trace_route(raw: &Value) -> Value {
+    let evaluation = raw
+        .get("evaluations")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first());
+    let rules = evaluation
+        .and_then(|e| e.get("rules"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let matched_rule = rules
+        .iter()
+        .enumerate()
+        .find(|(_, r)| r.get("result").and_then(Value::as_str) == Some("matched"))
+        .map(|(idx, r)| {
+            let action = evaluation.and_then(|e| e.get("decision")).cloned();
+            let outbound = evaluation.and_then(|e| e.get("outbound")).cloned();
+            json!({
+                "index": idx,
+                "rule_id": r.get("rule_id").cloned().unwrap_or(Value::Null),
+                "expression": r.get("expression").cloned().unwrap_or(Value::Null),
+                "action": action.unwrap_or(Value::Null),
+                "outbound": outbound.unwrap_or(Value::Null),
+            })
+        });
+    json!({
+        "generation_id": raw.get("generation_id").cloned().unwrap_or(Value::Null),
+        "mode": raw.get("mode").cloned().unwrap_or(Value::Null),
+        "observed_at": raw.get("observed_at").cloned().unwrap_or(Value::Null),
+        "evaluated": rules.len(),
+        "decision": evaluation.and_then(|e| e.get("decision")).cloned().unwrap_or(Value::Null),
+        "outbound": evaluation.and_then(|e| e.get("outbound")).cloned().unwrap_or(Value::Null),
+        "dst_ip": evaluation.and_then(|e| e.get("dst_ip")).cloned().unwrap_or(Value::Null),
+        "missing_inputs": evaluation.and_then(|e| e.get("missing_inputs")).cloned().unwrap_or_else(|| json!([])),
+        "matched_rule": matched_rule.unwrap_or(Value::Null),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -789,5 +1017,66 @@ mod tests {
         assert!(build_prompt_messages("explain_domain_routing", &json!({})).is_err());
         assert!(build_prompt_messages("review_config_health", &json!({})).is_ok());
         assert!(build_prompt_messages("missing_prompt", &json!({})).is_err());
+    }
+
+    #[test]
+    fn evaluate_diagnostics_checks_node_health_and_empty_rule_sets() {
+        let out = evaluate_diagnostics(DiagnosticsInputs {
+            runtime: Ok(json!({ "version": "0.1.0", "mode": "Rule" })),
+            datapath: Ok(json!({ "healthy": true, "status": "healthy" })),
+            groups: Ok(json!({ "items": [{ "id": "g1" }] })),
+            nodes: Ok(json!({
+                "items": [
+                    { "id": "n1", "health": [{ "state": "healthy" }] },
+                    { "id": "n2", "health": [{ "state": "degraded" }] },
+                    { "id": "n3", "health": [] }
+                ]
+            })),
+            rules: Ok(json!({ "items": [{ "id": "r1" }] })),
+            rule_sets: Ok(json!({ "items": [] })),
+            dns_rules: Ok(json!({ "items": [{ "id": "d1" }] })),
+            tailscale: Ok(json!({ "instances": [] })),
+            dns_probe: None,
+        });
+        assert_eq!(out["overall"], "warn");
+        let checks = out["checks"].as_array().unwrap();
+        let nodes = checks.iter().find(|c| c["name"] == "nodes").unwrap();
+        assert_eq!(nodes["status"], "warn");
+        assert!(
+            nodes["detail"]
+                .as_str()
+                .unwrap()
+                .contains("healthy=1 degraded=1 unknown=1")
+        );
+        let rule_sets = checks.iter().find(|c| c["name"] == "rule_sets").unwrap();
+        assert_eq!(rule_sets["status"], "warn");
+    }
+
+    #[test]
+    fn summarize_trace_route_extracts_matched_rule_and_metadata() {
+        let raw = json!({
+            "mode": "simulation",
+            "generation_id": "inst:7",
+            "observed_at": "2026-12-22T00:00:00Z",
+            "evaluations": [{
+                "dst_ip": "1.1.1.1",
+                "decision": "matched",
+                "outbound": "proxy",
+                "missing_inputs": [],
+                "rules": [
+                    { "rule_id": "inst:7:rule:0", "expression": "domain(a.com)", "result": "not_matched" },
+                    { "rule_id": "inst:7:rule:1", "expression": "domain(example.com)", "result": "matched" },
+                    { "rule_id": "inst:7:fallback", "expression": "fallback: direct", "result": "skipped" }
+                ]
+            }],
+            "dns": []
+        });
+        let summary = summarize_trace_route(&raw);
+        assert_eq!(summary["generation_id"], "inst:7");
+        assert_eq!(summary["evaluated"], 3);
+        assert_eq!(summary["matched_rule"]["index"], 1);
+        assert_eq!(summary["matched_rule"]["expression"], "domain(example.com)");
+        assert_eq!(summary["matched_rule"]["action"], "matched");
+        assert_eq!(summary["matched_rule"]["outbound"], "proxy");
     }
 }

@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Method, header};
 use futures::StreamExt as _;
-use honk_adapter::{encode_path_segment, parse_sse_frame, redact_sensitive_lines};
+use honk_adapter::{encode_path_segment, mcp_tools, parse_sse_frame, redact_sensitive_lines};
 use serde_json::{Map, Value, json};
 use tower::ServiceExt as _;
 
@@ -172,18 +172,24 @@ pub(super) async fn dispatch_tool(
             {
                 input.insert("pname".into(), json!(pname));
             }
+            let detail = args.get("detail").and_then(Value::as_str).unwrap_or("full");
             let payload = json!({
                 "input": Value::Object(input),
                 "resolve": resolve,
             });
-            call_internal(
+            let result = call_internal(
                 state,
                 req_id,
                 Method::POST,
                 "/api/v1/routing/trace",
                 Some(&payload),
             )
-            .await
+            .await?;
+            if detail == "summary" {
+                Ok(mcp_tools::summarize_trace_route(&result))
+            } else {
+                Ok(result)
+            }
         }
         "get_logs" => {
             state
@@ -746,157 +752,57 @@ pub(super) async fn dispatch_tool(
             .await
         }
         "run_diagnostics" => {
-            let mut checks = Vec::new();
-            let mut pass = 0usize;
-            let mut warn = 0usize;
-            let mut fail = 0usize;
-            let mut record = |name: &str, status: &str, detail: String| {
-                match status {
-                    "pass" => pass += 1,
-                    "warn" => warn += 1,
-                    _ => fail += 1,
-                }
-                checks.push(json!({
-                    "name": name,
-                    "status": status,
-                    "detail": detail,
-                }));
-            };
-
-            let runtime =
-                match call_internal(state, req_id, Method::GET, "/api/v1/runtime", None).await {
-                    Ok(v) => {
-                        let mode = v.get("mode").and_then(Value::as_str).unwrap_or("unknown");
-                        let version = v
-                            .get("version")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown");
-                        record("runtime", "pass", format!("version={version} mode={mode}"));
-                        Some(v)
-                    }
-                    Err(e) => {
-                        record("runtime", "fail", e);
-                        None
-                    }
-                };
-
-            let datapath = match call_internal(
+            let runtime = call_internal(state, req_id, Method::GET, "/api/v1/runtime", None).await;
+            let datapath = call_internal(
                 state,
                 req_id,
                 Method::GET,
                 "/api/v1/x-honk/datapath/diagnostics?detail=summary",
                 None,
             )
-            .await
-            {
-                Ok(v) => {
-                    let healthy = v.get("healthy").and_then(Value::as_bool).unwrap_or(true);
-                    let status_str = if healthy { "pass" } else { "warn" };
-                    let summary = v
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or(if healthy { "healthy" } else { "degraded" });
-                    record("datapath", status_str, format!("status={summary}"));
-                    Some(v)
-                }
-                Err(e) => {
-                    record("datapath", "warn", e);
-                    None
-                }
-            };
-
-            match call_internal(state, req_id, Method::GET, "/api/v1/groups", None).await {
-                Ok(v) => {
-                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    let status_str = if count > 0 { "pass" } else { "warn" };
-                    record("groups", status_str, format!("count={count}"));
-                }
-                Err(e) => record("groups", "fail", e),
-            }
-
-            match call_internal(state, req_id, Method::GET, "/api/v1/nodes?limit=200", None).await {
-                Ok(v) => {
-                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    let status_str = if count > 0 { "pass" } else { "warn" };
-                    record("nodes", status_str, format!("sampled_count={count}"));
-                }
-                Err(e) => record("nodes", "fail", e),
-            }
-
-            match call_internal(state, req_id, Method::GET, "/api/v1/rules", None).await {
-                Ok(v) => {
-                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    let status_str = if count > 0 { "pass" } else { "warn" };
-                    record("rules", status_str, format!("count={count}"));
-                }
-                Err(e) => record("rules", "fail", e),
-            }
-
-            match call_internal(state, req_id, Method::GET, "/api/v1/rule-sets", None).await {
-                Ok(v) => {
-                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    record("rule_sets", "pass", format!("count={count}"));
-                }
-                Err(e) => record("rule_sets", "warn", e),
-            }
-
-            match call_internal(state, req_id, Method::GET, "/api/v1/dns/rules", None).await {
-                Ok(v) => {
-                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    let status_str = if count > 0 { "pass" } else { "warn" };
-                    record("dns_rules", status_str, format!("count={count}"));
-                }
-                Err(e) => record("dns_rules", "fail", e),
-            }
-
-            match call_internal(state, req_id, Method::GET, "/api/v1/x-honk/tailscale", None).await
-            {
-                Ok(v) => {
-                    let count = v
-                        .get("instances")
-                        .or_else(|| v.get("items"))
-                        .and_then(Value::as_array)
-                        .map_or(0, Vec::len);
-                    record("tailscale", "pass", format!("instances={count}"));
-                }
-                Err(e) => record("tailscale", "warn", e),
-            }
-
-            if let Some(domain) = args
+            .await;
+            let groups = call_internal(state, req_id, Method::GET, "/api/v1/groups", None).await;
+            let nodes =
+                call_internal(state, req_id, Method::GET, "/api/v1/nodes?limit=200", None).await;
+            let rules = call_internal(state, req_id, Method::GET, "/api/v1/rules", None).await;
+            let rule_sets =
+                call_internal(state, req_id, Method::GET, "/api/v1/rule-sets", None).await;
+            let dns_rules =
+                call_internal(state, req_id, Method::GET, "/api/v1/dns/rules", None).await;
+            let tailscale =
+                call_internal(state, req_id, Method::GET, "/api/v1/x-honk/tailscale", None).await;
+            let dns_probe = if let Some(domain) = args
                 .get("probe_domain")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
                 let payload = json!({ "domain": domain });
-                match call_internal(
+                let result = call_internal(
                     state,
                     req_id,
                     Method::POST,
                     "/api/v1/dns/query?detail=summary",
                     Some(&payload),
                 )
-                .await
-                {
-                    Ok(_) => record("dns_probe", "pass", format!("resolved {domain}")),
-                    Err(e) => record("dns_probe", "fail", e),
-                }
-            }
-
-            let overall = if fail > 0 {
-                "fail"
-            } else if warn > 0 {
-                "warn"
+                .await;
+                Some((domain.to_owned(), result))
             } else {
-                "pass"
+                None
             };
-            Ok(json!({
-                "overall": overall,
-                "summary": { "pass": pass, "warn": warn, "fail": fail },
-                "checks": checks,
-                "runtime": runtime,
-                "datapath": datapath,
-            }))
+            Ok(mcp_tools::evaluate_diagnostics(
+                mcp_tools::DiagnosticsInputs {
+                    runtime,
+                    datapath,
+                    groups,
+                    nodes,
+                    rules,
+                    rule_sets,
+                    dns_rules,
+                    tailscale,
+                    dns_probe,
+                },
+            ))
         }
         "watch_events" => {
             let kinds: Option<Vec<String>> =
