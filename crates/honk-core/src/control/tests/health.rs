@@ -126,6 +126,29 @@ async fn raw_health_only_skips_virtual_chains() {
     }
 }
 
+/// A raw connect to a detoured node's server would bypass its detour.
+#[test]
+fn raw_health_has_no_address_for_a_detoured_node() {
+    let config = Config::from_json_str(
+        r#"{
+            "outbounds": [
+                { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
+                { "tag": "land", "type": "socks", "server": "127.0.0.1", "server_port": 1081, "detour": "front" }
+            ]
+        }"#,
+    )
+    .unwrap();
+    let alive = AliveDialerSet::new();
+    sync_health_check_nodes(&alive, &config);
+    let raw: std::collections::HashMap<_, _> = alive
+        .registered_nodes()
+        .into_values()
+        .map(|node| (node.name, node.raw_probe_address.is_some()))
+        .collect();
+    assert_eq!(raw.get("front"), Some(&true));
+    assert_eq!(raw.get("land"), Some(&false));
+}
+
 fn health_config(url: String) -> Config {
     let mut config = score_reload_config(50);
     config.ebpf_inbound_mut().nfqueue_enable = false;
