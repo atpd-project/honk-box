@@ -1,14 +1,29 @@
 {
   "schema_version": 1,
-  "total_runs": 481,
+  "total_runs": 482,
   "counts_by_suite": {
     "stress": 84,
     "server": 206,
-    "windows": 183,
+    "windows": 184,
     "android": 7,
     "nfqueue": 1
   },
   "runs": [
+    {
+      "suite": "windows",
+      "run_id": "windows-50989364441",
+      "path": "runs/windows-50989364441",
+      "date": "2026-12-22",
+      "commit": "8f69b8ee",
+      "honk_version": "",
+      "competitors": {},
+      "runner": "",
+      "kernel": "",
+      "valid": false,
+      "note": "missing report.json",
+      "summary_path": "",
+      "report_path": ""
+    },
     {
       "suite": "windows",
       "run_id": "windows-50987665729",
@@ -7768,8 +7783,8 @@
     },
     {
       "suite": "windows",
-      "run_id": "windows-50989364441",
-      "path": "runs/windows-50989364441",
+      "run_id": "windows-50994553155",
+      "path": "runs/windows-50994553155",
       "date": "",
       "commit": "",
       "honk_version": "",

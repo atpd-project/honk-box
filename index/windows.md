@@ -1,10 +1,11 @@
 # Windows TUN / Server Bench (`bench-server.yml`)
 
-- **Runs**: `183` (valid: `174`)
+- **Runs**: `184` (valid: `174`)
 - Back to [README.md](../README.md) | [`index.json`](../index.json)
 
 | Date | Run | Commit | Honk | Competitors | Runner / Kernel | Valid |
 |---|---|---|---|---|---|---|
+| 2026-12-22 | `windows-50989364441` | `8f69b8ee` | - | - | - | no (missing report.json) |
 | 2026-12-22 | `windows-50987665729` | `8f69b8ee` | - | - | - | no (missing report.json) |
 | 2026-12-22 | `windows-50979398969` | `8f69b8ee` | - | - | - | no (missing report.json) |
 | 2026-12-22 | [`windows-50978531870`](../runs/windows-50978531870/summary.md) | `8f69b8ee` | 23.22 MiB | sing-box: `sing-box version 1.15.0-beta.2-reF1nd` | windows | yes |
@@ -187,4 +188,4 @@
 | 2026-12-22 | [`windows-49166873771`](../runs/windows-49166873771/summary.md) | `8f69b8ee` | 13.46 MiB | sing-box: `sing-box version 1.14.9` | windows | yes |
 | 2026-12-22 | [`windows-49165001541`](../runs/windows-49165001541/summary.md) | `8f69b8ee` | 13.45 MiB | sing-box: `sing-box version 1.14.9` | windows | yes |
 | 2026-12-22 | [`windows-49161978875`](../runs/windows-49161978875/summary.md) | `8f69b8ee` | 13.44 MiB | sing-box: `sing-box version 1.14.9` | windows | yes |
-| - | `windows-50989364441` | `-` | - | - | - | no (missing report.json) |
+| - | `windows-50994553155` | `-` | - | - | - | no (missing report.json) |
