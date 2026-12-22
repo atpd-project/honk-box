@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "total_runs": 479,
+  "total_runs": 480,
   "counts_by_suite": {
     "stress": 84,
     "server": 206,
-    "windows": 181,
+    "windows": 182,
     "android": 7,
     "nfqueue": 1
   },
@@ -7750,6 +7750,21 @@
       "note": "",
       "summary_path": "runs/tb324zc-sm8850-20261211-opt/summary.md",
       "report_path": "runs/tb324zc-sm8850-20261211-opt/measurements.json"
+    },
+    {
+      "suite": "windows",
+      "run_id": "windows-50987665729",
+      "path": "runs/windows-50987665729",
+      "date": "",
+      "commit": "",
+      "honk_version": "",
+      "competitors": {},
+      "runner": "",
+      "kernel": "",
+      "valid": false,
+      "note": "missing report.json",
+      "summary_path": "",
+      "report_path": ""
     }
   ]
 }
