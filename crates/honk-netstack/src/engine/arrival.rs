@@ -51,7 +51,7 @@ impl<'a> TcpArrival<'_, 'a> {
                 stack.flush(gather);
                 gather.bind(&conn.shared);
             }
-            if !(seg.is_syn() && conn.tcb().accepts_new_syn(&seg)) {
+            if !(seg.is_syn() && conn.tcb.accepts_new_syn(&seg)) {
                 stack.segment(&mut conn, &seg, now, gather);
                 stack.settle(id, conn, egress);
                 return TcpInput::Handled;
@@ -61,7 +61,7 @@ impl<'a> TcpArrival<'_, 'a> {
             stack.flush(gather);
             stack.by_addr.remove(&(local, remote));
             conn._owner = None;
-            conn.tcb()
+            conn.tcb
                 .close(&mut conn.shared.lock(), &mut stack.wakes, None);
             stack.settle(id, conn, egress);
         }

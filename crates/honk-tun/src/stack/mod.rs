@@ -1,4 +1,4 @@
-pub(crate) mod driver;
+mod driver;
 mod own_wake;
 mod pool;
 mod queues;

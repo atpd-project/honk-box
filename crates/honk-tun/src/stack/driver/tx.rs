@@ -146,7 +146,7 @@ impl<D: Device> Egress for PoolEgress<'_, D> {
 
 /// Writes `head` (containing the pseudo-header checksum at TCP offset 16..18)
 /// and copies `payload` into `dst` while computing the full TCP checksum in one pass.
-pub(crate) fn write_tcp_with_checksum(dst: &mut [u8], head: &[u8], payload: &[IoSlice<'_>]) {
+fn write_tcp_with_checksum(dst: &mut [u8], head: &[u8], payload: &[IoSlice<'_>]) {
     let head_len = head.len();
     let Some((dst_head, dst_body)) = dst.split_at_mut_checked(head_len) else {
         return;

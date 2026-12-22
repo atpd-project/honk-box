@@ -3,7 +3,7 @@ mod rx;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "test setup and assertions")]
 mod shutdown_tests;
-pub(crate) mod tx;
+mod tx;
 
 use std::collections::VecDeque;
 use std::future::poll_fn;
@@ -270,8 +270,7 @@ impl<D: Device> Driver<D> {
             max_connections: options.max_tcp_flows,
             pool_limit,
         })
-        .with_socket_owner(dev.socket_owner())
-        .with_direct_egress(dev.direct_egress());
+        .with_socket_owner(dev.socket_owner());
         if let QueueRole::Multi { index, queues } = &queue {
             tcp.set_flow_owner(queues.flow_owner(*index));
         }

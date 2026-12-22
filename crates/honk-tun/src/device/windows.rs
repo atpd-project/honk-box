@@ -34,37 +34,6 @@ impl Device for TunDevice {
         true
     }
 
-    fn direct_egress(&self) -> Option<std::sync::Arc<dyn honk_netstack::DirectEgress>> {
-        struct WindowsDirectEgress(std::sync::Arc<tun_rs::AsyncDevice>);
-        impl honk_netstack::DirectEgress for WindowsDirectEgress {
-            fn send_fused(&self, head: &[u8], payload: &[IoSlice<'_>]) -> bool {
-                let total = head.len() + payload.iter().map(|s| s.len()).sum::<usize>();
-                let mut fill = |dst: &mut [u8]| {
-                    crate::stack::driver::tx::write_tcp_with_checksum(dst, head, payload);
-                };
-                // Mirror `sing-tun`'s `writeData` short retry on ring overflow so transient
-                // `ERROR_BUFFER_OVERFLOW` does not bounce the connection back to the driver.
-                for attempt in 0..32u32 {
-                    match self.0.try_send_with(total, &mut fill) {
-                        Ok(_) => return true,
-                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                            if attempt < 16 {
-                                std::hint::spin_loop();
-                            } else {
-                                std::thread::yield_now();
-                            }
-                        }
-                        Err(_) => return false,
-                    }
-                }
-                false
-            }
-        }
-        Some(std::sync::Arc::new(WindowsDirectEgress(
-            self.inner.clone_tokio(),
-        )))
-    }
-
     fn try_send_with(
         &self,
         total: usize,
