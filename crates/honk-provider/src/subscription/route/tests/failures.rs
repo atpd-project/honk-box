@@ -125,7 +125,10 @@ async fn a_direct_connection_refusal_is_staged_and_an_invalid_url_is_not() {
         .into_iter()
         .chain(error.chain().map(ToString::to_string))
     {
-        assert!(!diagnostic.contains(&closed.to_string()) && !diagnostic.contains("http"));
+        assert!(
+            !diagnostic.contains(&closed.to_string()) && !diagnostic.contains("http"),
+            "{diagnostic}"
+        );
         for sentinel in ["user-sentinel", "password-sentinel", "query-sentinel"] {
             assert!(!diagnostic.contains(sentinel), "{diagnostic}");
         }
