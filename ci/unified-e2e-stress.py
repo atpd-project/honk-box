@@ -1934,7 +1934,7 @@ def main():
         # Also logs each server TLS handshake timeline (honk_inbound::tls_trace).
         server_env = {
             **proc_env,
-            "RUST_LOG": f"{proc_env['RUST_LOG']},{TLS_TRACE_TARGET}=debug,honk_inbound::reality=debug,honk_inbound::naive=debug",
+            "RUST_LOG": f"{proc_env['RUST_LOG']},{TLS_TRACE_TARGET}=debug",
         }
         server_proc = subprocess.Popen(
             [honk_bin, "--config", server_cfg],

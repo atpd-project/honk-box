@@ -13,8 +13,9 @@ const MAX_PADDING_SIZE: usize = 255;
 const MAX_PAYLOAD_PER_FRAME: usize = 64 * 1024 - PADDING_HEADER_SIZE - MAX_PADDING_SIZE;
 const MAX_FRAME_SIZE: usize = PADDING_HEADER_SIZE + u16::MAX as usize + MAX_PADDING_SIZE;
 
-/// First 17 ASCII printable characters with >= 8-bit RFC 7541 Huffman codes.
-const NONINDEX_CHARS: &[u8] = b"!\"#$&'()*+,;<>?@X";
+/// First 16 ASCII printable characters with >= 8-bit RFC 7541 Huffman codes,
+/// followed by `~` padding, matching `sing-box` / `klzgrad/naiveproxy`.
+const NONINDEX_CHARS: &[u8] = b"!#$()+<>?@[]^`{}~";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaddingType {
@@ -34,9 +35,9 @@ impl PaddingType {
 
 pub fn generate_padding_header() -> String {
     let mut rng = rand::rng();
-    let len = rng.random_range(16..=32);
+    let len = rng.random_range(30..=61);
     let mut buf = Vec::with_capacity(len);
-    for _ in 0..len.min(16) {
+    for _ in 0..16 {
         buf.push(NONINDEX_CHARS[rng.random_range(0..16)]);
     }
     buf.resize(len, NONINDEX_CHARS[16]);
