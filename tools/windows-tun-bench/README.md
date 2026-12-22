@@ -89,3 +89,55 @@ Intel Core i5-10400 (12 logical cores), Windows client to a WSL2 Linux server, 5
 - No honk throughput deficit against sing-box here. No throughput difference in this table is reliable: ranges overlap and no client won all rounds.
 - One worker used 25-29% less client CPU per MB, as in the 4-core runs.
 - WSL2 normally shares the CPU with the Windows client, so this is not a test against a separate Linux machine.
+
+## Dropped: waking fewer Tokio workers
+
+Tokio wakes a parked worker once more than one local task is waiting. The experiment raised that count (`HONK_EXP_NOTIFY_MIN`) in the pinned `honk-tokio` fork's `Core::should_notify_others`. It was dropped: the gain on 4 cores did not carry over to 12, and Windows clients run on at least 8.
+
+`base` is honk-box `5fb8a98c`. `exp` is the same source plus the experiment switches, which are off unless set. Both came from [run 50940346595](https://github.com/atpd-project/honk-box/actions/runs/50940346595). The tables use an extended copy of this tool that is not kept here.
+
+### 12 logical cores, WSL2 server
+
+Intel Core i5-10400, Windows client to a WSL2 Linux server, 5 shuffled rounds. Reported by the tester; the raw `ab.json` is not archived.
+
+| path | client | setting | 4-stream MB/s (min-max) | vs base | rounds won | 1-stream MB/s | 1 MB fetch ms | client CPU ms/MB | I/O ops/MB | 16-stream MB/s | 16-stream CPU ms/MB | small request under load ms, median / p95 |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tun | base |  | 372 (328-388) | +0.0% | 0/5 | 209 | 27.8 | 3.38 | 62.5 | 316 | 4.33 | 12.2 / 30.5 |
+| tun | exp | TOKIO_WORKER_THREADS=1 | 359 (293-386) | -4.2% | 1/5 | 197 | 30.6 | 2.28 | 7.2 | 325 | 2.69 | 12.2 / 31.5 |
+| tun | exp | HONK_EXP_NOTIFY_MIN=2 | 364 (341-411) | +4.7% | 3/5 | 202 | 26.4 | 2.97 | 57.5 | 279 | 5.49 | 10.5 / 30.0 |
+| tun | exp | HONK_EXP_NOTIFY_MIN=4 | 372 (301-387) | -3.3% | 2/5 | 205 | 30.0 | 2.93 | 41.6 | 312 | 5.25 | 10.0 / 30.7 |
+| tun | exp | HONK_EXP_NOTIFY_MIN=8 | 337 (316-404) | -3.4% | 1/5 | 191 | 30.0 | 3.17 | 44.9 | 302 | 4.70 | 10.6 / 30.5 |
+| tun | sing-box |  | 320 (314-350) | -9.8% | 0/5 | 193 | 30.2 | 3.54 | 6.1 | 335 | 3.60 | 9.1 / 29.3 |
+| proxy | base |  | 521 (508-559) | +0.0% | 0/5 | 207 | 30.4 | 3.01 | 57.5 | 451 | 4.15 | 6.4 / 29.7 |
+| proxy | exp | TOKIO_WORKER_THREADS=1 | 424 (373-501) | -20.9% | 0/5 | 214 | 30.6 | 2.08 | 4.5 | 444 | 2.08 | 15.4 / 43.5 |
+| proxy | exp | HONK_EXP_NOTIFY_MIN=2 | 487 (382-538) | -9.1% | 1/5 | 219 | 30.0 | 2.28 | 43.5 | 471 | 3.66 | 5.7 / 27.5 |
+| proxy | exp | HONK_EXP_NOTIFY_MIN=4 | 492 (379-542) | -8.1% | 0/5 | 224 | 20.7 | 2.56 | 9.5 | 476 | 3.60 | 9.2 / 35.1 |
+| proxy | exp | HONK_EXP_NOTIFY_MIN=8 | 459 (359-501) | -17.4% | 0/5 | 214 | 27.0 | 2.03 | 4.4 | 503 | 4.09 | 24.4 / 48.3 |
+| proxy | sing-box |  | 491 (294-578) | -3.3% | 2/5 | 224 | 7.1 | 2.81 | 24.5 | 573 | 3.48 | 6.5 / 27.7 |
+
+- Proxy: 4 and 8 lost every 4-stream round to `base`, and small requests under load took longer.
+- TUN: no reliable 4-stream speed change; 16-stream CPU rose at every threshold.
+- One worker used the least 16-stream CPU but lost every 4-stream proxy round.
+
+### 4-core CI runner
+
+[Run 50944916290](https://github.com/atpd-project/honk-box/actions/runs/50944916290): AMD GitHub runner, **server on the same Windows machine**, 5 shuffled rounds.
+
+| path | client | setting | 4-stream MB/s (min-max) | vs base | rounds won | 1-stream MB/s | 1 MB fetch ms | client CPU ms/MB | I/O ops/MB | 16-stream MB/s | 16-stream CPU ms/MB | small request under load ms, median / p95 |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tun | base |  | 429 (331-476) | +0.0% | 0/5 | 279 | 14.9 | 2.64 | 96.6 | 407 | 3.11 | 35.7 / 269.9 |
+| tun | exp | TOKIO_WORKER_THREADS=1 | 612 (489-631) | +47.1% | 5/5 | 388 | 14.1 | 1.42 | 39.7 | 545 | 1.53 | 30.0 / 65.6 |
+| tun | exp | HONK_EXP_NOTIFY_MIN=2 | 518 (505-552) | +19.8% | 5/5 | 373 | 13.9 | 2.20 | 68.5 | 498 | 2.32 | 42.6 / 136.9 |
+| tun | exp | HONK_EXP_NOTIFY_MIN=4 | 615 (604-631) | +47.3% | 5/5 | 382 | 14.0 | 1.51 | 39.6 | 536 | 1.83 | 32.8 / 65.7 |
+| tun | exp | HONK_EXP_NOTIFY_MIN=8 | 606 (484-618) | +27.2% | 5/5 | 382 | 13.9 | 1.51 | 41.8 | 544 | 1.95 | 30.7 / 66.7 |
+| tun | sing-box |  | 606 (587-650) | +41.0% | 5/5 | 345 | 15.6 | 1.75 | 4.4 | 578 | 1.71 | 32.8 / 47.2 |
+| proxy | base |  | 733 (601-760) | +0.0% | 0/5 | 484 | 13.6 | 1.83 | 70.7 | 580 | 2.26 | 12.1 / 195.0 |
+| proxy | exp | TOKIO_WORKER_THREADS=1 | 927 (887-960) | +26.4% | 5/5 | 521 | 13.2 | 1.02 | 13.1 | 869 | 1.16 | 4.7 / 15.5 |
+| proxy | exp | HONK_EXP_NOTIFY_MIN=2 | 820 (787-827) | +10.4% | 5/5 | 542 | 13.4 | 1.51 | 44.9 | 762 | 1.53 | 19.3 / 45.6 |
+| proxy | exp | HONK_EXP_NOTIFY_MIN=4 | 928 (878-961) | +28.3% | 5/5 | 535 | 11.6 | 1.02 | 11.7 | 900 | 1.16 | 5.8 / 18.6 |
+| proxy | exp | HONK_EXP_NOTIFY_MIN=8 | 928 (854-948) | +28.0% | 5/5 | 534 | 13.8 | 1.06 | 12.6 | 915 | 1.10 | 4.6 / 16.1 |
+| proxy | sing-box |  | 865 (821-938) | +28.0% | 5/5 | 497 | 4.2 | 1.55 | 6.2 | 844 | 1.77 | 15.6 / 37.8 |
+
+### Also tried on 4-core CI
+
+Waiting 200-1000 µs after a bulk read before reading the socket again ([run 50940346595](https://github.com/atpd-project/honk-box/actions/runs/50940346595)) cut client CPU, but at 200 µs one proxy stream already fell from 507 to 191 MB/s.
