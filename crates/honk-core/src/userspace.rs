@@ -849,7 +849,11 @@ mod tests {
         if let Some(last) = last {
             config["outbounds"][3]["final"] = last.into();
         }
-        let config = Config::from_json_str(&config.to_string()).unwrap();
+        let mut config = Config::from_json_str(&config.to_string()).unwrap();
+        // The loader always enables Trojan TLS; the wire peers speak plaintext.
+        for tls in config.nodes_mut().filter_map(Node::tls_mut) {
+            tls.enabled = false;
+        }
         UserspaceRouter::from_config(&config, None, None).unwrap()
     }
 
@@ -876,7 +880,7 @@ mod tests {
             "127.0.0.1:1080".parse().unwrap(),
             serde_json::json!({
                 "tag": "land", "type": "trojan", "server": "127.0.0.1", "server_port": 1081,
-                "password": "secret", "tls": { "enabled": false }
+                "password": "secret"
             }),
             // The IPv4 path comes before the group's `final`.
             Some("block"),
@@ -945,7 +949,6 @@ mod tests {
             } else {
                 land["type"] = "trojan".into();
                 land["password"] = PASSWORD.into();
-                land["tls"] = serde_json::json!({ "enabled": false });
             }
             let router = exit_router(entry_addr, land, None);
             let meta = InboundMeta {
