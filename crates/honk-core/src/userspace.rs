@@ -87,7 +87,10 @@ impl UserspaceState {
 
         let health_targets: HashMap<uuid::Uuid, (&str, Option<&str>)> = cfg_nodes
             .iter()
-            .map(|n| (n.id, (n.name.as_str(), Some(n.address.as_str()))))
+            .map(|n| {
+                let address = (!n.dials_through_hops()).then_some(n.address.as_str());
+                (n.id, (n.name.as_str(), address))
+            })
             .collect();
         alive.sync_registrations(health_targets);
 
@@ -752,6 +755,28 @@ impl InboundRouter for UserspaceRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_health_has_no_address_for_a_detoured_node() {
+        let config = Config::from_json_str(
+            r#"{
+            "outbounds": [
+                { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
+                { "tag": "land", "type": "socks", "server": "127.0.0.1", "server_port": 1081, "detour": "front" }
+            ]
+        }"#,
+        )
+        .unwrap();
+        let alive = Arc::new(AliveDialerSet::new());
+        UserspaceState::build(&config, &alive).unwrap();
+        let raw: std::collections::HashMap<_, _> = alive
+            .registered_nodes()
+            .into_values()
+            .map(|node| (node.name, node.raw_probe_address.is_some()))
+            .collect();
+        assert_eq!(raw.get("front"), Some(&true));
+        assert_eq!(raw.get("land"), Some(&false));
+    }
 
     #[test]
     fn routes_by_pname_domain_cidr_and_srs() {
