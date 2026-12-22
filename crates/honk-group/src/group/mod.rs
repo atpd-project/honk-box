@@ -521,13 +521,6 @@ impl GroupManager {
         )
     }
 
-    /// Whether selection from this group can cross a configured `exit`.
-    pub fn group_can_route(&self, group_name: &str) -> bool {
-        self.groups
-            .get(group_name)
-            .is_some_and(|entry| entry.routes)
-    }
-
     /// Select candidate node(s) for dialing, retaining the legacy Vec API.
     ///
     /// New callers that must distinguish a cold URLTest plan from a

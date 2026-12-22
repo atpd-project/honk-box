@@ -580,6 +580,24 @@ impl Node {
                 .is_some_and(|transport| transport.transport == "quic")
     }
 
+    /// Whether the server listens on TCP, so a plain connect can tell if it is up.
+    pub fn accepts_tcp(&self) -> bool {
+        match &self.outbound {
+            OutboundConfig::WireGuard(_) => false,
+            OutboundConfig::Masque(config) => config.effective_version() != 3,
+            OutboundConfig::Naive(config) => !config.quic,
+            OutboundConfig::TrustTunnel(config) => !config.quic,
+            OutboundConfig::Http(config) => config.http_version.as_deref() != Some("h3"),
+            _ => {
+                let xhttp_h3 = self.is_xhttp()
+                    && self.tls().is_some_and(|tls| {
+                        tls.enabled && !tls.has_reality_fields() && tls.alpn == ["h3"]
+                    });
+                !xhttp_h3 && !self.uses_quic_transport()
+            }
+        }
+    }
+
     pub fn uses_tls(&self) -> bool {
         self.quic().is_some()
             || self.anytls().is_some()

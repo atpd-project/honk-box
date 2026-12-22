@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use honk_config::Config;
+use honk_config::config::{BLOCK_NODE_ID, DIRECT_NODE_ID};
 use honk_config::node::Node;
 use honk_config::types::NodeProtocol;
 use honk_endpoint::{Endpoint, EndpointManager};
@@ -97,7 +98,8 @@ impl UserspaceState {
                 let is_exit = cfg_groups
                     .iter()
                     .any(|g| g.exit.as_deref() == Some(n.name.as_str()));
-                let address = (!is_exit && !n.dials_through_hops()).then_some(n.address.as_str());
+                let address = (!is_exit && !n.dials_through_hops() && n.accepts_tcp())
+                    .then_some(n.address.as_str());
                 (n.id, (n.name.as_str(), address))
             })
             .collect();
@@ -512,17 +514,18 @@ impl UserspaceRouter {
             return RouteDecision::Endpoint(ep);
         }
         let groups = &state.groups;
-        if !groups.group_can_route(trimmed) {
-            return groups
-                .select_node_for_domain(trimmed, domain, ipver)
-                .map_or(RouteDecision::Direct, |node| {
-                    RouteDecision::Node(Box::new(OwnedTarget::node(node.clone())))
-                });
+        if groups.get_group_policy(trimmed).is_none() {
+            return RouteDecision::Direct;
         }
         let network = SelectionNetwork::from_probe_domain(domain);
         let context = ScoreSelectionContext::aggregate(network, domain, ipver);
         let (plan, _) = groups.dial_plan_for_target(trimmed, &context, None);
         match plan.entries.into_iter().next() {
+            // A built-in `final` has no runtime to dial through.
+            Some(entry) if entry.node.id == DIRECT_NODE_ID && entry.route.is_none() => {
+                RouteDecision::Direct
+            }
+            Some(entry) if entry.node.id == BLOCK_NODE_ID => RouteDecision::Block,
             Some(entry) => RouteDecision::Node(Box::new(groups.own_target(Target {
                 node: entry.node,
                 route: entry.route,
@@ -530,13 +533,9 @@ impl UserspaceRouter {
             // In TUN mode the OS resolves proxy hostnames through this router, so
             // refusing DNS could keep the group down for good.
             None if dst_port == 53 => RouteDecision::Direct,
-            // Going direct would skip the exit.
+            // Going direct would silently bypass the proxy the rules chose.
             None => {
-                tracing::debug!(
-                    group = trimmed,
-                    ?domain,
-                    "no usable path through group exit"
-                );
+                tracing::debug!(group = trimmed, ?domain, "group has no usable member");
                 RouteDecision::Block
             }
         }
@@ -829,6 +828,85 @@ mod tests {
         for node in router.alive_set().registered_nodes().into_values() {
             assert_eq!(node.raw_probe_address.is_some(), node.name == "front");
         }
+    }
+
+    fn hysteria2_pair(last: Option<&str>) -> UserspaceRouter {
+        let server = |tag: &str, host: &str| {
+            serde_json::json!({
+                "tag": tag, "type": "hysteria2", "server": host, "server_port": 443,
+                "password": "secret", "tls": { "enabled": true, "server_name": "example.com" }
+            })
+        };
+        let mut config = serde_json::json!({
+            "outbounds": [
+                server("a", "192.0.2.10"),
+                server("b", "192.0.2.11"),
+                { "tag": "proxy", "type": "fallback", "outbounds": ["a", "b"] }
+            ],
+            "route": { "final": "proxy" }
+        });
+        if let Some(last) = last {
+            config["outbounds"][2]["final"] = last.into();
+        }
+        let config = Config::from_json_str(&config.to_string()).unwrap();
+        UserspaceRouter::from_config(&config, None, None).unwrap()
+    }
+
+    fn kill_all(router: &UserspaceRouter) {
+        for node in router.nodes().values() {
+            for domain in [ProbeDomain::Tcp, ProbeDomain::DataUdp, ProbeDomain::DnsUdp] {
+                for family in [IpVersion::V4, IpVersion::V6] {
+                    router
+                        .alive_set()
+                        .report_unavailable_forced(node.id, domain, family);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn raw_health_never_connects_to_a_udp_only_server() {
+        let nodes = hysteria2_pair(None).alive_set().registered_nodes();
+        assert_eq!(nodes.len(), 2);
+        assert!(nodes.values().all(|node| node.raw_probe_address.is_none()));
+    }
+
+    #[test]
+    fn a_group_with_no_usable_member_goes_direct_only_by_final() {
+        let src = "127.0.0.1:50000".parse().unwrap();
+        let ip = Some("192.0.2.1".parse().unwrap());
+        for (last, direct) in [
+            (None, false),
+            (Some("block"), false),
+            (Some("direct"), true),
+        ] {
+            let router = hysteria2_pair(last);
+            let decide = |port, protocol| router.decide(None, ip, port, src, protocol, None);
+            assert!(matches!(decide(443, "tcp"), RouteDecision::Node(_)));
+            kill_all(&router);
+            for protocol in ["tcp", "udp"] {
+                let decision = decide(443, protocol);
+                let expected = if direct {
+                    matches!(decision, RouteDecision::Direct)
+                } else {
+                    matches!(decision, RouteDecision::Block)
+                };
+                assert!(expected, "final {last:?}, {protocol}: {decision:?}");
+            }
+            // The OS may be looking up the proxies themselves.
+            if last.is_none() {
+                assert!(matches!(decide(53, "udp"), RouteDecision::Direct));
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn proxy_hostnames_resolve_without_a_configured_resolver() {
+        let ips = honk_transport::bootstrap::resolve("localhost")
+            .await
+            .unwrap();
+        assert!(ips.iter().all(IpAddr::is_loopback), "{ips:?}");
     }
 
     fn exit_router(

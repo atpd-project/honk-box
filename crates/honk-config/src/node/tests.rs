@@ -740,6 +740,28 @@ fn tunneled_udp_follows_the_exit_protocol_and_vless_path() {
 }
 
 #[test]
+fn accepts_tcp_excludes_servers_dialed_over_quic() {
+    let link = |uri: &str| Node::from_share_link(uri).unwrap();
+    for (uri, tcp) in [
+        ("hysteria2://secret@example.com:443", false),
+        (
+            "tuic://00000000-0000-0000-0000-000000000001:pass@example.com:443",
+            false,
+        ),
+        ("trojan://secret@example.com:443", true),
+        ("anytls://secret@example.com:443", true),
+    ] {
+        assert_eq!(link(uri).accepts_tcp(), tcp, "{uri}");
+    }
+    let mut xhttp = link(
+        "vless://00000000-0000-0000-0000-000000000001@example.com:443?type=xhttp&security=tls",
+    );
+    assert!(xhttp.accepts_tcp());
+    xhttp.tls_mut().unwrap().alpn = vec!["h3".into()];
+    assert!(!xhttp.accepts_tcp());
+}
+
+#[test]
 fn uses_tls_covers_quic_tls_reality_plaintext_and_non_tls() {
     let link = |uri: &str| Node::from_share_link(uri).unwrap();
     for uri in [
