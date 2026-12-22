@@ -957,7 +957,7 @@ fn append_conditions(
     if !protocols.is_empty() {
         conditions.push(CompiledCondition {
             not,
-            predicate: CompiledPredicate::Protocol(protocol_mask(protocols)),
+            predicate: CompiledPredicate::Protocol(protocol_mask(protocols)?),
         });
     }
     if !process_names.is_empty() {
@@ -1012,14 +1012,16 @@ fn append_conditions(
     Ok(())
 }
 
-fn protocol_mask(protocols: &[String]) -> u8 {
-    protocols.iter().fold(0, |mask, protocol| {
-        mask | if protocol.eq_ignore_ascii_case("tcp") {
-            1
+fn protocol_mask(protocols: &[String]) -> anyhow::Result<u8> {
+    protocols.iter().try_fold(0, |mask, protocol| {
+        if protocol.eq_ignore_ascii_case("tcp") {
+            Ok(mask | 1)
         } else if protocol.eq_ignore_ascii_case("udp") {
-            2
+            Ok(mask | 2)
         } else {
-            0
+            anyhow::bail!(
+                "unsupported routing protocol/network matcher {protocol:?}: only \"tcp\" and \"udp\" are supported (L7 sniffed protocol matching is not yet implemented)"
+            )
         }
     })
 }
