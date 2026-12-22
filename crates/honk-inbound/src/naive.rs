@@ -279,14 +279,23 @@ where
                 resp_builder = resp_builder.header("padding-type-reply", "1");
             }
             let resp = resp_builder.body(()).unwrap();
-            let Ok(send_stream) = respond.send_response(resp, false) else {
-                return;
+            let send_stream = match respond.send_response(resp, false) {
+                Ok(stream) => stream,
+                Err(err) => {
+                    debug!(inbound = %inbound_name, %peer, error = %err, "naive send_response failed");
+                    return;
+                }
             };
+            debug!(inbound = %inbound_name, %peer, ?padding_type, "naive 200 OK sent");
             let h2_io = H2ConnectStream::new(req.into_body(), send_stream);
             let client_stream = NaivePaddingStream::new(h2_io, padding_type);
             tokio::select! {
-                _ = stream_shutdown.cancelled() => {}
-                _ = relay_bidirectional(client_stream, outbound, &inbound_name) => {}
+                _ = stream_shutdown.cancelled() => {
+                    debug!(inbound = %inbound_name, %peer, "naive relay cancelled");
+                }
+                _ = relay_bidirectional(client_stream, outbound, &inbound_name) => {
+                    debug!(inbound = %inbound_name, %peer, "naive relay ended");
+                }
             }
         });
     }
@@ -297,6 +306,8 @@ struct H2ConnectStream {
     recv: h2::RecvStream,
     send: h2::SendStream<Bytes>,
     pending: Bytes,
+    logged_read: bool,
+    logged_write: bool,
 }
 
 impl H2ConnectStream {
@@ -305,6 +316,8 @@ impl H2ConnectStream {
             recv,
             send,
             pending: Bytes::new(),
+            logged_read: false,
+            logged_write: false,
         }
     }
 }
@@ -323,9 +336,15 @@ impl AsyncRead for H2ConnectStream {
                         cx.waker().wake_by_ref();
                         return Poll::Pending;
                     }
+                    if !self.logged_read {
+                        self.logged_read = true;
+                        let head = &chunk[..chunk.len().min(12)];
+                        debug!(len = chunk.len(), head = ?head, "naive h2 first read chunk");
+                    }
                     self.pending = chunk;
                 }
                 Poll::Ready(Some(Err(err))) => {
+                    debug!(error = %err, "naive h2 read error");
                     if matches!(
                         err.reason(),
                         Some(h2::Reason::NO_ERROR | h2::Reason::CANCEL)
@@ -359,6 +378,10 @@ impl AsyncWrite for H2ConnectStream {
         match self.send.poll_capacity(cx) {
             Poll::Ready(Some(Ok(cap))) => {
                 let n = cap.min(max);
+                if !self.logged_write {
+                    self.logged_write = true;
+                    debug!(len = n, "naive h2 first write chunk");
+                }
                 self.send
                     .send_data(Bytes::copy_from_slice(&buf[..n]), false)
                     .map_err(io::Error::other)?;
