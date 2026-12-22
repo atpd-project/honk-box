@@ -81,9 +81,10 @@ pub(crate) struct SharedState {
     write_waker: Option<Waker>,
 }
 
-/// Bytes taken ahead of what the connection sends: more would only wait in memory and
-/// leave the cache before going out.
-const UNSENT_LIMIT: usize = 512 * 1024;
+/// Bytes taken ahead of what the connection sends: sized to absorb multiple
+/// bulk relay reads without ping-ponging the relay task against the driver,
+/// while still bounding buffered download memory below `SEND_BUFFER_MAX`.
+pub(crate) const UNSENT_LIMIT: usize = 2 * 1024 * 1024;
 
 impl SharedState {
     pub fn window_update_due(&self) -> bool {
