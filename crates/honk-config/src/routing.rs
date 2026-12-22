@@ -352,6 +352,7 @@ impl WireCondition {
             package_name: self.package_name,
             rule_set: self.rule_set,
             rule_set_ip_cidr_match_source: self.rule_set_ip_cidr_match_source,
+            invert: false,
             not: RoutingNotCondition::default(),
         }
     }
@@ -426,30 +427,16 @@ impl WireRule {
     fn from_rule(rule: &RoutingRule) -> Self {
         let pos = WireCondition::from_positive(&rule.condition);
         let neg = WireCondition::from_not(&rule.condition.not);
-        if pos.is_empty() && !neg.is_empty() {
-            Self {
-                name: rule.name.clone(),
-                cond: neg,
-                not: WireCondition::default(),
-                invert: true,
-                outbound: Some(rule.outbound.clone()),
-                action: None,
-                priority: rule.priority,
-                must: rule.must,
-                mark: rule.mark,
-            }
-        } else {
-            Self {
-                name: rule.name.clone(),
-                cond: pos,
-                not: neg,
-                invert: false,
-                outbound: Some(rule.outbound.clone()),
-                action: None,
-                priority: rule.priority,
-                must: rule.must,
-                mark: rule.mark,
-            }
+        Self {
+            name: rule.name.clone(),
+            cond: pos,
+            not: neg,
+            invert: rule.condition.invert,
+            outbound: Some(rule.outbound.clone()),
+            action: None,
+            priority: rule.priority,
+            must: rule.must,
+            mark: rule.mark,
         }
     }
 
@@ -469,14 +456,8 @@ impl WireRule {
             (None, Some(_)) => return Err("unsupported route rule action"),
             (None, None) => return Err("route rule requires outbound or action"),
         };
-        let mut condition = if self.invert {
-            RoutingCondition {
-                not: self.cond.into_not(),
-                ..Default::default()
-            }
-        } else {
-            self.cond.into_positive()
-        };
+        let mut condition = self.cond.into_positive();
+        condition.invert = self.invert;
         if !self.not.is_empty() {
             condition.not = self.not.into_not();
         }
@@ -565,6 +546,10 @@ pub struct RoutingCondition {
     /// Match `ip_cidr` inside referenced `rule_set`s against source IP instead of destination IP.
     #[serde(default, skip_serializing_if = "is_false")]
     pub rule_set_ip_cidr_match_source: bool,
+    /// Invert the full conjunction of this rule's matchers (`NOT(a AND b)`),
+    /// matching sing-box rule-level `invert: true` semantics.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub invert: bool,
     /// Negated matchers (dae `!matcher(...)`): a rule matches iff every
     /// positive matcher matches and none of these do.
     #[serde(default)]
