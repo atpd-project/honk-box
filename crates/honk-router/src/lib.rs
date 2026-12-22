@@ -57,6 +57,9 @@ pub struct CompiledRoute {
     pub rule_payload: String,
     pub priority: u32,
     pub conditions: Vec<CompiledCondition>,
+    /// Rule-level negation (`NOT(all conditions)`), matching sing-box `invert: true`.
+    /// Single-condition inverted rules fold into `conditions[0].not` during compilation.
+    pub invert: bool,
     pub action: RouteAction,
     /// The configured conditions as dae text, bounded; rendered once here so
     /// every API projection shows the same spelling without touching matchers.
@@ -261,6 +264,13 @@ impl Router {
                 .clash_rule_parts()
                 .map(|(kind, payload)| (kind.to_owned(), payload))
                 .unwrap_or_else(|| ("Match".to_owned(), String::new()));
+            let mut conditions = conditions;
+            let invert = if rule.condition.invert && conditions.len() == 1 {
+                conditions[0].not = !conditions[0].not;
+                false
+            } else {
+                rule.condition.invert
+            };
             compiled.push(CompiledRoute {
                 id: source_index as u32,
                 name: rule.name.clone(),
@@ -268,6 +278,7 @@ impl Router {
                 rule_payload,
                 priority: rule.priority,
                 conditions,
+                invert,
                 action: RouteAction {
                     outbound,
                     must: rule.must,
@@ -484,7 +495,7 @@ impl Router {
             android_user: conn.android_user,
             package_name: conn.package_name.as_deref(),
         };
-        !route.conditions.is_empty()
+        let matched = !route.conditions.is_empty()
             && route
                 .conditions
                 .iter()
@@ -502,7 +513,8 @@ impl Router {
                     let matched = if condition.not { !matched } else { matched };
                     observe(index, matched);
                     matched
-                })
+                });
+        if route.invert { !matched } else { matched }
     }
 
     fn evaluate_predicate<const BOUNDED: bool>(

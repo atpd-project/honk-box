@@ -1595,3 +1595,79 @@ fn domain_suffix_uses_label_boundary_and_ascii_case_folding() {
     assert_eq!(router.route(&domain_conn("api.glob.TEST")), "glob");
     assert_eq!(router.route(&domain_conn("my.keyword.org")), "kw");
 }
+
+#[test]
+fn multi_field_invert_negates_full_conjunction() {
+    let rules = vec![RoutingRule {
+        name: "invert-combo".into(),
+        condition: RoutingCondition {
+            domain_suffix: vec!["a.com".into()],
+            port: vec!["443".into()],
+            invert: true,
+            ..Default::default()
+        },
+        outbound: RoutingOutbound::Simple("proxy".into()),
+        priority: 0,
+        must: false,
+        mark: 0,
+    }];
+    let router = Router::new(&rules, "direct").unwrap();
+    assert!(router.compiled_routes()[0].invert);
+
+    let domain_conn = |d: &str, port: u16| ConnectionInfo {
+        domain: Some(d.to_owned()),
+        dst_port: port,
+        ..make_conn(None, None)
+    };
+
+    // NOT(a.com AND 443): only (a.com, 443) falls through to direct.
+    let a_443 = domain_conn("a.com", 443);
+    assert_eq!(router.route(&a_443), "direct");
+
+    let a_80 = domain_conn("a.com", 80);
+    assert_eq!(router.route(&a_80), "proxy");
+
+    let b_443 = domain_conn("b.com", 443);
+    assert_eq!(router.route(&b_443), "proxy");
+
+    // Canonical multi-field `not` remains NOT(a) AND NOT(b).
+    let canonical = vec![RoutingRule {
+        name: "not-combo".into(),
+        condition: RoutingCondition {
+            not: honk_config::routing::RoutingNotCondition {
+                domain_suffix: vec!["a.com".into()],
+                port: vec!["443".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        outbound: RoutingOutbound::Simple("proxy".into()),
+        priority: 0,
+        must: false,
+        mark: 0,
+    }];
+    let router = Router::new(&canonical, "direct").unwrap();
+    assert!(!router.compiled_routes()[0].invert);
+    assert_eq!(router.route(&a_443), "direct");
+    assert_eq!(router.route(&a_80), "direct");
+    assert_eq!(router.route(&b_443), "direct");
+    let b_80 = domain_conn("b.com", 80);
+    assert_eq!(router.route(&b_80), "proxy");
+
+    // Single-field invert folds to condition.not so eBPF fast path stays intact.
+    let single = vec![RoutingRule {
+        name: "single-invert".into(),
+        condition: RoutingCondition {
+            port: vec!["443".into()],
+            invert: true,
+            ..Default::default()
+        },
+        outbound: RoutingOutbound::Simple("proxy".into()),
+        priority: 0,
+        must: false,
+        mark: 0,
+    }];
+    let router = Router::new(&single, "direct").unwrap();
+    assert!(!router.compiled_routes()[0].invert);
+    assert!(router.compiled_routes()[0].conditions[0].not);
+}
