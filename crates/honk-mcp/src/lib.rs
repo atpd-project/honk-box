@@ -347,7 +347,10 @@ mod tests {
             assert_eq!(text.contains("shown"), shown, "{text}");
         }
         for (name, arguments) in [
-            ("update_config_source", json!({"content":"<redacted>"})),
+            (
+                "update_config_source",
+                json!({"content":"<redacted>","if_match":"0"}),
+            ),
             (
                 "patch_config_source",
                 json!({"target":"shown","replacement":"<redacted>"}),
@@ -356,6 +359,7 @@ mod tests {
             let line = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}).to_string();
             let reply = handle_line(&cfg, &line).await.unwrap();
             assert_eq!(reply["result"]["isError"], true, "{reply}");
+            assert!(reply.to_string().contains("placeholder"), "{reply}");
         }
     }
 }

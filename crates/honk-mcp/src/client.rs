@@ -75,11 +75,12 @@ impl HonkApiClient {
         body: &Value,
         extra_headers: &[(&str, &str)],
     ) -> Result<Value> {
-        let mut req = self.request(Method::PATCH, path).json(body);
+        let mut req = self.request(Method::PATCH, path);
         for &(name, value) in extra_headers {
             req = req.header(name, value);
         }
-        self.send_json(req).await
+        // `json` keeps a content type that is already set.
+        self.send_json(req.json(body)).await
     }
 
     pub async fn delete_json(&self, path: &str) -> Result<Value> {

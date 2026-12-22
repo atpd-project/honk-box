@@ -5,7 +5,7 @@
 1. **內建 HTTP 端點（`POST /mcp`）**：內建於 `honk-core`（`honk-native-api`），行程內直接分發，無額外網路跳轉。
 2. **Stdio 橋接器（`honk-mcp`）**：獨立命令列二進位檔，透過 stdio 對接 MCP 用戶端，並經由區域網路或 Tailscale 代理至一個或多個遠端 `honk-core` Native API。
 
-兩種模式共享同一份單源工具定義（`honk_adapter::mcp_tools::SHARED_MCP_TOOL_SPECS`，共 **45 個工具**）、`annotations`（`readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`）、物件型回傳值的 `structuredContent`、唯讀資源（`SHARED_MCP_RESOURCES`）、可重複使用提示範本（`SHARED_MCP_PROMPTS`），以及同一套 fail-closed 唯讀白名單（`honk_adapter::is_read_only_mcp_tool`）。單元測試確保工具集與 `SHARED_MCP_TOOLS` 零漂移，並驗證 `description`、`inputSchema`、resources 與 prompts。
+兩種模式共享同一份單源工具定義（`honk_adapter::mcp_tools::SHARED_MCP_TOOL_SPECS`，共 **43 個工具**）、`annotations`（`readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`）、物件型回傳值的 `structuredContent`、唯讀資源（`SHARED_MCP_RESOURCES`）、可重複使用提示範本（`SHARED_MCP_PROMPTS`），以及同一套 fail-closed 唯讀白名單（`honk_adapter::is_read_only_mcp_tool`）。單元測試確保工具集與 `SHARED_MCP_TOOLS` 零漂移，並驗證 `description`、`inputSchema`、resources 與 prompts。
 
 ## 內建與 Stdio 差異
 
@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | 傳輸方式 | Streamable HTTP（`POST /mcp`） | stdin/stdout JSON-RPC |
 | 目標裝置 | 目前 `honk-core` 行程 | `config.toml` 中設定的一個或多個裝置 |
-| 共享工具 | `SHARED_MCP_TOOLS` 全部 45 個 | `SHARED_MCP_TOOLS` 全部 45 個（附加可選 `device` 參數） |
+| 共享工具 | `SHARED_MCP_TOOLS` 全部 43 個 | `SHARED_MCP_TOOLS` 全部 43 個（附加可選 `device` 參數） |
 | 獨有工具 | 無 | `list_devices`（列出裝置名稱與 URL，不回傳密鑰） |
 | 唯讀門禁 | `services[type="mcp"].read_only: true` | `--read-only` 啟動參數 |
 | `watch_events` 實作 | 行程內訂閱 `observation.events` | 基於 `GET /api/v1/events` 的有界分塊 SSE |
@@ -80,21 +80,28 @@ MCP 的 `secret` 只能存取 MCP 路徑，Native API 的其餘部分會拒絕�
 
 設定 `listen`（例如 `"127.0.0.1:9081"`）可讓 MCP 使用獨立位址，憑證規則相同。MCP 服務的 `deny_public` 與 `allow_tailscale` 只對該位址生效；共用監聽位址時，以 `native_api` 的設定為準。在 Windows 與使用者態引擎中，只有停用 `native_api` 時才使用 `listen`，且該監聽位址只提供 MCP。
 
-## 工具總覽（45 個共享 + 1 個 stdio 獨有）
+## 工具總覽（43 個共享 + 1 個 stdio 獨有）
 
 ### 唯讀診斷工具（28 個共享 + `list_devices`）
 
-- **健康與自檢**：`get_status`、`run_diagnostics`（一次性 `pass`/`warn`/`fail` 自檢，涵蓋 runtime、datapath、groups、nodes、rules、rule_sets、dns_rules、tailscale 及可選 `probe_domain`；`rules` 或 `dns_rules` 為 0 時標記 `warn`）、`get_datapath_diagnostics`、`get_memory`、`get_outbounds`、`get_tailscale_status`。
+- **健康與自檢**：`get_status`、`run_diagnostics`（一次性 `pass`/`warn`/`fail`/`unknown` 自檢，涵蓋 runtime、datapath、groups、nodes、rules、rule_sets、dns_rules、tailscale 及可選 `probe_domain`；`rules` 或 `dns_rules` 為 0 時標記 `warn`；`unknown` 表示伺服器沒有回報該值）、`get_datapath_diagnostics`、`get_memory`、`get_outbounds`、`get_tailscale_status`。
 - **事件與日誌**：`watch_events`（有界長輪詢，`timeout_secs` 1–30 預設 5，`max_events` 1–100 預設 20，絕不無限串流掛起）、`get_logs`、`get_dns_logs`。
 - **路由與 DNS 解釋**：`trace_route`、`list_rules`、`list_rule_sets`、`list_dns_rules`、`query_dns`、`list_dns_cache`。
 - **拓撲與流量**：`list_groups`、`get_group`、`list_providers`、`list_nodes`、`get_node`、`list_connections`、`list_flows`、`get_flow`。
 - **設定與非同步操作**：`get_config`、`validate_config`、`list_config_revisions`、`get_runtime_settings`、`get_operation`。
 - **stdio 獨有**：`list_devices`。
 
-### 變更控制工具（17 個共享；開啟 `read_only` 時全部攔截）
+### 變更控制工具（15 個共享；開啟 `read_only` 時全部攔截）
 
-- **執行期與連線**：`set_mode`、`select_group_node`、`probe_delay`、`set_tailscale_exit_node`、`flush_dns_cache`、`close_connection`、`close_all_connections`、`patch_runtime_settings`、`suspend`、`resume`、`reauth_tailscale`。
-- **設定與訂閱源**：`reload_config`、`update_config_source`、`patch_config_source`（支援 `dry_run: true` 僅驗證不落盤）、`activate_config_revision`、`patch_group_config`（支援 `dry_run: true` 僅預覽不落盤）、`refresh_provider`。
+- **執行期與連線**：`set_mode`、`select_group_node`、`probe_delay`、`set_tailscale_exit_node`、`flush_dns_cache`、`close_connection`、`close_all_connections`、`patch_runtime_settings`、`reauth_tailscale`。
+- **設定與訂閱源**：`reload_config`、`update_config_source`、`patch_config_source`（支援 `dry_run: true` 僅驗證不落盤）、`activate_config_revision`、`patch_group_config`（接收 JSON Patch 操作，支援 `dry_run: true` 僅預覽不落盤）、`refresh_provider`。
+
+### 參數與並行編輯
+
+- 含未知參數、型別錯誤或缺少必填參數的呼叫會被拒絕。`dry_run: "true"` 會回報錯誤，不會真正寫入。
+- `update_config_source` 必須提供 `if_match`，即 `get_config` 隨原文一起回傳的 `content_sha256`。如果檔案在此之後已變更，寫入會被拒絕；請重新讀取後再編輯。
+- `patch_config_source` 與 `patch_group_config` 會自行讀取目前的修訂版本；讀不到時不會寫入。
+- `set_tailscale_exit_node` 必須提供 `exit_node`；傳入 `null` 或空字串表示清除。
 
 ## Resources 與 Prompts
 

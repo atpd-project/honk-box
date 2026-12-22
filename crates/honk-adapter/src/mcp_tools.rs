@@ -1,4 +1,6 @@
-use serde_json::{Value, json};
+use std::fmt::Write as _;
+
+use serde_json::{Map, Value, json};
 
 use crate::is_read_only_mcp_tool;
 
@@ -25,7 +27,7 @@ pub fn mcp_tool_annotations(read_only: bool) -> Value {
 pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
     McpToolSpec {
         name: "get_status",
-        description: "Get live honk runtime status: version, uptime, active mode, memory, traffic, and health.",
+        description: "Get live honk runtime status: lifecycle state, uptime, configuration generation, datapath, traffic, last reload and degradations.",
         schema: empty_schema,
     },
     McpToolSpec {
@@ -63,13 +65,13 @@ pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
     },
     McpToolSpec {
         name: "list_connections",
-        description: "List active tracked connections with host, destination, UID/process, rule, and proxy chain.",
+        description: "List active tracked connections with host, destination, process, rule, and proxy chain. The filter searches the newest 1000 connections.",
         schema: || {
             json!({
                 "type": "object",
                 "properties": {
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 500 },
-                    "filter": { "type": "string" }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100 },
+                    "filter": { "type": "string", "description": "Case-insensitive text to find anywhere in a connection." }
                 }
             })
         },
@@ -86,7 +88,7 @@ pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
     },
     McpToolSpec {
         name: "trace_route",
-        description: "Dry-run honk's routing engine for a given domain/IP, port, protocol, and optional process name.",
+        description: "Dry-run honk's routing engine for a given domain/IP, port, protocol, and optional process name. It does not resolve the domain: pass dst_ip to match IP rules.",
         schema: || {
             json!({
                 "type": "object",
@@ -96,7 +98,6 @@ pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
                     "dst_port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 443 },
                     "network": { "type": "string", "enum": ["tcp", "udp"], "default": "tcp" },
                     "pname": { "type": "string" },
-                    "resolve": { "type": "string", "enum": ["none", "live"], "default": "none" },
                     "detail": { "type": "string", "enum": ["summary", "full"], "default": "full" }
                 }
             })
@@ -156,7 +157,7 @@ pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
                 "properties": {
                     "group_id": { "type": "string" },
                     "member_id": { "type": "string" },
-                    "network": { "type": "string", "enum": ["all", "tcp", "udp"], "default": "all" }
+                    "network": { "type": "string", "enum": ["both", "tcp", "udp"], "default": "both" }
                 },
                 "required": ["group_id", "member_id"]
             })
@@ -187,7 +188,7 @@ pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
                     "name": { "type": "string" },
                     "exit_node": { "type": ["string", "null"] }
                 },
-                "required": ["name"]
+                "required": ["name", "exit_node"]
             })
         },
     },
@@ -219,16 +220,16 @@ pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
     },
     McpToolSpec {
         name: "update_config_source",
-        description: "Validate and atomically replace a config source file (defaults to the primary config.json). Automatically supplies If-Match from the current revision if omitted.",
+        description: "Validate and atomically replace a config source file (defaults to the primary config.json). Refused when the file changed since if_match was read.",
         schema: || {
             json!({
                 "type": "object",
                 "properties": {
                     "content": { "type": "string" },
                     "source_id": { "type": "string" },
-                    "if_match": { "type": "string" }
+                    "if_match": { "type": "string", "description": "content_sha256 of the version the new content is based on, from get_config." }
                 },
-                "required": ["content"]
+                "required": ["content", "if_match"]
             })
         },
     },
@@ -267,13 +268,13 @@ pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
     },
     McpToolSpec {
         name: "patch_group_config",
-        description: "Patch runtime/source settings of a single proxy group (e.g. policy, check_url, interrupt_connections, tolerance).",
+        description: "Edit one proxy group in its config source with JSON Patch operations, e.g. [{\"op\":\"replace\",\"path\":\"/config/check_url\",\"value\":\"https://...\"}]. Paths: /policy (value {\"kind\":\"urltest\",\"native\":\"urltest\"}), /config/default_member_id, /config/final_outbound, /config/tolerance, /config/idle_timeout, /config/interrupt_connections, /config/check_url. Put a test operation with the value you read before each replace to refuse the edit when it changed.",
         schema: || {
             json!({
                 "type": "object",
                 "properties": {
                     "group_id": { "type": "string" },
-                    "patch": { "type": "object" },
+                    "patch": { "type": "array", "items": { "type": "object" } },
                     "dry_run": { "type": "boolean", "default": false }
                 },
                 "required": ["group_id", "patch"]
@@ -335,7 +336,7 @@ pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
     },
     McpToolSpec {
         name: "list_rule_sets",
-        description: "List configured rule sets and their status.",
+        description: "List configured rule sets.",
         schema: empty_schema,
     },
     McpToolSpec {
@@ -351,7 +352,7 @@ pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
                 "type": "object",
                 "properties": {
                     "domain": { "type": "string" },
-                    "types": { "type": "array", "items": { "type": "string" } },
+                    "types": { "type": "array", "items": { "type": "string" }, "description": "Record types such as A or AAAA (default A)." },
                     "detail": { "type": "string", "enum": ["summary", "full"], "default": "full" }
                 },
                 "required": ["domain"]
@@ -434,16 +435,6 @@ pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
         },
     },
     McpToolSpec {
-        name: "suspend",
-        description: "Suspend honk traffic interception temporarily without exiting the daemon.",
-        schema: empty_schema,
-    },
-    McpToolSpec {
-        name: "resume",
-        description: "Resume honk traffic interception after a suspend.",
-        schema: empty_schema,
-    },
-    McpToolSpec {
         name: "reauth_tailscale",
         description: "Trigger re-authentication for a named embedded Tailscale instance.",
         schema: || {
@@ -456,7 +447,7 @@ pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
     },
     McpToolSpec {
         name: "run_diagnostics",
-        description: "Run a one-shot pass/warn/fail self-check covering runtime health, datapath, groups, nodes, rules, DNS rules, Tailscale, and optional live DNS probe.",
+        description: "Run a one-shot self-check covering runtime health, datapath, groups, nodes, rules, rule sets, DNS rules, Tailscale, and optional live DNS probe. Each check is pass, warn, fail, or unknown when the server does not report the value.",
         schema: || {
             json!({
                 "type": "object",
@@ -499,26 +490,151 @@ pub fn list_devices_tool_json() -> Value {
     })
 }
 
+fn input_schema(spec: &McpToolSpec, with_device: bool) -> Value {
+    let mut schema = (spec.schema)();
+    schema["additionalProperties"] = json!(false);
+    if with_device {
+        schema["properties"]["device"] = json!({
+            "type": "string",
+            "description": "Optional device profile name from config.toml (uses default device when omitted)."
+        });
+    }
+    schema
+}
+
+/// Checks a call against the tool's published schema, so a misspelled or mistyped argument is
+/// refused instead of being treated as absent. Values above a `maximum` are left to the caller.
+pub fn validate_args(name: &str, args: &Value, with_device: bool) -> Result<(), String> {
+    let spec = SHARED_MCP_TOOL_SPECS
+        .iter()
+        .find(|spec| spec.name == name)
+        .ok_or_else(|| format!("unknown tool '{name}'"))?;
+    let schema = input_schema(spec, with_device);
+    let empty = Map::new();
+    let args = match args {
+        Value::Null => &empty,
+        Value::Object(args) => args,
+        _ => return Err("tool arguments must be an object".into()),
+    };
+    for (key, value) in args {
+        let property = schema["properties"]
+            .get(key)
+            .ok_or_else(|| format!("unknown argument '{key}' for tool '{name}'"))?;
+        validate_value(key, value, property)?;
+    }
+    for key in schema["required"].as_array().into_iter().flatten() {
+        let key = key.as_str().unwrap_or_default();
+        if !args.contains_key(key) {
+            return Err(format!("missing required argument '{key}'"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_value(key: &str, value: &Value, schema: &Value) -> Result<(), String> {
+    let expected = &schema["type"];
+    let is = |kind: &Value| match kind.as_str() {
+        Some("string") => value.is_string(),
+        Some("integer") => value.is_i64() || value.is_u64(),
+        Some("boolean") => value.is_boolean(),
+        Some("array") => value.is_array(),
+        Some("object") => value.is_object(),
+        Some("null") => value.is_null(),
+        _ => false,
+    };
+    if !is(expected)
+        && !expected
+            .as_array()
+            .is_some_and(|kinds| kinds.iter().any(is))
+    {
+        return Err(format!("argument '{key}' must be of type {expected}"));
+    }
+    if let Some(allowed) = schema["enum"].as_array()
+        && !allowed.contains(value)
+    {
+        return Err(format!(
+            "argument '{key}' must be one of {}",
+            schema["enum"]
+        ));
+    }
+    if let (Some(minimum), Some(number)) = (schema["minimum"].as_i64(), value.as_i64())
+        && number < minimum
+    {
+        return Err(format!("argument '{key}' must be at least {minimum}"));
+    }
+    if let (Some(items), Some(values)) = (schema.get("items"), value.as_array()) {
+        for value in values {
+            validate_value(key, value, items)?;
+        }
+    }
+    Ok(())
+}
+
+/// The `If-Match` value for a write, refusing to write when the version read is unknown.
+pub fn if_match(revision: Option<&str>) -> Result<String, String> {
+    revision
+        .map(|revision| revision.trim().trim_matches('"'))
+        .filter(|revision| !revision.is_empty())
+        .map(|revision| format!("\"{revision}\""))
+        .ok_or_else(|| "the current revision is unknown, so nothing was written".to_owned())
+}
+
+/// The `sources` that validate an edit of `source`: the API reads the first entry as the main file.
+pub fn candidate_sources(config: &Value, source: &Value, content: &str) -> Value {
+    let edited = json!({ "id": source["id"], "content": content });
+    let main = config["sources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["kind"] == "main" && row["id"] != source["id"]);
+    match main {
+        Some(main) => json!([{ "id": main["id"], "content": main["content"] }, edited]),
+        None => json!([edited]),
+    }
+}
+
+pub fn logs_path(args: &Value) -> String {
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(100)
+        .clamp(1, 500);
+    let mut path = format!("/api/v1/x-honk/logs?limit={limit}");
+    if let Some(level) = args.get("level").and_then(Value::as_str) {
+        let _ = write!(path, "&level={level}");
+    }
+    path
+}
+
+/// Keeps the connections that contain `filter`, at most `limit` of them across networks.
+pub fn filter_connections(data: &mut Value, filter: Option<&str>, limit: usize) {
+    let needle = filter.unwrap_or_default().trim().to_ascii_lowercase();
+    let mut left = limit;
+    let mut cut = false;
+    for key in ["tcp", "udp", "connections"] {
+        if let Some(rows) = data.get_mut(key).and_then(Value::as_array_mut) {
+            rows.retain(|row| {
+                let mut values = row.as_object().into_iter().flat_map(Map::values);
+                values.any(|value| value.to_string().to_ascii_lowercase().contains(&needle))
+            });
+            cut |= rows.len() > left;
+            rows.truncate(left);
+            left -= rows.len();
+        }
+    }
+    if cut {
+        data["truncated"] = json!(true);
+    }
+}
+
 pub fn shared_tool_specs_json(with_device: bool) -> Vec<Value> {
     SHARED_MCP_TOOL_SPECS
         .iter()
         .map(|spec| {
-            let mut schema = (spec.schema)();
-            if with_device
-                && let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut)
-            {
-                props.insert(
-                    "device".into(),
-                    json!({
-                        "type": "string",
-                        "description": "Optional device profile name from config.toml (uses default device when omitted)."
-                    }),
-                );
-            }
             json!({
                 "name": spec.name,
                 "description": spec.description,
-                "inputSchema": schema,
+                "inputSchema": input_schema(spec, with_device),
                 "annotations": mcp_tool_annotations(is_read_only_mcp_tool(spec.name)),
             })
         })
@@ -537,7 +653,7 @@ pub const SHARED_MCP_RESOURCES: &[McpResourceSpec] = &[
     McpResourceSpec {
         uri: "honk://runtime",
         name: "Runtime status",
-        description: "Live honk runtime status, version, mode, memory, and traffic summary.",
+        description: "Live honk runtime status, datapath, traffic and degradations.",
         api_path: "/api/v1/runtime",
     },
     McpResourceSpec {
@@ -561,7 +677,7 @@ pub const SHARED_MCP_RESOURCES: &[McpResourceSpec] = &[
     McpResourceSpec {
         uri: "honk://rule-sets",
         name: "Configured rule sets",
-        description: "Configured rule sets and their status.",
+        description: "Configured rule sets.",
         api_path: "/api/v1/rule-sets",
     },
     McpResourceSpec {
@@ -667,9 +783,9 @@ pub fn build_prompt_messages(name: &str, args: &Value) -> Result<Value, String> 
                 .filter(|s| !s.is_empty());
             match domain {
                 Some(d) => format!(
-                    "Run run_diagnostics(probe_domain=\"{d}\"), get_datapath_diagnostics, and trace_route(domain=\"{d}\"). Summarize any warn/fail checks and propose concrete next steps."
+                    "Run run_diagnostics(probe_domain=\"{d}\"), get_datapath_diagnostics, and trace_route(domain=\"{d}\"). Summarize any warn/fail/unknown checks and propose concrete next steps."
                 ),
-                None => "Run run_diagnostics, get_datapath_diagnostics, and list_groups. Summarize any warn/fail checks, unhealthy groups, and recent error logs from get_logs(level=\"warn\").".to_owned(),
+                None => "Run run_diagnostics, get_datapath_diagnostics, and list_groups. Summarize any warn/fail/unknown checks, unhealthy groups, and recent error logs from get_logs(level=\"warn\").".to_owned(),
             }
         }
         "explain_domain_routing" => {
@@ -686,7 +802,7 @@ pub fn build_prompt_messages(name: &str, args: &Value) -> Result<Value, String> 
                 .filter(|s| *s == "tcp" || *s == "udp")
                 .unwrap_or("tcp");
             format!(
-                "Call query_dns(domain=\"{domain}\") and trace_route(domain=\"{domain}\", dst_port={dst_port}, network=\"{network}\", resolve=\"live\"). Explain the matched DNS rule, traffic rule, target group, and final outbound."
+                "Call query_dns(domain=\"{domain}\"), then trace_route(domain=\"{domain}\", dst_ip=<an address it returned>, dst_port={dst_port}, network=\"{network}\"). Explain the matched DNS rule, traffic rule, target group, and final outbound."
             )
         }
         "review_config_health" => "Read honk://config, honk://groups, honk://rules, honk://rule-sets, and honk://dns/rules. Check for empty rule lists, unused or unhealthy groups, and recent warnings via get_logs(level=\"warn\").".to_owned(),
@@ -723,180 +839,215 @@ pub struct DiagnosticsInputs {
     pub dns_probe: Option<(String, Result<Value, String>)>,
 }
 
-pub fn evaluate_diagnostics(inputs: DiagnosticsInputs) -> Value {
-    let mut checks = Vec::new();
-    let mut pass = 0usize;
-    let mut warn = 0usize;
-    let mut fail = 0usize;
-    let mut record = |name: &str, status: &str, detail: String| {
-        match status {
-            "pass" => pass += 1,
-            "warn" => warn += 1,
-            _ => fail += 1,
-        }
-        checks.push(json!({
-            "name": name,
-            "status": status,
-            "detail": detail,
-        }));
-    };
-
-    let runtime = match inputs.runtime {
-        Ok(v) => {
-            let mode = v.get("mode").and_then(Value::as_str).unwrap_or("unknown");
-            let version = v
-                .get("version")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
-            record("runtime", "pass", format!("version={version} mode={mode}"));
-            Some(v)
-        }
-        Err(e) => {
-            record("runtime", "fail", e);
-            None
-        }
-    };
-
-    let datapath = match inputs.datapath {
-        Ok(v) => {
-            let healthy = v.get("healthy").and_then(Value::as_bool).unwrap_or(true);
-            let status_str = if healthy { "pass" } else { "warn" };
-            let summary = v
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or(if healthy { "healthy" } else { "degraded" });
-            record("datapath", status_str, format!("status={summary}"));
-            Some(v)
-        }
-        Err(e) => {
-            record("datapath", "warn", e);
-            None
-        }
-    };
-
-    match inputs.groups {
-        Ok(v) => {
-            let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-            let status_str = if count > 0 { "pass" } else { "warn" };
-            record("groups", status_str, format!("count={count}"));
-        }
-        Err(e) => record("groups", "fail", e),
+/// A route the server does not have says nothing about its health.
+fn request_failed(status: &'static str, error: String) -> (&'static str, String) {
+    if error.starts_with("honk API returned HTTP 404") {
+        ("unknown", error)
+    } else {
+        (status, error)
     }
+}
 
-    match inputs.nodes {
-        Ok(v) => {
-            let items = v
-                .get("items")
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let count = items.len();
-            let mut healthy = 0usize;
-            let mut degraded = 0usize;
-            let mut unknown = 0usize;
-            for node in items {
-                let health = node
-                    .get("health")
-                    .and_then(Value::as_array)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                if health.iter().any(|h| {
-                    h.get("state")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| s.eq_ignore_ascii_case("healthy"))
-                }) {
-                    healthy += 1;
-                } else if health.iter().any(|h| {
-                    h.get("state").and_then(Value::as_str).is_some_and(|s| {
-                        s.eq_ignore_ascii_case("degraded")
-                            || s.eq_ignore_ascii_case("unhealthy")
-                            || s.eq_ignore_ascii_case("failed")
-                    })
-                }) {
-                    degraded += 1;
-                } else {
-                    unknown += 1;
-                }
+/// Counts the entries of an API list, leaving out the fallback the rule lists always end with.
+fn count(list: &Value) -> Option<usize> {
+    let list = list.as_array()?;
+    Some(list.iter().filter(|row| row["kind"] != "fallback").count())
+}
+
+fn counted(count: Option<usize>, empty: &'static str) -> (&'static str, String) {
+    match count {
+        Some(0) => (empty, "count=0".into()),
+        Some(count) => ("pass", format!("count={count}")),
+        None => ("unknown", "the server reported no list".into()),
+    }
+}
+
+fn check_runtime(value: &Value) -> (&'static str, String) {
+    let state = value["lifecycle"]["state"].as_str().unwrap_or("missing");
+    let degradations = value["degradations"].as_array();
+    let status = match (state, degradations.map(Vec::len)) {
+        ("failed", _) => "fail",
+        ("starting" | "degraded" | "suspended" | "draining", _) => "warn",
+        ("running" | "reloading", Some(0)) => "pass",
+        ("running" | "reloading", Some(_)) => "warn",
+        _ => "unknown",
+    };
+    let components: Vec<&str> = degradations
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["component"].as_str())
+        .collect();
+    (status, format!("state={state} degraded={components:?}"))
+}
+
+fn check_datapath(value: &Value) -> (&'static str, String) {
+    let state = value["state"].as_str().unwrap_or("missing");
+    let status = match state {
+        "active" => "pass",
+        "degraded" | "disabled" => "warn",
+        "detached" | "failed" => "fail",
+        _ => "unknown",
+    };
+    (status, format!("state={state}"))
+}
+
+fn check_nodes(value: &Value) -> (&'static str, String) {
+    let Some(nodes) = value["nodes"].as_array() else {
+        return ("unknown", "the server reported no list".into());
+    };
+    let any = |node: &Value, state: &str| {
+        let health = node["health"].as_array();
+        // Traffic uses the data path; a DNS sample says nothing about it.
+        let mut data = health
+            .into_iter()
+            .flatten()
+            .filter(|row| row["purpose"] != "dns");
+        data.any(|row| row["state"] == state)
+    };
+    let healthy = nodes.iter().filter(|node| any(node, "healthy")).count();
+    let unavailable = nodes
+        .iter()
+        .filter(|node| !any(node, "healthy") && any(node, "unavailable"))
+        .count();
+    let unknown = nodes.len() - healthy - unavailable;
+    let status = match (healthy, unavailable) {
+        _ if nodes.is_empty() => "warn",
+        (0, 0) => "unknown",
+        (0, _) => "fail",
+        (_, 0) if !value["next_cursor"].is_null() => "unknown",
+        (_, 0) => "pass",
+        _ => "warn",
+    };
+    (
+        status,
+        format!(
+            "sampled_count={} healthy={healthy} unavailable={unavailable} unknown={unknown}",
+            nodes.len()
+        ),
+    )
+}
+
+fn check_tailscale(value: &Value) -> (&'static str, String) {
+    let Some(instances) = value["instances"].as_array() else {
+        return ("unknown", "the server reported no list".into());
+    };
+    let mut status = "pass";
+    let mut detail = format!("instances={}", instances.len());
+    for instance in instances {
+        let state = match instance["ready"].as_bool() {
+            Some(true)
+                if instance["exit_node"].is_string() && instance["exit_node_active"] == false =>
+            {
+                "exit node offline"
             }
-            let status_str = if count == 0 {
-                "warn"
-            } else if healthy == 0 && degraded > 0 {
-                "fail"
-            } else if degraded > 0 {
-                "warn"
-            } else {
-                "pass"
-            };
-            record(
-                "nodes",
-                status_str,
-                format!(
-                    "sampled_count={count} healthy={healthy} degraded={degraded} unknown={unknown}"
-                ),
-            );
+            Some(true) => continue,
+            Some(false) if instance["auth_url"].is_string() => "needs login",
+            Some(false) => "not ready",
+            None => "unknown",
+        };
+        if state != "unknown" {
+            status = "warn";
+        } else if status == "pass" {
+            status = "unknown";
         }
-        Err(e) => record("nodes", "fail", e),
+        let name = instance["name"].as_str().unwrap_or("unnamed");
+        let _ = write!(detail, "; {name}: {state}");
     }
+    (status, detail)
+}
 
-    match inputs.rules {
-        Ok(v) => {
-            let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-            let status_str = if count > 0 { "pass" } else { "warn" };
-            record("rules", status_str, format!("count={count}"));
-        }
-        Err(e) => record("rules", "fail", e),
+fn check_dns_probe(domain: &str, value: &Value) -> (&'static str, String) {
+    let rows = value["results"].as_array().map_or(&[][..], Vec::as_slice);
+    // A rejected name also answers NOERROR, without records.
+    let empty = |row: &Value| row["answers"].as_array().is_none_or(Vec::is_empty);
+    let mut statuses = Vec::with_capacity(rows.len());
+    let (mut failed, mut unanswered) = (0, 0);
+    for row in rows {
+        statuses.push(match row["status"].as_str() {
+            Some("NOERROR") if empty(row) => {
+                unanswered += 1;
+                "NOERROR without records"
+            }
+            Some("NOERROR") => "NOERROR",
+            status => {
+                failed += 1;
+                status.unwrap_or("missing")
+            }
+        });
     }
-
-    match inputs.rule_sets {
-        Ok(v) => {
-            let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-            let status_str = if count > 0 { "pass" } else { "warn" };
-            record("rule_sets", status_str, format!("count={count}"));
-        }
-        Err(e) => record("rule_sets", "warn", e),
-    }
-
-    match inputs.dns_rules {
-        Ok(v) => {
-            let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-            let status_str = if count > 0 { "pass" } else { "warn" };
-            record("dns_rules", status_str, format!("count={count}"));
-        }
-        Err(e) => record("dns_rules", "fail", e),
-    }
-
-    match inputs.tailscale {
-        Ok(v) => {
-            let count = v
-                .get("instances")
-                .or_else(|| v.get("items"))
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            record("tailscale", "pass", format!("instances={count}"));
-        }
-        Err(e) => record("tailscale", "warn", e),
-    }
-
-    if let Some((domain, result)) = inputs.dns_probe {
-        match result {
-            Ok(_) => record("dns_probe", "pass", format!("resolved {domain}")),
-            Err(e) => record("dns_probe", "fail", e),
-        }
-    }
-
-    let overall = if fail > 0 {
+    let status = if rows.is_empty() {
+        "unknown"
+    } else if failed == rows.len() {
         "fail"
-    } else if warn > 0 {
+    } else if failed + unanswered > 0 {
         "warn"
     } else {
         "pass"
     };
+    (status, format!("{domain}: {statuses:?}"))
+}
+
+pub fn evaluate_diagnostics(inputs: DiagnosticsInputs) -> Value {
+    let mut checks = Vec::new();
+    let mut check = |name: &'static str,
+                     result: &Result<Value, String>,
+                     failed: &'static str,
+                     read: &dyn Fn(&Value) -> (&'static str, String)| {
+        let (status, detail) = match result {
+            Ok(value) => read(value),
+            Err(error) => request_failed(failed, error.clone()),
+        };
+        checks.push((name, status, detail));
+    };
+    check("runtime", &inputs.runtime, "fail", &check_runtime);
+    check("datapath", &inputs.datapath, "warn", &check_datapath);
+    check("groups", &inputs.groups, "fail", &|value| {
+        // The userspace server wraps the list.
+        counted(count(value).or_else(|| count(&value["groups"])), "warn")
+    });
+    check("nodes", &inputs.nodes, "fail", &check_nodes);
+    check("rules", &inputs.rules, "fail", &|value| {
+        counted(count(&value["rules"]), "warn")
+    });
+    check("rule_sets", &inputs.rule_sets, "warn", &|value| {
+        counted(count(&value["rule_sets"]), "pass")
+    });
+    check("dns_rules", &inputs.dns_rules, "fail", &|value| {
+        let request = count(&value["request"]);
+        let response = count(&value["response"]);
+        counted(request.zip(response).map(|(a, b)| a + b), "warn")
+    });
+    check("tailscale", &inputs.tailscale, "warn", &check_tailscale);
+    if let Some((domain, result)) = &inputs.dns_probe {
+        check("dns_probe", result, "fail", &|value| {
+            check_dns_probe(domain, value)
+        });
+    }
+
+    let total = |wanted: &str| {
+        checks
+            .iter()
+            .filter(|(_, status, _)| *status == wanted)
+            .count()
+    };
+    let overall = ["fail", "warn", "unknown"]
+        .into_iter()
+        .find(|status| total(status) > 0)
+        .unwrap_or("pass");
     json!({
         "overall": overall,
-        "summary": { "pass": pass, "warn": warn, "fail": fail },
-        "checks": checks,
-        "runtime": runtime,
-        "datapath": datapath,
+        "summary": {
+            "pass": total("pass"),
+            "warn": total("warn"),
+            "fail": total("fail"),
+            "unknown": total("unknown"),
+        },
+        "checks": checks
+            .iter()
+            .map(|(name, status, detail)| json!({"name": name, "status": status, "detail": detail}))
+            .collect::<Vec<_>>(),
+        "runtime": inputs.runtime.ok(),
+        "datapath": inputs.datapath.ok(),
     })
 }
 
@@ -1019,37 +1170,262 @@ mod tests {
         assert!(build_prompt_messages("missing_prompt", &json!({})).is_err());
     }
 
+    fn healthy() -> DiagnosticsInputs {
+        let rule = json!([{ "kind": "rule" }, { "kind": "fallback" }]);
+        DiagnosticsInputs {
+            runtime: Ok(json!({ "lifecycle": { "state": "running" }, "degradations": [] })),
+            datapath: Ok(json!({ "state": "active" })),
+            groups: Ok(json!([{ "id": "g1" }])),
+            nodes: Ok(
+                json!({ "nodes": [{ "health": [{ "state": "healthy" }] }, { "health": [] }] }),
+            ),
+            rules: Ok(json!({ "rules": rule })),
+            rule_sets: Ok(json!({ "rule_sets": [] })),
+            dns_rules: Ok(json!({ "request": rule, "response": [{ "kind": "fallback" }] })),
+            tailscale: Ok(json!({ "instances": [{ "name": "ts0", "ready": true }] })),
+            dns_probe: Some((
+                "example.com".into(),
+                Ok(json!({ "results": [{ "status": "NOERROR", "answers": [{}] }] })),
+            )),
+        }
+    }
+
     #[test]
-    fn evaluate_diagnostics_checks_node_health_and_empty_rule_sets() {
-        let out = evaluate_diagnostics(DiagnosticsInputs {
-            runtime: Ok(json!({ "version": "0.1.0", "mode": "Rule" })),
-            datapath: Ok(json!({ "healthy": true, "status": "healthy" })),
-            groups: Ok(json!({ "items": [{ "id": "g1" }] })),
-            nodes: Ok(json!({
-                "items": [
-                    { "id": "n1", "health": [{ "state": "healthy" }] },
-                    { "id": "n2", "health": [{ "state": "degraded" }] },
-                    { "id": "n3", "health": [] }
-                ]
-            })),
-            rules: Ok(json!({ "items": [{ "id": "r1" }] })),
-            rule_sets: Ok(json!({ "items": [] })),
-            dns_rules: Ok(json!({ "items": [{ "id": "d1" }] })),
-            tailscale: Ok(json!({ "instances": [] })),
-            dns_probe: None,
-        });
-        assert_eq!(out["overall"], "warn");
-        let checks = out["checks"].as_array().unwrap();
-        let nodes = checks.iter().find(|c| c["name"] == "nodes").unwrap();
-        assert_eq!(nodes["status"], "warn");
-        assert!(
-            nodes["detail"]
-                .as_str()
-                .unwrap()
-                .contains("healthy=1 degraded=1 unknown=1")
+    fn diagnostics_report_what_the_api_says_and_unknown_when_it_says_nothing() {
+        let out = evaluate_diagnostics(healthy());
+        assert_eq!(out["overall"], "pass", "{out}");
+        assert_eq!(out["summary"]["pass"], 9, "{out}");
+
+        fn set(inputs: &mut DiagnosticsInputs, name: &str, value: Result<Value, String>) {
+            match name {
+                "runtime" => inputs.runtime = value,
+                "datapath" => inputs.datapath = value,
+                "groups" => inputs.groups = value,
+                "nodes" => inputs.nodes = value,
+                "rules" => inputs.rules = value,
+                "rule_sets" => inputs.rule_sets = value,
+                "dns_rules" => inputs.dns_rules = value,
+                "tailscale" => inputs.tailscale = value,
+                _ => inputs.dns_probe = Some(("example.com".into(), value)),
+            }
+        }
+        let fallback = json!([{ "kind": "fallback" }]);
+        let unavailable = json!({ "health": [{ "state": "unavailable" }] });
+        let healthy_node = json!({ "health": [{ "state": "healthy" }] });
+        for (name, value, expected) in [
+            (
+                "runtime",
+                json!({ "lifecycle": { "state": "failed" } }),
+                "fail",
+            ),
+            (
+                "runtime",
+                json!({ "lifecycle": { "state": "running" }, "degradations": [{ "component": "dns" }] }),
+                "warn",
+            ),
+            ("datapath", json!({ "state": "degraded" }), "warn"),
+            ("datapath", json!({ "state": "detached" }), "fail"),
+            ("groups", json!([]), "warn"),
+            ("groups", json!({ "groups": [{ "name": "g1" }] }), "pass"),
+            ("nodes", json!({ "nodes": [] }), "warn"),
+            ("nodes", json!({ "nodes": [unavailable] }), "fail"),
+            (
+                "nodes",
+                json!({ "nodes": [healthy_node, unavailable] }),
+                "warn",
+            ),
+            ("nodes", json!({ "nodes": [{ "health": [] }] }), "unknown"),
+            (
+                "nodes",
+                json!({ "nodes": [healthy_node], "next_cursor": "more" }),
+                "unknown",
+            ),
+            (
+                "nodes",
+                json!({ "nodes": [{ "health": [
+                    { "purpose": "data", "state": "unavailable" },
+                    { "purpose": "dns", "state": "healthy" }
+                ] }] }),
+                "fail",
+            ),
+            (
+                "tailscale",
+                json!({ "instances": [{ "name": "ts0", "ready": true, "exit_node": "a", "exit_node_active": false }] }),
+                "warn",
+            ),
+            ("rules", json!({ "rules": fallback }), "warn"),
+            (
+                "dns_rules",
+                json!({ "request": fallback, "response": fallback }),
+                "warn",
+            ),
+            (
+                "tailscale",
+                json!({ "instances": [{ "name": "ts0", "ready": false }] }),
+                "warn",
+            ),
+            (
+                "dns_probe",
+                json!({ "results": [{ "status": "NOERROR", "answers": [] }] }),
+                "warn",
+            ),
+            (
+                "dns_probe",
+                json!({ "results": [{ "status": "TIMEOUT" }] }),
+                "fail",
+            ),
+            (
+                "dns_probe",
+                json!({ "results": [{ "status": "NOERROR" }, { "status": "REFUSED" }] }),
+                "warn",
+            ),
+        ] {
+            let mut inputs = healthy();
+            set(&mut inputs, name, Ok(value));
+            let out = evaluate_diagnostics(inputs);
+            let checks = out["checks"].as_array().unwrap();
+            let check = checks.iter().find(|check| check["name"] == name).unwrap();
+            assert_eq!(check["status"], expected, "{check}");
+            assert_eq!(out["overall"], expected, "{out}");
+        }
+        for name in [
+            "runtime",
+            "datapath",
+            "groups",
+            "nodes",
+            "rules",
+            "rule_sets",
+            "dns_rules",
+            "tailscale",
+            "dns_probe",
+        ] {
+            for (value, expected) in [
+                (Ok(json!({ "other": 1 })), "unknown"),
+                (Err("honk API returned HTTP 404: {}".to_owned()), "unknown"),
+            ] {
+                let mut inputs = healthy();
+                set(&mut inputs, name, value);
+                assert_eq!(evaluate_diagnostics(inputs)["overall"], expected, "{name}");
+            }
+            let mut inputs = healthy();
+            set(&mut inputs, name, Err("connection refused".into()));
+            let overall = evaluate_diagnostics(inputs)["overall"].clone();
+            assert!(overall == "warn" || overall == "fail", "{name}: {overall}");
+        }
+    }
+
+    #[test]
+    fn arguments_outside_the_published_schema_are_refused() {
+        for (name, args) in [
+            ("get_status", Value::Null),
+            ("get_status", json!({})),
+            ("get_logs", json!({ "limit": 9999, "level": "warn" })),
+            (
+                "set_tailscale_exit_node",
+                json!({ "name": "ts0", "exit_node": null }),
+            ),
+            (
+                "patch_config_source",
+                json!({ "target": "a", "replacement": "", "dry_run": true }),
+            ),
+        ] {
+            assert_eq!(validate_args(name, &args, false), Ok(()), "{name} {args}");
+        }
+        for (name, args, reason) in [
+            ("missing", json!({}), "unknown tool"),
+            ("get_status", json!([]), "must be an object"),
+            ("get_status", json!({ "device": "a" }), "unknown argument"),
+            (
+                "set_tailscale_exit_node",
+                json!({ "name": "ts0", "exitnode": "a" }),
+                "unknown argument",
+            ),
+            (
+                "set_tailscale_exit_node",
+                json!({ "name": "ts0" }),
+                "missing required argument 'exit_node'",
+            ),
+            ("get_logs", json!({ "limit": 0 }), "at least 1"),
+            ("get_logs", json!({ "level": "loud" }), "one of"),
+            ("query_dns", json!({ "domain": "a", "types": [1] }), "type"),
+        ] {
+            let error = validate_args(name, &args, false).unwrap_err();
+            assert!(error.contains(reason), "{name} {args}: {error}");
+        }
+        assert_eq!(
+            validate_args("get_status", &json!({ "device": "a" }), true),
+            Ok(())
         );
-        let rule_sets = checks.iter().find(|c| c["name"] == "rule_sets").unwrap();
-        assert_eq!(rule_sets["status"], "warn");
+        // Every write tool: `dry_run` never turns into a real write.
+        for spec in SHARED_MCP_TOOL_SPECS
+            .iter()
+            .filter(|spec| !is_read_only_mcp_tool(spec.name))
+        {
+            let schema = (spec.schema)();
+            let mut args = Map::new();
+            for key in schema["required"].as_array().into_iter().flatten() {
+                let key = key.as_str().unwrap();
+                let value = match schema["properties"][key]["type"].as_str() {
+                    Some("integer") => json!(1),
+                    Some("object") => json!({}),
+                    Some("array") => json!([]),
+                    _ => json!("x"),
+                };
+                args.insert(key.into(), value);
+            }
+            let valid = Value::Object(args.clone());
+            assert_eq!(validate_args(spec.name, &valid, false), Ok(()));
+            for value in [json!("true"), json!(1), Value::Null] {
+                args.insert("dry_run".into(), value);
+                let args = Value::Object(args.clone());
+                let error = validate_args(spec.name, &args, false).unwrap_err();
+                assert!(error.contains("dry_run"), "{}: {error}", spec.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_write_needs_the_revision_it_is_based_on() {
+        assert_eq!(if_match(Some("abc")).unwrap(), "\"abc\"");
+        assert_eq!(if_match(Some("\"abc\"")).unwrap(), "\"abc\"");
+        assert_eq!(if_match(Some("*")).unwrap(), "\"*\"");
+        assert!(if_match(None).is_err());
+        assert!(if_match(Some(" ")).is_err());
+    }
+
+    #[test]
+    fn an_included_source_is_validated_beside_the_main_file() {
+        let main = json!({ "id": "m", "kind": "main", "content": "main text" });
+        let include = json!({ "id": "i", "kind": "include", "content": "old" });
+        let config = json!({ "sources": [main, include] });
+        assert_eq!(
+            candidate_sources(&config, &main, "new"),
+            json!([{ "id": "m", "content": "new" }])
+        );
+        assert_eq!(
+            candidate_sources(&config, &include, "new"),
+            json!([{ "id": "m", "content": "main text" }, { "id": "i", "content": "new" }])
+        );
+    }
+
+    #[test]
+    fn connections_are_filtered_in_every_list() {
+        let all = json!({
+            "tcp": [{ "domain": "A.example" }, { "domain": "b.example" }],
+            "udp": [{ "domain": "a.example" }]
+        });
+        let mut found = all.clone();
+        filter_connections(&mut found, Some("a.EXAMPLE"), 500);
+        assert_eq!(found["tcp"], json!([{ "domain": "A.example" }]));
+        assert_eq!(found["udp"], all["udp"]);
+        let mut limited = all;
+        filter_connections(&mut limited, None, 1);
+        assert_eq!(limited["tcp"].as_array().unwrap().len(), 1);
+        assert_eq!(limited["udp"], json!([]));
+        assert_eq!(limited["truncated"], true);
+        filter_connections(&mut found, Some("domain"), 500);
+        assert_eq!(found["tcp"], json!([]), "field names are not searched");
+        assert!(found.get("truncated").is_none());
     }
 
     #[test]
