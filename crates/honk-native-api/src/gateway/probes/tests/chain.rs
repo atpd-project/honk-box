@@ -223,6 +223,8 @@ async fn a_detoured_probe_pins_the_server_of_its_first_hop() {
         .unwrap();
     let plan = prepare(plan).await.unwrap();
     assert_eq!((plan.attempts.len(), plan.skipped.len()), (1, 0));
+    // The plan leases the DNS runtime, which shutdown waits for.
+    drop(plan);
     provider.shutdown().await;
 }
 
