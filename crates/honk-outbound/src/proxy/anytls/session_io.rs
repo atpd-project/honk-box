@@ -479,18 +479,18 @@ async fn read_frame_body_slab<R>(
     reader: &mut R,
     slab: &mut bytes::BytesMut,
     len: usize,
-) -> std::io::Result<Bytes>
+) -> std::io::Result<()>
 where
     R: tokio::io::AsyncReadExt + Unpin,
 {
     use bytes::BufMut;
     const SLAB_CAP: usize = 256 * 1024;
+    slab.clear();
     if slab.capacity() < len {
         *slab = bytes::BytesMut::with_capacity(len.max(SLAB_CAP));
     }
-    let start = slab.len();
-    while slab.len() - start < len {
-        let remaining = len - (slab.len() - start);
+    while slab.len() < len {
+        let remaining = len - slab.len();
         let n = reader.read_buf(&mut (&mut *slab).limit(remaining)).await?;
         if n == 0 {
             return Err(std::io::Error::new(
@@ -499,7 +499,7 @@ where
             ));
         }
     }
-    Ok(slab.split_to(len).freeze())
+    Ok(())
 }
 
 pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader) {
@@ -660,33 +660,31 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
                         drop(budget_wait);
                         continue;
                     }
-                    let (mut data, mut credit) = match complete_frame_body(
+                    let mut credit = credit;
+                    if let Err(e) = complete_frame_body(
                         budget_wait.is_some(),
                         read_frame_body_slab(&mut read, &mut body_slab, payload_len),
                     )
                     .await
                     {
-                        Ok(data) => (data, credit),
-                        Err(e) => {
-                            fail_reason = Some(anyhow::Error::new(e).context("demux read failed"));
-                            break;
-                        }
-                    };
+                        body_slab.clear();
+                        fail_reason = Some(anyhow::Error::new(e).context("demux read failed"));
+                        break;
+                    }
                     session.rx_frame_seq.fetch_add(1, Ordering::Relaxed);
                     drop(budget_wait);
-                    // Coalesce consecutive bulk PSH frames for the same stream that are
-                    // already sitting in BufReader so we pay one mpsc send, one
-                    // cross-thread wakeup, and one budget credit per burst while keeping
-                    // tiny interactive frames uncoalesced.
+                    // Coalesce consecutive bulk PSH frames for the same stream in-place
+                    // inside `body_slab` (zero extra heap allocation or double-copy of the
+                    // first frame) so we pay one mpsc send, one cross-thread wakeup, and
+                    // one budget credit per burst while keeping tiny frames uncoalesced.
                     const COALESCE_MIN_BYTES: usize = 512;
                     const COALESCE_MAX_BYTES: usize = 128 * 1024;
+                    let mut extra = 0usize;
                     if matches!(&credit, PayloadCredit::Local(_))
-                        && data.len() >= COALESCE_MIN_BYTES
-                        && data.len() < COALESCE_MAX_BYTES
+                        && payload_len >= COALESCE_MIN_BYTES
+                        && payload_len < COALESCE_MAX_BYTES
                     {
-                        let mut extra = 0usize;
-                        let mut merged: Option<bytes::BytesMut> = None;
-                        while data.len() + extra < COALESCE_MAX_BYTES {
+                        while payload_len + extra < COALESCE_MAX_BYTES {
                             let [next_cmd, s0, s1, s2, s3, l0, l1, rest @ ..] = read.buffer()
                             else {
                                 break;
@@ -696,39 +694,34 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
                             let Some(next_body) = rest.get(..next_len) else {
                                 break;
                             };
+                            let new_total = payload_len + extra + next_len;
                             if *next_cmd != CMD_PSH
                                 || next_sid != sid
                                 || next_len == 0
-                                || data.len() + extra + next_len > COALESCE_MAX_BYTES
+                                || new_total > COALESCE_MAX_BYTES
+                                || new_total > body_slab.capacity()
                                 || local_avail < next_len
                             {
                                 break;
                             }
-                            let out = merged.get_or_insert_with(|| {
-                                let mut m = bytes::BytesMut::with_capacity(
-                                    COALESCE_MAX_BYTES.min(data.len() + next_len + 64 * 1024),
-                                );
-                                m.extend_from_slice(&data);
-                                m
-                            });
-                            out.extend_from_slice(next_body);
+                            body_slab.extend_from_slice(next_body);
                             read.consume(7 + next_len);
                             local_avail -= next_len;
                             extra += next_len;
                             session.rx_frame_seq.fetch_add(1, Ordering::Relaxed);
                         }
-                        if let Some(out) = merged
+                        if extra > 0
                             && let Some(pool) = &local_budget
                         {
-                            let total = data.len() + extra;
+                            let total = payload_len + extra;
                             drop(credit);
                             credit = PayloadCredit::Local(LocalBudgetCredit::new(
                                 Arc::clone(pool),
                                 total,
                             ));
-                            data = out.freeze();
                         }
                     }
+                    let data = body_slab.split_to(payload_len + extra).freeze();
                     session
                         .dispatch_payload_with_tx(
                             sid,
