@@ -18,7 +18,9 @@ use honk_config::node::Node;
 use honk_config::types::NodeProtocol;
 use honk_endpoint::{Endpoint, EndpointManager};
 use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
-use honk_group::group::{GroupManager, OwnedTarget, SelectionNetwork, SelectorNetworks};
+use honk_group::group::{
+    GroupManager, OwnedTarget, ScoreSelectionContext, SelectionNetwork, SelectorNetworks, Target,
+};
 use honk_inbound::{InboundMeta, InboundRouter, TargetAddr};
 use honk_outbound::proxy::{
     AsyncReadWrite, DialRef, PacketTransport, ProxyRegistry, UdpSocketTransport,
@@ -90,7 +92,16 @@ impl UserspaceState {
         let health_targets: HashMap<uuid::Uuid, (&str, Option<&str>)> = cfg_nodes
             .iter()
             .map(|n| {
-                let address = (!n.dials_through_hops()).then_some(n.address.as_str());
+                // An exit may be reachable only through its front, so a failed
+                // direct connect says nothing about it.
+                let exit_only = cfg_groups
+                    .iter()
+                    .any(|g| g.exit.as_deref() == Some(n.name.as_str()))
+                    && !cfg_groups.iter().any(|g| {
+                        g.nodes.contains(&n.id)
+                            || g.final_outbound.as_deref() == Some(n.name.as_str())
+                    });
+                let address = (!exit_only && !n.dials_through_hops()).then_some(n.address.as_str());
                 (n.id, (n.name.as_str(), address))
             })
             .collect();
@@ -451,7 +462,7 @@ impl UserspaceRouter {
             _ => IpVersion::V4,
         };
         (
-            self.resolve_outbound_name(&state, &target, probe_domain, ipver),
+            self.resolve_outbound_name(&state, &target, dst_port, probe_domain, ipver),
             rule_desc,
         )
     }
@@ -484,6 +495,7 @@ impl UserspaceRouter {
         &self,
         state: &UserspaceState,
         name: &str,
+        dst_port: u16,
         domain: ProbeDomain,
         ipver: IpVersion,
     ) -> RouteDecision {
@@ -504,16 +516,26 @@ impl UserspaceRouter {
             return RouteDecision::Endpoint(ep);
         }
         let groups = &state.groups;
-        let routed = groups.group_can_route(trimmed);
-        let mut selected = groups.select_target_for_domain(trimmed, domain, ipver);
-        if routed && selected.is_none() && ipver == IpVersion::V6 {
-            // An IPv6 destination can still cross proxies reached over IPv4.
-            selected = groups.select_target_for_domain(trimmed, domain, IpVersion::V4);
+        if !groups.group_can_route(trimmed) {
+            return groups
+                .select_node_for_domain(trimmed, domain, ipver)
+                .map_or(RouteDecision::Direct, |node| {
+                    RouteDecision::Node(Box::new(OwnedTarget::node(node.clone())))
+                });
         }
-        match selected {
-            Some(target) => RouteDecision::Node(Box::new(groups.own_target(target))),
+        let network = SelectionNetwork::from_probe_domain(domain);
+        let context = ScoreSelectionContext::aggregate(network, domain, ipver);
+        let (plan, _) = groups.dial_plan_for_target(trimmed, &context, None);
+        match plan.entries.into_iter().next() {
+            Some(entry) => RouteDecision::Node(Box::new(groups.own_target(Target {
+                node: entry.node,
+                route: entry.route,
+            }))),
+            // In TUN mode the OS resolves proxy hostnames through this router, so
+            // refusing DNS could keep the group down for good.
+            None if dst_port == 53 => RouteDecision::Direct,
             // Going direct would skip the exit.
-            None if routed => {
+            None => {
                 tracing::debug!(
                     group = trimmed,
                     ?domain,
@@ -521,7 +543,6 @@ impl UserspaceRouter {
                 );
                 RouteDecision::Block
             }
-            None => RouteDecision::Direct,
         }
     }
 }
@@ -802,8 +823,24 @@ mod tests {
         assert_eq!(raw.get("land"), Some(&false));
     }
 
-    fn exit_router(front: SocketAddr, land: serde_json::Value) -> UserspaceRouter {
-        let config = serde_json::json!({
+    #[test]
+    fn raw_health_never_connects_to_an_exit_only_node() {
+        let router = exit_router(
+            "127.0.0.1:1080".parse().unwrap(),
+            serde_json::json!({ "tag": "land", "type": "socks", "server": "127.0.0.1", "server_port": 1081 }),
+            None,
+        );
+        for node in router.alive_set().registered_nodes().into_values() {
+            assert_eq!(node.raw_probe_address.is_some(), node.name == "front");
+        }
+    }
+
+    fn exit_router(
+        front: SocketAddr,
+        land: serde_json::Value,
+        last: Option<&str>,
+    ) -> UserspaceRouter {
+        let mut config = serde_json::json!({
             "outbounds": [
                 { "tag": "front", "type": "socks", "server": front.ip(), "server_port": front.port() },
                 land,
@@ -812,6 +849,9 @@ mod tests {
             ],
             "route": { "final": "proxy" }
         });
+        if let Some(last) = last {
+            config["outbounds"][3]["final"] = last.into();
+        }
         let config = Config::from_json_str(&config.to_string()).unwrap();
         UserspaceRouter::from_config(&config, None, None).unwrap()
     }
@@ -822,13 +862,15 @@ mod tests {
             "127.0.0.1:1080".parse().unwrap(),
             // SOCKS5 frames no UDP over another hop's stream.
             serde_json::json!({ "tag": "land", "type": "socks", "server": "127.0.0.1", "server_port": 1081 }),
+            None,
         );
         let src = "127.0.0.1:50000".parse().unwrap();
-        let decide = |ip: &str, protocol| {
-            router.decide(None, Some(ip.parse().unwrap()), 443, src, protocol, None)
-        };
-        assert!(matches!(decide("192.0.2.1", "tcp"), RouteDecision::Node(_)));
-        assert!(matches!(decide("192.0.2.1", "udp"), RouteDecision::Block));
+        let ip: IpAddr = "192.0.2.1".parse().unwrap();
+        let decide = |port, protocol| router.decide(None, Some(ip), port, src, protocol, None);
+        assert!(matches!(decide(443, "tcp"), RouteDecision::Node(_)));
+        assert!(matches!(decide(443, "udp"), RouteDecision::Block));
+        // The OS may be looking up the proxies themselves.
+        assert!(matches!(decide(53, "udp"), RouteDecision::Direct));
     }
 
     #[test]
@@ -839,6 +881,8 @@ mod tests {
                 "tag": "land", "type": "trojan", "server": "127.0.0.1", "server_port": 1081,
                 "password": "secret", "tls": { "enabled": false }
             }),
+            // The IPv4 path comes before the group's `final`.
+            Some("block"),
         );
         for node in router.nodes().values() {
             for domain in [ProbeDomain::Tcp, ProbeDomain::DataUdp] {
@@ -849,7 +893,7 @@ mod tests {
         }
         let src = "127.0.0.1:50000".parse().unwrap();
         let target = Some("2001:db8::1".parse().unwrap());
-        // UDP has no sole-leaf last resort, so only the IPv4 retry can select.
+        // UDP has no sole-leaf last resort, so only the IPv4 retry selects the route.
         assert!(matches!(
             router.decide(None, target, 443, src, "udp", None),
             RouteDecision::Node(n) if n.route().is_some()
@@ -906,7 +950,7 @@ mod tests {
                 land["password"] = PASSWORD.into();
                 land["tls"] = serde_json::json!({ "enabled": false });
             }
-            let router = exit_router(entry_addr, land);
+            let router = exit_router(entry_addr, land, None);
             let meta = InboundMeta {
                 inbound_name: "tun".into(),
                 inbound_type: "tun",
