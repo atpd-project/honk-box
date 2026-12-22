@@ -238,7 +238,7 @@ Refused while any honk-box engine process, mock mode included, has that state db
 honk-box delay <node> [-u|--url HOST:PORT]
 ```
 
-Resolves the address, connects over direct TCP and prints the elapsed milliseconds, resolution included. Without `--url`, it uses the node server address. A [proxy chain](./nodes.md#proxy-chains) has no server address of its own, so `delay` refuses one without `--url`.
+Resolves the address, connects over direct TCP and prints the elapsed milliseconds, resolution included. Without `--url`, it uses the node server address. A [proxy chain](./nodes.md#proxy-chains) has no server address of its own, so `delay` refuses one without `--url`. It also refuses a node with a `detour`, whose server is only dialed through the detour.
 
 Resolved addresses are raced at most two at a time, 250 ms apart, and each attempt times out after five seconds.
 
