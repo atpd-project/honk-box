@@ -126,8 +126,15 @@ fn negotiate_request_padding(headers: &http::HeaderMap) -> (PaddingType, bool) {
                 return (PaddingType::Variant1, true);
             }
         }
+        // Do not echo a `padding` reply header when Variant 1 was not negotiated,
+        // otherwise NaiveProxy clients infer Variant 1 from its presence alone.
+        return (PaddingType::None, false);
     }
-    (PaddingType::None, has_padding_header)
+    if has_padding_header {
+        (PaddingType::Variant1, true)
+    } else {
+        (PaddingType::None, false)
+    }
 }
 
 fn parse_authority_target(authority: &str) -> io::Result<TargetAddr> {
@@ -476,5 +483,23 @@ mod tests {
         drop(send_req);
         let _ = conn_task.await;
         let _ = server_task.await;
+    }
+
+    #[test]
+    fn negotiate_padding_header_matches_client_rules() {
+        let mut h = http::HeaderMap::new();
+        assert_eq!(negotiate_request_padding(&h), (PaddingType::None, false));
+
+        h.insert("padding", http::HeaderValue::from_static("!!!XXX"));
+        assert_eq!(negotiate_request_padding(&h), (PaddingType::Variant1, true));
+
+        h.insert("padding-type-request", http::HeaderValue::from_static("0"));
+        assert_eq!(negotiate_request_padding(&h), (PaddingType::None, false));
+
+        h.insert(
+            "padding-type-request",
+            http::HeaderValue::from_static("1, 0"),
+        );
+        assert_eq!(negotiate_request_padding(&h), (PaddingType::Variant1, true));
     }
 }
