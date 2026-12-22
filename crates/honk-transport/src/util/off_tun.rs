@@ -1,0 +1,118 @@
+//! Keeps honk's own sockets off its auto-routed TUN where no socket mark does (Windows).
+//!
+//! A socket whose route is the TUN would come back in as a new flow, be routed direct again and
+//! loop. Windows sends a socket bound to an interface's address out of that interface, so such a
+//! socket is bound to the address the host's own default route uses.
+
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+
+/// Documentation ranges, never real destinations. Left out of the TUN's routes, they always
+/// follow the host's own default route, also after the network changes.
+pub const OFF_TUN_RANGES: [(IpAddr, u8); 2] = [
+    (IpAddr::V4(Ipv4Addr::new(192, 0, 2, 0)), 24),
+    (
+        IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0)),
+        32,
+    ),
+];
+
+static TUN_ADDRS: parking_lot::RwLock<Vec<IpAddr>> = parking_lot::RwLock::new(Vec::new());
+
+/// Registers the addresses of a TUN that takes the default route. Its routes must leave out
+/// [`OFF_TUN_RANGES`].
+pub fn keep_off_tun(addrs: impl IntoIterator<Item = IpAddr>) {
+    TUN_ADDRS.write().extend(addrs);
+}
+
+/// The address a socket to `peer` must bind to stay off the TUN; `None` when its route already
+/// does. Fails rather than let the socket loop when the host has no other route.
+pub fn source_for(peer: IpAddr) -> io::Result<Option<IpAddr>> {
+    let tuns = TUN_ADDRS.read();
+    if tuns.is_empty() || peer.to_canonical().is_loopback() {
+        return Ok(None);
+    }
+    pick_source(peer, &tuns, route_source)
+}
+
+/// The local address for a UDP socket that will talk to `peer`.
+pub fn udp_bind_addr(peer: SocketAddr) -> io::Result<SocketAddr> {
+    let ip = source_for(peer.ip())?.unwrap_or(unspecified(peer.is_ipv4()));
+    Ok(SocketAddr::new(ip, 0))
+}
+
+fn unspecified(v4: bool) -> IpAddr {
+    if v4 {
+        Ipv4Addr::UNSPECIFIED.into()
+    } else {
+        Ipv6Addr::UNSPECIFIED.into()
+    }
+}
+
+/// The source address the host's routes give `peer`. Connecting a UDP socket sends nothing.
+fn route_source(peer: IpAddr) -> io::Result<IpAddr> {
+    let socket = UdpSocket::bind((unspecified(peer.is_ipv4()), 0))?;
+    socket.connect((peer, 9))?;
+    Ok(socket.local_addr()?.ip())
+}
+
+fn pick_source(
+    peer: IpAddr,
+    tuns: &[IpAddr],
+    route_source: impl Fn(IpAddr) -> io::Result<IpAddr>,
+) -> io::Result<Option<IpAddr>> {
+    // An unroutable peer gets its error from the real connect.
+    if !route_source(peer).is_ok_and(|source| tuns.contains(&source)) {
+        return Ok(None);
+    }
+    let [(v4, _), (v6, _)] = OFF_TUN_RANGES;
+    match route_source(if peer.is_ipv4() { v4 } else { v6 }) {
+        Ok(source) if !tuns.contains(&source) => Ok(Some(source)),
+        _ => Err(io::Error::new(
+            io::ErrorKind::NetworkUnreachable,
+            "no route outside the TUN",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TUN: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 18, 0, 1));
+    const LAN: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5));
+    const PEER: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
+
+    fn unreachable() -> io::Error {
+        io::ErrorKind::NetworkUnreachable.into()
+    }
+
+    #[test]
+    fn only_a_peer_routed_into_the_tun_gets_the_physical_source() {
+        let routed = |ip: IpAddr| Ok(if ip == PEER { TUN } else { LAN });
+        assert_eq!(pick_source(PEER, &[TUN], routed).unwrap(), Some(LAN));
+        assert_eq!(pick_source(PEER, &[TUN], |_| Ok(LAN)).unwrap(), None);
+        let unroutable = pick_source(PEER, &[TUN], |_| Err(unreachable()));
+        assert_eq!(unroutable.unwrap(), None);
+    }
+
+    #[test]
+    fn a_peer_routed_into_the_tun_fails_without_another_route() {
+        let offline = |ip: IpAddr| {
+            if ip == PEER {
+                Ok(TUN)
+            } else {
+                Err(unreachable())
+            }
+        };
+        for result in [
+            pick_source(PEER, &[TUN], offline),
+            pick_source(PEER, &[TUN], |_| Ok(TUN)),
+        ] {
+            assert_eq!(
+                result.unwrap_err().kind(),
+                io::ErrorKind::NetworkUnreachable
+            );
+        }
+    }
+}

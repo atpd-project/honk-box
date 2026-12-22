@@ -508,6 +508,72 @@ def run_singbox_tun_bench(
         wait_for_adapter_gone(adapter_name, timeout_s=15.0)
 
 
+def verify_direct_stays_off_tun(honk_exe: Path, tmpdir: Path, target: str = "1.1.1.1") -> None:
+    """Route one public address into an auto-routed TUN and reach it through `direct`.
+
+    honk's own direct sockets must leave by the physical interface; sent back into the TUN they
+    loop and no reply ever arrives.
+    """
+    adapter, tun_ip = "honk-direct", "198.18.9.1"
+    cfg = {
+        "inbounds": [
+            {
+                "type": "tun",
+                "tag": "tun-in",
+                "interface_name": adapter,
+                "address": [f"{tun_ip}/30"],
+                "auto_route": True,
+                "route_address": [f"{target}/32"],
+            }
+        ],
+        "outbounds": [{"type": "direct", "tag": "direct"}],
+        "route": {"final": "direct"},
+    }
+    cfg_path = tmpdir / "direct.json"
+    log_path = tmpdir / "direct.log"
+    cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    with open(log_path, "wb") as log_file:
+        proc = subprocess.Popen(
+            [str(honk_exe), "--config", str(cfg_path)], stdout=log_file, stderr=subprocess.STDOUT
+        )
+        try:
+            wait_for_adapter(adapter)
+            time.sleep(2.0)
+            failures = []
+            try:
+                with socket.create_connection((target, 80), timeout=10.0) as s:
+                    if s.getsockname()[0] != tun_ip:
+                        failures.append(f"TCP left from {s.getsockname()[0]}, not through the TUN")
+                    s.sendall(b"HEAD / HTTP/1.0\r\n\r\n")
+                    if not s.recv(64).startswith(b"HTTP/"):
+                        failures.append("TCP: no HTTP reply")
+            except OSError as err:
+                failures.append(f"TCP: {err}")
+            query = struct.pack("!6H", 0x4242, 0x0100, 1, 0, 0, 0) + b"\x07example\x03com\0\0\1\0\1"
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.settimeout(3.0)
+                s.connect((target, 53))
+                if s.getsockname()[0] != tun_ip:
+                    failures.append(f"UDP left from {s.getsockname()[0]}, not through the TUN")
+                for attempt in range(3):
+                    s.send(query)
+                    try:
+                        if s.recv(512)[:2] == query[:2]:
+                            break
+                    except OSError as err:
+                        if attempt == 2:
+                            failures.append(f"UDP: {err}")
+            if failures:
+                log_file.flush()
+                print(log_path.read_text(encoding="utf-8", errors="replace")[-8000:], file=sys.stderr)
+                raise RuntimeError("direct traffic through the TUN failed: " + "; ".join(failures))
+            print(f"[PASS] Direct TCP and UDP to {target} through the TUN did not loop")
+        finally:
+            proc.kill()
+            proc.wait(timeout=10)
+            wait_for_adapter_gone(adapter, timeout_s=15.0)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Windows real TUN (--tun) E2E smoke & benchmark")
     parser.add_argument("honk_exe", help="Path to honk-box.exe binary")
@@ -654,6 +720,16 @@ def main() -> int:
                     bench_results.append(sb_gvisor)
                 except Exception as exc:
                     print(f"[WARN] sing-box (gVisor) skipped: {exc}", file=sys.stderr)
+
+        if not args.bench:
+            try:
+                verify_direct_stays_off_tun(honk_exe, tmpdir)
+            except Exception as exc:
+                print(f"[FAIL] {exc}", file=sys.stderr)
+                rows.append(("Direct traffic under auto_route", "FAIL", str(exc)))
+                write_summary(rows)
+                return 1
+            rows.append(("Direct traffic under auto_route", "PASS", "TCP and UDP replies arrived"))
 
         bench_md = render_bench_markdown(bench_results) if bench_results else ""
         if args.md_out and bench_md:

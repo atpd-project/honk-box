@@ -80,7 +80,7 @@ impl WindowsTunBridge {
                 .map(|ip| Prefix::host(IpAddr::V4(*ip)))
                 .collect();
 
-            let opts = TunOptions {
+            let mut opts = TunOptions {
                 device: Some(cfg.adapter_name.clone()),
                 mtu: u32::from(cfg.mtu),
                 inet4_address: vec![addr_prefix],
@@ -91,6 +91,7 @@ impl WindowsTunBridge {
                 wintun_path: Some(dll_path.clone()),
                 ..TunOptions::default()
             };
+            honk_inbound::tun::keep_direct_off_tun(&mut opts);
 
             let tracker = TaskTracker::new();
             let stop = CancellationToken::new();

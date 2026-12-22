@@ -33,6 +33,9 @@ pub use socket_registration::{
     SocketRegistrar, SocketRegistrationGuard, install_socket_registrar, register_socket,
 };
 
+mod off_tun;
+pub use off_tun::{OFF_TUN_RANGES, keep_off_tun, source_for, udp_bind_addr};
+
 #[cfg(not(target_os = "windows"))]
 const EINPROGRESS: i32 = libc::EINPROGRESS;
 
@@ -280,17 +283,16 @@ fn new_tcp_socket_with_options(
         }
         apply_tcp_keepalive(&socket)?;
     }
-    match addr {
-        SocketAddr::V4(_) => {
-            if let Some(local_ip) = opts.bind_addr_v4 {
-                socket.bind(&SocketAddr::new(IpAddr::V4(local_ip), 0).into())?;
-            }
-        }
-        SocketAddr::V6(_) => {
-            if let Some(local_ip) = opts.bind_addr_v6 {
-                socket.bind(&SocketAddr::new(IpAddr::V6(local_ip), 0).into())?;
-            }
-        }
+    let configured = match addr {
+        SocketAddr::V4(_) => opts.bind_addr_v4.map(IpAddr::V4),
+        SocketAddr::V6(_) => opts.bind_addr_v6.map(IpAddr::V6),
+    };
+    let source = match configured {
+        Some(ip) => Some(ip),
+        None => source_for(addr.ip())?,
+    };
+    if let Some(ip) = source {
+        socket.bind(&SocketAddr::new(ip, 0).into())?;
     }
     Ok(socket)
 }
