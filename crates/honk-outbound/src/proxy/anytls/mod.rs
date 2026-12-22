@@ -76,7 +76,7 @@ pub(crate) fn session_pool_config() -> honk_transport::session::SessionPoolConfi
         // lossy WAN two carriers left an interactive stream behind bulk ones.
         max_sessions: 8,
         max_streams_per_session: MAX_STREAMS_PER_SESSION,
-        spread_sessions: false,
+        spread_sessions: true,
         janitor_interval: Duration::from_secs(DEFAULT_IDLE_CHECK_INTERVAL_SECS),
 
         max_session_age: Some(Duration::from_secs(30 * 60)),
