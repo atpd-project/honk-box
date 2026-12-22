@@ -552,3 +552,122 @@ async fn native_and_clash_tokens_do_not_cross_authorize() {
     timeout(IO_TIMEOUT, server).await.unwrap().unwrap();
     app.shutdown().await;
 }
+
+const MCP_SECRET: &str = "mcp-test-only-secret";
+const VERSION: &str = "/api/v1/version";
+
+fn mcp(secret: &str, listen: &str) -> McpServiceConfig {
+    McpServiceConfig {
+        enabled: true,
+        listen: listen.into(),
+        secret: secret.into(),
+        ..Default::default()
+    }
+}
+
+/// The status for `path` with no credential, the native secret, the MCP secret and a wrong one.
+async fn statuses(app: &TestApp, url: &str) -> [u16; 4] {
+    let client = &app.client.0;
+    let mut statuses = [0; 4];
+    for (status, token) in statuses.iter_mut().zip(["", SECRET, MCP_SECRET, "wrong"]) {
+        let mut request = if url.ends_with("/mcp") {
+            client
+                .post(url)
+                .json(&json!({"jsonrpc":"2.0","id":1,"method":"ping"}))
+        } else {
+            client.get(url)
+        };
+        if !token.is_empty() {
+            request = request.bearer_auth(token);
+        }
+        *status = request.send().await.unwrap().status().as_u16();
+    }
+    statuses
+}
+
+#[tokio::test]
+async fn mounted_mcp_admits_its_own_secret_or_the_native_credential() {
+    for (native, secret, mcp_path, api) in [
+        (
+            SECRET,
+            MCP_SECRET,
+            [401, 200, 200, 401],
+            [401, 200, 401, 401],
+        ),
+        (SECRET, "", [401, 200, 401, 401], [401, 200, 401, 401]),
+        ("", MCP_SECRET, [401, 401, 200, 401], [200, 401, 401, 401]),
+        ("", "", [200, 401, 401, 401], [200, 401, 401, 401]),
+    ] {
+        let app = TestApp::new(|config| {
+            config.experimental.native_api.secret = native.into();
+            config.experimental.native_api.allow_anonymous_loopback = true;
+            config.set_mcp(Some(mcp(secret, "")));
+        })
+        .await;
+        let case = format!("native={native:?} mcp={secret:?}");
+        assert_eq!(statuses(&app, &app.url("/mcp")).await, mcp_path, "{case}");
+        assert_eq!(statuses(&app, &app.url(VERSION)).await, api, "{case}");
+        for query in ["token", "access_token"] {
+            let response = app
+                .client
+                .post(app.url(&format!("/mcp?{query}={MCP_SECRET}")))
+                .bearer_auth(MCP_SECRET)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{case}");
+        }
+        app.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn password_login_also_protects_the_mcp_endpoint() {
+    for (secret, expected) in [
+        ("", [401, 401, 401, 401]),
+        (MCP_SECRET, [401, 401, 200, 401]),
+    ] {
+        let data = tempfile::tempdir().unwrap();
+        let app = TestApp::new(|config| {
+            config.runtime_mut().data_dir = data.path().to_string_lossy().into_owned();
+            config.experimental.native_api.secret = String::new();
+            config.experimental.native_api.password_auth = true;
+            config.set_mcp(Some(mcp(secret, "")));
+        })
+        .await;
+        assert_eq!(statuses(&app, &app.url("/mcp")).await, expected);
+        assert_eq!(
+            statuses(&app, &app.url(VERSION)).await,
+            [401, 401, 401, 401]
+        );
+        app.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_dedicated_mcp_listener_serves_only_mcp_beside_the_native_one() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service = mcp(MCP_SECRET, &address.to_string());
+    let app = TestApp::new(|config| config.set_mcp(Some(service.clone()))).await;
+    let server = NativeServer::start_mcp(listener, app.state.upgrade().unwrap(), &service).unwrap();
+
+    let dedicated = |path: &str| format!("http://{address}{path}");
+    assert_eq!(
+        statuses(&app, &dedicated("/mcp")).await,
+        [401, 200, 200, 401]
+    );
+    assert_eq!(
+        statuses(&app, &dedicated(VERSION)).await,
+        [401, 404, 401, 401]
+    );
+    assert_eq!(statuses(&app, &app.url("/mcp")).await, [404; 4]);
+    assert_eq!(
+        statuses(&app, &app.url(VERSION)).await,
+        [401, 200, 401, 401]
+    );
+    timeout(Duration::from_secs(6), server.shutdown())
+        .await
+        .unwrap();
+    app.shutdown().await;
+}

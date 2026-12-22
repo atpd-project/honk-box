@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Args;
-use honk_adapter::mcp_tools;
+use honk_adapter::{drop_config_content, mcp_tools, redact_mcp_result};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -126,7 +126,8 @@ pub async fn handle_line(cfg: &McpConfig, line: &str) -> Option<Value> {
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             match tools::dispatch_tool(cfg, tool_name, &arguments).await {
-                Ok(result) => {
+                Ok(mut result) => {
+                    redact_mcp_result(&mut result);
                     let text = serde_json::to_string_pretty(&result)
                         .unwrap_or_else(|_| result.to_string());
                     let mut payload = json!({
@@ -163,7 +164,9 @@ pub async fn handle_line(cfg: &McpConfig, line: &str) -> Option<Value> {
                     .and_then(|(_, profile)| HonkApiClient::from_profile(profile))
                 {
                     Ok(client) => match client.get_json(path).await {
-                        Ok(value) => {
+                        Ok(mut value) => {
+                            drop_config_content(&mut value);
+                            redact_mcp_result(&mut value);
                             let text = serde_json::to_string_pretty(&value)
                                 .unwrap_or_else(|_| value.to_string());
                             json_rpc_result(
@@ -288,5 +291,71 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(prompt["result"]["messages"][0]["role"], "user");
+    }
+
+    /// Serves one configuration source holding a password, in the shapes the native API uses.
+    async fn stub_api() -> std::net::SocketAddr {
+        use tokio::io::AsyncReadExt as _;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                let length = stream.read(&mut request).await.unwrap();
+                let content = r#"{"server":"shown","password":"MARKER"}"#;
+                let source = json!({ "id": "main", "content": content });
+                let body = if request[..length].starts_with(b"GET /api/v1/config ") {
+                    json!({ "sources": [source] })
+                } else {
+                    source
+                }
+                .to_string();
+                let _ = stream
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        });
+        address
+    }
+
+    #[tokio::test]
+    async fn configuration_reaches_the_client_without_credentials() {
+        let url = format!("http://{}", stub_api().await);
+        let cfg = McpConfig::load(None, Some(url), None, None, false).unwrap();
+        for (method, params, shown) in [
+            ("tools/call", json!({"name":"get_config"}), false),
+            (
+                "tools/call",
+                json!({"name":"get_config","arguments":{"include_source":true}}),
+                true,
+            ),
+            ("resources/read", json!({"uri":"honk://config"}), false),
+        ] {
+            let line = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string();
+            let reply = handle_line(&cfg, &line).await.unwrap();
+            assert!(reply.get("error").is_none(), "{reply}");
+            let text = reply["result"].to_string();
+            assert!(!text.contains("MARKER"), "{text}");
+            assert!(text.contains("main"), "{text}");
+            assert_eq!(text.contains("shown"), shown, "{text}");
+        }
+        for (name, arguments) in [
+            ("update_config_source", json!({"content":"<redacted>"})),
+            (
+                "patch_config_source",
+                json!({"target":"shown","replacement":"<redacted>"}),
+            ),
+        ] {
+            let line = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}).to_string();
+            let reply = handle_line(&cfg, &line).await.unwrap();
+            assert_eq!(reply["result"]["isError"], true, "{reply}");
+        }
     }
 }

@@ -206,11 +206,17 @@ impl McpServiceConfig {
             || self
                 .path
                 .bytes()
-                .any(|b| b.is_ascii_whitespace() || b == b'?' || b == b'#')
+                .any(|b| b.is_ascii_whitespace() || matches!(b, b'?' | b'#' | b'{' | b'}'))
         {
             return Err(err(
                 "path",
-                "MCP path must start with '/' and contain no whitespace, query, or fragment",
+                "MCP path must start with '/' and contain no whitespace, query, fragment, or braces",
+            ));
+        }
+        if !self.secret.is_empty() && !valid_native_bearer_token(&self.secret) {
+            return Err(err(
+                "secret",
+                "MCP secret must be visible ASCII without commas or whitespace",
             ));
         }
         if !self.listen.is_empty() {
@@ -929,6 +935,29 @@ mod tests {
             assert!(
                 !is_non_public_ip(public.parse::<IpAddr>().unwrap()),
                 "{public} should be rejected as public"
+            );
+        }
+    }
+
+    #[test]
+    fn mcp_rejects_secrets_and_paths_that_the_listener_cannot_match() {
+        let source = crate::diagnostic::DiagnosticSources::new(None).root();
+        for (path, secret, valid) in [
+            ("/mcp", "token", true),
+            ("/mcp", "two words", false),
+            ("/mcp", "a,b", false),
+            ("/mcp/{id}", "token", false),
+        ] {
+            let config = McpServiceConfig {
+                enabled: true,
+                path: path.into(),
+                secret: secret.into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                config.validate_detailed(&source).is_ok(),
+                valid,
+                "{path} {secret}"
             );
         }
     }

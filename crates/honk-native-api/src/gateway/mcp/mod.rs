@@ -13,7 +13,7 @@ use axum::extract::{Extension, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, post};
-use honk_adapter::{is_read_only_mcp_tool, mcp_tools};
+use honk_adapter::{drop_config_content, is_read_only_mcp_tool, mcp_tools, redact_mcp_result};
 use serde_json::{Value, json};
 
 use self::dispatch::{call_internal, dispatch_tool};
@@ -162,7 +162,8 @@ async fn handle_rpc(state: &Arc<NativeState>, req_id: &RequestId, req: &Value) -
                 dispatch_tool(state, req_id, tool_name, &arguments).await
             };
             match outcome {
-                Ok(result) => {
+                Ok(mut result) => {
+                    redact_mcp_result(&mut result);
                     let text = serde_json::to_string_pretty(&result)
                         .unwrap_or_else(|_| result.to_string());
                     let mut payload = json!({
@@ -196,7 +197,9 @@ async fn handle_rpc(state: &Arc<NativeState>, req_id: &RequestId, req: &Value) -
             match mcp_tools::resource_api_path(uri) {
                 Some(path) => {
                     match call_internal(state, req_id, axum::http::Method::GET, path, None).await {
-                        Ok(value) => {
+                        Ok(mut value) => {
+                            drop_config_content(&mut value);
+                            redact_mcp_result(&mut value);
                             let text = serde_json::to_string_pretty(&value)
                                 .unwrap_or_else(|_| value.to_string());
                             json_rpc_result(

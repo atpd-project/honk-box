@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 
 use crate::client::{HonkApiClient, encode_path_segment};
 use crate::config::McpConfig;
-use honk_adapter::{is_read_only_mcp_tool, mcp_tools, redact_sensitive_lines};
+use honk_adapter::{drop_config_content, is_read_only_mcp_tool, mcp_tools, refuse_placeholder};
 
 pub fn list_tools_json(read_only: bool) -> Vec<Value> {
     let mut tools = Vec::with_capacity(mcp_tools::SHARED_MCP_TOOL_SPECS.len() + 1);
@@ -160,6 +160,7 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
         }
         "get_config" => {
             let mut meta = client.get_json("/api/v1/config").await?;
+            drop_config_content(&mut meta);
             let include_source = args
                 .get("include_source")
                 .and_then(Value::as_bool)
@@ -172,19 +173,15 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
                     .and_then(|s| s.get("id"))
                     .and_then(Value::as_str)
                     .map(str::to_owned)
-                && let Ok(mut src) = client
+                && let Ok(src) = client
                     .get_json(&format!(
                         "/api/v1/config/sources/{}",
                         encode_path_segment(&source_id)
                     ))
                     .await
+                && let Some(obj) = meta.as_object_mut()
             {
-                if let Some(content) = src.get("content").and_then(Value::as_str) {
-                    src["content"] = Value::String(redact_sensitive_lines(content));
-                }
-                if let Some(obj) = meta.as_object_mut() {
-                    obj.insert("primary_source".into(), src);
-                }
+                obj.insert("primary_source".into(), src);
             }
             Ok(meta)
         }
@@ -267,6 +264,7 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
         "reload_config" => client.post_json("/api/v1/operations/reload", None).await,
         "update_config_source" => {
             let content = required_str(args, "content")?;
+            refuse_placeholder(content).map_err(anyhow::Error::msg)?;
             let source_id = resolve_source_id(&client, args).await?;
             let if_match = match args
                 .get("if_match")
@@ -308,6 +306,7 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
                 .ok_or_else(|| {
                     anyhow::anyhow!("missing required string parameter 'replacement'")
                 })?;
+            refuse_placeholder(replacement).map_err(anyhow::Error::msg)?;
             let replace_all = args
                 .get("replace_all")
                 .and_then(Value::as_bool)
