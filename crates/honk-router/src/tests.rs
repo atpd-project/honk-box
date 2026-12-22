@@ -1525,3 +1525,73 @@ fn unsupported_protocol_matcher_fails_closed() {
     }];
     assert!(Router::new(&valid, "direct").is_ok());
 }
+
+#[test]
+fn domain_suffix_uses_label_boundary_and_ascii_case_folding() {
+    let rules = vec![
+        RoutingRule {
+            name: "suffix-example".into(),
+            condition: RoutingCondition {
+                domain_suffix: vec!["Example.COM".into()],
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("proxy".into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        },
+        RoutingRule {
+            name: "suffix-leading-dot".into(),
+            condition: RoutingCondition {
+                domain_suffix: vec![".cn".into()],
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("cn".into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        },
+        RoutingRule {
+            name: "exact-and-glob-case".into(),
+            condition: RoutingCondition {
+                domain: vec!["Exact.TEST".into(), "*.GLOB.test".into()],
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("glob".into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        },
+        RoutingRule {
+            name: "keyword-case".into(),
+            condition: RoutingCondition {
+                domain_keyword: vec!["KeyWord".into()],
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("kw".into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        },
+    ];
+    let router = Router::new(&rules, "direct").unwrap();
+    let domain_conn = |d: &str| ConnectionInfo {
+        domain: Some(d.to_owned()),
+        ..make_conn(None, None)
+    };
+
+    // Label-boundary suffix matching.
+    assert_eq!(router.route(&domain_conn("example.com")), "proxy");
+    assert_eq!(router.route(&domain_conn("sub.example.com")), "proxy");
+    assert_eq!(router.route(&domain_conn("SUB.EXAMPLE.COM")), "proxy");
+    assert_eq!(router.route(&domain_conn("notexample.com")), "direct");
+
+    // Leading dot suffixes remain supported with label boundaries.
+    assert_eq!(router.route(&domain_conn("site.CN")), "cn");
+    assert_eq!(router.route(&domain_conn("notcn")), "direct");
+
+    // Case-insensitive exact, glob, and keyword matching.
+    assert_eq!(router.route(&domain_conn("exact.test")), "glob");
+    assert_eq!(router.route(&domain_conn("api.glob.TEST")), "glob");
+    assert_eq!(router.route(&domain_conn("my.keyword.org")), "kw");
+}
