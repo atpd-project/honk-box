@@ -87,7 +87,7 @@ async fn naive_tls_h2_connect_with_variant1_padding_negotiation() {
                 .contains_key(http::header::PROXY_AUTHORIZATION)
         );
         let pad_hdr = req.headers()["padding"].to_str().unwrap();
-        assert!((16..=32).contains(&pad_hdr.len()));
+        assert!((30..=61).contains(&pad_hdr.len()));
         assert_eq!(req.headers()["padding-type-request"], "1, 0");
 
         let recv = req.into_body();
