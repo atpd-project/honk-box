@@ -2201,6 +2201,13 @@ def main():
                 ]
                 for b in bench_results:
                     sb = sb_results.get(b["name"])
+                    if sb and sb.get("failed"):
+                        reason = str(sb["failed"]).replace("|", "/").replace("\n", " ")[:80]
+                        lines.append(
+                            f"| `{b['name']}` | **{rate_cell(b, 'single')}** | **FAIL** | {reason} "
+                            f"| **{rate_cell(b, 'par4')}** | **FAIL** | — | {b['p50_ms']:.2f} / FAIL |"
+                        )
+                        continue
                     sb_s1 = rate_cell(sb, "single") if sb else "-"
                     sb_s4 = rate_cell(sb, "par4") if sb else "-"
                     d1 = f"{(b['single_mbs'] / sb['single_mbs'] - 1.0) * 100:+.1f}%" if sb else "-"
@@ -2236,6 +2243,13 @@ def main():
                     if not sh:
                         lines.append(f"| `{b['name']}` | {rate_cell(b, 'single')} | N/A | N/A | {rate_cell(b, 'par4')} | N/A | N/A |")
                         continue
+                    if sh.get("failed"):
+                        reason = str(sh["failed"]).replace("|", "/").replace("\n", " ")[:80]
+                        lines.append(
+                            f"| `{b['name']}` | {rate_cell(b, 'single')} | **FAIL** | {reason} "
+                            f"| {rate_cell(b, 'par4')} | **FAIL** | — |"
+                        )
+                        continue
                     lines.append(
                         f"| `{b['name']}` | {rate_cell(b, 'single')} | {rate_cell(sh, 'single')} "
                         f"| {(b['single_mbs'] / sh['single_mbs'] - 1.0) * 100:+.1f}% "
@@ -2254,6 +2268,13 @@ def main():
                 for b in bench_results:
                     tt = tt_official_results.get(b["name"])
                     if not tt:
+                        continue
+                    if tt.get("failed"):
+                        reason = str(tt["failed"]).replace("|", "/").replace("\n", " ")[:80]
+                        lines.append(
+                            f"| `{b['name']}` | {rate_cell(b, 'single')} | **FAIL** | {reason} "
+                            f"| {rate_cell(b, 'par4')} | **FAIL** | — | {b['p50_ms']:.2f} / FAIL | — |"
+                        )
                         continue
                     lines.append(
                         f"| `{b['name']}` | {rate_cell(b, 'single')} | {rate_cell(tt, 'single')} "
@@ -2328,6 +2349,27 @@ def main():
             if summary_file:
                 with open(summary_file, "a") as sf:
                     sf.write(report)
+            control_failures = []
+            for label, mapping in (
+                ("singbox-server", sb_results),
+                ("shoes-server", shoes_results),
+                ("trusttunnel-server", tt_official_results),
+                ("concord-client", concord_results),
+                ("singbox-on-honk-client", sb_on_honk_results),
+            ):
+                if isinstance(mapping, dict):
+                    for proto, entry in mapping.items():
+                        if isinstance(entry, dict) and entry.get("failed"):
+                            control_failures.append(f"{label}/{proto}: {entry['failed']}")
+            if control_failures:
+                print(
+                    f"[bench] ERROR {len(control_failures)} control/competitor case(s) failed:",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                for item in control_failures:
+                    print(f"  - {item}", file=sys.stderr, flush=True)
+                raise SystemExit(1)
         except Exception:
             print("=== SERVER LOG ===", file=sys.stderr)
             server_log.flush()

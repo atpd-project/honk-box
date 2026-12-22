@@ -1276,7 +1276,8 @@ def run_shared_client_suite(
                             flush=True,
                         )
                     except Exception as exc:
-                        print(f"[win-bench][sing-box-client@{backend_tag}] WARN {name} failed: {exc}", flush=True)
+                        sb_results[name] = {"failed": str(exc)}
+                        print(f"[win-bench][sing-box-client@{backend_tag}] ERROR {name} failed: {exc}", flush=True)
                         sblog.flush()
                         with open(sblog_path, encoding="utf-8", errors="replace") as f:
                             tail = f.read()[-3000:]
@@ -1321,7 +1322,8 @@ def run_shared_client_suite(
                             flush=True,
                         )
                     except Exception as exc:
-                        print(f"[win-bench][concord-client@{backend_tag}] WARN {name} failed: {exc}", flush=True)
+                        concord_results[name] = {"failed": str(exc)}
+                        print(f"[win-bench][concord-client@{backend_tag}] ERROR {name} failed: {exc}", flush=True)
                         clog.flush()
                         with open(clog_path, encoding="utf-8", errors="replace") as f:
                             tail = f.read()[-3000:]
@@ -1383,7 +1385,14 @@ def _render_backend_sections(
     for name, hk in hk_map.items():
         sb = sb_map.get(name)
         label = _proto_label(name)
-        if sb:
+        if sb and sb.get("failed"):
+            reason = str(sb["failed"]).replace("|", "/").replace("\n", " ")[:80]
+            lines.append(
+                f"| {label} | **{rate_cell(hk, 'single')}** | **FAIL** | {reason} | "
+                f"**{rate_cell(hk, 'par4')}** | **FAIL** | — | "
+                f"{_cpu_cell(hk)} | FAIL | {hk['p50_ms']:.2f} / FAIL |"
+            )
+        elif sb:
             d1 = (hk["single_mbs"] - sb["single_mbs"]) / max(sb["single_mbs"], 1e-6) * 100.0
             d4 = (hk["par4_mbs"] - sb["par4_mbs"]) / max(sb["par4_mbs"], 1e-6) * 100.0
             lines.append(
@@ -1410,9 +1419,13 @@ def _render_backend_sections(
         "| :--- | ---: | ---: | ---: |",
     ]
     lines.extend(
-        f"| `{name}` | {hk['connect_p50_ms']:.2f} / {sb.get('connect_p50_ms', 0):.2f} ms | {hk['p50_ms']:.2f} / {sb.get('p50_ms', 0):.2f} ms | {hk.get('p95_ms', 0):.2f} / {sb.get('p95_ms', 0):.2f} ms |"
-        if (sb := sb_map.get(name))
-        else f"| `{name}` | {hk['connect_p50_ms']:.2f} / N/A ms | {hk['p50_ms']:.2f} / N/A ms | {hk.get('p95_ms', 0):.2f} / N/A ms |"
+        f"| `{name}` | {hk['connect_p50_ms']:.2f} / FAIL | {hk['p50_ms']:.2f} / FAIL | {hk.get('p95_ms', 0):.2f} / FAIL |"
+        if (sb := sb_map.get(name)) and sb.get("failed")
+        else (
+            f"| `{name}` | {hk['connect_p50_ms']:.2f} / {sb.get('connect_p50_ms', 0):.2f} ms | {hk['p50_ms']:.2f} / {sb.get('p50_ms', 0):.2f} ms | {hk.get('p95_ms', 0):.2f} / {sb.get('p95_ms', 0):.2f} ms |"
+            if sb
+            else f"| `{name}` | {hk['connect_p50_ms']:.2f} / N/A ms | {hk['p50_ms']:.2f} / N/A ms | {hk.get('p95_ms', 0):.2f} / N/A ms |"
+        )
         for name, hk in hk_map.items()
     )
     sec_num += 1
@@ -1427,7 +1440,14 @@ def _render_backend_sections(
         for name, hk in hk_map.items():
             cc = cc_map.get(name)
             label = _proto_label(name)
-            if cc:
+            if cc and cc.get("failed"):
+                reason = str(cc["failed"]).replace("|", "/").replace("\n", " ")[:80]
+                lines.append(
+                    f"| {label} | **{rate_cell(hk, 'single')}** | **FAIL** | {reason} | "
+                    f"**{rate_cell(hk, 'par4')}** | **FAIL** | — | "
+                    f"{_cpu_cell(hk)} | FAIL | {hk['p50_ms']:.2f} / FAIL |"
+                )
+            elif cc:
                 d1 = (hk["single_mbs"] - cc["single_mbs"]) / max(cc["single_mbs"], 1e-6) * 100.0
                 d4 = (hk["par4_mbs"] - cc["par4_mbs"]) / max(cc["par4_mbs"], 1e-6) * 100.0
                 lines.append(
@@ -1495,7 +1515,14 @@ def render_markdown(report: dict) -> str:
                 ]
                 for name, hk in hk_dual.items():
                     sb = sb_dual.get(name)
-                    if sb:
+                    if sb and sb.get("failed"):
+                        reason = str(sb["failed"]).replace("|", "/").replace("\n", " ")[:80]
+                        lines.append(
+                            f"| `{name}` | **{rate_cell(hk, 'single')}** | **FAIL** | {reason} | "
+                            f"**{rate_cell(hk, 'par4')}** | **FAIL** | — | "
+                            f"{hk['p50_ms']:.2f} / FAIL |"
+                        )
+                    elif sb:
                         d1 = (hk["single_mbs"] - sb["single_mbs"]) / max(sb["single_mbs"], 1e-6) * 100.0
                         d4 = (hk["par4_mbs"] - sb["par4_mbs"]) / max(sb["par4_mbs"], 1e-6) * 100.0
                         lines.append(
@@ -1864,6 +1891,22 @@ def main() -> int:
         with open(args.md_out, "w", encoding="utf-8") as f:
             f.write(md)
 
+    bench_failures = []
+    for backend, bdata in backends_report.items():
+        for engine, emap in bdata.items():
+            if isinstance(emap, dict):
+                for proto, entry in emap.items():
+                    if isinstance(entry, dict) and entry.get("failed"):
+                        bench_failures.append(f"{backend}/{engine}/{proto}: {entry['failed']}")
+    if bench_failures:
+        print(
+            f"[win-bench] ERROR {len(bench_failures)} benchmark case(s) failed:",
+            file=sys.stderr,
+            flush=True,
+        )
+        for item in bench_failures:
+            print(f"  - {item}", file=sys.stderr, flush=True)
+        return 1
     print(f"All {len(functional)} Windows client E2E checks PASSED!", flush=True)
     return 0
 
