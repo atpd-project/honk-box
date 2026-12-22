@@ -679,7 +679,7 @@ jobs:
   build-ebpf:
     name: Build shared eBPF objects
     needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true' || needs.changes.outputs.run_ebpf_recent == 'true' || needs.changes.outputs.run_heavy == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true' || needs.changes.outputs.run_ebpf == 'true' || needs.changes.outputs.run_ebpf_recent == 'true' || needs.changes.outputs.run_heavy == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
