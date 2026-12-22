@@ -674,11 +674,15 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
                     };
                     session.rx_frame_seq.fetch_add(1, Ordering::Relaxed);
                     drop(budget_wait);
-                    // Coalesce consecutive PSH frames for the same stream that are
+                    // Coalesce consecutive bulk PSH frames for the same stream that are
                     // already sitting in BufReader so we pay one mpsc send, one
-                    // cross-thread wakeup, and one budget credit per burst.
+                    // cross-thread wakeup, and one budget credit per burst while keeping
+                    // tiny interactive frames uncoalesced.
+                    const COALESCE_MIN_BYTES: usize = 512;
                     const COALESCE_MAX_BYTES: usize = 128 * 1024;
-                    if matches!(&credit, PayloadCredit::Local(_)) && data.len() < COALESCE_MAX_BYTES
+                    if matches!(&credit, PayloadCredit::Local(_))
+                        && data.len() >= COALESCE_MIN_BYTES
+                        && data.len() < COALESCE_MAX_BYTES
                     {
                         let mut extra = 0usize;
                         let mut merged: Option<bytes::BytesMut> = None;
