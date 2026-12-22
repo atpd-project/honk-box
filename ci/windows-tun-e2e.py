@@ -132,43 +132,39 @@ def start_socks5_backend():
     return port, stop, srv, handled
 
 
+def _adapter_state(adapter_name: str) -> str | None:
+    try:
+        proc = subprocess.run(
+            ["netsh", "interface", "show", "interface"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired:
+        return ""
+    if proc.returncode != 0:
+        return ""
+    target = adapter_name.casefold()
+    for line in proc.stdout.splitlines():
+        parts = line.strip().split(None, 3)
+        if len(parts) == 4 and parts[3].strip().casefold() == target:
+            return parts[1].casefold()
+    return None
+
+
 def wait_for_adapter(adapter_name: str, timeout_s: float = 45.0) -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        proc = subprocess.run(
-            [
-                "powershell",
-                "-NoProfile",
-                "-Command",
-                f"$a = Get-NetAdapter -Name '{adapter_name}' -ErrorAction SilentlyContinue; "
-                f"if ($a -and $a.Status -eq 'Up') {{ Write-Output 'UP' }}",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if "UP" in proc.stdout:
+        if _adapter_state(adapter_name) == "connected":
             return
-        time.sleep(0.5)
+        time.sleep(0.3)
     raise RuntimeError(f"Windows TUN adapter '{adapter_name}' did not come Up within {timeout_s}s")
 
 
 def wait_for_adapter_gone(adapter_name: str, timeout_s: float = 35.0) -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        proc = subprocess.run(
-            [
-                "powershell",
-                "-NoProfile",
-                "-Command",
-                f"$a = Get-NetAdapter -Name '{adapter_name}' -ErrorAction SilentlyContinue; "
-                f"if (-not $a) {{ Write-Output 'GONE' }}",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if "GONE" in proc.stdout:
+        if _adapter_state(adapter_name) is None:
             return
         time.sleep(0.3)
 
