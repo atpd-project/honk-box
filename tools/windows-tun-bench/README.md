@@ -68,3 +68,24 @@ Compares `honk-box.exe` (default, 4, 2 and 1 Tokio workers) with `sing-box.exe` 
 | proxy | honk | 2 | 894 (752-983) | +5.0% | 3/5 | 523 | 1.42 |
 | proxy | honk | 1 | 1056 (865-1147) | +24.1% | 4/5 | 605 | 0.90 |
 | proxy | sing-box | default | 1110 (1027-1131) | +21.1% | 5/5 | 522 | 1.46 |
+
+## Recorded result: 12 logical cores, WSL2 server
+
+Intel Core i5-10400 (12 logical cores), Windows client to a WSL2 Linux server, 5 shuffled rounds, `ab9ddef3` builds. Reported by the tester; the raw `ab.json` is not archived.
+
+| path | client | workers | 4-stream MB/s (min-max) | vs honk default | rounds won | 1-stream MB/s | client CPU ms/MB |
+|---|---|---|---:|---:|---:|---:|---:|
+| tun | honk | default | 373 (341-377) | +0.0% | 0/5 | 216 | 2.93 |
+| tun | honk | 4 | 363 (347-392) | -2.6% | 2/5 | 216 | 2.85 |
+| tun | honk | 2 | 371 (347-392) | -0.7% | 2/5 | 213 | 2.81 |
+| tun | honk | 1 | 363 (350-420) | +2.0% | 3/5 | 220 | 2.08 |
+| tun | sing-box | default | 356 (314-402) | -4.7% | 2/5 | 199 | 2.89 |
+| proxy | honk | default | 532 (362-573) | +0.0% | 0/5 | 218 | 2.60 |
+| proxy | honk | 4 | 544 (345-562) | +0.1% | 3/5 | 216 | 2.64 |
+| proxy | honk | 2 | 547 (384-584) | +5.9% | 4/5 | 207 | 2.48 |
+| proxy | honk | 1 | 413 (382-515) | -3.2% | 2/5 | 225 | 1.95 |
+| proxy | sing-box | default | 394 (375-560) | -26.5% | 2/5 | 238 | 2.69 |
+
+- No honk throughput deficit against sing-box here. No throughput difference in this table is reliable: ranges overlap and no client won all rounds.
+- One worker used 25-29% less client CPU per MB, as in the 4-core runs.
+- WSL2 normally shares the CPU with the Windows client, so this is not a test against a separate Linux machine.
