@@ -181,6 +181,20 @@ fn a_detoured_node_composes_its_admitted_hops() {
     ));
 }
 
+#[test]
+fn a_detoured_dial_path_ends_with_its_detour_runtime() {
+    let mut nodes = detoured();
+    let land = nodes[1].id;
+    let first = OutboundRuntimeRegistry::build(&nodes).unwrap();
+    let (same, _) = OutboundRuntimeRegistry::build_reusing(&nodes, 64, Some(&first)).unwrap();
+    assert!(same.retains_dial_path(&first, &land));
+    nodes[0].tags.push("replaced".into());
+    let (changed, reused) =
+        OutboundRuntimeRegistry::build_reusing(&nodes, 64, Some(&first)).unwrap();
+    assert_eq!(reused, HashSet::from([land]));
+    assert!(!changed.retains_dial_path(&first, &land));
+}
+
 #[cfg(feature = "owned_tasks")]
 #[tokio::test]
 async fn a_private_detoured_runtime_borrows_no_live_hop() {

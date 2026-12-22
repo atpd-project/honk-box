@@ -1296,13 +1296,19 @@ impl OutboundRuntimeRegistry {
     }
 
     /// Chains rebuild their wrapper at every publication. Their physical owners
-    /// survive only when every hop is the same runtime, in the same order.
+    /// survive only when every hop is the same runtime, in the same order. A
+    /// detoured node also needs its detour's runtimes unchanged.
     pub fn retains_dial_path(&self, previous: &Self, id: &uuid::Uuid) -> bool {
         let (Some(current), Some(captured)) = (self.nodes.get(id), previous.nodes.get(id)) else {
             return false;
         };
         if Arc::ptr_eq(current, captured) {
-            return true;
+            let detour = current.node.resolved_detour_hops().unwrap_or_default();
+            return detour.iter().all(|hop| {
+                self.get_ref(hop)
+                    .zip(previous.get_ref(hop))
+                    .is_some_and(|(current, captured)| Arc::ptr_eq(current, captured))
+            });
         }
         let hops = current.chain_hops();
         let prior = captured.chain_hops();
