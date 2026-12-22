@@ -22,7 +22,8 @@ pub struct ProtocolDescriptor {
 
 impl ProtocolDescriptor {
     pub fn supports_warm(&self, node: &Node, requirement: WarmRequirement) -> bool {
-        (self.supports_warm)(node, requirement)
+        // Warming dials the node's own server, which a detour must never do.
+        no_detour(node) && (self.supports_warm)(node, requirement)
     }
 }
 
@@ -43,6 +44,11 @@ fn never(_: &Node) -> bool {
 
 fn always(_: &Node) -> bool {
     true
+}
+
+/// An idle stream inside another proxy has no socket whose liveness we can probe.
+fn no_detour(node: &Node) -> bool {
+    node.dialer.detour.is_none()
 }
 
 fn dialer_allows_bare_tcp(node: &Node) -> bool {
@@ -116,7 +122,8 @@ fn socks_supports_udp(node: &Node) -> bool {
 /// framing state whose idle liveness cannot be probed at the fd level, so
 /// they stay on bare-TCP pooling. XHTTP instead owns its physical session pool.
 fn trojan_pool_ready_streams(node: &Node) -> bool {
-    matches!(node.transport().unwrap().transport.as_str(), "" | "tcp")
+    no_detour(node)
+        && matches!(node.transport().unwrap().transport.as_str(), "" | "tcp")
         && !node.multiplex().is_some_and(|mux| mux.enabled)
 }
 
@@ -164,7 +171,7 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
     ProtocolDescriptor {
         protocol: NodeProtocol::Socks5,
         supports_udp: socks_supports_udp,
-        pool_ready_streams: always,
+        pool_ready_streams: no_detour,
         pool_bare_tcp: dialer_allows_bare_tcp,
         supports_warm: no_warm,
         generation_runtime: GenerationRuntime::None,
@@ -512,6 +519,28 @@ mod tests {
             }
             assert!(!descriptor.supports_warm(&node, WarmRequirement::Udp));
         }
+    }
+
+    #[test]
+    fn detoured_nodes_are_neither_warmed_nor_ready_pooled() {
+        for protocol in [NodeProtocol::Trojan, NodeProtocol::Socks5] {
+            let mut node = Node {
+                outbound: honk_config::node::OutboundConfig::from_protocol(protocol),
+                ..Default::default()
+            };
+            let pool_ready_streams = descriptor(protocol).pool_ready_streams;
+            assert!(pool_ready_streams(&node));
+            node.dialer.detour = Some("front".into());
+            assert!(!pool_ready_streams(&node));
+        }
+        let mut node = Node {
+            outbound: honk_config::node::OutboundConfig::from_protocol(NodeProtocol::Naive),
+            ..Default::default()
+        };
+        let naive = descriptor(NodeProtocol::Naive);
+        assert!(naive.supports_warm(&node, WarmRequirement::Session));
+        node.dialer.detour = Some("front".into());
+        assert!(!naive.supports_warm(&node, WarmRequirement::Session));
     }
 
     #[test]
