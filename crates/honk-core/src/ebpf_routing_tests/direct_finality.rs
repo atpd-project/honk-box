@@ -11,7 +11,7 @@ fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
     let independent = r#"{
         "route": {
             "rules": [
-                { "name": "r1", "domain": ["folded.test"], "network": ["icmp"], "outbound": "block" },
+                { "name": "r1", "domain": ["folded.test"], "ip_version": ["9"], "outbound": "block" },
                 { "name": "r2", "ip_cidr": ["203.0.113.0/24"], "outbound": "block" },
                 { "name": "r3", "ip_cidr": ["192.0.2.0/24"], "outbound": "direct", "mark": 641 },
                 { "name": "r4", "domain": ["late.test"], "outbound": "proxy" }
@@ -70,7 +70,7 @@ fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
             r#"{
                 "route": {
                     "rules": [
-                        { "name": "r1", "domain": ["late.test"], "network": ["icmp"], "outbound": "block" }
+                        { "name": "r1", "domain": ["late.test"], "ip_version": ["9"], "outbound": "block" }
                     ],
                     "final": "direct",
                     "default_mark": 655
