@@ -307,7 +307,8 @@ struct H2ConnectStream {
     send: h2::SendStream<Bytes>,
     pending: Bytes,
     logged_read: bool,
-    logged_write: bool,
+    write_logs: u8,
+    logged_cap_pending: bool,
 }
 
 impl H2ConnectStream {
@@ -317,7 +318,8 @@ impl H2ConnectStream {
             send,
             pending: Bytes::new(),
             logged_read: false,
-            logged_write: false,
+            write_logs: 0,
+            logged_cap_pending: false,
         }
     }
 }
@@ -378,9 +380,15 @@ impl AsyncWrite for H2ConnectStream {
         match self.send.poll_capacity(cx) {
             Poll::Ready(Some(Ok(cap))) => {
                 let n = cap.min(max);
-                if !self.logged_write {
-                    self.logged_write = true;
-                    debug!(len = n, "naive h2 first write chunk");
+                if self.write_logs < 5 {
+                    self.write_logs += 1;
+                    debug!(
+                        seq = self.write_logs,
+                        len = n,
+                        cap,
+                        max,
+                        "naive h2 write chunk"
+                    );
                 }
                 self.send
                     .send_data(Bytes::copy_from_slice(&buf[..n]), false)
@@ -392,7 +400,13 @@ impl AsyncWrite for H2ConnectStream {
                 io::ErrorKind::BrokenPipe,
                 "h2 send stream closed",
             ))),
-            Poll::Pending => Poll::Pending,
+            Poll::Pending => {
+                if !self.logged_cap_pending {
+                    self.logged_cap_pending = true;
+                    debug!(max, "naive h2 write waiting for capacity");
+                }
+                Poll::Pending
+            }
         }
     }
 
@@ -401,6 +415,7 @@ impl AsyncWrite for H2ConnectStream {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        debug!("naive h2 send shutdown");
         match self.send.send_data(Bytes::new(), true) {
             Ok(()) => Poll::Ready(Ok(())),
             Err(err) if err.is_reset() => Poll::Ready(Ok(())),
