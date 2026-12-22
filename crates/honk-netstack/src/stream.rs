@@ -86,10 +86,10 @@ pub(crate) struct SharedState {
     write_waker: Option<Waker>,
 }
 
-/// Bytes taken ahead of what the connection sends: sized to absorb multiple
-/// bulk relay reads without ping-ponging the relay task against the driver,
-/// while still bounding buffered download memory below `SEND_BUFFER_MAX`.
-pub(crate) const UNSENT_LIMIT: usize = 2 * 1024 * 1024;
+/// Bytes taken ahead of what the connection sends: with caller-side `DirectTx`
+/// draining steady-state writes immediately, keeping this at 512 KiB bounds
+/// per-stream buffered download memory and ring-drain tail latency.
+pub(crate) const UNSENT_LIMIT: usize = 512 * 1024;
 
 impl SharedState {
     pub fn window_update_due(&self) -> bool {
