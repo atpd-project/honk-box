@@ -115,6 +115,82 @@ pub fn sum_slices(mut sum: u64, slices: &[std::io::IoSlice<'_>]) -> u64 {
     sum
 }
 
+/// Copies `src` into `dst` (must have the same length) while accumulating its
+/// one's-complement sum in native endianness without `unsafe`.
+pub fn copy_and_sum_bytes(sum: u64, dst: &mut [u8], src: &[u8]) -> u64 {
+    let mut s0 = 0u128;
+    let mut s1 = 0u128;
+    let mut s2 = 0u128;
+    let mut s3 = 0u128;
+    let (src_quads, src_rem) = src.as_chunks::<32>();
+    let (dst_quads, dst_rem) = dst.as_chunks_mut::<32>();
+    for (sq, dq) in src_quads.iter().zip(dst_quads.iter_mut()) {
+        dq.copy_from_slice(sq);
+        let (chunks, _) = sq.as_chunks::<8>();
+        if let [a, b, c, d] = chunks {
+            s0 += u128::from(u64::from_ne_bytes(*a));
+            s1 += u128::from(u64::from_ne_bytes(*b));
+            s2 += u128::from(u64::from_ne_bytes(*c));
+            s3 += u128::from(u64::from_ne_bytes(*d));
+        }
+    }
+    let (src_chunks, src_rest) = src_rem.as_chunks::<8>();
+    let (dst_chunks, dst_rest) = dst_rem.as_chunks_mut::<8>();
+    for (sc, dc) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
+        dc.copy_from_slice(sc);
+        s0 += u128::from(u64::from_ne_bytes(*sc));
+    }
+    if !src_rest.is_empty() {
+        if let Some(out) = dst_rest.get_mut(..src_rest.len()) {
+            out.copy_from_slice(src_rest);
+        }
+        let mut tail = [0u8; 8];
+        if let Some(head) = tail.get_mut(..src_rest.len()) {
+            head.copy_from_slice(src_rest);
+        }
+        s0 += u128::from(u64::from_ne_bytes(tail));
+    }
+    let mut total = (s0 + s1) + (s2 + s3);
+    while total >> 64 != 0 {
+        total = (total & u128::from(u64::MAX)) + (total >> 64);
+    }
+    let folded = fold(total as u64);
+    let chunk_be = u64::from(if cfg!(target_endian = "little") {
+        folded.swap_bytes()
+    } else {
+        folded
+    });
+    let (added, carry) = sum.overflowing_add(chunk_be);
+    added + u64::from(carry)
+}
+
+/// Copies `slices` contiguously into `dst` while computing their one's-complement sum
+/// in a single pass, preserving odd-byte alignment across slice boundaries.
+pub fn copy_and_sum_slices(mut sum: u64, dst: &mut [u8], slices: &[std::io::IoSlice<'_>]) -> u64 {
+    let mut odd = false;
+    let mut off = 0usize;
+    for slice in slices {
+        let bytes: &[u8] = slice;
+        if bytes.is_empty() {
+            continue;
+        }
+        let end = off + bytes.len();
+        let Some(out) = dst.get_mut(off..end) else {
+            break;
+        };
+        if !odd {
+            sum = copy_and_sum_bytes(sum, out, bytes);
+        } else {
+            let sub = copy_and_sum_bytes(0, out, bytes);
+            let (added, carry) = sum.overflowing_add(u64::from(fold(sub).swap_bytes()));
+            sum = added + u64::from(carry);
+        }
+        odd ^= (bytes.len() & 1) != 0;
+        off = end;
+    }
+    sum
+}
+
 pub fn fold(mut sum: u64) -> u16 {
     while sum >> 16 != 0 {
         sum = (sum & 0xffff) + (sum >> 16);

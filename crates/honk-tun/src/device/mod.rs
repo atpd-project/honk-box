@@ -114,6 +114,21 @@ pub trait Device: Send + Sync + 'static {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    /// Whether [`Self::try_send_with`] writes directly into a device ring buffer.
+    fn supports_send_with(&self) -> bool {
+        false
+    }
+
+    /// Allocates `total` bytes in the device ring, invokes `fill`, and submits the packet.
+    fn try_send_with(
+        &self,
+        _total: usize,
+        _segment: u16,
+        _fill: &mut dyn FnMut(&mut [u8]),
+    ) -> io::Result<usize> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     /// Reads packets into consecutive `stride`-sized slots of `buf`; a length of 0 marks a
     /// packet that did not fit.
     fn poll_recv_batch(
@@ -230,6 +245,13 @@ impl DeviceIo {
     fn try_send_vectored(&self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
         match self {
             Self::Tokio(device) => device.try_send_vectored(bufs),
+        }
+    }
+
+    #[cfg(windows)]
+    fn try_send_with(&self, total: usize, fill: &mut dyn FnMut(&mut [u8])) -> io::Result<usize> {
+        match self {
+            Self::Tokio(device) => device.try_send_with(total, fill),
         }
     }
 

@@ -80,6 +80,11 @@ pub trait Egress {
         true
     }
 
+    /// Whether `send_in_place` fuses full L4 checksumming with copying into the device ring.
+    fn fuses_checksum(&self) -> bool {
+        false
+    }
+
     /// Like `send`, for a frame the device cuts into segments of `segment` payload bytes.
     fn send_segmented(
         &mut self,

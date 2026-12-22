@@ -197,6 +197,13 @@ impl WinTunAdapter {
         }
         Err(io::Error::other("The interface has been disabled"))
     }
+    fn try_send_with(&self, total: usize, fill: &mut dyn FnMut(&mut [u8])) -> io::Result<usize> {
+        let guard = self.session.read().unwrap();
+        if let Some(session) = guard.as_ref() {
+            return session.try_send_with(total, fill);
+        }
+        Err(io::Error::other("The interface has been disabled"))
+    }
     fn try_recv(&self, buf: &mut [u8]) -> io::Result<usize> {
         let guard = self.session.read().unwrap();
         if let Some(session) = guard.as_ref() {
@@ -360,6 +367,30 @@ impl WinTunSession {
                     offset += slice.len();
                 }
             }
+            unsafe { win_tun.WintunSendPacket(handle, bytes_ptr) };
+            Ok(total)
+        }
+    }
+    fn try_send_with(&self, total: usize, fill: &mut dyn FnMut(&mut [u8])) -> io::Result<usize> {
+        if total > u32::MAX as usize {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Buffer too large: {} bytes exceeds maximum size of {} bytes", total, u32::MAX),
+            ));
+        }
+        let win_tun = &self.win_tun;
+        let handle = self.handle;
+        let bytes_ptr = unsafe { win_tun.WintunAllocateSendPacket(handle, total as u32) };
+        if bytes_ptr.is_null() {
+            match unsafe { GetLastError() } {
+                ERROR_HANDLE_EOF => Err(std::io::Error::from(io::ErrorKind::WriteZero)),
+                ERROR_BUFFER_OVERFLOW => Err(std::io::Error::from(io::ErrorKind::WouldBlock)),
+                ERROR_INVALID_DATA => Err(std::io::Error::from(io::ErrorKind::InvalidData)),
+                e => Err(io::Error::from_raw_os_error(e as i32)),
+            }
+        } else {
+            let dst = unsafe { std::slice::from_raw_parts_mut(bytes_ptr, total) };
+            fill(dst);
             unsafe { win_tun.WintunSendPacket(handle, bytes_ptr) };
             Ok(total)
         }
@@ -652,6 +683,14 @@ impl TunDevice {
     #[inline]
     pub fn try_send_vectored(&self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
         self.win_tun_adapter.try_send_vectored(bufs)
+    }
+    #[inline]
+    pub fn try_send_with(
+        &self,
+        total: usize,
+        fill: &mut dyn FnMut(&mut [u8]),
+    ) -> io::Result<usize> {
+        self.win_tun_adapter.try_send_with(total, fill)
     }
     #[inline]
     pub fn try_recv(&self, buf: &mut [u8]) -> io::Result<usize> {

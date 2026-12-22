@@ -391,6 +391,15 @@ impl AsyncDevice {
     pub fn try_send_vectored(&self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
         self.inner.try_send_vectored(bufs)
     }
+    /// Allocates `total` bytes directly in the Wintun ring, invokes `fill`, and submits it.
+    #[inline]
+    pub fn try_send_with(
+        &self,
+        total: usize,
+        fill: &mut dyn FnMut(&mut [u8]),
+    ) -> io::Result<usize> {
+        self.inner.try_send_with(total, fill)
+    }
 }
 
 struct ExitSignalGuard {

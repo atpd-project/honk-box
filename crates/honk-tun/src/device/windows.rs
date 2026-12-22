@@ -30,6 +30,22 @@ impl Device for TunDevice {
         self.inner.try_send_vectored(parts)
     }
 
+    fn supports_send_with(&self) -> bool {
+        true
+    }
+
+    fn try_send_with(
+        &self,
+        total: usize,
+        segment: u16,
+        fill: &mut dyn FnMut(&mut [u8]),
+    ) -> io::Result<usize> {
+        if segment != 0 {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.inner.try_send_with(total, fill)
+    }
+
     fn poll_recv_batch(
         &self,
         cx: &mut Context<'_>,

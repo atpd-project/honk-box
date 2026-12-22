@@ -123,6 +123,11 @@ impl Tcb {
         let mut head = [0u8; MAX_HEAD];
         let mut slices = [IoSlice::new(&[]); PAYLOAD_SLICES];
         let mut encoded = false;
+        let direct_checksum = if egress.fuses_checksum() {
+            L4Checksum::Pseudo
+        } else {
+            checksum
+        };
         let direct = if payload > 0
             && egress.can_send_in_place()
             && (checksum == L4Checksum::Pseudo || segment.is_none())
@@ -132,7 +137,7 @@ impl Tcb {
                 &mut head,
                 &header,
                 &options,
-                checksum,
+                direct_checksum,
                 payload,
                 payload_slices,
             ) {
