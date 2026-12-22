@@ -5,7 +5,7 @@
 1. **Embedded HTTP endpoint (`POST /mcp`)** — built directly into `honk-core` (`honk-native-api`), dispatching in-process with zero extra hops.
 2. **Stdio bridge (`honk-mcp`)** — standalone CLI binary that speaks MCP over stdio and proxies calls to one or more remote `honk-core` Native API endpoints over LAN or Tailscale.
 
-Both modes share the same canonical tool list (`honk_adapter::SHARED_MCP_TOOLS`, **44 tools**) and the same fail-closed read-only allowlist (`honk_adapter::is_read_only_mcp_tool`). Automated unit tests in both crates assert zero drift against that shared list.
+Both modes share the same canonical tool list (`honk_adapter::SHARED_MCP_TOOLS`, **45 tools**) and the same fail-closed read-only allowlist (`honk_adapter::is_read_only_mcp_tool`). Automated unit tests in both crates assert zero drift against that shared list and validate each tool's description and `inputSchema`.
 
 ## Embedded vs. Stdio
 
@@ -13,7 +13,7 @@ Both modes share the same canonical tool list (`honk_adapter::SHARED_MCP_TOOLS`,
 | --- | --- | --- |
 | Transport | Streamable HTTP (`POST /mcp`) | JSON-RPC over stdin/stdout |
 | Target devices | Local `honk-core` instance | One or more remote profiles in `config.toml` |
-| Shared tools | All 44 tools in `SHARED_MCP_TOOLS` | All 44 tools in `SHARED_MCP_TOOLS` (with optional `device` parameter) |
+| Shared tools | All 45 tools in `SHARED_MCP_TOOLS` | All 45 tools in `SHARED_MCP_TOOLS` (with optional `device` parameter) |
 | Extra tools | None | `list_devices` (lists configured device names and URLs without secrets) |
 | Read-only gate | `services[type="mcp"].read_only: true` | `--read-only` CLI flag |
 | `watch_events` transport | In-process subscription on `observation.events` | Bounded chunked SSE over `GET /api/v1/events` |
@@ -73,13 +73,13 @@ Enable the `mcp` service alongside Native API in `honk`'s JSON config:
 
 Point an HTTP-capable MCP client at `http://<host>:9080/mcp` with header `Authorization: Bearer <your-bearer-token>`.
 
-## Tool Overview (44 Shared Tools + 1 Stdio-Only)
+## Tool Overview (45 Shared Tools + 1 Stdio-Only)
 
-### Read-Only Diagnostic Tools (27 shared + `list_devices`)
+### Read-Only Diagnostic Tools (28 shared + `list_devices`)
 
-- **Health & self-check**: `get_status`, `run_diagnostics` (one-shot `pass`/`warn`/`fail` check across runtime, datapath, groups, nodes, rules, DNS rules, Tailscale, and optional `probe_domain`), `get_datapath_diagnostics`, `get_memory`, `get_outbounds`, `get_tailscale_status`.
+- **Health & self-check**: `get_status`, `run_diagnostics` (one-shot `pass`/`warn`/`fail` check across runtime, datapath, groups, nodes, rules, rule sets, DNS rules, Tailscale, and optional `probe_domain`; warns when rules or DNS rules are empty), `get_datapath_diagnostics`, `get_memory`, `get_outbounds`, `get_tailscale_status`.
 - **Events & logs**: `watch_events` (bounded long-poll; `timeout_secs` 1–30 default 5, `max_events` 1–100 default 20; never streams indefinitely), `get_logs`, `get_dns_logs`.
-- **Routing & DNS inspection**: `trace_route`, `list_rules`, `list_dns_rules`, `query_dns`, `list_dns_cache`.
+- **Routing & DNS inspection**: `trace_route`, `list_rules`, `list_rule_sets`, `list_dns_rules`, `query_dns`, `list_dns_cache`.
 - **Topology & traffic**: `list_groups`, `get_group`, `list_providers`, `list_nodes`, `get_node`, `list_connections`, `list_flows`, `get_flow`.
 - **Config & operations**: `get_config`, `validate_config`, `list_config_revisions`, `get_runtime_settings`, `get_operation`.
 - **Stdio-only**: `list_devices`.

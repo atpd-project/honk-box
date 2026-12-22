@@ -131,6 +131,7 @@ pub const SHARED_MCP_TOOLS: &[&str] = &[
     "list_nodes",
     "get_node",
     "list_rules",
+    "list_rule_sets",
     "list_dns_rules",
     "query_dns",
     "list_dns_cache",
@@ -223,6 +224,7 @@ pub fn is_read_only_mcp_tool(name: &str) -> bool {
             | "list_nodes"
             | "get_node"
             | "list_rules"
+            | "list_rule_sets"
             | "list_dns_rules"
             | "query_dns"
             | "list_dns_cache"

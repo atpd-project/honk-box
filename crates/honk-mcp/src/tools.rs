@@ -390,6 +390,12 @@ pub const TOOLS: &[ToolSpec] = &[
         schema: empty_device_schema,
     },
     ToolSpec {
+        name: "list_rule_sets",
+        description: "List configured rule sets and their status.",
+        mutating: false,
+        schema: empty_device_schema,
+    },
+    ToolSpec {
         name: "list_dns_rules",
         description: "List active DNS routing rules.",
         mutating: false,
@@ -989,6 +995,7 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
                 .await
         }
         "list_rules" => client.get_json("/api/v1/rules").await,
+        "list_rule_sets" => client.get_json("/api/v1/rule-sets").await,
         "list_dns_rules" => client.get_json("/api/v1/dns/rules").await,
         "query_dns" => {
             let domain = required_str(args, "domain")?;
@@ -1156,15 +1163,25 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
             match client.get_json("/api/v1/rules").await {
                 Ok(v) => {
                     let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    record("rules", "pass", format!("count={count}"));
+                    let status_str = if count > 0 { "pass" } else { "warn" };
+                    record("rules", status_str, format!("count={count}"));
                 }
                 Err(e) => record("rules", "fail", e.to_string()),
+            }
+
+            match client.get_json("/api/v1/rule-sets").await {
+                Ok(v) => {
+                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
+                    record("rule_sets", "pass", format!("count={count}"));
+                }
+                Err(e) => record("rule_sets", "warn", e.to_string()),
             }
 
             match client.get_json("/api/v1/dns/rules").await {
                 Ok(v) => {
                     let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    record("dns_rules", "pass", format!("count={count}"));
+                    let status_str = if count > 0 { "pass" } else { "warn" };
+                    record("dns_rules", status_str, format!("count={count}"));
                 }
                 Err(e) => record("dns_rules", "fail", e.to_string()),
             }
@@ -1356,6 +1373,46 @@ mod tests {
                 "tool '{}' mutating flag drifted from honk_adapter::is_read_only_mcp_tool",
                 spec.name
             );
+        }
+    }
+
+    #[test]
+    fn stdio_tool_schemas_are_well_formed() {
+        for spec in TOOLS {
+            assert!(
+                !spec.description.trim().is_empty(),
+                "tool '{}' has empty description",
+                spec.name
+            );
+            let schema = (spec.schema)();
+            assert_eq!(
+                schema.get("type").and_then(Value::as_str),
+                Some("object"),
+                "tool '{}' inputSchema must be an object",
+                spec.name
+            );
+            if let Some(required) = schema.get("required").and_then(Value::as_array) {
+                let props = schema
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "tool '{}' declares required fields without properties",
+                            spec.name
+                        )
+                    });
+                for field in required {
+                    let key = field.as_str().unwrap_or_else(|| {
+                        panic!("tool '{}' has non-string required field", spec.name)
+                    });
+                    assert!(
+                        props.contains_key(key),
+                        "tool '{}' required field '{}' missing from properties",
+                        spec.name,
+                        key
+                    );
+                }
+            }
         }
     }
 }

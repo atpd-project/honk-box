@@ -319,6 +319,11 @@ const TOOLS: &[ToolSpec] = &[
         schema: empty_schema,
     },
     ToolSpec {
+        name: "list_rule_sets",
+        description: "List configured rule sets and their status.",
+        schema: empty_schema,
+    },
+    ToolSpec {
         name: "list_dns_rules",
         description: "List active DNS routing rules.",
         schema: empty_schema,
@@ -497,5 +502,45 @@ mod tests {
             actual, expected,
             "embedded MCP tools drifted from honk_adapter::SHARED_MCP_TOOLS"
         );
+    }
+
+    #[test]
+    fn embedded_tool_schemas_are_well_formed() {
+        for spec in TOOLS {
+            assert!(
+                !spec.description.trim().is_empty(),
+                "tool '{}' has empty description",
+                spec.name
+            );
+            let schema = (spec.schema)();
+            assert_eq!(
+                schema.get("type").and_then(Value::as_str),
+                Some("object"),
+                "tool '{}' inputSchema must be an object",
+                spec.name
+            );
+            if let Some(required) = schema.get("required").and_then(Value::as_array) {
+                let props = schema
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "tool '{}' declares required fields without properties",
+                            spec.name
+                        )
+                    });
+                for field in required {
+                    let key = field.as_str().unwrap_or_else(|| {
+                        panic!("tool '{}' has non-string required field", spec.name)
+                    });
+                    assert!(
+                        props.contains_key(key),
+                        "tool '{}' required field '{}' missing from properties",
+                        spec.name,
+                        key
+                    );
+                }
+            }
+        }
     }
 }

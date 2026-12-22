@@ -5,7 +5,7 @@
 1. **内置 HTTP 端点（`POST /mcp`）**：内置于 `honk-core`（`honk-native-api`），进程内直接分发，无额外网络跳转。
 2. **Stdio 桥接器（`honk-mcp`）**：独立命令行二进制，通过 stdio 对接 MCP 客户端，并经由局域网或 Tailscale 代理至一个或多个远端 `honk-core` Native API。
 
-两种模式共享同一份权威工具清单（`honk_adapter::SHARED_MCP_TOOLS`，共 **44 个工具**）和同一套 fail-closed 只读白名单（`honk_adapter::is_read_only_mcp_tool`）。两个 crate 内均包含单元测试，确保工具集零漂移。
+两种模式共享同一份权威工具清单（`honk_adapter::SHARED_MCP_TOOLS`，共 **45 个工具**）和同一套 fail-closed 只读白名单（`honk_adapter::is_read_only_mcp_tool`）。两个 crate 内均包含单元测试，确保工具集零漂移并校验各工具的 `description` 与 `inputSchema`。
 
 ## 内置与 Stdio 差异
 
@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | 传输方式 | Streamable HTTP（`POST /mcp`） | stdin/stdout JSON-RPC |
 | 目标设备 | 当前 `honk-core` 进程 | `config.toml` 中配置的一个或多个设备 |
-| 共享工具 | `SHARED_MCP_TOOLS` 全部 44 个 | `SHARED_MCP_TOOLS` 全部 44 个（附加可选 `device` 参数） |
+| 共享工具 | `SHARED_MCP_TOOLS` 全部 45 个 | `SHARED_MCP_TOOLS` 全部 45 个（附加可选 `device` 参数） |
 | 独有工具 | 无 | `list_devices`（列出设备名与 URL，不返回密钥） |
 | 只读门禁 | `services[type="mcp"].read_only: true` | `--read-only` 启动参数 |
 | `watch_events` 实现 | 进程内订阅 `observation.events` | 基于 `GET /api/v1/events` 的有界分块 SSE |
@@ -73,13 +73,13 @@
 
 支持 HTTP MCP 的客户端可直接连接 `http://<host>:9080/mcp`，并携带请求头 `Authorization: Bearer <your-bearer-token>`。
 
-## 工具总览（44 个共享 + 1 个 stdio 独有）
+## 工具总览（45 个共享 + 1 个 stdio 独有）
 
-### 只读诊断工具（27 个共享 + `list_devices`）
+### 只读诊断工具（28 个共享 + `list_devices`）
 
-- **健康与自检**：`get_status`、`run_diagnostics`（一次性 `pass`/`warn`/`fail` 自检，覆盖 runtime、datapath、groups、nodes、rules、dns_rules、tailscale 及可选 `probe_domain`）、`get_datapath_diagnostics`、`get_memory`、`get_outbounds`、`get_tailscale_status`。
+- **健康与自检**：`get_status`、`run_diagnostics`（一次性 `pass`/`warn`/`fail` 自检，覆盖 runtime、datapath、groups、nodes、rules、rule_sets、dns_rules、tailscale 及可选 `probe_domain`；`rules` 或 `dns_rules` 为 0 时标记 `warn`）、`get_datapath_diagnostics`、`get_memory`、`get_outbounds`、`get_tailscale_status`。
 - **事件与日志**：`watch_events`（有界长轮询，`timeout_secs` 1–30 默认 5，`max_events` 1–100 默认 20，绝不无限流式挂起）、`get_logs`、`get_dns_logs`。
-- **路由与 DNS 解释**：`trace_route`、`list_rules`、`list_dns_rules`、`query_dns`、`list_dns_cache`。
+- **路由与 DNS 解释**：`trace_route`、`list_rules`、`list_rule_sets`、`list_dns_rules`、`query_dns`、`list_dns_cache`。
 - **拓扑与流量**：`list_groups`、`get_group`、`list_providers`、`list_nodes`、`get_node`、`list_connections`、`list_flows`、`get_flow`。
 - **配置与异步操作**：`get_config`、`validate_config`、`list_config_revisions`、`get_runtime_settings`、`get_operation`。
 - **stdio 独有**：`list_devices`。

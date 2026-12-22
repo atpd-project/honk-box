@@ -560,6 +560,9 @@ pub(super) async fn dispatch_tool(
             .await
         }
         "list_rules" => call_internal(state, req_id, Method::GET, "/api/v1/rules", None).await,
+        "list_rule_sets" => {
+            call_internal(state, req_id, Method::GET, "/api/v1/rule-sets", None).await
+        }
         "list_dns_rules" => {
             call_internal(state, req_id, Method::GET, "/api/v1/dns/rules", None).await
         }
@@ -787,15 +790,25 @@ pub(super) async fn dispatch_tool(
             match call_internal(state, req_id, Method::GET, "/api/v1/rules", None).await {
                 Ok(v) => {
                     let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    record("rules", "pass", format!("count={count}"));
+                    let status_str = if count > 0 { "pass" } else { "warn" };
+                    record("rules", status_str, format!("count={count}"));
                 }
                 Err(e) => record("rules", "fail", e),
+            }
+
+            match call_internal(state, req_id, Method::GET, "/api/v1/rule-sets", None).await {
+                Ok(v) => {
+                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
+                    record("rule_sets", "pass", format!("count={count}"));
+                }
+                Err(e) => record("rule_sets", "warn", e),
             }
 
             match call_internal(state, req_id, Method::GET, "/api/v1/dns/rules", None).await {
                 Ok(v) => {
                     let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    record("dns_rules", "pass", format!("count={count}"));
+                    let status_str = if count > 0 { "pass" } else { "warn" };
+                    record("dns_rules", status_str, format!("count={count}"));
                 }
                 Err(e) => record("dns_rules", "fail", e),
             }
