@@ -5,6 +5,7 @@
 
 | Date | Run | Commit | Honk | Competitors | Runner / Kernel | Valid |
 |---|---|---|---|---|---|---|
+| 2026-12-22 | `windows-50979398969` | `656a90d3` | - | - | - | no (missing report.json) |
 | 2026-12-22 | [`windows-50978531870`](../runs/windows-50978531870/summary.md) | `656a90d3` | 23.22 MiB | sing-box: `sing-box version 1.15.0-beta.2-reF1nd` | windows | yes |
 | 2026-12-22 | [`windows-50975817901`](../runs/windows-50975817901/summary.md) | `656a90d3` | 23.22 MiB | sing-box: `sing-box version 1.15.0-beta.2-reF1nd` | windows | yes |
 | 2026-12-22 | [`windows-50970967597`](../runs/windows-50970967597/summary.md) | `656a90d3` | 23.22 MiB | sing-box: `sing-box version 1.15.0-beta.2-reF1nd` | windows | yes |
@@ -185,4 +186,3 @@
 | 2026-12-22 | [`windows-49166873771`](../runs/windows-49166873771/summary.md) | `656a90d3` | 13.46 MiB | sing-box: `sing-box version 1.14.9` | windows | yes |
 | 2026-12-22 | [`windows-49165001541`](../runs/windows-49165001541/summary.md) | `656a90d3` | 13.45 MiB | sing-box: `sing-box version 1.14.9` | windows | yes |
 | 2026-12-22 | [`windows-49161978875`](../runs/windows-49161978875/summary.md) | `656a90d3` | 13.44 MiB | sing-box: `sing-box version 1.14.9` | windows | yes |
-| - | `windows-50979398969` | `-` | - | - | - | no (missing report.json) |

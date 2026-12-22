@@ -1,4 +1,5 @@
 # Benchmark Reviews Archive
 
+- [BASELINE-2026-12-22.md](BASELINE-2026-12-22.md) — Golden baseline promoted to `50978531870` (`656a90d3f`), replacing `50726021612` (`v0.1.0-beta.20`).
 - [`REVIEW-2026-12-17.md`](REVIEW-2026-12-17.md) — 2026-12-17 data review and `bench` branch governance recommendations (Issue #37).
 - [INVALID-SERVER-RUNS-2026-12-19.md](INVALID-SERVER-RUNS-2026-12-19.md) — `server-50283532488` / `server-50317919933` invalidated (`par4_cores_server == 0.0`, fixed in `269db01c` / `6c245bb6`).

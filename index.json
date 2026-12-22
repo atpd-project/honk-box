@@ -11,6 +11,21 @@
   "runs": [
     {
       "suite": "windows",
+      "run_id": "windows-50979398969",
+      "path": "runs/windows-50979398969",
+      "date": "2026-12-22",
+      "commit": "656a90d3",
+      "honk_version": "",
+      "competitors": {},
+      "runner": "",
+      "kernel": "",
+      "valid": false,
+      "note": "missing report.json",
+      "summary_path": "",
+      "report_path": ""
+    },
+    {
+      "suite": "windows",
       "run_id": "windows-50978531870",
       "path": "runs/windows-50978531870",
       "date": "2026-12-22",
@@ -7735,21 +7750,6 @@
       "note": "",
       "summary_path": "runs/tb324zc-sm8850-20261211-opt/summary.md",
       "report_path": "runs/tb324zc-sm8850-20261211-opt/measurements.json"
-    },
-    {
-      "suite": "windows",
-      "run_id": "windows-50979398969",
-      "path": "runs/windows-50979398969",
-      "date": "",
-      "commit": "",
-      "honk_version": "",
-      "competitors": {},
-      "runner": "",
-      "kernel": "",
-      "valid": false,
-      "note": "missing report.json",
-      "summary_path": "",
-      "report_path": ""
     }
   ]
 }
