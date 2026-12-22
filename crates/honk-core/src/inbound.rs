@@ -375,7 +375,7 @@ mod tests {
     /// UDP accepted by a server inbound leaves through every hop of its outbound.
     #[tokio::test]
     async fn inbound_udp_crosses_every_hop_of_its_outbound() {
-        for case in ["detour", "chain", "group exit"] {
+        for case in ["detour", "chain", "group exit", "TCP-only first member"] {
             let dns = UdpSocket::bind("127.0.0.1:0").await.unwrap();
             let target = dns.local_addr().unwrap();
             let server = tokio::spawn(async move {
@@ -397,7 +397,7 @@ mod tests {
             let mut land =
                 Node::from_share_link(&format!("trojan://{PASSWORD}@{exit_addr}#land")).unwrap();
             land.tls_mut().unwrap().enabled = false;
-            if case == "detour" {
+            if matches!(case, "detour" | "TCP-only first member") {
                 land.dialer.detour = Some("front".into());
             }
             land.id = land.derive_id();
@@ -405,16 +405,26 @@ mod tests {
             if case == "chain" {
                 nodes.push(Node::chain_from_nodes("via", &[&nodes[0], &nodes[1]]).unwrap());
             }
+            if case == "TCP-only first member" {
+                // SOCKS5 frames no UDP over another hop's stream.
+                let mut mute =
+                    Node::from_share_link(&format!("socks5://{exit_addr}#mute")).unwrap();
+                mute.dialer.detour = Some("front".into());
+                mute.id = mute.derive_id();
+                nodes.push(mute);
+            }
             honk_config::node::bind_node_collection(&mut nodes).unwrap();
-            let (member, group_exit) = match case {
-                "detour" => (nodes[1].id, None),
-                "chain" => (nodes[2].id, None),
-                _ => (nodes[0].id, Some("land".into())),
+            let (members, group_exit) = match case {
+                "detour" => (vec![nodes[1].id], None),
+                "chain" => (vec![nodes[2].id], None),
+                "group exit" => (vec![nodes[0].id], Some("land".into())),
+                _ => (vec![nodes[2].id, nodes[1].id], None),
             };
             let mut config = Config::default();
             config.push_group(Group {
                 name: "proxy".into(),
-                nodes: vec![member],
+                policy: honk_config::group::GroupPolicy::Fallback,
+                nodes: members,
                 exit: group_exit,
                 ..Default::default()
             });
