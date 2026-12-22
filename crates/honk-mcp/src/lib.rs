@@ -125,13 +125,14 @@ pub async fn handle_line(cfg: &McpConfig, line: &str) -> Option<Value> {
                 Ok(result) => {
                     let text = serde_json::to_string_pretty(&result)
                         .unwrap_or_else(|_| result.to_string());
-                    json_rpc_result(
-                        id,
-                        json!({
-                            "content": [{ "type": "text", "text": text }],
-                            "isError": false,
-                        }),
-                    )
+                    let mut payload = json!({
+                        "content": [{ "type": "text", "text": text }],
+                        "isError": false,
+                    });
+                    if result.is_object() {
+                        payload["structuredContent"] = result;
+                    }
+                    json_rpc_result(id, payload)
                 }
                 Err(err) => json_rpc_result(
                     id,
