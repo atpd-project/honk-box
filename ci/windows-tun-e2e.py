@@ -137,7 +137,8 @@ def _adapter_state(adapter_name: str) -> str | None:
         proc = subprocess.run(
             ["netsh", "interface", "show", "interface"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
         )
     except subprocess.TimeoutExpired:
@@ -180,7 +181,8 @@ def query_peak_working_set_mib(pid: int) -> float | None:
                 f"if ($p) {{ [Math]::Round($p.PeakWorkingSet64 / 1MB, 2) }}",
             ],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
         )
         val = proc.stdout.strip()
@@ -193,7 +195,8 @@ def verify_icmp_echo(target_ip: str) -> None:
     proc = subprocess.run(
         ["ping", "-n", "2", "-w", "2000", target_ip],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=15,
     )
     if proc.returncode != 0:
