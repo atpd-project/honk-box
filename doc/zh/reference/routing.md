@@ -165,6 +165,10 @@ eBPF 数据路径和用户态判断的是同一个模式：通过 Clash API 切�
 
 `Config::validate` 拒绝裸节点名作出站目标。先把节点加入组，例如用 `"filters": ["name('node')"]` 建一个组，再引用组名。组与节点也不允许同名。每份配置最多可定义 250 个顶层用户组；更高的路由序号由 ABI 保留。
 
+`outbounds[]` 中的 `direct` 或 `block` 条目可以使用自己的 tag，例如 `{ "type": "block", "tag": "REJECT" }`。规则、`route.final` 与 DNS 服务器的 `detour` 可用该 tag 引用对应的内置出站。组成员列表暂不解析该 tag，请直接写 `direct` 或 `block`。
+
+用户态路由器（Windows、`tun` 与服务端入站）还接受节点名或 endpoint 名。引用未定义的出站时，honk 记录一条警告并阻断其流量；端口 53 除外，它走直连，使操作系统仍能解析定义该出站的服务器。规则无法编译（例如规则集文件缺失）时启动失败；重载遇到这种规则会被拒绝，当前配置保持不变。
+
 ### must
 
 规则设置 `"must": true` 时，命中的结果会立即结束规则搜索，并跳过嗅探与后续的域名重路由，语义同 `no_sniff`。选中的 direct、block 或 group 动作照常执行，`must` 并不等于整体绕过 honk。Clash 的 `Global` 和 `Direct` 模式都无法覆盖 must 结果或 `block`。`"must": true` 也不是历史上那个先设置 must、再继续扫描的内部 `MustRules` opcode。

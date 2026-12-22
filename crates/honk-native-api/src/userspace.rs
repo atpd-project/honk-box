@@ -194,7 +194,7 @@ fn runtime_status_json(u: &UserspaceRouter) -> Value {
         "version": honk_core::VERSION,
         "platform": std::env::consts::OS,
         "mode": mode,
-        "dns_enabled": u.dns_resolver().is_some(),
+        "dns_enabled": u.config().dns.has_upstreams(),
         "groups": u.group_names().len(),
         "nodes": u.nodes().len(),
         "active_connections": tracker.snapshot().len(),

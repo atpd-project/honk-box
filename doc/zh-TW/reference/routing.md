@@ -165,6 +165,10 @@ eBPF 資料路徑和使用者空間判斷的是同一個模式：透過 Clash AP
 
 `Config::validate` 拒絕裸節點名作出站目標。先把節點加入群組，例如用 `"filters": ["name('node')"]` 建一個群組，再引用群組名。群組與節點也不允許同名。每份設定最多可定義 250 個頂層使用者群組；更高的路由序號由 ABI 保留。
 
+`outbounds[]` 中的 `direct` 或 `block` 項目可以使用自己的 tag，例如 `{ "type": "block", "tag": "REJECT" }`。規則、`route.final` 與 DNS 伺服器的 `detour` 可用該 tag 引用對應的內建出站。群組成員清單暫不解析該 tag，請直接寫 `direct` 或 `block`。
+
+使用者態路由器（Windows、`tun` 與伺服端入站）還接受節點名或 endpoint 名。引用未定義的出站時，honk 記錄一則警告並阻斷其流量；連接埠 53 除外，它走直連，使作業系統仍能解析定義該出站的伺服器。規則無法編譯（例如規則集檔案缺失）時啟動失敗；重新載入遇到這種規則會被拒絕，目前設定保持不變。
+
 ### must
 
 規則設定 `"must": true` 時，命中的結果會立即結束規則搜尋，並跳過嗅探與後續的網域重路由，語義同 `no_sniff`。選中的 direct、block 或 group 動作照常執行，`must` 並不等於整體繞過 honk。Clash 的 `Global` 和 `Direct` 模式都無法覆蓋 must 結果或 `block`。`"must": true` 也不是歷史上那個先設定 must、再繼續掃描的內部 `MustRules` opcode。
