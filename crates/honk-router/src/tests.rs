@@ -970,7 +970,7 @@ fn domain_matcher_matches_literal_and_glob_domains_without_regex_for_literals() 
     let (key, matcher) = DomainMatcher::new(&domains, &[], &[], &[]).unwrap();
     assert!(matcher.matches("exact.example.com"));
     assert!(!matcher.matches("sub.exact.example.com"));
-    assert!(!matcher.matches("EXACT.example.com"));
+    assert!(matcher.matches("EXACT.example.com"));
     assert!(matcher.matches("a.glob.example"));
     assert!(matcher.matches("host1.local"));
     assert!(!matcher.matches("host12.local"));
