@@ -279,9 +279,14 @@ impl Outbounds<'_> {
                 .any(|group| group.name == outbound)
                 .then(|| outbound.clone());
             if group.is_some() {
+                let (network, probe_domain) = if protocol == "udp" {
+                    (SelectionNetwork::Udp, ProbeDomain::DataUdp)
+                } else {
+                    (SelectionNetwork::Tcp, ProbeDomain::Tcp)
+                };
                 let context = ScoreSelectionContext {
-                    network: SelectionNetwork::Tcp,
-                    probe_domain: ProbeDomain::Tcp,
+                    network,
+                    probe_domain,
                     target_family: score_ipver,
                     health_family: score_ipver.unwrap_or(target_ipver),
                     target: Some(if domain.is_some() {
