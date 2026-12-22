@@ -201,8 +201,8 @@ fn single_domain_cases() -> Vec<ParsedCase> {
             &[
                 ("alias.test", true),
                 ("a.alias.test", true),
-                ("notalias.test", true),
-                ("ALIAS.TEST", false),
+                ("notalias.test", false),
+                ("ALIAS.TEST", true),
             ][..],
         ),
         (
@@ -211,7 +211,7 @@ fn single_domain_cases() -> Vec<ParsedCase> {
             &[
                 ("alias.test", true),
                 ("a.alias.test", true),
-                ("notalias.test", true),
+                ("notalias.test", false),
                 ("other.test", false),
             ],
         ),
