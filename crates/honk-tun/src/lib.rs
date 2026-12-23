@@ -29,8 +29,8 @@ pub use runner::{
     DeviceSource, Finished, SelfExclusion, StartError, StartStep, Starting, TunDeps, TunRunner,
 };
 pub use stack::{
-    Congestion, DnsConfig, FlowSink, HandlerSink, IpStack, NetStack, StackOptions, StackStats,
-    StatsSnapshot, Verdict,
+    Congestion, DnsConfig, FlowSink, IpStack, NetStack, StackOptions, StackStats, StatsSnapshot,
+    Verdict,
 };
 
 /// Releases cached TCP chunk buffers held by all live TUN stacks back to the allocator.
