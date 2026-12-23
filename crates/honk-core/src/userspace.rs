@@ -434,6 +434,17 @@ impl UserspaceRouter {
         self.state().rule_summaries.clone()
     }
 
+    /// Rules with a domain condition. A TUN flow carries only addresses, so
+    /// that condition is always a miss for it, before negation.
+    pub fn domain_rule_count(&self) -> usize {
+        self.state()
+            .router
+            .compiled_routes()
+            .iter()
+            .filter(|route| route.has_domain_conditions())
+            .count()
+    }
+
     async fn resolve_domain_addrs(
         state: &UserspaceState,
         host: &str,
@@ -1307,6 +1318,27 @@ mod tests {
             // A probe of a built-in would fail and take it out of the group.
             assert_eq!(router.alive_set().registered_nodes().len(), 1);
         }
+    }
+
+    #[test]
+    fn domain_rules_are_counted_for_the_tun_warning() {
+        let router = json_router(serde_json::json!({
+            "route": {
+                "rule_set": [
+                    { "tag": "names", "type": "inline", "rules": [{ "domain_suffix": ["a.example"] }] },
+                    { "tag": "nets", "type": "inline", "rules": [{ "ip_cidr": ["192.0.2.0/24"] }] }
+                ],
+                "rules": [
+                    { "domain_suffix": ["b.example"], "outbound": "block" },
+                    { "domain": ["c.example"], "invert": true, "port": [443], "outbound": "block" },
+                    { "rule_set": ["names"], "outbound": "block" },
+                    { "rule_set": ["nets"], "outbound": "block" },
+                    { "port": [80], "outbound": "block" }
+                ]
+            }
+        }))
+        .unwrap();
+        assert_eq!(router.domain_rule_count(), 3);
     }
 
     #[test]
