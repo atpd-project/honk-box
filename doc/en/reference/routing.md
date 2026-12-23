@@ -128,7 +128,7 @@ Without runtime BTF offsets or verifier-safe kernel argv access, the cgroup hook
 }
 ```
 
-The eBPF datapath and userspace evaluate the same mode: a mode switch through the Clash API applies to new flows at once without republishing rules. An established flow keeps its decision. The built-in `Global` and `Direct` overrides still apply after rule evaluation, so a rule with `"clash_mode": ["Direct"], "outbound": "proxy"` is still sent direct, unlike in sing-box; custom modes have no override.
+The eBPF datapath and userspace evaluate the same mode: a mode switch through the Clash API applies to new flows at once without republishing rules. An established flow keeps its decision. The built-in `Global` and `Direct` overrides still apply after rule evaluation, with one exception: a rule that lists `Direct` in `clash_mode`, is not inverted and names a group, such as `"clash_mode": ["Direct"], "outbound": "proxy"`, keeps its group. Such a rule behaves as if it set [`"must": true`](#must) in every mode it lists, so port-53 traffic it matches bypasses honk's DNS and its connections are not sniffed. Add a negated port-53 condition to keep DNS in honk. Rules to `direct` or `block` are unaffected, and custom modes have no override.
 
 ## Rule structure
 
