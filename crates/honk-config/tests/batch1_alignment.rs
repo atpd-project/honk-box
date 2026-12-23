@@ -1,0 +1,193 @@
+use honk_config::Config;
+use honk_config::types::{parse_duration_ms, parse_duration_secs};
+
+#[test]
+fn route_final_omitted_defaults_to_first_outbound_with_warning() {
+    let mut diagnostics = Vec::new();
+    let cfg = Config::check_sing_box_strict_with_diagnostics(
+        r#"{
+            "outbounds": [
+                { "type": "selector", "tag": "proxy", "outbounds": ["node-a"] },
+                { "type": "socks", "tag": "node-a", "server": "127.0.0.1", "server_port": 1080 },
+                { "type": "direct", "tag": "direct" }
+            ],
+            "route": {}
+        }"#,
+        &mut diagnostics,
+    )
+    .expect("valid config with omitted route.final");
+    assert_eq!(cfg.routing.default_outbound, "proxy");
+    assert!(
+        diagnostics.iter().any(|d| d.code == "implicit-route-final"),
+        "omitted route.final with non-direct first outbound must emit implicit-route-final warning"
+    );
+}
+
+#[test]
+fn services_accept_hyphenated_names_and_reject_removed_or_unknown() {
+    let ok = Config::from_json_str(
+        r#"{
+            "services": [
+                { "type": "oom-killer", "tag": "oom" },
+                { "type": "ssm-api", "tag": "ssm", "listen": "127.0.0.1:9100" }
+            ]
+        }"#,
+    );
+    assert!(
+        ok.is_ok(),
+        "hyphenated ssm-api and oom-killer must be accepted: {ok:?}"
+    );
+
+    let removed = Config::from_json_str(r#"{"services":[{"type":"ccm","tag":"c"}]}"#);
+    assert!(
+        removed.is_err(),
+        "removed service type ccm must be rejected"
+    );
+
+    let unknown = Config::from_json_str(r#"{"services":[{"type":"bogus-svc","tag":"x"}]}"#);
+    assert!(unknown.is_err(), "unknown service type must be rejected");
+}
+
+#[test]
+fn certificate_and_enabled_ntp_fail_closed() {
+    assert!(
+        Config::from_json_str(r#"{"certificate":{"store":"none"}}"#).is_err(),
+        "non-empty certificate section must fail closed"
+    );
+    assert!(
+        Config::from_json_str(r#"{"ntp":{"enabled":true,"server":"time.apple.com"}}"#).is_err(),
+        "enabled ntp section must fail closed"
+    );
+    assert!(
+        Config::from_json_str(r#"{"ntp":{"enabled":false}}"#).is_ok(),
+        "disabled ntp section may be accepted"
+    );
+}
+
+#[test]
+fn compound_durations_match_go_sing_box_syntax() {
+    assert_eq!(parse_duration_secs("1m30s"), Some(90));
+    assert_eq!(parse_duration_secs("1.5s"), Some(2));
+    assert_eq!(parse_duration_secs("1d"), Some(86_400));
+    assert_eq!(parse_duration_secs("100us"), Some(1));
+    assert_eq!(parse_duration_ms("1.5s"), Some(1500));
+    assert_eq!(parse_duration_ms("100us"), Some(1));
+    assert_eq!(parse_duration_secs("-5s"), None);
+    assert_eq!(parse_duration_secs("abc"), None);
+}
+
+#[test]
+fn invalid_log_level_is_rejected() {
+    assert!(Config::from_json_str(r#"{"log":{"level":"verbose"}}"#).is_err());
+}
+
+#[test]
+fn dns_duplicate_tags_hosts_rcode_and_predefined_are_rejected() {
+    assert!(
+        Config::from_json_str(
+            r#"{
+                "dns": {
+                    "servers": [
+                        { "type": "udp", "tag": "dup", "server": "1.1.1.1" },
+                        { "type": "udp", "tag": "dup", "server": "8.8.8.8" }
+                    ]
+                }
+            }"#
+        )
+        .and_then(|c| c.validate().map(|_| c))
+        .is_err(),
+        "duplicate DNS server tags must be rejected"
+    );
+    assert!(
+        Config::from_json_str(
+            r#"{
+                "dns": {
+                    "servers": [{ "type": "hosts", "tag": "h", "predefined": { "a.test": "1.2.3.4" } }]
+                }
+            }"#
+        )
+        .and_then(|c| c.validate().map(|_| c))
+        .is_err(),
+        "hosts DNS server must fail closed until implemented"
+    );
+    assert!(
+        Config::from_json_str(
+            r#"{
+                "dns": {
+                    "rules": [{ "domain": "ads.test", "action": "predefined" }]
+                }
+            }"#
+        )
+        .is_err(),
+        "DNS rule action 'predefined' must not be silently swallowed as reject"
+    );
+}
+
+#[test]
+fn outbound_hy2_obfs_missing_type_vmess_udp_and_mandatory_tls_disabled() {
+    assert!(
+        Config::from_json_str(
+            r#"{
+                "outbounds": [{
+                    "type": "hysteria2",
+                    "tag": "hy2",
+                    "server": "example.com",
+                    "server_port": 443,
+                    "password": "pw",
+                    "obfs": { "password": "secret" }
+                }]
+            }"#
+        )
+        .is_err(),
+        "hy2 obfs without type must fail closed"
+    );
+
+    assert!(
+        Config::from_json_str(
+            r#"{
+                "outbounds": [{
+                    "type": "anytls",
+                    "tag": "a1",
+                    "server": "example.com",
+                    "server_port": 443,
+                    "password": "pw",
+                    "tls": { "enabled": false }
+                }]
+            }"#
+        )
+        .is_err(),
+        "mandatory-TLS protocol with tls.enabled=false must fail closed"
+    );
+}
+
+#[test]
+fn empty_group_and_dangling_member_fail_closed() {
+    assert!(
+        Config::from_json_str(
+            r#"{
+                "outbounds": [
+                    { "type": "selector", "tag": "empty-g", "outbounds": [] },
+                    { "type": "socks", "tag": "n1", "server": "127.0.0.1", "server_port": 1080 }
+                ],
+                "route": { "final": "direct" }
+            }"#
+        )
+        .is_err(),
+        "empty group with explicit outbounds: [] must be rejected instead of expanding to all nodes"
+    );
+
+    assert!(
+        Config::from_json_str(
+            r#"{
+                "outbounds": [
+                    { "type": "selector", "tag": "bad-g", "outbounds": ["does-not-exist"] }
+                ],
+                "route": { "final": "direct" }
+            }"#
+        )
+        .unwrap()
+        .assemble(honk_config::resolve_group_filters)
+        .is_err(),
+        "group referencing non-existent outbound must be rejected"
+    );
+}

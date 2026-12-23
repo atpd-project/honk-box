@@ -541,6 +541,11 @@ pub mod response {
         make_address_response(raw_query, query, &[], 0)
     }
 
+    /// Build a REFUSED (RCODE=5) response while preserving the exact question bytes.
+    pub fn make_refused_response(raw_query: &[u8], query: &QueryContext) -> Vec<u8> {
+        response_prefix(raw_query, query, 5, 0).0
+    }
+
     pub fn make_address_response(
         raw_query: &[u8],
         query: &QueryContext,
@@ -746,7 +751,7 @@ mod ttl;
 use message::new_asis_socket_with_mark;
 pub use message::{build_dns_query, extract_answer_ips, parse_dns_question};
 pub use response::make_address_response;
-pub use response::{is_filtered_qtype, make_empty_response};
+pub use response::{is_filtered_qtype, make_empty_response, make_refused_response};
 pub use ttl::{
     extract_min_ttl, extract_min_ttl_including_zero, extract_soa_negative_ttl, rewrite_answer_ttls,
     traversal_strings,

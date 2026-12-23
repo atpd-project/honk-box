@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 /// Clash-compatible REST API server configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClashApiConfig {
     /// Listen address for the REST API (e.g. "0.0.0.0:9999").
     /// API is disabled when empty.
@@ -83,9 +84,26 @@ impl Default for ClashApiConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, Eq)]
+struct IgnoredRemovedField;
+
+impl PartialEq for IgnoredRemovedField {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for IgnoredRemovedField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let _ = serde::de::IgnoredAny::deserialize(deserializer)?;
+        Ok(Self)
+    }
+}
+
 /// Persistence of runtime state (mode/selection, delays, DNS cache) in the
 /// state database.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CacheFileConfig {
     /// Unset keeps Selector choices and delay samples; `true` also keeps the
     /// Clash mode, the Clash GLOBAL selection and, with `store_dns`, DNS
@@ -101,6 +119,12 @@ pub struct CacheFileConfig {
     /// RDRC entry timeout duration (`sing-box` `rdrc_timeout`, e.g. `"7d"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rdrc_timeout: Option<String>,
+    /// Legacy removed keys kept for restart-diff compatibility without opening
+    /// `CacheFileConfig` to arbitrary unknown fields.
+    #[serde(default, skip_serializing)]
+    path: IgnoredRemovedField,
+    #[serde(default, skip_serializing)]
+    cache_id: IgnoredRemovedField,
 }
 
 impl CacheFileConfig {

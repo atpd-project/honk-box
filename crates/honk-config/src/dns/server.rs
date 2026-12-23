@@ -266,6 +266,22 @@ impl From<DnsUpstream> for DnsServer {
 }
 
 impl DnsServer {
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Udp(s) | Self::Tcp(s) => &s.tag,
+            Self::Tls(s) | Self::Quic(s) => &s.tag,
+            Self::Https(s) | Self::H3(s) => &s.tag,
+            Self::Tailscale(s) => &s.tag,
+            Self::Local(s) => &s.tag,
+            Self::Resolved(s) => &s.tag,
+            Self::Dhcp(s) => &s.tag,
+            Self::Mdns(s) => &s.tag,
+            Self::Group(s) => &s.tag,
+            Self::Rcode(s) => &s.tag,
+            Self::Hosts(s) => &s.tag,
+        }
+    }
+
     pub fn from_upstream(u: &DnsUpstream) -> Self {
         let tls = u.tls_server_name.as_ref().map(|sni| DnsServerTlsConfig {
             enabled: false,

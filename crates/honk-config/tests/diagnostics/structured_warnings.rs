@@ -123,8 +123,7 @@ fn api_warning_survives_later_structured_node_failure() {
 #[test]
 fn ignored_sing_box_settings_warn_instead_of_dropping_silently() {
     let input = r#"{
-        "ntp": { "enabled": true, "server": "time.apple.com" },
-        "certificate": { "store": "system" },
+        "ntp": { "enabled": false, "server": "time.apple.com" },
         "network_namespaces": [{ "type": "default", "tag": "ns" }],
         "totally_unknown_key": { "nested": true },
         "inbounds": [
@@ -135,7 +134,6 @@ fn ignored_sing_box_settings_warn_instead_of_dropping_silently() {
               "dns_hijack": ["192.0.2.53:53"] },
             { "type": "tun", "tag": "tun-2", "address": ["172.19.1.1/30"] }
         ],
-        "services": [{ "type": "some-future-service", "tag": "svc" }],
         "route": {
             "rules": [
                 { "action": "sniff" },
@@ -159,7 +157,7 @@ fn ignored_sing_box_settings_warn_instead_of_dropping_silently() {
     };
     assert_eq!(
         by_code("ignored-config-section"),
-        ["ntp", "certificate", "network_namespaces"]
+        ["ntp", "network_namespaces"]
     );
     assert_eq!(by_code("unknown-config-field").len(), 1);
     assert_eq!(by_code("ignored-ebpf-inbound-field"), ["inbounds[1].local"]);
@@ -167,7 +165,6 @@ fn ignored_sing_box_settings_warn_instead_of_dropping_silently() {
         by_code("ignored-tun-inbound-field"),
         ["inbounds[2].dns_hijack"]
     );
-    assert_eq!(by_code("unknown-service-type"), ["services[1]"]);
     assert_eq!(
         by_code("ignored-action-only-rule"),
         ["route.rules[1]", "route.rules[2]"]

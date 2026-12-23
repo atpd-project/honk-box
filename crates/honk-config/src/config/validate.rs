@@ -424,6 +424,34 @@ impl Config {
                     "group name must not duplicate a node name",
                 ));
             }
+            if self.subscriptions.is_empty()
+                && let Some(default) = group
+                    .default
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                && group.filter.is_none()
+                && group.exclude_filter.is_none()
+                && group.providers.is_empty()
+                && (!group.outbounds.is_empty()
+                    || !group.groups.is_empty()
+                    || !group.nodes.is_empty())
+            {
+                let in_group = group.outbounds.iter().any(|m| m == default)
+                    || group.groups.iter().any(|g| g == default)
+                    || group
+                        .nodes
+                        .iter()
+                        .any(|id| self.nodes().any(|n| n.id == *id && n.name == default));
+                if !in_group {
+                    return Err(config_validation_error(
+                        source,
+                        SettingPath::new("groups").index(index + 1).field("default"),
+                        "unknown-group-default",
+                        "outbound group 'default' must name a member of the group",
+                    ));
+                }
+            }
         }
         let is_config_node = |name: &str| {
             self.nodes().any(|node| {

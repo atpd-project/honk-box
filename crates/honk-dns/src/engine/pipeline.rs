@@ -60,7 +60,7 @@ mod flight {
 mod operation;
 mod plan {
     use super::super::{DnsEngine, EngineError, PreparedQuery};
-    use crate::forwarder::{DnsForwardError, DnsForwarder, ResolveMode, make_empty_response};
+    use crate::forwarder::{DnsForwardError, DnsForwarder, ResolveMode, make_refused_response};
     use crate::outcome::{DnsOutcome, EffectiveExpiry, OutcomeStatus, Provenance};
     use crate::planner::{RequestPlan, RequestScope, UpstreamTag};
 
@@ -89,7 +89,7 @@ mod plan {
         forwarder.outcome_from_wire(
             engine,
             prepared,
-            make_empty_response(raw_query, prepared.query()),
+            make_refused_response(raw_query, prepared.query()),
             None,
             status,
             Provenance::Fresh,
