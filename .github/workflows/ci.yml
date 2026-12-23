@@ -296,7 +296,12 @@ jobs:
       - name: Run shellcheck (errors)
         run: shellcheck -S error ci/*.sh .github/ci/*.sh
       - name: Run actionlint
-        run: actionlint -color
+        run: |
+          set -euo pipefail
+          wrapper="$RUNNER_TEMP/script-linters-bin/shellcheck-error"
+          printf '#!/usr/bin/env bash\nexec shellcheck -S error "$@"\n' > "$wrapper"
+          chmod +x "$wrapper"
+          actionlint -color -shellcheck="$wrapper"
       - name: Write scripts CI report
         if: always()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
