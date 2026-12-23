@@ -589,6 +589,7 @@ mod tests {
             username: "alice".to_owned(),
             password: "pw".to_owned(),
             address: vec!["172.16.0.42/32".to_owned()],
+            allowed_routes: Vec::new(),
         }];
         let pool = MasqueServerPool::from_config(&cfg).unwrap();
         assert!(pool.requires_auth());
@@ -665,6 +666,7 @@ mod tests {
             username: "bob".to_owned(),
             password: "pw".to_owned(),
             address: vec!["172.16.0.2/24".to_owned()],
+            allowed_routes: Vec::new(),
         }];
         let pool = MasqueServerPool::from_config(&cfg).unwrap();
         assert_eq!(

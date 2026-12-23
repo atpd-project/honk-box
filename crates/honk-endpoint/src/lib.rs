@@ -344,6 +344,8 @@ mod tests {
                 public_key: peer_pub,
                 preshared_key: None,
                 endpoint: None,
+                address: None,
+                port: None,
                 allowed_ips: vec!["10.66.0.2/32".into()],
                 persistent_keepalive: None,
             }],

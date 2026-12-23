@@ -92,15 +92,38 @@ impl WireGuardEndpoint {
             let pub_raw = decode_wireguard_key(&peer.public_key)
                 .ok_or_else(|| anyhow::anyhow!("invalid wireguard peer public_key"))?;
             let psk = peer.preshared_key.as_deref().and_then(decode_wireguard_key);
-            let endpoint = peer
-                .endpoint
-                .as_deref()
-                .and_then(|s| s.parse::<SocketAddr>().ok());
-            let allowed_ips = peer
-                .allowed_ips
-                .iter()
-                .filter_map(|raw| raw.parse::<IpNet>().ok())
-                .collect();
+            let endpoint = match peer.effective_endpoint() {
+                Some(raw) => {
+                    if let Ok(addr) = raw.parse::<SocketAddr>() {
+                        Some(addr)
+                    } else {
+                        use std::net::ToSocketAddrs;
+                        let resolved = raw.to_socket_addrs().map_err(|e| {
+                            anyhow::anyhow!(
+                                "wireguard endpoint '{}': failed to resolve peer endpoint '{raw}': {e}",
+                                self.cfg.tag
+                            )
+                        })?.next().ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "wireguard endpoint '{}': peer endpoint '{raw}' resolved to no addresses",
+                                self.cfg.tag
+                            )
+                        })?;
+                        Some(resolved)
+                    }
+                }
+                None => None,
+            };
+            let mut allowed_ips = Vec::with_capacity(peer.allowed_ips.len());
+            for raw in &peer.allowed_ips {
+                let net = raw.parse::<IpNet>().map_err(|e| {
+                    anyhow::anyhow!(
+                        "wireguard endpoint '{}': invalid peer allowed_ips CIDR '{raw}': {e}",
+                        self.cfg.tag
+                    )
+                })?;
+                allowed_ips.push(net);
+            }
             peers.push(WgPeerState {
                 tunn: WgPeerTunn::from_raw_keys(
                     priv_raw,

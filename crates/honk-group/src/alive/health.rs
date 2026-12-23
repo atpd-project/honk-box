@@ -620,6 +620,28 @@ impl AliveDialerSet {
         }
         self.get_or_create_collection(node_id, alive_index(domain, ipver))
             .record_dial_failure();
+        // Propagate real TCP dial failures into custom check_url collections so
+        // URLTest groups with a custom `url` can demote and reselect a failing
+        // member instead of staying decoupled from real traffic (#79).
+        if domain == ProbeDomain::Tcp
+            && let Some(tag) = self
+                .registered
+                .read()
+                .nodes
+                .get(&node_id)
+                .map(|n| n.name.clone())
+        {
+            let url_colls: Vec<_> = self
+                .url_collections
+                .read()
+                .iter()
+                .filter(|((member_tag, _), _)| member_tag == &tag)
+                .map(|(_, coll)| std::sync::Arc::clone(coll))
+                .collect();
+            for coll in url_colls {
+                coll.record_dial_failure();
+            }
+        }
     }
 
     /// Feed one REAL proxied dial's wall-clock latency (network round trip
