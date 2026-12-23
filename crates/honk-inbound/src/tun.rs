@@ -4,18 +4,24 @@
 //! `macOS utun` batch, `Windows Wintun` runtime-direct read) into [`InboundRouter`].
 
 use std::collections::HashMap;
+use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use honk_adapter::PacketTransport;
 use honk_config::inbound::TunInboundConfig;
+use honk_outbound::proxy::{PacketErrorClass, packet_error_class};
+use honk_transport::error::send_size_refusal;
 use honk_tun::compat::{Address, BoxStream, FlowKey, Tasks, UdpReply};
 use honk_tun::{
     Congestion, DeviceSource, FlowSink, IdRange, Prefix, TunDeps, TunOptions, TunRunner,
 };
 use parking_lot::Mutex;
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info};
@@ -25,38 +31,139 @@ use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 const DEFAULT_UDP_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_UDP_SESSIONS: usize = 4096;
 
+/// Packets one flow may hold while its transport opens or is busy; further ones are dropped.
+const UDP_SESSION_QUEUE_CAP: usize = 256;
+
+type UdpSessionKey = (SocketAddr, SocketAddr);
+type UdpSessions = HashMap<UdpSessionKey, UdpSession>;
+
 struct UdpSession {
-    transport: Arc<dyn PacketTransport>,
-    last_active: Arc<Mutex<Instant>>,
-    reply_task: JoinHandle<()>,
+    state: Arc<UdpSessionState>,
+    task: JoinHandle<()>,
 }
 
-fn evict_udp_sessions(
-    map: &mut HashMap<(SocketAddr, SocketAddr), UdpSession>,
-    udp_timeout: Duration,
-    now: Instant,
+struct UdpSessionState {
+    transport: OnceLock<Arc<dyn PacketTransport>>,
+    queue: mpsc::Sender<Vec<u8>>,
+    /// Packets queued or being sent. A direct send while this is non-zero would overtake them.
+    queued: AtomicUsize,
+    last_active: Mutex<Instant>,
+}
+
+/// Closes the session `state` belongs to, but not a newer one for the same flow.
+fn close_udp_session(
+    sessions: &mut UdpSessions,
+    key: &UdpSessionKey,
+    state: &Arc<UdpSessionState>,
 ) {
-    if map.len() < MAX_UDP_SESSIONS {
-        return;
+    if sessions
+        .get(key)
+        .is_some_and(|session| Arc::ptr_eq(&session.state, state))
+        && let Some(session) = sessions.remove(key)
+    {
+        session.task.abort();
     }
-    map.retain(|_, v| {
-        let alive = now.saturating_duration_since(*v.last_active.lock()) < udp_timeout;
-        if !alive {
-            v.reply_task.abort();
+}
+
+fn evict_oldest_udp_session(sessions: &mut UdpSessions) {
+    if let Some(oldest) = sessions
+        .iter()
+        .min_by_key(|(_, session)| *session.state.last_active.lock())
+        .map(|(&key, _)| key)
+        && let Some(evicted) = sessions.remove(&oldest)
+    {
+        evicted.task.abort();
+    }
+}
+
+async fn close_udp_session_when_idle(
+    sessions: &Mutex<UdpSessions>,
+    key: &UdpSessionKey,
+    state: &Arc<UdpSessionState>,
+    udp_timeout: Duration,
+) {
+    loop {
+        let idle = state.last_active.lock().elapsed();
+        tokio::time::sleep(udp_timeout.saturating_sub(idle)).await;
+        // Uploads refresh `last_active` under this lock, so none can slip in before the removal.
+        let mut sessions = sessions.lock();
+        if state.last_active.lock().elapsed() >= udp_timeout {
+            close_udp_session(&mut sessions, key, state);
+            return;
         }
-        alive
-    });
-    while map.len() >= MAX_UDP_SESSIONS {
-        if let Some(oldest) = map
-            .iter()
-            .min_by_key(|(_, v)| *v.last_active.lock())
-            .map(|(&k, _)| k)
-            && let Some(evicted) = map.remove(&oldest)
-        {
-            evicted.reply_task.abort();
-        } else {
-            break;
+    }
+}
+
+/// `Ok` when only this packet was lost, `Err` when the transport is unusable.
+fn check_udp_send_error(transport: &dyn PacketTransport, error: io::Error) -> io::Result<()> {
+    let error = send_size_refusal(error);
+    let packet_local = matches!(
+        packet_error_class(&error),
+        PacketErrorClass::Congestion | PacketErrorClass::Rejected
+    ) || (error.kind() == io::ErrorKind::TimedOut
+        && transport.send_timeout_is_congestion());
+    if !packet_local {
+        return Err(error);
+    }
+    debug!(error = %error, "tun UDP packet dropped");
+    Ok(())
+}
+
+async fn send_udp_packets(
+    transport: &dyn PacketTransport,
+    state: &UdpSessionState,
+    mut packets: mpsc::Receiver<Vec<u8>>,
+) -> io::Result<()> {
+    while let Some(payload) = packets.recv().await {
+        let timeout = transport.send_timeout().max(Duration::from_millis(1));
+        let sent = tokio::time::timeout(timeout, transport.send_packet(&payload))
+            .await
+            .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+        if let Err(error) = sent {
+            check_udp_send_error(transport, error)?;
         }
+        state.queued.fetch_sub(1, Ordering::Release);
+    }
+    Ok(())
+}
+
+async fn receive_udp_packets(
+    transport: &dyn PacketTransport,
+    state: &UdpSessionState,
+    reply: &dyn UdpReply,
+) -> io::Result<()> {
+    let mut buf = vec![0u8; 65535];
+    loop {
+        let (n, remote_src) = transport.recv_packet(&mut buf).await?;
+        *state.last_active.lock() = Instant::now();
+        reply
+            .write_back(&buf[..n], &Address::Socket(remote_src))
+            .await?;
+    }
+}
+
+async fn run_udp_session(
+    router: &dyn InboundRouter,
+    meta: &InboundMeta,
+    dst: SocketAddr,
+    state: &UdpSessionState,
+    packets: mpsc::Receiver<Vec<u8>>,
+    reply: &dyn UdpReply,
+) {
+    let transport = match router.open_udp(meta, &TargetAddr::Ip(dst)).await {
+        Ok(transport) => transport,
+        Err(err) => {
+            debug!(inbound = %meta.inbound_name, dst = %dst, error = %err, "tun UDP dial failed");
+            return;
+        }
+    };
+    let _ = state.transport.set(Arc::clone(&transport));
+    let result = tokio::select! {
+        result = send_udp_packets(&*transport, state, packets) => result,
+        result = receive_udp_packets(&*transport, state, reply) => result,
+    };
+    if let Err(err) = result {
+        debug!(inbound = %meta.inbound_name, dst = %dst, error = %err, "tun UDP session failed");
     }
 }
 
@@ -65,7 +172,7 @@ pub struct RouterFlowSink {
     inbound_name: String,
     router: Arc<dyn InboundRouter>,
     udp_timeout: Duration,
-    udp_sessions: Arc<Mutex<HashMap<(SocketAddr, SocketAddr), UdpSession>>>,
+    udp_sessions: Arc<Mutex<UdpSessions>>,
 }
 
 impl RouterFlowSink {
@@ -81,12 +188,62 @@ impl RouterFlowSink {
             udp_sessions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
+
+    /// The flow's session, opened if it has none.
+    fn udp_session(&self, flow: FlowKey, reply: &Arc<dyn UdpReply>) -> Arc<UdpSessionState> {
+        let key = (flow.src, flow.dst);
+        // Held until the insert, so the new task cannot remove its entry before it exists.
+        let mut sessions = self.udp_sessions.lock();
+        if let Some(session) = sessions.get(&key) {
+            *session.state.last_active.lock() = Instant::now();
+            return Arc::clone(&session.state);
+        }
+        if sessions.len() >= MAX_UDP_SESSIONS {
+            evict_oldest_udp_session(&mut sessions);
+        }
+
+        let (queue, packets) = mpsc::channel(UDP_SESSION_QUEUE_CAP);
+        let state = Arc::new(UdpSessionState {
+            transport: OnceLock::new(),
+            queue,
+            queued: AtomicUsize::new(0),
+            last_active: Mutex::new(Instant::now()),
+        });
+        let meta = InboundMeta {
+            inbound_name: self.inbound_name.clone(),
+            inbound_type: "tun",
+            protocol: "tun",
+            auth_user: None,
+            src_addr: flow.src,
+        };
+        let router = Arc::clone(&self.router);
+        let reply = Arc::clone(reply);
+        let udp_timeout = self.udp_timeout;
+        let task_sessions = Arc::clone(&self.udp_sessions);
+        let task_state = Arc::clone(&state);
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                () = run_udp_session(&*router, &meta, flow.dst, &task_state, packets, &*reply) => {
+                    close_udp_session(&mut task_sessions.lock(), &key, &task_state);
+                }
+                () = close_udp_session_when_idle(&task_sessions, &key, &task_state, udp_timeout) => {}
+            }
+        });
+        sessions.insert(
+            key,
+            UdpSession {
+                state: Arc::clone(&state),
+                task,
+            },
+        );
+        state
+    }
 }
 
 impl Drop for RouterFlowSink {
     fn drop(&mut self) {
         for (_, session) in self.udp_sessions.lock().drain() {
-            session.reply_task.abort();
+            session.task.abort();
         }
     }
 }
@@ -114,79 +271,30 @@ impl FlowSink for RouterFlowSink {
     }
 
     fn udp(&self, flow: FlowKey, payload: &[u8], reply: &Arc<dyn UdpReply>) {
-        let key = (flow.src, flow.dst);
-        let existing = {
-            let map = self.udp_sessions.lock();
-            map.get(&key).map(|entry| {
-                *entry.last_active.lock() = Instant::now();
-                Arc::clone(&entry.transport)
-            })
-        };
-
-        if let Some(transport) = existing {
+        let state = self.udp_session(flow, reply);
+        if state.queued.load(Ordering::Acquire) == 0
+            && let Some(transport) = state.transport.get()
+        {
             match transport.try_send_packet(payload) {
-                Ok(Some(())) | Err(_) => return,
-                Ok(None) => {
-                    let payload = payload.to_vec();
-                    tokio::spawn(async move {
-                        let _ = transport.send_packet(&payload).await;
-                    });
+                Ok(Some(())) => return,
+                Ok(None) => {}
+                Err(err) => {
+                    if let Err(err) = check_udp_send_error(&**transport, err) {
+                        debug!(inbound = %self.inbound_name, dst = %flow.dst, error = %err, "tun UDP session failed");
+                        close_udp_session(
+                            &mut self.udp_sessions.lock(),
+                            &(flow.src, flow.dst),
+                            &state,
+                        );
+                    }
                     return;
                 }
             }
         }
-
-        let payload = payload.to_vec();
-
-        let router = Arc::clone(&self.router);
-        let sessions = Arc::clone(&self.udp_sessions);
-        let reply = Arc::clone(reply);
-        let name = self.inbound_name.clone();
-        let udp_timeout = self.udp_timeout;
-        tokio::spawn(async move {
-            let meta = InboundMeta {
-                inbound_name: name,
-                inbound_type: "tun",
-                protocol: "tun",
-                auth_user: None,
-                src_addr: flow.src,
-            };
-            let target = TargetAddr::Ip(flow.dst);
-            let Ok(transport) = router.open_udp(&meta, &target).await else {
-                return;
-            };
-            let last_active = Arc::new(Mutex::new(Instant::now()));
-            let reply_t = Arc::clone(&transport);
-            let reply_active = Arc::clone(&last_active);
-            let reply_task = tokio::spawn(async move {
-                let mut buf = vec![0u8; 65535];
-                while let Ok((n, remote_src)) = reply_t.recv_packet(&mut buf).await {
-                    *reply_active.lock() = Instant::now();
-                    if reply
-                        .write_back(&buf[..n], &Address::Socket(remote_src))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            });
-            let _ = transport.send_packet(&payload).await;
-            let mut map = sessions.lock();
-            if !map.contains_key(&key) {
-                evict_udp_sessions(&mut map, udp_timeout, Instant::now());
-            }
-            if let Some(prev) = map.insert(
-                key,
-                UdpSession {
-                    transport,
-                    last_active,
-                    reply_task,
-                },
-            ) {
-                prev.reply_task.abort();
-            }
-        });
+        if let Ok(slot) = state.queue.try_reserve() {
+            state.queued.fetch_add(1, Ordering::Release);
+            slot.send(payload.to_vec());
+        }
     }
 }
 
@@ -398,6 +506,11 @@ pub(crate) async fn spawn(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use honk_tun::compat::Network;
+    use tokio::sync::{Notify, Semaphore};
+
     use super::*;
 
     #[test]
@@ -448,62 +561,267 @@ mod tests {
     }
 
     #[derive(Debug)]
-    struct DummyUdpTransport;
+    struct MockTransport {
+        sent: Mutex<Vec<Vec<u8>>>,
+        fail_send: AtomicBool,
+        fail_recv: Notify,
+        send_gate: Arc<Semaphore>,
+    }
 
-    #[async_trait::async_trait]
-    impl PacketTransport for DummyUdpTransport {
-        fn relay_addr(&self) -> SocketAddr {
-            "127.0.0.1:0".parse().unwrap()
-        }
-        async fn send_packet(&self, _data: &[u8]) -> std::io::Result<()> {
+    impl MockTransport {
+        fn record(&self, data: &[u8]) -> io::Result<()> {
+            if self.fail_send.load(Ordering::Relaxed) {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            self.sent.lock().push(data.to_vec());
             Ok(())
-        }
-        async fn recv_packet(&self, _buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
-            std::future::pending().await
         }
     }
 
+    #[async_trait::async_trait]
+    impl PacketTransport for MockTransport {
+        fn relay_addr(&self) -> SocketAddr {
+            "127.0.0.1:0".parse().unwrap()
+        }
+        fn try_send_packet(&self, data: &[u8]) -> io::Result<Option<()>> {
+            self.record(data).map(Some)
+        }
+        async fn send_packet(&self, data: &[u8]) -> io::Result<()> {
+            let _permit = self.send_gate.acquire().await.unwrap();
+            self.record(data)
+        }
+        async fn recv_packet(&self, _buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+            self.fail_recv.notified().await;
+            Err(io::ErrorKind::ConnectionReset.into())
+        }
+    }
+
+    struct MockRouter {
+        dials: AtomicUsize,
+        dial_gate: Semaphore,
+        send_gate: Arc<Semaphore>,
+        fail_send: AtomicBool,
+        opened: Mutex<Vec<Arc<MockTransport>>>,
+    }
+
+    impl MockRouter {
+        fn new(dial_permits: usize, send_permits: usize) -> Arc<Self> {
+            Arc::new(Self {
+                dials: AtomicUsize::new(0),
+                dial_gate: Semaphore::new(dial_permits),
+                send_gate: Arc::new(Semaphore::new(send_permits)),
+                fail_send: AtomicBool::new(false),
+                opened: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn last_opened(&self) -> Arc<MockTransport> {
+            Arc::clone(self.opened.lock().last().unwrap())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl InboundRouter for MockRouter {
+        async fn open_tcp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+
+        async fn open_udp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Arc<dyn PacketTransport>> {
+            self.dials.fetch_add(1, Ordering::Relaxed);
+            let _permit = self.dial_gate.acquire().await.unwrap();
+            let transport = Arc::new(MockTransport {
+                sent: Mutex::new(Vec::new()),
+                fail_send: AtomicBool::new(self.fail_send.load(Ordering::Relaxed)),
+                fail_recv: Notify::new(),
+                send_gate: Arc::clone(&self.send_gate),
+            });
+            self.opened.lock().push(Arc::clone(&transport));
+            Ok(transport)
+        }
+    }
+
+    struct MockReply;
+
+    impl UdpReply for MockReply {
+        fn poll_write_back(
+            &self,
+            _cx: &mut std::task::Context<'_>,
+            _payload: &[u8],
+            _from: &Address,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    const IDLE: Duration = Duration::from_secs(10);
+
+    fn sink(router: &Arc<MockRouter>) -> RouterFlowSink {
+        let router: Arc<dyn InboundRouter> = Arc::<MockRouter>::clone(router);
+        RouterFlowSink::new("tun-in".into(), router, IDLE)
+    }
+
+    fn send(sink: &RouterFlowSink, payload: &[u8]) {
+        let flow = FlowKey {
+            network: Network::Udp,
+            src: "10.0.0.2:5000".parse().unwrap(),
+            dst: "192.0.2.1:443".parse().unwrap(),
+        };
+        let reply: Arc<dyn UdpReply> = Arc::new(MockReply);
+        sink.udp(flow, payload, &reply);
+    }
+
+    /// Paused time advances only once every task is waiting.
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_udp_session_is_replaced_by_the_next_packet() {
+        let router = MockRouter::new(1, 1);
+        let sink = sink(&router);
+
+        router.fail_send.store(true, Ordering::Relaxed);
+        send(&sink, b"queued send fails");
+        settle().await;
+        assert!(sink.udp_sessions.lock().is_empty());
+
+        router.fail_send.store(false, Ordering::Relaxed);
+        send(&sink, b"a");
+        settle().await;
+        assert_eq!(router.dials.load(Ordering::Relaxed), 2);
+        assert_eq!(*router.last_opened().sent.lock(), [b"a"]);
+        let (key, old) = sink
+            .udp_sessions
+            .lock()
+            .iter()
+            .map(|(&key, session)| (key, Arc::clone(&session.state)))
+            .next()
+            .unwrap();
+
+        router.last_opened().fail_recv.notify_one();
+        settle().await;
+        send(&sink, b"b");
+        settle().await;
+        assert_eq!(router.dials.load(Ordering::Relaxed), 3);
+        assert_eq!(*router.last_opened().sent.lock(), [b"b"]);
+
+        close_udp_session(&mut sink.udp_sessions.lock(), &key, &old);
+        assert_eq!(sink.udp_sessions.lock().len(), 1);
+
+        router
+            .last_opened()
+            .fail_send
+            .store(true, Ordering::Relaxed);
+        send(&sink, b"direct send fails");
+        send(&sink, b"c");
+        settle().await;
+        assert_eq!(router.dials.load(Ordering::Relaxed), 4);
+        assert_eq!(*router.last_opened().sent.lock(), [b"c"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_udp_session_closes_and_releases_its_transport() {
+        let router = MockRouter::new(1, 1);
+        let sink = sink(&router);
+        send(&sink, b"a");
+        tokio::time::sleep(IDLE * 2 / 3).await;
+        send(&sink, b"b");
+        tokio::time::sleep(IDLE * 2 / 3).await;
+        assert_eq!(sink.udp_sessions.lock().len(), 1);
+
+        tokio::time::sleep(IDLE).await;
+        assert!(sink.udp_sessions.lock().is_empty());
+        assert_eq!(router.dials.load(Ordering::Relaxed), 1);
+        assert_eq!(Arc::strong_count(&router.opened.lock()[0]), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn udp_burst_dials_once_and_keeps_packet_order() {
+        let router = MockRouter::new(0, 0);
+        let sink = sink(&router);
+        let mut expected: Vec<Vec<u8>> = (0..UDP_SESSION_QUEUE_CAP)
+            .map(|i| i.to_be_bytes().to_vec())
+            .collect();
+        for payload in &expected {
+            send(&sink, payload);
+        }
+        send(&sink, b"over the limit");
+        settle().await;
+        assert_eq!(router.dials.load(Ordering::Relaxed), 1);
+
+        router.dial_gate.add_permits(1);
+        settle().await;
+        send(&sink, b"after open");
+        expected.push(b"after open".to_vec());
+        router.send_gate.add_permits(1);
+        settle().await;
+        assert_eq!(router.dials.load(Ordering::Relaxed), 1);
+        assert_eq!(*router.last_opened().sent.lock(), expected);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_sink_stops_a_pending_udp_dial() {
+        let router = MockRouter::new(0, 1);
+        let sink = sink(&router);
+        send(&sink, b"a");
+        settle().await;
+        assert_eq!(router.dials.load(Ordering::Relaxed), 1);
+        drop(sink);
+        settle().await;
+        assert_eq!(Arc::strong_count(&router), 1);
+    }
+
     #[tokio::test]
-    async fn tun_udp_session_eviction_enforces_hard_cap_4096_and_aborts_oldest() {
-        let mut map: HashMap<(SocketAddr, SocketAddr), UdpSession> = HashMap::new();
-        let transport: Arc<dyn PacketTransport> = Arc::new(DummyUdpTransport);
+    async fn tun_udp_session_eviction_aborts_oldest() {
+        let mut map = UdpSessions::new();
         let now = Instant::now();
         let dst: SocketAddr = "1.1.1.1:53".parse().unwrap();
-
-        let mut oldest_probe = None;
-        for i in 0..MAX_UDP_SESSIONS {
-            let src =
-                SocketAddr::from(([10, 0, (i / 256) as u8, (i % 256) as u8], 10000 + i as u16));
-            let last_active = Arc::new(Mutex::new(
-                now - Duration::from_millis((MAX_UDP_SESSIONS - i) as u64),
-            ));
-            let reply_task = tokio::spawn(std::future::pending::<()>());
-            if i == 0 {
-                oldest_probe = Some(reply_task.abort_handle());
-            }
+        for i in 0..3u16 {
+            let (queue, _) = mpsc::channel(1);
+            let state = Arc::new(UdpSessionState {
+                transport: OnceLock::new(),
+                queue,
+                queued: AtomicUsize::new(0),
+                last_active: Mutex::new(now + Duration::from_millis(u64::from(i))),
+            });
+            let task = tokio::spawn(std::future::pending::<()>());
             map.insert(
-                (src, dst),
-                UdpSession {
-                    transport: Arc::clone(&transport),
-                    last_active,
-                    reply_task,
-                },
+                (SocketAddr::from(([10, 0, 0, 1], 10000 + i)), dst),
+                UdpSession { state, task },
             );
         }
+        let oldest_key = (SocketAddr::from(([10, 0, 0, 1], 10000)), dst);
+        let oldest_task = map[&oldest_key].task.abort_handle();
 
-        evict_udp_sessions(&mut map, DEFAULT_UDP_TIMEOUT, now);
+        evict_oldest_udp_session(&mut map);
         tokio::task::yield_now().await;
 
-        assert_eq!(map.len(), MAX_UDP_SESSIONS - 1);
-        let oldest_key = (SocketAddr::from(([10, 0, 0, 0], 10000)), dst);
+        assert_eq!(map.len(), 2);
         assert!(!map.contains_key(&oldest_key));
-        assert!(
-            oldest_probe.unwrap().is_finished(),
-            "hard-cap LRU eviction must abort oldest reply_task"
-        );
+        assert!(oldest_task.is_finished());
+    }
 
-        for (_, s) in map.drain() {
-            s.reply_task.abort();
+    #[tokio::test(start_paused = true)]
+    async fn tun_udp_sessions_stay_within_the_hard_cap() {
+        let router = MockRouter::new(0, 0);
+        let sink = sink(&router);
+        let reply: Arc<dyn UdpReply> = Arc::new(MockReply);
+        for i in 0..=MAX_UDP_SESSIONS as u16 {
+            let flow = FlowKey {
+                network: Network::Udp,
+                src: SocketAddr::from(([10, 0, 0, 2], 10000 + i)),
+                dst: "192.0.2.1:443".parse().unwrap(),
+            };
+            sink.udp(flow, b"a", &reply);
         }
+        assert_eq!(sink.udp_sessions.lock().len(), MAX_UDP_SESSIONS);
     }
 }
