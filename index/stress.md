@@ -1,95 +1,96 @@
 # Linux 20G Stress Compare (`stress-compare.yml`)
 
-- **Runs**: `88` (valid: `88`)
+- **Runs**: `89` (valid: `89`)
 - Back to [README.md](../README.md) | [`index.json`](../index.json)
 
 | Date | Run | Commit | Honk | Competitors | Runner / Kernel | Valid |
 |---|---|---|---|---|---|---|
-| 2026-12-24 | [`51362395200`](../runs/51362395200/summary.md) | `f150b71b` | 47.71 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`51261399353`](../runs/51261399353/summary.md) | `f150b71b` | 47.59 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`51214616936`](../runs/51214616936/summary.md) | `f150b71b` | 32.51 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`51021353147`](../runs/51021353147/summary.md) | `f150b71b` | 32.47 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50713124355`](../runs/50713124355/summary.md) | `f150b71b` | 32.66 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50604501391`](../runs/50604501391/summary.md) | `f150b71b` | 32.21 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50593738919`](../runs/50593738919/summary.md) | `f150b71b` | 32.2 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50580223386`](../runs/50580223386/summary.md) | `f150b71b` | 32.2 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50570738061`](../runs/50570738061/summary.md) | `f150b71b` | 32.2 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50566702293`](../runs/50566702293/summary.md) | `f150b71b` | 32.18 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50561700631`](../runs/50561700631/summary.md) | `f150b71b` | 32.16 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50561376956`](../runs/50561376956/summary.md) | `f150b71b` | 32.16 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50555211604`](../runs/50555211604/summary.md) | `f150b71b` | 32.16 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50503403502`](../runs/50503403502/summary.md) | `f150b71b` | 28.42 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50493183518`](../runs/50493183518/summary.md) | `f150b71b` | 28.42 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50486738174`](../runs/50486738174/summary.md) | `f150b71b` | 28.42 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50466671661`](../runs/50466671661/summary.md) | `f150b71b` | 28.4 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50459335537`](../runs/50459335537/summary.md) | `f150b71b` | 28.39 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50412104042`](../runs/50412104042/summary.md) | `f150b71b` | 28.3 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50318465664`](../runs/50318465664/summary.md) | `f150b71b` | 28.26 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50298274858`](../runs/50298274858/summary.md) | `f150b71b` | 28.25 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`50283667258`](../runs/50283667258/summary.md) | `f150b71b` | 28.09 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49994017729`](../runs/49994017729/summary.md) | `f150b71b` | 27.41 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49959740252`](../runs/49959740252/summary.md) | `f150b71b` | 27.17 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49929412908`](../runs/49929412908/summary.md) | `f150b71b` | 27.13 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49713747260`](../runs/49713747260/summary.md) | `f150b71b` | 26.67 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49489719749`](../runs/49489719749/summary.md) | `f150b71b` | 37.1 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49458632109`](../runs/49458632109/summary.md) | `f150b71b` | 37.08 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49456166588`](../runs/49456166588/summary.md) | `f150b71b` | 26.67 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49452664063`](../runs/49452664063/summary.md) | `f150b71b` | 26.67 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49449739980`](../runs/49449739980/summary.md) | `f150b71b` | 26.67 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49446143041`](../runs/49446143041/summary.md) | `f150b71b` | 37.04 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49442152228`](../runs/49442152228/summary.md) | `f150b71b` | 26.67 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49441916645`](../runs/49441916645/summary.md) | `f150b71b` | 26.67 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49300037569`](../runs/49300037569/summary.md) | `f150b71b` | 26.64 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49285300726`](../runs/49285300726/summary.md) | `f150b71b` | 41.78 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49284133677`](../runs/49284133677/summary.md) | `f150b71b` | 26.64 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49282923625`](../runs/49282923625/summary.md) | `f150b71b` | 26.63 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49276828977`](../runs/49276828977/summary.md) | `f150b71b` | 26.63 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49276036284`](../runs/49276036284/summary.md) | `f150b71b` | 26.63 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49271284501`](../runs/49271284501/summary.md) | `f150b71b` | 26.63 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49248495134`](../runs/49248495134/summary.md) | `f150b71b` | 26.63 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49126049929`](../runs/49126049929/summary.md) | `f150b71b` | 26.6 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49114739024`](../runs/49114739024/summary.md) | `f150b71b` | 26.6 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49104022843`](../runs/49104022843/summary.md) | `f150b71b` | 26.6 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49098026239`](../runs/49098026239/summary.md) | `f150b71b` | 26.57 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`49024348527`](../runs/49024348527/summary.md) | `f150b71b` | 26.34 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48979910463`](../runs/48979910463/summary.md) | `f150b71b` | 26.33 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48883026209`](../runs/48883026209/summary.md) | `f150b71b` | 26.27 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48875044560`](../runs/48875044560/summary.md) | `f150b71b` | 23.64 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48870544421`](../runs/48870544421/summary.md) | `f150b71b` | 23.64 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48819597368`](../runs/48819597368/summary.md) | `f150b71b` | 26.57 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48818788169`](../runs/48818788169/summary.md) | `f150b71b` | 31.31 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48809465729`](../runs/48809465729/summary.md) | `f150b71b` | 26.85 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48791821712`](../runs/48791821712/summary.md) | `f150b71b` | 30.46 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48776362278`](../runs/48776362278/summary.md) | `f150b71b` | 30.46 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48762914118`](../runs/48762914118/summary.md) | `f150b71b` | 30.46 MiB | sing-box: `sing-box version testing-ebpf-8fcca75` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48762036690`](../runs/48762036690/summary.md) | `f150b71b` | 30.41 MiB | sing-box: `sing-box version testing-ebpf-8fcca75` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48749064404`](../runs/48749064404/summary.md) | `f150b71b` | 30.46 MiB | sing-box: `sing-box version testing-ebpf-8fcca75` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48746869599`](../runs/48746869599/summary.md) | `f150b71b` | 30.41 MiB | sing-box: `sing-box version testing-ebpf-8fcca75` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48712480592`](../runs/48712480592/summary.md) | `f150b71b` | 30.38 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48702289232`](../runs/48702289232/summary.md) | `f150b71b` | 30.38 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48698415872`](../runs/48698415872/summary.md) | `f150b71b` | 30.38 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48694594962`](../runs/48694594962/summary.md) | `f150b71b` | 30.38 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48687797015`](../runs/48687797015/summary.md) | `f150b71b` | 30.37 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48683550714`](../runs/48683550714/summary.md) | `f150b71b` | 30.37 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48318012617`](../runs/48318012617/summary.md) | `f150b71b` | 30.28 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48310070245`](../runs/48310070245/summary.md) | `f150b71b` | 27.44 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48297468125`](../runs/48297468125/summary.md) | `f150b71b` | 30.53 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48279116714`](../runs/48279116714/summary.md) | `f150b71b` | 30.53 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48272597076`](../runs/48272597076/summary.md) | `f150b71b` | 30.53 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48267014940`](../runs/48267014940/summary.md) | `f150b71b` | 30.53 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48257098431`](../runs/48257098431/summary.md) | `f150b71b` | 30.53 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48250124599`](../runs/48250124599/summary.md) | `f150b71b` | 30.54 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48244212269`](../runs/48244212269/summary.md) | `f150b71b` | 30.52 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48236626979`](../runs/48236626979/summary.md) | `f150b71b` | 30.51 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48230037589`](../runs/48230037589/summary.md) | `f150b71b` | 30.45 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48226297910`](../runs/48226297910/summary.md) | `f150b71b` | 30.45 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48223074640`](../runs/48223074640/summary.md) | `f150b71b` | 30.45 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48216315051`](../runs/48216315051/summary.md) | `f150b71b` | 30.45 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48164512031`](../runs/48164512031/summary.md) | `f150b71b` | 30.41 MiB | sing-box: `sing-box version testing-ebpf-0a65327` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`48088648724`](../runs/48088648724/summary.md) | `f150b71b` | 30.41 MiB | sing-box: `sing-box version testing-ebpf-0a65327` | azure / 7.0.0-1020-azure | yes |
-| 2026-12-24 | [`47952781307`](../runs/47952781307/summary.md) | `f150b71b` | 30.27 MiB | sing-box: `sing-box version testing-ebpf-0a65327` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`47948430421`](../runs/47948430421/summary.md) | `f150b71b` | 33.93 MiB | sing-box: `sing-box version testing-ebpf-0a65327` | azure / 7.0.0-1020-azure | yes |
-| 2026-12-24 | [`47940440170`](../runs/47940440170/summary.md) | `f150b71b` | 29.82 MiB | sing-box: `sing-box version testing-ebpf-0a65327` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`47931987481`](../runs/47931987481/summary.md) | `f150b71b` | 29.79 MiB | sing-box: `sing-box version testing-ebpf-0a65327` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`47923391311`](../runs/47923391311/summary.md) | `f150b71b` | 29.79 MiB | sing-box: `sing-box version testing-ebpf-0a65327` | aws / 7.0.0-1018-aws | yes |
-| 2026-12-24 | [`47845111369`](../runs/47845111369/summary.md) | `f150b71b` | 29.79 MiB | sing-box: `sing-box version testing-ebpf-fe3c755` | azure / 7.0.0-1020-azure | yes |
+| 2026-12-23 | [`51442927086`](../runs/51442927086/summary.md) | `f150b71` | 47.75 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`51362395200`](../runs/51362395200/summary.md) | `f150b71` | 47.71 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`51261399353`](../runs/51261399353/summary.md) | `f150b71` | 47.59 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`51214616936`](../runs/51214616936/summary.md) | `f150b71` | 32.51 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`51021353147`](../runs/51021353147/summary.md) | `f150b71` | 32.47 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50713124355`](../runs/50713124355/summary.md) | `f150b71` | 32.66 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50604501391`](../runs/50604501391/summary.md) | `f150b71` | 32.21 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50593738919`](../runs/50593738919/summary.md) | `f150b71` | 32.2 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50580223386`](../runs/50580223386/summary.md) | `f150b71` | 32.2 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50570738061`](../runs/50570738061/summary.md) | `f150b71` | 32.2 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50566702293`](../runs/50566702293/summary.md) | `f150b71` | 32.18 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50561700631`](../runs/50561700631/summary.md) | `f150b71` | 32.16 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50561376956`](../runs/50561376956/summary.md) | `f150b71` | 32.16 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50555211604`](../runs/50555211604/summary.md) | `f150b71` | 32.16 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50503403502`](../runs/50503403502/summary.md) | `f150b71` | 28.42 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50493183518`](../runs/50493183518/summary.md) | `f150b71` | 28.42 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50486738174`](../runs/50486738174/summary.md) | `f150b71` | 28.42 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50466671661`](../runs/50466671661/summary.md) | `f150b71` | 28.4 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50459335537`](../runs/50459335537/summary.md) | `f150b71` | 28.39 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50412104042`](../runs/50412104042/summary.md) | `f150b71` | 28.3 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50318465664`](../runs/50318465664/summary.md) | `f150b71` | 28.26 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50298274858`](../runs/50298274858/summary.md) | `f150b71` | 28.25 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`50283667258`](../runs/50283667258/summary.md) | `f150b71` | 28.09 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49994017729`](../runs/49994017729/summary.md) | `f150b71` | 27.41 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49959740252`](../runs/49959740252/summary.md) | `f150b71` | 27.17 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49929412908`](../runs/49929412908/summary.md) | `f150b71` | 27.13 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49713747260`](../runs/49713747260/summary.md) | `f150b71` | 26.67 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49489719749`](../runs/49489719749/summary.md) | `f150b71` | 37.1 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49458632109`](../runs/49458632109/summary.md) | `f150b71` | 37.08 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49456166588`](../runs/49456166588/summary.md) | `f150b71` | 26.67 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49452664063`](../runs/49452664063/summary.md) | `f150b71` | 26.67 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49449739980`](../runs/49449739980/summary.md) | `f150b71` | 26.67 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49446143041`](../runs/49446143041/summary.md) | `f150b71` | 37.04 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49442152228`](../runs/49442152228/summary.md) | `f150b71` | 26.67 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49441916645`](../runs/49441916645/summary.md) | `f150b71` | 26.67 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49300037569`](../runs/49300037569/summary.md) | `f150b71` | 26.64 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49285300726`](../runs/49285300726/summary.md) | `f150b71` | 41.78 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49284133677`](../runs/49284133677/summary.md) | `f150b71` | 26.64 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49282923625`](../runs/49282923625/summary.md) | `f150b71` | 26.63 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49276828977`](../runs/49276828977/summary.md) | `f150b71` | 26.63 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49276036284`](../runs/49276036284/summary.md) | `f150b71` | 26.63 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49271284501`](../runs/49271284501/summary.md) | `f150b71` | 26.63 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49248495134`](../runs/49248495134/summary.md) | `f150b71` | 26.63 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49126049929`](../runs/49126049929/summary.md) | `f150b71` | 26.6 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49114739024`](../runs/49114739024/summary.md) | `f150b71` | 26.6 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49104022843`](../runs/49104022843/summary.md) | `f150b71` | 26.6 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49098026239`](../runs/49098026239/summary.md) | `f150b71` | 26.57 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`49024348527`](../runs/49024348527/summary.md) | `f150b71` | 26.34 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48979910463`](../runs/48979910463/summary.md) | `f150b71` | 26.33 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48883026209`](../runs/48883026209/summary.md) | `f150b71` | 26.27 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48875044560`](../runs/48875044560/summary.md) | `f150b71` | 23.64 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48870544421`](../runs/48870544421/summary.md) | `f150b71` | 23.64 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48819597368`](../runs/48819597368/summary.md) | `f150b71` | 26.57 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48818788169`](../runs/48818788169/summary.md) | `f150b71` | 31.31 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48809465729`](../runs/48809465729/summary.md) | `f150b71` | 26.85 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48791821712`](../runs/48791821712/summary.md) | `f150b71` | 30.46 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48776362278`](../runs/48776362278/summary.md) | `f150b71` | 30.46 MiB | sing-box: `sing-box version testing-ebpf-56352b9` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48762914118`](../runs/48762914118/summary.md) | `f150b71` | 30.46 MiB | sing-box: `sing-box version testing-ebpf-8fcca75` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48762036690`](../runs/48762036690/summary.md) | `f150b71` | 30.41 MiB | sing-box: `sing-box version testing-ebpf-8fcca75` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48749064404`](../runs/48749064404/summary.md) | `f150b71` | 30.46 MiB | sing-box: `sing-box version testing-ebpf-8fcca75` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48746869599`](../runs/48746869599/summary.md) | `f150b71` | 30.41 MiB | sing-box: `sing-box version testing-ebpf-8fcca75` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48712480592`](../runs/48712480592/summary.md) | `f150b71` | 30.38 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48702289232`](../runs/48702289232/summary.md) | `f150b71` | 30.38 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48698415872`](../runs/48698415872/summary.md) | `f150b71` | 30.38 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48694594962`](../runs/48694594962/summary.md) | `f150b71` | 30.38 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48687797015`](../runs/48687797015/summary.md) | `f150b71` | 30.37 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48683550714`](../runs/48683550714/summary.md) | `f150b71` | 30.37 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48318012617`](../runs/48318012617/summary.md) | `f150b71` | 30.28 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48310070245`](../runs/48310070245/summary.md) | `f150b71` | 27.44 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48297468125`](../runs/48297468125/summary.md) | `f150b71` | 30.53 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48279116714`](../runs/48279116714/summary.md) | `f150b71` | 30.53 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48272597076`](../runs/48272597076/summary.md) | `f150b71` | 30.53 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48267014940`](../runs/48267014940/summary.md) | `f150b71` | 30.53 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48257098431`](../runs/48257098431/summary.md) | `f150b71` | 30.53 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48250124599`](../runs/48250124599/summary.md) | `f150b71` | 30.54 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48244212269`](../runs/48244212269/summary.md) | `f150b71` | 30.52 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48236626979`](../runs/48236626979/summary.md) | `f150b71` | 30.51 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48230037589`](../runs/48230037589/summary.md) | `f150b71` | 30.45 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48226297910`](../runs/48226297910/summary.md) | `f150b71` | 30.45 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48223074640`](../runs/48223074640/summary.md) | `f150b71` | 30.45 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48216315051`](../runs/48216315051/summary.md) | `f150b71` | 30.45 MiB | sing-box: `sing-box version testing-ebpf-4e265d1` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48164512031`](../runs/48164512031/summary.md) | `f150b71` | 30.41 MiB | sing-box: `sing-box version testing-ebpf-0a65327` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`48088648724`](../runs/48088648724/summary.md) | `f150b71` | 30.41 MiB | sing-box: `sing-box version testing-ebpf-0a65327` | azure / 7.0.0-1020-azure | yes |
+| 2026-12-23 | [`47952781307`](../runs/47952781307/summary.md) | `f150b71` | 30.27 MiB | sing-box: `sing-box version testing-ebpf-0a65327` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`47948430421`](../runs/47948430421/summary.md) | `f150b71` | 33.93 MiB | sing-box: `sing-box version testing-ebpf-0a65327` | azure / 7.0.0-1020-azure | yes |
+| 2026-12-23 | [`47940440170`](../runs/47940440170/summary.md) | `f150b71` | 29.82 MiB | sing-box: `sing-box version testing-ebpf-0a65327` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`47931987481`](../runs/47931987481/summary.md) | `f150b71` | 29.79 MiB | sing-box: `sing-box version testing-ebpf-0a65327` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`47923391311`](../runs/47923391311/summary.md) | `f150b71` | 29.79 MiB | sing-box: `sing-box version testing-ebpf-0a65327` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`47845111369`](../runs/47845111369/summary.md) | `f150b71` | 29.79 MiB | sing-box: `sing-box version testing-ebpf-fe3c755` | azure / 7.0.0-1020-azure | yes |
