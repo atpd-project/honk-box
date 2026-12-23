@@ -7,7 +7,7 @@ on:
       - "SING-BOX-PROTOCOL-ALIGNMENT-PLAN.md"
   pull_request:
     branches: [main, stable, testing, android]
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened]
     paths-ignore:
       - "SING-BOX-PROTOCOL-ALIGNMENT-PLAN.md"
   workflow_dispatch:

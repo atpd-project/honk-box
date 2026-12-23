@@ -40,17 +40,6 @@ on:
         required: false
         type: boolean
         default: false
-  push:
-    branches: [stable, testing]
-    paths:
-      - 'ci/unified-e2e-stress.py'
-      - '.github/workflows/bench-server.yml'
-      - 'crates/honk-inbound/**'
-      - 'crates/honk-outbound/src/proxy/**'
-      - 'crates/honk-outbound/src/quic.rs'
-      - 'crates/honk-tun/**'
-      - 'crates/protocol/**'
-      - 'vendor/tun-rs/**'
 
 permissions:
   contents: write
@@ -66,7 +55,7 @@ concurrency:
 jobs:
   e2e-and-stress:
     name: Linux E2E & Stress Compare (honk vs sing-box / shoes / concord)
-    if: ${{ github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'linux' }}
+    if: ${{ inputs.platform == 'both' || inputs.platform == 'linux' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -308,7 +297,7 @@ jobs:
 
   windows-client-compare:
     name: Windows Client Compare (honk vs sing-box vs concord)
-    if: ${{ github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'windows' }}
+    if: ${{ inputs.platform == 'both' || inputs.platform == 'windows' }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
