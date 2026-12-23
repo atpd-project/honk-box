@@ -789,6 +789,20 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
                 let mut inbound = crate::inbound::InboundConfig::deserialize(item)
                     .map_err(|e| A::Error::custom(format!("invalid inbound: {e}")))?;
                 inbound.normalize();
+                if inbound
+                    .as_tun()
+                    .is_some_and(|tun| !tun.dns_hijack.is_empty())
+                {
+                    self.diagnostics.push(DetailedDiagnostic::warning(
+                        "ignored-tun-inbound-field",
+                        self.source.clone(),
+                        SettingPath::new("inbounds")
+                            .index(index)
+                            .field("dns_hijack"),
+                        crate::diagnostic::SafeValue::Redacted,
+                        "tun dns_hijack is not implemented by honk-box; this key is ignored",
+                    ));
+                }
                 inbounds.push(inbound);
             }
         }
