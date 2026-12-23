@@ -441,6 +441,8 @@ jobs:
     timeout-minutes: 25
     env:
       WORKSPACE_FEATURES: honk-native-api/native_ui,honk-core/dns_syslog,honk-core/server
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read Rust toolchain
@@ -538,26 +540,6 @@ jobs:
           PY
       - name: Run workspace nextest suite
         run: cargo nextest run --workspace --features "$WORKSPACE_FEATURES" --profile ci
-      - name: Read chain-interop peer cache key
-        id: interop-pins
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          echo "key=$SING_BOX_SHA256-$XRAY_SHA256" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/chain-interop
-          key: chain-interop-${{ runner.os }}-${{ steps.interop-pins.outputs.key }}
-      - name: Configured TCP chain interoperability (pinned loopback peers)
-        run: |
-          set -euo pipefail
-          peers="$RUNNER_TEMP/chain-interop"
-          if ! test -x "$peers/sing-box" || ! test -x "$peers/xray"; then
-            ci/fetch-chain-interop-peers.sh "$peers"
-          fi
-          HONK_SING_BOX_BIN="$peers/sing-box" \
-          HONK_XRAY_BIN="$peers/xray" \
-            ci/run-exact-ignored-tests.sh -p honk-group --test chain_interop official_peers_carry_configured_tcp_chains
       - name: Upload workspace JUnit
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1678,6 +1660,29 @@ jobs:
           test_name=control::dns_control::tests::udp::transparent_udp_completion_is_exported_to_dns_syslog
           test "$(cargo test -p honk-core --no-default-features --features dns_syslog --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
           cargo test -p honk-core --no-default-features --features dns_syslog --lib -- syslog
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: nextest
+      - name: Read chain-interop peer cache key
+        id: interop-pins
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          echo "key=$SING_BOX_SHA256-$XRAY_SHA256" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/chain-interop
+          key: chain-interop-${{ runner.os }}-${{ steps.interop-pins.outputs.key }}
+      - name: Configured TCP chain interoperability (pinned loopback peers)
+        run: |
+          set -euo pipefail
+          peers="$RUNNER_TEMP/chain-interop"
+          if ! test -x "$peers/sing-box" || ! test -x "$peers/xray"; then
+            ci/fetch-chain-interop-peers.sh "$peers"
+          fi
+          HONK_SING_BOX_BIN="$peers/sing-box" \
+          HONK_XRAY_BIN="$peers/xray" \
+            ci/run-exact-ignored-tests.sh -p honk-group --test chain_interop official_peers_carry_configured_tcp_chains
 
   windows-lint:
     name: Windows clippy & unit tests
