@@ -25,7 +25,7 @@ use axum::{
     http::{StatusCode, header, request::Parts},
     middleware::{self, Next},
     response::{IntoResponse, Json, Response},
-    routing::{delete, get, post, put},
+    routing::{delete, get, post},
 };
 use bytes::Bytes;
 use honk_config::Config;
@@ -213,6 +213,8 @@ pub fn router(state: Arc<ClashState>) -> Router {
             get(proxies::get_proxy).put(proxies::put_proxy),
         )
         .route("/proxies/{name}/delay", get(proxies::get_proxy_delay))
+        .route("/group", get(proxies::get_groups))
+        .route("/group/{name}", get(proxies::get_group))
         .route("/group/{name}/delay", get(proxies::get_group_delay))
         .route("/rules", get(proxies::get_rules))
         .route(
@@ -226,6 +228,7 @@ pub fn router(state: Arc<ClashState>) -> Router {
         .route("/logs", get(streams::get_logs))
         .route("/dns/query", get(dns_providers::get_dns_query))
         .route("/cache/dns/flush", post(dns_providers::flush_dns))
+        .route("/cache/fakeip/flush", post(dns_providers::flush_dns))
         .route(
             "/providers/proxies",
             get(dns_providers::get_proxy_providers),
@@ -233,7 +236,7 @@ pub fn router(state: Arc<ClashState>) -> Router {
         .route("/providers/rules", get(dns_providers::get_rule_providers))
         .route(
             "/providers/rules/{name}",
-            put(dns_providers::refresh_rule_provider),
+            get(dns_providers::get_rule_provider).put(dns_providers::refresh_rule_provider),
         )
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),

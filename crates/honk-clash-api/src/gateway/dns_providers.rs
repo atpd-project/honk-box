@@ -117,33 +117,46 @@ pub(super) async fn get_proxy_providers(
     Json(serde_json::json!({"providers": providers}))
 }
 
+fn build_rule_provider_info(rs: &honk_config::routing::RuleSetConfig) -> serde_json::Value {
+    let vehicle = if rs.kind.eq_ignore_ascii_case("remote") {
+        "HTTP"
+    } else if rs.kind.eq_ignore_ascii_case("local") {
+        "File"
+    } else {
+        "Inline"
+    };
+    let updated_at = jiff::Timestamp::now().to_string();
+    serde_json::json!({
+        "name": rs.tag,
+        "type": "Rule",
+        "vehicleType": vehicle,
+        "behavior": "classical",
+        "format": rs.format,
+        "ruleCount": rs.rules.len(),
+        "updatedAt": updated_at,
+    })
+}
+
 pub(super) async fn get_rule_providers(
     State(state): State<Arc<ClashState>>,
 ) -> Json<serde_json::Value> {
     let cfg = state.config.read().await;
     let mut providers = serde_json::Map::new();
     for rs in &cfg.routing.rule_set {
-        let vehicle = if rs.kind.eq_ignore_ascii_case("remote") {
-            "HTTP"
-        } else if rs.kind.eq_ignore_ascii_case("local") {
-            "File"
-        } else {
-            "Inline"
-        };
-        providers.insert(
-            rs.tag.clone(),
-            serde_json::json!({
-                "name": rs.tag,
-                "type": "Rule",
-                "vehicleType": vehicle,
-                "behavior": "classical",
-                "format": rs.format,
-                "ruleCount": rs.rules.len(),
-                "updatedAt": null,
-            }),
-        );
+        providers.insert(rs.tag.clone(), build_rule_provider_info(rs));
     }
     Json(serde_json::json!({"providers": providers}))
+}
+
+pub(super) async fn get_rule_provider(
+    State(state): State<Arc<ClashState>>,
+    Path(name): Path<String>,
+) -> Response {
+    let cfg = state.config.read().await;
+    if let Some(rs) = cfg.routing.rule_set.iter().find(|rs| rs.tag == name) {
+        return Json(build_rule_provider_info(rs)).into_response();
+    }
+    error_response(StatusCode::NOT_FOUND, "rule provider not found")
 }
 
 pub(super) async fn refresh_rule_provider(
@@ -152,18 +165,13 @@ pub(super) async fn refresh_rule_provider(
 ) -> Response {
     let cfg = Arc::clone(&*state.config.read().await);
     if !cfg.routing.rule_set.iter().any(|rs| rs.tag == name) {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"message": format!("rule provider '{name}' not found")})),
-        )
-            .into_response();
+        return error_response(StatusCode::NOT_FOUND, "rule provider not found");
     }
     match honk_provider::rule_set_remote::refresh_remote_rule_set(&cfg, &name).await {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(err) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({"message": err.to_string()})),
-        )
-            .into_response(),
+        Err(err) => {
+            tracing::debug!(provider = %name, error = %err, "rule provider refresh failed");
+            error_response(StatusCode::BAD_GATEWAY, "rule provider refresh failed")
+        }
     }
 }
