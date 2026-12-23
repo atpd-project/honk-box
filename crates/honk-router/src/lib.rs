@@ -271,6 +271,15 @@ impl Router {
             } else {
                 rule.condition.invert
             };
+            // Direct mode rewrites only group outbounds, and `must` also skips
+            // honk's DNS and sniffing, so `direct` and `block` rules stay as written.
+            let explicit_direct_mode = !matches!(outbound.as_str(), "direct" | "block")
+                && !rule.condition.invert
+                && rule
+                    .condition
+                    .clash_mode
+                    .iter()
+                    .any(|m| m.eq_ignore_ascii_case("direct"));
             compiled.push(CompiledRoute {
                 id: source_index as u32,
                 name: rule.name.clone(),
@@ -281,7 +290,7 @@ impl Router {
                 invert,
                 action: RouteAction {
                     outbound,
-                    must: rule.must,
+                    must: rule.must || explicit_direct_mode,
                     mark: DirectMark::new(rule.mark),
                     direct_mark_index: None,
                 },
