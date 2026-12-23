@@ -2,29 +2,35 @@
 
 JSON 設定頂層的 `route` 物件定義有序流量規則（`route.rules[]`）和回退出口（`route.final`）。每條規則帶 matcher 欄位、`outbound` 目標，以及可選的 `"must": true`。
 
-經範例設定核實的 matcher 欄位有 `process_name`、`network`、`port`、`geoip`、`geosite`、`domain_suffix`、`domain_keyword`、`source_ip_cidr`、`dscp`、`outbound` 和 `must`。下文其餘條件種類（`domain`、`domain_regex`、`ip`、`source_port`、`mac`、`ip_version`、`clash_mode`，以及用 `not` 表示的取反）保留內部模型（`RoutingCondition`）的欄位名；其確切 JSON 拼寫尚未對照 schema 核實。
+規則或其 `not` 物件裡出現 honk 不支援的 key 時，載入會失敗；`honk-box check` 會以 `route.rules[2].geosite` 的形式列出它。以 `_` 開頭的 key 是註解。
+
+`geoip` 和 `geosite` 不是規則欄位。請改用[規則集](#規則集)，私有位址可用 `ip_is_private`。
 
 ## 完整範例
 
 ```json
 {
   "route": {
+    "rule_set": [
+      { "tag": "geosite-cn", "type": "local", "format": "binary", "path": "/etc/honk/geosite-cn.srs" },
+      { "tag": "geosite-games", "type": "local", "format": "binary", "path": "/etc/honk/geosite-games.srs" }
+    ],
     "rules": [
       { "domain_suffix": ["doubleclick.net"], "outbound": "block" },
       { "process_name": ["NetworkManager", "systemd-resolved"], "network": ["udp"],
         "port": ["53"], "outbound": "direct", "must": true },
-      { "geoip": ["private"], "outbound": "direct", "must": true },
+      { "ip_is_private": true, "outbound": "direct", "must": true },
       { "source_ip_cidr": ["10.10.10.24/32", "10.10.10.25/32"],
         "not": { "port": ["53"] }, "outbound": "direct", "must": true },
       { "mac": ["aa:bb:cc:dd:ee:ff"], "ip_version": [4], "outbound": "direct" },
       { "domain": ["api.example.com"], "domain_suffix": ["example.org"],
         "domain_keyword": ["tracker"], "domain_regex": ["^bad[0-9]+\\.example$"],
-        "geosite": ["category-games@cn"], "outbound": "proxy" },
-      { "geoip": ["cn"], "ip": ["203.0.113.0/24"], "source_port": ["1024-65535"],
+        "outbound": "proxy" },
+      { "rule_set": ["geosite-games"], "outbound": "proxy" },
+      { "ip_cidr": ["203.0.113.0/24"], "source_port": ["1024-65535"],
         "dscp": ["46"], "outbound": "hk" },
       { "network": ["tcp"], "port": ["80", "443", "8080-8090"], "outbound": "proxy" },
-      { "not": { "geosite": ["category-ads-all"], "geoip": ["cn"] },
-        "outbound": "resilient" }
+      { "not": { "rule_set": ["geosite-cn"] }, "outbound": "resilient" }
     ],
     "final": "resilient"
   }
@@ -37,9 +43,11 @@ JSON 設定頂層的 `route` 物件定義有序流量規則（`route.rules[]`）
 
 | JSON 欄位 | 引數 | 內部 `RoutingCondition` 欄位 |
 | --- | --- | --- |
-| [`domain_suffix`](#domain)、`domain_keyword`、`domain`、`domain_regex`、`geosite` | 按字尾、子串、整名 glob、正規表示式或 geosite 類別匹配流量網域。 | `domain_suffix`, `domain_keyword`, `domain`, `domain_regex`, `geosite` |
-| `geoip`、[`ip`](#ip-與-geoip) | 按 GeoIP 程式碼，或按 IP 位址/CIDR 匹配目的位址。 | `geo_ip`, `ip` |
-| `source_ip_cidr` | 匹配源 IP 位址或 CIDR，解析方式同 [`ip`](#ip-與-geoip)。 | `source_ip` |
+| [`domain_suffix`](#domain)、`domain_keyword`、`domain`、`domain_regex` | 按字尾、子串、整名 glob 或正規表示式匹配流量網域。 | `domain_suffix`, `domain_keyword`, `domain`, `domain_regex` |
+| [`ip_cidr`](#ip_cidr) | 按 IP 位址或 CIDR 匹配目的位址。 | `ip` |
+| `ip_is_private`、`source_ip_is_private` | 為 `true` 時匹配私有的目的位址或源位址。 | `ip`, `source_ip` |
+| [`rule_set`](#規則集) | 匹配所列任一 `route.rule_set` tag。 | `rule_set` |
+| `source_ip_cidr` | 匹配源 IP 位址或 CIDR，解析方式同 [`ip_cidr`](#ip_cidr)。 | `source_ip` |
 | `port` | 匹配目的埠，或 `0` 到 `65535` 的閉區間 `\"start-end\"`，且 `start <= end`。範例設定中取值為字串。 | `port` |
 | `source_port` | 匹配源埠，或 `0` 到 `65535` 的閉區間 `\"start-end\"`，且 `start <= end`。 | `source_port` |
 | `network` | 匹配 `\"tcp\"` 或 `\"udp\"`。 | `protocol` |
@@ -53,13 +61,13 @@ JSON 設定頂層的 `route` 物件定義有序流量規則（`route.rules[]`）
 
 ### domain
 
-網域欄位匹配流量網域：`domain_suffix` 表示原始字尾，`domain_keyword` 表示子串，`domain` 表示支援 `*` 和 `?` 的整名 glob，`domain_regex` 表示 Rust 正規表示式，`geosite` 表示 geosite 程式碼。
+網域欄位匹配流量網域：`domain_suffix` 表示字尾，`domain_keyword` 表示子串，`domain` 表示支援 `*` 和 `?` 的整名 glob，`domain_regex` 表示 Rust 正規表示式。
 
-一條規則裡的各網域欄位共享一個條件，因此同時寫 `"geosite": ["netflix"]` 和 `"domain_suffix": ["imgur.com"]` 的規則命中任一即可。
+一條規則裡的各網域欄位共享一個條件，因此同時寫 `"domain_keyword": ["netflix"]` 和 `"domain_suffix": ["imgur.com"]` 的規則命中任一即可。
 
-`domain`、`domain_suffix` 和 `domain_keyword` 區分大小寫。`domain` 匹配整個名稱：`*` 匹配任意字元序列，`?` 匹配一個字元，其他字元都按字面處理。`domain_suffix` 依原始文字比較字尾，因此 `"example.com"` 也會匹配 `notexample.com`。要按標籤邊界匹配網域本身及其子網域，使用 `"domain_regex": ["(^|\\.)example\\.com$"]`。geosite 條目不區分大小寫，並按標籤邊界匹配字尾。
+`domain`、`domain_suffix` 和 `domain_keyword` 不區分大小寫。`domain` 匹配整個名稱：`*` 匹配任意字元序列，`?` 匹配一個字元，其他字元都按字面處理。`domain_suffix` 按標籤邊界匹配，因此 `"example.com"` 匹配 `example.com` 和 `www.example.com`，不匹配 `notexample.com`；開頭有沒有點都一樣。
 
-`domain_regex` 使用 [Rust regex 語法](https://docs.rs/regex/latest/regex/#syntax)，不是 glob 語法。無效模式會使 honk 建構路由器時失敗。空字尾值會保留：`"domain_suffix": [""]` 匹配所有網域，與省略該欄位不同。
+`domain_regex` 使用 [Rust regex 語法](https://docs.rs/regex/latest/regex/#syntax)，不是 glob 語法。無效模式會使 honk 建構路由器時失敗。空字尾值不匹配任何網域。
 
 取反按欄位經內部模型的 `not` 列表表達，本文寫作裝有相同欄位名的 `not` 物件。
 
@@ -70,24 +78,24 @@ JSON 設定頂層的 `route` 物件定義有序流量規則（`route.rules[]`）
       { "domain": ["*.example.com"], "outbound": "proxy" },
       { "domain_regex": ["(^|\\.)example\\.com$"], "outbound": "proxy" },
       { "domain_suffix": ["example.com"], "outbound": "proxy" },
-      { "not": { "geosite": ["cn"] }, "outbound": "proxy" }
+      { "not": { "domain_suffix": ["cn"] }, "outbound": "proxy" }
     ],
     "final": "direct"
   }
 }
 ```
 
-上面的 glob 匹配子網域，但不匹配 `example.com` 本身；正規表示式同時匹配兩者。與原始 `domain_suffix` 寫 `example.com` 不同，兩者均不匹配 `notexample.com`。
+上面的 glob 匹配子網域，但不匹配 `example.com` 本身；正規表示式和字尾同時匹配兩者。三者都不匹配 `notexample.com`。
 
-### `ip` 與 `geoip`
+### `ip_cidr`
 
-`ip` 按 IPv4/IPv6 位址或 CIDR 匹配目的位址，`geoip` 按 `"cn"` 這類 GeoIP 程式碼匹配。兩者都不接受主機名稱。單個位址轉換為 `/32` 或 `/128`；CIDR 的主機位會被清零。`source_ip_cidr` 以同樣方式讀取源位址。
+`ip_cidr` 按 IPv4/IPv6 位址或 CIDR 匹配目的位址，不接受主機名稱。單個位址轉換為 `/32` 或 `/128`；CIDR 的主機位會被清零。`source_ip_cidr` 以同樣方式讀取源位址。
 
 ```json
 {
   "route": {
     "rules": [
-      { "geoip": ["cn"], "ip": ["203.0.113.0/24"], "outbound": "proxy" }
+      { "ip_cidr": ["203.0.113.0/24"], "outbound": "proxy" }
     ]
   }
 }
@@ -119,8 +127,8 @@ JSON 設定頂層的 `route` 物件定義有序流量規則（`route.rules[]`）
   "experimental": { "clash_api": { "mode_list": ["Google VPN"] } },
   "route": {
     "rules": [
-      { "clash_mode": ["Google VPN"], "geoip": ["google"], "outbound": "direct" },
-      { "not": { "clash_mode": ["Google VPN"] }, "geoip": ["google"],
+      { "clash_mode": ["Google VPN"], "domain_suffix": ["google.com"], "outbound": "direct" },
+      { "not": { "clash_mode": ["Google VPN"] }, "domain_suffix": ["google.com"],
         "outbound": "proxy" }
     ],
     "final": "proxy"
@@ -128,7 +136,7 @@ JSON 設定頂層的 `route` 物件定義有序流量規則（`route.rules[]`）
 }
 ```
 
-eBPF 資料路徑和使用者空間判斷的是同一個模式：透過 Clash API 切換模式後，新連線立即生效，無需重新發布規則；已建立的連線保持原有決策。內建的 `Global` 和 `Direct` 覆寫仍在規則判斷之後生效，因此寫 `"clash_mode": ["Direct"], "outbound": "proxy"` 的規則仍然走直連，這一點與 sing-box 不同；自訂模式沒有覆寫。
+eBPF 資料路徑和使用者空間判斷的是同一個模式：透過 Clash API 切換模式後，新連線立即生效，無需重新發布規則；已建立的連線保持原有決策。內建的 `Global` 和 `Direct` 覆寫仍在規則判斷之後生效，但有一個例外：`clash_mode` 列出 `Direct`、未取反且出站為群組的規則，例如 `"clash_mode": ["Direct"], "outbound": "proxy"`，會保留它的群組。這類規則在它列出的每個模式下都等同於設定了 [`"must": true`](#must)，因此命中的 53 連接埠流量會繞過 honk 的 DNS，命中的連線也不再嗅探。要讓 DNS 留在 honk，請加上取反的 53 連接埠條件。出站為 `direct` 或 `block` 的規則不受影響；自訂模式沒有覆寫。
 
 ## 規則結構
 
@@ -137,7 +145,7 @@ eBPF 資料路徑和使用者空間判斷的是同一個模式：透過 Clash AP
 - 規則按陣列順序求值；JSON 載入器按該順序分配內部模型的 `priority` 值 `0, 1, ...`。honk 不會自行插入本地介面路由規則。
 - 同一欄位內列出的值互為備選。一條規則裡每個非空欄位都必須匹配。
 - 取反按欄位經內部模型的 `not` 列表表達：規則僅在正向欄位匹配且所有取反欄位都未命中時匹配。
-- 流量缺少網域、行程名、MAC 或 DSCP 中繼資料時，對應欄位算作未命中，取反形式反而會命中：尚未嗅探出網域的流量滿足取反的網域/geosite 條件，沒有行程名的流量滿足取反的 `process_name`。
+- 流量缺少網域、行程名、MAC 或 DSCP 中繼資料時，對應欄位算作未命中，取反形式反而會命中：尚未嗅探出網域的流量滿足取反的網域 條件，沒有行程名的流量滿足取反的 `process_name`。
 - 未知的 matcher 欄位和不支援的條件均使設定驗證失敗，並產生帶位置的診斷；合取中不支援的條件不會被單獨丟棄。（本文開頭所列未核實欄位的確切 JSON 拼寫仍待對照 schema 確認。）
 - 沒有 matcher 欄位的規則永不匹配；保底請用 `route.final`。
 - `ip` 和 `source_ip_cidr` 中的無效位址、無效的 MAC 或 DSCP 值，以及不支援的 `network` 或 `ip_version` 值，都會被直接丟棄，不報錯。沒有剩下有效值的欄位不匹配任何流量，其取反形式則匹配滿足規則其餘條件的全部流量。
@@ -236,34 +244,27 @@ ip -6 rule add pref 10001 fwmark 0x300/0x3fffffff lookup 200
 
 請為表 `100`、`200` 分別設定對應位址族的直連路由和預設路由，並處理各 WAN 的源位址、NAT 與防火牆權限；honk 不管理這些路由表。LAN 原生直連在 Linux 轉發路由查詢前設定 mark。主機/WAN 出站命中非零直連 mark 時，會經過使用者態直連轉發，由新 socket 觸發帶 mark 的路由查詢，不會保留用戶端的原始源 socket；這條路徑也適用於 must，包括原始埠 53 的流量。must 仍跳過 DNS 控制器。未指定 mark 的原生 `direct` 且 `"must": true` 保持既有的源位址保留路徑。修改全域 mark 需要重啟，流量規則可以 reload。編譯策略最多允許 256 個不同的非零帶 mark `direct` 值（帶 `"must": true`），包括帶 mark 的 must 回退。WAN 原始 UDP/53 封包攜帶一個 mark 表索引，該索引隨它的路由 generation 固定，不會借用其他封包 tuple handoff 的 mark。
 
-## Geo 資源
+## 規則集
 
-`geoip` 和 `geosite` 條件使用 `geoip.dat` 與 `geosite.dat`。引擎按以下順序選擇第一個已存在的普通檔案：
+`route.rule_set[]` 按 sing-box 格式宣告列表，規則透過 tag 引用。geosite 和 GeoIP 列表請用規則集；honk 的規則不讀取 `geoip.dat` 或 `geosite.dat`。
 
-| 優先順序 | 位置 |
-| --- | --- |
-| 1 | `$DAE_LOCATION_ASSET/<file>` |
-| 2 | `<data_dir>/<file>` |
-| 3 | `/var/share/honk/<file>`（`LEGACY_DATA_DIR`） |
-| 4 | 行程工作目錄中的 `./<file>` |
-| 5 | `/usr/local/share/honk/<file>` |
-| 6 | `/usr/share/honk/<file>` |
-| 7 | `/usr/local/share/dae/<file>` |
-| 8 | `/usr/share/dae/<file>` |
-| 9 | `/etc/dae/<file>` |
+```json
+{
+  "route": {
+    "rule_set": [
+      { "tag": "geosite-cn", "type": "local", "format": "binary", "path": "/etc/honk/geosite-cn.srs" },
+      { "tag": "ads", "type": "inline", "rules": [{ "domain_suffix": ["doubleclick.net"] }] }
+    ],
+    "rules": [
+      { "rule_set": ["ads"], "outbound": "block" },
+      { "rule_set": ["geosite-cn"], "outbound": "direct" }
+    ],
+    "final": "proxy"
+  }
+}
+```
 
-執行時資源解析規則見[全域參考](./global.md)。`"geoip": ["private"]` 使用內建 CIDR 集，不需要 `geoip.dat`。
-
-`private` 不限於 RFC 1918 LAN 位址，還包括 CGNAT、loopback、連結本機、文件與多播等範圍：
-
-| 位址族 | CIDR |
-| --- | --- |
-| IPv4 | `10.0.0.0/8`、`100.64.0.0/10`、`127.0.0.0/8`、`169.254.0.0/16`、`172.16.0.0/12`、`192.0.0.0/24`、`192.0.2.0/24`、`192.88.99.0/24`、`192.168.0.0/16`、`198.18.0.0/15`、`198.51.100.0/24`、`203.0.113.0/24`、`224.0.0.0/4`、`240.0.0.0/4`、`255.255.255.255/32` |
-| IPv6 | `::1/128`、`fc00::/7`、`fe80::/10` |
-
-找不到被引用的 Geo 資源時，引擎會記一條帶缺失檔名的 warning，並以空的 matcher 啟動。沒有規則引用的資源不會產生缺失檔案 warning。空的 Geo matcher 不匹配任何流量，因此取反的 `geosite` 或 `geoip` 條件會匹配滿足規則其餘條件的全部流量：資源缺失只會擴大取反規則的範圍，不會讓規則失效。
-
-geosite 類目和 GeoIP 程式碼不區分大小寫。geosite 程式碼可以用 `category@attr` 選擇屬性，屬性 key 不區分大小寫。第一個 `@` 之後的全部內容都是選擇器，包括後續的 `@`。未知的 geosite 類目、未知的 GeoIP 程式碼，或不匹配任何條目的選擇器，都會記一條 warning 並按空 matcher 處理，對取反規則的影響同上。
+`"ip_is_private": true` 不需要規則集，涵蓋 `10.0.0.0/8`、`100.64.0.0/10`、`127.0.0.0/8`、`169.254.0.0/16`、`172.16.0.0/12`、`192.168.0.0/16`、`::1/128`、`fc00::/7` 和 `fe80::/10`。
 
 ## 顯式本地路由
 
@@ -273,7 +274,7 @@ honk 不會在啟動、reload 或介面變化時注入介面位址的 `direct` �
 {
   "route": {
     "rules": [
-      { "ip": ["192.168.50.1", "fd00:50::1"], "not": { "port": ["53"] },
+      { "ip_cidr": ["192.168.50.1", "fd00:50::1"], "not": { "port": ["53"] },
         "outbound": "direct", "must": true }
     ]
   }
@@ -298,7 +299,7 @@ LAN 入站和 WAN 出站的 TCP、UDP 目的埠 `53` 豁免健康檢查丟包。
 
 為應對節點故障，可以設定以下路徑：
 
-- 新增 `"geoip": ["private"], "outbound": "direct", "must": true` 規則，讓私有網路流量不依賴代理健康狀態。這條規則也會繞過 LAN 私網 DNS，要保留接管就明確加上取反的 53 埠條件。
+- 新增 `"ip_is_private": true, "outbound": "direct", "must": true` 規則，讓私有網路流量不依賴代理健康狀態。這條規則也會繞過 LAN 私網 DNS，要保留接管就明確加上取反的 53 埠條件。
 - 讓 `route.final` 指向至少包含兩個節點的 [`"type": "fallback"` 代理群組](./groups.md)，而不是單個節點。
 - 至少保留一個走直連路徑的 DNS 上游。
 

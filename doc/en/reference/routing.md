@@ -2,29 +2,35 @@
 
 The top-level `route` object in the JSON configuration defines ordered traffic rules (`route.rules[]`) and the fallback outbound (`route.final`). Each rule carries matcher fields, an `outbound` target, and optionally `"must": true`.
 
-Matcher fields verified against the example configuration are `process_name`, `network`, `port`, `geoip`, `geosite`, `domain_suffix`, `domain_keyword`, `source_ip_cidr`, `dscp`, `outbound` and `must`. The remaining condition kinds below (`domain`, `domain_regex`, `ip`, `source_port`, `mac`, `ip_version`, `clash_mode`, and negation via `not`) keep their internal-model (`RoutingCondition`) field names in this page; their exact JSON spelling is not yet verified against the schema.
+A key honk does not support in a rule, or inside its `not` object, fails loading; `honk-box check` prints it as `route.rules[2].geosite`. Keys that start with `_` are comments.
+
+`geoip` and `geosite` are not rule fields. Use a [rule set](#rule-sets), or `ip_is_private` for private addresses.
 
 ## Full example
 
 ```json
 {
   "route": {
+    "rule_set": [
+      { "tag": "geosite-cn", "type": "local", "format": "binary", "path": "/etc/honk/geosite-cn.srs" },
+      { "tag": "geosite-games", "type": "local", "format": "binary", "path": "/etc/honk/geosite-games.srs" }
+    ],
     "rules": [
       { "domain_suffix": ["doubleclick.net"], "outbound": "block" },
       { "process_name": ["NetworkManager", "systemd-resolved"], "network": ["udp"],
         "port": ["53"], "outbound": "direct", "must": true },
-      { "geoip": ["private"], "outbound": "direct", "must": true },
+      { "ip_is_private": true, "outbound": "direct", "must": true },
       { "source_ip_cidr": ["10.10.10.24/32", "10.10.10.25/32"],
         "not": { "port": ["53"] }, "outbound": "direct", "must": true },
       { "mac": ["aa:bb:cc:dd:ee:ff"], "ip_version": [4], "outbound": "direct" },
       { "domain": ["api.example.com"], "domain_suffix": ["example.org"],
         "domain_keyword": ["tracker"], "domain_regex": ["^bad[0-9]+\\.example$"],
-        "geosite": ["category-games@cn"], "outbound": "proxy" },
-      { "geoip": ["cn"], "ip": ["203.0.113.0/24"], "source_port": ["1024-65535"],
+        "outbound": "proxy" },
+      { "rule_set": ["geosite-games"], "outbound": "proxy" },
+      { "ip_cidr": ["203.0.113.0/24"], "source_port": ["1024-65535"],
         "dscp": ["46"], "outbound": "hk" },
       { "network": ["tcp"], "port": ["80", "443", "8080-8090"], "outbound": "proxy" },
-      { "not": { "geosite": ["category-ads-all"], "geoip": ["cn"] },
-        "outbound": "resilient" }
+      { "not": { "rule_set": ["geosite-cn"] }, "outbound": "resilient" }
     ],
     "final": "resilient"
   }
@@ -37,9 +43,11 @@ Matcher fields verified against the example configuration are `process_name`, `n
 
 | JSON field | Arguments | Internal `RoutingCondition` field |
 | --- | --- | --- |
-| [`domain_suffix`](#domain), `domain_keyword`, `domain`, `domain_regex`, `geosite` | Match the flow's domain by suffix, substring, whole-name glob, regular expression, or geosite category. | `domain_suffix`, `domain_keyword`, `domain`, `domain_regex`, `geosite` |
-| `geoip`, [`ip`](#ip-and-geoip) | Match the destination by GeoIP code, or by IP address or CIDR. | `geo_ip`, `ip` |
-| `source_ip_cidr` | Match the source IP address or CIDR, read as in [`ip`](#ip-and-geoip). | `source_ip` |
+| [`domain_suffix`](#domain), `domain_keyword`, `domain`, `domain_regex` | Match the flow's domain by suffix, substring, whole-name glob or regular expression. | `domain_suffix`, `domain_keyword`, `domain`, `domain_regex` |
+| [`ip_cidr`](#ip_cidr) | Match the destination IP address or CIDR. | `ip` |
+| `ip_is_private`, `source_ip_is_private` | `true` matches a private destination or source address. | `ip`, `source_ip` |
+| [`rule_set`](#rule-sets) | Match any listed `route.rule_set` tag. | `rule_set` |
+| `source_ip_cidr` | Match the source IP address or CIDR, read as in [`ip_cidr`](#ip_cidr). | `source_ip` |
 | `port` | Match a destination port or an inclusive `\"start-end\"` range from `0` to `65535`, with `start <= end`. Values are strings in the example configuration. | `port` |
 | `source_port` | Match a source port or an inclusive `\"start-end\"` range from `0` to `65535`, with `start <= end`. | `source_port` |
 | `network` | Match `\"tcp\"` or `\"udp\"`. | `protocol` |
@@ -53,13 +61,13 @@ Every positive field has a matching list under the internal model's `RoutingCond
 
 ### domain
 
-The domain fields match the flow's domain: `domain_suffix` for a raw suffix, `domain_keyword` for a substring, `domain` for a whole-name glob supporting `*` and `?`, `domain_regex` for a Rust regular expression, and `geosite` for a geosite code.
+The domain fields match the flow's domain: `domain_suffix` for a suffix, `domain_keyword` for a substring, `domain` for a whole-name glob supporting `*` and `?`, and `domain_regex` for a Rust regular expression.
 
-All domain fields in one rule share one condition, so a rule with `"geosite": ["netflix"]` and `"domain_suffix": ["imgur.com"]` matches either.
+All domain fields in one rule share one condition, so a rule with `"domain_keyword": ["netflix"]` and `"domain_suffix": ["imgur.com"]` matches either.
 
-`domain`, `domain_suffix` and `domain_keyword` are case-sensitive. `domain` matches the whole name: `*` stands for any run of characters, `?` for one character, and every other character is literal. `domain_suffix` compares raw text, so `"example.com"` also matches `notexample.com`. To match a domain and its subdomains on label boundaries, use `"domain_regex": ["(^|\\.)example\\.com$"]`. Geosite entries compare case-insensitively and match suffixes on label boundaries.
+`domain`, `domain_suffix` and `domain_keyword` ignore case. `domain` matches the whole name: `*` stands for any run of characters, `?` for one character, and every other character is literal. `domain_suffix` matches on label boundaries, so `"example.com"` matches `example.com` and `www.example.com` but not `notexample.com`; a leading dot makes no difference.
 
-`domain_regex` uses [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax), not glob syntax. An invalid pattern fails when honk builds the router. An empty suffix value is kept: `"domain_suffix": [""]` matches every domain, unlike an absent field.
+`domain_regex` uses [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax), not glob syntax. An invalid pattern fails when honk builds the router. An empty suffix value matches nothing.
 
 Negation is expressed per field through the internal model's `not` lists, written here as a `not` object holding the same field names.
 
@@ -70,24 +78,24 @@ Negation is expressed per field through the internal model's `not` lists, writte
       { "domain": ["*.example.com"], "outbound": "proxy" },
       { "domain_regex": ["(^|\\.)example\\.com$"], "outbound": "proxy" },
       { "domain_suffix": ["example.com"], "outbound": "proxy" },
-      { "not": { "geosite": ["cn"] }, "outbound": "proxy" }
+      { "not": { "domain_suffix": ["cn"] }, "outbound": "proxy" }
     ],
     "final": "direct"
   }
 }
 ```
 
-The glob above matches subdomains but not the apex `example.com`; the regex includes both. Unlike a raw `domain_suffix` of `example.com`, neither matches `notexample.com`.
+The glob above matches subdomains but not the apex `example.com`; the regex and the suffix include both. None of them matches `notexample.com`.
 
-### `ip` and `geoip`
+### `ip_cidr`
 
-`ip` matches the destination by an IPv4/IPv6 address or CIDR, and `geoip` by a GeoIP code such as `"cn"`. Neither accepts a hostname. An address becomes `/32` or `/128`; CIDR host bits are cleared. `source_ip_cidr` reads source addresses the same way.
+`ip_cidr` matches the destination by an IPv4/IPv6 address or CIDR. It does not accept a hostname. An address becomes `/32` or `/128`; CIDR host bits are cleared. `source_ip_cidr` reads source addresses the same way.
 
 ```json
 {
   "route": {
     "rules": [
-      { "geoip": ["cn"], "ip": ["203.0.113.0/24"], "outbound": "proxy" }
+      { "ip_cidr": ["203.0.113.0/24"], "outbound": "proxy" }
     ]
   }
 }
@@ -119,8 +127,8 @@ Without runtime BTF offsets or verifier-safe kernel argv access, the cgroup hook
   "experimental": { "clash_api": { "mode_list": ["Google VPN"] } },
   "route": {
     "rules": [
-      { "clash_mode": ["Google VPN"], "geoip": ["google"], "outbound": "direct" },
-      { "not": { "clash_mode": ["Google VPN"] }, "geoip": ["google"],
+      { "clash_mode": ["Google VPN"], "domain_suffix": ["google.com"], "outbound": "direct" },
+      { "not": { "clash_mode": ["Google VPN"] }, "domain_suffix": ["google.com"],
         "outbound": "proxy" }
     ],
     "final": "proxy"
@@ -128,7 +136,7 @@ Without runtime BTF offsets or verifier-safe kernel argv access, the cgroup hook
 }
 ```
 
-The eBPF datapath and userspace evaluate the same mode: a mode switch through the Clash API applies to new flows at once without republishing rules. An established flow keeps its decision. The built-in `Global` and `Direct` overrides still apply after rule evaluation, so a rule with `"clash_mode": ["Direct"], "outbound": "proxy"` is still sent direct, unlike in sing-box; custom modes have no override.
+The eBPF datapath and userspace evaluate the same mode: a mode switch through the Clash API applies to new flows at once without republishing rules. An established flow keeps its decision. The built-in `Global` and `Direct` overrides still apply after rule evaluation, with one exception: a rule that lists `Direct` in `clash_mode`, is not inverted and names a group, such as `"clash_mode": ["Direct"], "outbound": "proxy"`, keeps its group. Such a rule behaves as if it set [`"must": true`](#must) in every mode it lists, so port-53 traffic it matches bypasses honk's DNS and its connections are not sniffed. Add a negated port-53 condition to keep DNS in honk. Rules to `direct` or `block` are unaffected, and custom modes have no override.
 
 ## Rule structure
 
@@ -137,7 +145,7 @@ A rule is one object in `route.rules[]`: matcher fields, an `outbound` target, a
 - Rules are evaluated in array order; the JSON loader assigns the internal model's `priority` values `0, 1, ...` in that order. honk inserts no local-interface routing rules of its own.
 - Listed values within one field are alternatives. Every populated field on a rule must match.
 - Negation is per field through the internal model's `not` lists: a rule matches when every positive field matches and no negated field hits.
-- When traffic lacks domain, process-name, MAC or DSCP metadata, the field does not hit and its negated form matches. An unsniffed domain therefore satisfies a negated domain/geosite condition, and traffic without a process name satisfies a negated `process_name`.
+- When traffic lacks domain, process-name, MAC or DSCP metadata, the field does not hit and its negated form matches. An unsniffed domain therefore satisfies a negated domain condition, and traffic without a process name satisfies a negated `process_name`.
 - Unknown matcher fields and unsupported conditions reject the configuration with a located diagnostic; honk never drops an unsupported condition from a rule. (The exact JSON spelling of the unverified fields named at the top of this page is still to be confirmed against the schema.)
 - A rule with no matcher fields never matches, so use `route.final` for a catch-all.
 - honk drops invalid addresses in `ip` and `source_ip_cidr`, invalid MAC or DSCP values, and unsupported `network` or `ip_version` values without an error. A field left with no valid value matches nothing, so its negated form matches all traffic the rule's other conditions allow.
@@ -236,34 +244,27 @@ ip -6 rule add pref 10001 fwmark 0x300/0x3fffffff lookup 200
 
 Populate tables `100` and `200` with the family-specific connected and default routes, and configure source addresses, NAT and firewall permissions for each WAN. honk does not manage these tables. LAN native direct marks are applied before the Linux forwarding lookup. A nonzero marked host/WAN direct result uses userspace direct relay, so the new socket performs a marked route lookup. This also applies to `must`, including raw port-53 traffic, and it does not preserve the client's original source socket. `must` still bypasses the DNS controller, and unmarked native `direct` with `"must": true` keeps its source-preserving path. Changing the global mark requires a restart; traffic rules can be reloaded. The compiled policy admits at most 256 distinct nonzero marked `direct` values with `"must": true`, including a marked must fallback. WAN raw UDP/53 carries an immutable mark-table index with its routing generation and never takes a mark from another packet's tuple handoff.
 
-## Geo assets
+## Rule sets
 
-`geoip` and `geosite` conditions use `geoip.dat` and `geosite.dat`. The engine selects the first existing regular file in this order:
+`route.rule_set[]` declares lists that rules reference by tag, in the sing-box format. Use them for the geosite and GeoIP lists; honk does not read `geoip.dat` or `geosite.dat` for rules.
 
-| Priority | Location |
-| --- | --- |
-| 1 | `$DAE_LOCATION_ASSET/<file>` |
-| 2 | `<data_dir>/<file>` |
-| 3 | `/var/share/honk/<file>` (`LEGACY_DATA_DIR`) |
-| 4 | `./<file>` in the process working directory |
-| 5 | `/usr/local/share/honk/<file>` |
-| 6 | `/usr/share/honk/<file>` |
-| 7 | `/usr/local/share/dae/<file>` |
-| 8 | `/usr/share/dae/<file>` |
-| 9 | `/etc/dae/<file>` |
+```json
+{
+  "route": {
+    "rule_set": [
+      { "tag": "geosite-cn", "type": "local", "format": "binary", "path": "/etc/honk/geosite-cn.srs" },
+      { "tag": "ads", "type": "inline", "rules": [{ "domain_suffix": ["doubleclick.net"] }] }
+    ],
+    "rules": [
+      { "rule_set": ["ads"], "outbound": "block" },
+      { "rule_set": ["geosite-cn"], "outbound": "direct" }
+    ],
+    "final": "proxy"
+  }
+}
+```
 
-See the [global reference](./global.md) for runtime asset resolution. `"geoip": ["private"]` uses a built-in CIDR set and does not require `geoip.dat`.
-
-`private` covers more than RFC 1918 LAN addresses, including CGNAT, loopback, link-local, documentation and multicast ranges:
-
-| Family | CIDRs |
-| --- | --- |
-| IPv4 | `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.88.99.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `224.0.0.0/4`, `240.0.0.0/4`, `255.255.255.255/32` |
-| IPv6 | `::1/128`, `fc00::/7`, `fe80::/10` |
-
-If a referenced geo asset is missing, the engine logs a warning naming the file and starts with that matcher empty. Unused assets do not produce missing-file warnings. An empty geo matcher matches nothing, so a negated `geosite` or `geoip` condition then matches all traffic the rule's other conditions allow. A missing asset therefore widens a negated rule instead of disabling it.
-
-Geosite categories and GeoIP codes are case-insensitive. A geosite code may select an attribute with `category@attr`. Attribute keys compare case-insensitively. Everything after the first `@` is the selector, including any later `@`. When a geosite category is unknown, a GeoIP code is unknown, or a selector matches no entries, honk logs a warning and the matcher matches nothing. Negated rules behave the same way.
+`"ip_is_private": true` needs no rule set. It covers `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `::1/128`, `fc00::/7` and `fe80::/10`.
 
 ## Explicit local rules
 
@@ -273,7 +274,7 @@ honk does not inject interface-address `direct` rules with `"must": true` at sta
 {
   "route": {
     "rules": [
-      { "ip": ["192.168.50.1", "fd00:50::1"], "not": { "port": ["53"] },
+      { "ip_cidr": ["192.168.50.1", "fd00:50::1"], "not": { "port": ["53"] },
         "outbound": "direct", "must": true }
     ]
   }
@@ -286,7 +287,7 @@ With real LAN bindings, honk warns when the compiled rule order cannot confirm u
 
 The warning is advisory: startup, reload, explicit blocking and routing order stay unchanged. Source-, domain- or process-dependent rules and split port coverage can be intentional and still warn as unconfirmed. The check does not prove listener, firewall or end-to-end management reachability.
 
-A broad `"geoip": ["private"], "outbound": "direct", "must": true` rule also bypasses LAN private DNS. If that DNS should be intercepted, add a negated port-53 condition to the rule explicitly; honk does not rewrite the rule. Native `direct` with `"must": true` leaves the original source IP/port untouched by honk, subject to external firewall/NAT. For bypassed-answer projection and the difference from `as_is`, see [DNS source boundaries](../design/dns.md#ingress-paths).
+A broad `"ip_is_private": true, "outbound": "direct", "must": true` rule also bypasses LAN private DNS. If that DNS should be intercepted, add a negated port-53 condition to the rule explicitly; honk does not rewrite the rule. Native `direct` with `"must": true` leaves the original source IP/port untouched by honk, subject to external firewall/NAT. For bypassed-answer projection and the difference from `as_is`, see [DNS source boundaries](../design/dns.md#ingress-paths).
 
 ## Fail-closed behavior
 
