@@ -400,6 +400,15 @@ impl AsyncDevice {
     ) -> io::Result<usize> {
         self.inner.try_send_with(total, fill)
     }
+    /// Acquires the Wintun session once and runs `f` with a direct-fill packet sender.
+    #[inline]
+    #[allow(clippy::type_complexity)]
+    pub fn try_send_with_batch(
+        &self,
+        f: &mut dyn FnMut(&mut dyn FnMut(usize, &mut dyn FnMut(&mut [u8])) -> io::Result<usize>),
+    ) -> io::Result<()> {
+        self.inner.try_send_with_batch(f)
+    }
 }
 
 struct ExitSignalGuard {
