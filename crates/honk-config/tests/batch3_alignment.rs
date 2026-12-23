@@ -263,3 +263,34 @@ fn group_include_exclude_aliases_and_interval_warning() {
         "expected ignored-group-field warning for group interval, got: {diagnostics:?}"
     );
 }
+
+#[test]
+fn unused_experimental_runtime_fields_emit_structured_warnings() {
+    use honk_config::{config::ConfigSeed, diagnostic::DiagnosticSources};
+    use serde::de::DeserializeSeed;
+
+    let json = r#"{
+        "experimental": {
+            "runtime": {
+                "fallback_resolver": "1.1.1.1:53",
+                "relay_idle_timeout_secs": 120
+            }
+        }
+    }"#;
+    let mut diagnostics = Vec::new();
+    ConfigSeed {
+        diagnostics: &mut diagnostics,
+        source: DiagnosticSources::new(None).root(),
+    }
+    .deserialize(&mut serde_json::Deserializer::from_str(json))
+    .expect("unused runtime fields must still parse");
+    for field in ["fallback_resolver", "relay_idle_timeout_secs"] {
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.code == "ignored-experimental-field"
+                    && d.setting.to_string().contains(field)),
+            "expected ignored-experimental-field warning for {field}, got: {diagnostics:?}"
+        );
+    }
+}

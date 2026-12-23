@@ -486,6 +486,30 @@ fn strip_compat_experimental_fields(
             ));
         }
     }
+    if let Some(runtime) = obj.get("runtime").and_then(serde_json::Value::as_object) {
+        if runtime.contains_key("fallback_resolver") {
+            diagnostics.push(DetailedDiagnostic::warning(
+                "ignored-experimental-field",
+                source.clone(),
+                SettingPath::new("experimental")
+                    .field("runtime")
+                    .field("fallback_resolver"),
+                crate::diagnostic::SafeValue::Redacted,
+                "experimental.runtime.fallback_resolver is currently unused and has no runtime effect",
+            ));
+        }
+        if runtime.contains_key("relay_idle_timeout_secs") {
+            diagnostics.push(DetailedDiagnostic::warning(
+                "ignored-experimental-field",
+                source.clone(),
+                SettingPath::new("experimental")
+                    .field("runtime")
+                    .field("relay_idle_timeout_secs"),
+                crate::diagnostic::SafeValue::Redacted,
+                "experimental.runtime.relay_idle_timeout_secs is currently unused and has no runtime effect",
+            ));
+        }
+    }
 }
 
 fn strip_compat_dns_fields(

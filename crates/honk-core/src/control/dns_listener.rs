@@ -15,6 +15,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
 use std::task::Poll;
+use std::time::Duration;
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
@@ -381,6 +382,7 @@ async fn run_udp_supervisor(
     };
     // A persistent receive error repeats every iteration; warn once per episode.
     let mut receive_failing = false;
+    let mut receive_backoff = Duration::ZERO;
 
     'receive: loop {
         tokio::select! {
@@ -400,8 +402,19 @@ async fn run_udp_supervisor(
                         error_kind = ?error.kind(),
                         "standalone UDP DNS receive failed"
                     );
+                    receive_backoff = next_listener_backoff(receive_backoff);
+                    tokio::select! {
+                        biased;
+                        changed = phase.changed() => {
+                            if changed.is_err() || *phase.borrow() != ListenerPhase::Running {
+                                break 'receive;
+                            }
+                        }
+                        _ = tokio::time::sleep(receive_backoff) => {}
+                    }
                     continue;
                 }
+                receive_backoff = Duration::ZERO;
                 let received = batch.len();
                 for index in 0..received {
                     let (query, client_addr, meta) = match batch.packet(index) {
@@ -705,6 +718,7 @@ async fn run_tcp_supervisor(
     let mut failure = None;
     // A persistent accept error repeats every iteration; warn once per episode.
     let mut accept_failing = false;
+    let mut accept_backoff = Duration::ZERO;
 
     loop {
         tokio::select! {
@@ -726,9 +740,20 @@ async fn run_tcp_supervisor(
                             error_kind = ?error.kind(),
                             "standalone TCP DNS accept failed"
                         );
+                        accept_backoff = next_listener_backoff(accept_backoff);
+                        tokio::select! {
+                            biased;
+                            changed = phase.changed() => {
+                                if changed.is_err() || *phase.borrow() != ListenerPhase::Running {
+                                    break;
+                                }
+                            }
+                            _ = tokio::time::sleep(accept_backoff) => {}
+                        }
                         continue;
                     }
                 };
+                accept_backoff = Duration::ZERO;
                 if std::mem::replace(&mut accept_failing, false) {
                     info!(message = "standalone TCP DNS accept recovered");
                 }
@@ -828,6 +853,14 @@ fn retain_child_result(
     {
         debug!(label, "standalone DNS child join failed");
         failure.get_or_insert_with(|| anyhow::Error::new(error).context(label));
+    }
+}
+
+fn next_listener_backoff(current: Duration) -> Duration {
+    if current.is_zero() {
+        Duration::from_millis(5)
+    } else {
+        (current * 2).min(Duration::from_secs(1))
     }
 }
 
