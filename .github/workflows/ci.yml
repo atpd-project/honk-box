@@ -41,6 +41,7 @@ jobs:
     outputs:
       run_code: ${{ steps.decide.outputs.run_code }}
       run_docs: ${{ steps.decide.outputs.run_docs }}
+      run_scripts: ${{ steps.decide.outputs.run_scripts }}
       run_ebpf: ${{ steps.decide.outputs.run_ebpf }}
       run_ebpf_recent: ${{ steps.decide.outputs.run_ebpf_recent }}
       run_heavy: ${{ steps.decide.outputs.run_heavy }}
@@ -56,16 +57,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Test changelog scripts
-        run: bash .github/ci/test-changelog.sh
-      - name: Test release scripts
-        run: for t in artifacts prune assets version notes; do bash .github/ci/test-release-$t.sh; done
-      - name: Check Python and shell scripts
-        run: |
-          python3 -m compileall -q ci
-          if command -v shellcheck >/dev/null 2>&1; then
-            shellcheck -S error ci/*.sh .github/ci/*.sh
-          fi
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         if: github.event_name == 'pull_request' || (github.event_name == 'push' && !github.event.forced && github.event.before != '0000000000000000000000000000000000000000')
         id: filter
@@ -86,6 +77,11 @@ jobs:
               - '!.github/workflows/stress-compare.yml'
               - '!.github/workflows/nfqueue-bench.yml'
               - '!.github/workflows/reload-benchmark.yml'
+            scripts:
+              - 'ci/**'
+              - '.github/ci/**'
+              - '.github/workflows/**'
+              - 'tools/**'
             docs:
               - '*.md'
               - '.agents/**'
@@ -176,10 +172,11 @@ jobs:
             const pushFallback = push && !filterRan;
             const full = labels.includes("ci:full");
             const code = dispatch ? true : pr ? (filterFailed || filters.code === "true" || full) : (pushFallback || filters.code === "true");
+            const scripts = dispatch ? true : pr ? (filterFailed || filters.scripts === "true" || full) : (pushFallback || filters.scripts === "true");
             const docs = dispatch ? true : pr ? (filterFailed || filters.code === "true" || filters.docs === "true" || full) : (pushFallback || filters.code === "true" || filters.docs === "true");
             const protectedBranch = context.ref === "refs/heads/main" || context.ref === "refs/heads/testing";
-            // Fast gate on PRs keeps fmt/clippy/unit tests/check/main build only.
-            // Heavy lanes run on protected-branch pushes, manual dispatch, or opt-in PR labels.
+            // Fast gate on PRs keeps fmt/clippy/unit tests/scripts/main build only.
+            // Heavy lanes (including features-check) run on protected-branch pushes, manual dispatch, or opt-in PR labels.
             const heavy = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full || labels.includes("ci:heavy")) : (protectedBranch && (pushFallback || filters.code === "true"));
             const floor = dispatch ? Boolean(inputs.ebpf || inputs.full) : pr ? (filterFailed || labels.includes("ci:ebpf") || full) : (protectedBranch && (pushFallback || filters.ebpf === "true"));
             const ebpfRecent = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full) : (protectedBranch && (pushFallback || filters.ebpf === "true"));
@@ -195,6 +192,7 @@ jobs:
             const runEbpfObject = buildMain || buildRt;
             core.setOutput("run_code", String(code));
             core.setOutput("run_docs", String(docs));
+            core.setOutput("run_scripts", String(scripts));
             core.setOutput("run_ebpf", String(floor));
             core.setOutput("run_ebpf_recent", String(ebpfRecent));
             core.setOutput("run_heavy", String(heavy));
@@ -204,18 +202,19 @@ jobs:
             core.setOutput("ebpf_build_main", String(buildMain));
             core.setOutput("ebpf_build_rt", String(buildRt));
             const lanes = ["changes"];
-            if (code) lanes.push("lint", "test", "smoke", "features-check");
+            if (code) lanes.push("lint", "test", "smoke");
+            if (scripts) lanes.push("scripts");
             if (windows) lanes.push("windows-lint");
             if (android) lanes.push("android-lint");
             if (runEbpfObject) lanes.push("build-ebpf");
             if (floor) lanes.push("ebpf");
             if (ebpfRecent) lanes.push("ebpf-recent");
-            if (heavy) lanes.push("aarch64", "features-native", "features-boundaries");
+            if (heavy) lanes.push("aarch64", "features-check", "features-native", "features-boundaries");
             if (docs) lanes.push("docs");
             fs.mkdirSync("target/ci-report", { recursive: true });
             fs.writeFileSync("target/ci-report/selection.json", JSON.stringify({
               event: context.eventName, inputs, labels,
-              filters: { code: filters.code ?? null, docs: filters.docs ?? null, ebpf: filters.ebpf ?? null, ebpf_object: filters["ebpf-object"] ?? null, parser: "false" },
+              filters: { code: filters.code ?? null, scripts: filters.scripts ?? null, docs: filters.docs ?? null, ebpf: filters.ebpf ?? null, ebpf_object: filters["ebpf-object"] ?? null, parser: "false" },
               ebpf_cache: { main_hit: process.env.EBPF_CACHE_HIT, rt_hit: process.env.EBPF_RT_CACHE_HIT, force: ebpfForce, build_main: buildMain, build_rt: buildRt },
               filter_outcome: process.env.FILTER_OUTCOME,
               intended_lanes: lanes, run_id: context.runId, run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
@@ -241,6 +240,89 @@ jobs:
           lycheeVersion: v0.24.2
           args: --offline --include-fragments --hidden '*.md' '.agents/**/*.md' 'doc/**/*.md' 'changes/*.md'
           fail: true
+
+  scripts:
+    name: scripts (actionlint + shellcheck + python)
+    needs: [changes]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_scripts == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read script linter cache key
+        id: linter-pins
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          echo "key=${ACTIONLINT_SHA256}-${SHELLCHECK_SHA256}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/script-linters
+          key: script-linters-${{ runner.os }}-${{ steps.linter-pins.outputs.key }}
+      - name: Install pinned actionlint and shellcheck
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          cache_dir="$RUNNER_TEMP/script-linters"
+          bin_dir="$RUNNER_TEMP/script-linters-bin"
+          mkdir -p "$cache_dir" "$bin_dir"
+          al_tar="$cache_dir/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          if [ ! -f "$al_tar" ]; then
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$al_tar" \
+              "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          fi
+          echo "${ACTIONLINT_SHA256}  ${al_tar}" | sha256sum -c -
+          tar -xzf "$al_tar" -C "$bin_dir" actionlint
+          chmod +x "$bin_dir/actionlint"
+
+          sc_tar="$cache_dir/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          if [ ! -f "$sc_tar" ]; then
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$sc_tar" \
+              "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          fi
+          echo "${SHELLCHECK_SHA256}  ${sc_tar}" | sha256sum -c -
+          tar -xJf "$sc_tar" -C "$bin_dir" --strip-components=1 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          chmod +x "$bin_dir/shellcheck"
+
+          echo "$bin_dir" >> "$GITHUB_PATH"
+          "$bin_dir/actionlint" -version
+          "$bin_dir/shellcheck" --version
+      - name: Test changelog scripts
+        run: bash .github/ci/test-changelog.sh
+      - name: Test release scripts
+        run: for t in artifacts prune assets version notes; do bash .github/ci/test-release-$t.sh; done
+      - name: Run Python compileall
+        run: python3 -m compileall -q ci
+      - name: Run shellcheck (errors)
+        run: shellcheck -S error ci/*.sh .github/ci/*.sh
+      - name: Run actionlint
+        run: actionlint -color
+      - name: Write scripts CI report
+        if: always()
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          JOB_STATUS: ${{ job.status }}
+          MEASURED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        with:
+          script: |
+            const fs = require("node:fs");
+            fs.mkdirSync("target/ci-report", { recursive: true });
+            const status = process.env.JOB_STATUS;
+            fs.writeFileSync("target/ci-report/scripts.json", JSON.stringify({
+              schema_version: 1, run_id: context.runId,
+              run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT), lane: "scripts",
+              measured_sha: process.env.MEASURED_SHA, baseline_sha: null,
+              units: {}, values: {}, signals: [],
+              failure: status === "success" ? null : { summary: `scripts lane ${status}`, detail_lines: [] },
+            }, null, 2) + "\n");
+      - name: Upload scripts CI report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-report-scripts
+          path: target/ci-report/scripts.json
+          retention-days: 30
+          if-no-files-found: error
 
   lint:
     needs: [changes]
@@ -1365,7 +1447,7 @@ jobs:
   features-check:
     name: Independent feature sets & eBPF compile checks
     needs: [changes, build-ebpf]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true' || needs.changes.outputs.run_ebpf == 'true' || needs.changes.outputs.run_heavy == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true' || needs.changes.outputs.run_heavy == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -1671,11 +1753,11 @@ jobs:
     needs:
       - changes
       - docs
+      - scripts
       - lint
       - test
       - smoke
       - build-ebpf
-      - features-check
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
