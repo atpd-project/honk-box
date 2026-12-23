@@ -1,0 +1,175 @@
+name: Cache GC
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Log candidate deletions without deleting caches
+        type: boolean
+        default: false
+      max_total_gb:
+        description: Target maximum total Actions cache size (GiB)
+        type: string
+        default: '7'
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: cache-gc
+  cancel-in-progress: false
+
+jobs:
+  gc:
+    name: Prune stale Actions caches
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Run cache GC
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          MAX_TOTAL_GB: ${{ inputs.max_total_gb || '7' }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          repo = os.environ["REPO"]
+          dry_run = os.environ.get("DRY_RUN", "false").lower() == "true"
+          max_bytes = int(float(os.environ.get("MAX_TOTAL_GB", "7")) * (1024 ** 3))
+          now = dt.datetime.now(dt.timezone.utc)
+          pr_ttl = dt.timedelta(days=3)
+
+          # Keep the single newest entry for each of these pinned/content-addressed prefixes.
+          PINNED_PREFIXES = (
+              "ci-ebpf-obj-",
+              "ci-ebpf-rt-obj-",
+              "doona-",
+              "geo-",
+              "virtme-",
+              "kernel-floor-",
+              "kernel-recent-",
+              "bpf-linker-",
+              "android-ndk-",
+              "chain-interop-",
+              "script-linters-",
+          )
+          PRIMARY_REFS = {
+              "refs/heads/testing",
+              "refs/heads/main",
+              "refs/heads/stable",
+          }
+
+          def parse_ts(s):
+              return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+          raw = subprocess.check_output(
+              ["gh", "api", "--paginate", f"repos/{repo}/actions/caches?per_page=100"],
+              text=True,
+          )
+          # gh --paginate emits concatenated JSON objects when multiple pages exist.
+          dec = json.JSONDecoder()
+          caches = []
+          idx = 0
+          while idx < len(raw):
+              while idx < len(raw) and raw[idx].isspace():
+                  idx += 1
+              if idx >= len(raw):
+                  break
+              obj, idx = dec.raw_decode(raw, idx)
+              caches.extend(obj.get("actions_caches", []))
+
+          def prefix_of(key):
+              for p in PINNED_PREFIXES:
+                  if key.startswith(p):
+                      return p
+              return None
+
+          # Identify the single newest cache per pinned prefix.
+          protected = set()
+          by_prefix = {}
+          for c in caches:
+              p = prefix_of(c["key"])
+              if p is not None:
+                  by_prefix.setdefault(p, []).append(c)
+          for p, items in by_prefix.items():
+              items.sort(key=lambda c: parse_ts(c["last_accessed_at"]), reverse=True)
+              protected.add(items[0]["id"])
+
+          to_delete = {}
+
+          # Rule 1: stale duplicates of pinned prefixes (keep newest only).
+          for p, items in by_prefix.items():
+              for old in items[1:]:
+                  to_delete[old["id"]] = (old, f"duplicate:{p}")
+
+          # Rule 2: PR-ref caches untouched for > 3 days, or non-primary feature-branch caches > 1 day.
+          feature_ttl = dt.timedelta(days=1)
+          for c in caches:
+              if c["id"] in protected or c["id"] in to_delete:
+                  continue
+              ref = c.get("ref", "")
+              age = now - parse_ts(c["last_accessed_at"])
+              if ref.startswith("refs/pull/") and age > pr_ttl:
+                  to_delete[c["id"]] = (c, "pr-ttl>3d")
+              elif ref not in PRIMARY_REFS and age > feature_ttl:
+                  to_delete[c["id"]] = (c, "non-primary-ref>1d")
+
+          # Rule 3: enforce total cap via LRU eviction of non-protected entries.
+          remaining = [c for c in caches if c["id"] not in to_delete]
+          total_remaining = sum(c.get("size_in_bytes", 0) for c in remaining)
+          if total_remaining > max_bytes:
+              evictable = sorted(
+                  (c for c in remaining if c["id"] not in protected),
+                  key=lambda c: parse_ts(c["last_accessed_at"]),
+              )
+              for c in evictable:
+                  if total_remaining <= max_bytes:
+                      break
+                  to_delete[c["id"]] = (c, "lru-cap")
+                  total_remaining -= c.get("size_in_bytes", 0)
+
+          total_before = sum(c.get("size_in_bytes", 0) for c in caches)
+          freed = 0
+          deleted = 0
+          lines = [
+              f"### Actions Cache GC ({'DRY RUN' if dry_run else 'LIVE'})",
+              f"- Total before: **{total_before / (1024**3):.2f} GiB** ({len(caches)} entries)",
+              f"- Cap target: **{max_bytes / (1024**3):.2f} GiB**",
+              f"- Candidates: **{len(to_delete)}**",
+              "",
+              "| Reason | Size (MiB) | Ref | Key |",
+              "| --- | ---: | --- | --- |",
+          ]
+          for cid, (c, reason) in to_delete.items():
+              mib = c.get("size_in_bytes", 0) / (1024 ** 2)
+              lines.append(f"| `{reason}` | {mib:.1f} | `{c.get('ref', '')}` | `{c['key']}` |")
+              if not dry_run:
+                  subprocess.run(
+                      ["gh", "api", "-X", "DELETE", f"repos/{repo}/actions/caches/{cid}"],
+                      check=True,
+                      stdout=subprocess.DEVNULL,
+                  )
+                  freed += c.get("size_in_bytes", 0)
+                  deleted += 1
+
+          total_after = total_before - (sum(c.get("size_in_bytes", 0) for c, _ in to_delete.values()) if dry_run else freed)
+          lines.append("")
+          lines.append(f"- Deleted: **{deleted}** | Projected/Freed: **{sum(c.get('size_in_bytes', 0) for c, _ in to_delete.values()) / (1024**3):.2f} GiB** | Total after: **{total_after / (1024**3):.2f} GiB**")
+
+          summary = "\n".join(lines) + "\n"
+          print(summary)
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with open(step_summary, "a", encoding="utf-8") as fh:
+                  fh.write(summary)
+          PY
