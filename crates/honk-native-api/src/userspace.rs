@@ -71,7 +71,6 @@ impl UserspaceNativeApiComponent {
         let loopback = listen.ip().is_loopback();
         let explicit = native.allow_anonymous
             || native.deny_public
-            || native.allow_tailscale
             || (native.allow_anonymous_loopback && loopback);
         let implicit = loopback && mcp_secret.is_empty();
         let anonymous = !native.credentialed() && (implicit || (native.enabled && explicit));
@@ -214,9 +213,12 @@ fn trusted_site(req: &Request, state: &NativeApiState) -> bool {
             .any(|allowed| parse_native_origin(allowed).as_ref() == Some(&origin))
 }
 
+#[derive(Clone, Copy)]
+struct AnonymousCaller;
+
 async fn auth_middleware(
     State(state): State<Arc<NativeApiState>>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Response {
     let public_peer = req
@@ -244,6 +246,14 @@ async fn auth_middleware(
     }
     if !trusted_site(&req, &state) {
         return refuse(StatusCode::FORBIDDEN, "forbidden");
+    }
+    if mcp {
+        req.extensions_mut().insert(AnonymousCaller);
+    } else if !matches!(
+        req.method(),
+        &axum::http::Method::GET | &axum::http::Method::HEAD | &axum::http::Method::OPTIONS
+    ) {
+        return refuse(StatusCode::FORBIDDEN, "anonymous access is read-only");
     }
     next.run(req).await
 }
@@ -474,7 +484,23 @@ async fn post_reload(State(s): State<Arc<NativeApiState>>, body: Bytes) -> Respo
     }
 }
 
-async fn handle_mcp_post(State(s): State<Arc<NativeApiState>>, body: Bytes) -> Response {
+async fn handle_mcp_post(State(s): State<Arc<NativeApiState>>, request: Request) -> Response {
+    let anonymous = request.extensions().get::<AnonymousCaller>().is_some();
+    let read_only = anonymous || s.mcp_read_only;
+    let body = match axum::body::to_bytes(request.into_body(), 1024 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                axum::Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32600, "message": "request body too large" }
+                })),
+            )
+                .into_response();
+        }
+    };
     let Ok(req) = serde_json::from_slice::<Value>(&body) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -501,7 +527,7 @@ async fn handle_mcp_post(State(s): State<Arc<NativeApiState>>, body: Bytes) -> R
                 json!({ "name": "list_groups", "description": "List proxy groups", "inputSchema": { "type": "object", "properties": {} } }),
                 json!({ "name": "list_connections", "description": "List active connections", "inputSchema": { "type": "object", "properties": {} } }),
             ];
-            if !s.mcp_read_only {
+            if !read_only {
                 tools.push(json!({
                     "name": "select_group_node",
                     "description": "Select active node for a selector group",
@@ -524,7 +550,7 @@ async fn handle_mcp_post(State(s): State<Arc<NativeApiState>>, body: Bytes) -> R
                 "list_connections" => json!({
                     "count": s.userspace.connection_tracker().snapshot().len()
                 }),
-                "select_group_node" if !s.mcp_read_only => {
+                "select_group_node" if !read_only => {
                     let group = args.get("group").and_then(Value::as_str).unwrap_or("");
                     let node = args.get("node").and_then(Value::as_str).unwrap_or("");
                     match s.userspace.groups().set_selector_choice(
@@ -629,7 +655,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
         let mcp_req = json!({
             "jsonrpc": "2.0",
@@ -813,10 +839,20 @@ mod tests {
 
     #[tokio::test]
     async fn failed_mcp_tools_are_marked_as_errors() {
-        let app = app(json!({}), "");
-        let (status, reply) = call(&app, "/mcp", &[]).await;
+        let app_authed = app(
+            json!({ "enabled": true, "listen": "127.0.0.1:18080", "secret": NATIVE }),
+            "",
+        );
+        let auth_header = format!("Bearer {NATIVE}");
+        let (status, reply) = call(&app_authed, "/mcp", &[("authorization", &auth_header)]).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(reply["result"]["isError"], true, "{reply}");
+
+        // Anonymous callers cannot invoke write tools via MCP even when mcp.read_only is false.
+        let anon_app = app(json!({}), "");
+        let (anon_status, anon_reply) = call(&anon_app, "/mcp", &[]).await;
+        assert_eq!(anon_status, StatusCode::OK);
+        assert_eq!(anon_reply["error"]["code"], -32601, "{anon_reply}");
     }
 
     #[tokio::test]

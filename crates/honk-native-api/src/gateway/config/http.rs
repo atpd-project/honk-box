@@ -74,6 +74,17 @@ pub(in crate::gateway) async fn get(
             ))
             .collect::<Vec<_>>()
     );
+    if state.observation.configuration.principal() == "anonymous"
+        && let Some(sources) = value.get_mut("sources").and_then(Value::as_array_mut)
+    {
+        for source in sources {
+            if let Some(content) = source.get("content").and_then(Value::as_str) {
+                let redacted = honk_adapter::redact::redact_config_text(content);
+                source["content"] = Value::String(redacted);
+            }
+        }
+        value["secrets_redacted"] = json!(true);
+    }
     Ok(Json(value).into_response())
 }
 
@@ -94,10 +105,16 @@ pub(in crate::gateway) async fn source(
         .position(|source| accepted.ids[&source.path] == source_id)
         .ok_or_else(not_found)?;
     let secrets = state.observation.configuration.secrets(Some(accepted));
-    let (mut value, redacted) = state
+    let (mut value, mut redacted) = state
         .observation
         .configuration
         .source_value(accepted, index, &secrets);
+    if state.observation.configuration.principal() == "anonymous" {
+        if let Some(content) = value.get("content").and_then(Value::as_str) {
+            value["content"] = Value::String(honk_adapter::redact::redact_config_text(content));
+        }
+        redacted = true;
+    }
     // These change while the bytes stay the same, so they would break content_sha256 as the tag.
     let object = value.as_object_mut().expect("source value is an object");
     object.remove("writable");

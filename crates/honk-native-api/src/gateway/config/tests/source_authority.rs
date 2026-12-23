@@ -49,7 +49,7 @@ async fn metadata_defaults_and_anonymous_never_grant_source_authority() {
             fixture.get(path).await;
         }
         let config = fixture.get(CONFIG).await;
-        assert_eq!(config["secrets_redacted"], fixture.authenticated);
+        assert_eq!(config["secrets_redacted"], true);
         assert!(
             config["sources"]
                 .as_array()
@@ -75,7 +75,11 @@ async fn metadata_defaults_and_anonymous_never_grant_source_authority() {
         .await;
         assert_eq!(
             refused["error"]["details"],
-            json!({"reason":"writes_disabled"})
+            if fixture.authenticated {
+                json!({"reason":"writes_disabled"})
+            } else {
+                Value::Null
+            }
         );
         assert_eq!(disk(fixture.directory.path()), before);
         assert_eq!(fixture.reloads.load(Ordering::SeqCst), 0);

@@ -663,7 +663,14 @@ pub async fn client_config(
         Some(list) => Some(Arc::new(list)),
         None if tls.uses_ech_discovery() => {
             let name = node.tls_server_name();
-            crate::tls::discover_ech_config(&name).await.map(Arc::new)
+            let ech = crate::tls::discover_ech_config(&name)
+                .await
+                .ok_or_else(|| {
+                    anyhow!(
+                        "ECH enabled for '{name}' but DNS HTTPS-RR discovery failed or returned no ECHConfigList; refusing plaintext SNI fallback"
+                    )
+                })?;
+            Some(Arc::new(ech))
         }
         None => None,
     };

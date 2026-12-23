@@ -211,6 +211,19 @@ impl InboundTlsConfig {
             .is_some_and(InboundRealityConfig::is_active)
     }
 
+    /// Effective client authentication mode. When `client_certificate` or
+    /// `client_certificate_path` is set and `client_authentication` is omitted
+    /// (`no`), upgrade to `require-and-verify` (fail-closed, matching sing-box).
+    pub fn effective_client_authentication(&self) -> ClientAuthType {
+        if matches!(self.client_authentication, ClientAuthType::No)
+            && (!self.client_certificate.is_empty() || !self.client_certificate_path.is_empty())
+        {
+            ClientAuthType::RequireAndVerify
+        } else {
+            self.client_authentication
+        }
+    }
+
     pub fn is_active(&self) -> bool {
         match self.enabled {
             Some(false) => false,

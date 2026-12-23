@@ -49,6 +49,10 @@ async fn handle_post(
     Extension(id): Extension<RequestId>,
     request: Request,
 ) -> Response {
+    let anonymous = request
+        .extensions()
+        .get::<super::security::AnonymousCaller>()
+        .is_some();
     let raw = body::buffered(request.into_body()).await;
     let payload: Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
@@ -80,7 +84,7 @@ async fn handle_post(
         }
         let mut replies = Vec::with_capacity(batch.len());
         for item in batch {
-            if let Some(reply) = handle_rpc(&state, &id, item).await {
+            if let Some(reply) = handle_rpc(&state, &id, anonymous, item).await {
                 replies.push(reply);
             }
         }
@@ -91,13 +95,18 @@ async fn handle_post(
         };
     }
 
-    match handle_rpc(&state, &id, &payload).await {
+    match handle_rpc(&state, &id, anonymous, &payload).await {
         Some(reply) => (StatusCode::OK, Json(reply)).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     }
 }
 
-async fn handle_rpc(state: &Arc<NativeState>, req_id: &RequestId, req: &Value) -> Option<Value> {
+async fn handle_rpc(
+    state: &Arc<NativeState>,
+    req_id: &RequestId,
+    anonymous: bool,
+    req: &Value,
+) -> Option<Value> {
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
 
@@ -136,7 +145,7 @@ async fn handle_rpc(state: &Arc<NativeState>, req_id: &RequestId, req: &Value) -
         }
         "ping" => json_rpc_result(id, json!({})),
         "tools/list" => {
-            let read_only = state.mcp.as_ref().is_some_and(|m| m.read_only);
+            let read_only = anonymous || state.mcp.as_ref().is_some_and(|m| m.read_only);
             let tools = if read_only {
                 list_tools_json()
                     .into_iter()
@@ -158,11 +167,15 @@ async fn handle_rpc(state: &Arc<NativeState>, req_id: &RequestId, req: &Value) -
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let read_only = state.mcp.as_ref().is_some_and(|m| m.read_only);
+            let read_only = anonymous || state.mcp.as_ref().is_some_and(|m| m.read_only);
             let outcome = if read_only && !is_read_only_mcp_tool(tool_name) {
-                Err(format!(
-                    "tool '{tool_name}' is disabled because services[type=mcp].read_only is true"
-                ))
+                Err(if anonymous {
+                    format!("tool '{tool_name}' is disabled for anonymous callers")
+                } else {
+                    format!(
+                        "tool '{tool_name}' is disabled because services[type=mcp].read_only is true"
+                    )
+                })
             } else {
                 match mcp_tools::validate_args(tool_name, &arguments, false) {
                     Ok(()) => mcp_dispatch::dispatch(&api, tool_name, &arguments).await,

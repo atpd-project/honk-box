@@ -188,6 +188,12 @@ impl Provider {
         for value in std::iter::once(&mut self.name).chain(self.url_redacted.iter_mut()) {
             *value = secrets.mask(value).0;
         }
+        if !config.experimental.native_api.credentialed()
+            && let Some(url) = self.url_redacted.as_mut()
+            && let Some(redacted) = honk_adapter::redact::redact_url(url)
+        {
+            *url = redacted;
+        }
         if let Some(Value::Object(details)) = self
             .last_error
             .as_mut()

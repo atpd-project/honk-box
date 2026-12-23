@@ -216,11 +216,8 @@ fn build_run_args(program: &str, global: &GlobalOpts, rest: &[String]) -> Result
         out.push(global.config_paths[0].to_string_lossy().into_owned());
     } else if total_sources > 1 || !global.config_dirs.is_empty() || is_single_stdin {
         let merged = merge_config_sources(&global.config_paths, &global.config_dirs)?;
-        let merged_path =
-            std::env::temp_dir().join(format!("honk-box-merged-{}.json", std::process::id()));
         let rendered = serde_json::to_string_pretty(&merged)?;
-        std::fs::write(&merged_path, rendered)
-            .with_context(|| format!("write merged config {}", merged_path.display()))?;
+        let merged_path = write_merged_temp_config(&rendered)?;
         out.push("-c".to_owned());
         out.push(merged_path.to_string_lossy().into_owned());
     } else if global.directory.is_some() {
@@ -229,6 +226,28 @@ fn build_run_args(program: &str, global: &GlobalOpts, rest: &[String]) -> Result
     }
     out.extend(rest.iter().cloned());
     Ok(out)
+}
+
+fn write_merged_temp_config(rendered: &str) -> Result<PathBuf> {
+    use std::io::Write as _;
+
+    let merged_path =
+        std::env::temp_dir().join(format!("honk-box-merged-{}.json", uuid::Uuid::new_v4()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts
+        .open(&merged_path)
+        .with_context(|| format!("create merged config {}", merged_path.display()))?;
+    file.write_all(rendered.as_bytes())
+        .with_context(|| format!("write merged config {}", merged_path.display()))?;
+    file.flush()
+        .with_context(|| format!("flush merged config {}", merged_path.display()))?;
+    Ok(merged_path)
 }
 
 fn collect_config_files(paths: &[PathBuf], dirs: &[PathBuf]) -> Result<Vec<PathBuf>> {
@@ -527,5 +546,19 @@ mod tests {
         let mut terminal = warning;
         terminal.terminal = true;
         assert!(format_check_diagnostics(&[terminal]).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_merged_temp_config_uses_0600_and_unpredictable_name() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let first = write_merged_temp_config(r#"{"log":{}}"#).unwrap();
+        let second = write_merged_temp_config(r#"{"log":{}}"#).unwrap();
+        assert_ne!(first, second);
+        let mode = std::fs::metadata(&first).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = std::fs::remove_file(first);
+        let _ = std::fs::remove_file(second);
     }
 }

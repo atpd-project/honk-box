@@ -84,7 +84,7 @@ pub struct TlsConnector {
     disable_sni: bool,
     ech_config_list: Option<Arc<Vec<u8>>>,
     /// `ech_enabled` without a static config: discover via DNS HTTPS RR at
-    /// connect time (best-effort, fail-open).
+    /// connect time (fail-closed: refuses plaintext SNI fallback on failure).
     ech_discovery: bool,
     fragment: fragment::NodeFragmentPolicy,
 }
@@ -133,8 +133,12 @@ impl TlsConnector {
         match &self.ech_config_list {
             Some(list) => Ok((self.configuration(Some(list.as_slice()))?, true)),
             None if self.ech_discovery => {
-                let ech = discover_ech_config(domain).await;
-                Ok((self.configuration(ech.as_deref())?, ech.is_some()))
+                let ech = discover_ech_config(domain).await.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "ECH enabled for '{domain}' but DNS HTTPS-RR discovery failed or returned no ECHConfigList; refusing plaintext SNI fallback"
+                    )
+                })?;
+                Ok((self.configuration(Some(&ech))?, true))
             }
             None => Ok((self.configuration(None)?, false)),
         }
