@@ -146,6 +146,61 @@ async fn shadow_tls_stream_rejects_tampered_mac() {
 }
 
 #[tokio::test]
+async fn shadow_tls_stream_only_ends_cleanly_between_records() {
+    let alert = [TLS_CONTENT_ALERT, 0x03, 0x03, 0, 2, 1, 0];
+    let mut mac = ShadowTlsHmac::new(b"pw");
+    let mut data_record = |payload: &[u8]| {
+        mac.update(payload);
+        let tag = mac.digest();
+        mac.update(&tag);
+        let mut record = vec![TLS_CONTENT_APPLICATION_DATA, 0x03, 0x03];
+        record.extend_from_slice(&((payload.len() + 4) as u16).to_be_bytes());
+        record.extend_from_slice(&tag);
+        record.extend_from_slice(payload);
+        record
+    };
+    let first = data_record(b"first");
+    let second = data_record(b"second");
+
+    for (tail, clean) in [
+        (&second[..0], true),
+        (&second[..3], false),
+        (&second[..TLS_HEADER_LEN], false),
+        (&second[..second.len() - 1], false),
+        (&alert[..], true),
+        (&alert[..TLS_HEADER_LEN], false),
+    ] {
+        let (a, mut b) = tokio::io::duplex(4096);
+        let hmac = ShadowTlsHmac::new(b"pw");
+        let mut client = ShadowTlsStream::new(Box::new(a), hmac.clone(), hmac, None);
+        let mut out = [0u8; 32];
+
+        // A read cancelled mid-record keeps the bytes it already buffered.
+        b.write_all(&first[..7]).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), client.read(&mut out))
+                .await
+                .is_err()
+        );
+        b.write_all(&first[7..]).await.unwrap();
+        b.write_all(tail).await.unwrap();
+        b.shutdown().await.unwrap();
+
+        let n = client.read(&mut out).await.unwrap();
+        assert_eq!(&out[..n], b"first");
+        for _ in 0..2 {
+            match client.read(&mut out).await {
+                Ok(n) => assert!(clean && n == 0, "tail={tail:?}"),
+                Err(err) => {
+                    assert!(!clean, "tail={tail:?}");
+                    assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn shadow_tls_handler_round_trips_and_rejects_wrong_password() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

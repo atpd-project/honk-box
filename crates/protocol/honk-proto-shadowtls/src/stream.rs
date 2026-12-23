@@ -109,14 +109,14 @@ impl ShadowTlsStream {
         }
         let header = &self.unprocessed[..TLS_HEADER_LEN];
         let content_type = header[0];
-        if content_type == CONTENT_TYPE_ALERT {
-            self.is_eof = true;
-            return Ok(DeframeState::ReceivedAlert);
-        }
         let frame_len = u16::from_be_bytes([header[3], header[4]]) as usize;
         let total_len = TLS_HEADER_LEN + frame_len;
         if self.unprocessed_end < total_len {
             return Ok(DeframeState::NeedData);
+        }
+        if content_type == CONTENT_TYPE_ALERT {
+            self.is_eof = true;
+            return Ok(DeframeState::ReceivedAlert);
         }
         if content_type != CONTENT_TYPE_APPLICATION_DATA {
             if self.handshake_hmac.is_some() {
@@ -237,6 +237,12 @@ impl AsyncRead for ShadowTlsStream {
             ready!(Pin::new(&mut this.stream).poll_read(cx, &mut tmp))?;
             let n = tmp.filled().len();
             if n == 0 {
+                if this.unprocessed_end > 0 {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "ShadowTLS stream closed mid-record",
+                    )));
+                }
                 this.is_eof = true;
                 return Poll::Ready(Ok(()));
             }

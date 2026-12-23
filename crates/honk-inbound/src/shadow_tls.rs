@@ -803,7 +803,18 @@ async fn handle_client(mut client: TcpStream, policy: &ShadowTlsPolicy) -> io::R
 
     // Client -> Inner: unwrap HMAC-tagged AppData records.
     let c2i = async move {
-        while let Ok(rec) = client_reader.read_record(&mut c_r).await {
+        loop {
+            let rec = match client_reader.read_record(&mut c_r).await {
+                Ok(rec) => rec,
+                // A close between two records is an ordinary half-close.
+                Err(err)
+                    if err.kind() == io::ErrorKind::UnexpectedEof
+                        && client_reader.buf.is_empty() =>
+                {
+                    break;
+                }
+                Err(err) => return Err(err),
+            };
             if rec.content_type == TLS_CONTENT_ALERT {
                 break;
             }
@@ -857,7 +868,7 @@ async fn handle_client(mut client: TcpStream, policy: &ShadowTlsPolicy) -> io::R
         Ok::<(), io::Error>(())
     };
 
-    let _ = tokio::try_join!(c2i, i2c);
+    tokio::try_join!(c2i, i2c)?;
     Ok(())
 }
 
@@ -1433,6 +1444,95 @@ mod tests {
         server_task.await.unwrap();
         let outcome = proxy_task.await.unwrap().unwrap();
         assert_eq!(outcome.first_client_payload, b"after-hrr");
+    }
+
+    #[tokio::test]
+    async fn client_close_is_clean_only_between_records() {
+        let password = "cut-pw";
+        let server_random = [0x42u8; 32];
+        let mut hello = synthetic_client_hello(None, true);
+        hello[67..71].fill(0);
+        let mut hello_mac = StlsHmac::new(password.as_bytes());
+        hello_mac.update(&hello);
+        hello[67..71].copy_from_slice(&hello_mac.digest());
+        let hello = TlsRecord {
+            content_type: TLS_CONTENT_HANDSHAKE,
+            version: [0x03, 0x01],
+            payload: hello,
+        };
+
+        // Bytes of the third data record sent before the close: none, part of
+        // the header, the header alone, part of the body.
+        for cut in [0, 3, TLS_HEADER_LEN, TLS_HEADER_LEN + 6] {
+            let handshake = crate::bind_tcp_listener("127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let inner = crate::bind_tcp_listener("127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let front = crate::bind_tcp_listener("127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let policy = ShadowTlsPolicy {
+                passwords: Arc::new(vec![("u".into(), password.into())]),
+                default_handshake: Some(handshake.local_addr().unwrap().to_string().into()),
+                handshake_for_server_name: Arc::new(HashMap::new()),
+                strict_mode: true,
+                wildcard_sni: WildcardSni::Off,
+                inner_dest: inner.local_addr().unwrap().to_string().into(),
+            };
+            let (client, accepted) = tokio::join!(
+                TcpStream::connect(front.local_addr().unwrap()),
+                front.accept()
+            );
+            let mut client = client.unwrap();
+            let server = accepted.unwrap().0;
+            let server_task = tokio::spawn(async move { handle_client(server, &policy).await });
+
+            hello.write_to(&mut client).await.unwrap();
+            let (mut handshake_peer, _) = handshake.accept().await.unwrap();
+            synthetic_server_hello(server_random, true)
+                .write_to(&mut handshake_peer)
+                .await
+                .unwrap();
+            TlsRecordReader::new()
+                .read_record(&mut client)
+                .await
+                .unwrap();
+
+            let mut mac = StlsHmac::new(password.as_bytes());
+            mac.update(&server_random);
+            mac.update(b"C");
+            let mut wire = Vec::new();
+            for payload in [b"one", b"two"] {
+                build_client_stls_frame(&mut mac, payload)
+                    .write_to(&mut wire)
+                    .await
+                    .unwrap();
+            }
+            let mut last = Vec::new();
+            build_client_stls_frame(&mut mac, b"cut")
+                .write_to(&mut last)
+                .await
+                .unwrap();
+            wire.extend_from_slice(&last[..cut]);
+            client.write_all(&wire).await.unwrap();
+            client.shutdown().await.unwrap();
+
+            let (mut inner_peer, _) = inner.accept().await.unwrap();
+            let mut received = Vec::new();
+            inner_peer.read_to_end(&mut received).await.unwrap();
+            assert_eq!(received, b"onetwo", "cut={cut}");
+            drop(inner_peer);
+
+            let result = server_task.await.unwrap();
+            if cut == 0 {
+                result.unwrap();
+            } else {
+                let err = result.unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof, "cut={cut}");
+            }
+        }
     }
 
     #[tokio::test]
