@@ -82,6 +82,25 @@ const DNS: &[&str] = &[
     "fixed_domain_ttl",
 ];
 
+const DNS_REQUEST_RULE: &[&str] = &[
+    "domain",
+    "domain_suffix",
+    "domain_keyword",
+    "domain_regex",
+    "source_ip_cidr",
+    "clash_mode",
+    "rule_set",
+    "rule_set_ip_cidr_accept_empty",
+    "rule_set_ipcidr_accept_empty",
+    "query_type",
+    "invert",
+    "server",
+    "action",
+    "conditions",
+];
+
+const DNS_RESPONSE_RULE: &[&str] = &["conditions", "action"];
+
 const ROUTE: &[&str] = &[
     "rules",
     "rule_set",
@@ -167,8 +186,24 @@ pub fn unknown_sing_box_keys(root: &Value) -> Vec<String> {
         }
         match key.as_str() {
             "log" => object_keys(&mut out, "log", value, LOG),
-            "dns" => object_keys(&mut out, "dns", value, DNS),
-            "route" => object_keys(&mut out, "route", value, ROUTE),
+            "dns" => {
+                object_keys(&mut out, "dns", value, DNS);
+                dns_rule_keys(&mut out, "dns.rules", &value["rules"], DNS_REQUEST_RULE);
+                let response = &value["response"]["rules"];
+                dns_rule_keys(&mut out, "dns.response.rules", response, DNS_RESPONSE_RULE);
+            }
+            "route" => {
+                object_keys(&mut out, "route", value, ROUTE);
+                for (index, rule) in value["rules"].as_array().into_iter().flatten().enumerate() {
+                    let unknown = crate::routing::unknown_rule_keys(rule);
+                    let number = index + 1;
+                    out.extend(
+                        unknown
+                            .iter()
+                            .map(|key| format!("route.rules[{number}].{key}")),
+                    );
+                }
+            }
             "providers" => array_keys(&mut out, "providers", value, PROVIDER),
             "http_clients" => array_keys(&mut out, "http_clients", value, HTTP_CLIENT),
             "outbounds" => group_keys(&mut out, value),
@@ -185,6 +220,19 @@ fn object_keys(out: &mut Vec<String>, path: &str, value: &Value, allowed: &[&str
             map.keys()
                 .filter(|key| !key.starts_with('_') && !allowed.contains(&key.as_str()))
                 .map(|key| format!("{path}.{key}")),
+        );
+    }
+}
+
+fn dns_rule_keys(out: &mut Vec<String>, path: &str, rules: &Value, allowed: &[&str]) {
+    array_keys(out, path, rules, allowed);
+    for (index, rule) in rules.as_array().into_iter().flatten().enumerate() {
+        let path = format!("{path}[{}].conditions", index + 1);
+        array_keys(
+            out,
+            &path,
+            &rule["conditions"],
+            crate::dns::DNS_CONDITION_KEYS,
         );
     }
 }
@@ -335,5 +383,111 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn unsupported_rule_keys_fail_to_load_and_check_names_them() {
+        let cases: [(&str, &str, &[&str]); 8] = [
+            (
+                r#"{"route":{"rules":[{"port":[1],"outbound":"direct"},{"geosite":["cn"],"port":[443],"outbound":"block"}]}}"#,
+                crate::routing::UNKNOWN_ROUTE_RULE_KEY,
+                &["route.rules[2].geosite"],
+            ),
+            (
+                r#"{"route":{"rules":[{"port":[443],"not":{"domian":["a.example"]},"outbound":"block"}]}}"#,
+                crate::routing::UNKNOWN_ROUTE_RULE_KEY,
+                &["route.rules[1].not.domian"],
+            ),
+            (
+                r#"{"dns":{"rules":[{"outbound":"any","action":"reject"}]}}"#,
+                crate::dns::UNKNOWN_DNS_RULE_KEY,
+                &["dns.rules[1].outbound"],
+            ),
+            (
+                r#"{"dns":{"rules":[{"conditions":[{"type":"sip","cidrs":["10.0.0.0/8"],"nott":true}],"action":"reject"}]}}"#,
+                crate::dns::UNKNOWN_DNS_RULE_KEY,
+                &["dns.rules[1].conditions[1].nott"],
+            ),
+            (
+                r#"{"dns":{"response":{"rules":[{"conditions":[{"type":"ip","geoip":["private"]}],"invert":true,"action":"reject"}]}}}"#,
+                crate::dns::UNKNOWN_DNS_RULE_KEY,
+                &[
+                    "dns.response.rules[1].invert",
+                    "dns.response.rules[1].conditions[1].geoip",
+                ],
+            ),
+            (
+                r#"{"dns":{"rules":[{"action":"reject"}]}}"#,
+                crate::dns::EMPTY_DNS_RULE,
+                &[],
+            ),
+            (
+                r#"{"dns":{"rules":[{"domain":[],"action":"reject"}]}}"#,
+                crate::dns::EMPTY_DNS_RULE,
+                &[],
+            ),
+            (
+                r#"{"dns":{"rules":[{"domain":["a.example"],"conditions":[{"type":"qtype","types":[1]}],"action":"reject"}]}}"#,
+                crate::dns::MIXED_DNS_RULE,
+                &[],
+            ),
+        ];
+        for (raw, reason, keys) in cases {
+            let error = Config::from_json_str(raw).unwrap_err().to_string();
+            assert!(error.contains(reason), "{raw}: {error}");
+            let value = serde_json::from_str(raw).unwrap();
+            assert_eq!(unknown_sing_box_keys(&value), keys, "{raw}");
+        }
+    }
+
+    #[test]
+    fn supported_rule_keys_and_comments_load_and_pass_check() {
+        let raw = r#"{
+            "dns": {
+                "servers": [{"tag": "d", "type": "udp", "server": "192.0.2.1"}],
+                "rules": [
+                    {
+                        "_note": 1, "domain": "a", "domain_suffix": "b", "domain_keyword": "c",
+                        "domain_regex": "d", "source_ip_cidr": "10.0.0.0/8", "clash_mode": "Rule",
+                        "rule_set": "s", "rule_set_ip_cidr_accept_empty": true, "query_type": "A",
+                        "invert": true, "server": "d"
+                    },
+                    {
+                        "conditions": [{"type": "qtype", "types": [1], "not": true, "_note": 1}],
+                        "server": "d"
+                    }
+                ],
+                "response": {
+                    "rules": [
+                        {
+                            "_note": 1, "action": "accept",
+                            "conditions": [
+                                {"type": "ip", "cidrs": ["10.0.0.0/8"]},
+                                {"type": "upstream", "names": ["d"]},
+                                {"type": "rule_set", "tags": ["s"], "ip_cidr_accept_empty": true},
+                                {"type": "qname", "matchers": [{"full": "a"}]}
+                            ]
+                        }
+                    ]
+                },
+                "final": "d"
+            },
+            "route": {
+                "rules": [
+                    {"port": 53, "action": "hijack-dns", "future_option": true},
+                    {
+                        "_note": 1, "name": "r", "ip_is_private": true, "port_range": "1:2",
+                        "not": {"_note": 1, "network": "udp"}, "action": "reject"
+                    }
+                ]
+            }
+        }"#;
+        let config = Config::from_json_str(raw).unwrap();
+        assert_eq!(config.routing.rules.len(), 1);
+        assert_eq!(config.routing.rules[0].condition.not.protocol, ["udp"]);
+        assert_eq!(config.dns.routing.request.rules.len(), 2);
+        assert_eq!(config.dns.routing.response.rules[0].conditions.len(), 4);
+        let value = serde_json::from_str(raw).unwrap();
+        assert!(unknown_sing_box_keys(&value).is_empty());
     }
 }
