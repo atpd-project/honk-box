@@ -522,7 +522,10 @@ fn builtin_outbounds_answer_to_their_own_tags() {
             { "type": "direct", "tag": "block" },
             { "type": "direct", "tag": "shared" },
             { "type": "socks", "tag": "s", "server": "127.0.0.1", "server_port": 1080 },
-            { "type": "selector", "tag": "shared", "outbounds": ["s"] }
+            { "type": "selector", "tag": "shared", "outbounds": ["s"] },
+            { "type": "direct", "tag": "DIRECT" },
+            { "type": "selector", "tag": "g", "outbounds": ["s", "DIRECT", "REJECT"],
+              "default": "REJECT", "final": "out" }
           ]
         }"#,
     )
@@ -539,5 +542,9 @@ fn builtin_outbounds_answer_to_their_own_tags() {
         config.dns.upstreams()[0].outbound.as_deref(),
         Some("direct")
     );
+    let group = config.groups().find(|group| group.name == "g").unwrap();
+    assert_eq!(group.outbounds, ["s", "direct", "block"]);
+    assert_eq!(group.default.as_deref(), Some("block"));
+    assert_eq!(group.final_outbound.as_deref(), Some("direct"));
     config.validate().unwrap();
 }

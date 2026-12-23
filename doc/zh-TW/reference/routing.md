@@ -173,7 +173,7 @@ eBPF 資料路徑和使用者空間判斷的是同一個模式：透過 Clash AP
 
 `Config::validate` 拒絕裸節點名作出站目標。先把節點加入群組，例如用 `"filters": ["name('node')"]` 建一個群組，再引用群組名。群組與節點也不允許同名。每份設定最多可定義 250 個頂層使用者群組；更高的路由序號由 ABI 保留。
 
-`outbounds[]` 中的 `direct` 或 `block` 項目可以使用自己的 tag，例如 `{ "type": "block", "tag": "REJECT" }`。規則、`route.final` 與 DNS 伺服器的 `detour` 可用該 tag 引用對應的內建出站。群組成員清單暫不解析該 tag，請直接寫 `direct` 或 `block`。
+`outbounds[]` 中的 `direct` 或 `block` 項目可以使用自己的 tag，例如 `{ "type": "block", "tag": "REJECT" }`。規則、`route.final`、DNS 伺服器的 `detour` 以及群組的 `outbounds`、`default` 和 `final` 可用該 tag 引用對應的內建出站。
 
 使用者態路由器（Windows、`tun` 與伺服端入站）還接受節點名或 endpoint 名。引用未定義的出站時，honk 記錄一則警告並阻斷其流量；連接埠 53 除外，它走直連，使作業系統仍能解析定義該出站的伺服器。規則無法編譯（例如規則集檔案缺失）時啟動失敗；重新載入遇到這種規則會被拒絕，目前設定保持不變。
 
