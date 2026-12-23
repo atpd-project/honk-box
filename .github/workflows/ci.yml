@@ -61,6 +61,8 @@ jobs:
         if: github.event_name == 'pull_request' || (github.event_name == 'push' && !github.event.forced && github.event.before != '0000000000000000000000000000000000000000')
         id: filter
         with:
+          # The default quantifier ignores `!` exclusions once `**` matches.
+          predicate-quantifier: some-with-excludes
           filters: |
             # Blacklist: every path triggers fast-gate code checks unless explicitly docs/metadata/non-gate workflow.
             code:
