@@ -12,11 +12,13 @@ use super::AsyncReadWrite;
 
 #[cfg(any(feature = "rprx", all(test, feature = "flow_observation")))]
 pub(crate) use honk_transport::stream::write_request;
+#[cfg(any(feature = "rprx", test))]
+pub(crate) use inner::MaybeFastTls;
+#[cfg(test)]
+pub(crate) use inner::MaybeTls;
 pub(crate) use inner::TransportPreparation;
 #[cfg(feature = "rprx")]
 pub(super) use inner::WsPeerEnd;
-#[cfg(any(feature = "rprx", test))]
-pub(crate) use inner::{MaybeFastTls, MaybeTls};
 #[cfg(feature = "rprx")]
 pub(super) use inner::{RelayTask, UploadEnd, relay_upload};
 
@@ -152,7 +154,7 @@ pub(crate) async fn maybe_tls_wrap_fast(
     inner::maybe_tls_wrap_fast(node, tcp, connect_timeout, RETAINER).await
 }
 
-#[cfg(any(feature = "rprx", test))]
+#[cfg(test)]
 pub(crate) async fn maybe_tls_wrap_concrete(
     node: &Node,
     tcp: Option<TcpStream>,

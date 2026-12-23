@@ -48,11 +48,15 @@ pub(super) trait DirectIo {
     }
 
     /// Keeps the outer codec from emitting anything once the uplink is Direct.
-    fn seal_outer_write(&mut self) {}
+    /// An error means the uplink must not send raw bytes.
+    fn seal_outer_write(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 
-    /// Notifies the outer codec when Vision finishes padding without switching to Direct,
-    /// allowing bulk record batching and TX pipelining on the outer TLS stream.
-    fn on_outer_mode(&mut self) {}
+    /// The downlink ended padding without Direct, so every later byte is an
+    /// outer record and reads may batch. The uplink ending says nothing about
+    /// the downlink, which may still go Direct.
+    fn on_downlink_outer(&mut self) {}
 
     /// Bytes buffered above the raw socket: decoded plaintext or read-ahead.
     fn has_buffered_input(&self) -> bool {
@@ -76,6 +80,8 @@ impl DirectIo for ObservedTcp {
 
 impl<S: Send, T: Send> DirectIo for crate::proxy::RuntimeOwnedIo<S, T> {}
 
+// Vision admits only the record-layer variant, which carries raw bytes itself
+// once a direction is Direct.
 impl DirectIo for honk_transport::tls::FastTlsStream<ObservedTcp> {
     const DIRECT_WRITE: bool = true;
 
@@ -84,15 +90,8 @@ impl DirectIo for honk_transport::tls::FastTlsStream<ObservedTcp> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Option<Poll<io::Result<()>>> {
-        let this = self.as_mut().get_mut();
-        if this.is_record13() {
-            this.enable_direct_rx();
-            return Some(AsyncRead::poll_read(self, cx, buf));
-        }
-        if this.has_buffered_input() {
-            return Some(AsyncRead::poll_read(self, cx, buf));
-        }
-        Some(Pin::new(&mut **this.get_mut()).poll_read(cx, buf))
+        self.enable_direct_rx();
+        Some(AsyncRead::poll_read(self, cx, buf))
     }
 
     fn poll_direct_write(
@@ -100,18 +99,24 @@ impl DirectIo for honk_transport::tls::FastTlsStream<ObservedTcp> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut **self.get_mut().get_mut()).poll_write(cx, buf)
+        AsyncWrite::poll_write(self, cx, buf)
     }
 
     fn poll_direct_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut **self.get_mut().get_mut()).poll_shutdown(cx)
+        AsyncWrite::poll_shutdown(self, cx)
     }
 
-    fn seal_outer_write(&mut self) {
-        let _ = self.enable_direct_tx();
+    fn seal_outer_write(&mut self) -> io::Result<()> {
+        if self.enable_direct_tx() {
+            Ok(())
+        } else {
+            Err(io::Error::other(
+                "outer TLS stream cannot switch to Vision Direct",
+            ))
+        }
     }
 
-    fn on_outer_mode(&mut self) {
+    fn on_downlink_outer(&mut self) {
         self.set_one_record_per_read(false);
     }
 
@@ -151,7 +156,7 @@ impl DirectIo for honk_transport::tls::TlsStream<ObservedTcp> {
     // acknowledgement; marking the write half closed makes BoringSSL drop
     // both instead of writing a TLS record into the raw uplink. It sends no
     // close_notify and leaves the read half working.
-    fn seal_outer_write(&mut self) {
+    fn seal_outer_write(&mut self) -> io::Result<()> {
         use foreign_types::ForeignTypeRef as _;
 
         let ssl = self.ssl_mut().as_ptr();
@@ -161,6 +166,7 @@ impl DirectIo for honk_transport::tls::TlsStream<ObservedTcp> {
                 boring_sys::SSL_get_shutdown(ssl) | boring_sys::SSL_SENT_SHUTDOWN,
             );
         }
+        Ok(())
     }
 
     fn has_buffered_input(&self) -> bool {
@@ -450,12 +456,12 @@ impl<S: DirectIo + Unpin> DirectIo for ResponseHeaderStrip<S> {
         Pin::new(&mut self.get_mut().inner).poll_direct_shutdown(cx)
     }
 
-    fn seal_outer_write(&mut self) {
-        self.inner.seal_outer_write();
+    fn seal_outer_write(&mut self) -> io::Result<()> {
+        self.inner.seal_outer_write()
     }
 
-    fn on_outer_mode(&mut self) {
-        self.inner.on_outer_mode();
+    fn on_downlink_outer(&mut self) {
+        self.inner.on_downlink_outer();
     }
 
     fn has_buffered_input(&self) -> bool {
@@ -629,10 +635,9 @@ impl<S: AsyncWrite + DirectIo + Unpin> VisionStream<S> {
             // The peer switches its reader after this frame: every outer
             // byte must precede the first raw one.
             ready!(Pin::new(&mut self.inner).poll_flush(cx))?;
-            self.inner.seal_outer_write();
+            self.inner.seal_outer_write()?;
             self.write = WriteState::Direct;
         } else {
-            self.inner.on_outer_mode();
             self.write = WriteState::Outer;
         }
         self.outbox = BytesMut::new();
@@ -849,7 +854,7 @@ impl<S: AsyncRead + DirectIo + Unpin> VisionStream<S> {
                         } else {
                             match command {
                                 VISION_COMMAND_END => {
-                                    this.inner.on_outer_mode();
+                                    this.inner.on_downlink_outer();
                                     this.state = VisionState::Raw;
                                     continue;
                                 }
