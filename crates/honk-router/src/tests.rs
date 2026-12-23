@@ -1671,3 +1671,54 @@ fn multi_field_invert_negates_full_conjunction() {
     assert!(!router.compiled_routes()[0].invert);
     assert!(router.compiled_routes()[0].conditions[0].not);
 }
+
+#[test]
+fn explicit_direct_clash_mode_rule_is_mode_exempt() {
+    let modes = vec!["Rule".to_owned(), "Global".to_owned(), "Direct".to_owned()];
+    let rules = vec![
+        RoutingRule {
+            name: "direct-override".into(),
+            condition: RoutingCondition {
+                clash_mode: vec!["Direct".into()],
+                domain_suffix: vec!["a.com".into()],
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("proxy".into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        },
+        RoutingRule {
+            name: "inverted-direct".into(),
+            condition: RoutingCondition {
+                clash_mode: vec!["Direct".into()],
+                invert: true,
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("proxy".into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        },
+        RoutingRule {
+            name: "rule-only".into(),
+            condition: RoutingCondition {
+                clash_mode: vec!["Rule".into()],
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("proxy".into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        },
+    ];
+    let cfg = honk_config::routing::RoutingConfig {
+        rules,
+        default_outbound: "direct".into(),
+        ..Default::default()
+    };
+    let router = Router::from_config_with_modes(&cfg, &modes).unwrap();
+    assert!(router.compiled_routes()[0].action.must);
+    assert!(!router.compiled_routes()[1].action.must);
+    assert!(!router.compiled_routes()[2].action.must);
+}

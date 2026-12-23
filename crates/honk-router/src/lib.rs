@@ -271,6 +271,12 @@ impl Router {
             } else {
                 rule.condition.invert
             };
+            let explicit_direct_mode = !rule.condition.invert
+                && rule
+                    .condition
+                    .clash_mode
+                    .iter()
+                    .any(|m| m.eq_ignore_ascii_case("direct"));
             compiled.push(CompiledRoute {
                 id: source_index as u32,
                 name: rule.name.clone(),
@@ -281,7 +287,7 @@ impl Router {
                 invert,
                 action: RouteAction {
                     outbound,
-                    must: rule.must,
+                    must: rule.must || explicit_direct_mode,
                     mark: DirectMark::new(rule.mark),
                     direct_mark_index: None,
                 },
