@@ -430,38 +430,25 @@ Clash 面板要通过 Clash API 访问。使用启用了 `clash-api` 的构建�
 
 同时包含两种 API feature 的构建可以一起运行，例如 `full`。把 `native_api` 和 `clash_api` 并排写在同一个 `experimental` 小节里，各自使用不同的监听端口。
 
-### GeoIP 和 Geosite
+### 域名和 IP 列表的规则集
 
-只有配置引用 `geoip:` 或 `geosite:` 时才需要下载：
+honk 不读取 `geoip.dat` 和 `geosite.dat`。要匹配已发布的域名或 IP 列表，把每个列表作为 `sing-box` 规则集声明在 `route.rule_set` 下，再在路由或 DNS 规则里用 `rule_set` 引用它的 tag：
 
-```shell
-sudo curl -fL --retry 3 -o /var/lib/honk/geosite.dat \
-  https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat
-sudo curl -fL --retry 3 -o /var/lib/honk/geoip.dat \
-  https://github.com/v2fly/geoip/releases/latest/download/geoip.dat
+```json
+{
+  "route": {
+    "rule_set": [
+      { "tag": "geosite-cn", "type": "remote", "format": "binary", "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs" },
+      { "tag": "geoip-cn", "type": "remote", "format": "binary", "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs" }
+    ],
+    "rules": [
+      { "rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct" }
+    ]
+  }
+}
 ```
 
-引擎按以下顺序选择第一个已存在的普通文件：
-
-1. `$DAE_LOCATION_ASSET/<name>`
-2. `<data_dir>/<name>`
-3. `/var/share/honk/<name>`
-4. `./<name>`
-5. `/usr/local/share/honk/<name>`
-6. `/usr/share/honk/<name>`
-7. `/usr/local/share/dae/<name>`
-8. `/usr/share/dae/<name>`
-9. `/etc/dae/<name>`
-
-OpenWrt 上，`v2ray-geosite` 和 `v2ray-geoip` 软件包把文件装在 `/usr/share/v2ray`，honk 不搜索这个目录。把文件链接到 `/usr/share/dae`：
-
-```shell
-mkdir -p /usr/share/dae
-ln -s ../v2ray/geosite.dat /usr/share/dae/geosite.dat
-ln -s ../v2ray/geoip.dat /usr/share/dae/geoip.dat
-```
-
-配置的 `data_dir` 里已有的文件优先于这些链接。
+把这些条目合并进现有的 `route` 对象。`local` 类型的规则集用 `path` 指向 `.srs` 文件，代替 `url`。
 
 ## 使用 systemd 运行
 
@@ -548,7 +535,7 @@ printf '%s\n' '/etc/honk/' '/etc/init.d/honk-box' >> /etc/sysupgrade.conf
 sysupgrade -l
 ```
 
-备份不会恢复 `/usr/bin/honk-box`、内核模块或 geodata 软件包；升级后要重新安装。
+备份不会恢复 `/usr/bin/honk-box` 和内核模块；升级后要重新安装。
 
 ## 使用 Docker 运行
 
@@ -566,7 +553,7 @@ sudo docker compose up -d
 sudo docker compose logs -f
 ```
 
-该文件把宿主机的 `/sys`、`/etc/honk`、`/var/lib/honk` 挂载进容器，并以只读方式挂载 `/etc/localtime`，让容器的日志时间戳和 geodata 更新时间跟随宿主机时区。宿主机没有 `/etc/localtime` 时，删除这项挂载，改在服务的 `environment` 里把 `TZ` 设为 `CST-8` 这类 POSIX 字符串。配置目录的挂载会覆盖镜像里仅直连的默认配置；`/var/lib/honk` 保存运行时状态，例如原生 API 的管理员账户，重启或升级后仍然保留。要 reload 配置，执行 `sudo docker compose exec honk honk-box reload`。镜像自带 iproute2 和 nftables，容器又和宿主机共用网络命名空间，所以 `sudo docker compose exec honk ip rule`、`ip route show table all`、`tc filter show dev <网卡> ingress` 和 `nft list ruleset` 显示的就是宿主机的状态。
+该文件把宿主机的 `/sys`、`/etc/honk`、`/var/lib/honk` 挂载进容器，并以只读方式挂载 `/etc/localtime`，让容器的日志时间戳跟随宿主机时区。宿主机没有 `/etc/localtime` 时，删除这项挂载，改在服务的 `environment` 里把 `TZ` 设为 `CST-8` 这类 POSIX 字符串。配置目录的挂载会覆盖镜像里仅直连的默认配置；`/var/lib/honk` 保存运行时状态，例如原生 API 的管理员账户，重启或升级后仍然保留。要 reload 配置，执行 `sudo docker compose exec honk honk-box reload`。镜像自带 iproute2 和 nftables，容器又和宿主机共用网络命名空间，所以 `sudo docker compose exec honk ip rule`、`ip route show table all`、`tc filter show dev <网卡> ingress` 和 `nft list ruleset` 显示的就是宿主机的状态。
 
 锁文件挂载让容器和原生实例共用 `/run/honk-core.lock`，容器因此无法接管正在运行的数据路径。停止后也要保留这个文件，不要删除、替换或截断仍可能被实例持有的锁。每次开机都要先创建锁文件，再启动容器。使用 systemd 的宿主机可以配置不截断已有文件的开机创建规则：
 
@@ -749,7 +736,7 @@ cargo run --release -p honk-box --features core,ebpf -- \
 | `GET /runtime` 出现 `interface_binding` 降级 | 某个已配置的接口还没绑定，日志里有接口名。`pending`：接口不存在，或 `auto` 条目没有 IPv4 默认路由。`unsupported_type`：链路类型被拒绝，例如 `lo`、VRF 设备或 `dae0`，请改成受支持的接口或其成员。`attach_failed`：TCX link 无法创建、更新或校验，原因见日志中的 warning。接口状态字段见[原生 API 参考](./reference/api.md#原生-api)。 |
 | 旁路由的客户端绕过 honk，或转发的流量被丢弃 | 把 `all` 和 LAN 接口的 `send_redirects` 设为 `0`，并把 `net.ipv4.conf.all.rp_filter` 设为 `0`，见[旁路由](#旁路由)；直连流量仍不通时，见[直连流量不通](#直连流量不通)。 |
 | VLESS/VMess 报 `No handler for protocol` | 构建缺少 `rprx`；使用默认 feature，或显式加上 `rprx`。 |
-| Geo 规则加载失败 | 把 `geoip.dat`/`geosite.dat` 放进配置的 `data_dir`，或检查文档列出的旧目录和共享目录；不需要 Geo 规则就删掉。 |
+| 规则集规则加载失败 | 检查每个 `rule_set` tag 都在 `route.rule_set` 中声明，`local` 条目的 `path` 存在，`remote` 条目的 `url` 可访问。 |
 | GNU 二进制在 VyOS/精简系统无法执行 | 改用同架构的 musl 发布版本。 |
 
 ## 继续阅读
