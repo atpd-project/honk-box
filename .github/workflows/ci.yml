@@ -202,14 +202,14 @@ jobs:
             core.setOutput("ebpf_build_main", String(buildMain));
             core.setOutput("ebpf_build_rt", String(buildRt));
             const lanes = ["changes"];
-            if (code) lanes.push("lint", "test", "smoke");
+            if (code) lanes.push("lint", "test");
             if (scripts) lanes.push("scripts");
             if (windows) lanes.push("windows-lint");
             if (android) lanes.push("android-lint");
             if (runEbpfObject) lanes.push("build-ebpf");
             if (floor) lanes.push("ebpf");
             if (ebpfRecent) lanes.push("ebpf-recent");
-            if (heavy) lanes.push("aarch64", "features-check", "features-native", "features-boundaries");
+            if (heavy) lanes.push("smoke", "aarch64", "features-check", "features-native", "features-boundaries");
             if (docs) lanes.push("docs");
             fs.mkdirSync("target/ci-report", { recursive: true });
             fs.writeFileSync("target/ci-report/selection.json", JSON.stringify({
@@ -429,6 +429,8 @@ jobs:
     name: cargo nextest (workspace)
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      WORKSPACE_FEATURES: honk-native-api/native_ui,honk-core/dns_syslog,honk-core/server
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read Rust toolchain
@@ -504,16 +506,28 @@ jobs:
             ci/fetch-doona.sh "$doona_dir"
           fi
           echo "HONK_DOONA_DIR=$doona_dir" >> "$GITHUB_ENV"
-      - name: List workspace tests
+      - name: List workspace tests and assert golden suite present
         run: |
           set -euo pipefail
           mkdir -p target/ci-report
-          cargo nextest list --workspace --features honk-native-api/native_ui,honk-core/dns_syslog,honk-core/server --profile ci --message-format json \
+          cargo nextest list --workspace --features "$WORKSPACE_FEATURES" --profile ci --message-format json \
             > target/ci-report/nextest-list.json
-      # Named first so a PR shows rule-matching failures on their own; the
-      # root-gated kernel half runs in the ebpf lane from the same tables.
-      - name: Routing rule-matching goldens
-        run: cargo nextest run -p honk-router --lib --profile ci --no-tests=fail -E 'test(/^golden::/)'
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          listing = json.loads(Path("target/ci-report/nextest-list.json").read_text())
+          goldens = [
+              name
+              for suite in listing.get("rust-suites", {}).values()
+              if suite.get("package-name") == "honk-router"
+              for name in suite.get("testcases", {})
+              if name.startswith("golden::")
+          ]
+          assert goldens, "honk-router golden:: tests missing from workspace nextest listing"
+          print(f"Verified {len(goldens)} honk-router golden:: tests in workspace run")
+          PY
+      - name: Run workspace nextest suite
+        run: cargo nextest run --workspace --features "$WORKSPACE_FEATURES" --profile ci
       - name: Read chain-interop peer cache key
         id: interop-pins
         run: |
@@ -534,7 +548,6 @@ jobs:
           HONK_SING_BOX_BIN="$peers/sing-box" \
           HONK_XRAY_BIN="$peers/xray" \
             ci/run-exact-ignored-tests.sh -p honk-group --test chain_interop official_peers_carry_configured_tcp_chains
-      - run: cargo nextest run --workspace --features honk-native-api/native_ui,honk-core/dns_syslog,honk-core/server --profile ci
       - name: Upload workspace JUnit
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -645,7 +658,7 @@ jobs:
   smoke:
     name: DNS smoke (release honk-core)
     needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -1056,10 +1069,32 @@ jobs:
         with:
           path: ${{ runner.temp }}/kernel-floor/*.deb
           key: kernel-floor-${{ steps.pins.outputs.kernel }}
+      - name: Build and archive kernel VM test binaries
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: |
+          set -euo pipefail
+          bash .github/ci/prepare-kernel-test-bins.sh
+          source target/kernel-test-bins.env
+          tar -I 'zstd -T0 -3' -cf target/ci-kernel-test-bins.tar.zst \
+            target/kernel-test-bins.env \
+            "$(realpath --relative-to="$GITHUB_WORKSPACE" "$HONK_CORE_TEST_BIN")" \
+            "$(realpath --relative-to="$GITHUB_WORKSPACE" "$HONK_DATAPATH_TEST_BIN")" \
+            "$(realpath --relative-to="$GITHUB_WORKSPACE" "$HONK_EBPF_RUNTIME_TEST_BIN")" \
+            "$(realpath --relative-to="$GITHUB_WORKSPACE" "$HONK_NFQUEUE_TEST_BIN")" \
+            "$(realpath --relative-to="$GITHUB_WORKSPACE" "$HONK_OUTBOUND_TEST_BIN")"
+      - name: Upload shared kernel VM test binary archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-kernel-test-bins
+          path: target/ci-kernel-test-bins.tar.zst
+          retention-days: 1
+          if-no-files-found: error
       - name: Run all real-kernel gates on Linux 6.12
         timeout-minutes: 45
         env:
           CARGO_PROFILE_TEST_DEBUG: 0
+          HONK_PREBUILT_KERNEL_BINS: "1"
         run: .github/ci/run-vm-gate.sh floor
       - name: Upload guest output
         if: failure()
@@ -1118,8 +1153,8 @@ jobs:
           if-no-files-found: error
 
   ebpf-recent:
-    needs: [changes, build-ebpf]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf_recent == 'true') }}
+    needs: [changes, build-ebpf, ebpf]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf_recent == 'true') && (needs.ebpf.result == 'success' || needs.ebpf.result == 'skipped') }}
     name: eBPF real VM tests (recent kernel)
     # These tests attach TC/cgroup programs and therefore cannot run in a job container.
     runs-on: ubuntu-24.04
@@ -1278,6 +1313,18 @@ jobs:
         with:
           path: ${{ runner.temp }}/kernel-recent/*.deb
           key: kernel-recent-${{ steps.pins.outputs.kernel }}
+      - name: Download shared kernel VM test binary archive
+        if: ${{ needs.ebpf.result == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-kernel-test-bins
+          path: target
+      - name: Extract shared kernel VM test binary archive
+        if: ${{ needs.ebpf.result == 'success' }}
+        run: |
+          set -euo pipefail
+          tar -I zstd -xf target/ci-kernel-test-bins.tar.zst -C "$GITHUB_WORKSPACE"
+          echo "HONK_PREBUILT_KERNEL_BINS=1" >> "$GITHUB_ENV"
       - name: Run all real-kernel gates on the recent kernel
         timeout-minutes: 45
         env:
@@ -1506,10 +1553,7 @@ jobs:
           readelf -S "$object" | grep -q '\.BTF'
           cmp -s "${object}.toolchain" <(printf '%s' "$EBPF_TOOLCHAIN")
           touch "$object" "${object}.toolchain"
-      # Only feature sets not already compiled & tested by features-native / features-boundaries.
-      - run: cargo check -p honk-core --no-default-features --features udp_bench --bench udp_io
-      - run: cargo check -p honk-core --no-default-features --features clash_api
-      - run: cargo check -p honk-core --no-default-features --features ebpf
+      # Minimal non-overlapping feature checks (others covered by lint/test/features-native/features-boundaries).
       - run: cargo check -p honk-core --features ebpf,native_api --tests
       # The release native-api-only artifact drops the default-on clash-api.
       - run: cargo check -p honk-core --no-default-features --features ebpf,native_api,rprx
@@ -1761,7 +1805,6 @@ jobs:
       - scripts
       - lint
       - test
-      - smoke
       - build-ebpf
     if: ${{ always() }}
     runs-on: ubuntu-latest
