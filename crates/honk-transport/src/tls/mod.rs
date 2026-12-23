@@ -616,6 +616,13 @@ pub fn build_connector_from_tls(
     let skip_verify = tls.skip_cert_verify || pin.is_some();
     let curves = boring_curves_list(&tls.key_exchange_groups)?;
     let custom_curves = curves.is_some();
+    let ech_hash = if tls.ech_enabled {
+        Some(sha256_bytes(&[ech_config_list
+            .as_deref()
+            .unwrap_or(b"ech-discovery")]))
+    } else {
+        None
+    };
     let key = ConnectorKey {
         reality: false,
         skip_verify,
@@ -628,6 +635,8 @@ pub fn build_connector_from_tls(
         cipher_list: cipher_list.clone(),
         ca_hash,
         client_identity_hash,
+        ech_hash,
+        disable_sni: tls.disable_sni,
         utls,
     };
     let resumable = pin.is_none();
@@ -701,6 +710,8 @@ pub fn build_dns_connector(
         cipher_list: None,
         ca_hash: None,
         client_identity_hash: None,
+        ech_hash: None,
+        disable_sni: false,
         utls,
     };
     let (connector, ctx_id) = shared_connector(key, || {
@@ -775,6 +786,8 @@ pub fn build_reality_connector(chrome: bool) -> anyhow::Result<SslConnector> {
         cipher_list: None,
         ca_hash: None,
         client_identity_hash: None,
+        ech_hash: None,
+        disable_sni: false,
         utls,
     };
     shared_connector(key, || {

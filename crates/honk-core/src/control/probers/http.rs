@@ -102,8 +102,9 @@ impl honk_group::alive::HttpProber for ProxyHttpProber {
                 return honk_group::alive::HttpProbeResult::Cancelled.into();
             }
             let Some(node) = node else {
-                return honk_group::alive::HttpProbeResult::SetupFailure("node not found".into())
-                    .into();
+                // Node was removed by a concurrent reload or the config write lock
+                // was held; treat as cancelled/skipped rather than node failure (#74).
+                return honk_group::alive::HttpProbeResult::Cancelled.into();
             };
             let protocol = node.protocol();
             let Some(entry) = registry.find_for(&node) else {
@@ -125,10 +126,9 @@ impl honk_group::alive::HttpProber for ProxyHttpProber {
                     Duration::from_secs(config.runtime().check_interval_secs),
                 ),
                 Err(_) => {
-                    return honk_group::alive::HttpProbeResult::SetupFailure(
-                        "config lock busy".to_string(),
-                    )
-                    .into();
+                    // Config write lock is held by an in-flight reload; skip instead
+                    // of recording false node death (#74).
+                    return honk_group::alive::HttpProbeResult::Cancelled.into();
                 }
             };
 

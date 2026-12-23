@@ -129,4 +129,4 @@ pub fn is_ignorable_connection_error(err: &std::io::Error) -> bool {
 #[cfg(unix)]
 const DRAIN_DEADLINE: std::time::Duration = splice::DRAIN_DEADLINE;
 #[cfg(not(unix))]
-const DRAIN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+const DRAIN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);

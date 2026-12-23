@@ -718,6 +718,52 @@ pub async fn client_config(
             (cert, key)
         }
     };
+    let has_custom_ctx = ca_pem.is_some()
+        || client_cert_pem.is_some()
+        || client_key_pem.is_some()
+        || ech.is_some()
+        || tls.disable_sni
+        || utls_profile.is_enabled();
+    let base_ticket_key = format!(
+        "{}|{}|{}|{}",
+        node.host(),
+        node.port,
+        node.tls_server_name(),
+        alpn.iter()
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    let ticket_key = if has_custom_ctx {
+        use sha2::Digest as _;
+        let mut key_hasher = <sha2::Sha256 as sha2::Digest>::new();
+        key_hasher.update([
+            u8::from(tls.skip_cert_verify),
+            u8::from(tls.disable_sni),
+            u8::from(utls_profile.is_enabled()),
+        ]);
+        if let Some(ref ca) = ca_pem {
+            key_hasher.update(b"ca:");
+            key_hasher.update(ca);
+        }
+        if let Some(ref cert) = client_cert_pem {
+            key_hasher.update(b"cert:");
+            key_hasher.update(cert);
+        }
+        if let Some(ref key) = client_key_pem {
+            key_hasher.update(b"key:");
+            key_hasher.update(key);
+        }
+        if let Some(ref ech_bytes) = ech {
+            key_hasher.update(b"ech:");
+            key_hasher.update(ech_bytes.as_slice());
+        }
+        let ctx_digest = key_hasher.finalize();
+        let ctx_hex: String = ctx_digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+        format!("{base_ticket_key}|ctx={ctx_hex}")
+    } else {
+        base_ticket_key
+    };
     let crypto =
         crate::quic::boring::BoringQuicClientConfig::new(crate::quic::boring::BoringQuicOptions {
             alpn_wire,
@@ -732,16 +778,7 @@ pub async fn client_config(
             client_cert_pem,
             client_key_pem,
             key_exchange_groups: tls.key_exchange_groups.clone(),
-            ticket_key: Some(format!(
-                "{}|{}|{}|{}",
-                node.host(),
-                node.port,
-                node.tls_server_name(),
-                alpn.iter()
-                    .map(|p| String::from_utf8_lossy(p).into_owned())
-                    .collect::<Vec<_>>()
-                    .join(","),
-            )),
+            ticket_key: Some(ticket_key),
         })?;
     let mut cfg = ClientConfig::new(Arc::new(crypto));
     let mut transport = TransportConfig::default();
