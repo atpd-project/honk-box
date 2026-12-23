@@ -248,6 +248,18 @@ impl Drop for RouterFlowSink {
     }
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+async fn relay_tun_tcp(
+    stream: BoxStream,
+    upstream: Box<dyn honk_adapter::AsyncReadWrite>,
+    label: &str,
+) {
+    // Keep Windows Wintun (no GSO) on the async relay path so NetStream::poll_write
+    // drives multi-core DirectTx concurrently with the driver's RX ACK loop.
+    relay_bidirectional(stream, upstream, label).await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
 async fn relay_tun_tcp(
     mut stream: BoxStream,
     upstream: Box<dyn honk_adapter::AsyncReadWrite>,
