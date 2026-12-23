@@ -293,5 +293,9 @@ pub(in crate::gateway) async fn validate(
         .observation
         .configuration
         .enqueue(Work::Validate { request, response })?;
-    Ok(Json(result.await.map_err(|_| unavailable())??).into_response())
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), result)
+        .await
+        .map_err(|_| unavailable().with_retry_after(1))?
+        .map_err(|_| unavailable())??;
+    Ok(Json(outcome).into_response())
 }

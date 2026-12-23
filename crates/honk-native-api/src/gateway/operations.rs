@@ -22,6 +22,7 @@ use uuid::Uuid;
 use super::{ApiError, ErrorCode, events::EventHub, timestamp};
 
 const MAX_OPERATIONS: usize = 32;
+const ADMISSION_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const RETENTION: Duration = Duration::from_secs(300);
 pub(super) const MAX_TOMBSTONES: usize = 1024;
 const MAX_ERROR_DETAILS: usize = 4096;
@@ -195,14 +196,18 @@ impl Reservation {
     {
         let mut receiver = self.admission.clone();
         async move {
-            loop {
-                if let Some(result) = receiver.borrow_and_update().clone() {
-                    return result;
+            tokio::time::timeout(ADMISSION_TIMEOUT, async move {
+                loop {
+                    if let Some(result) = receiver.borrow_and_update().clone() {
+                        return result;
+                    }
+                    if receiver.changed().await.is_err() {
+                        return Err(unavailable());
+                    }
                 }
-                if receiver.changed().await.is_err() {
-                    return Err(unavailable());
-                }
-            }
+            })
+            .await
+            .unwrap_or_else(|_| Err(unavailable().with_retry_after(1)))
         }
     }
 }

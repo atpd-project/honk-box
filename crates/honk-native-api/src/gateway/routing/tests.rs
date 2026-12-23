@@ -415,9 +415,14 @@ fn trace_input_rejects_unknown_fields_and_invalid_metadata() {
         json!({"network":"tcp","dst_ip":"192.0.2.1","dst_port":443,"src_port":0}),
         json!({"network":"tcp","dst_ip":"192.0.2.1","dst_port":443,"dscp":64}),
         json!({"network":"tcp","domain":"empty..label","dst_port":443}),
+        json!({"network":"tcp","dst_ip":"192.0.2.1","dst_port":443,"pname":"a".repeat(513)}),
     ] {
         assert!(input(value).validate(&id).is_err());
     }
+    let mark_err = input(json!({"network":"tcp","dst_ip":"192.0.2.1","dst_port":443,"mark":42}))
+        .validate(&id)
+        .unwrap_err();
+    assert_eq!(mark_err.status, StatusCode::UNPROCESSABLE_ENTITY);
     for value in [
         json!({"network":"sctp","dst_ip":"192.0.2.1","dst_port":443}),
         json!({"network":"tcp","dst_ip":"192.0.2.1:443","dst_port":443}),

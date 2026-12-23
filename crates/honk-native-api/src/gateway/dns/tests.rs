@@ -613,3 +613,46 @@ async fn query_cache_and_log_mask_listener_secrets_but_keep_identity() {
     assert_eq!(page["records"][0]["upstream"], "<redacted>");
     state.dns.provider().unwrap().shutdown().await;
 }
+
+#[tokio::test]
+async fn cache_snapshots_evict_oldest_instead_of_returning_503() {
+    use honk_dns::cache::{CacheKey, OperationKind};
+    use honk_dns::forwarder::build_dns_query;
+    use honk_dns::planner::RequestScope;
+    use honk_dns::query::QueryContext;
+
+    let state = dns_state(honk_config::Config::default()).await;
+    let service = state.dns.cache().lock().await.service();
+    let scope = RequestScope::Upstream(UpstreamTag::new("default").unwrap());
+    for name in ["alpha.example", "beta.example"] {
+        let mut response = build_dns_query(name, 1);
+        let key = CacheKey::new(
+            &QueryContext::parse_with_profile(&response, IngressProfile::Internal).unwrap(),
+            None,
+            scope.clone(),
+            OperationKind::Resolve,
+        );
+        response[2..4].copy_from_slice(&[0x81, 0x80]);
+        service.put_exact(key, response, 300, None);
+    }
+
+    let mut cursors = Vec::new();
+    for _ in 0..9 {
+        let (status, page) = cache_page(&state, "?limit=1").await;
+        assert_eq!(status, StatusCode::OK);
+        cursors.push(page["next_cursor"].as_str().unwrap().to_owned());
+    }
+    // The 9th snapshot evicted the 1st, while the newest remains resumable.
+    assert_eq!(
+        cache_page(&state, &format!("?limit=1&cursor={}", cursors[0]))
+            .await
+            .0,
+        StatusCode::GONE
+    );
+    assert_eq!(
+        cache_page(&state, &format!("?limit=1&cursor={}", cursors[8]))
+            .await
+            .0,
+        StatusCode::OK
+    );
+}

@@ -10,6 +10,7 @@ use super::{
 };
 use honk_dns::cache::{CacheUsage, ExactCacheEntry};
 
+const MAX_SNAPSHOTS: usize = 8;
 const SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
 const SNAPSHOT_TTL: Duration = Duration::from_secs(30);
 
@@ -76,9 +77,9 @@ pub(super) async fn serve(
     };
     let limit = crate::gateway::pages::limit(&values, id)?;
     let api = &state.observation.dns;
-    let mut snapshots = api.snapshots.lock().await;
-    snapshots.retain(|snapshot| snapshot.created.elapsed() < SNAPSHOT_TTL);
     if let Some(cursor) = values.get("cursor") {
+        let mut snapshots = api.snapshots.lock().await;
+        snapshots.retain(|snapshot| snapshot.created.elapsed() < SNAPSHOT_TTL);
         let expired = || super::super::catalog::snapshot_expired(id);
         let (snapshot_id, position) = cursor.rsplit_once(':').ok_or_else(expired)?;
         let position = position.parse::<usize>().map_err(|_| expired())?;
@@ -98,22 +99,13 @@ pub(super) async fn serve(
         return page(snapshot, position, limit, &secrets, id).map(|(response, _)| response);
     }
     let full = || super::super::catalog::snapshot_unavailable(id);
-    if snapshots.len() == 8 {
-        return Err(full());
-    }
-    let retained = snapshots
-        .iter()
-        .map(|snapshot| snapshot.bytes)
-        .sum::<usize>();
     let overhead = std::mem::size_of::<Snapshot>()
         + api.recorder.instance().len()
         + 256
         + filters.name.as_ref().map_or(0, String::capacity)
         + filters.domain.as_ref().map_or(0, String::capacity)
         + filters.types.capacity() * std::mem::size_of::<u16>();
-    let available = SNAPSHOT_BYTES
-        .checked_sub(retained.saturating_add(overhead))
-        .ok_or_else(full)?;
+    let available = SNAPSHOT_BYTES.checked_sub(overhead).ok_or_else(full)?;
     let created = Instant::now();
     let wall = SystemTime::now();
     let inspection = state
@@ -157,6 +149,20 @@ pub(super) async fn serve(
     let secrets = state.observation.configuration.current_secrets();
     let (response, more) = page(&snapshot, 0, limit, &secrets, id)?;
     if more {
+        let mut snapshots = api.snapshots.lock().await;
+        snapshots.retain(|existing| existing.created.elapsed() < SNAPSHOT_TTL);
+        while snapshots.len() >= MAX_SNAPSHOTS
+            || snapshots
+                .iter()
+                .map(|existing| existing.bytes)
+                .sum::<usize>()
+                .saturating_add(snapshot.bytes)
+                > SNAPSHOT_BYTES
+        {
+            if snapshots.pop_front().is_none() {
+                return Err(full());
+            }
+        }
         snapshots.push_back(snapshot);
     }
     Ok(response)

@@ -259,9 +259,12 @@ impl ConfigService {
             alive_set,
             response,
         })?;
-        wait.await.map_err(|_| {
-            super::management::activation_error("coordinator_stopped", None, None, None, None)
-        })?
+        tokio::time::timeout(std::time::Duration::from_secs(30), wait)
+            .await
+            .map_err(|_| unavailable().with_retry_after(1))?
+            .map_err(|_| {
+                super::management::activation_error("coordinator_stopped", None, None, None, None)
+            })?
     }
     pub(crate) fn running(&self) -> bool {
         self.sources.available() && self.sender.lock().is_some()

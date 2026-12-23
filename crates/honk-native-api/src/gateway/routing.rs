@@ -73,6 +73,8 @@ enum Network {
     Udp,
 }
 
+const MAX_PNAME_BYTES: usize = 512;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TraceInput {
@@ -84,15 +86,26 @@ struct TraceInput {
     src_port: Option<u16>,
     pname: Option<String>,
     dscp: Option<u8>,
-    #[serde(rename = "mark")]
-    _mark: Option<u32>,
+    mark: Option<u32>,
 }
 
 impl TraceInput {
     fn validate(&self, id: &RequestId) -> Result<(), ApiError> {
+        if self.mark.is_some() {
+            return Err(error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::UnsupportedValue,
+                "Routing trace does not support matching on packet mark",
+                id,
+            ));
+        }
         if self.dst_port == 0
             || self.src_port == Some(0)
             || self.dscp.is_some_and(|v| v > 63)
+            || self
+                .pname
+                .as_deref()
+                .is_some_and(|name| name.len() > MAX_PNAME_BYTES)
             || self
                 .domain
                 .as_deref()
