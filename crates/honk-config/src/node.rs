@@ -330,7 +330,8 @@ impl Node {
             Some("reality") => TlsOptions {
                 enabled: true,
                 sni: download.server_name,
-                reality_public_key: download.reality_public_key,
+                // An empty key fails validation; `None` would mean plain TLS.
+                reality_public_key: Some(download.reality_public_key.unwrap_or_default()),
                 reality_short_id: download.reality_short_id,
                 reality_spider_x: download.reality_spider_x,
                 reality_mldsa65_verify: download.reality_mldsa65_verify,

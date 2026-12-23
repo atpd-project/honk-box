@@ -42,7 +42,7 @@ Node 模型包含下列欄位。分享連結會從協定方案、userinfo、位�
 | `ech_enabled` | bool | `false` | 存在靜態 ECH 設定，或 `ech=1`/`true`。 |
 | `ech_config` | string? | `null` | 來自 `ech_config`、`echconfig` 或 `ech=<base64>` 的 Base64 編碼 RFC 9849 `ECHConfigList`（解碼後最多 65,537 位元組）。 |
 | `ech_config_path` | string? | `null` | 結構化 loader 中指向 Base64 編碼 RFC 9849 `ECHConfigList` 的路徑；不是分享連結查詢參數。 |
-| `reality_public_key` | string? | `null` | 來自 `pbk` 的 REALITY X25519 public key。 |
+| `reality_public_key` | string? | `null` | 來自 `pbk` 的 REALITY X25519 public key。`tls.reality.enabled` 為 `true` 時必填。 |
 | `reality_short_id` | string? | `null` | 來自 `sid` 的 REALITY short ID。 |
 | `reality_spider_x` | string? | `null` | 儲存的 `spx`；REALITY 連結預設設為 `/`。 |
 | `flow` | string? | `null` | VLESS `xtls-rprx-vision` 或 `xtls-rprx-vision-udp443`；Shadowrocket `xtls=2` 選擇基礎 flow。 |

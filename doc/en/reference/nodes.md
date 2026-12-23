@@ -42,7 +42,7 @@ Flat structured input requires `name`, `protocol`, `address` and `port`, even wh
 | `ech_enabled` | bool | `false` | Static ECH config present, or `ech=1`/`true`. |
 | `ech_config` | string? | `null` | Base64-encoded RFC 9849 `ECHConfigList` (max 65,537 decoded bytes) from `ech_config`, `echconfig`, or `ech=<base64>`. |
 | `ech_config_path` | string? | `null` | Structured-loader path to a Base64-encoded RFC 9849 `ECHConfigList`; not a share-link query. |
-| `reality_public_key` | string? | `null` | REALITY X25519 public key from `pbk`. |
+| `reality_public_key` | string? | `null` | REALITY X25519 public key from `pbk`. Required when `tls.reality.enabled` is `true`. |
 | `reality_short_id` | string? | `null` | REALITY short ID from `sid`. |
 | `reality_spider_x` | string? | `null` | Stored `spx`; a REALITY link defaults it to `/`. |
 | `reality_mldsa65_verify` | string? | `null` | Optional REALITY ML-DSA-65 extension verification key (`pqv` query or sing-box `mldsa65_verify`). |

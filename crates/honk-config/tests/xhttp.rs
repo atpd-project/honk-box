@@ -790,6 +790,15 @@ fn download_settings_map_to_an_uninherited_download_peer() {
 }
 
 #[test]
+fn reality_download_without_a_key_is_rejected() {
+    let mut node = download_link(json!({"downloadSettings": download_settings()}), "").unwrap();
+    let options = node.transport_mut().unwrap().xhttp.as_mut().unwrap();
+    let download = options.download.as_deref_mut().unwrap();
+    download.security = Some("reality".into());
+    assert!(node.validate().is_err());
+}
+
+#[test]
 fn download_settings_reject_unrepresentable_peers() {
     let base = download_settings();
     let mut cases = Vec::new();
