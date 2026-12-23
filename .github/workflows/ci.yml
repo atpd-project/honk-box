@@ -5,55 +5,11 @@ on:
     branches: [main, stable, testing]
     paths-ignore:
       - "SING-BOX-PROTOCOL-ALIGNMENT-PLAN.md"
-      - "ci/stress-compare.py"
-      - "ci/unified-e2e-stress.py"
-      - "ci/windows-e2e-smoke.py"
-      - "ci/linux-tun-e2e.py"
-      - "ci/windows-tun-e2e.py"
-      - "ci/nfqueue-bench.py"
-      - "ci/build-android.sh"
-      - "ci/test-android-*"
-      - "ci/android-ebpf-*"
-      - ".github/ci/android61-*"
-      - ".github/ci/run-android*"
-      - ".github/ci/test-android-*"
-      - ".github/workflows/bench-*.yml"
-      - ".github/workflows/build.yml"
-      - ".github/workflows/e2e.yml"
-      - ".github/workflows/release.yml"
-      - ".github/workflows/stress-compare.yml"
-      - ".github/workflows/nfqueue-bench.yml"
-      - ".github/workflows/android.yml"
-      - ".github/workflows/snell-interop.yml"
-      - ".github/workflows/reload-benchmark.yml"
-      - ".github/workflows/weekly.yml"
   pull_request:
     branches: [main, stable, testing, android]
     types: [opened, synchronize, reopened, labeled]
     paths-ignore:
       - "SING-BOX-PROTOCOL-ALIGNMENT-PLAN.md"
-      - "ci/stress-compare.py"
-      - "ci/unified-e2e-stress.py"
-      - "ci/windows-e2e-smoke.py"
-      - "ci/linux-tun-e2e.py"
-      - "ci/windows-tun-e2e.py"
-      - "ci/nfqueue-bench.py"
-      - "ci/build-android.sh"
-      - "ci/test-android-*"
-      - "ci/android-ebpf-*"
-      - ".github/ci/android61-*"
-      - ".github/ci/run-android*"
-      - ".github/ci/test-android-*"
-      - ".github/workflows/bench-*.yml"
-      - ".github/workflows/build.yml"
-      - ".github/workflows/e2e.yml"
-      - ".github/workflows/release.yml"
-      - ".github/workflows/stress-compare.yml"
-      - ".github/workflows/nfqueue-bench.yml"
-      - ".github/workflows/android.yml"
-      - ".github/workflows/snell-interop.yml"
-      - ".github/workflows/reload-benchmark.yml"
-      - ".github/workflows/weekly.yml"
   workflow_dispatch:
     inputs:
       ebpf:
@@ -97,6 +53,12 @@ jobs:
         run: bash .github/ci/test-changelog.sh
       - name: Test release scripts
         run: for t in artifacts prune assets version notes; do bash .github/ci/test-release-$t.sh; done
+      - name: Check Python and shell scripts
+        run: |
+          python3 -m compileall -q ci
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -S error ci/*.sh .github/ci/*.sh
+          fi
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         if: github.event_name == 'pull_request' || (github.event_name == 'push' && !github.event.forced && github.event.before != '0000000000000000000000000000000000000000')
         id: filter
