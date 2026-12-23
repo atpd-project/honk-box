@@ -1,6 +1,7 @@
 # Benchmark Reviews Archive
 
-- [BASELINE-2026-12-23-51260628941.md](BASELINE-2026-12-23-51260628941.md) — **Current Golden Baseline** promoted to `51260628941` (`0a465df59`, post-#91/#110/#111/#112), replacing `51031197513` (`2bd831c20`).
+- [BASELINE-2026-12-24-63ee805c2.md](BASELINE-2026-12-24-63ee805c2.md) — **Current Diamond Baseline** (`63ee805c2`, 16/16 Full CI `51366479315`, Linux `51362067445`, Windows `51366486882`, AWS 35-scenario `51362395200`; Architecture `9.6/10`).
+- [BASELINE-2026-12-23-51260628941.md](BASELINE-2026-12-23-51260628941.md) — Previous Golden Baseline `51260628941` (`0a465df59`, post-#91/#110/#111/#112).
 - [TRAILING-2026-12-23.md](TRAILING-2026-12-23.md) — Updated trailing metrics tracker for `51260628941` (`0a465df59`).
 - [BASELINE-2026-12-22-51031197513.md](BASELINE-2026-12-22-51031197513.md) — Previous Golden Baseline `51031197513` (`2bd831c20`), replacing `50978531870` (`656a90d3f`).
 - [BASELINE-2026-12-22.md](BASELINE-2026-12-22.md) — Earlier Golden Baseline `50978531870` (`656a90d3f`), replacing `50726021612` (`v0.1.0-beta.20`).
