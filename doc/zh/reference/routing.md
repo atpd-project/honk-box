@@ -128,7 +128,7 @@ JSON 配置顶层的 `route` 对象定义有序流量规则（`route.rules[]`）
 }
 ```
 
-eBPF 数据路径和用户态判断的是同一个模式：通过 Clash API 切换模式后，新连接立即生效，无需重新发布规则；已建立的连接保持原有决策。内置的 `Global` 和 `Direct` 覆盖仍在规则判断之后生效，因此写 `"clash_mode": ["Direct"], "outbound": "proxy"` 的规则仍然走直连，这一点与 sing-box 不同；自定义模式没有覆盖。
+eBPF 数据路径和用户态判断的是同一个模式：通过 Clash API 切换模式后，新连接立即生效，无需重新发布规则；已建立的连接保持原有决策。内置的 `Global` 和 `Direct` 覆盖仍在规则判断之后生效，但有一个例外：`clash_mode` 列出 `Direct`、未取反且出站为分组的规则，例如 `"clash_mode": ["Direct"], "outbound": "proxy"`，会保留它的分组。这类规则在它列出的每个模式下都等同于设置了 [`"must": true`](#must)，因此命中的 53 端口流量会绕过 honk 的 DNS，命中的连接也不再嗅探。要让 DNS 留在 honk，请加上取反的 53 端口条件。出站为 `direct` 或 `block` 的规则不受影响；自定义模式没有覆盖。
 
 ## 规则结构
 

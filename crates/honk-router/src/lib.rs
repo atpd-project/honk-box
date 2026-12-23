@@ -271,7 +271,10 @@ impl Router {
             } else {
                 rule.condition.invert
             };
-            let explicit_direct_mode = !rule.condition.invert
+            // Direct mode rewrites only group outbounds, and `must` also skips
+            // honk's DNS and sniffing, so `direct` and `block` rules stay as written.
+            let explicit_direct_mode = !matches!(outbound.as_str(), "direct" | "block")
+                && !rule.condition.invert
                 && rule
                     .condition
                     .clash_mode
