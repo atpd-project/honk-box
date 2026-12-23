@@ -298,6 +298,9 @@ jobs:
     name: Build Windows x86_64 (embedded wintun.dll, no eBPF)
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      # Without a generator, cmake-rs drops /O2 and /DNDEBUG from BoringSSL.
+      CMAKE_GENERATOR: Ninja
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -341,6 +344,8 @@ jobs:
           cargo build --profile release-perf -p honk-box --bin honk-box --no-default-features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\target\release-perf\honk-box.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python ci/check-windows-boringssl.py .\target\release-perf\honk-box.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package Windows x86_64 zip

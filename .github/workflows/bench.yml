@@ -302,6 +302,9 @@ jobs:
     if: ${{ inputs.platform == 'both' || inputs.platform == 'windows' }}
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      # Without a generator, cmake-rs drops /O2 and /DNDEBUG from BoringSSL.
+      CMAKE_GENERATOR: Ninja
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -349,6 +352,8 @@ jobs:
           cargo build --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features @extraFeatures
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\target\${{ inputs.build_profile || 'release-perf' }}\honk-box.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python ci/check-windows-boringssl.py .\target\${{ inputs.build_profile || 'release-perf' }}\honk-box.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Download prebuilt sing-box.exe and concord.exe
