@@ -42,7 +42,7 @@ Node 模型包含下列字段。分享链接会从协议方案、userinfo、地�
 | `ech_enabled` | bool | `false` | 存在静态 ECH 配置，或 `ech=1`/`true`。 |
 | `ech_config` | string? | `null` | 来自 `ech_config`、`echconfig` 或 `ech=<base64>` 的 Base64 编码 RFC 9849 `ECHConfigList`（解码后最多 65,537 字节）。 |
 | `ech_config_path` | string? | `null` | 结构化 loader 中指向 Base64 编码 RFC 9849 `ECHConfigList` 的路径；不是分享链接查询参数。 |
-| `reality_public_key` | string? | `null` | 来自 `pbk` 的 REALITY X25519 public key。 |
+| `reality_public_key` | string? | `null` | 来自 `pbk` 的 REALITY X25519 public key。`tls.reality.enabled` 为 `true` 时必填。 |
 | `reality_short_id` | string? | `null` | 来自 `sid` 的 REALITY short ID。 |
 | `reality_spider_x` | string? | `null` | 存储的 `spx`；REALITY 链接默认设为 `/`。 |
 | `reality_mldsa65_verify` | string? | `null` | 可选的 REALITY ML-DSA-65 扩展验签公钥（`pqv` 查询或 sing-box `mldsa65_verify`）。 |

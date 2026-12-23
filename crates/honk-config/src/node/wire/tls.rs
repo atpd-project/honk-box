@@ -217,7 +217,11 @@ impl WireTls {
         if let Some(reality) = self.reality
             && (reality.enabled || reality.public_key.is_some())
         {
-            reality_public_key = reality.public_key;
+            // An empty key keeps the REALITY intent, so validation rejects the node
+            // instead of dialing plain TLS.
+            reality_public_key = reality
+                .public_key
+                .or_else(|| reality.enabled.then(String::new));
             reality_short_id = reality.short_id;
             reality_spider_x = reality.spider_x;
             reality_mldsa65_verify = reality.mldsa65_verify;

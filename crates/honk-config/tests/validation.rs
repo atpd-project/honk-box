@@ -449,6 +449,39 @@ mod node_collection_admission {
     }
 
     #[test]
+    fn enabled_reality_without_a_key_is_rejected_at_load() {
+        use serde_json::json;
+
+        for (reality, valid) in [
+            (json!({ "enabled": true }), false),
+            (json!({ "enabled": true, "public_key": null }), false),
+            (json!({ "enabled": true, "public_key": "AAA" }), true),
+            (json!({ "enabled": false }), true),
+        ] {
+            let config = json!({ "outbounds": [{
+                "tag": "proxy",
+                "type": "trojan",
+                "server": "192.0.2.10",
+                "server_port": 443,
+                "password": "secret",
+                "tls": { "enabled": true, "reality": reality },
+            }] });
+            let mut diagnostics = Vec::new();
+            let loaded = Config::from_json_str_with_detailed_diagnostics(
+                &config.to_string(),
+                &mut diagnostics,
+            );
+            assert_eq!(loaded.is_ok(), valid, "{reality}");
+            if let Err(error) = loaded {
+                assert_eq!(
+                    error.diagnostic.setting.to_string(),
+                    "outbounds[1].reality_public_key"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn c20_config_admission_preserves_canonical_identity() {
         let canonical = canonical_socks5_node();
         let mut config = Config::default();
