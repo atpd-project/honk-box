@@ -44,6 +44,8 @@ jobs:
       run_ebpf: ${{ steps.decide.outputs.run_ebpf }}
       run_ebpf_recent: ${{ steps.decide.outputs.run_ebpf_recent }}
       run_heavy: ${{ steps.decide.outputs.run_heavy }}
+      run_windows: ${{ steps.decide.outputs.run_windows }}
+      run_android: ${{ steps.decide.outputs.run_android }}
       run_ebpf_object: ${{ steps.decide.outputs.run_ebpf_object }}
       ebpf_build_main: ${{ steps.decide.outputs.ebpf_build_main }}
       ebpf_build_rt: ${{ steps.decide.outputs.ebpf_build_rt }}
@@ -69,27 +71,21 @@ jobs:
         id: filter
         with:
           filters: |
+            # Blacklist: every path triggers fast-gate code checks unless explicitly docs/metadata/non-gate workflow.
             code:
-              - 'crates/**'
-              - 'vendor/**'
-              - 'fuzz/**'
-              - 'Cargo.toml'
-              - 'Cargo.lock'
-              - 'config.json'
-              - 'config.min.json'
-              - 'ci/dns-smoke.py'
-              - 'ci/dns-ci.sh'
-              - 'ci/outbound-ci.sh'
-              - 'ci/clash-ci.sh'
-              - 'ci/run-exact-ignored-tests.sh'
-              - 'ci/verifier-log-shim.c'
-              - 'ci/android-ndk-toolchain.cmake'
-              - '.github/ci/pins.env'
-              - '.github/workflows/ci.yml'
-              - 'Justfile'
-              - '.config/**'
-              - '.cargo/**'
-              - 'rust-toolchain*'
+              - '**'
+              - '!**/*.md'
+              - '!.agents/**'
+              - '!doc/**'
+              - '!changes/**'
+              - '!LICENSE*'
+              - '!.github/ISSUE_TEMPLATE/**'
+              - '!.github/PULL_REQUEST_TEMPLATE.md'
+              - '!.github/workflows/cache-gc.yml'
+              - '!.github/workflows/bench-*.yml'
+              - '!.github/workflows/stress-compare.yml'
+              - '!.github/workflows/nfqueue-bench.yml'
+              - '!.github/workflows/reload-benchmark.yml'
             docs:
               - '*.md'
               - '.agents/**'
@@ -180,15 +176,19 @@ jobs:
             const pushFallback = push && !filterRan;
             const full = labels.includes("ci:full");
             const code = dispatch ? true : pr ? (filterFailed || filters.code === "true" || full) : (pushFallback || filters.code === "true");
-            const floor = dispatch ? Boolean(inputs.ebpf || inputs.full) : pr ? (filterFailed || filters.ebpf === "true" || labels.includes("ci:ebpf") || full) : (pushFallback || filters.ebpf === "true");
             const docs = dispatch ? true : pr ? (filterFailed || filters.code === "true" || filters.docs === "true" || full) : (pushFallback || filters.code === "true" || filters.docs === "true");
             const protectedBranch = context.ref === "refs/heads/main" || context.ref === "refs/heads/testing";
-            const heavy = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full) : (protectedBranch && (pushFallback || filters.code === "true"));
+            // Fast gate on PRs keeps fmt/clippy/unit tests/check/main build only.
+            // Heavy lanes run on protected-branch pushes, manual dispatch, or opt-in PR labels.
+            const heavy = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full || labels.includes("ci:heavy")) : (protectedBranch && (pushFallback || filters.code === "true"));
+            const floor = dispatch ? Boolean(inputs.ebpf || inputs.full) : pr ? (filterFailed || labels.includes("ci:ebpf") || full) : (protectedBranch && (pushFallback || filters.ebpf === "true"));
             const ebpfRecent = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full) : (protectedBranch && (pushFallback || filters.ebpf === "true"));
+            const windows = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || labels.includes("ci:windows") || labels.includes("ci:heavy") || full) : (protectedBranch && (pushFallback || filters.code === "true"));
+            const android = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || labels.includes("ci:android") || labels.includes("ci:heavy") || full) : (protectedBranch && (pushFallback || filters.code === "true"));
             // Fail-closed: force rebuild on filter failure, force-push, ci:full, or manual dispatch.
             const ebpfForce = filterFailed || pushFallback || full || dispatch || (push && process.env.EVENT_FORCED === "true");
             const ebpfObjChanged = filters["ebpf-object"] === "true";
-            const needMainObj = code || floor || heavy || ebpfRecent;
+            const needMainObj = code || floor || heavy || android || ebpfRecent;
             const needRtObj = floor || ebpfRecent;
             const buildMain = needMainObj && (ebpfForce || ebpfObjChanged || process.env.EBPF_CACHE_HIT !== "true");
             const buildRt = needRtObj && (ebpfForce || ebpfObjChanged || process.env.EBPF_RT_CACHE_HIT !== "true");
@@ -198,15 +198,19 @@ jobs:
             core.setOutput("run_ebpf", String(floor));
             core.setOutput("run_ebpf_recent", String(ebpfRecent));
             core.setOutput("run_heavy", String(heavy));
+            core.setOutput("run_windows", String(windows));
+            core.setOutput("run_android", String(android));
             core.setOutput("run_ebpf_object", String(runEbpfObject));
             core.setOutput("ebpf_build_main", String(buildMain));
             core.setOutput("ebpf_build_rt", String(buildRt));
             const lanes = ["changes"];
-            if (code) lanes.push("lint", "test", "smoke", "windows-lint", "android-lint");
+            if (code) lanes.push("lint", "test", "smoke", "features-check");
+            if (windows) lanes.push("windows-lint");
+            if (android) lanes.push("android-lint");
             if (runEbpfObject) lanes.push("build-ebpf");
             if (floor) lanes.push("ebpf");
             if (ebpfRecent) lanes.push("ebpf-recent");
-            if (heavy) lanes.push("aarch64", "features-check", "features-native", "features-boundaries");
+            if (heavy) lanes.push("aarch64", "features-native", "features-boundaries");
             if (docs) lanes.push("docs");
             fs.mkdirSync("target/ci-report", { recursive: true });
             fs.writeFileSync("target/ci-report/selection.json", JSON.stringify({
@@ -1361,7 +1365,7 @@ jobs:
   features-check:
     name: Independent feature sets & eBPF compile checks
     needs: [changes, build-ebpf]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true' || needs.changes.outputs.run_heavy == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true' || needs.changes.outputs.run_ebpf == 'true' || needs.changes.outputs.run_heavy == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -1537,7 +1541,7 @@ jobs:
   windows-lint:
     name: Windows clippy & unit tests
     needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_windows == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -1589,7 +1593,7 @@ jobs:
   android-lint:
     name: Android clippy gate (arm64 + eBPF)
     needs: [changes, build-ebpf]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_android == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -1671,14 +1675,7 @@ jobs:
       - test
       - smoke
       - build-ebpf
-      - ebpf
-      - ebpf-recent
-      - aarch64
       - features-check
-      - features-native
-      - features-boundaries
-      - windows-lint
-      - android-lint
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
