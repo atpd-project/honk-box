@@ -940,9 +940,9 @@ impl<'de> Deserialize<'de> for Group {
             nodes: Vec<uuid::Uuid>,
             #[serde(default)]
             outbounds: Vec<String>,
-            #[serde(default)]
+            #[serde(default, alias = "include")]
             filter: Option<String>,
-            #[serde(default)]
+            #[serde(default, alias = "exclude")]
             exclude_filter: Option<String>,
             #[serde(default)]
             providers: Vec<String>,

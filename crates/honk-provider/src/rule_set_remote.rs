@@ -75,17 +75,27 @@ pub async fn prepare_remote_rule_sets(config: &mut Config) -> Result<()> {
         }
 
         let cache_path = resolve_cache_path(rs, &tag, &data_dir);
+        let raw_url = expand_tag(&rs.url, &tag);
         let initial_path = has_initial.then(|| PathBuf::from(expand_tag(&rs.initial_path, &tag)));
 
         let mut ready = false;
         if cache_path.is_file() {
-            match validate_file(&cache_path, &rs.format) {
-                Ok(()) => {
-                    debug!(tag = %tag, path = %cache_path.display(), "using cached remote rule-set");
-                    ready = true;
-                }
-                Err(err) => {
-                    warn!(tag = %tag, path = %cache_path.display(), error = %err, "cached remote rule-set invalid; will re-seed or refetch");
+            if !raw_url.is_empty() && !cache_matches_url(&cache_path, &raw_url) {
+                info!(
+                    tag = %tag,
+                    path = %cache_path.display(),
+                    "remote rule-set URL changed; invalidating cached file and ETag"
+                );
+                let _ = std::fs::remove_file(etag_sidecar_path(&cache_path));
+            } else {
+                match validate_file(&cache_path, &rs.format) {
+                    Ok(()) => {
+                        debug!(tag = %tag, path = %cache_path.display(), "using cached remote rule-set");
+                        ready = true;
+                    }
+                    Err(err) => {
+                        warn!(tag = %tag, path = %cache_path.display(), error = %err, "cached remote rule-set invalid; will re-seed or refetch");
+                    }
                 }
             }
         }
@@ -93,6 +103,9 @@ pub async fn prepare_remote_rule_sets(config: &mut Config) -> Result<()> {
         if !ready && let Some(ref seed_path) = initial_path {
             match seed_from_initial_path(seed_path, &cache_path, &rs.format) {
                 Ok(()) => {
+                    if !raw_url.is_empty() {
+                        let _ = write_atomic(&url_sidecar_path(&cache_path), raw_url.as_bytes());
+                    }
                     info!(tag = %tag, initial_path = %seed_path.display(), cache_path = %cache_path.display(), "seeded remote rule-set from initial_path");
                     ready = true;
                 }
@@ -160,7 +173,9 @@ pub async fn fetch_remote_rule_set(
         .with_context(|| format!("invalid remote rule-set URL '{raw_url}'"))?;
 
     let etag_path = etag_sidecar_path(cache_path);
-    let saved_etag = if cache_path.is_file() {
+    let url_path = url_sidecar_path(cache_path);
+    let url_matches = cache_matches_url(cache_path, &raw_url);
+    let saved_etag = if cache_path.is_file() && url_matches {
         std::fs::read_to_string(&etag_path)
             .ok()
             .map(|s| s.trim().to_owned())
@@ -205,6 +220,9 @@ pub async fn fetch_remote_rule_set(
         }
 
         if status == StatusCode::NOT_MODIFIED {
+            if !url_path.exists() {
+                let _ = write_atomic(&url_path, raw_url.as_bytes());
+            }
             info!(tag = %tag, "remote rule-set not modified (304)");
             return Ok(false);
         }
@@ -233,8 +251,11 @@ pub async fn fetch_remote_rule_set(
         validate_bytes(&bytes, &rs.format)
             .with_context(|| format!("decode remote rule-set '{tag}'"))?;
         write_atomic(cache_path, &bytes)?;
+        let _ = write_atomic(&url_path, raw_url.as_bytes());
         if let Some(etag) = new_etag {
             let _ = write_atomic(&etag_path, etag.as_bytes());
+        } else {
+            let _ = std::fs::remove_file(&etag_path);
         }
         info!(tag = %tag, bytes = bytes.len(), path = %cache_path.display(), "updated remote rule-set");
         return Ok(true);
@@ -261,7 +282,9 @@ pub async fn fetch_remote_rule_set_routed(
         .with_context(|| format!("invalid remote rule-set URL '{raw_url}'"))?;
 
     let etag_path = etag_sidecar_path(cache_path);
-    let saved_etag = if cache_path.is_file() {
+    let url_path = url_sidecar_path(cache_path);
+    let url_matches = cache_matches_url(cache_path, &raw_url);
+    let saved_etag = if cache_path.is_file() && url_matches {
         std::fs::read_to_string(&etag_path)
             .ok()
             .map(|s| s.trim().to_owned())
@@ -323,6 +346,9 @@ pub async fn fetch_remote_rule_set_routed(
         }
 
         if reply.status == StatusCode::NOT_MODIFIED {
+            if !url_path.exists() {
+                let _ = write_atomic(&url_path, raw_url.as_bytes());
+            }
             debug!(tag = %tag, "remote rule-set not modified (304)");
             return Ok(false);
         }
@@ -337,6 +363,7 @@ pub async fn fetch_remote_rule_set_routed(
         validate_bytes(&reply.body, &rs.format)
             .with_context(|| format!("decode remote rule-set '{tag}'"))?;
         write_atomic(cache_path, &reply.body)?;
+        let _ = write_atomic(&url_path, raw_url.as_bytes());
         if let Some(etag) = reply
             .etag
             .as_ref()
@@ -345,6 +372,8 @@ pub async fn fetch_remote_rule_set_routed(
             .filter(|s| !s.is_empty())
         {
             let _ = write_atomic(&etag_path, etag.as_bytes());
+        } else {
+            let _ = std::fs::remove_file(&etag_path);
         }
         info!(
             tag = %tag,
@@ -385,11 +414,24 @@ where
         ticker.tick().await;
         {
             let cfg = Arc::clone(&*outbounds.config.read().await);
+            let data_dir = resolve_data_dir(&cfg);
             let now = Instant::now();
+            let sys_now = SystemTime::now();
             for rs in &cfg.routing.rule_set {
                 let tag = rs.tag.trim();
                 if rs.kind.eq_ignore_ascii_case("remote") {
-                    last_remote_check.insert(tag.to_owned(), now);
+                    let cache_path = resolve_cache_path(rs, tag, &data_dir);
+                    let interval =
+                        parse_update_interval(&rs.update_interval).max(MIN_UPDATE_INTERVAL);
+                    if let Some(age) = std::fs::metadata(&cache_path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|mtime| sys_now.duration_since(mtime).ok())
+                        && age < interval
+                    {
+                        let seeded = now.checked_sub(age).unwrap_or(now);
+                        last_remote_check.insert(tag.to_owned(), seeded);
+                    }
                 } else if rs.kind.eq_ignore_ascii_case("local") && !rs.path.trim().is_empty() {
                     let path = PathBuf::from(expand_tag(&rs.path, tag));
                     if let Some(stamp) = file_stamp(&path) {
@@ -571,6 +613,20 @@ fn etag_sidecar_path(cache_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
+fn url_sidecar_path(cache_path: &Path) -> PathBuf {
+    let mut os = cache_path.as_os_str().to_os_string();
+    os.push(".url");
+    PathBuf::from(os)
+}
+
+fn cache_matches_url(cache_path: &Path, raw_url: &str) -> bool {
+    let url_path = url_sidecar_path(cache_path);
+    match std::fs::read_to_string(&url_path) {
+        Ok(saved) => saved.trim() == raw_url,
+        Err(_) => true,
+    }
+}
+
 fn validate_bytes(bytes: &[u8], format: &str) -> Result<()> {
     if format.eq_ignore_ascii_case("source") {
         let text = std::str::from_utf8(bytes).context("source rule-set is not valid UTF-8")?;
@@ -679,5 +735,52 @@ mod tests {
             ..Default::default()
         });
         assert!(prepare_remote_rule_sets(&mut conflict).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn remote_url_change_invalidates_cached_file_and_etag() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache_path = dir.path().join("data").join("rule_sets").join("geo.srs");
+        let srs_bytes = SrsRuleSet::from_source_json(
+            r#"{ "version": 3, "rules": [{ "domain_suffix": ["cn"] }] }"#,
+        )
+        .expect("build srs")
+        .to_bytes()
+        .expect("encode srs");
+        write_atomic(&cache_path, &srs_bytes).expect("write cache");
+        write_atomic(
+            &url_sidecar_path(&cache_path),
+            b"https://old.example/geo.srs",
+        )
+        .expect("write url sidecar");
+        write_atomic(&etag_sidecar_path(&cache_path), b"\"old-etag\"").expect("write etag sidecar");
+
+        assert!(cache_matches_url(
+            &cache_path,
+            "https://old.example/geo.srs"
+        ));
+        assert!(!cache_matches_url(
+            &cache_path,
+            "https://new.example/geo.srs"
+        ));
+
+        let mut cfg = Config::default();
+        cfg.runtime_mut().data_dir = dir.path().join("data").to_string_lossy().into_owned();
+        cfg.routing.rule_set.push(RuleSetConfig {
+            tag: "geo".into(),
+            kind: "remote".into(),
+            format: "binary".into(),
+            path: String::new(),
+            initial_path: String::new(),
+            url: "http://127.0.0.1:1/new-geo.srs".into(),
+            download_detour: String::new(),
+            update_interval: "1d".into(),
+            rules: Vec::new(),
+        });
+
+        // Must NOT reuse the stale cache for the old URL; attempts fetch against
+        // the new (unreachable) URL and clears the stale ETag sidecar.
+        assert!(prepare_remote_rule_sets(&mut cfg).await.is_err());
+        assert!(!etag_sidecar_path(&cache_path).exists());
     }
 }

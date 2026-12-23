@@ -692,6 +692,15 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
                     .unwrap_or_default();
                 let group = Group::deserialize(item)
                     .map_err(|e| A::Error::custom(format!("invalid outbound group: {e}")))?;
+                if group.check_interval.is_some() {
+                    self.diagnostics.push(DetailedDiagnostic::warning(
+                        "ignored-group-field",
+                        self.source.clone(),
+                        SettingPath::new("outbounds").index(idx).field("interval"),
+                        crate::diagnostic::SafeValue::Redacted,
+                        "per-group interval is not implemented yet; health checks use the global check_interval_secs",
+                    ));
+                }
                 if explicit_outbounds
                     && raw_outbounds.is_empty()
                     && group.groups.is_empty()

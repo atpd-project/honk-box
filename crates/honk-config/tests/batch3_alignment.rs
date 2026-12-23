@@ -228,3 +228,38 @@ fn unsupported_sing_box_endpoint_types_emit_actionable_diagnostics() {
         "{err}"
     );
 }
+
+#[test]
+fn group_include_exclude_aliases_and_interval_warning() {
+    use honk_config::{config::ConfigSeed, diagnostic::DiagnosticSources};
+    use serde::de::DeserializeSeed;
+
+    let json = r#"{
+        "outbounds": [
+            {
+                "tag": "auto",
+                "type": "urltest",
+                "include": "HK|SG",
+                "exclude": "expire",
+                "interval": "3m"
+            }
+        ]
+    }"#;
+    let mut diagnostics = Vec::new();
+    let config = ConfigSeed {
+        diagnostics: &mut diagnostics,
+        source: DiagnosticSources::new(None).root(),
+    }
+    .deserialize(&mut serde_json::Deserializer::from_str(json))
+    .expect("group aliases and interval must parse");
+    let group = config.groups().next().expect("urltest group");
+    assert_eq!(group.filter.as_deref(), Some("HK|SG"));
+    assert_eq!(group.exclude_filter.as_deref(), Some("expire"));
+    assert_eq!(group.check_interval, Some(180));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.code == "ignored-group-field" && d.setting.to_string().contains("interval")),
+        "expected ignored-group-field warning for group interval, got: {diagnostics:?}"
+    );
+}
