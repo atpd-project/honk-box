@@ -264,6 +264,11 @@ impl Tcb {
             from = to;
         }
         self.snd_nxt = direct_end;
+        let inflight = self.inflight();
+        self.max_inflight = self.max_inflight.max(inflight);
+        if inflight > 0 && self.cc.cwnd.saturating_sub(inflight) < room {
+            self.cwnd_blocked = true;
+        }
         self.rto_at.get_or_insert(now + self.rto());
         self.after_send(FLAG_ACK | FLAG_PSH, now);
     }
@@ -637,5 +642,74 @@ mod tests {
         tcb.update_receive_window(&mut state);
         assert!(tcb.emit(&mut wire, &mut state, seq, 0, FLAG_ACK, 0));
         assert_eq!(tcb.rcv_adv, old_edge + 2 * 1460);
+    }
+
+    #[test]
+    fn direct_tx_ack_before_output_reconciles_and_tracks_inflight() {
+        let syn = TcpSegment {
+            src_port: 5000,
+            dst_port: 80,
+            seq: 1000,
+            ack: 0,
+            flags: FLAG_SYN,
+            window: 65_535,
+            options: TcpOptions {
+                mss: Some(1460),
+                ..TcpOptions::default()
+            },
+            payload: &[],
+        };
+        let mut tcb = Tcb::passive(
+            "10.0.0.1:80".parse().unwrap(),
+            "10.0.0.2:5000".parse().unwrap(),
+            &syn,
+            TcpConfig::default(),
+            Seq(500),
+            0,
+        );
+        let pool = ChunkPool::default();
+        let mut state = SharedState::default();
+        state.send_base = tcb.send_base.0;
+        let mut wire = crate::tests::Wire::default();
+        tcb.output(0, &mut state, &mut wire);
+        tcb.state = State::Established;
+        tcb.snd_una = tcb.send_base;
+        tcb.snd_nxt = tcb.send_base;
+        state.established = true;
+
+        // Simulate caller-side DirectTx sending 2920 bytes before Tcb::output runs.
+        state.send.push(&pool, &[0xAB; 2920]);
+        state.transmitted = 2920;
+        state.direct_pending = true;
+
+        // Peer ACKs the first 1460 bytes before the driver invokes Tcb::output.
+        let ack_seg = TcpSegment {
+            src_port: 5000,
+            dst_port: 80,
+            seq: tcb.rcv_nxt.0,
+            ack: (tcb.send_base + 1460).0,
+            flags: FLAG_ACK,
+            window: 65_535,
+            options: TcpOptions::default(),
+            payload: &[],
+        };
+        let mut wakes = crate::tcp::Wakes::default();
+        let mut gather = crate::attach::Gather::default();
+        tcb.input(
+            &ack_seg,
+            crate::tcp::RecvPayload::raw(&[]),
+            10_000,
+            &mut state,
+            &pool,
+            &mut wakes,
+            &mut gather,
+        );
+
+        assert!(!state.direct_pending);
+        assert_eq!(tcb.snd_nxt, Seq(501) + 2920);
+        assert_eq!(tcb.snd_una, Seq(501) + 1460);
+        assert_eq!(tcb.send_base, Seq(501) + 1460);
+        assert_eq!(tcb.max_inflight, 1460);
+        assert_eq!(state.send.len(), 1460);
     }
 }
