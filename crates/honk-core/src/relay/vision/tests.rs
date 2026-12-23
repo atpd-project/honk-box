@@ -662,9 +662,11 @@ async fn vision_error_returns_while_framed_proxy_shutdown_is_pending() {
         for _ in 0..3 {
             upload.extend_from_slice(&handshake);
         }
+        // The record layer buffers all of it; only the flush waits for the peer.
+        proxy.stream.write_all(&upload).await.unwrap();
         tokio::select! {
             biased;
-            result = proxy.stream.write_all(&upload) => panic!("framed upload was not blocked: {result:?}"),
+            result = proxy.stream.flush() => panic!("framed upload was not blocked: {result:?}"),
             () = wait_for_send_window(&socket, true) => {}
         }
         assert!(futures::poll!(std::pin::pin!(proxy.stream.flush())).is_pending());
