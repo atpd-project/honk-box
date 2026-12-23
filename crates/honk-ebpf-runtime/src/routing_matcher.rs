@@ -573,7 +573,8 @@ impl RoutingPushPlan {
                     | CompiledPredicate::UserId(_)
                     | CompiledPredicate::AndroidUser(_)
                     | CompiledPredicate::PackageName(_)
-                    | CompiledPredicate::RuleSet { .. } => KernelPredicate::UserspaceOnly,
+                    | CompiledPredicate::RuleSet { .. }
+                    | CompiledPredicate::Logical { .. } => KernelPredicate::UserspaceOnly,
                 };
                 conditions.push(KernelCondition {
                     not: condition.not,

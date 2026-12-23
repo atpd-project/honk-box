@@ -1700,3 +1700,89 @@ fn explicit_direct_clash_mode_rule_is_mode_exempt() {
     assert!(!must("Direct", "direct", false));
     assert!(!must("Direct", "block", false));
 }
+
+#[test]
+fn top_level_logical_rules_evaluate_and_or_nested_and_invert() {
+    let raw = r#"{
+        "rules": [
+            {
+                "type": "logical",
+                "mode": "and",
+                "rules": [
+                    { "domain_suffix": ["example.com"] },
+                    { "port": [443] }
+                ],
+                "outbound": "proxy"
+            },
+            {
+                "type": "logical",
+                "mode": "or",
+                "rules": [
+                    { "network": "udp", "port": 53 },
+                    {
+                        "type": "logical",
+                        "mode": "and",
+                        "rules": [
+                            { "domain": ["special.test"] },
+                            { "port": [80], "invert": true }
+                        ]
+                    }
+                ],
+                "outbound": "block"
+            },
+            {
+                "type": "logical",
+                "mode": "or",
+                "invert": true,
+                "rules": [
+                    { "domain_suffix": ["direct.test"] },
+                    { "port": [22] }
+                ],
+                "outbound": "fallback_proxy"
+            }
+        ],
+        "final": "direct"
+    }"#;
+    let routing: honk_config::routing::RoutingConfig = serde_json::from_str(raw).unwrap();
+    let router = Router::from_config(&routing).unwrap();
+
+    // 1. AND logical rule: both domain_suffix and port 443 required.
+    let hit_and = ConnectionInfo {
+        domain: Some("api.example.com".into()),
+        dst_port: 443,
+        ..Default::default()
+    };
+    assert_eq!(router.route(&hit_and), "proxy");
+
+    // 2. OR logical rule: UDP:53 matches first branch -> block.
+    let hit_udp53 = ConnectionInfo {
+        protocol: "udp",
+        dst_port: 53,
+        ..Default::default()
+    };
+    assert_eq!(router.route(&hit_udp53), "block");
+
+    // 3. Nested AND inside OR with child invert: special.test:8443 -> block,
+    //    while special.test:80 misses child invert and falls through to rule 3.
+    let hit_nested = ConnectionInfo {
+        domain: Some("special.test".into()),
+        dst_port: 8443,
+        ..Default::default()
+    };
+    assert_eq!(router.route(&hit_nested), "block");
+
+    let miss_nested = ConnectionInfo {
+        domain: Some("special.test".into()),
+        dst_port: 80,
+        ..Default::default()
+    };
+    assert_eq!(router.route(&miss_nested), "fallback_proxy");
+
+    // 4. Outer invert on OR rule: port 22 or direct.test fails inverted OR -> final direct.
+    let hit_direct = ConnectionInfo {
+        domain: Some("a.direct.test".into()),
+        dst_port: 80,
+        ..Default::default()
+    };
+    assert_eq!(router.route(&hit_direct), "direct");
+}

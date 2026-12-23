@@ -169,6 +169,16 @@ pub(super) fn condition_display(
             CompiledPredicate::AndroidUser(_) => ("android_user", &[("", field!(android_user))]),
             CompiledPredicate::PackageName(_) => ("package_name", &[("", field!(package_name))]),
             CompiledPredicate::RuleSet { .. } => ("rule_set", &[("", field!(rule_set))]),
+            CompiledPredicate::Logical { mode, .. } => {
+                let mut display = String::new();
+                if compiled.not {
+                    display.push('!');
+                }
+                display.push_str("logical(");
+                display.push_str(mode.as_str());
+                display.push(')');
+                return display;
+            }
         };
         let mut display = String::new();
         if compiled.not {
@@ -319,6 +329,7 @@ pub fn missing_input(predicate: &CompiledPredicate) -> &'static str {
         CompiledPredicate::AndroidUser(_) => "android_user",
         CompiledPredicate::PackageName(_) => "package_name",
         CompiledPredicate::RuleSet { .. } => "rule_set",
+        CompiledPredicate::Logical { .. } => "logical",
     }
 }
 

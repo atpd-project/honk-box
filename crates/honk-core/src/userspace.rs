@@ -189,18 +189,27 @@ impl UserspaceState {
             .collect();
         // The compiled routes hold the rule-set contents this state matches
         // against, so every reload recomputes this from the same contents.
+        fn predicate_uses_ruleset_process_name(predicate: &CompiledPredicate) -> bool {
+            match predicate {
+                CompiledPredicate::RuleSet { sets, .. } => {
+                    sets.iter().any(|(_, set)| set.uses_process_name())
+                }
+                CompiledPredicate::Logical { children, .. } => children.iter().any(|child| {
+                    child
+                        .conditions
+                        .iter()
+                        .any(|cond| predicate_uses_ruleset_process_name(&cond.predicate))
+                }),
+                _ => false,
+            }
+        }
         let needs_process_lookup = cfg.routing.find_process
             || router.uses_process_name()
             || router
                 .compiled_routes()
                 .iter()
                 .flat_map(|route| &route.conditions)
-                .any(|condition| match &condition.predicate {
-                    CompiledPredicate::RuleSet { sets, .. } => {
-                        sets.iter().any(|(_, set)| set.uses_process_name())
-                    }
-                    _ => false,
-                });
+                .any(|condition| predicate_uses_ruleset_process_name(&condition.predicate));
         groups.bind_transport_quality(&runtimes);
         dns_pool.set_group_manager_snapshot(Arc::clone(&groups));
 
