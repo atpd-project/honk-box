@@ -105,7 +105,7 @@ JSON 配置顶层的 `route` 对象定义有序流量规则（`route.rules[]`）
 
 ### `process_name`
 
-`process_name` 把子串模式按 15 字节规范化，再匹配 `argv[0]` 里可执行文件的 basename。
+`process_name` 把子串模式按 15 字节规范化，再匹配 `argv[0]` 里可执行文件的 basename。在 Windows 上，写不写 `.exe` 都能匹配。
 
 运行时没有 BTF 偏移，或没有 verifier 允许的内核 argv 访问方式时，cgroup hook 同步改用调用线程的 `comm`。只匹配 honk 所在主机上的进程，不匹配 LAN 客户端上的应用。
 
