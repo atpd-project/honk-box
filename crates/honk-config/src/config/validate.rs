@@ -312,7 +312,13 @@ impl Config {
                 .any(|name| clash_mode_id(&modes, name).is_none())
         };
         for (index, rule) in self.routing.rules.iter().enumerate() {
-            if unknown(&rule.condition.clash_mode) || unknown(&rule.condition.not.clash_mode) {
+            let mut has_unknown = false;
+            rule.condition.visit_conditions(&mut |cond| {
+                if unknown(&cond.clash_mode) || unknown(&cond.not.clash_mode) {
+                    has_unknown = true;
+                }
+            });
+            if has_unknown {
                 return Err(config_validation_error(
                     source,
                     SettingPath::new("routing").field("rules").index(index + 1),
@@ -741,23 +747,24 @@ impl Config {
             }
         }
         for (index, rule) in self.routing.rules.iter().enumerate() {
-            for tag in rule
-                .condition
-                .rule_set
-                .iter()
-                .chain(rule.condition.not.rule_set.iter())
-            {
-                if !seen_rule_sets.contains(tag.as_str()) {
-                    return Err(config_validation_error(
-                        source,
-                        SettingPath::new("route")
-                            .field("rules")
-                            .index(index + 1)
-                            .field("rule_set"),
-                        "unknown-rule-set",
-                        "route rule references an undeclared rule_set tag",
-                    ));
+            let mut missing_rule_set = false;
+            rule.condition.visit_conditions(&mut |cond| {
+                for tag in cond.rule_set.iter().chain(cond.not.rule_set.iter()) {
+                    if !seen_rule_sets.contains(tag.as_str()) {
+                        missing_rule_set = true;
+                    }
                 }
+            });
+            if missing_rule_set {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("route")
+                        .field("rules")
+                        .index(index + 1)
+                        .field("rule_set"),
+                    "unknown-rule-set",
+                    "route rule references an undeclared rule_set tag",
+                ));
             }
         }
         for (index, rule) in self.dns.routing.request.rules.iter().enumerate() {

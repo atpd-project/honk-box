@@ -21,7 +21,7 @@ pub mod srs_mmap;
 pub use domain::{CompactDomainSet, CompiledRegexSet};
 use domain::{DomainMatcher, DomainRegistry};
 pub use ir::SharedMatchers;
-pub use ir::{CompiledCondition, CompiledPredicate, IpMatcher, PortRange};
+pub use ir::{CompiledCondition, CompiledLogicalChild, CompiledPredicate, IpMatcher, PortRange};
 pub use lpm::BinaryLpmTrie;
 pub use rule_set_handle::{RuleSetFormat, RuleSetHandle, RuleSetKind, RuleSetUpdateCallback};
 pub use srs::RuleSetMetadata;
@@ -73,15 +73,24 @@ impl CompiledRoute {
     /// Whether the rule references any domain-class matcher, positive or negated,
     /// directly or in a rule set.
     pub fn has_domain_conditions(&self) -> bool {
-        self.conditions
-            .iter()
-            .any(|condition| match &condition.predicate {
+        fn predicate_has_domain(predicate: &CompiledPredicate) -> bool {
+            match predicate {
                 CompiledPredicate::Domain(_) => true,
                 CompiledPredicate::RuleSet { sets, .. } => sets
                     .iter()
                     .any(|(_, set)| set.metadata().contains_domain_rule),
+                CompiledPredicate::Logical { children, .. } => children.iter().any(|child| {
+                    child
+                        .conditions
+                        .iter()
+                        .any(|cond| predicate_has_domain(&cond.predicate))
+                }),
                 _ => false,
-            })
+            }
+        }
+        self.conditions
+            .iter()
+            .any(|condition| predicate_has_domain(&condition.predicate))
     }
 }
 
@@ -253,17 +262,15 @@ impl Router {
 
         for (source_index, rule) in rules.iter().enumerate() {
             let mut conditions = Vec::new();
-            for not in [false, true] {
-                append_conditions(
-                    &mut conditions,
-                    not,
-                    rule,
-                    modes,
-                    rule_sets,
-                    &mut registry,
-                    shared,
-                )?;
-            }
+            compile_condition_into(
+                &mut conditions,
+                &rule.condition,
+                modes,
+                rule_sets,
+                &mut registry,
+                shared,
+                0,
+            )?;
 
             let outbound = rule.outbound.as_str().to_owned();
             let (rule_type, rule_payload) = rule
@@ -389,11 +396,23 @@ impl Router {
 
     /// Whether any rule has a `pname()` condition, positive or negated.
     pub fn uses_process_name(&self) -> bool {
+        fn predicate_uses_process_name(predicate: &CompiledPredicate) -> bool {
+            match predicate {
+                CompiledPredicate::ProcessName(_) => true,
+                CompiledPredicate::Logical { children, .. } => children.iter().any(|child| {
+                    child
+                        .conditions
+                        .iter()
+                        .any(|cond| predicate_uses_process_name(&cond.predicate))
+                }),
+                _ => false,
+            }
+        }
         self.routes.iter().any(|route| {
             route
                 .conditions
                 .iter()
-                .any(|condition| matches!(condition.predicate, CompiledPredicate::ProcessName(_)))
+                .any(|condition| predicate_uses_process_name(&condition.predicate))
         })
     }
 
@@ -631,6 +650,28 @@ impl Router {
                     set.matches(&srs_input)
                 }))
             }
+            CompiledPredicate::Logical { mode, children } => {
+                let eval_child = |child: &CompiledLogicalChild| {
+                    let matched = !child.conditions.is_empty()
+                        && child.conditions.iter().all(|cond| {
+                            let hit = self
+                                .evaluate_predicate::<BOUNDED>(
+                                    &cond.predicate,
+                                    input,
+                                    domain_bitmap,
+                                    deadline,
+                                )
+                                .unwrap_or(false);
+                            if cond.not { !hit } else { hit }
+                        });
+                    if child.invert { !matched } else { matched }
+                };
+                let matched = match mode {
+                    honk_config::routing::LogicalMode::And => children.iter().all(eval_child),
+                    honk_config::routing::LogicalMode::Or => children.iter().any(eval_child),
+                };
+                Some(matched)
+            }
         }
     }
 
@@ -774,10 +815,55 @@ pub fn load_srs_rule_sets(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn compile_condition_into(
+    conditions: &mut Vec<CompiledCondition>,
+    cond: &honk_config::routing::RoutingCondition,
+    modes: &[String],
+    rule_sets: &std::collections::HashMap<String, Arc<srs::SrsRuleSet>>,
+    registry: &mut DomainRegistry,
+    shared: &mut SharedMatchers,
+    depth: usize,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        depth <= honk_config::routing::MAX_LOGICAL_RULE_DEPTH,
+        "logical rule nested deeper than {}",
+        honk_config::routing::MAX_LOGICAL_RULE_DEPTH
+    );
+    if let Some(mode) = cond.logical_mode {
+        let mut children = Vec::with_capacity(cond.logical_rules.len());
+        for child in &cond.logical_rules {
+            let mut child_conditions = Vec::new();
+            compile_condition_into(
+                &mut child_conditions,
+                child,
+                modes,
+                rule_sets,
+                registry,
+                shared,
+                depth + 1,
+            )?;
+            children.push(CompiledLogicalChild {
+                conditions: child_conditions,
+                invert: child.invert,
+            });
+        }
+        conditions.push(CompiledCondition {
+            not: false,
+            predicate: CompiledPredicate::Logical { mode, children },
+        });
+        return Ok(());
+    }
+    for not in [false, true] {
+        append_conditions(conditions, not, cond, modes, rule_sets, registry, shared)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn append_conditions(
     conditions: &mut Vec<CompiledCondition>,
     not: bool,
-    rule: &RoutingRule,
+    cond: &honk_config::routing::RoutingCondition,
     modes: &[String],
     rule_sets: &std::collections::HashMap<String, Arc<srs::SrsRuleSet>>,
     registry: &mut DomainRegistry,
@@ -785,11 +871,7 @@ fn append_conditions(
 ) -> anyhow::Result<()> {
     macro_rules! field {
         ($name:ident) => {
-            if not {
-                &rule.condition.not.$name
-            } else {
-                &rule.condition.$name
-            }
+            if not { &cond.not.$name } else { &cond.$name }
         };
     }
     let domains = field!(domain);
@@ -911,9 +993,9 @@ fn append_conditions(
             resolved.push((tag.to_owned(), Arc::clone(set)));
         }
         let ip_cidr_match_source = if not {
-            rule.condition.not.rule_set_ip_cidr_match_source
+            cond.not.rule_set_ip_cidr_match_source
         } else {
-            rule.condition.rule_set_ip_cidr_match_source
+            cond.rule_set_ip_cidr_match_source
         };
         if let Some(cidrs) = pure_ip_cidrs.filter(|c| !c.is_empty()) {
             conditions.push(CompiledCondition {

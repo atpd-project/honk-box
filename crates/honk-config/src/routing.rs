@@ -6,6 +6,35 @@ use serde::{Deserialize, Serialize};
 /// skb mark bits reserved for datapath classification and pending decisions.
 pub const DATAPATH_RESERVED_MARK_MASK: u32 = 0xc000_0000;
 
+/// Maximum nesting depth for top-level `"type": "logical"` routing rules
+/// (matches `sing-box` `maxLogicalRuleDepth`).
+pub const MAX_LOGICAL_RULE_DEPTH: usize = 16;
+
+/// Logical combinator mode for `"type": "logical"` routing rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogicalMode {
+    And,
+    Or,
+}
+
+impl LogicalMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::And => "and",
+            Self::Or => "or",
+        }
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "and" => Some(Self::And),
+            "or" => Some(Self::Or),
+            _ => None,
+        }
+    }
+}
+
 /// A routing rule that matches traffic and sends it to an outbound.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoutingRule {
@@ -367,6 +396,8 @@ impl WireCondition {
             rule_set_ip_cidr_match_source: self.rule_set_ip_cidr_match_source,
             invert: false,
             not: RoutingNotCondition::default(),
+            logical_mode: None,
+            logical_rules: Vec::new(),
         }
     }
 
@@ -400,9 +431,119 @@ impl WireCondition {
 }
 
 #[derive(Serialize, Deserialize)]
+struct WireLogicalSubRule {
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    rule_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rules: Vec<WireLogicalSubRule>,
+    #[serde(flatten)]
+    cond: WireCondition,
+    #[serde(default, skip_serializing_if = "WireCondition::is_empty")]
+    not: WireCondition,
+    #[serde(default, skip_serializing_if = "is_false")]
+    invert: bool,
+}
+
+impl WireLogicalSubRule {
+    fn from_condition(condition: &RoutingCondition) -> Self {
+        if let Some(mode) = condition.logical_mode {
+            Self {
+                rule_type: Some("logical".to_owned()),
+                mode: Some(mode.as_str().to_owned()),
+                rules: condition
+                    .logical_rules
+                    .iter()
+                    .map(Self::from_condition)
+                    .collect(),
+                cond: WireCondition::default(),
+                not: WireCondition::default(),
+                invert: condition.invert,
+            }
+        } else {
+            Self {
+                rule_type: None,
+                mode: None,
+                rules: Vec::new(),
+                cond: WireCondition::from_positive(condition),
+                not: WireCondition::from_not(&condition.not),
+                invert: condition.invert,
+            }
+        }
+    }
+
+    fn collect_unknown_keys(&self, prefix: &str, out: &mut Vec<String>) {
+        for key in self.cond.unknown.keys().filter(|k| !k.starts_with('_')) {
+            out.push(format!("{prefix}{key}"));
+        }
+        for key in self.not.unknown.keys().filter(|k| !k.starts_with('_')) {
+            out.push(format!("{prefix}not.{key}"));
+        }
+        for (idx, child) in self.rules.iter().enumerate() {
+            child.collect_unknown_keys(&format!("{prefix}rules[{idx}]."), out);
+        }
+    }
+
+    fn into_condition(self, depth: usize) -> Result<RoutingCondition, &'static str> {
+        if depth > MAX_LOGICAL_RULE_DEPTH {
+            return Err("logical rule nested deeper than 16");
+        }
+        let mut unknown = Vec::new();
+        self.collect_unknown_keys("", &mut unknown);
+        if !unknown.is_empty() {
+            return Err(UNKNOWN_ROUTE_RULE_KEY);
+        }
+        match self.rule_type.as_deref() {
+            Some("logical") => {
+                let mode = self
+                    .mode
+                    .as_deref()
+                    .and_then(LogicalMode::parse)
+                    .ok_or("logical rule requires mode 'and' or 'or'")?;
+                if self.rules.is_empty() {
+                    return Err("logical rule requires non-empty 'rules' array");
+                }
+                if !self.cond.is_empty() || !self.not.is_empty() {
+                    return Err("logical rule cannot mix match fields with 'rules'");
+                }
+                let mut children = Vec::with_capacity(self.rules.len());
+                for child in self.rules {
+                    children.push(child.into_condition(depth + 1)?);
+                }
+                Ok(RoutingCondition {
+                    logical_mode: Some(mode),
+                    logical_rules: children,
+                    invert: self.invert,
+                    ..Default::default()
+                })
+            }
+            None | Some("default") => {
+                if self.mode.is_some() || !self.rules.is_empty() {
+                    return Err("route rule 'mode'/'rules' require type 'logical'");
+                }
+                let mut condition = self.cond.into_positive();
+                condition.invert = self.invert;
+                if !self.not.is_empty() {
+                    condition.not = self.not.into_not();
+                }
+                Ok(condition)
+            }
+            Some(_) => Err("unsupported route rule type"),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 struct WireRule {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     name: String,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    rule_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rules: Vec<WireLogicalSubRule>,
     #[serde(flatten)]
     cond: WireCondition,
     #[serde(default, skip_serializing_if = "WireCondition::is_empty")]
@@ -438,18 +579,43 @@ enum ParsedWireRule {
 
 impl WireRule {
     fn from_rule(rule: &RoutingRule) -> Self {
-        let pos = WireCondition::from_positive(&rule.condition);
-        let neg = WireCondition::from_not(&rule.condition.not);
-        Self {
-            name: rule.name.clone(),
-            cond: pos,
-            not: neg,
-            invert: rule.condition.invert,
-            outbound: Some(rule.outbound.clone()),
-            action: None,
-            priority: rule.priority,
-            must: rule.must,
-            mark: rule.mark,
+        if let Some(mode) = rule.condition.logical_mode {
+            Self {
+                name: rule.name.clone(),
+                rule_type: Some("logical".to_owned()),
+                mode: Some(mode.as_str().to_owned()),
+                rules: rule
+                    .condition
+                    .logical_rules
+                    .iter()
+                    .map(WireLogicalSubRule::from_condition)
+                    .collect(),
+                cond: WireCondition::default(),
+                not: WireCondition::default(),
+                invert: rule.condition.invert,
+                outbound: Some(rule.outbound.clone()),
+                action: None,
+                priority: rule.priority,
+                must: rule.must,
+                mark: rule.mark,
+            }
+        } else {
+            let pos = WireCondition::from_positive(&rule.condition);
+            let neg = WireCondition::from_not(&rule.condition.not);
+            Self {
+                name: rule.name.clone(),
+                rule_type: None,
+                mode: None,
+                rules: Vec::new(),
+                cond: pos,
+                not: neg,
+                invert: rule.condition.invert,
+                outbound: Some(rule.outbound.clone()),
+                action: None,
+                priority: rule.priority,
+                must: rule.must,
+                mark: rule.mark,
+            }
         }
     }
 
@@ -461,11 +627,24 @@ impl WireRule {
     }
 
     fn unknown_keys(&self) -> Vec<String> {
-        let own = self.cond.unknown.keys().cloned();
-        let negated = self.not.unknown.keys().map(|key| format!("not.{key}"));
-        own.filter(|key| !key.starts_with('_'))
-            .chain(negated.filter(|key| !key.starts_with("not._")))
-            .collect()
+        let mut out: Vec<String> = self
+            .cond
+            .unknown
+            .keys()
+            .filter(|key| !key.starts_with('_'))
+            .cloned()
+            .chain(
+                self.not
+                    .unknown
+                    .keys()
+                    .filter(|key| !key.starts_with('_'))
+                    .map(|key| format!("not.{key}")),
+            )
+            .collect();
+        for (idx, child) in self.rules.iter().enumerate() {
+            child.collect_unknown_keys(&format!("rules[{idx}]."), &mut out);
+        }
+        out
     }
 
     fn into_parsed(self) -> Result<ParsedWireRule, &'static str> {
@@ -482,11 +661,15 @@ impl WireRule {
             (None, Some(_)) => return Err("unsupported route rule action"),
             (None, None) => return Err("route rule requires outbound or action"),
         };
-        let mut condition = self.cond.into_positive();
-        condition.invert = self.invert;
-        if !self.not.is_empty() {
-            condition.not = self.not.into_not();
+        let condition = WireLogicalSubRule {
+            rule_type: self.rule_type,
+            mode: self.mode,
+            rules: self.rules,
+            cond: self.cond,
+            not: self.not,
+            invert: self.invert,
         }
+        .into_condition(0)?;
         Ok(ParsedWireRule::Rule(Box::new(RoutingRule {
             name: self.name,
             condition,
@@ -590,6 +773,12 @@ pub struct RoutingCondition {
     /// positive matcher matches and none of these do.
     #[serde(default)]
     pub not: RoutingNotCondition,
+    /// Logical combinator mode (`sing-box` `"type": "logical"`, `"mode": "and"|"or"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_mode: Option<LogicalMode>,
+    /// Child conditions for a logical rule (`sing-box` `"rules": [...]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub logical_rules: Vec<RoutingCondition>,
 }
 
 /// Negated matcher set of a routing rule, mirroring [`RoutingCondition`]
@@ -672,8 +861,19 @@ impl RoutingCondition {
         .filter(|(_, values)| !values.is_empty())
     }
 
+    /// Visit this condition and every nested logical child condition.
+    pub fn visit_conditions(&self, visitor: &mut impl FnMut(&RoutingCondition)) {
+        visitor(self);
+        for child in &self.logical_rules {
+            child.visit_conditions(visitor);
+        }
+    }
+
     /// Clash-style `(rule, rulePayload)` pair for connection metadata.
     pub fn clash_rule_parts(&self) -> Option<(&'static str, String)> {
+        if let Some(mode) = self.logical_mode {
+            return Some(("logical", format!("mode={}", mode.as_str())));
+        }
         self.matchers()
             .next()
             .map(|(kind, values)| (kind, values.join(",")))
@@ -1104,5 +1304,55 @@ mod tests {
         let round: RoutingConfig =
             serde_json::from_str(&serde_json::to_string(&routing).unwrap()).unwrap();
         assert_eq!(round, routing);
+    }
+
+    #[test]
+    fn singbox_logical_route_rule_round_trips_and_validates() {
+        let raw = r#"{
+            "rules": [
+                {
+                    "type": "logical",
+                    "mode": "or",
+                    "invert": true,
+                    "rules": [
+                        { "domain_suffix": ["example.com"], "port": [443] },
+                        {
+                            "type": "logical",
+                            "mode": "and",
+                            "rules": [
+                                { "network": "udp" },
+                                { "port": 53, "invert": true }
+                            ]
+                        }
+                    ],
+                    "outbound": "proxy"
+                }
+            ],
+            "final": "direct"
+        }"#;
+        let routing: RoutingConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(routing.rules.len(), 1);
+        let cond = &routing.rules[0].condition;
+        assert_eq!(cond.logical_mode, Some(LogicalMode::Or));
+        assert!(cond.invert);
+        assert_eq!(cond.logical_rules.len(), 2);
+        assert_eq!(cond.logical_rules[1].logical_mode, Some(LogicalMode::And));
+        assert!(cond.logical_rules[1].logical_rules[1].invert);
+        let round: RoutingConfig =
+            serde_json::from_str(&serde_json::to_string(&routing).unwrap()).unwrap();
+        assert_eq!(round, routing);
+
+        // Invalid mode, empty rules, mixed match fields, and unknown nested keys fail closed.
+        for bad in [
+            r#"{"type":"logical","mode":"xor","rules":[{"port":80}],"outbound":"proxy"}"#,
+            r#"{"type":"logical","mode":"and","rules":[],"outbound":"proxy"}"#,
+            r#"{"type":"logical","mode":"and","port":80,"rules":[{"network":"tcp"}],"outbound":"proxy"}"#,
+            r#"{"type":"logical","mode":"or","rules":[{"bogus_field":"x"}],"outbound":"proxy"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<RoutingRule>(bad).is_err(),
+                "expected error for invalid logical rule: {bad}"
+            );
+        }
     }
 }

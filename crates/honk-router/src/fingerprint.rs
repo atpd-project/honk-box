@@ -168,6 +168,17 @@ fn encode_condition(encoder: &mut Encoder<'_>, condition: &CompiledCondition) {
             encoder.tag(if *ip_cidr_match_source { 15 } else { 14 });
             encoder.list(sets, |encoder, (tag, _)| encoder.string(tag));
         }
+        CompiledPredicate::Logical { mode, children } => {
+            encoder.tag(18);
+            encoder.u8(match mode {
+                honk_config::routing::LogicalMode::And => 0,
+                honk_config::routing::LogicalMode::Or => 1,
+            });
+            encoder.list(children, |encoder, child| {
+                encoder.bool(child.invert);
+                encoder.list(&child.conditions, encode_condition);
+            });
+        }
     }
 }
 

@@ -13,6 +13,13 @@ pub struct CompiledCondition {
     pub predicate: CompiledPredicate,
 }
 
+/// One compiled child branch inside a [`CompiledPredicate::Logical`] combinator.
+#[derive(Debug, Clone)]
+pub struct CompiledLogicalChild {
+    pub conditions: Vec<CompiledCondition>,
+    pub invert: bool,
+}
+
 /// Canonical routing predicates shared by the userspace evaluator and native compiler.
 #[derive(Debug, Clone)]
 pub enum CompiledPredicate {
@@ -45,6 +52,11 @@ pub enum CompiledPredicate {
     RuleSet {
         sets: Vec<(String, Arc<crate::srs::SrsRuleSet>)>,
         ip_cidr_match_source: bool,
+    },
+    /// Top-level `sing-box` `"type": "logical"` combinator (`mode: "and"|"or"`).
+    Logical {
+        mode: honk_config::routing::LogicalMode,
+        children: Vec<CompiledLogicalChild>,
     },
 }
 
