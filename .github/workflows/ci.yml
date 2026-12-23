@@ -1804,7 +1804,8 @@ jobs:
       - name: Run Android clippy (-D warnings)
         run: |
           set -euo pipefail
-          touch crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+          object=crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+          touch "$object" "${object}.toolchain"
           ci/build-android.sh
 
   ci-ok:
