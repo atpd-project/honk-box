@@ -21,10 +21,38 @@ const UDP_SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 use crate::socks_addr::{decode_socks_addr_slice, encode_socket_addr, read_socks_addr};
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
+/// Protocol surface exposed by a `mixed` / `socks` / `http` inbound listener.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtocolMode {
+    Mixed,
+    SocksOnly,
+    HttpOnly,
+}
+
+impl ProtocolMode {
+    const fn inbound_type(self) -> &'static str {
+        match self {
+            Self::Mixed => "mixed",
+            Self::SocksOnly => "socks",
+            Self::HttpOnly => "http",
+        }
+    }
+}
+
+#[allow(dead_code)]
 pub async fn spawn(
     cfg: MixedInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
+) -> anyhow::Result<JoinHandle<()>> {
+    spawn_with_mode(cfg, listen, router, ProtocolMode::Mixed).await
+}
+
+pub async fn spawn_with_mode(
+    cfg: MixedInboundConfig,
+    listen: SocketAddr,
+    router: Arc<dyn InboundRouter>,
+    mode: ProtocolMode,
 ) -> anyhow::Result<JoinHandle<()>> {
     if cfg.tls.as_ref().is_some_and(|t| t.is_active()) {
         anyhow::bail!("mixed inbound does not support TLS listener yet");
@@ -34,6 +62,7 @@ pub async fn spawn(
     }
     let listener = crate::bind_tcp_listener(listen).await?;
     let name = cfg.tag.clone();
+    let allow_udp = cfg.udp && mode != ProtocolMode::HttpOnly;
     let users: Arc<Vec<(String, String)>> = Arc::new(
         cfg.effective_users()
             .into_iter()
@@ -51,7 +80,9 @@ pub async fn spawn(
             let name = name.clone();
             let users = Arc::clone(&users);
             tokio::spawn(async move {
-                if let Err(err) = handle_conn(stream, src_addr, &name, &users, router).await {
+                if let Err(err) =
+                    handle_conn(stream, src_addr, &name, &users, router, mode, allow_udp).await
+                {
                     debug!(inbound = %name, %src_addr, error = %err, "mixed inbound error");
                 }
             });
@@ -90,13 +121,39 @@ async fn handle_conn(
     name: &str,
     users: &[(String, String)],
     router: Arc<dyn InboundRouter>,
+    mode: ProtocolMode,
+    allow_udp: bool,
 ) -> io::Result<()> {
     let mut first = [0u8; 1];
     stream.peek(&mut first).await?;
-    match first[0] {
-        0x05 => handle_socks5(stream, src_addr, name, users, router).await,
-        0x04 => handle_socks4(stream, src_addr, name, users, router).await,
-        _ => handle_http(stream, src_addr, name, users, router).await,
+    let inbound_type = mode.inbound_type();
+    match (mode, first[0]) {
+        (ProtocolMode::Mixed | ProtocolMode::SocksOnly, 0x05) => {
+            handle_socks5(
+                stream,
+                src_addr,
+                name,
+                inbound_type,
+                allow_udp,
+                users,
+                router,
+            )
+            .await
+        }
+        (ProtocolMode::Mixed | ProtocolMode::SocksOnly, 0x04) => {
+            handle_socks4(stream, src_addr, name, inbound_type, users, router).await
+        }
+        (ProtocolMode::HttpOnly, 0x04 | 0x05) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "http inbound does not accept SOCKS protocol",
+        )),
+        (ProtocolMode::Mixed | ProtocolMode::HttpOnly, _) => {
+            handle_http(stream, src_addr, name, inbound_type, users, router).await
+        }
+        (ProtocolMode::SocksOnly, _) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "socks inbound does not accept HTTP protocol",
+        )),
     }
 }
 
@@ -122,6 +179,7 @@ async fn handle_socks4(
     mut stream: TcpStream,
     src_addr: SocketAddr,
     name: &str,
+    inbound_type: &'static str,
     users: &[(String, String)],
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()> {
@@ -174,7 +232,7 @@ async fn handle_socks4(
 
     let meta = InboundMeta {
         inbound_name: name.to_owned(),
-        inbound_type: "mixed",
+        inbound_type,
         protocol: if is_4a { "socks4a" } else { "socks4" },
         auth_user,
         src_addr,
@@ -195,6 +253,8 @@ async fn handle_socks5(
     mut stream: TcpStream,
     src_addr: SocketAddr,
     name: &str,
+    inbound_type: &'static str,
+    allow_udp: bool,
     users: &[(String, String)],
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()> {
@@ -261,7 +321,7 @@ async fn handle_socks5(
             let target = read_socks_addr(&mut stream).await?;
             let meta = InboundMeta {
                 inbound_name: name.to_owned(),
-                inbound_type: "mixed",
+                inbound_type,
                 protocol: "socks5",
                 auth_user,
                 src_addr,
@@ -281,7 +341,10 @@ async fn handle_socks5(
             relay_bidirectional(stream, upstream, name).await;
             Ok(())
         }
-        0x03 => handle_socks5_udp_associate(stream, src_addr, name, auth_user, router).await,
+        0x03 if allow_udp => {
+            handle_socks5_udp_associate(stream, src_addr, name, inbound_type, auth_user, router)
+                .await
+        }
         _ => {
             stream
                 .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
@@ -325,6 +388,7 @@ async fn handle_socks5_udp_associate(
     stream: TcpStream,
     src_addr: SocketAddr,
     name: &str,
+    inbound_type: &'static str,
     auth_user: Option<String>,
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()> {
@@ -332,6 +396,7 @@ async fn handle_socks5_udp_associate(
         stream,
         src_addr,
         name,
+        inbound_type,
         auth_user,
         router,
         MAX_UDP_SESSIONS,
@@ -340,10 +405,12 @@ async fn handle_socks5_udp_associate(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_socks5_udp_associate_with_limits(
     mut stream: TcpStream,
     src_addr: SocketAddr,
     name: &str,
+    inbound_type: &'static str,
     auth_user: Option<String>,
     router: Arc<dyn InboundRouter>,
     max_sessions: usize,
@@ -450,7 +517,7 @@ async fn handle_socks5_udp_associate_with_limits(
                     }
                     let meta = InboundMeta {
                         inbound_name: name.to_owned(),
-                        inbound_type: "mixed",
+                        inbound_type,
                         protocol: "socks5-udp",
                         auth_user: auth_user.clone(),
                         src_addr,
@@ -499,6 +566,7 @@ async fn handle_http(
     mut stream: TcpStream,
     src_addr: SocketAddr,
     name: &str,
+    inbound_type: &'static str,
     users: &[(String, String)],
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()> {
@@ -559,7 +627,7 @@ async fn handle_http(
 
     let meta = InboundMeta {
         inbound_name: name.to_owned(),
-        inbound_type: "mixed",
+        inbound_type,
         protocol: "http",
         auth_user,
         src_addr,
@@ -766,7 +834,16 @@ mod tests {
         let srv_users = Arc::clone(&users);
         let srv = tokio::spawn(async move {
             let (s, peer) = listener.accept().await.unwrap();
-            let _ = handle_conn(s, peer, "mixed-http-strip", &srv_users, srv_router).await;
+            let _ = handle_conn(
+                s,
+                peer,
+                "mixed-http-strip",
+                &srv_users,
+                srv_router,
+                ProtocolMode::Mixed,
+                true,
+            )
+            .await;
         });
 
         let mut cli = TcpStream::connect(addr).await.unwrap();
@@ -872,7 +949,16 @@ mod tests {
         let srv_users = Arc::clone(&users);
         let srv = tokio::spawn(async move {
             let (s, peer) = listener.accept().await.unwrap();
-            let _ = handle_conn(s, peer, "mixed-test", &srv_users, srv_router).await;
+            let _ = handle_conn(
+                s,
+                peer,
+                "mixed-test",
+                &srv_users,
+                srv_router,
+                ProtocolMode::Mixed,
+                true,
+            )
+            .await;
             listener
         });
 
@@ -904,7 +990,16 @@ mod tests {
         let srv_users = Arc::clone(&users);
         let srv = tokio::spawn(async move {
             let (s, peer) = listener.accept().await.unwrap();
-            let res = handle_conn(s, peer, "mixed-test", &srv_users, srv_router).await;
+            let res = handle_conn(
+                s,
+                peer,
+                "mixed-test",
+                &srv_users,
+                srv_router,
+                ProtocolMode::Mixed,
+                true,
+            )
+            .await;
             assert!(res.is_err());
         });
 
@@ -936,7 +1031,16 @@ mod tests {
         let srv_users = Arc::clone(&users);
         let srv = tokio::spawn(async move {
             let (s, peer) = listener.accept().await.unwrap();
-            let _ = handle_conn(s, peer, "mixed-test", &srv_users, srv_router).await;
+            let _ = handle_conn(
+                s,
+                peer,
+                "mixed-test",
+                &srv_users,
+                srv_router,
+                ProtocolMode::Mixed,
+                true,
+            )
+            .await;
             listener
         });
 
@@ -958,7 +1062,16 @@ mod tests {
         let srv_users = Arc::clone(&users);
         let srv = tokio::spawn(async move {
             let (s, peer) = listener.accept().await.unwrap();
-            let res = handle_conn(s, peer, "mixed-test", &srv_users, srv_router).await;
+            let res = handle_conn(
+                s,
+                peer,
+                "mixed-test",
+                &srv_users,
+                srv_router,
+                ProtocolMode::Mixed,
+                true,
+            )
+            .await;
             assert!(res.is_err());
         });
 
@@ -1077,6 +1190,7 @@ mod tests {
                 s,
                 fake_peer,
                 "mixed-udp-test",
+                "mixed",
                 None,
                 srv_router,
                 MAX_UDP_SESSIONS,
@@ -1126,6 +1240,7 @@ mod tests {
                 s,
                 mapped_peer,
                 "mixed-udp-test",
+                "mixed",
                 None,
                 srv_router,
                 MAX_UDP_SESSIONS,
@@ -1189,6 +1304,7 @@ mod tests {
                 s,
                 peer,
                 "mixed-udp-cap",
+                "mixed",
                 None,
                 srv_router,
                 2,

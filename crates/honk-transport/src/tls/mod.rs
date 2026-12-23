@@ -493,7 +493,7 @@ pub fn build_connector(node: &Node) -> anyhow::Result<TlsConnector> {
         || node.http().and_then(|http| http.http_version.as_deref()) == Some("http/1.1");
     let h2_only = node
         .transport()
-        .is_some_and(|transport| matches!(transport.transport.as_str(), "grpc" | "xhttp"))
+        .is_some_and(|transport| matches!(transport.transport.as_str(), "grpc" | "xhttp" | "http"))
         || node.http().and_then(|http| http.http_version.as_deref()) == Some("h2")
         || node.naive().is_some();
     let read_ahead = node.vless().is_none_or(|vless| !vless.is_vision());

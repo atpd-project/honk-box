@@ -324,6 +324,15 @@ impl TunInboundConfig {
                 self.tag
             ));
         }
+        if !self.include_android_user.is_empty()
+            || !self.include_package.is_empty()
+            || !self.exclude_package.is_empty()
+        {
+            return Err(format!(
+                "inbound '{}': Android per-app TUN routing (include_android_user/include_package/exclude_package) is not implemented yet",
+                self.tag
+            ));
+        }
         Ok(())
     }
 }
@@ -429,12 +438,6 @@ impl DirectInboundConfig {
         validate_tag(&self.tag)?;
         self.listen_addr()?;
         validate_inbound_network(&self.tag, &self.network)?;
-        if self.override_address.is_none() && self.override_port.is_none() {
-            return Err(format!(
-                "inbound '{}': direct inbound requires override_address or override_port",
-                self.tag
-            ));
-        }
         if self.override_port == Some(0) {
             return Err(format!(
                 "inbound '{}': direct override_port must be 1..=65535",

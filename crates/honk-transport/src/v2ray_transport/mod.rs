@@ -238,7 +238,15 @@ async fn connect_quic_stream(
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
     let tls = node.tls().unwrap();
     node.validate_protocol()?;
-    let alpn_refs: Vec<&[u8]> = tls.alpn.iter().map(String::as_bytes).collect();
+    anyhow::ensure!(
+        tls.enabled,
+        "QUIC transport requires TLS (tls.enabled cannot be false)"
+    );
+    let alpn_refs: Vec<&[u8]> = if tls.alpn.is_empty() {
+        vec![b"h3".as_slice()]
+    } else {
+        tls.alpn.iter().map(String::as_bytes).collect()
+    };
     let client_cfg = crate::quic::client_config(node, &alpn_refs, Default::default()).await?;
     let server_name = node.tls_server_name();
     let resolution = crate::bootstrap::resolve(node.host());

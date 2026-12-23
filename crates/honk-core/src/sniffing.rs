@@ -50,6 +50,12 @@ pub enum TrafficType {
     Unknown,
 }
 
+/// Server-first cleartext/TLS-upgraded mail ports where the server speaks
+/// before the client; sniffing would otherwise wait out the full deadline.
+pub fn is_server_first_port(port: u16) -> bool {
+    matches!(port, 25 | 465 | 587 | 143 | 993 | 110 | 995)
+}
+
 /// Result of sniffing a connection.
 #[derive(Debug, Clone)]
 pub struct SniffResult {
@@ -57,6 +63,8 @@ pub struct SniffResult {
     pub traffic_type: TrafficType,
     /// Extracted domain (from SNI or HTTP Host)
     pub domain: Option<String>,
+    /// Whether TLS ClientHello carried the ECH extension (`0xfe0d`).
+    pub has_ech: bool,
     /// Buffered bytes read during sniffing (need to be forwarded)
     pub buffered: Vec<u8>,
 }
@@ -67,6 +75,7 @@ impl SniffResult {
         Self {
             traffic_type: TrafficType::Unknown,
             domain: None,
+            has_ech: false,
             buffered: Vec::new(),
         }
     }
@@ -76,6 +85,7 @@ impl SniffResult {
         Self {
             traffic_type: TrafficType::Tls,
             domain: Some(domain),
+            has_ech: false,
             buffered,
         }
     }
@@ -123,19 +133,27 @@ pub async fn sniff_tcp(stream: &mut (impl AsyncRead + Unpin)) -> SniffResult {
     }
 
     let data = buf.to_vec();
-    if let Some(sni) = parse_tls_sni(&data) {
-        return SniffResult::tls_sni(sni, data);
+    if let Some(tls) = parse_tls_client_hello(&data) {
+        return SniffResult {
+            traffic_type: TrafficType::Tls,
+            // Do not treat ECH outer public_name SNI as the real destination domain.
+            domain: if tls.has_ech { None } else { tls.domain },
+            has_ech: tls.has_ech,
+            buffered: data,
+        };
     }
-    if let Some(host) = parse_http_host(&data) {
+    if let Some(host) = parse_http_request(&data) {
         return SniffResult {
             traffic_type: TrafficType::Http,
-            domain: Some(host),
+            domain: host,
+            has_ech: false,
             buffered: data,
         };
     }
     SniffResult {
         traffic_type: TrafficType::Unknown,
         domain: None,
+        has_ech: false,
         buffered: data,
     }
 }
@@ -172,12 +190,6 @@ fn sniff_required_len(data: &[u8]) -> usize {
             MAX_CLIENT_HELLO_SIZE
         };
     }
-    if data
-        .iter()
-        .all(|byte| byte.is_ascii_graphic() || *byte == b'\r' || *byte == b'\n' || *byte == b'\t')
-    {
-        return MAX_CLIENT_HELLO_SIZE;
-    }
     5
 }
 
@@ -191,6 +203,8 @@ fn is_http_request_prefix(data: &[u8]) -> bool {
         b"PUT ",
         b"DELETE ",
         b"OPTIONS ",
+        b"PATCH ",
+        b"TRACE ",
     ];
 
     METHODS
@@ -198,10 +212,14 @@ fn is_http_request_prefix(data: &[u8]) -> bool {
         .any(|method| method.starts_with(data) || data.starts_with(method))
 }
 
-/// Parse TLS ClientHello and extract the SNI hostname.
-///
-/// Returns `Some(hostname)` if SNI was found, `None` otherwise.
-fn parse_tls_sni(data: &[u8]) -> Option<String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TlsHelloSniff {
+    domain: Option<String>,
+    has_ech: bool,
+}
+
+/// Parse TLS ClientHello and return protocol detection, optional SNI, and ECH flag.
+fn parse_tls_client_hello(data: &[u8]) -> Option<TlsHelloSniff> {
     let mut pos = 0;
 
     // TLS Record Layer
@@ -220,18 +238,13 @@ fn parse_tls_sni(data: &[u8]) -> Option<String> {
     let version = u16::from_be_bytes([data[pos], data[pos + 1]]);
     pos += 2;
 
-    // Accept TLS 1.0 - 1.3
-    if version < 0x0301 {
+    // Accept TLS 1.0 - 1.3 (0x0301..=0x0304)
+    if !(0x0301..=0x0304).contains(&version) {
         return None;
     }
 
     let record_len = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
     pos += 2;
-
-    if pos + record_len > data.len() {
-        // Record extends beyond our buffer - try with what we have
-        // but don't overrun
-    }
 
     let available = (pos + record_len).min(data.len());
 
@@ -256,7 +269,14 @@ fn parse_tls_sni(data: &[u8]) -> Option<String> {
     pos += 3;
 
     let body_end = pos + handshake_len.min(available - pos);
-    parse_client_hello_body(&data[pos..body_end])
+    parse_client_hello_details(&data[pos..body_end])
+}
+
+/// Parse TLS ClientHello and extract the SNI hostname (excluding ECH outer SNI).
+#[cfg(test)]
+fn parse_tls_sni(data: &[u8]) -> Option<String> {
+    let hello = parse_tls_client_hello(data)?;
+    if hello.has_ech { None } else { hello.domain }
 }
 
 /// Parse a TLS ClientHello handshake message body (the bytes after the
@@ -265,8 +285,14 @@ fn parse_tls_sni(data: &[u8]) -> Option<String> {
 /// Shared with the QUIC sniffer: QUIC carries TLS handshake messages
 /// directly in CRYPTO frames without a TLS record header (RFC 9001 §4.1.3).
 ///
-/// Returns `Some(hostname)` if SNI was found, `None` otherwise.
+/// Returns `Some(hostname)` if SNI was found and the ClientHello does not carry
+/// the ECH extension (`0xfe0d`), `None` otherwise.
 pub(crate) fn parse_client_hello_body(data: &[u8]) -> Option<String> {
+    let hello = parse_client_hello_details(data)?;
+    if hello.has_ech { None } else { hello.domain }
+}
+
+fn parse_client_hello_details(data: &[u8]) -> Option<TlsHelloSniff> {
     let mut pos = 0;
     let handshake_end = data.len();
 
@@ -316,16 +342,21 @@ pub(crate) fn parse_client_hello_body(data: &[u8]) -> Option<String> {
     }
     pos += compression_len;
 
-    // Extensions
+    // Extensions (optional in TLS 1.2 ClientHello)
     if pos + 2 > handshake_end {
-        return None;
+        return Some(TlsHelloSniff {
+            domain: None,
+            has_ech: false,
+        });
     }
     let extensions_len = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
     pos += 2;
 
     let extensions_end = (pos + extensions_len).min(handshake_end);
+    let mut domain = None;
+    let mut has_ech = false;
 
-    // Search for SNI extension (type 0x0000)
+    // Scan extensions for SNI (0x0000) and ECH (0xfe0d).
     while pos + 4 <= extensions_end {
         let ext_type = u16::from_be_bytes([data[pos], data[pos + 1]]);
         let ext_len = u16::from_be_bytes([data[pos + 2], data[pos + 3]]) as usize;
@@ -335,14 +366,16 @@ pub(crate) fn parse_client_hello_body(data: &[u8]) -> Option<String> {
             break;
         }
 
-        if ext_type == 0x0000 {
-            return parse_sni_extension(&data[pos..pos + ext_len]);
+        if ext_type == 0x0000 && domain.is_none() {
+            domain = parse_sni_extension(&data[pos..pos + ext_len]);
+        } else if ext_type == 0xfe0d {
+            has_ech = true;
         }
 
         pos += ext_len;
     }
 
-    None
+    Some(TlsHelloSniff { domain, has_ech })
 }
 
 /// Parse an SNI extension payload and extract the hostname.
@@ -391,8 +424,9 @@ fn parse_sni_extension(data: &[u8]) -> Option<String> {
     None
 }
 
-/// Parse HTTP request and extract the Host header.
-fn parse_http_host(data: &[u8]) -> Option<String> {
+/// Parse HTTP request and return `Some(host)` when an HTTP request line is
+/// detected (`Some(None)` if no valid hostname `Host` header is present).
+fn parse_http_request(data: &[u8]) -> Option<Option<String>> {
     let text = std::str::from_utf8(data).ok()?;
 
     if !text.starts_with("GET ")
@@ -402,25 +436,41 @@ fn parse_http_host(data: &[u8]) -> Option<String> {
         && !text.starts_with("PUT ")
         && !text.starts_with("DELETE ")
         && !text.starts_with("OPTIONS ")
+        && !text.starts_with("PATCH ")
+        && !text.starts_with("TRACE ")
     {
         return None;
     }
 
-    for line in text.lines() {
+    // Only scan the header section (stop at the first blank line).
+    for line in text.lines().skip(1) {
         let line = line.trim();
+        if line.is_empty() {
+            break;
+        }
         if line
             .get(.."host:".len())
             .is_some_and(|name| name.eq_ignore_ascii_case("host:"))
         {
-            let host = line["host:".len()..].trim();
-            let host = host.split(':').next().unwrap_or(host);
-            if !host.is_empty() && is_valid_hostname(host) {
-                return Some(host.to_lowercase());
+            let raw = line["host:".len()..].trim();
+            // Bracketed IPv6 literal is not a domain name.
+            if raw.starts_with('[') {
+                return Some(None);
             }
+            let host = raw.split(':').next().unwrap_or(raw).trim_end_matches('.');
+            if !host.is_empty() && is_valid_hostname(host) {
+                return Some(Some(host.to_lowercase()));
+            }
+            return Some(None);
         }
     }
 
-    None
+    Some(None)
+}
+
+#[cfg(test)]
+fn parse_http_host(data: &[u8]) -> Option<String> {
+    parse_http_request(data).flatten()
 }
 
 /// Parse a 3-byte big-endian integer.
@@ -428,9 +478,12 @@ fn u24_from_be(bytes: &[u8]) -> u32 {
     ((bytes[0] as u32) << 16) | ((bytes[1] as u32) << 8) | (bytes[2] as u32)
 }
 
-/// Validate that a string looks like a valid hostname.
+/// Validate that a string looks like a valid domain hostname (excluding IP literals).
 fn is_valid_hostname(hostname: &str) -> bool {
     if hostname.is_empty() || hostname.len() > 253 {
+        return false;
+    }
+    if hostname.parse::<std::net::IpAddr>().is_ok() {
         return false;
     }
 
@@ -627,5 +680,77 @@ mod tests {
         assert_eq!(u24_from_be(&[0x00, 0x01, 0x00]), 256);
         assert_eq!(u24_from_be(&[0x01, 0x00, 0x00]), 65536);
         assert_eq!(u24_from_be(&[0xFF, 0xFF, 0xFF]), 16777215);
+    }
+
+    #[test]
+    fn test_ech_suppresses_outer_sni_and_preserves_tls_type() {
+        let mut extensions = Vec::new();
+        // SNI extension for outer public_name
+        let sni = b"cloudflare-ech.com";
+        let list_len = (3 + sni.len()) as u16;
+        let ext_len = 2 + list_len;
+        extensions.extend_from_slice(&0x0000u16.to_be_bytes());
+        extensions.extend_from_slice(&ext_len.to_be_bytes());
+        extensions.extend_from_slice(&list_len.to_be_bytes());
+        extensions.push(0x00);
+        extensions.extend_from_slice(&(sni.len() as u16).to_be_bytes());
+        extensions.extend_from_slice(sni);
+        // ECH extension (0xfe0d)
+        extensions.extend_from_slice(&0xfe0du16.to_be_bytes());
+        extensions.extend_from_slice(&4u16.to_be_bytes());
+        extensions.extend_from_slice(&[0, 1, 2, 3]);
+
+        let mut handshake = Vec::new();
+        handshake.push(0x01);
+        handshake.extend_from_slice(&[0, 0, 0]);
+        handshake.extend_from_slice(&0x0303u16.to_be_bytes());
+        handshake.extend_from_slice(&[0u8; 32]);
+        handshake.push(0);
+        handshake.extend_from_slice(&0u16.to_be_bytes());
+        handshake.push(0);
+        handshake.extend_from_slice(&(extensions.len() as u16).to_be_bytes());
+        handshake.extend_from_slice(&extensions);
+        let body_len = handshake.len() - 4;
+        handshake[1] = ((body_len >> 16) & 0xff) as u8;
+        handshake[2] = ((body_len >> 8) & 0xff) as u8;
+        handshake[3] = (body_len & 0xff) as u8;
+
+        let mut record = vec![0x16, 0x03, 0x03];
+        record.extend_from_slice(&(handshake.len() as u16).to_be_bytes());
+        record.extend_from_slice(&handshake);
+
+        let parsed = parse_tls_client_hello(&record).expect("valid TLS ClientHello");
+        assert!(parsed.has_ech);
+        assert_eq!(
+            parse_tls_sni(&record),
+            None,
+            "ECH outer SNI must not be exposed as domain"
+        );
+    }
+
+    #[test]
+    fn test_http_host_ignores_body_and_ip_literals_and_strips_trailing_dot() {
+        assert_eq!(
+            parse_http_host(b"PATCH /x HTTP/1.1\r\nHost: Example.COM.\r\n\r\n"),
+            Some("example.com".to_string())
+        );
+        assert_eq!(
+            parse_http_host(b"GET / HTTP/1.1\r\n\r\nHost: evil.example\r\n"),
+            None,
+            "body lines after CRLFCRLF must not be parsed as Host"
+        );
+        assert_eq!(
+            parse_http_host(b"GET / HTTP/1.1\r\nHost: 1.2.3.4:80\r\n\r\n"),
+            None,
+            "IPv4 literal must not be treated as a domain"
+        );
+        assert_eq!(
+            parse_http_request(b"GET / HTTP/1.1\r\nHost: 1.2.3.4\r\n\r\n"),
+            Some(None),
+            "HTTP without domain still detects HTTP protocol"
+        );
+        assert!(is_server_first_port(25));
+        assert!(is_server_first_port(993));
+        assert!(!is_server_first_port(443));
     }
 }

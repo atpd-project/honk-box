@@ -275,7 +275,22 @@ impl InboundServer {
             );
             match cfg {
                 InboundConfig::Mixed(c) => {
-                    self.tasks.push(mixed::spawn(*c, listen, router).await?);
+                    self.tasks.push(
+                        mixed::spawn_with_mode(*c, listen, router, mixed::ProtocolMode::Mixed)
+                            .await?,
+                    );
+                }
+                InboundConfig::Socks(c) => {
+                    self.tasks.push(
+                        mixed::spawn_with_mode(*c, listen, router, mixed::ProtocolMode::SocksOnly)
+                            .await?,
+                    );
+                }
+                InboundConfig::Http(c) => {
+                    self.tasks.push(
+                        mixed::spawn_with_mode(*c, listen, router, mixed::ProtocolMode::HttpOnly)
+                            .await?,
+                    );
                 }
                 #[cfg(feature = "server_inbounds")]
                 InboundConfig::Ss(c) => {

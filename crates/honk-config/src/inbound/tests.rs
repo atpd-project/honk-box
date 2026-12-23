@@ -241,11 +241,11 @@ fn tun_redirect_tproxy_direct_roundtrip_and_validation() {
     bad_direct.override_port = Some(0);
     assert!(bad_direct.validate().is_err());
 
-    // Reject direct inbound with neither override_address nor override_port.
+    // Allow direct inbound with neither override_address nor override_port (sing-box overrideOption=0).
     let mut no_override_direct = dir.clone();
     no_override_direct.override_address = None;
     no_override_direct.override_port = None;
-    assert!(no_override_direct.validate().is_err());
+    assert!(no_override_direct.validate().is_ok());
 
     // Allow direct inbound with only override_address or only override_port.
     let mut addr_only_direct = dir.clone();
