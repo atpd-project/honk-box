@@ -58,3 +58,6 @@ assert all(not path.exists() for path in files)
 assert Path('changes/README.md').read_text() == 'Not a fragment.\n'
 print('changelog: parse, render and release ok')
 PY
+
+# deliberate shellcheck error for CI acceptance
+if [ "$UNCLOSED" = "1" ; then
