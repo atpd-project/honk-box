@@ -75,6 +75,7 @@ jobs:
               - '!.github/ISSUE_TEMPLATE/**'
               - '!.github/PULL_REQUEST_TEMPLATE.md'
               - '!.github/workflows/cache-gc.yml'
+              - '!.github/workflows/bench.yml'
               - '!.github/workflows/bench-*.yml'
               - '!.github/workflows/stress-compare.yml'
               - '!.github/workflows/nfqueue-bench.yml'
