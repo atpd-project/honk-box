@@ -341,6 +341,7 @@ impl Tcb {
         if n > 0 {
             state.send.consume(pool, n);
             self.send_base = self.send_base + n as u32;
+            state.send_base = self.send_base.0;
             self.sync_sent(state);
             wakes.add(state.wake_writer());
         }

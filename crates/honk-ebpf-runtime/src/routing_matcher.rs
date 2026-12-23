@@ -479,6 +479,11 @@ impl RoutingPushPlan {
         let has_domain = domain_predicate_count != 0;
 
         for route in router.compiled_routes() {
+            anyhow::ensure!(
+                !route.invert,
+                "multi-field inverted routing rule {:?} is not yet supported by the eBPF routing policy",
+                route.name
+            );
             let mut conditions = Vec::with_capacity(route.conditions.len());
             for condition in &route.conditions {
                 let predicate = match &condition.predicate {

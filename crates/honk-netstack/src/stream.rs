@@ -13,6 +13,7 @@ use tokio::net::TcpStream;
 
 use crate::attach::{Handle, PendingAttachment, Socket};
 use crate::buffer::{ByteQueue, ChunkPool};
+use crate::direct_tx::{DirectTx, try_direct_send};
 
 const DIRECT_SLICES: usize = 8;
 
@@ -62,6 +63,10 @@ pub(crate) struct SharedState {
     pub send_cap: usize,
     /// Leading bytes of `send` that have gone out at least once.
     pub transmitted: usize,
+    /// Sequence number corresponding to byte offset 0 of `send`.
+    pub send_base: u32,
+    /// Set by caller-side direct TX when it advances `transmitted` ahead of `Tcb::snd_nxt`.
+    pub direct_pending: bool,
     pub write_closed: bool,
     /// In-order bytes the application has not read.
     pub recv: ByteQueue,
@@ -81,9 +86,10 @@ pub(crate) struct SharedState {
     write_waker: Option<Waker>,
 }
 
-/// Bytes taken ahead of what the connection sends: more would only wait in memory and
-/// leave the cache before going out.
-const UNSENT_LIMIT: usize = 512 * 1024;
+/// Bytes taken ahead of what the connection sends: with caller-side `DirectTx`
+/// draining steady-state writes immediately, keeping this at 512 KiB bounds
+/// per-stream buffered download memory and ring-drain tail latency.
+pub(crate) const UNSENT_LIMIT: usize = 512 * 1024;
 
 impl SharedState {
     pub fn window_update_due(&self) -> bool {
@@ -136,19 +142,29 @@ pub(crate) struct Shared {
     pub id: ConnId,
     notifier: Arc<Notifier>,
     pub pool: Arc<ChunkPool>,
+    pub direct_tx: Option<DirectTx>,
 }
 
 impl Shared {
-    pub fn new(id: ConnId, notifier: Arc<Notifier>, pool: Arc<ChunkPool>, send_cap: usize) -> Self {
+    pub fn new(
+        id: ConnId,
+        notifier: Arc<Notifier>,
+        pool: Arc<ChunkPool>,
+        send_cap: usize,
+        send_base: u32,
+        direct_tx: Option<DirectTx>,
+    ) -> Self {
         Shared {
             state: Mutex::new(SharedState {
                 send_cap,
+                send_base,
                 ..SharedState::default()
             }),
             queued: AtomicBool::new(false),
             id,
             notifier,
             pool,
+            direct_tx,
         }
     }
 
@@ -326,6 +342,9 @@ fn poll_write_to(shared: &Shared, cx: &mut Context<'_>, data: &[u8]) -> Poll<io:
         state.send.push(&shared.pool, take);
     }
     drop(state);
+    if let Some(direct) = shared.direct_tx.as_ref() {
+        try_direct_send(shared, direct);
+    }
     shared.notify();
     Poll::Ready(Ok(n))
 }

@@ -898,7 +898,9 @@ impl UdpRecvBatch {
             ));
         }
         Ok(Self {
-            data: vec![0; UDP_RECV_BATCH_SIZE * packet_capacity].into_boxed_slice(),
+            // Allocate lazily on first readable event so idle and TCP-only runs
+            // avoid faulting 4.0 MiB across the 8 UDP listeners at startup.
+            data: Box::new([]),
             packet_capacity,
             slots,
             results: std::array::from_fn(|_| None),
@@ -966,6 +968,9 @@ impl UdpRecvBatch {
     }
 
     fn recv_now(&mut self, fd: RawFd, local_addr: SocketAddr) -> io::Result<()> {
+        if self.data.is_empty() {
+            self.data = vec![0; UDP_RECV_BATCH_SIZE * self.packet_capacity].into_boxed_slice();
+        }
         let limit = self.limit;
         self.received = 0;
         let mut iovecs: [libc::iovec; UDP_RECV_BATCH_SIZE] = unsafe { std::mem::zeroed() };

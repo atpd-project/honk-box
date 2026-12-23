@@ -5,14 +5,17 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Method, header};
 use futures::StreamExt as _;
-use honk_adapter::{encode_path_segment, parse_sse_frame, redact_sensitive_lines};
+use honk_adapter::{
+    drop_config_content, encode_path_segment, mcp_tools, parse_sse_frame, redact_sensitive_lines,
+    refuse_placeholder,
+};
 use serde_json::{Map, Value, json};
 use tower::ServiceExt as _;
 
 use super::super::types::RequestId;
 use super::super::{NativeState, Peer, handlers};
 
-async fn call_internal(
+pub(super) async fn call_internal(
     state: &Arc<NativeState>,
     req_id: &RequestId,
     method: Method,
@@ -38,7 +41,12 @@ async fn call_internal_with_headers(
         builder = builder.header(name, value);
     }
     let body = if let Some(payload) = json_body {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
+        if !extra_headers
+            .iter()
+            .any(|(name, _)| *name == "content-type")
+        {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
         let bytes = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
         Body::from(bytes)
     } else {
@@ -80,6 +88,7 @@ pub(super) async fn dispatch_tool(
     name: &str,
     args: &Value,
 ) -> Result<Value, String> {
+    mcp_tools::validate_args(name, args, false)?;
     match name {
         "get_status" => call_internal(state, req_id, Method::GET, "/api/v1/runtime", None).await,
         "get_datapath_diagnostics" => {
@@ -112,25 +121,22 @@ pub(super) async fn dispatch_tool(
             .await
         }
         "list_connections" => {
-            let mut data =
-                call_internal(state, req_id, Method::GET, "/api/v1/connections", None).await?;
-            let filter = args
-                .get("filter")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty());
+            let filter = args.get("filter").and_then(Value::as_str);
             let limit = args
                 .get("limit")
                 .and_then(Value::as_u64)
-                .map(|n| n.clamp(1, 500) as usize);
-            if let Some(items) = data.get_mut("items").and_then(Value::as_array_mut) {
-                if let Some(needle) = &filter {
-                    items.retain(|item| item.to_string().to_ascii_lowercase().contains(needle));
-                }
-                if let Some(max) = limit {
-                    items.truncate(max);
-                }
-            }
+                .unwrap_or(100)
+                .clamp(1, 500) as usize;
+            // The API limits before this filter runs, so read as much as it allows.
+            let mut data = call_internal(
+                state,
+                req_id,
+                Method::GET,
+                "/api/v1/connections?detail=full&limit=1000",
+                None,
+            )
+            .await?;
+            mcp_tools::filter_connections(&mut data, filter, limit);
             Ok(data)
         }
         "get_dns_logs" => {
@@ -144,10 +150,6 @@ pub(super) async fn dispatch_tool(
         "trace_route" => {
             let network = args.get("network").and_then(Value::as_str).unwrap_or("tcp");
             let dst_port = args.get("dst_port").and_then(Value::as_u64).unwrap_or(443);
-            let resolve = args
-                .get("resolve")
-                .and_then(Value::as_str)
-                .unwrap_or("none");
             let mut input = Map::new();
             input.insert("network".into(), json!(network));
             input.insert("dst_port".into(), json!(dst_port));
@@ -172,39 +174,38 @@ pub(super) async fn dispatch_tool(
             {
                 input.insert("pname".into(), json!(pname));
             }
+            let detail = args.get("detail").and_then(Value::as_str).unwrap_or("full");
             let payload = json!({
                 "input": Value::Object(input),
-                "resolve": resolve,
             });
-            call_internal(
+            let result = call_internal(
                 state,
                 req_id,
                 Method::POST,
                 "/api/v1/routing/trace",
                 Some(&payload),
             )
-            .await
+            .await?;
+            if detail == "summary" {
+                Ok(mcp_tools::summarize_trace_route(&result))
+            } else {
+                Ok(result)
+            }
         }
         "get_logs" => {
-            state
-                .observation
-                .settings
-                .renew(&state.observation, super::super::settings::Demand::LOGS);
-            let level = args.get("level").and_then(Value::as_str);
-            let limit = args
-                .get("limit")
-                .and_then(Value::as_u64)
-                .unwrap_or(100)
-                .clamp(1, 500) as usize;
-            let entries = state.observation.logs.snapshot(level, limit);
-            Ok(json!({
-                "count": entries.len(),
-                "logs": entries,
-            }))
+            call_internal(
+                state,
+                req_id,
+                Method::GET,
+                &mcp_tools::logs_path(args),
+                None,
+            )
+            .await
         }
         "get_config" => {
             let mut meta =
                 call_internal(state, req_id, Method::GET, "/api/v1/config", None).await?;
+            drop_config_content(&mut meta);
             let include_source = args
                 .get("include_source")
                 .and_then(Value::as_bool)
@@ -217,7 +218,7 @@ pub(super) async fn dispatch_tool(
                     .and_then(|s| s.get("id"))
                     .and_then(Value::as_str)
                     .map(str::to_owned)
-                && let Ok(mut src) = call_internal(
+                && let Ok(src) = call_internal(
                     state,
                     req_id,
                     Method::GET,
@@ -225,13 +226,9 @@ pub(super) async fn dispatch_tool(
                     None,
                 )
                 .await
+                && let Some(obj) = meta.as_object_mut()
             {
-                if let Some(content) = src.get("content").and_then(Value::as_str) {
-                    src["content"] = Value::String(redact_sensitive_lines(content));
-                }
-                if let Some(obj) = meta.as_object_mut() {
-                    obj.insert("primary_source".into(), src);
-                }
+                obj.insert("primary_source".into(), src);
             }
             Ok(meta)
         }
@@ -264,7 +261,10 @@ pub(super) async fn dispatch_tool(
         "select_group_node" => {
             let group_id = required_str(args, "group_id")?;
             let member_id = required_str(args, "member_id")?;
-            let network = args.get("network").and_then(Value::as_str).unwrap_or("all");
+            let network = args
+                .get("network")
+                .and_then(Value::as_str)
+                .unwrap_or("both");
             call_internal(
                 state,
                 req_id,
@@ -336,7 +336,14 @@ pub(super) async fn dispatch_tool(
             .await
         }
         "close_all_connections" => {
-            call_internal(state, req_id, Method::DELETE, "/api/v1/connections", None).await
+            call_internal(
+                state,
+                req_id,
+                Method::DELETE,
+                "/api/v1/connections?all=true",
+                None,
+            )
+            .await
         }
         "reload_config" => {
             call_internal(
@@ -349,30 +356,12 @@ pub(super) async fn dispatch_tool(
             .await
         }
         "update_config_source" => {
-            let content = required_str(args, "content")?;
+            required_str(args, "content")?;
+            // Saved as sent: the check above returns trimmed text.
+            let content = args["content"].as_str().unwrap_or_default();
+            refuse_placeholder(content)?;
             let source_id = resolve_source_id(state, req_id, args).await?;
-            let if_match = match args
-                .get("if_match")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(v) => v.to_owned(),
-                None => {
-                    let src = call_internal(
-                        state,
-                        req_id,
-                        Method::GET,
-                        &format!("/api/v1/config/sources/{}", encode_path_segment(&source_id)),
-                        None,
-                    )
-                    .await?;
-                    src.get("sha256")
-                        .and_then(Value::as_str)
-                        .map(|sha| format!("\"{sha}\""))
-                        .unwrap_or_else(|| "*".to_owned())
-                }
-            };
+            let if_match = mcp_tools::if_match(Some(required_str(args, "if_match")?))?;
             call_internal_with_headers(
                 state,
                 req_id,
@@ -393,8 +382,13 @@ pub(super) async fn dispatch_tool(
                 .get("replacement")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "missing required string parameter 'replacement'".to_owned())?;
+            refuse_placeholder(replacement)?;
             let replace_all = args
                 .get("replace_all")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let dry_run = args
+                .get("dry_run")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let source_id = resolve_source_id(state, req_id, args).await?;
@@ -424,11 +418,29 @@ pub(super) async fn dispatch_tool(
             } else {
                 current.replacen(target, replacement, 1)
             };
-            let if_match = src
-                .get("sha256")
-                .and_then(Value::as_str)
-                .map(|sha| format!("\"{sha}\""))
-                .unwrap_or_else(|| "*".to_owned());
+            let if_match = mcp_tools::if_match(src["content_sha256"].as_str())?;
+            if dry_run {
+                let config =
+                    call_internal(state, req_id, Method::GET, "/api/v1/config", None).await?;
+                let validation = call_internal(
+                    state,
+                    req_id,
+                    Method::POST,
+                    "/api/v1/config/validate",
+                    Some(&json!({
+                        "sources": mcp_tools::candidate_sources(&config, &src, &updated),
+                        "mode": "full",
+                    })),
+                )
+                .await?;
+                return Ok(json!({
+                    "dry_run": true,
+                    "source_id": source_id,
+                    "matches": matches,
+                    "if_match": if_match,
+                    "validation": validation,
+                }));
+            }
             call_internal_with_headers(
                 state,
                 req_id,
@@ -468,8 +480,12 @@ pub(super) async fn dispatch_tool(
             let group_id = required_str(args, "group_id")?;
             let patch = args
                 .get("patch")
-                .filter(|v| v.is_object())
-                .ok_or_else(|| "missing required object parameter 'patch'".to_owned())?;
+                .filter(|v| v.is_array())
+                .ok_or_else(|| "missing required array parameter 'patch'".to_owned())?;
+            let dry_run = args
+                .get("dry_run")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let group = call_internal(
                 state,
                 req_id,
@@ -478,18 +494,25 @@ pub(super) async fn dispatch_tool(
                 None,
             )
             .await?;
-            let if_match = group
-                .get("config_revision")
-                .and_then(Value::as_str)
-                .map(|rev| format!("\"{rev}\""))
-                .unwrap_or_else(|| "*".to_owned());
+            let if_match = mcp_tools::if_match(group["config_revision"].as_str())?;
+            if dry_run {
+                return Ok(json!({
+                    "dry_run": true,
+                    "group_id": group_id,
+                    "if_match": if_match,
+                    "patch": patch,
+                }));
+            }
             call_internal_with_headers(
                 state,
                 req_id,
                 Method::PATCH,
                 &format!("/api/v1/groups/{}/config", encode_path_segment(group_id)),
                 Some(patch),
-                &[("if-match", &if_match)],
+                &[
+                    ("if-match", &if_match),
+                    ("content-type", "application/json-patch+json"),
+                ],
             )
             .await
         }
@@ -560,6 +583,9 @@ pub(super) async fn dispatch_tool(
             .await
         }
         "list_rules" => call_internal(state, req_id, Method::GET, "/api/v1/rules", None).await,
+        "list_rule_sets" => {
+            call_internal(state, req_id, Method::GET, "/api/v1/rule-sets", None).await
+        }
         "list_dns_rules" => {
             call_internal(state, req_id, Method::GET, "/api/v1/dns/rules", None).await
         }
@@ -572,7 +598,7 @@ pub(super) async fn dispatch_tool(
             let mut payload = Map::new();
             payload.insert("domain".into(), json!(domain));
             if let Some(types) = args.get("types").and_then(Value::as_array) {
-                payload.insert("types".into(), Value::Array(types.clone()));
+                payload.insert("type".into(), Value::Array(types.clone()));
             }
             call_internal(
                 state,
@@ -672,26 +698,6 @@ pub(super) async fn dispatch_tool(
             )
             .await
         }
-        "suspend" => {
-            call_internal(
-                state,
-                req_id,
-                Method::POST,
-                "/api/v1/operations/suspend",
-                None,
-            )
-            .await
-        }
-        "resume" => {
-            call_internal(
-                state,
-                req_id,
-                Method::POST,
-                "/api/v1/operations/resume",
-                None,
-            )
-            .await
-        }
         "reauth_tailscale" => {
             let ts_name = required_str(args, "name")?;
             call_internal(
@@ -707,147 +713,57 @@ pub(super) async fn dispatch_tool(
             .await
         }
         "run_diagnostics" => {
-            let mut checks = Vec::new();
-            let mut pass = 0usize;
-            let mut warn = 0usize;
-            let mut fail = 0usize;
-            let mut record = |name: &str, status: &str, detail: String| {
-                match status {
-                    "pass" => pass += 1,
-                    "warn" => warn += 1,
-                    _ => fail += 1,
-                }
-                checks.push(json!({
-                    "name": name,
-                    "status": status,
-                    "detail": detail,
-                }));
-            };
-
-            let runtime =
-                match call_internal(state, req_id, Method::GET, "/api/v1/runtime", None).await {
-                    Ok(v) => {
-                        let mode = v.get("mode").and_then(Value::as_str).unwrap_or("unknown");
-                        let version = v
-                            .get("version")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown");
-                        record("runtime", "pass", format!("version={version} mode={mode}"));
-                        Some(v)
-                    }
-                    Err(e) => {
-                        record("runtime", "fail", e);
-                        None
-                    }
-                };
-
-            let datapath = match call_internal(
+            let runtime = call_internal(state, req_id, Method::GET, "/api/v1/runtime", None).await;
+            let datapath = call_internal(
                 state,
                 req_id,
                 Method::GET,
                 "/api/v1/x-honk/datapath/diagnostics?detail=summary",
                 None,
             )
-            .await
-            {
-                Ok(v) => {
-                    let healthy = v.get("healthy").and_then(Value::as_bool).unwrap_or(true);
-                    let status_str = if healthy { "pass" } else { "warn" };
-                    let summary = v
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or(if healthy { "healthy" } else { "degraded" });
-                    record("datapath", status_str, format!("status={summary}"));
-                    Some(v)
-                }
-                Err(e) => {
-                    record("datapath", "warn", e);
-                    None
-                }
-            };
-
-            match call_internal(state, req_id, Method::GET, "/api/v1/groups", None).await {
-                Ok(v) => {
-                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    let status_str = if count > 0 { "pass" } else { "warn" };
-                    record("groups", status_str, format!("count={count}"));
-                }
-                Err(e) => record("groups", "fail", e),
-            }
-
-            match call_internal(state, req_id, Method::GET, "/api/v1/nodes?limit=200", None).await {
-                Ok(v) => {
-                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    let status_str = if count > 0 { "pass" } else { "warn" };
-                    record("nodes", status_str, format!("sampled_count={count}"));
-                }
-                Err(e) => record("nodes", "fail", e),
-            }
-
-            match call_internal(state, req_id, Method::GET, "/api/v1/rules", None).await {
-                Ok(v) => {
-                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    record("rules", "pass", format!("count={count}"));
-                }
-                Err(e) => record("rules", "fail", e),
-            }
-
-            match call_internal(state, req_id, Method::GET, "/api/v1/dns/rules", None).await {
-                Ok(v) => {
-                    let count = v.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-                    record("dns_rules", "pass", format!("count={count}"));
-                }
-                Err(e) => record("dns_rules", "fail", e),
-            }
-
-            match call_internal(state, req_id, Method::GET, "/api/v1/x-honk/tailscale", None).await
-            {
-                Ok(v) => {
-                    let count = v
-                        .get("instances")
-                        .or_else(|| v.get("items"))
-                        .and_then(Value::as_array)
-                        .map_or(0, Vec::len);
-                    record("tailscale", "pass", format!("instances={count}"));
-                }
-                Err(e) => record("tailscale", "warn", e),
-            }
-
-            if let Some(domain) = args
+            .await;
+            let groups = call_internal(state, req_id, Method::GET, "/api/v1/groups", None).await;
+            let nodes =
+                call_internal(state, req_id, Method::GET, "/api/v1/nodes?limit=1000", None).await;
+            let rules = call_internal(state, req_id, Method::GET, "/api/v1/rules", None).await;
+            let rule_sets =
+                call_internal(state, req_id, Method::GET, "/api/v1/rule-sets", None).await;
+            let dns_rules =
+                call_internal(state, req_id, Method::GET, "/api/v1/dns/rules", None).await;
+            let tailscale =
+                call_internal(state, req_id, Method::GET, "/api/v1/x-honk/tailscale", None).await;
+            let dns_probe = if let Some(domain) = args
                 .get("probe_domain")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
                 let payload = json!({ "domain": domain });
-                match call_internal(
+                let result = call_internal(
                     state,
                     req_id,
                     Method::POST,
-                    "/api/v1/dns/query?detail=summary",
+                    "/api/v1/dns/query?detail=full",
                     Some(&payload),
                 )
-                .await
-                {
-                    Ok(_) => record("dns_probe", "pass", format!("resolved {domain}")),
-                    Err(e) => record("dns_probe", "fail", e),
-                }
-            }
-
-            let overall = if fail > 0 {
-                "fail"
-            } else if warn > 0 {
-                "warn"
+                .await;
+                Some((domain.to_owned(), result))
             } else {
-                "pass"
+                None
             };
-            Ok(json!({
-                "overall": overall,
-                "summary": { "pass": pass, "warn": warn, "fail": fail },
-                "checks": checks,
-                "runtime": runtime,
-                "datapath": datapath,
-            }))
+            Ok(mcp_tools::evaluate_diagnostics(
+                mcp_tools::DiagnosticsInputs {
+                    runtime,
+                    datapath,
+                    groups,
+                    nodes,
+                    rules,
+                    rule_sets,
+                    dns_rules,
+                    tailscale,
+                    dns_probe,
+                },
+            ))
         }
         "watch_events" => {
             let kinds: Option<Vec<String>> =

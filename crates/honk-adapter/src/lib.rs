@@ -5,7 +5,9 @@
 //!   (`derp`, `acme`, `ssmapi`, `resolved`, etc.).
 
 pub mod contracts;
+pub mod mcp_tools;
 pub mod outbound;
+pub mod redact;
 pub mod transport;
 pub use contracts::{
     AtomicModeProvider, CacheStoreError, DatapathDiagnosticsProvider, DnsCacheRow, DnsCacheStore,
@@ -16,6 +18,10 @@ pub use outbound::{
     Dialer, DirectMark, FrameInterrupted, MultiTargetTransport, QuicSendAttempt, RuntimeOwnedIo,
     SpliceGuard, TunnelDialOptions, TunnelUnsupported, UdpSocketTransport, WarmOutcome,
     WarmRequirement, packet_transport_with_owner,
+};
+pub use redact::{
+    drop_config_content, redact_config_text, redact_mcp_result, redact_sensitive_lines,
+    refuse_placeholder,
 };
 pub use transport::{
     AsyncReadWrite, GuardedPlainTcp, InboundMeta, InboundRouter, PacketRejection, PacketTransport,
@@ -40,50 +46,6 @@ pub fn normalize_ip(ip: IpAddr) -> IpAddr {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
         v4 => v4,
     }
-}
-
-/// Redact secrets, Tailscale auth keys, passwords, and subscription URLs before exposing
-/// raw configuration text or error snippets to an AI agent.
-pub fn redact_sensitive_lines(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for (idx, line) in input.lines().enumerate() {
-        if idx > 0 {
-            out.push('\n');
-        }
-        let lower = line.trim().to_ascii_lowercase();
-        let is_secret_kv = ["auth_key:", "secret:", "password:", "token:", "tskey-"]
-            .iter()
-            .any(|needle| lower.contains(needle));
-
-        if is_secret_kv {
-            if let Some((lhs, _)) = line.split_once(':') {
-                out.push_str(lhs);
-                out.push_str(": '<redacted>'");
-            } else {
-                out.push_str("<redacted>");
-            }
-            continue;
-        }
-
-        // Redact subscription URLs containing query tokens or userinfo.
-        if (lower.contains("http://") || lower.contains("https://"))
-            && (lower.contains("token=")
-                || lower.contains("key=")
-                || lower.contains("subscribe")
-                || lower.contains("substore"))
-        {
-            if let Some((lhs, _)) = line.split_once(':') {
-                out.push_str(lhs);
-                out.push_str(": '<redacted-url>'");
-            } else {
-                out.push_str("<redacted-url>");
-            }
-            continue;
-        }
-
-        out.push_str(line);
-    }
-    out
 }
 
 /// Percent-encode a single URL path segment using the same control + delimiter
@@ -131,6 +93,7 @@ pub const SHARED_MCP_TOOLS: &[&str] = &[
     "list_nodes",
     "get_node",
     "list_rules",
+    "list_rule_sets",
     "list_dns_rules",
     "query_dns",
     "list_dns_cache",
@@ -157,8 +120,6 @@ pub const SHARED_MCP_TOOLS: &[&str] = &[
     "patch_group_config",
     "refresh_provider",
     "patch_runtime_settings",
-    "suspend",
-    "resume",
     "reauth_tailscale",
 ];
 
@@ -223,6 +184,7 @@ pub fn is_read_only_mcp_tool(name: &str) -> bool {
             | "list_nodes"
             | "get_node"
             | "list_rules"
+            | "list_rule_sets"
             | "list_dns_rules"
             | "query_dns"
             | "list_dns_cache"

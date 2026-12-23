@@ -58,6 +58,7 @@ listener 預設關閉，需要在設定裡明確啟用 [`experimental.native_api
 | POST | `/api/v1/routing/trace` | 固定目前 generation 的離線路由模擬，只支援 `resolve=none`。 |
 | GET | `/api/v1/rules` | 回傳目前 generation 的完整規則字典、fallback 與可用的來源位置。 |
 | GET | `/api/v1/dns/rules` | 回傳目前 generation 的 DNS 請求規則與回應規則，每個清單以 fallback 結尾。 |
+| GET | `/api/v1/rule-sets` | 執行中的設定所宣告的規則集：`{"rule_sets":[{tag,type,format,rule_count,url,path,update_interval}]}`；URL 只保留協定與主機。 |
 | GET | `/api/v1/providers`、`/api/v1/providers/{id}` | 回傳實際訂閱 owner 的狀態；讀取時不抓取。 |
 | POST | `/api/v1/providers/{id}/refresh` | 明確重新整理訂閱，並等待實際的執行時發布操作。 |
 | POST | `/api/v1/providers` | 用 `{name,kind:"subscription",url}` 建立尚未抓取的主檔案訂閱，可選 `update_interval`、`user_agent`、`cache`。 |
@@ -65,6 +66,7 @@ listener 預設關閉，需要在設定裡明確啟用 [`experimental.native_api
 | GET | `/api/v1/geodata` | 讀取流量與 DNS 路由實際載入的資產所保留的中繼資料。 |
 | POST | `/api/v1/geodata/update` | 下載設定資產，完整驗證後透過操作啟用精確的候選位元組。 |
 | GET | `/api/v1/logs` | 經過安全投影的結構化原生日誌 SSE，獨立於 Clash 的格式化日誌。 |
+| GET | `/api/v1/x-honk/logs?level=&limit=` | 緩衝區中最新的日誌記錄，依從舊到新排列，格式為 `{count,logs}`。`limit` 為 1–1000（預設 100）。每次讀取會讓日誌記錄繼續開啟 60 秒。 |
 | GET | `/api/v1/config` | 認證後回傳已接受的來源快照、設定修訂與安全診斷；只遮蔽 listener secret 值。 |
 | GET | `/api/v1/config/sources/{source_id}` | 認證後回傳單一已接受來源的中繼資料與內容；只遮蔽 listener secret 值。 |
 | POST | `/api/v1/config/validate` | `syntax` 或離線 `full` 驗證；不寫入磁碟，也不 reload。 |

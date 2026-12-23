@@ -13,10 +13,10 @@ use axum::extract::{Extension, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, post};
-use honk_adapter::is_read_only_mcp_tool;
+use honk_adapter::{drop_config_content, is_read_only_mcp_tool, mcp_tools, redact_mcp_result};
 use serde_json::{Value, json};
 
-use self::dispatch::dispatch_tool;
+use self::dispatch::{call_internal, dispatch_tool};
 use self::tools::list_tools_json;
 use super::NativeState;
 use super::body;
@@ -117,7 +117,11 @@ async fn handle_rpc(state: &Arc<NativeState>, req_id: &RequestId, req: &Value) -
                 id,
                 json!({
                     "protocolVersion": version,
-                    "capabilities": { "tools": {} },
+                    "capabilities": {
+                        "tools": {},
+                        "resources": {},
+                        "prompts": {}
+                    },
                     "serverInfo": {
                         "name": "honk",
                         "version": honk_core::VERSION,
@@ -158,16 +162,18 @@ async fn handle_rpc(state: &Arc<NativeState>, req_id: &RequestId, req: &Value) -
                 dispatch_tool(state, req_id, tool_name, &arguments).await
             };
             match outcome {
-                Ok(result) => {
+                Ok(mut result) => {
+                    redact_mcp_result(&mut result);
                     let text = serde_json::to_string_pretty(&result)
                         .unwrap_or_else(|_| result.to_string());
-                    json_rpc_result(
-                        id,
-                        json!({
-                            "content": [{ "type": "text", "text": text }],
-                            "isError": false,
-                        }),
-                    )
+                    let mut payload = json!({
+                        "content": [{ "type": "text", "text": text }],
+                        "isError": false,
+                    });
+                    if result.is_object() {
+                        payload["structuredContent"] = result;
+                    }
+                    json_rpc_result(id, payload)
                 }
                 Err(msg) => json_rpc_result(
                     id,
@@ -176,6 +182,56 @@ async fn handle_rpc(state: &Arc<NativeState>, req_id: &RequestId, req: &Value) -
                         "isError": true,
                     }),
                 ),
+            }
+        }
+        "resources/list" => json_rpc_result(
+            id,
+            json!({ "resources": mcp_tools::shared_resources_json() }),
+        ),
+        "resources/read" => {
+            let uri = req
+                .get("params")
+                .and_then(|p| p.get("uri"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            match mcp_tools::resource_api_path(uri) {
+                Some(path) => {
+                    match call_internal(state, req_id, axum::http::Method::GET, path, None).await {
+                        Ok(mut value) => {
+                            drop_config_content(&mut value);
+                            redact_mcp_result(&mut value);
+                            let text = serde_json::to_string_pretty(&value)
+                                .unwrap_or_else(|_| value.to_string());
+                            json_rpc_result(
+                                id,
+                                json!({
+                                    "contents": [{
+                                        "uri": uri,
+                                        "mimeType": "application/json",
+                                        "text": text,
+                                    }]
+                                }),
+                            )
+                        }
+                        Err(msg) => json_rpc_error(id, -32000, &msg),
+                    }
+                }
+                None => json_rpc_error(id, -32602, &format!("unknown resource uri: {uri}")),
+            }
+        }
+        "prompts/list" => {
+            json_rpc_result(id, json!({ "prompts": mcp_tools::shared_prompts_json() }))
+        }
+        "prompts/get" => {
+            let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+            let prompt_name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let arguments = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            match mcp_tools::build_prompt_messages(prompt_name, &arguments) {
+                Ok(result) => json_rpc_result(id, result),
+                Err(msg) => json_rpc_error(id, -32602, &msg),
             }
         }
         other => json_rpc_error(id, -32601, &format!("method not found: {other}")),

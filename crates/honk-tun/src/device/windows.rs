@@ -1,5 +1,17 @@
 use super::*;
 
+struct WindowsDirectTxSink(std::sync::Arc<tun_rs::AsyncDevice>);
+
+impl honk_netstack::DirectTxSink for WindowsDirectTxSink {
+    fn try_send_tcp_with(
+        &self,
+        total: usize,
+        fill: &mut dyn FnMut(&mut [u8]),
+    ) -> io::Result<usize> {
+        self.0.try_send_with(total, fill)
+    }
+}
+
 /// tun-rs answers from wintun's rings without drawing on Tokio's cooperative budget, which only
 /// its wait on an empty read ring does (`vendor/tun-rs/src/async_device/windows/mod.rs`,
 /// `poll_recv`, `poll_send`). The driver ends a busy pass on that budget, so each call draws one
@@ -32,6 +44,13 @@ impl Device for TunDevice {
 
     fn supports_send_with(&self) -> bool {
         true
+    }
+
+    fn direct_tx_sink(&self) -> Option<std::sync::Arc<dyn honk_netstack::DirectTxSink>> {
+        let DeviceIo::Tokio(device) = &self.inner;
+        Some(std::sync::Arc::new(WindowsDirectTxSink(
+            std::sync::Arc::clone(device),
+        )))
     }
 
     fn try_send_with(

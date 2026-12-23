@@ -18,7 +18,7 @@ JSON 設定頂層的 `dns` 物件設定 DNS：命名伺服器（`dns.servers[]`�
     ],
     "rules": [
       { "source_ip_cidr": ["192.168.50.0/24", "100.64.0.0/10"], "server": "google_doh" },
-      { "geosite": ["category-ads-all"], "action": "reject" },
+      { "rule_set": ["ads"], "action": "reject" },
       { "domain_suffix": ["cn"], "server": "default" },
       { "query_type": [65], "action": "reject" }
     ],
@@ -27,8 +27,8 @@ JSON 設定頂層的 `dns` 物件設定 DNS：命名伺服器（`dns.servers[]`�
       "rules": [
         { "conditions": [{ "type": "upstream", "names": ["google_doh"] }], "action": "accept" },
         { "conditions": [
-            { "type": "ip", "geoip": ["private"] },
-            { "type": "qname", "not": true, "matchers": [{ "geosite": "cn" }] }
+            { "type": "ip", "cidrs": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"] },
+            { "type": "qname", "not": true, "matchers": [{ "suffix": "cn" }] }
           ],
           "action": { "upstream": "google_doh" } }
       ],
@@ -36,6 +36,11 @@ JSON 設定頂層的 `dns` 物件設定 DNS：命名伺服器（`dns.servers[]`�
     },
     "cache": { "enabled": true, "ttl": 600, "max_size": 10000 },
     "fixed_domain_ttl": { "ddns.example.org": 10, "nocache.test": 0 }
+  },
+  "route": {
+    "rule_set": [
+      { "tag": "ads", "type": "inline", "rules": [{ "domain_suffix": ["doubleclick.net"] }] }
+    ]
   }
 }
 ```
@@ -67,6 +72,8 @@ JSON 設定頂層的 `dns` 物件設定 DNS：命名伺服器（`dns.servers[]`�
 所有 key 都是可選的。預設值欄寫「省略」，表示該 key 可以省略，括號裡是它的預設值。接受的 JSON 型別見[解析規則](#解析規則)。
 
 SIGHUP reload 會把 `bind` 的主機、埠或傳輸集合變化當作需重啟項並拒絕；見 [`bind`](#獨立-listenerbind)。
+
+使用者態路由器（Windows、`tun` 與伺服端入站）透過這些伺服器解析網域。沒有 `dns` 設定時，預設伺服器失敗後會退回作業系統解析器。一旦設定了 `dns`，查詢失敗、結果為空或被拒絕都會使該連線失敗。如需使用作業系統解析器，請設定 `"type": "local"` 伺服器；`as_is` 也會使用它，因為網域查詢沒有原始 DNS 目的位址。`servers` 只含 `hosts` 或 `rcode` 項目時，規則仍然生效，其他網域交給作業系統解析；這些項目本身不會被使用。`tailscale` 伺服器以及指向 endpoint 的 `detour` 在此不可用：honk 啟動時記錄警告，相應查詢失敗。
 
 ## 獨立 listener（`bind`）
 
@@ -250,11 +257,11 @@ DoH 和 DoH3 預設以 `application/dns-message` 傳送 `POST` 請求，同時�
 
 Request 路由是有序的 `dns.rules[]` 陣列，回退是 `dns.final`；response 路由是 `dns.response.rules[]`，回退是 `dns.response.fallback`。第一條匹配的規則生效。
 
-Request 規則帶 matcher 欄位，外加 `server`（伺服器 tag）或 `action`（`reject`、`as_is` 或 `fakeip`）二選一。matcher 欄位有 `domain`（精確）、`domain_suffix`、`domain_keyword`、`domain_regex`、`geosite`、`source_ip_cidr`、`clash_mode`、`query_type` 和 `rule_set`；每個欄位接受單個字串或字串陣列（`query_type` 接受數字或 QTYPE 名稱）。同一欄位內的值按 OR 組合，不同欄位按 AND 組合。`"invert": true` 對規則的 matcher 欄位整體取反。
+Request 規則帶 matcher 欄位，外加 `server`（伺服器 tag）或 `action`（`reject`、`as_is` 或 `fakeip`）二選一。matcher 欄位有 `domain`（精確）、`domain_suffix`、`domain_keyword`、`domain_regex`、`source_ip_cidr`、`clash_mode`、`query_type` 和 `rule_set`；每個欄位接受單個字串或字串陣列（`query_type` 接受數字或 QTYPE 名稱）。同一欄位內的值按 OR 組合，不同欄位按 AND 組合。`"invert": true` 對規則的 matcher 欄位整體取反。
 
 扁平欄位表達不了的條件——`subtag` matcher、逐條件取反、或不同條件種類各自取反——改用明確的 `conditions[]` 形式，此時 `action` 寫 `"reject"`、`"as_is"` 或 `{"upstream": "<tag>"}`。每個條件是一個物件，帶 `type`（`qname`、`qtype`、`sip`、`subtag`、`clash_mode`、`upstream`、`ip`、`rule_set`）、可選的 `"not": true` 和它的 matcher 清單；條件之間按 AND 組合，同一條件內的 matcher 按 OR 組合。Response 規則一律用這種 `conditions[]` 形式，`action` 寫 `"accept"`、`"reject"` 或 `{"upstream": "<tag>"}`。
 
-`query_type` 中未知的 QTYPE 名稱會讓載入失敗；應改正名稱或改用數字型別碼。空的 `query_type` 清單不匹配任何型別。無效的 `domain_regex` 或 `subtag` 正規表示式，以及空的來源清單，能通過 JSON 載入，但會讓啟動或 reload 失敗。`source_ip_cidr` 中的無效網路同樣會讓完整設定驗證失敗，而不是把規則丟棄。
+`query_type` 中未知的 QTYPE 名稱會讓載入失敗；應改正名稱或改用數字型別碼。規則或條件裡出現 honk 不支援的 key 同樣會讓載入失敗，`honk-box check` 會列出它；以 `_` 開頭的 key 是註解。沒有任何條件的 Request 規則會匹配所有查詢，因此也會被拒絕：預設伺服器請寫在 `dns.final`。同一條規則不能同時使用 matcher 欄位和 `conditions[]`。無效的 `domain_regex` 或 `subtag` 正規表示式，以及空的來源清單，能通過 JSON 載入，但會讓啟動或 reload 失敗。`source_ip_cidr` 中的無效網路同樣會讓完整設定驗證失敗，而不是把規則丟棄。
 
 ### 條件
 
@@ -264,32 +271,29 @@ Request 規則帶 matcher 欄位，外加 `server`（伺服器 tag）或 `action
 | `domain_keyword: ["ads"]`，或 `{"keyword": "ads"}` | Request 與 response | 子串匹配。 |
 | `domain: ["api.example.com"]`，或 `{"full": "api.example.com"}` | Request 與 response | 精確網域匹配。 |
 | `domain_regex: ["..."]`，或 `{"regex": "..."}` | Request 與 response | Rust 正規表示式匹配。 |
-| `geosite: ["cn"]`，或 `{"geosite": "cn"}` | Request 與 response | 匹配指定 geosite 類別展開出來的網域；`category@attr` 只保留帶該屬性的條目。 |
+| `rule_set: ["geosite-cn"]`，或 `rule_set` 條件的 `tags` | Request 與 response | 匹配所列任一 [`route.rule_set`](./routing.md#規則集) tag。 |
 | `query_type: [1, 28]`，或 `qtype` 條件的 `types` | Request 與 response | 按數字碼或名稱匹配 QTYPE。可識別名稱為 `A`、`AAAA`、`CNAME`、`MX`、`TXT`、`NS`、`PTR`、`SOA`、`SRV`、`HTTPS`、`SVCB`、`ANY` 和 `*`。`*` 是 `ANY`（255）的別名，不是萬用字元。 |
 | `source_ip_cidr: ["192.168.50.1", "100.64.0.0/10"]`，或 `sip` 條件的 `cidrs` | 僅 request | 把邏輯用戶端來源和列出的任一個 IP 主機位址或 CIDR 匹配。 |
 | `clash_mode: ["Rule", "Google VPN"]`，或 `clash_mode` 條件的 `names` | 僅 request | 匹配目前的 Clash 模式；名稱規則同路由的 [`clash_mode`](./routing.md#clash_mode)。 |
 | `subtag` 條件的 `tags`：`[{"exact": "MyAirport"}, {"keyword": "Air"}, {"regex": "^Paid"}]` | 僅 request | 匹配[節點伺服器網域](#節點伺服器網域)查詢所屬訂閱的 tag：精確值、keyword 或 regex，區分大小寫。 |
 | `upstream` 條件的 `names` | 僅 response | 匹配產生目前應答的伺服器 tag。名稱精確比較。 |
-| `ip` 條件的 `cidrs` 與 `geoip` | 僅 response | 任一應答 IP 屬於所列 CIDR 或 GeoIP 集時匹配。 |
+| `ip` 條件的 `cidrs` | 僅 response | 任一應答 IP 屬於所列 CIDR 時匹配。 |
 
 網域 matcher 用去掉末尾點的小寫查詢名稱匹配。`domain` 和 `domain_suffix` 的模式會轉成小寫，但模式裡的末尾點會保留，所以帶末尾點的模式永遠匹配不上。`domain_keyword` 和 `domain_regex` 模式區分大小寫；應寫小寫，或者加 `(?i)`。
 
-正規表示式和 geosite 值都是普通 JSON 字串，括號和 `!` 不需要額外引號（JSON 字串跳脫仍然適用）：
+正規表示式是普通 JSON 字串，括號不需要額外引號（JSON 字串跳脫仍然適用）：
 
 ```json
 {
   "dns": {
     "rules": [
       { "domain_regex": ["^(foo|bar)\\.example$"], "server": "default" },
-      { "geosite": ["geolocation-!cn@cn"], "server": "default" },
       { "query_type": [255], "action": "reject" },
       { "query_type": [1, 28], "server": "default" }
     ]
   }
 }
 ```
-
-`geosite.dat` 或 `geoip.dat` 不可用時，對應的展開結果不匹配任何內容。未知的類別、程式碼或屬性會產生 warning，同樣不匹配任何內容，所以單獨把它們取反，條件就恆為真。`"geoip": ["private"]` 是內建集合，不需要資源檔；見[資源位置](./global.md#資料目錄與資源路徑)。
 
 `subtag` matcher 物件明確選擇種類：`{"exact": "keyword: Air"}` 匹配名為 `keyword: Air` 的 tag，而 `{"keyword": "Air"}` 匹配包含 `Air` 的任意 tag。
 

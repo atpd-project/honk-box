@@ -970,7 +970,7 @@ fn domain_matcher_matches_literal_and_glob_domains_without_regex_for_literals() 
     let (key, matcher) = DomainMatcher::new(&domains, &[], &[], &[]).unwrap();
     assert!(matcher.matches("exact.example.com"));
     assert!(!matcher.matches("sub.exact.example.com"));
-    assert!(!matcher.matches("EXACT.example.com"));
+    assert!(matcher.matches("EXACT.example.com"));
     assert!(matcher.matches("a.glob.example"));
     assert!(matcher.matches("host1.local"));
     assert!(!matcher.matches("host12.local"));
@@ -1470,4 +1470,233 @@ fn inbound_inbound_type_and_auth_user_routing() {
         ..Default::default()
     };
     assert_eq!(router.route(&kernel_conn), "direct");
+}
+
+#[test]
+fn unsupported_protocol_matcher_fails_closed() {
+    for proto in ["tls", "http", "quic", "dns"] {
+        let rules = vec![RoutingRule {
+            name: format!("bad-{proto}"),
+            condition: RoutingCondition {
+                protocol: vec![proto.into()],
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("proxy".into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        }];
+        let err = Router::new(&rules, "direct")
+            .expect_err("L7 protocol matcher must not silently compile to mask 0");
+        assert!(
+            err.to_string().contains(proto),
+            "error should name unsupported protocol {proto:?}: {err}"
+        );
+    }
+
+    // Negated unsupported protocol must also fail closed (otherwise !false matches all traffic).
+    let negated = vec![RoutingRule {
+        name: "bad-negated-tls".into(),
+        condition: RoutingCondition {
+            not: honk_config::routing::RoutingNotCondition {
+                protocol: vec!["tls".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        outbound: RoutingOutbound::Simple("proxy".into()),
+        priority: 0,
+        must: false,
+        mark: 0,
+    }];
+    assert!(Router::new(&negated, "direct").is_err());
+
+    // Valid L4 protocol matchers remain accepted.
+    let valid = vec![RoutingRule {
+        name: "valid-l4".into(),
+        condition: RoutingCondition {
+            protocol: vec!["TCP".into(), "udp".into()],
+            ..Default::default()
+        },
+        outbound: RoutingOutbound::Simple("proxy".into()),
+        priority: 0,
+        must: false,
+        mark: 0,
+    }];
+    assert!(Router::new(&valid, "direct").is_ok());
+}
+
+#[test]
+fn domain_suffix_uses_label_boundary_and_ascii_case_folding() {
+    let rules = vec![
+        RoutingRule {
+            name: "suffix-example".into(),
+            condition: RoutingCondition {
+                domain_suffix: vec!["Example.COM".into()],
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("proxy".into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        },
+        RoutingRule {
+            name: "suffix-leading-dot".into(),
+            condition: RoutingCondition {
+                domain_suffix: vec![".cn".into()],
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("cn".into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        },
+        RoutingRule {
+            name: "exact-and-glob-case".into(),
+            condition: RoutingCondition {
+                domain: vec!["Exact.TEST".into(), "*.GLOB.test".into()],
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("glob".into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        },
+        RoutingRule {
+            name: "keyword-case".into(),
+            condition: RoutingCondition {
+                domain_keyword: vec!["KeyWord".into()],
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("kw".into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        },
+    ];
+    let router = Router::new(&rules, "direct").unwrap();
+    let domain_conn = |d: &str| ConnectionInfo {
+        domain: Some(d.to_owned()),
+        ..make_conn(None, None)
+    };
+
+    // Label-boundary suffix matching.
+    assert_eq!(router.route(&domain_conn("example.com")), "proxy");
+    assert_eq!(router.route(&domain_conn("sub.example.com")), "proxy");
+    assert_eq!(router.route(&domain_conn("SUB.EXAMPLE.COM")), "proxy");
+    assert_eq!(router.route(&domain_conn("notexample.com")), "direct");
+
+    // Leading dot suffixes remain supported with label boundaries.
+    assert_eq!(router.route(&domain_conn("site.CN")), "cn");
+    assert_eq!(router.route(&domain_conn("notcn")), "direct");
+
+    // Case-insensitive exact, glob, and keyword matching.
+    assert_eq!(router.route(&domain_conn("exact.test")), "glob");
+    assert_eq!(router.route(&domain_conn("api.glob.TEST")), "glob");
+    assert_eq!(router.route(&domain_conn("my.keyword.org")), "kw");
+}
+
+#[test]
+fn multi_field_invert_negates_full_conjunction() {
+    let rules = vec![RoutingRule {
+        name: "invert-combo".into(),
+        condition: RoutingCondition {
+            domain_suffix: vec!["a.com".into()],
+            port: vec!["443".into()],
+            invert: true,
+            ..Default::default()
+        },
+        outbound: RoutingOutbound::Simple("proxy".into()),
+        priority: 0,
+        must: false,
+        mark: 0,
+    }];
+    let router = Router::new(&rules, "direct").unwrap();
+    assert!(router.compiled_routes()[0].invert);
+
+    let domain_conn = |d: &str, port: u16| ConnectionInfo {
+        domain: Some(d.to_owned()),
+        dst_port: port,
+        ..make_conn(None, None)
+    };
+
+    // NOT(a.com AND 443): only (a.com, 443) falls through to direct.
+    let a_443 = domain_conn("a.com", 443);
+    assert_eq!(router.route(&a_443), "direct");
+
+    let a_80 = domain_conn("a.com", 80);
+    assert_eq!(router.route(&a_80), "proxy");
+
+    let b_443 = domain_conn("b.com", 443);
+    assert_eq!(router.route(&b_443), "proxy");
+
+    // Canonical multi-field `not` remains NOT(a) AND NOT(b).
+    let canonical = vec![RoutingRule {
+        name: "not-combo".into(),
+        condition: RoutingCondition {
+            not: honk_config::routing::RoutingNotCondition {
+                domain_suffix: vec!["a.com".into()],
+                port: vec!["443".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        outbound: RoutingOutbound::Simple("proxy".into()),
+        priority: 0,
+        must: false,
+        mark: 0,
+    }];
+    let router = Router::new(&canonical, "direct").unwrap();
+    assert!(!router.compiled_routes()[0].invert);
+    assert_eq!(router.route(&a_443), "direct");
+    assert_eq!(router.route(&a_80), "direct");
+    assert_eq!(router.route(&b_443), "direct");
+    let b_80 = domain_conn("b.com", 80);
+    assert_eq!(router.route(&b_80), "proxy");
+
+    // Single-field invert folds to condition.not so eBPF fast path stays intact.
+    let single = vec![RoutingRule {
+        name: "single-invert".into(),
+        condition: RoutingCondition {
+            port: vec!["443".into()],
+            invert: true,
+            ..Default::default()
+        },
+        outbound: RoutingOutbound::Simple("proxy".into()),
+        priority: 0,
+        must: false,
+        mark: 0,
+    }];
+    let router = Router::new(&single, "direct").unwrap();
+    assert!(!router.compiled_routes()[0].invert);
+    assert!(router.compiled_routes()[0].conditions[0].not);
+}
+
+#[test]
+fn explicit_direct_clash_mode_rule_is_mode_exempt() {
+    let modes = ["Rule", "Global", "Direct"].map(String::from);
+    let must = |mode: &str, outbound: &str, invert: bool| {
+        let mut routing = honk_config::routing::RoutingConfig::default();
+        routing.rules = vec![RoutingRule {
+            name: "mode".into(),
+            condition: RoutingCondition {
+                clash_mode: vec![mode.into()],
+                invert,
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple(outbound.into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        }];
+        let router = Router::from_config_with_modes(&routing, &modes).unwrap();
+        router.compiled_routes()[0].action.must
+    };
+    assert!(must("Direct", "proxy", false));
+    assert!(must("direct", "proxy", false));
+    assert!(!must("Direct", "proxy", true));
+    assert!(!must("Rule", "proxy", false));
+    // Direct mode never changes these, and `must` would take their DNS away from honk.
+    assert!(!must("Direct", "direct", false));
+    assert!(!must("Direct", "block", false));
 }

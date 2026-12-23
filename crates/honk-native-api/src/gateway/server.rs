@@ -17,8 +17,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
+use super::security::Security;
 use super::types::{TrafficBytes, TrafficConnections, TrafficRates, TrafficSummary};
-use super::{NativeState, Peer, router, timestamp};
+use super::{NativeState, Peer, mcp_only_router, router, timestamp};
+use honk_config::experimental::McpServiceConfig;
 use honk_core::connection_tracker::ConnectionTracker;
 
 pub(super) async fn sample_traffic(state: Arc<NativeState>, mut stop: watch::Receiver<bool>) {
@@ -159,19 +161,32 @@ pub struct NativeServer {
 impl NativeServer {
     pub fn start(listener: TcpListener, state: Arc<NativeState>) -> Self {
         let app_router = router(Arc::clone(&state));
-        Self::start_with_router(listener, state, app_router)
-    }
-
-    pub fn start_with_router(
-        listener: TcpListener,
-        state: Arc<NativeState>,
-        app_router: axum::Router,
-    ) -> Self {
+        let security = Arc::clone(&state.security);
         let (stop, receiver) = watch::channel(false);
         state.tracker.enable_native();
         let consumer = NativeConsumer(Arc::clone(&state.tracker));
-        let supervisor = tokio::spawn(supervise(listener, state, app_router, receiver, consumer));
+        let supervisor = tokio::spawn(supervise(
+            listener, state, app_router, security, receiver, consumer,
+        ));
         Self { stop, supervisor }
+    }
+
+    /// Serves only the MCP endpoint, on the address `services[type="mcp"].listen` names.
+    /// Needs the native listener of the same `state` running, and is shut down before it.
+    pub fn start_mcp(
+        listener: TcpListener,
+        state: Arc<NativeState>,
+        mcp: &McpServiceConfig,
+    ) -> std::io::Result<Self> {
+        let security = Arc::new(Security::dedicated_mcp(
+            &state.settings,
+            mcp,
+            listener.local_addr()?,
+        ));
+        let app_router = mcp_only_router(state, Arc::clone(&security));
+        let (stop, receiver) = watch::channel(false);
+        let supervisor = tokio::spawn(supervise_mcp(listener, app_router, security, receiver));
+        Ok(Self { stop, supervisor })
     }
 
     pub async fn shutdown(self) {
@@ -399,41 +414,20 @@ where
     }
 }
 
-async fn supervise(
+/// Accepts until cancelled; the caller drains `children`.
+async fn accept_connections(
     listener: TcpListener,
-    state: Arc<NativeState>,
     router: axum::Router,
-    mut stop: watch::Receiver<bool>,
-    _consumer: NativeConsumer,
+    security: &Security,
+    connection_stop: watch::Receiver<bool>,
+    children: &mut JoinSet<()>,
 ) {
-    let observation = Arc::clone(&state.observation);
-    let (sampler_stop, sampler_receiver) = watch::channel(false);
-    let (connections_stop, connection_receiver) = watch::channel(false);
-    let (probes_stop, probes_receiver) = watch::channel(false);
-    let mut probes = observation
-        .probes
-        .start(Arc::clone(&state), probes_receiver);
-    let mut probes_running = true;
-    let mut sampler = tokio::spawn(sample_traffic(Arc::clone(&state), sampler_receiver));
-    let mut sampler_running = true;
-    let mut children = JoinSet::new();
     let peer_slots = PeerSlots::default();
     // A persistent accept error repeats every iteration; warn once per episode.
     let mut accept_failing = false;
     loop {
         tokio::select! {
             biased;
-            _ = stop.changed() => break,
-            _ = &mut probes => {
-                probes_running = false;
-                tracing::error!(message = "native probe supervisor stopped unexpectedly");
-                break;
-            }
-            _ = &mut sampler => {
-                sampler_running = false;
-                tracing::error!(message = "native HTTP sampler stopped unexpectedly");
-                break;
-            }
             child = children.join_next(), if !children.is_empty() => {
                 if child.is_some_and(|result| result.is_err()) {
                     tracing::error!(message = "native HTTP connection task failed");
@@ -462,7 +456,7 @@ async fn supervise(
                     tracing::info!(message = "native HTTP listener recovered");
                 }
                 let peer = Peer(peer.ip().to_canonical());
-                if !state.security.allows_peer(peer.0) {
+                if !security.allows_peer(peer.0) {
                     drop(stream);
                     tracing::debug!(
                         peer_ip = %peer.0,
@@ -481,7 +475,7 @@ async fn supervise(
                 };
                 let _ = stream.set_nodelay(true);
                 let service = tower::Layer::layer(&Extension(peer), router.clone());
-                let stop = connection_receiver.clone();
+                let stop = connection_stop.clone();
                 children.spawn(async move {
                     let _slot = slot;
                     serve(stream, service, stop).await;
@@ -489,7 +483,40 @@ async fn supervise(
             }
         }
     }
-    drop(listener);
+}
+
+async fn supervise(
+    listener: TcpListener,
+    state: Arc<NativeState>,
+    router: axum::Router,
+    security: Arc<Security>,
+    mut stop: watch::Receiver<bool>,
+    _consumer: NativeConsumer,
+) {
+    let observation = Arc::clone(&state.observation);
+    let (sampler_stop, sampler_receiver) = watch::channel(false);
+    let (connections_stop, connection_receiver) = watch::channel(false);
+    let (probes_stop, probes_receiver) = watch::channel(false);
+    let mut probes = observation
+        .probes
+        .start(Arc::clone(&state), probes_receiver);
+    let mut probes_running = true;
+    let mut sampler = tokio::spawn(sample_traffic(Arc::clone(&state), sampler_receiver));
+    let mut sampler_running = true;
+    let mut children = JoinSet::new();
+    tokio::select! {
+        biased;
+        _ = stop.changed() => {}
+        _ = &mut probes => {
+            probes_running = false;
+            tracing::error!(message = "native probe supervisor stopped unexpectedly");
+        }
+        _ = &mut sampler => {
+            sampler_running = false;
+            tracing::error!(message = "native HTTP sampler stopped unexpectedly");
+        }
+        () = accept_connections(listener, router, &security, connection_receiver, &mut children) => {}
+    }
     if let Some(auth) = &state.auth {
         auth.close();
     }
@@ -507,6 +534,31 @@ async fn supervise(
     }
     reconcile_kernel_trace(&state, &mut false).await;
     let _ = connections_stop.send(true);
+    drain_connections(children).await;
+    if let Some(auth) = &state.auth {
+        auth.shutdown().await;
+    }
+}
+
+/// The probes, sampler and observation belong to the native listener's supervisor alone.
+async fn supervise_mcp(
+    listener: TcpListener,
+    router: axum::Router,
+    security: Arc<Security>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let (connections_stop, connection_receiver) = watch::channel(false);
+    let mut children = JoinSet::new();
+    tokio::select! {
+        biased;
+        _ = stop.changed() => {}
+        () = accept_connections(listener, router, &security, connection_receiver, &mut children) => {}
+    }
+    let _ = connections_stop.send(true);
+    drain_connections(children).await;
+}
+
+async fn drain_connections(mut children: JoinSet<()>) {
     if tokio::time::timeout(Duration::from_secs(5), async {
         while children.join_next().await.is_some() {}
     })
@@ -515,9 +567,6 @@ async fn supervise(
     {
         children.abort_all();
         while children.join_next().await.is_some() {}
-    }
-    if let Some(auth) = &state.auth {
-        auth.shutdown().await;
     }
 }
 

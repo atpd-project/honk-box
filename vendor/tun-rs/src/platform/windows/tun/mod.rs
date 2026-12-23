@@ -2,8 +2,8 @@ use bytes::buf::UninitSlice;
 #[cfg(feature = "async_tokio")]
 use std::os::windows::io::BorrowedHandle;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::{io, ptr};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{
@@ -43,7 +43,8 @@ struct WinTunAdapter {
     event: OwnedHandle,
     ring_capacity: u32,
     state: State,
-    session: RwLock<Option<WinTunSession>>,
+    session_ptr: AtomicPtr<WinTunSession>,
+    active_ops: AtomicUsize,
     delete_driver: bool,
 }
 unsafe impl Send for WinTunAdapter {}
@@ -53,10 +54,26 @@ struct WinTunSession {
     handle: wintun_raw::WINTUN_SESSION_HANDLE,
     read_event: wintun_raw::HANDLE,
 }
+struct SessionGuard<'a> {
+    active_ops: &'a AtomicUsize,
+    session: &'a WinTunSession,
+}
+impl Drop for SessionGuard<'_> {
+    fn drop(&mut self) {
+        self.active_ops.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 impl Drop for WinTunAdapter {
     fn drop(&mut self) {
-        let session = self.session.write().unwrap().take();
-        drop(session);
+        let ptr = self.session_ptr.swap(ptr::null_mut(), Ordering::SeqCst);
+        if !ptr.is_null() {
+            while self.active_ops.load(Ordering::SeqCst) != 0 {
+                std::hint::spin_loop();
+            }
+            unsafe {
+                drop(Box::from_raw(ptr));
+            }
+        }
         unsafe {
             self.win_tun.WintunCloseAdapter(self.handle);
             if self.delete_driver {
@@ -95,6 +112,26 @@ impl State {
     }
 }
 impl WinTunAdapter {
+    /// Acquires a lock-free borrow of the active Wintun session (mirroring
+    /// `sing-tun`'s `t.running.Add(1)` / `defer t.running.Done()` in `tun_windows.go`).
+    /// Uses `SeqCst` increment-before-load paired with `swap(null)` + drain in `disable`/`drop`.
+    #[inline]
+    fn acquire_session(&self) -> Option<SessionGuard<'_>> {
+        self.active_ops.fetch_add(1, Ordering::SeqCst);
+        let ptr = self.session_ptr.load(Ordering::SeqCst);
+        if ptr.is_null() {
+            self.active_ops.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        // SAFETY: `active_ops` was incremented before loading non-null `ptr`, so
+        // `disable()`/`drop()` cannot free `ptr` until `SessionGuard` drops.
+        let session = unsafe { &*ptr };
+        Some(SessionGuard {
+            active_ops: &self.active_ops,
+            session,
+        })
+    }
+
     fn disable(&self) -> io::Result<()> {
         let _guard = self.state.lock();
         if self.state.is_disabled() {
@@ -105,15 +142,19 @@ impl WinTunAdapter {
             self.state.enable();
             return Err(e);
         }
-        let mut session = self.session.write().unwrap();
-        // Concord: ends a pending wait before the session goes, as sing-tun's `Close` does
-        // (`tun_windows.go:676-683`), so that none stays on this event after a re-enable. The
-        // driver signals it too, which wintun does not promise.
-        if let Some(session) = session.as_ref() {
-            _ = ffi::set_event(session.read_event);
+        let ptr = self.session_ptr.swap(ptr::null_mut(), Ordering::SeqCst);
+        if !ptr.is_null() {
+            // Wake any waiter blocked on the read event before draining active ops.
+            unsafe {
+                _ = ffi::set_event((*ptr).read_event);
+            }
+            while self.active_ops.load(Ordering::SeqCst) != 0 {
+                std::thread::yield_now();
+            }
+            unsafe {
+                drop(Box::from_raw(ptr));
+            }
         }
-        _ = session.take();
-        drop(session);
         ffi::reset_event(self.event.as_raw_handle())
     }
 
@@ -123,11 +164,10 @@ impl WinTunAdapter {
         &self,
         f: impl FnOnce(BorrowedHandle<'_>) -> io::Result<R>,
     ) -> io::Result<R> {
-        let guard = self.session.read().unwrap();
-        if let Some(session) = guard.as_ref() {
+        if let Some(guard) = self.acquire_session() {
             // SAFETY: the session owns the event, and `guard` keeps the session from ending until
             // `f` returns, which is as long as the borrow lasts.
-            return f(unsafe { BorrowedHandle::borrow_raw(session.read_event as _) });
+            return f(unsafe { BorrowedHandle::borrow_raw(guard.session.read_event as _) });
         }
         Err(io::Error::other("The interface has been disabled"))
     }
@@ -135,7 +175,6 @@ impl WinTunAdapter {
     fn enable(&self) -> io::Result<()> {
         let _guard = self.state.lock();
         if self.state.is_disabled() {
-            let mut session = self.session.write().unwrap();
             unsafe {
                 let session_handle = self
                     .win_tun
@@ -149,12 +188,20 @@ impl WinTunAdapter {
                     Err(io::Error::last_os_error())?
                 }
 
-                let wintun_session = WinTunSession {
+                let wintun_session = Box::new(WinTunSession {
                     win_tun: self.win_tun.clone(),
                     handle: session_handle,
                     read_event: read_event_handle,
-                };
-                session.replace(wintun_session);
+                });
+                let old = self
+                    .session_ptr
+                    .swap(Box::into_raw(wintun_session), Ordering::SeqCst);
+                if !old.is_null() {
+                    while self.active_ops.load(Ordering::SeqCst) != 0 {
+                        std::thread::yield_now();
+                    }
+                    drop(Box::from_raw(old));
+                }
             }
             self.state.enable();
         }
@@ -170,52 +217,45 @@ impl WinTunAdapter {
         ))
     }
     fn send(&self, buf: &[u8], event: Option<&OwnedHandle>) -> io::Result<usize> {
-        let guard = self.session.read().unwrap();
-        if let Some(session) = guard.as_ref() {
-            return session.send(buf, &self.state, event);
+        if let Some(guard) = self.acquire_session() {
+            return guard.session.send(buf, &self.state, event);
         }
         Err(io::Error::other("The interface has been disabled"))
     }
     fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
-        let guard = self.session.read().unwrap();
-        if let Some(session) = guard.as_ref() {
-            return session.recv(&self.event, buf);
+        if let Some(guard) = self.acquire_session() {
+            return guard.session.recv(&self.event, buf);
         }
         Err(io::Error::other("The interface has been disabled"))
     }
     fn try_send(&self, buf: &[u8]) -> io::Result<usize> {
-        let guard = self.session.read().unwrap();
-        if let Some(session) = guard.as_ref() {
-            return session.try_send(buf);
+        if let Some(guard) = self.acquire_session() {
+            return guard.session.try_send(buf);
         }
         Err(io::Error::other("The interface has been disabled"))
     }
     fn try_send_vectored(&self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
-        let guard = self.session.read().unwrap();
-        if let Some(session) = guard.as_ref() {
-            return session.try_send_vectored(bufs);
+        if let Some(guard) = self.acquire_session() {
+            return guard.session.try_send_vectored(bufs);
         }
         Err(io::Error::other("The interface has been disabled"))
     }
     fn try_send_with(&self, total: usize, fill: &mut dyn FnMut(&mut [u8])) -> io::Result<usize> {
-        let guard = self.session.read().unwrap();
-        if let Some(session) = guard.as_ref() {
-            return session.try_send_with(total, fill);
+        if let Some(guard) = self.acquire_session() {
+            return guard.session.try_send_with(total, fill);
         }
         Err(io::Error::other("The interface has been disabled"))
     }
     fn try_recv(&self, buf: &mut [u8]) -> io::Result<usize> {
-        let guard = self.session.read().unwrap();
-        if let Some(session) = guard.as_ref() {
-            return session.try_recv(buf);
+        if let Some(guard) = self.acquire_session() {
+            return guard.session.try_recv(buf);
         }
         Err(io::Error::other("The interface has been disabled"))
     }
     #[allow(dead_code)]
     fn try_recv_uninit(&self, buf: &mut UninitSlice) -> io::Result<usize> {
-        let guard = self.session.read().unwrap();
-        if let Some(session) = guard.as_ref() {
-            return session.try_recv_uninit(buf);
+        if let Some(guard) = self.acquire_session() {
+            return guard.session.try_recv_uninit(buf);
         }
         Err(io::Error::other("The interface has been disabled"))
     }
@@ -224,9 +264,10 @@ impl WinTunAdapter {
         interrupt_event: &OwnedHandle,
         timeout: Option<std::time::Duration>,
     ) -> io::Result<()> {
-        let guard = self.session.read().unwrap();
-        if let Some(session) = guard.as_ref() {
-            return session.wait_readable_interruptible(&self.event, interrupt_event, timeout);
+        if let Some(guard) = self.acquire_session() {
+            return guard
+                .session
+                .wait_readable_interruptible(&self.event, interrupt_event, timeout);
         }
         Err(io::Error::other("The interface has been disabled"))
     }
@@ -536,7 +577,8 @@ impl TunDevice {
                 state: State::default(),
                 event,
                 ring_capacity,
-                session: Default::default(),
+                session_ptr: AtomicPtr::new(ptr::null_mut()),
+                active_ops: AtomicUsize::new(0),
                 delete_driver,
             };
             // SAFETY: wintun_raw::NET_LUID and windows_sys::NET_LUID_LH are both
@@ -619,7 +661,8 @@ impl TunDevice {
                 state: State::default(),
                 event,
                 ring_capacity,
-                session: Default::default(),
+                session_ptr: AtomicPtr::new(ptr::null_mut()),
+                active_ops: AtomicUsize::new(0),
                 delete_driver,
             };
             // SAFETY: wintun_raw::NET_LUID and windows_sys::NET_LUID_LH are both

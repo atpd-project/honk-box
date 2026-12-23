@@ -1832,6 +1832,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "parking_lot 0.13.0",
+ "serde_json",
  "tokio",
 ]
 
@@ -2237,6 +2238,7 @@ dependencies = [
  "honk-ebpf-common",
  "honk-ebpf-runtime",
  "honk-group",
+ "honk-mcp",
  "honk-outbound",
  "honk-provider",
  "honk-router",

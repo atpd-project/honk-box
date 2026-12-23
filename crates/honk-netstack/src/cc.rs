@@ -28,9 +28,10 @@ const CUBIC_C: f64 = 0.4;
 const CUBIC_BETA: f64 = 0.7;
 const MAX_CWND: u32 = 4 << 20;
 
-/// RFC 6928's initial window.
+/// RFC 6928's initial window (10 segments), allowing jumbo MTUs to open a full
+/// 10-segment window capped at 128 KiB instead of clamping at 2 segments.
 pub(crate) fn initial_window(mss: u32) -> u32 {
-    (10 * mss).min((2 * mss).max(14_600))
+    (10 * mss).min((2 * mss).max(128 * 1024))
 }
 
 #[derive(Default)]

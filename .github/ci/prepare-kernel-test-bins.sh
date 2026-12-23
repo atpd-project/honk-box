@@ -5,6 +5,11 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 cd "$repo"
 mkdir -p "${GITHUB_WORKSPACE:?}/target"
 
+if [[ "${HONK_PREBUILT_KERNEL_BINS:-0}" == "1" && -f "$GITHUB_WORKSPACE/target/kernel-test-bins.env" ]]; then
+  echo "Reusing prebuilt kernel test binaries from $GITHUB_WORKSPACE/target/kernel-test-bins.env"
+  exit 0
+fi
+
 {
   cargo test -p honk-core --features ebpf,native_api --lib --test ebpf_datapath_test --no-run --message-format=json-render-diagnostics || exit $?
   cargo test -p honk-ebpf-runtime --features ebpf,native_api --lib --no-run --message-format=json-render-diagnostics || exit $?

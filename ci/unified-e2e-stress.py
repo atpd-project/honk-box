@@ -1612,7 +1612,7 @@ def node_for_protocol(name: str, sport: int, pub_b64: str) -> dict[str, object]:
     if name == "snell-v6":
         return {"tag": name, "type": "snell", "server": "127.0.0.1", "server_port": sport, "psk": SNELL_PSK, "version": 6, "mode": "default"}
     if name == "vmess":
-        return {"tag": name, "type": "vmess", "server": "127.0.0.1", "server_port": sport, "uuid": UUID_STR, "security": "aes-128-gcm"}
+        return {"tag": name, "type": "vmess", "server": "127.0.0.1", "server_port": sport, "uuid": UUID_STR, "security": "aes-128-gcm", "packet_encoding": "native"}
     if name == "anytls":
         return {"tag": name, "type": "anytls", "server": "127.0.0.1", "server_port": sport, "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
     if name == "tuic":

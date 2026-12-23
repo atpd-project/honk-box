@@ -401,6 +401,20 @@ impl DnsServer {
         }
     }
 
+    pub(crate) fn detour_mut(&mut self) -> Option<&mut String> {
+        match self {
+            DnsServer::Udp(w) | DnsServer::Tcp(w) => w.detour.as_mut(),
+            DnsServer::Tls(w) | DnsServer::Quic(w) => w.detour.as_mut(),
+            DnsServer::Https(w) | DnsServer::H3(w) => w.detour.as_mut(),
+            DnsServer::Tailscale(w) => w.detour.as_mut(),
+            DnsServer::Local(w) => w.detour.as_mut(),
+            DnsServer::Resolved(w) => w.detour.as_mut(),
+            DnsServer::Dhcp(w) => w.detour.as_mut(),
+            DnsServer::Mdns(w) => w.detour.as_mut(),
+            DnsServer::Group(_) | DnsServer::Rcode(_) | DnsServer::Hosts(_) => None,
+        }
+    }
+
     pub fn to_upstream(&self) -> Option<DnsUpstream> {
         match self {
             DnsServer::Rcode(_) | DnsServer::Hosts(_) => None,

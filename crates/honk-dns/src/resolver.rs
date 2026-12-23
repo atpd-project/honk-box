@@ -23,7 +23,18 @@ pub struct DnsResolver {
 
 impl DnsResolver {
     pub fn new(config: &DnsConfig) -> anyhow::Result<Self> {
-        let forwarder = build_forwarder_from_config(config)?;
+        let router = Arc::new(DnsRouter::new_from_dns_config(config)?);
+        let pool = UpstreamPool::new(&config.upstreams(), Arc::clone(&router))?
+            .with_client_subnet(config.effective_client_subnet()?);
+        Self::with_upstream_pool(config, router, Arc::new(pool))
+    }
+
+    pub fn with_upstream_pool(
+        config: &DnsConfig,
+        router: Arc<DnsRouter>,
+        pool: Arc<UpstreamPool>,
+    ) -> anyhow::Result<Self> {
+        let forwarder = build_forwarder(config, router, pool)?;
         Ok(Self {
             service: DnsService::with_forwarder(forwarder),
         })
@@ -69,14 +80,12 @@ impl DnsResolver {
     }
 }
 
-fn build_forwarder_from_config(config: &DnsConfig) -> anyhow::Result<Arc<DnsForwarder>> {
+fn build_forwarder(
+    config: &DnsConfig,
+    router: Arc<DnsRouter>,
+    pool: Arc<UpstreamPool>,
+) -> anyhow::Result<Arc<DnsForwarder>> {
     let dns_cache = Arc::new(Mutex::new(DnsCache::new(config.cache.max_size)));
-    let router = Arc::new(DnsRouter::new_from_dns_config(config)?);
-    let upstreams = config.upstreams();
-    let pool = Arc::new(
-        UpstreamPool::new(&upstreams, Arc::clone(&router))?
-            .with_client_subnet(config.effective_client_subnet()?),
-    );
     Ok(Arc::new(
         DnsForwarder::new(pool, dns_cache, router)
             .with_strategy(config.strategy)

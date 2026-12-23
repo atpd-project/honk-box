@@ -19,6 +19,7 @@ use tokio::time::Instant;
 use crate::attach::{Attachment, Gather};
 use crate::buffer::{ChunkPool, POOL_LIMIT};
 use crate::cc::Congestion;
+use crate::direct_tx::{DirectTx, DirectTxSink};
 use crate::readiness::SocketOwner;
 use crate::seq::Seq;
 use crate::stream::{ConnId, NetStream, Notifier, Shared};
@@ -142,6 +143,7 @@ pub struct TcpStack {
     batch_now: Option<u64>,
     resets_left: u32,
     flow_owner: Option<Arc<dyn FlowOwner>>,
+    direct_tx: Option<Arc<dyn DirectTxSink>>,
     inline: InlineSlot,
 }
 
@@ -170,6 +172,7 @@ impl TcpStack {
             batch_now: None,
             resets_left: RESET_BURST,
             flow_owner: None,
+            direct_tx: None,
             inline: InlineSlot::default(),
         }
     }
@@ -189,6 +192,11 @@ impl TcpStack {
 
     pub fn with_socket_owner(mut self, owner: Option<Arc<dyn SocketOwner>>) -> Self {
         self.socket_owner = owner;
+        self
+    }
+
+    pub fn with_direct_tx(mut self, sink: Option<Arc<dyn DirectTxSink>>) -> Self {
+        self.direct_tx = sink;
         self
     }
 
@@ -248,11 +256,17 @@ impl TcpStack {
             .get(index as usize)
             .map_or(0, |slot| slot.generation);
         let id = ConnId { index, generation };
+        let direct_tx = self
+            .direct_tx
+            .as_ref()
+            .map(|sink| DirectTx::new(Arc::clone(sink), tcb.local, tcb.remote));
         let shared = Arc::new(Shared::new(
             id,
             Arc::clone(&self.notifier),
             Arc::clone(&self.pool),
             0,
+            tcb.send_base.0,
+            direct_tx,
         ));
         self.by_addr.insert((tcb.local, tcb.remote), index);
         self.live += 1;
@@ -349,6 +363,9 @@ impl TcpStack {
     }
 
     fn remove(&mut self, id: ConnId, mut conn: Box<Conn>) {
+        if let Some(direct) = conn.shared.direct_tx.as_ref() {
+            direct.disable();
+        }
         self.stop_receiving(&mut conn.receiving);
         if self.by_addr.get(&(conn.tcb.local, conn.tcb.remote)) == Some(&id.index) {
             self.by_addr.remove(&(conn.tcb.local, conn.tcb.remote));
@@ -525,6 +542,9 @@ impl TcpStack {
             }
             established
         };
+        if let Some(direct) = conn.shared.direct_tx.as_ref() {
+            direct.publish(conn.tcb.direct_tx_params(now));
+        }
         if established && conn.passive {
             self.accepted.push_back(Accepted {
                 local: conn.tcb.local,
@@ -691,9 +711,32 @@ impl TcpStack {
             if out_of_room {
                 self.blocked.push(id);
             } else {
+                let direct_shared = conn
+                    .shared
+                    .direct_tx
+                    .is_some()
+                    .then(|| Arc::clone(&conn.shared));
+                let direct_guard = direct_shared
+                    .as_ref()
+                    .and_then(|s| s.direct_tx.as_ref())
+                    .map(DirectTx::try_acquire);
+                if matches!(direct_guard, Some(None)) {
+                    // Caller holds `tx_active` for an active non-blocking direct burst.
+                    // Never block the driver on caller TX; pick it up on the next pass.
+                    conn.touched = true;
+                    self.blocked.push(id);
+                    self.put_back(id, conn);
+                    continue;
+                }
                 let sent = {
                     let mut state = conn.shared.lock();
                     let sent = conn.tcb.output(now, &mut state, egress);
+                    if let Some(direct) = conn.shared.direct_tx.as_ref() {
+                        if matches!(sent, Output::Done) {
+                            direct.clear_blocked();
+                        }
+                        direct.publish(conn.tcb.direct_tx_params(now));
+                    }
                     if state.send_room() > 0 {
                         self.wakes.add(state.wake_writer());
                         if conn.socket.as_ref().is_some_and(|socket| socket.limited()) {
@@ -702,6 +745,7 @@ impl TcpStack {
                     }
                     sent
                 };
+                drop(direct_guard);
                 match sent {
                     Output::Done => {}
                     Output::Blocked => {

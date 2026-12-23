@@ -25,17 +25,39 @@ use super::{
 };
 use honk_transport::tx_pipeline::{PIPELINE_BULK_THRESHOLD, PIPELINE_MIN_WRITE, TxPipeline};
 
-/// Send/recv batch buffers (256 KiB aligned batch + chunk/tag overhead), allocated
-/// lazily so idle connections keep near-zero staging memory while bulk streams
-/// flush 16 full AEAD chunks in a single socket write.
-const SEND_BUF_CAP: usize = RELAY_BATCH + 16_384;
+/// Send batch buffer sized to hold a full 288 KiB `RELAY_BUF_SIZE` read in
+/// whole SS-2022 chunks (5 × 65,535 = 327,675 B + framing overhead) without
+/// splitting off a 32 KiB runt chunk on every cycle; allocated lazily on write.
+const SEND_BUF_CAP: usize = TX_PIPELINE_MAX_PLAIN_2022 + 16_384;
 const RECV_BUF_CAP: usize = RELAY_BATCH + 16_384;
 const RECV_BATCH_READ_LIMIT: usize = RELAY_BATCH + 16 * (2 + 2 * 16);
 /// Minimum decrypted chunk size to keep polling for additional ready chunks in one read.
 const BULK_COALESCE_MIN: usize = 16_000;
-/// Maximum plaintext bytes sealed per `TxPipeline` batch (covers 144 KiB
-/// `RELAY_BUF_SIZE` writes without splitting into a tiny tail chunk).
-const TX_PIPELINE_MAX_PLAIN: usize = 192 * 1024;
+/// Maximum plaintext bytes sealed per `TxPipeline` batch, aligned to whole
+/// AEAD chunks so bulk `288 KiB` reads never emit a tiny trailing runt chunk
+/// (SS-2022: 5 × 65,535 = 327,675 B; legacy: 12 × 16,383 = 196,596 B).
+const TX_PIPELINE_MAX_PLAIN_2022: usize = 5 * CHUNK_MAX_LEN_2022;
+const TX_PIPELINE_MAX_PLAIN_LEGACY: usize = 12 * CHUNK_MAX_LEN;
+
+#[inline]
+const fn tx_pipeline_max_plain(is_2022: bool) -> usize {
+    if is_2022 {
+        TX_PIPELINE_MAX_PLAIN_2022
+    } else {
+        TX_PIPELINE_MAX_PLAIN_LEGACY
+    }
+}
+
+/// Align an oversized write cap down to a whole chunk multiple to avoid
+/// splitting a bulk buffer into an extra runt chunk.
+#[inline]
+fn aligned_write_len(buf_len: usize, max_plain: usize, max_chunk_len: usize) -> usize {
+    if buf_len > max_plain && max_plain >= max_chunk_len {
+        max_plain - (max_plain % max_chunk_len)
+    } else {
+        buf_len.min(max_plain)
+    }
+}
 
 /// Legacy and 2022 response prologues run on the read path because servers may wait for payload.
 type PrologueFuture<R> = Pin<
@@ -679,8 +701,9 @@ impl<T: SsTransport> AsyncWrite for SsStream<T> {
             if buf.is_empty() {
                 return Poll::Ready(Ok(0));
             }
-            let mut dst = std::task::ready!(pipe.poll_acquire(cx, TX_PIPELINE_MAX_PLAIN + 1024))?;
-            let accepted = buf.len().min(TX_PIPELINE_MAX_PLAIN);
+            let pipe_max_plain = tx_pipeline_max_plain(this.is_2022);
+            let mut dst = std::task::ready!(pipe.poll_acquire(cx, pipe_max_plain + 1024))?;
+            let accepted = buf.len().min(pipe_max_plain);
             seal_chunks_append_with_limit(
                 &this.send_cipher,
                 &mut this.send_nonce,
@@ -717,7 +740,7 @@ impl<T: SsTransport> AsyncWrite for SsStream<T> {
         if max_plain < 1024 && flush_pending {
             return Poll::Pending;
         }
-        let accepted = buf.len().min(max_plain);
+        let accepted = aligned_write_len(buf.len(), max_plain, max_chunk_len);
         if accepted == 0 {
             return Poll::Pending;
         }
@@ -755,10 +778,11 @@ impl<T: SsTransport> AsyncWrite for SsStream<T> {
             CHUNK_MAX_LEN
         };
         if let Some(pipe) = &this.tx_pipeline {
-            let mut dst = std::task::ready!(pipe.poll_acquire(cx, TX_PIPELINE_MAX_PLAIN + 1024))?;
+            let pipe_max_plain = tx_pipeline_max_plain(this.is_2022);
+            let mut dst = std::task::ready!(pipe.poll_acquire(cx, pipe_max_plain + 1024))?;
             let mut accepted = 0usize;
             for slice in bufs {
-                let rem = TX_PIPELINE_MAX_PLAIN.saturating_sub(accepted);
+                let rem = pipe_max_plain.saturating_sub(accepted);
                 if rem == 0 {
                     break;
                 }

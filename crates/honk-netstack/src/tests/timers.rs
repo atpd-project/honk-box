@@ -543,7 +543,7 @@ async fn attached_download_bounds_readahead_when_peer_window_closes() {
     }
     let buffered_at_stall = attached.moved().1 as usize;
     assert!(
-        buffered_at_stall > 0 && buffered_at_stall <= 64 * 1024 + 512 * 1024,
+        buffered_at_stall > 0 && buffered_at_stall <= 64 * 1024 + crate::stream::UNSENT_LIMIT,
         "download should stay bounded by UNSENT_LIMIT once peer window closes, read {buffered_at_stall}"
     );
 
