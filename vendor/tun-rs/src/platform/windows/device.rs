@@ -241,16 +241,6 @@ impl DeviceImpl {
             Driver::Tun(tun) => tun.try_send_with(total, fill),
         }
     }
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn try_send_with_batch(
-        &self,
-        f: &mut dyn FnMut(&mut dyn FnMut(usize, &mut dyn FnMut(&mut [u8])) -> io::Result<usize>),
-    ) -> io::Result<()> {
-        match &self.driver {
-            Driver::Tap(_) => Err(io::Error::from(io::ErrorKind::Unsupported)),
-            Driver::Tun(tun) => tun.try_send_with_batch(f),
-        }
-    }
     pub(crate) fn shutdown(&self) -> io::Result<()> {
         match &self.driver {
             Driver::Tun(tun) => tun.shutdown(),

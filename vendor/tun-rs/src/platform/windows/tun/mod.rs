@@ -246,20 +246,6 @@ impl WinTunAdapter {
         }
         Err(io::Error::other("The interface has been disabled"))
     }
-    #[allow(clippy::type_complexity)]
-    fn try_send_with_batch(
-        &self,
-        f: &mut dyn FnMut(&mut dyn FnMut(usize, &mut dyn FnMut(&mut [u8])) -> io::Result<usize>),
-    ) -> io::Result<()> {
-        if let Some(guard) = self.acquire_session() {
-            let session = guard.session;
-            let mut send =
-                |total: usize, fill: &mut dyn FnMut(&mut [u8])| session.try_send_with(total, fill);
-            f(&mut send);
-            return Ok(());
-        }
-        Err(io::Error::other("The interface has been disabled"))
-    }
     fn try_recv(&self, buf: &mut [u8]) -> io::Result<usize> {
         if let Some(guard) = self.acquire_session() {
             return guard.session.try_recv(buf);
@@ -748,14 +734,6 @@ impl TunDevice {
         fill: &mut dyn FnMut(&mut [u8]),
     ) -> io::Result<usize> {
         self.win_tun_adapter.try_send_with(total, fill)
-    }
-    #[inline]
-    #[allow(clippy::type_complexity)]
-    pub fn try_send_with_batch(
-        &self,
-        f: &mut dyn FnMut(&mut dyn FnMut(usize, &mut dyn FnMut(&mut [u8])) -> io::Result<usize>),
-    ) -> io::Result<()> {
-        self.win_tun_adapter.try_send_with_batch(f)
     }
     #[inline]
     pub fn try_recv(&self, buf: &mut [u8]) -> io::Result<usize> {
