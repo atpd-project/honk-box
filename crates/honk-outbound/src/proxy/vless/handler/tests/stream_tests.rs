@@ -664,6 +664,7 @@ struct StallingOuter {
     log: Arc<parking_lot::Mutex<StallLog>>,
     stall_write: bool,
     stall_flush: bool,
+    refuse_seal: bool,
 }
 
 impl tokio::io::AsyncRead for StallingOuter {
@@ -734,9 +735,13 @@ impl DirectIo for StallingOuter {
         std::task::Poll::Ready(Ok(()))
     }
 
-    fn seal_outer_write(&mut self) {
+    fn seal_outer_write(&mut self) -> std::io::Result<()> {
+        if self.refuse_seal {
+            return Err(std::io::Error::other("cannot seal"));
+        }
         let mut log = self.log.lock();
         log.sealed = Some((log.wire.len(), log.flushed));
+        Ok(())
     }
 }
 
@@ -758,6 +763,7 @@ async fn vision_uplink_resumes_stalled_outer_writes_and_flushes_before_direct() 
             log: Arc::clone(&log),
             stall_write: true,
             stall_flush: true,
+            refuse_seal: false,
         },
         uuid,
     );
@@ -786,6 +792,101 @@ async fn vision_uplink_resumes_stalled_outer_writes_and_flushes_before_direct() 
     assert!(rest.is_empty());
     assert_eq!(log.sealed, Some((log.wire.len(), log.wire.len())));
     assert_eq!(log.direct, b"raw-after-direct");
+}
+
+/// No raw byte may leave while the outer codec could still write records.
+#[tokio::test]
+async fn vision_uplink_fails_when_the_outer_codec_cannot_be_sealed() {
+    let uuid = [12_u8; 16];
+    let server_hello = tls13_server_hello();
+    let mut downlink = uuid.to_vec();
+    downlink.extend(vision_frame(0, &server_hello, 0));
+    let log = Arc::new(parking_lot::Mutex::new(StallLog::default()));
+    let mut vision = VisionStream::new(
+        StallingOuter {
+            downlink: std::io::Cursor::new(downlink),
+            log: Arc::clone(&log),
+            stall_write: false,
+            stall_flush: false,
+            refuse_seal: true,
+        },
+        uuid,
+    );
+    let mut echoed = vec![0; server_hello.len()];
+    vision.read_exact(&mut echoed).await.unwrap();
+    vision.write_all(&inner_client_hello()).await.unwrap();
+    let sent = async {
+        vision.write_all(&tls_record(23, &[0x44; 64])).await?;
+        vision.write_all(b"raw-after-direct").await?;
+        vision.flush().await
+    }
+    .await;
+    assert!(sent.is_err());
+    assert!(log.lock().direct.is_empty());
+}
+
+/// The uplink ending its padding must not let the reader decrypt past the
+/// downlink's Direct record: the raw bytes behind it look like TLS records.
+#[tokio::test]
+async fn vision_downlink_direct_survives_an_uplink_that_ended_without_direct() {
+    let uuid = [7_u8; 16];
+    let raw = tls_record(23, &[0x5c; 64]);
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (written_tx, written) = tokio::sync::oneshot::channel::<()>();
+    let (port, server) = spawn_outer_tls_server({
+        let raw = raw.clone();
+        move |mut tls| {
+            use std::io::Write as _;
+
+            read_vision_request(&mut tls, uuid);
+            let (command, content, _) = read_uplink_frame(&mut tls, &[]);
+            assert_eq!(
+                (command, content.as_slice()),
+                (VISION_COMMAND_END, &b"not tls"[..])
+            );
+            let mut downlink = vec![0, 0];
+            downlink.extend_from_slice(&uuid);
+            downlink.extend(vision_frame(0, b"first", 0));
+            tls.write_all(&downlink).unwrap();
+            tls.flush().unwrap();
+            wait.recv().unwrap();
+            tls.write_all(&vision_frame(VISION_COMMAND_DIRECT, b"last", 0))
+                .unwrap();
+            tls.flush().unwrap();
+            tls.get_mut().tcp.write_all(&raw).unwrap();
+            written_tx.send(()).unwrap();
+        }
+    });
+
+    let node = vision_node("07070707-0707-0707-0707-070707070707", port);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut proxy = VLessHandler::new()
+            .dial(
+                &node,
+                "127.0.0.1:443".parse().unwrap(),
+                None,
+                std::time::Duration::from_secs(5),
+            )
+            .await
+            .unwrap()
+            .stream;
+        proxy.write_all(b"not tls").await.unwrap();
+        proxy.flush().await.unwrap();
+        let mut first = [0; 5];
+        proxy.read_exact(&mut first).await.unwrap();
+        assert_eq!(&first, b"first");
+        go.send(()).unwrap();
+        // One recv must take the Direct record and the raw bytes together.
+        written.await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let mut rest = vec![0; 4 + raw.len()];
+        proxy.read_exact(&mut rest).await.unwrap();
+        assert_eq!(&rest[..4], b"last");
+        assert_eq!(&rest[4..], raw);
+    })
+    .await
+    .expect("Direct after an ended uplink stalled");
+    server.join().unwrap();
 }
 
 /// A TLS record larger than Vision's 8 KiB inbox read leaves decoded

@@ -40,7 +40,7 @@ pub struct Tls13RecordStream<S> {
     pub(super) plain_end: usize,
     pub(super) eof: bool,
     pub(super) close_notify_queued: bool,
-    pub(super) one_record_per_read: bool,
+    one_record_per_read: bool,
     pub(super) direct_rx: bool,
     pub(super) direct_tx: bool,
     pub(super) tx_pipeline: Option<TxPipeline>,

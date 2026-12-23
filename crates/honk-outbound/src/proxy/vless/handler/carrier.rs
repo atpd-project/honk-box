@@ -46,7 +46,7 @@ impl VLessHandler {
                     .0
                 {
                     crate::proxy::transport::MaybeFastTls::Fast(mut fast) => {
-                        if !fast.is_tls13() {
+                        if !fast.is_record13() {
                             anyhow::bail!("VLESS Vision requires negotiated TLS 1.3");
                         }
                         fast.set_one_record_per_read(true);

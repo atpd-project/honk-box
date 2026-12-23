@@ -100,17 +100,10 @@ impl<S> FastTlsStream<S> {
         matches!(self, Self::Record13(_))
     }
 
-    pub fn is_tls13(&self) -> bool {
-        match self {
-            Self::Record13(_) => true,
-            Self::Boring(s) => s.0.ssl().version2() == Some(SslVersion::TLS1_3),
-        }
-    }
-
     pub fn has_buffered_input(&self) -> bool {
         match self {
             Self::Record13(s) => s.has_buffered_input(),
-            Self::Boring(s) => s.0.ssl().pending() > 0 || !s.0.get_ref().at_record_boundary(),
+            Self::Boring(s) => s.0.ssl().pending() > 0,
         }
     }
 
