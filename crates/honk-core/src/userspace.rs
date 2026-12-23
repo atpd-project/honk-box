@@ -28,7 +28,7 @@ use honk_outbound::proxy::{
     AsyncReadWrite, DialRef, PacketTransport, ProxyRegistry, UdpSocketTransport,
 };
 use honk_outbound::runtime::OutboundRuntimeRegistry;
-use honk_router::{ConnectionInfo, Router, SharedMatchers};
+use honk_router::{CompiledPredicate, ConnectionInfo, Router, SharedMatchers};
 use tokio::net::UdpSocket;
 
 use crate::connection_tracker::ConnectionTracker;
@@ -187,12 +187,20 @@ impl UserspaceState {
                 (kind.to_owned(), payload, r.outbound.as_str().to_owned())
             })
             .collect();
-        let needs_process_lookup = cfg.routing.rules.iter().any(|r| {
-            !r.condition.process_name.is_empty()
-                || !r.condition.not.process_name.is_empty()
-                || !r.condition.rule_set.is_empty()
-                || !r.condition.not.rule_set.is_empty()
-        });
+        // The compiled routes hold the rule-set contents this state matches
+        // against, so every reload recomputes this from the same contents.
+        let needs_process_lookup = cfg.routing.find_process
+            || router.uses_process_name()
+            || router
+                .compiled_routes()
+                .iter()
+                .flat_map(|route| &route.conditions)
+                .any(|condition| match &condition.predicate {
+                    CompiledPredicate::RuleSet { sets, .. } => {
+                        sets.iter().any(|(_, set)| set.uses_process_name())
+                    }
+                    _ => false,
+                });
         groups.bind_transport_quality(&runtimes);
         dns_pool.set_group_manager_snapshot(Arc::clone(&groups));
 
@@ -445,6 +453,19 @@ impl UserspaceRouter {
             .count()
     }
 
+    /// The lookup copies the whole OS connection table, so it runs off the async workers.
+    async fn process_name(&self, src: SocketAddr, is_udp: bool) -> io::Result<Option<String>> {
+        let Some(lookup) = self.process_lookup.clone() else {
+            return Ok(None);
+        };
+        if !self.state().needs_process_lookup {
+            return Ok(None);
+        }
+        tokio::task::spawn_blocking(move || lookup(src, is_udp))
+            .await
+            .map_err(io::Error::other)
+    }
+
     async fn resolve_domain_addrs(
         state: &UserspaceState,
         host: &str,
@@ -652,15 +673,9 @@ impl InboundRouter for UserspaceRouter {
         meta: &InboundMeta,
         target: &TargetAddr,
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
+        let pname = self.process_name(meta.src_addr, false).await?;
         let state = self.state();
         let effective_target = target;
-        let pname = if state.needs_process_lookup
-            && let Some(ref lookup) = self.process_lookup
-        {
-            lookup(meta.src_addr, false)
-        } else {
-            None
-        };
         let (domain, dst_ip) = match effective_target {
             TargetAddr::Domain(d, _) => (Some(d.as_str()), None),
             TargetAddr::Ip(sock) => (None, Some(sock.ip())),
@@ -840,13 +855,9 @@ impl InboundRouter for UserspaceRouter {
                 (addr, Some(host.as_str()))
             }
         };
-        let pname = if state.needs_process_lookup
-            && let Some(ref lookup) = self.process_lookup
-        {
-            lookup(meta.src_addr, true)
-        } else {
-            None
-        };
+        let pname = self.process_name(meta.src_addr, true).await?;
+        // A reload may have finished during the awaits above.
+        let state = self.state();
         let (decision, _) = self.decide_with_meta(
             domain_opt,
             Some(resolved.ip()),
@@ -1312,6 +1323,76 @@ mod tests {
     fn json_router(config: serde_json::Value) -> anyhow::Result<UserspaceRouter> {
         let config = Config::from_json_str(&config.to_string()).unwrap();
         UserspaceRouter::from_config(&config, None, None)
+    }
+
+    #[tokio::test]
+    async fn process_lookup_follows_the_loaded_rules() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = TargetAddr::Ip(listener.local_addr().unwrap());
+        let meta = InboundMeta {
+            inbound_name: "tun".into(),
+            inbound_type: "tun",
+            protocol: "tun",
+            auth_user: None,
+            src_addr: local_src(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("apps.json");
+        let config = |rule: serde_json::Value, find_process: bool| {
+            let set = serde_json::json!({ "version": 3, "rules": [rule] });
+            std::fs::write(&path, set.to_string()).unwrap();
+            let config = serde_json::json!({
+                "route": {
+                    "find_process": find_process,
+                    "rule_set": [{
+                        "tag": "apps", "type": "local", "format": "source",
+                        "path": path.to_str().unwrap()
+                    }],
+                    "rules": [{ "rule_set": "apps", "outbound": "block" }]
+                }
+            });
+            Config::from_json_str(&config.to_string()).unwrap()
+        };
+        let domain = serde_json::json!({ "domain_suffix": ["ads.example"] });
+        let process_path = serde_json::json!({ "process_path": ["/usr/bin/curl"] });
+        let process_name = serde_json::json!({
+            "type": "logical", "mode": "or",
+            "rules": [{ "process_name": ["curl"] }, { "domain": ["ads.example"] }]
+        });
+
+        let lookups = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lookups);
+        let lookup: ProcessLookupFn = Arc::new(move |_, is_udp| {
+            seen.lock().push((is_udp, std::thread::current().id()));
+            Some("curl.exe".to_owned())
+        });
+        let router =
+            UserspaceRouter::from_config(&config(domain.clone(), false), None, Some(lookup))
+                .unwrap();
+        for (rule, find_process, looked_up, blocked) in [
+            (domain.clone(), false, false, false),
+            (process_path, false, false, false),
+            (process_name, false, true, true),
+            (domain, true, true, false),
+        ] {
+            let case = format!("{rule}, find_process {find_process}");
+            router.reload(&config(rule, find_process)).unwrap();
+            let errors = [
+                router.open_tcp(&meta, &target).await.err(),
+                router.open_udp(&meta, &target).await.err(),
+            ];
+            for error in errors {
+                let kind = error.map(|error| error.kind());
+                let expected = blocked.then_some(io::ErrorKind::PermissionDenied);
+                assert_eq!(kind, expected, "{case}");
+            }
+            let calls = std::mem::take(&mut *lookups.lock());
+            let networks: Vec<bool> = calls.iter().map(|(is_udp, _)| *is_udp).collect();
+            let expected: &[bool] = if looked_up { &[false, true] } else { &[] };
+            assert_eq!(networks, expected, "{case}");
+            let worker = std::thread::current().id();
+            assert!(calls.iter().all(|(_, thread)| *thread != worker), "{case}");
+        }
     }
 
     #[test]

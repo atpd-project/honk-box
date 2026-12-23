@@ -242,6 +242,11 @@ impl SrsRuleSet {
         if out.is_empty() { None } else { Some(out) }
     }
 
+    /// Whether any rule matches on `process_name`; paths and package names do not count.
+    pub fn uses_process_name(&self) -> bool {
+        self.rules.iter().any(SrsHeadlessRule::uses_process_name)
+    }
+
     /// Parse a `sing-box` plain JSON source rule-set (`format: "source"`).
     pub fn from_source_json(json_str: &str) -> Result<Self> {
         let root: serde_json::Value =
@@ -291,6 +296,13 @@ impl SrsHeadlessRule {
         match self {
             Self::Default(rule) => rule.matches(input),
             Self::Logical(rule) => rule.matches(input),
+        }
+    }
+
+    fn uses_process_name(&self) -> bool {
+        match self {
+            Self::Default(rule) => !rule.process_name.is_empty(),
+            Self::Logical(rule) => rule.rules.iter().any(Self::uses_process_name),
         }
     }
 
