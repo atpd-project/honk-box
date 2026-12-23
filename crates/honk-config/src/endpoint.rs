@@ -43,14 +43,46 @@ impl EndpointType {
 #[serde(deny_unknown_fields)]
 pub struct EndpointPeer {
     pub public_key: String,
-    #[serde(default)]
+    #[serde(default, alias = "pre_shared_key")]
     pub preshared_key: Option<String>,
     #[serde(default)]
     pub endpoint: Option<String>,
+    /// sing-box peer spelling: `address` + `port` (synthesized into `endpoint` when `endpoint` is omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// sing-box peer spelling: `address` + `port`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
     #[serde(default)]
     pub allowed_ips: Vec<String>,
-    #[serde(default)]
+    #[serde(default, alias = "persistent_keepalive_interval")]
     pub persistent_keepalive: Option<u16>,
+}
+
+impl EndpointPeer {
+    /// Return the effective `host:port` endpoint string, combining sing-box
+    /// `address` + `port` when `endpoint` is omitted.
+    pub fn effective_endpoint(&self) -> Option<String> {
+        if let Some(ep) = self
+            .endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(ep.to_owned());
+        }
+        let addr = self
+            .address
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let port = self.port?;
+        if addr.contains(':') && !addr.starts_with('[') {
+            Some(format!("[{addr}]:{port}"))
+        } else {
+            Some(format!("{addr}:{port}"))
+        }
+    }
 }
 
 impl fmt::Debug for EndpointPeer {
@@ -62,6 +94,8 @@ impl fmt::Debug for EndpointPeer {
                 &self.preshared_key.as_ref().map(|_| "<redacted>"),
             )
             .field("endpoint", &self.endpoint)
+            .field("address", &self.address)
+            .field("port", &self.port)
             .field("allowed_ips", &self.allowed_ips)
             .field("persistent_keepalive", &self.persistent_keepalive)
             .finish()
@@ -124,6 +158,17 @@ impl fmt::Debug for WireGuardEndpointConfig {
 
 impl WireGuardEndpointConfig {
     pub fn listen_addr(&self) -> Result<SocketAddr, String> {
+        if self
+            .listen
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+            && self.listen_port.is_none()
+        {
+            // Client-only WireGuard endpoint: bind an ephemeral UDP port (sing-box parity).
+            return Ok(SocketAddr::from(([0, 0, 0, 0], 0)));
+        }
         resolve_listen_addr(&self.tag, self.listen.as_deref(), self.listen_port)
     }
 
@@ -150,10 +195,10 @@ impl WireGuardEndpointConfig {
                 self.tag
             ));
         }
-        for peer in &self.peers {
+        for (idx, peer) in self.peers.iter().enumerate() {
             if decode_wireguard_key(&peer.public_key).is_none() {
                 return Err(format!(
-                    "endpoint '{}': invalid peer public_key '{}'",
+                    "endpoint '{}': peers[{idx}] invalid peer public_key '{}'",
                     self.tag, peer.public_key
                 ));
             }
@@ -161,13 +206,51 @@ impl WireGuardEndpointConfig {
                 && decode_wireguard_key(psk).is_none()
             {
                 return Err(format!(
-                    "endpoint '{}': invalid peer preshared_key",
+                    "endpoint '{}': peers[{idx}] invalid peer preshared_key",
                     self.tag
                 ));
+            }
+            if peer.address.is_some() != peer.port.is_some() && peer.endpoint.is_none() {
+                return Err(format!(
+                    "endpoint '{}': peers[{idx}] must set both 'address' and 'port' (or 'endpoint')",
+                    self.tag
+                ));
+            }
+            if let Some(ep) = peer.effective_endpoint() {
+                validate_peer_endpoint(&self.tag, idx, &ep)?;
+            }
+            for raw in &peer.allowed_ips {
+                if raw.parse::<ipnet::IpNet>().is_err() {
+                    return Err(format!(
+                        "endpoint '{}': peers[{idx}] invalid allowed_ips CIDR '{raw}' (expected IPv4/IPv6 prefix like 0.0.0.0/0)",
+                        self.tag
+                    ));
+                }
             }
         }
         Ok(())
     }
+}
+
+fn validate_peer_endpoint(tag: &str, idx: usize, raw: &str) -> Result<(), String> {
+    if raw.parse::<SocketAddr>().is_ok() {
+        return Ok(());
+    }
+    let Some((host, port_str)) = raw.rsplit_once(':') else {
+        return Err(format!(
+            "endpoint '{tag}': peers[{idx}] invalid peer endpoint '{raw}' (expected host:port or IP:port)"
+        ));
+    };
+    let host = host.trim();
+    let port: u16 = port_str.parse().map_err(|_| {
+        format!("endpoint '{tag}': peers[{idx}] invalid peer endpoint port in '{raw}'")
+    })?;
+    if host.is_empty() || host.chars().any(char::is_whitespace) || port == 0 {
+        return Err(format!(
+            "endpoint '{tag}': peers[{idx}] invalid peer endpoint '{raw}' (expected host:port with port 1..=65535)"
+        ));
+    }
+    Ok(())
 }
 
 /// Authenticated client entry for a `masque` server endpoint (`sing-box` `masque-server` parity).
@@ -183,6 +266,14 @@ pub struct MasqueUserConfig {
         deserialize_with = "deser_address_list"
     )]
     pub address: Vec<String>,
+    /// Opt-in CIDRs this client is authorized to advertise via ROUTE_ADVERTISEMENT.
+    /// Empty by default (reject all client-advertised routes, matching sing-box).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_address_list"
+    )]
+    pub allowed_routes: Vec<String>,
 }
 
 impl fmt::Debug for MasqueUserConfig {
@@ -191,6 +282,7 @@ impl fmt::Debug for MasqueUserConfig {
             .field("username", &self.username)
             .field("password", &"<redacted>")
             .field("address", &self.address)
+            .field("allowed_routes", &self.allowed_routes)
             .finish()
     }
 }
@@ -348,6 +440,7 @@ impl MasqueEndpointConfig {
         }
         let mut seen_users = std::collections::HashSet::with_capacity(self.users.len());
         let mut seen_user_nets = std::collections::HashSet::new();
+        let mut authorized_routes: Vec<(&str, ipnet::IpNet)> = Vec::new();
         for user in &self.users {
             if user.username.trim().is_empty() {
                 return Err(format!(
@@ -397,8 +490,37 @@ impl MasqueEndpointConfig {
                     ));
                 }
             }
+            for raw in &user.allowed_routes {
+                let net = raw.parse::<ipnet::IpNet>().map_err(|_| {
+                    format!(
+                        "endpoint '{}': masque user '{}' has invalid allowed_routes prefix '{raw}'",
+                        self.tag, user.username
+                    )
+                })?;
+                for (other_user, other_net) in &authorized_routes {
+                    if *other_user != user.username.as_str() && ipnets_overlap(net, *other_net) {
+                        return Err(format!(
+                            "endpoint '{}': masque user '{}' allowed_routes '{raw}' overlaps with user '{}' route '{}'",
+                            self.tag, user.username, other_user, other_net
+                        ));
+                    }
+                }
+                authorized_routes.push((user.username.as_str(), net));
+            }
         }
         Ok(())
+    }
+}
+
+fn ipnets_overlap(a: ipnet::IpNet, b: ipnet::IpNet) -> bool {
+    match (a, b) {
+        (ipnet::IpNet::V4(a), ipnet::IpNet::V4(b)) => {
+            a.contains(&b.network()) || b.contains(&a.network())
+        }
+        (ipnet::IpNet::V6(a), ipnet::IpNet::V6(b)) => {
+            a.contains(&b.network()) || b.contains(&a.network())
+        }
+        _ => false,
     }
 }
 

@@ -171,10 +171,10 @@ pub async fn dispatch<A: McpApi>(api: &A, name: &str, args: &Value) -> Result<Va
             let trace = api
                 .call(ApiRequest::post("/api/v1/routing/trace").body(json!({ "input": input })))
                 .await?;
-            return Ok(if text(args, "detail") == Some("summary") {
-                summarize_trace_route(&trace)
-            } else {
+            return Ok(if text(args, "detail") == Some("full") {
                 trace
+            } else {
+                summarize_trace_route(&trace)
             });
         }
         "get_logs" => ApiRequest::get(logs_path(args)),

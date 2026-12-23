@@ -98,7 +98,7 @@ pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
                     "dst_port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 443 },
                     "network": { "type": "string", "enum": ["tcp", "udp"], "default": "tcp" },
                     "pname": { "type": "string" },
-                    "detail": { "type": "string", "enum": ["summary", "full"], "default": "full" }
+                    "detail": { "type": "string", "enum": ["summary", "full"], "default": "summary" }
                 }
             })
         },

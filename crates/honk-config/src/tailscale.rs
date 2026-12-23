@@ -42,7 +42,11 @@ pub struct TailscaleConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_server_port: Option<u16>,
     /// Optional local directory for incoming Taildrop file transfers.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "taildrop_directory",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub taildrop_dir: Option<String>,
     /// Enable Tailscale SSH endpoint handling when supported.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -443,16 +447,24 @@ mod tests {
     }
 
     #[test]
-    fn tailscale_rejects_unknown_fields_like_ssh_server() {
-        let err = crate::Config::from_json_str(
-            r#"{"endpoints":[{"type":"tailscale","tag":"ts0","ssh_server":true}]}"#,
+    fn tailscale_handles_ssh_server_and_rejects_unknown_fields() {
+        let cfg = crate::Config::from_json_str(
+            r#"{"endpoints":[{"type":"tailscale","tag":"ts0","ssh_server":true,"taildrop_directory":"/tmp/drop"}]}"#,
         )
-        .expect_err("ssh_server must be rejected instead of silently ignored");
-        assert!(err.to_string().contains("endpoints"), "{err}");
+        .expect("ssh_server bool and taildrop_directory alias should parse");
+        let ts = cfg.tailscales().next().expect("tailscale endpoint");
+        assert!(ts.ssh);
+        assert_eq!(ts.taildrop_dir.as_deref(), Some("/tmp/drop"));
+
+        let err = crate::Config::from_json_str(
+            r#"{"endpoints":[{"type":"tailscale","tag":"ts0","ssh_server":{"enabled":true,"disable_pty":true}}]}"#,
+        )
+        .expect_err("ssh_server with disable_pty must fail closed");
+        assert!(err.to_string().contains("disable_pty"), "{err}");
 
         let raw_err =
-            serde_json::from_str::<super::TailscaleConfig>(r#"{"tag":"ts0","ssh_server":true}"#)
-                .expect_err("TailscaleConfig must reject unknown field ssh_server");
-        assert!(raw_err.to_string().contains("ssh_server"), "{raw_err}");
+            serde_json::from_str::<super::TailscaleConfig>(r#"{"tag":"ts0","bogus_field":true}"#)
+                .expect_err("TailscaleConfig must reject unknown fields");
+        assert!(raw_err.to_string().contains("bogus_field"), "{raw_err}");
     }
 }
