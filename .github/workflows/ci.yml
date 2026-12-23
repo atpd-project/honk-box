@@ -88,6 +88,11 @@ jobs:
       run_ebpf: ${{ steps.decide.outputs.run_ebpf }}
       run_ebpf_recent: ${{ steps.decide.outputs.run_ebpf_recent }}
       run_heavy: ${{ steps.decide.outputs.run_heavy }}
+      run_ebpf_object: ${{ steps.decide.outputs.run_ebpf_object }}
+      ebpf_build_main: ${{ steps.decide.outputs.ebpf_build_main }}
+      ebpf_build_rt: ${{ steps.decide.outputs.ebpf_build_rt }}
+      ebpf_object_key: ${{ steps.obj-keys.outputs.key }}
+      routing_test_object_key: ${{ steps.obj-keys.outputs.rt_key }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,6 +133,12 @@ jobs:
               - '.agents/**'
               - 'doc/**'
               - 'changes/**'
+            ebpf-object:
+              - 'crates/honk-ebpf/**'
+              - 'crates/honk-ebpf-common/**'
+              - 'crates/honk-ebpf/rust-toolchain.toml'
+              - 'crates/honk-ebpf/Cargo.lock'
+              - '.github/ci/pins.env'
             ebpf:
               - 'crates/honk-ebpf*/**'
               - 'crates/honk-core/src/ebpf/**'
@@ -155,6 +166,32 @@ jobs:
               - 'rust-toolchain.toml'
               - '.cargo/**'
               - '.github/workflows/ci.yml'
+      - name: Compute content-addressed eBPF object cache keys
+        id: obj-keys
+        env:
+          INPUT_HASH: ${{ hashFiles('crates/honk-ebpf/**', 'crates/honk-ebpf-common/**', 'crates/honk-ebpf/rust-toolchain.toml', 'crates/honk-ebpf/Cargo.lock', '.github/ci/pins.env') }}
+        run: |
+          set -euo pipefail
+          if [ -z "$INPUT_HASH" ]; then
+            echo "ebpf object input hash is empty" >&2
+            exit 1
+          fi
+          echo "key=ci-ebpf-obj-${INPUT_HASH}" >> "$GITHUB_OUTPUT"
+          echo "rt_key=ci-ebpf-rt-obj-${INPUT_HASH}" >> "$GITHUB_OUTPUT"
+      - name: Check exact eBPF object cache hit
+        id: ebpf-cache-check
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: crates/honk-ebpf/target/bpfel-unknown-none/release
+          key: ${{ steps.obj-keys.outputs.key }}
+          lookup-only: true
+      - name: Check exact routing-test eBPF object cache hit
+        id: ebpf-rt-cache-check
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/honk-ebpf-routing-test/bpfel-unknown-none/release
+          key: ${{ steps.obj-keys.outputs.rt_key }}
+          lookup-only: true
       - name: Record lane selection
         id: decide
         if: always()
@@ -165,6 +202,8 @@ jobs:
           DISPATCH_INPUTS: ${{ toJSON(inputs) }}
           EVENT_BEFORE: ${{ github.event.before || '' }}
           EVENT_FORCED: ${{ github.event.forced || false }}
+          EBPF_CACHE_HIT: ${{ steps.ebpf-cache-check.outputs.cache-hit || 'false' }}
+          EBPF_RT_CACHE_HIT: ${{ steps.ebpf-rt-cache-check.outputs.cache-hit || 'false' }}
         with:
           script: |
             const fs = require("node:fs");
@@ -184,14 +223,25 @@ jobs:
             const protectedBranch = context.ref === "refs/heads/main" || context.ref === "refs/heads/testing";
             const heavy = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full) : (protectedBranch && (pushFallback || filters.code === "true"));
             const ebpfRecent = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full) : (protectedBranch && (pushFallback || filters.ebpf === "true"));
+            // Fail-closed: force rebuild on filter failure, force-push, ci:full, or manual dispatch.
+            const ebpfForce = filterFailed || pushFallback || full || dispatch || (push && process.env.EVENT_FORCED === "true");
+            const ebpfObjChanged = filters["ebpf-object"] === "true";
+            const needMainObj = code || floor || heavy || ebpfRecent;
+            const needRtObj = floor || ebpfRecent;
+            const buildMain = needMainObj && (ebpfForce || ebpfObjChanged || process.env.EBPF_CACHE_HIT !== "true");
+            const buildRt = needRtObj && (ebpfForce || ebpfObjChanged || process.env.EBPF_RT_CACHE_HIT !== "true");
+            const runEbpfObject = buildMain || buildRt;
             core.setOutput("run_code", String(code));
             core.setOutput("run_docs", String(docs));
             core.setOutput("run_ebpf", String(floor));
             core.setOutput("run_ebpf_recent", String(ebpfRecent));
             core.setOutput("run_heavy", String(heavy));
+            core.setOutput("run_ebpf_object", String(runEbpfObject));
+            core.setOutput("ebpf_build_main", String(buildMain));
+            core.setOutput("ebpf_build_rt", String(buildRt));
             const lanes = ["changes"];
             if (code) lanes.push("lint", "test", "smoke", "windows-lint", "android-lint");
-            if (code || floor || heavy || ebpfRecent) lanes.push("build-ebpf");
+            if (runEbpfObject) lanes.push("build-ebpf");
             if (floor) lanes.push("ebpf");
             if (ebpfRecent) lanes.push("ebpf-recent");
             if (heavy) lanes.push("aarch64", "features-check", "features-native", "features-boundaries");
@@ -199,7 +249,8 @@ jobs:
             fs.mkdirSync("target/ci-report", { recursive: true });
             fs.writeFileSync("target/ci-report/selection.json", JSON.stringify({
               event: context.eventName, inputs, labels,
-              filters: { code: filters.code ?? null, docs: filters.docs ?? null, ebpf: filters.ebpf ?? null, parser: "false" },
+              filters: { code: filters.code ?? null, docs: filters.docs ?? null, ebpf: filters.ebpf ?? null, ebpf_object: filters["ebpf-object"] ?? null, parser: "false" },
+              ebpf_cache: { main_hit: process.env.EBPF_CACHE_HIT, rt_hit: process.env.EBPF_RT_CACHE_HIT, force: ebpfForce, build_main: buildMain, build_rt: buildRt },
               filter_outcome: process.env.FILTER_OUTCOME,
               intended_lanes: lanes, run_id: context.runId, run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
             }, null, 2) + "\n");
@@ -682,7 +733,7 @@ jobs:
   build-ebpf:
     name: Build shared eBPF objects
     needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true' || needs.changes.outputs.run_ebpf == 'true' || needs.changes.outputs.run_ebpf_recent == 'true' || needs.changes.outputs.run_heavy == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf_object == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -731,25 +782,48 @@ jobs:
         working-directory: crates/honk-ebpf
         env:
           EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
+          BUILD_MAIN: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
+          BUILD_RT: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_rt == 'true' }}
         run: |
           set -euo pipefail
-          cargo build --release -Zbuild-std=core --target bpfel-unknown-none
-          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/honk-ebpf-routing-test" \
-            cargo build --release --features routing_test \
-              -Zbuild-std=core --target bpfel-unknown-none
+          objects=()
+          if [ "$BUILD_MAIN" = "true" ]; then
+            cargo build --release -Zbuild-std=core --target bpfel-unknown-none
+            objects+=(target/bpfel-unknown-none/release/honk-ebpf)
+          fi
+          if [ "$BUILD_RT" = "true" ]; then
+            CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/honk-ebpf-routing-test" \
+              cargo build --release --features routing_test \
+                -Zbuild-std=core --target bpfel-unknown-none
+            objects+=("$GITHUB_WORKSPACE/target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf")
+          fi
           sysroot=$(rustc +"$EBPF_TOOLCHAIN" --print sysroot)
           objcopy=$(find "$sysroot" -name rust-objcopy -type f | head -n 1)
           test -n "$objcopy"
-          for object in \
-            target/bpfel-unknown-none/release/honk-ebpf \
-            "$GITHUB_WORKSPACE/target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf"
-          do
+          for object in "${objects[@]}"; do
             LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
               "$objcopy" --remove-section='.debug_*' --remove-section='.rel.debug_*' "$object"
             readelf -S "$object" | grep -q '\.BTF'
             printf '%s' "$EBPF_TOOLCHAIN" > "${object}.toolchain"
           done
+      - name: Save shared eBPF object cache
+        if: ${{ (needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.ebpf_object_key }}
+      - name: Save shared routing-test eBPF object cache
+        if: ${{ (needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_rt == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.routing_test_object_key }}
       - name: Upload shared eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-honk-ebpf
@@ -759,6 +833,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Upload shared routing-test eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_rt == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-honk-ebpf-routing-test
@@ -869,15 +944,35 @@ jobs:
           sudo install -D -m 0644 "$geo_dir/geosite.dat" /etc/dae/geosite.dat
           sudo install -D -m 0644 "$geo_dir/geoip.dat" /etc/dae/geoip.dat
       - name: Download shared eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-honk-ebpf
           path: crates/honk-ebpf/target/bpfel-unknown-none/release
+      - name: Restore cached shared eBPF object
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.ebpf_object_key }}
+          fail-on-cache-miss: true
       - name: Download shared routing-test eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_rt == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-honk-ebpf-routing-test
           path: target/honk-ebpf-routing-test/bpfel-unknown-none/release
+      - name: Restore cached routing-test eBPF object
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_rt != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.routing_test_object_key }}
+          fail-on-cache-miss: true
       - name: Verify and stamp eBPF objects
         env:
           EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
@@ -1071,15 +1166,35 @@ jobs:
           sudo install -D -m 0644 "$geo_dir/geosite.dat" /etc/dae/geosite.dat
           sudo install -D -m 0644 "$geo_dir/geoip.dat" /etc/dae/geoip.dat
       - name: Download shared eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-honk-ebpf
           path: crates/honk-ebpf/target/bpfel-unknown-none/release
+      - name: Restore cached shared eBPF object
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.ebpf_object_key }}
+          fail-on-cache-miss: true
       - name: Download shared routing-test eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_rt == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-honk-ebpf-routing-test
           path: target/honk-ebpf-routing-test/bpfel-unknown-none/release
+      - name: Restore cached routing-test eBPF object
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_rt != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.routing_test_object_key }}
+          fail-on-cache-miss: true
       - name: Verify and stamp eBPF objects
         env:
           EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
@@ -1315,10 +1430,20 @@ jobs:
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Download shared eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-honk-ebpf
           path: crates/honk-ebpf/target/bpfel-unknown-none/release
+      - name: Restore cached shared eBPF object
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.ebpf_object_key }}
+          fail-on-cache-miss: true
       - name: Verify and stamp eBPF object
         env:
           EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
@@ -1547,10 +1672,20 @@ jobs:
           echo "ANDROID_NDK_HOME=$ndk_root" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ndk_root" >> "$GITHUB_ENV"
       - name: Download shared eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-honk-ebpf
           path: crates/honk-ebpf/target/bpfel-unknown-none/release
+      - name: Restore cached shared eBPF object
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.ebpf_object_key }}
+          fail-on-cache-miss: true
       - name: Run Android clippy (-D warnings)
         run: |
           set -euo pipefail
