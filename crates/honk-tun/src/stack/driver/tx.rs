@@ -52,6 +52,16 @@ impl<D: Device> Egress for PoolEgress<'_, D> {
         }
         match build(&mut slot.buf) {
             Some(len) => {
+                if self.direct
+                    && let Some(pkt) = slot.buf.get(..len)
+                    && self
+                        .dev
+                        .try_send_parts(&[IoSlice::new(pkt)], segment)
+                        .is_ok()
+                {
+                    self.pool.release(slot);
+                    return true;
+                }
                 slot.len = len;
                 slot.segment = segment;
                 self.pool.push_filled_quiet(slot);

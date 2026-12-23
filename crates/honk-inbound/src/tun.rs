@@ -248,6 +248,70 @@ impl Drop for RouterFlowSink {
     }
 }
 
+async fn relay_tun_tcp(
+    mut stream: BoxStream,
+    upstream: Box<dyn honk_adapter::AsyncReadWrite>,
+    label: &str,
+) {
+    if stream.as_direct_io().is_some() {
+        if (*upstream).as_any().is::<honk_adapter::GuardedPlainTcp>() {
+            let guarded = upstream
+                .into_any()
+                .downcast::<honk_adapter::GuardedPlainTcp>()
+                .ok();
+            if let Some(guarded) = guarded {
+                let guard: Arc<dyn Send + Sync> = Arc::new(Mutex::new(guarded.guard));
+                let mut owned = Some(honk_tun::compat::OwnedTcp::new(guarded.stream, Some(guard)));
+                if let Some(mut attached) = stream
+                    .as_direct_io()
+                    .and_then(|io| io.attach_owned(&mut owned))
+                {
+                    let res = std::future::poll_fn(|cx| attached.poll_done(cx)).await;
+                    let (up, down) = attached.moved();
+                    if up > 0 {
+                        guarded.upload.fetch_add(up, Ordering::Relaxed);
+                    }
+                    if down > 0 {
+                        guarded.download.fetch_add(down, Ordering::Relaxed);
+                    }
+                    if let Err(err) = res {
+                        debug!(inbound = label, error = %err, "tun direct TCP passthrough ended");
+                    }
+                    return;
+                }
+                if let Some(owned) = owned {
+                    relay_bidirectional(stream, owned, label).await;
+                }
+            }
+            return;
+        }
+        match honk_outbound::proxy::try_unwrap_plain_tcp(upstream) {
+            Ok((tcp, guard)) => {
+                let arc_guard = guard.map(|g| Arc::new(Mutex::new(g)) as Arc<dyn Send + Sync>);
+                let mut owned = Some(honk_tun::compat::OwnedTcp::new(tcp, arc_guard));
+                if let Some(mut attached) = stream
+                    .as_direct_io()
+                    .and_then(|io| io.attach_owned(&mut owned))
+                {
+                    if let Err(err) = std::future::poll_fn(|cx| attached.poll_done(cx)).await {
+                        debug!(inbound = label, error = %err, "tun direct TCP passthrough ended");
+                    }
+                    return;
+                }
+                if let Some(owned) = owned {
+                    relay_bidirectional(stream, owned, label).await;
+                }
+                return;
+            }
+            Err(upstream) => {
+                relay_bidirectional(stream, upstream, label).await;
+                return;
+            }
+        }
+    }
+    relay_bidirectional(stream, upstream, label).await;
+}
+
 impl FlowSink for RouterFlowSink {
     fn tcp(&self, flow: FlowKey, stream: BoxStream) {
         let router = Arc::clone(&self.router);
@@ -262,7 +326,7 @@ impl FlowSink for RouterFlowSink {
             };
             let target = TargetAddr::Ip(flow.dst);
             match router.open_tcp(&meta, &target).await {
-                Ok(upstream) => relay_bidirectional(stream, upstream, &name).await,
+                Ok(upstream) => relay_tun_tcp(stream, upstream, &name).await,
                 Err(err) => {
                     debug!(inbound = %name, dst = %flow.dst, error = %err, "tun TCP dial failed");
                 }

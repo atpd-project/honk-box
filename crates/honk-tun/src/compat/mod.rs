@@ -19,7 +19,7 @@ pub mod task;
 #[cfg(target_os = "macos")]
 pub mod utun;
 
-pub use honk_netstack::compat::{SocketObserver, sync};
+pub use honk_netstack::compat::{Attached, DirectIo, OwnedTcp, SocketObserver, sync};
 pub use process::run_quiet;
 pub use sparse::SparseBuf;
 pub use task::Tasks;
@@ -37,7 +37,21 @@ pub mod packet {
 pub trait AsyncReadWrite: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin + ?Sized> AsyncReadWrite for T {}
 
-pub type BoxStream = Box<dyn AsyncReadWrite>;
+/// TCP stream accepted from the TUN stack, optionally supporting driver-inlined
+/// zero-copy passthrough via [`DirectIo`].
+pub trait TunStream: AsyncRead + AsyncWrite + Send + Unpin {
+    fn as_direct_io(&mut self) -> Option<&mut dyn DirectIo> {
+        None
+    }
+}
+
+impl TunStream for honk_netstack::NetStream {
+    fn as_direct_io(&mut self) -> Option<&mut dyn DirectIo> {
+        Some(self)
+    }
+}
+
+pub type BoxStream = Box<dyn TunStream>;
 
 pub type SendFuture<'a> = Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'a>>;
 
