@@ -96,17 +96,17 @@ fn deserialize_update_interval<'de, D: serde::Deserializer<'de>>(
         }
 
         fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
-            Ok(parse_duration_secs(v))
+            parse_duration_secs(v).map_err(E::custom)
         }
     }
 
     deserializer.deserialize_any(UpdateIntervalVisitor)
 }
 
-fn parse_duration_secs(raw: &str) -> u64 {
+fn parse_duration_secs(raw: &str) -> Result<u64, String> {
     let s = raw.trim();
     if s.is_empty() {
-        return default_update_interval();
+        return Ok(default_update_interval());
     }
     let mut total = 0u64;
     let mut num = 0u64;
@@ -118,14 +118,14 @@ fn parse_duration_secs(raw: &str) -> u64 {
             continue;
         }
         if !has_digits {
-            return default_update_interval();
+            return Err(format!("invalid update_interval duration '{raw}'"));
         }
         let mult = match b {
             b'd' | b'D' => 86_400,
             b'h' | b'H' => 3_600,
             b'm' | b'M' => 60,
             b's' | b'S' => 1,
-            _ => return default_update_interval(),
+            _ => return Err(format!("invalid update_interval duration '{raw}'")),
         };
         total = total.saturating_add(num.saturating_mul(mult));
         num = 0;
@@ -134,11 +134,7 @@ fn parse_duration_secs(raw: &str) -> u64 {
     if has_digits {
         total = total.saturating_add(num);
     }
-    if total == 0 {
-        default_update_interval()
-    } else {
-        total
-    }
+    Ok(total)
 }
 
 impl Default for Subscription {

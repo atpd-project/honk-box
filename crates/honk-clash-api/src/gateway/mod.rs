@@ -401,7 +401,7 @@ async fn auth_middleware(
             .filter(|t| !t.is_empty())
     {
         let decoded = percent_encoding::percent_decode_str(token).decode_utf8_lossy();
-        if decoded.as_ref() == s.secret.as_str() {
+        if constant_time_eq(decoded.as_bytes(), s.secret.as_bytes()) {
             return next.run(req).await;
         }
         return unauthorized();
@@ -411,13 +411,24 @@ async fn auth_middleware(
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .map(|h| h == format!("Bearer {}", s.secret))
-        .unwrap_or(false);
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .is_some_and(|token| constant_time_eq(token.as_bytes(), s.secret.as_bytes()));
     if ok {
         next.run(req).await
     } else {
         unauthorized()
     }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 fn unauthorized() -> Response {
