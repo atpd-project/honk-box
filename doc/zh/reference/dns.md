@@ -73,7 +73,7 @@ JSON 配置顶层的 `dns` 对象配置 DNS：命名服务器（`dns.servers[]`�
 
 SIGHUP reload 会把 `bind` 的主机、端口或传输集合变化当作需重启项并拒绝；见 [`bind`](#独立-listenerbind)。
 
-用户态路由器（Windows、`tun` 与服务端入站）通过这些服务器解析域名。没有 `dns` 设置时，默认服务器失败后会回退到操作系统解析器。一旦配置了 `dns`，查询失败、结果为空或被拒绝都会使该连接失败。如需使用操作系统解析器，请配置 `"type": "local"` 服务器；`as_is` 也会使用它，因为域名查询没有原始 DNS 目的地址。`servers` 只含 `hosts` 或 `rcode` 条目时，规则仍然生效，其他域名交给操作系统解析；这些条目本身不会被使用。`tailscale` 服务器以及指向 endpoint 的 `detour` 在此不可用：honk 启动时记录警告，相应查询失败。
+用户态路由器（Windows、`tun` 与服务端入站）通过这些服务器解析域名。没有 `dns` 设置时，默认服务器失败后会回退到操作系统解析器。一旦配置了 `dns`，查询失败、结果为空或被拒绝都会使该连接失败。如需使用操作系统解析器，请配置 `"type": "local"` 服务器；`as_is` 也会使用它，因为域名查询没有原始 DNS 目的地址。`servers` 只含 `hosts` 或 `rcode` 条目时，规则仍然生效，其他域名交给操作系统解析；这些条目本身不会被使用。`tailscale` 服务器以及指向 endpoint 的 `detour` 在此不可用：honk 启动时记录警告，相应查询失败。honk 未实现 `tun` 入站的 `dns_hijack` 设置：记录警告并忽略它。
 
 ## 独立 listener（`bind`）
 

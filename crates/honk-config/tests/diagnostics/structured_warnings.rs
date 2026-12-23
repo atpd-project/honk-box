@@ -130,7 +130,10 @@ fn ignored_sing_box_settings_warn_instead_of_dropping_silently() {
         "inbounds": [
             { "type": "ebpf", "tag": "ebpf-in",
               "local": { "enabled": true, "cgroup_path": "/sys/fs/cgroup" },
-              "shared": { "enabled": false } }
+              "shared": { "enabled": false } },
+            { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"],
+              "dns_hijack": ["192.0.2.53:53"] },
+            { "type": "tun", "tag": "tun-2", "address": ["172.19.1.1/30"] }
         ],
         "services": [{ "type": "some-future-service", "tag": "svc" }],
         "route": {
@@ -160,6 +163,10 @@ fn ignored_sing_box_settings_warn_instead_of_dropping_silently() {
     );
     assert_eq!(by_code("unknown-config-field").len(), 1);
     assert_eq!(by_code("ignored-ebpf-inbound-field"), ["inbounds[1].local"]);
+    assert_eq!(
+        by_code("ignored-tun-inbound-field"),
+        ["inbounds[2].dns_hijack"]
+    );
     assert_eq!(by_code("unknown-service-type"), ["services[1]"]);
     assert_eq!(
         by_code("ignored-action-only-rule"),
@@ -170,6 +177,7 @@ fn ignored_sing_box_settings_warn_instead_of_dropping_silently() {
     let rendered = format!("{diagnostics:?}");
     assert!(!rendered.contains("totally_unknown_key"));
     assert!(!rendered.contains("time.apple.com"));
+    assert!(!rendered.contains("192.0.2.53"));
     assert!(!rendered.contains("some-future-service"));
 }
 
