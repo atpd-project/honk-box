@@ -671,7 +671,7 @@ impl InboundRouter for UserspaceRouter {
                     let stream = match effective_target {
                         TargetAddr::Ip(addr) => tokio::time::timeout(
                             state.connect_timeout,
-                            tokio::net::TcpStream::connect(*addr),
+                            honk_transport::util::connect_direct(*addr),
                         )
                         .await
                         .map_err(|_| {
@@ -686,7 +686,7 @@ impl InboundRouter for UserspaceRouter {
                             })?;
                             tokio::time::timeout(
                                 state.connect_timeout,
-                                tokio::net::TcpStream::connect(addr),
+                                honk_transport::util::connect_direct(addr),
                             )
                             .await
                             .map_err(|_| {
@@ -853,6 +853,7 @@ impl InboundRouter for UserspaceRouter {
                     SocketAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
                 };
                 let sock = UdpSocket::bind(bind_addr).await?;
+                honk_transport::util::mark_direct_udp(&sock)?;
                 sock.connect(resolved).await?;
                 return Ok(Arc::new(UdpSocketTransport::new(Arc::new(sock), resolved)));
             }

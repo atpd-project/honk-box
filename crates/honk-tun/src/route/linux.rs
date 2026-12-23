@@ -129,6 +129,9 @@ impl Cursor {
 
     fn push_filters(&mut self, options: &TunOptions, end: u32) {
         let before = self.rules.len();
+        if let Some(mark) = options.exclude_mark {
+            self.both(RuleAction::Goto(end), |r| r.mark = Some(mark));
+        }
         for uid in excluded_uids(&options.include_uid, &options.exclude_uid) {
             self.both(RuleAction::Goto(end), |r| {
                 r.uid_range = Some((uid.start, uid.end))
@@ -388,6 +391,9 @@ mod netlink {
         }
         if let Some((start, end)) = rule.sport {
             attributes.push(RuleAttribute::SourcePortRange(RulePortRange { start, end }));
+        }
+        if let Some(mark) = rule.mark {
+            attributes.push(RuleAttribute::FwMark(mark));
         }
         if let Some((start, end)) = rule.uid_range {
             attributes.push(RuleAttribute::UidRange(RuleUidRange { start, end }));
@@ -1048,6 +1054,27 @@ mod tests {
     }
 
     #[test]
+    fn marked_sockets_skip_the_tunnel_before_any_other_rule() {
+        let mut o = options();
+        o.exclude_mark = Some(0x100);
+        o.include_interface = vec!["wlan0".into()];
+        let rules = rules(&o);
+        for family in [Family::V4, Family::V6] {
+            let first = of(&rules, family)[0];
+            assert_eq!(first.mark, Some(0x100));
+            assert_eq!(first.action, RuleAction::Goto(9010));
+            assert_eq!(first.priority, RulePriority::Fixed(9000));
+        }
+        // Teardown sweeps only 9000..=9010.
+        assert!(
+            rules
+                .iter()
+                .all(|rule| matches!(rule.priority, RulePriority::Fixed(9000..=9010)))
+        );
+        assert_eq!(rules.iter().filter(|rule| rule.mark.is_some()).count(), 2);
+    }
+
+    #[test]
     fn include_interface_sends_only_those_into_the_tunnel() {
         let mut o = options();
         o.inet6_address.clear();
@@ -1108,6 +1135,7 @@ mod tests {
         rule.invert = true;
         rule.iif = Some("lo".into());
         rule.dport = Some((53, 53));
+        rule.mark = Some(0x100);
         let message = super::netlink::rule_selector(&rule);
         assert!(
             message
@@ -1116,6 +1144,7 @@ mod tests {
                 .contains(rtnetlink::packet_route::rule::RuleFlags::Invert)
         );
         assert!(message.attributes.contains(&RuleAttribute::Table(2022)));
+        assert!(message.attributes.contains(&RuleAttribute::FwMark(0x100)));
         assert!(
             message
                 .attributes

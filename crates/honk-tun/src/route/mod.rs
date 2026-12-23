@@ -73,6 +73,7 @@ pub struct RuleSpec {
     pub uid_range: Option<(u32, u32)>,
     pub sport: Option<(u16, u16)>,
     pub dport: Option<(u16, u16)>,
+    pub mark: Option<u32>,
     pub suppress_prefixlen: Option<u32>,
 }
 
@@ -90,6 +91,7 @@ impl RuleSpec {
             uid_range: None,
             sport: None,
             dport: None,
+            mark: None,
             suppress_prefixlen: None,
         }
     }

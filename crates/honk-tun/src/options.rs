@@ -155,6 +155,8 @@ pub struct TunOptions {
     pub exclude_uid: Vec<IdRange>,
     pub exclude_src_port: Vec<IdRange>,
     pub exclude_dst_port: Vec<IdRange>,
+    /// Linux only: packets with this fwmark, honk's own, skip the TUN's rules.
+    pub exclude_mark: Option<u32>,
     pub dns_hijack: Vec<String>,
     pub udp_timeout: Duration,
     pub disable_icmp_forwarding: bool,
@@ -188,6 +190,7 @@ impl Default for TunOptions {
             exclude_uid: Vec::new(),
             exclude_src_port: Vec::new(),
             exclude_dst_port: Vec::new(),
+            exclude_mark: None,
             dns_hijack: Vec::new(),
             udp_timeout: UDP_TIMEOUT,
             disable_icmp_forwarding: false,

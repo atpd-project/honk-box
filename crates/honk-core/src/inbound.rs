@@ -186,7 +186,7 @@ impl InboundRouter for CoreInboundRouter {
                     let stream = match effective_target {
                         TargetAddr::Ip(addr) => tokio::time::timeout(
                             connect_timeout,
-                            tokio::net::TcpStream::connect(*addr),
+                            honk_transport::util::connect_direct(*addr),
                         )
                         .await
                         .map_err(|_| {
@@ -194,7 +194,7 @@ impl InboundRouter for CoreInboundRouter {
                         })??,
                         TargetAddr::Domain(domain, p) => tokio::time::timeout(
                             connect_timeout,
-                            tokio::net::TcpStream::connect((domain.as_str(), *p)),
+                            honk_transport::util::connect_direct((domain.as_str(), *p)),
                         )
                         .await
                         .map_err(|_| {
@@ -320,6 +320,7 @@ impl InboundRouter for CoreInboundRouter {
                     IpAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
                 };
                 let sock = Arc::new(UdpSocket::bind(bind_addr).await?);
+                honk_transport::util::mark_direct_udp(&sock)?;
                 Ok(Arc::new(UdpSocketTransport::new(sock, resolved_addr)))
             }
             Route::Proxy { proxy, .. } => {

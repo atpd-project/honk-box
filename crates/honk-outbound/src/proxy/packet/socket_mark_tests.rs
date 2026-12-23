@@ -69,10 +69,29 @@ fn socket_marks_preserve_global_and_direct_flow_isolation() {
                 for ip in ["127.0.0.1", "::1"] {
                     exercise_marks(ip.parse().unwrap(), mark).await;
                 }
+                for expected in [0, mark] {
+                    assert_eq!(direct_marks().await, [expected; 2]);
+                    honk_transport::util::mark_direct_sockets();
+                }
             })
             .await
             .expect("marked loopback traffic must complete");
         });
+}
+
+/// The marks of a direct TCP and a direct UDP socket.
+async fn direct_marks() -> [u32; 2] {
+    use honk_transport::util::{connect_direct, mark_direct_udp};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tcp = connect_direct(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    mark_direct_udp(&udp).unwrap();
+    [
+        socket2::SockRef::from(&tcp).mark().unwrap(),
+        socket2::SockRef::from(&udp).mark().unwrap(),
+    ]
 }
 
 async fn exercise_marks(ip: std::net::IpAddr, global: u32) {
