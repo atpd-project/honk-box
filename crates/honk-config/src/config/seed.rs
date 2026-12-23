@@ -659,7 +659,7 @@ pub(super) fn is_group_type(kind: &str) -> bool {
 
 enum RawOutboundItem {
     Node(Box<Node>),
-    Group(Box<Group>, Vec<String>),
+    Group(Box<Group>, Vec<String>, usize),
 }
 
 struct OutboundsSeed<'a> {
@@ -751,7 +751,7 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
                         "outbound group 'outbounds' must not be empty; add outbound tags, 'providers', or 'filter': '.*'",
                     ));
                 }
-                raw_items.push(RawOutboundItem::Group(Box::new(group), raw_outbounds));
+                raw_items.push(RawOutboundItem::Group(Box::new(group), raw_outbounds, idx));
             } else {
                 let node = RawNodeSeed {
                     diagnostics: self.diagnostics,
@@ -767,7 +767,7 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
         let group_tags: HashSet<String> = raw_items
             .iter()
             .filter_map(|item| match item {
-                RawOutboundItem::Group(g, _) => Some(g.name.clone()),
+                RawOutboundItem::Group(g, _, _) => Some(g.name.clone()),
                 RawOutboundItem::Node(_) => None,
             })
             .collect();
@@ -775,13 +775,33 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
             .into_iter()
             .map(|item| match item {
                 RawOutboundItem::Node(node) => OutboundItem::Node(node),
-                RawOutboundItem::Group(mut group, raw_outbounds) => {
+                RawOutboundItem::Group(mut group, raw_outbounds, item_idx) => {
                     for member in raw_outbounds {
                         if group_tags.contains(&member) {
-                            if !group.groups.contains(&member) {
+                            if group.groups.contains(&member) {
+                                self.diagnostics.push(DetailedDiagnostic::warning(
+                                    "duplicate-group-member",
+                                    self.source.clone(),
+                                    SettingPath::new("outbounds")
+                                        .index(item_idx)
+                                        .field("outbounds"),
+                                    crate::diagnostic::SafeValue::Redacted,
+                                    "duplicate outbound tag in group 'outbounds' is ignored",
+                                ));
+                            } else {
                                 group.groups.push(member);
                             }
-                        } else if !group.outbounds.contains(&member) {
+                        } else if group.outbounds.contains(&member) {
+                            self.diagnostics.push(DetailedDiagnostic::warning(
+                                "duplicate-group-member",
+                                self.source.clone(),
+                                SettingPath::new("outbounds")
+                                    .index(item_idx)
+                                    .field("outbounds"),
+                                crate::diagnostic::SafeValue::Redacted,
+                                "duplicate outbound tag in group 'outbounds' is ignored",
+                            ));
+                        } else {
                             group.outbounds.push(member);
                         }
                     }

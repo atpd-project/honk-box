@@ -345,3 +345,35 @@ fn provider_update_interval_parses_zero_as_manual_and_rejects_invalid_strings() 
         "invalid update_interval string must fail instead of silently defaulting to 24h"
     );
 }
+
+#[test]
+fn duplicate_group_member_emits_warning_and_deduplicates() {
+    use honk_config::{config::ConfigSeed, diagnostic::DiagnosticSources};
+    use serde::de::DeserializeSeed;
+
+    let json = r#"{
+        "outbounds": [
+            { "type": "direct", "tag": "direct" },
+            {
+                "tag": "auto",
+                "type": "selector",
+                "outbounds": ["direct", "direct"]
+            }
+        ]
+    }"#;
+    let mut diagnostics = Vec::new();
+    let config = ConfigSeed {
+        diagnostics: &mut diagnostics,
+        source: DiagnosticSources::new(None).root(),
+    }
+    .deserialize(&mut serde_json::Deserializer::from_str(json))
+    .expect("duplicate member warns rather than hard-failing");
+    let group = config.groups().find(|g| g.name == "auto").unwrap();
+    assert_eq!(group.outbounds, vec!["direct"]);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.code == "duplicate-group-member"),
+        "expected duplicate-group-member warning, got: {diagnostics:?}"
+    );
+}
