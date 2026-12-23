@@ -856,6 +856,7 @@ pub(super) async fn udp_listener_loop(
     };
     // A persistent receive error repeats every iteration; warn once per episode.
     let mut receive_failing = false;
+    let mut receive_backoff = Duration::ZERO;
     let mut dns_reply_socket = LocalDnsReplySocket::default();
     loop {
         if let Err(error) = recv_batch_from_with_orig_dst(&socket, local_addr, &mut batch).await {
@@ -865,8 +866,15 @@ pub(super) async fn udp_listener_loop(
                 %error,
                 "UDP receive failed"
             );
+            receive_backoff = if receive_backoff.is_zero() {
+                Duration::from_millis(5)
+            } else {
+                (receive_backoff * 2).min(Duration::from_secs(1))
+            };
+            tokio::time::sleep(receive_backoff).await;
             continue;
         }
+        receive_backoff = Duration::ZERO;
         if std::mem::replace(&mut receive_failing, false) {
             info!(family, "UDP receive recovered");
         }

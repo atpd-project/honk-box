@@ -683,8 +683,15 @@ impl ControlPlane {
             return Ok(ReloadOutcome::Rejected);
         }
         #[cfg(feature = "ebpf")]
-        if let Some(pending) = self.pending_udp_verdicts.as_ref() {
-            pending.wait_empty().await;
+        if let Some(pending) = self.pending_udp_verdicts.as_ref()
+            && tokio::time::timeout(PENDING_UDP_VERDICT_DRAIN_TIMEOUT, pending.wait_empty())
+                .await
+                .is_err()
+        {
+            warn!("pending UDP verdicts did not drain before reload commit");
+            self.restore_datapath_flags_after_rejected_reload(&datapath_flags, drain)
+                .await;
+            return Ok(ReloadOutcome::Rejected);
         }
         if !self.udp_pool.wait_for_retirements().await {
             warn!("UDP endpoint retirements did not drain before reload commit");
@@ -1058,8 +1065,12 @@ impl ControlPlane {
             warn!("UDP initializers did not drain during admission teardown");
         }
         #[cfg(feature = "ebpf")]
-        if let Some(pending) = self.pending_udp_verdicts.as_ref() {
-            pending.wait_empty().await;
+        if let Some(pending) = self.pending_udp_verdicts.as_ref()
+            && tokio::time::timeout(PENDING_UDP_VERDICT_DRAIN_TIMEOUT, pending.wait_empty())
+                .await
+                .is_err()
+        {
+            warn!("pending UDP verdicts did not drain during admission teardown");
         }
         if !self.udp_pool.wait_for_retirements().await {
             warn!("UDP endpoint retirements did not drain during admission teardown");
@@ -1077,6 +1088,9 @@ impl ControlPlane {
         }
     }
 }
+
+#[cfg(feature = "ebpf")]
+const PENDING_UDP_VERDICT_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg(test)]
 mod tests;

@@ -896,6 +896,7 @@ impl ControlPlane {
             }
             // A persistent accept error repeats every iteration; warn once per episode.
             let mut accept_failing = false;
+            let mut accept_backoff = Duration::ZERO;
             while fatal.is_none() && !self.shutdown_requested.load(Ordering::Acquire) {
                 match active.next(self, &mut commands).await {
                     EpochEvent::Command(command) => {
@@ -921,6 +922,7 @@ impl ControlPlane {
                     }
                     EpochEvent::Reaped => {}
                     EpochEvent::Accepted(Ok((stream, address, family, permit))) => {
+                        accept_backoff = Duration::ZERO;
                         if std::mem::replace(&mut accept_failing, false) {
                             info!(message = "TPROXY TCP accept recovered");
                         }
@@ -946,9 +948,17 @@ impl ControlPlane {
                             %error,
                             "TPROXY TCP accept failed"
                         );
-                        if error.raw_os_error() == Some(libc::EMFILE) {
-                            tokio::time::sleep(Duration::from_millis(100)).await;
-                        }
+                        accept_backoff = if accept_backoff.is_zero() {
+                            Duration::from_millis(5)
+                        } else {
+                            (accept_backoff * 2).min(Duration::from_secs(1))
+                        };
+                        let delay = if error.raw_os_error() == Some(libc::EMFILE) {
+                            accept_backoff.max(Duration::from_millis(100))
+                        } else {
+                            accept_backoff
+                        };
+                        tokio::time::sleep(delay).await;
                     }
                 }
             }

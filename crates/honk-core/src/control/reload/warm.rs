@@ -5,15 +5,30 @@ pub(in crate::control) struct WarmTask {
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
+const WARM_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+
 impl WarmTask {
     async fn stop_and_join(&mut self) -> bool {
+        self.stop_and_join_within(WARM_STOP_TIMEOUT).await
+    }
+
+    async fn stop_and_join_within(&mut self, timeout: Duration) -> bool {
         self.stop.send_replace(true);
-        let Some(task) = self.task.as_mut() else {
+        let Some(mut task) = self.task.take() else {
             return true;
         };
-        let joined = task.await;
-        self.task.take();
-        joined.is_ok()
+        match tokio::time::timeout(timeout, &mut task).await {
+            Ok(joined) => joined.is_ok(),
+            Err(_) => {
+                warn!(
+                    timeout_ms = timeout.as_millis() as u64,
+                    "warm coordinator did not exit before timeout; aborting"
+                );
+                task.abort();
+                let _ = task.await;
+                false
+            }
+        }
     }
 }
 
@@ -707,5 +722,38 @@ impl ControlPlane {
             stop,
             task: Some(handle),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn warm_task_stop_and_join_aborts_hung_task_on_timeout() {
+        let (stop, mut rx) = tokio::sync::watch::channel(false);
+        let cooperative = tokio::spawn(async move {
+            let _ = rx.changed().await;
+        });
+        let mut ok_task = WarmTask {
+            stop,
+            task: Some(cooperative),
+        };
+        assert!(ok_task.stop_and_join_within(Duration::from_secs(1)).await);
+
+        let (stop, _rx) = tokio::sync::watch::channel(false);
+        let hung = tokio::spawn(async move {
+            std::future::pending::<()>().await;
+        });
+        let mut hung_task = WarmTask {
+            stop,
+            task: Some(hung),
+        };
+        assert!(
+            !hung_task
+                .stop_and_join_within(Duration::from_millis(20))
+                .await
+        );
+        assert!(hung_task.task.is_none());
     }
 }
