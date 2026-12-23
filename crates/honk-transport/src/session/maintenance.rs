@@ -194,7 +194,10 @@ impl<S: ManagedSession + 'static> SessionPool<S> {
                         None => *idle_since.entry(ptr).or_insert(now),
                     };
                     if now.duration_since(since) >= idle_timeout && remaining_active > min_idle {
-                        to_close.push(Arc::clone(s));
+                        s.begin_drain();
+                        if s.active_streams() == 0 {
+                            to_close.push(Arc::clone(s));
+                        }
                         remaining_active -= 1;
                     }
                 }

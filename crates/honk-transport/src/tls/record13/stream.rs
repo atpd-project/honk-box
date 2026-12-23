@@ -39,6 +39,7 @@ pub struct Tls13RecordStream<S> {
     pub(super) plain_off: usize,
     pub(super) plain_end: usize,
     pub(super) eof: bool,
+    pub(super) pending_rx_err: Option<io::Error>,
     pub(super) close_notify_queued: bool,
     one_record_per_read: bool,
     pub(super) direct_rx: bool,
@@ -87,6 +88,7 @@ impl<S> Tls13RecordStream<S> {
             plain_off: 0,
             plain_end: 0,
             eof: false,
+            pending_rx_err: None,
             close_notify_queued: false,
             one_record_per_read: false,
             direct_rx: false,
@@ -549,6 +551,11 @@ impl<S> Tls13RecordStream<S> {
                             self.eof = true;
                             return Ok(true);
                         }
+                        if plain_len >= 2 && plain[0] == 1 {
+                            // RFC 8446 §6: non-close_notify warning alerts
+                            // (e.g., user_canceled) are non-fatal.
+                            continue;
+                        }
                         let desc = if plain_len >= 2 { plain[1] } else { 0 };
                         return Err(io::Error::new(
                             io::ErrorKind::ConnectionReset,
@@ -612,6 +619,10 @@ impl<S> Tls13RecordStream<S> {
                     if plain_end - body_start >= 2 && self.recv_buf[body_start + 1] == 0 {
                         self.eof = true;
                         return Ok(true);
+                    }
+                    if plain_end - body_start >= 2 && self.recv_buf[body_start] == 1 {
+                        // RFC 8446 §6: non-close_notify warning alerts are non-fatal.
+                        continue;
                     }
                     let desc = if plain_end - body_start >= 2 {
                         self.recv_buf[body_start + 1]

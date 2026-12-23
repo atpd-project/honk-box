@@ -796,7 +796,12 @@ pub async fn client_config(
         // Match concord's peer-bounded send / quic-go: let the peer's flow-control
         // credit bound in-flight bytes instead of a fixed local send_window cap.
         .send_window(u64::MAX)
-        .max_concurrent_uni_streams(VarInt::from_u32(4096));
+        // Pin QUIC transport defaults explicitly instead of inheriting quinn's
+        // 100 bidi stream cap / implicit idle timeout / datagram buffer.
+        .max_concurrent_bidi_streams(VarInt::from_u32(4096))
+        .max_concurrent_uni_streams(VarInt::from_u32(4096))
+        .max_idle_timeout(Some(Duration::from_secs(30).try_into()?))
+        .datagram_receive_buffer_size(Some(2 * 1024 * 1024));
     if let Some(w) = options.stream_receive_window {
         transport.stream_receive_window(VarInt::from_u64(w)?);
     }

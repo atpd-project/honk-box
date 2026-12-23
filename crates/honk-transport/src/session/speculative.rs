@@ -51,13 +51,22 @@ impl<S: ManagedSession + 'static> SessionPool<S> {
                     Step::Closed
                 } else {
                     pool.sessions.retain(|session| !session.is_closed());
-                    if let Some((session, permit)) = pool.sessions.iter().find_map(|session| {
-                        if session.state() != SessionState::Active {
-                            return None;
-                        }
-                        let session = Arc::clone(session);
-                        self.try_reserve(&session).map(|permit| (session, permit))
-                    }) {
+                    let mut eligible: Vec<_> = pool
+                        .sessions
+                        .iter()
+                        .filter(|session| {
+                            session.state() == SessionState::Active
+                                && session.active_streams() < self.config.max_streams_per_session
+                                && session.has_capacity()
+                        })
+                        .map(|session| (session.active_streams(), Arc::clone(session)))
+                        .collect();
+                    eligible.sort_by_key(|(streams, _)| *streams);
+                    if let Some((session, permit)) =
+                        eligible.into_iter().find_map(|(_, session)| {
+                            self.try_reserve(&session).map(|permit| (session, permit))
+                        })
+                    {
                         Step::Shared(session, permit)
                     } else if let Some((_, done)) = &pool.dial_done {
                         // A normal offer already owns capacity for this dial;
@@ -186,16 +195,23 @@ impl<S: ManagedSession + 'static> DetachedSessionReservation<S> {
             let session = pool.provisional.remove(&self.slot_id).flatten();
             if self.pool.state() == PoolState::Running {
                 if let Some(session) = session {
-                    pool.sessions.retain(|existing| !existing.is_closed());
-                    let committed = Arc::clone(&session);
-                    let mut active = pool
-                        .sessions
-                        .iter()
-                        .filter(|s| s.state() == SessionState::Active)
-                        .count();
-                    active += usize::from(pool.dial_done.is_some());
-                    self.publish(&mut pool, session, &mut active);
-                    Ok(committed)
+                    if !matches!(
+                        session.state(),
+                        SessionState::Active | SessionState::Draining
+                    ) {
+                        Err(Some(session))
+                    } else {
+                        pool.sessions.retain(|existing| !existing.is_closed());
+                        let committed = Arc::clone(&session);
+                        let mut active = pool
+                            .sessions
+                            .iter()
+                            .filter(|s| s.state() == SessionState::Active)
+                            .count();
+                        active += usize::from(pool.dial_done.is_some());
+                        self.publish(&mut pool, session, &mut active);
+                        Ok(committed)
+                    }
                 } else {
                     Err(None)
                 }

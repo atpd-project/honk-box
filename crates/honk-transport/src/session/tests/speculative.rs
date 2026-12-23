@@ -535,3 +535,52 @@ async fn detached_winners_at_capacity_publish_drain_only_without_disturbing_incu
         assert_eq!(pool.reap_unretained_idle(), 4);
     }
 }
+
+#[tokio::test]
+async fn speculative_checkout_respects_soft_stream_limit_and_balances_load() {
+    let pool = Arc::new(SessionPool::new(SessionPoolConfig {
+        max_sessions: 2,
+        max_streams_per_session: 1,
+        ..Default::default()
+    }));
+    // Hard capacity 4, soft limit 1: once s1 holds 1 stream, speculative
+    // checkout must prefer the idle s2 instead of piling onto s1.
+    let s1 = ReservedTestSession::new(4);
+    let s2 = ReservedTestSession::new(4);
+    pool.insert(&s1);
+    pool.insert(&s2);
+
+    let _p1 = pool.try_reserve(&s1).unwrap();
+    let SpeculativeCheckout::Shared {
+        session: picked,
+        permit: _p2,
+    } = pool.checkout_speculative().await.unwrap()
+    else {
+        panic!("idle s2 should be selected");
+    };
+    assert!(
+        Arc::ptr_eq(&picked, &s2),
+        "speculative checkout must respect max_streams_per_session and load balance"
+    );
+}
+
+#[tokio::test]
+async fn detached_commit_rejects_closed_session() {
+    let pool = Arc::new(SessionPool::new(SessionPoolConfig {
+        max_sessions: 1,
+        ..Default::default()
+    }));
+    let SpeculativeCheckout::Detached(mut reservation) = pool.checkout_speculative().await.unwrap()
+    else {
+        panic!("expected detached reservation");
+    };
+    let session = ReservedTestSession::new(1);
+    let _permit = reservation.attach(&session).unwrap();
+    session.close();
+
+    assert!(
+        reservation.commit().is_err(),
+        "commit must reject already-closed sessions instead of publishing them"
+    );
+    assert_eq!(pool.live_session_count(), 0);
+}
