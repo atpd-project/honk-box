@@ -289,6 +289,10 @@ mod compiler {
                         ip_cidr_accept_empty: *ip_cidr_accept_empty,
                     })
                 }
+                DnsCond::NotAll { conditions } => {
+                    let inner = compile_conditions(conditions, modes, shared, allow_sip)?;
+                    Ok(CompiledCond::NotAll(inner))
+                }
             })
             .collect()
     }
@@ -420,6 +424,7 @@ mod matcher {
             sets: Vec<Arc<honk_router::srs::SrsRuleSet>>,
             ip_cidr_accept_empty: bool,
         },
+        NotAll(Vec<CompiledCond>),
     }
 
     pub(super) struct Evaluation<'a> {
@@ -556,6 +561,10 @@ mod matcher {
                         })
                     };
                     (matched, *not)
+                }
+                CompiledCond::NotAll(inner) => {
+                    let all_matched = eval_conditions(inner, value);
+                    (all_matched, true)
                 }
             };
             let result = matched != negated;

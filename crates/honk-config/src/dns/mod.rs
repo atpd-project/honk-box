@@ -309,8 +309,9 @@ pub enum DnsStrategy {
     /// IPv6 only
     #[serde(alias = "ipv6only")]
     Ipv6Only,
-    /// Both IPv4 and IPv6
+    /// Both IPv4 and IPv6 (sing-box `as_is` alias)
     #[default]
+    #[serde(alias = "as_is", alias = "asis")]
     Both,
 }
 

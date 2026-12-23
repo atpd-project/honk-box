@@ -247,6 +247,33 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                         source: &self.source,
                     })?;
                     dns.normalize();
+                    if dns.reverse_mapping {
+                        self.diagnostics.push(DetailedDiagnostic::warning(
+                            "ignored-dns-field",
+                            self.source.clone(),
+                            SettingPath::new("dns").field("reverse_mapping"),
+                            crate::diagnostic::SafeValue::Redacted,
+                            "dns.reverse_mapping is not implemented by honk-box yet; this key is ignored",
+                        ));
+                    }
+                    if dns.disable_expire {
+                        self.diagnostics.push(DetailedDiagnostic::warning(
+                            "ignored-dns-field",
+                            self.source.clone(),
+                            SettingPath::new("dns").field("disable_expire"),
+                            crate::diagnostic::SafeValue::Redacted,
+                            "dns.disable_expire is not implemented by honk-box yet; this key is ignored",
+                        ));
+                    }
+                    if dns.timeout.is_some() {
+                        self.diagnostics.push(DetailedDiagnostic::warning(
+                            "ignored-dns-field",
+                            self.source.clone(),
+                            SettingPath::new("dns").field("timeout"),
+                            crate::diagnostic::SafeValue::Redacted,
+                            "dns.timeout is not implemented by honk-box yet; queries use the built-in 5s timeout",
+                        ));
+                    }
                     config.dns = dns;
                 }
                 Field::Services => {
