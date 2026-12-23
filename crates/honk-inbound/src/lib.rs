@@ -58,10 +58,9 @@ use honk_adapter::normalize_ip;
 pub use honk_adapter::{InboundMeta, InboundRouter, TargetAddr};
 use honk_config::inbound::InboundConfig;
 use parking_lot::Mutex;
-#[cfg(feature = "server_inbounds")]
-pub(crate) use relay::copy_one_way_adaptive;
 pub use relay::relay_bidirectional;
-pub(crate) use relay::{HeadBuf, relay_bidirectional_with_reply_prefix};
+#[cfg(feature = "server_inbounds")]
+pub(crate) use relay::{HeadBuf, copy_one_way_adaptive, relay_bidirectional_with_reply_prefix};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
