@@ -40,7 +40,7 @@ pub struct Tls13RecordStream<S> {
     pub(super) plain_end: usize,
     pub(super) eof: bool,
     pub(super) close_notify_queued: bool,
-    one_record_per_read: bool,
+    pub(super) one_record_per_read: bool,
     pub(super) direct_rx: bool,
     pub(super) direct_tx: bool,
     pub(super) tx_pipeline: Option<TxPipeline>,
@@ -117,6 +117,10 @@ impl<S> Tls13RecordStream<S> {
 
     pub fn can_direct_inner(&self) -> bool {
         self.tx_pipeline.is_none() && !self.close_notify_queued && !self.eof
+    }
+
+    pub fn has_buffered_input(&self) -> bool {
+        self.plain_off < self.plain_end || self.rx_off < self.rx_len
     }
 
     pub fn set_one_record_per_read(&mut self, enabled: bool) {

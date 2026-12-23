@@ -50,6 +50,10 @@ pub(super) trait DirectIo {
     /// Keeps the outer codec from emitting anything once the uplink is Direct.
     fn seal_outer_write(&mut self) {}
 
+    /// Notifies the outer codec when Vision finishes padding without switching to Direct,
+    /// allowing bulk record batching and TX pipelining on the outer TLS stream.
+    fn on_outer_mode(&mut self) {}
+
     /// Bytes buffered above the raw socket: decoded plaintext or read-ahead.
     fn has_buffered_input(&self) -> bool {
         false
@@ -71,7 +75,50 @@ impl DirectIo for ObservedTcp {
 }
 
 impl<S: Send, T: Send> DirectIo for crate::proxy::RuntimeOwnedIo<S, T> {}
-impl DirectIo for honk_transport::tls::FastTlsStream<ObservedTcp> {}
+
+impl DirectIo for honk_transport::tls::FastTlsStream<ObservedTcp> {
+    const DIRECT_WRITE: bool = true;
+
+    fn poll_direct_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Option<Poll<io::Result<()>>> {
+        let this = self.as_mut().get_mut();
+        if this.is_record13() {
+            this.enable_direct_rx();
+            return Some(AsyncRead::poll_read(self, cx, buf));
+        }
+        if this.has_buffered_input() {
+            return Some(AsyncRead::poll_read(self, cx, buf));
+        }
+        Some(Pin::new(&mut **this.get_mut()).poll_read(cx, buf))
+    }
+
+    fn poll_direct_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut **self.get_mut().get_mut()).poll_write(cx, buf)
+    }
+
+    fn poll_direct_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut **self.get_mut().get_mut()).poll_shutdown(cx)
+    }
+
+    fn seal_outer_write(&mut self) {
+        let _ = self.enable_direct_tx();
+    }
+
+    fn on_outer_mode(&mut self) {
+        self.set_one_record_per_read(false);
+    }
+
+    fn has_buffered_input(&self) -> bool {
+        honk_transport::tls::FastTlsStream::has_buffered_input(self)
+    }
+}
 
 impl DirectIo for honk_transport::tls::TlsStream<ObservedTcp> {
     const DIRECT_WRITE: bool = true;
@@ -407,6 +454,10 @@ impl<S: DirectIo + Unpin> DirectIo for ResponseHeaderStrip<S> {
         self.inner.seal_outer_write();
     }
 
+    fn on_outer_mode(&mut self) {
+        self.inner.on_outer_mode();
+    }
+
     fn has_buffered_input(&self) -> bool {
         self.inner.has_buffered_input()
     }
@@ -581,6 +632,7 @@ impl<S: AsyncWrite + DirectIo + Unpin> VisionStream<S> {
             self.inner.seal_outer_write();
             self.write = WriteState::Direct;
         } else {
+            self.inner.on_outer_mode();
             self.write = WriteState::Outer;
         }
         self.outbox = BytesMut::new();
@@ -797,6 +849,7 @@ impl<S: AsyncRead + DirectIo + Unpin> VisionStream<S> {
                         } else {
                             match command {
                                 VISION_COMMAND_END => {
+                                    this.inner.on_outer_mode();
                                     this.state = VisionState::Raw;
                                     continue;
                                 }
@@ -1015,6 +1068,33 @@ pub(crate) fn try_unwrap_plain_vless_tcp(
 }
 
 type VisionTls = VisionStream<ResponseHeaderStrip<honk_transport::tls::TlsStream<ObservedTcp>>>;
+type VisionFastTls =
+    VisionStream<ResponseHeaderStrip<honk_transport::tls::FastTlsStream<ObservedTcp>>>;
+
+#[derive(Debug)]
+enum VisionSpliceStream {
+    Tls(Box<VisionTls>),
+    FastTls(Box<VisionFastTls>),
+}
+
+impl VisionSpliceStream {
+    fn raw_ready(&self) -> bool {
+        match self {
+            Self::Tls(s) => s.raw_ready(),
+            Self::FastTls(s) => s.raw_ready(),
+        }
+    }
+
+    fn raw_parts(&mut self) -> Option<(&TcpStream, RawObserver<'_>)> {
+        if !self.raw_ready() {
+            return None;
+        }
+        Some(match self {
+            Self::Tls(s) => s.inner.inner.get_mut().raw_parts(),
+            Self::FastTls(s) => s.inner.inner.get_mut().raw_parts(),
+        })
+    }
+}
 
 /// An unencrypted Vision TLS/REALITY carrier whose TCP socket a relay may
 /// borrow once both directions are Direct.
@@ -1023,27 +1103,38 @@ type VisionTls = VisionStream<ResponseHeaderStrip<honk_transport::tls::TlsStream
 /// so a relay that cannot splice resumes through the same stream.
 #[derive(Debug)]
 pub struct VisionSplice {
-    stream: Box<VisionTls>,
+    stream: VisionSpliceStream,
     ready: Arc<AtomicBool>,
 }
 
 impl VisionSplice {
     pub(in crate::proxy) fn is_vision_splice_stream(stream: &dyn std::any::Any) -> bool {
-        stream.is::<VisionTls>()
+        stream.is::<VisionTls>() || stream.is::<VisionFastTls>()
     }
 
     /// Returns the carrier as a [`VisionSplice`] when it is an unencrypted
     /// Vision TLS/REALITY stream owned by nothing else.
     pub fn from_proxy_stream(proxy: ProxyStream) -> Result<Self, ProxyStream> {
         // Vtable dispatch required — see `into_tcp_stream`.
-        if !Self::is_vision_splice_stream((*proxy.stream).as_any()) {
+        let stream = if (*proxy.stream).as_any().is::<VisionTls>() {
+            VisionSpliceStream::Tls(
+                proxy
+                    .stream
+                    .into_any()
+                    .downcast::<VisionTls>()
+                    .expect("VisionTls carrier type checked above"),
+            )
+        } else if (*proxy.stream).as_any().is::<VisionFastTls>() {
+            VisionSpliceStream::FastTls(
+                proxy
+                    .stream
+                    .into_any()
+                    .downcast::<VisionFastTls>()
+                    .expect("VisionFastTls carrier type checked above"),
+            )
+        } else {
             return Err(proxy);
-        }
-        let stream = proxy
-            .stream
-            .into_any()
-            .downcast::<VisionTls>()
-            .expect("Vision carrier type checked above");
+        };
         Ok(Self {
             stream,
             ready: Arc::default(),
@@ -1059,19 +1150,22 @@ impl VisionSplice {
     /// buffered above it in either direction. Vision must not be polled
     /// until the borrow ends.
     pub fn raw_parts(&mut self) -> Option<(&TcpStream, RawObserver<'_>)> {
-        if !self.stream.raw_ready() {
-            return None;
-        }
-        Some(self.stream.inner.inner.get_mut().raw_parts())
+        self.stream.raw_parts()
     }
 
     /// Which directions have switched to Direct: `(uplink, downlink)`.
     #[cfg(test)]
     pub(in crate::proxy::vless) fn direct_state(&self) -> (bool, bool) {
-        (
-            self.stream.write == WriteState::Direct,
-            matches!(self.stream.state, VisionState::Direct),
-        )
+        match &self.stream {
+            VisionSpliceStream::Tls(s) => (
+                s.write == WriteState::Direct,
+                matches!(s.state, VisionState::Direct),
+            ),
+            VisionSpliceStream::FastTls(s) => (
+                s.write == WriteState::Direct,
+                matches!(s.state, VisionState::Direct),
+            ),
+        }
     }
 
     fn publish<T>(&self, poll: Poll<T>) -> Poll<T> {
@@ -1086,7 +1180,10 @@ impl AsyncRead for VisionSplice {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        let poll = Pin::new(&mut *self.stream).poll_read(cx, buf);
+        let poll = match &mut self.stream {
+            VisionSpliceStream::Tls(s) => Pin::new(&mut **s).poll_read(cx, buf),
+            VisionSpliceStream::FastTls(s) => Pin::new(&mut **s).poll_read(cx, buf),
+        };
         self.publish(poll)
     }
 }
@@ -1097,17 +1194,26 @@ impl AsyncWrite for VisionSplice {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let poll = Pin::new(&mut *self.stream).poll_write(cx, buf);
+        let poll = match &mut self.stream {
+            VisionSpliceStream::Tls(s) => Pin::new(&mut **s).poll_write(cx, buf),
+            VisionSpliceStream::FastTls(s) => Pin::new(&mut **s).poll_write(cx, buf),
+        };
         self.publish(poll)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let poll = Pin::new(&mut *self.stream).poll_flush(cx);
+        let poll = match &mut self.stream {
+            VisionSpliceStream::Tls(s) => Pin::new(&mut **s).poll_flush(cx),
+            VisionSpliceStream::FastTls(s) => Pin::new(&mut **s).poll_flush(cx),
+        };
         self.publish(poll)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let poll = Pin::new(&mut *self.stream).poll_shutdown(cx);
+        let poll = match &mut self.stream {
+            VisionSpliceStream::Tls(s) => Pin::new(&mut **s).poll_shutdown(cx),
+            VisionSpliceStream::FastTls(s) => Pin::new(&mut **s).poll_shutdown(cx),
+        };
         self.publish(poll)
     }
 }

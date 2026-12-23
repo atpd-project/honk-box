@@ -114,7 +114,8 @@ impl<S: AsyncWrite + PipelineTcp + Unpin> AsyncWrite for Tls13RecordStream<S> {
 
         if buf.len() >= PIPELINE_MIN_WRITE {
             this.bulk_tx_bytes = this.bulk_tx_bytes.saturating_add(buf.len() as u64);
-            if this.tx_pipeline.is_none()
+            if !this.one_record_per_read
+                && this.tx_pipeline.is_none()
                 && !this.tx_pipeline_tried
                 && this.bulk_tx_bytes >= PIPELINE_BULK_THRESHOLD
                 && this.send_off == this.send_buf.len()
