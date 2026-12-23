@@ -519,6 +519,9 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             // without extra reallocs, while SS-2022 chunks (up to 0xFFFF + 34 =
             // 65,569 B) expand target_chunk dynamically once pending_len is known.
             const RECV_BUF_STAGE_MIN: usize = 20 * 1024;
+            // The fast path can leave whole chunks in the carry; the peer may
+            // send nothing more, so decrypt those before waiting on the socket.
+            let mut carry_unchecked = this.carry > 0;
             loop {
                 let target_chunk = match this.recv_pending_len {
                     Some(pending) => (pending as usize + 2 + 2 * tag_len).max(min_full_chunk),
@@ -537,7 +540,7 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                 let batch_cap = this.recv_buf.len().min(
                     (out.remaining() + target_chunk).clamp(stage_floor, RECV_BATCH_READ_LIMIT),
                 );
-                loop {
+                while !std::mem::take(&mut carry_unchecked) {
                     let end = this.carry + filled;
                     if end >= batch_cap {
                         break; // batch full

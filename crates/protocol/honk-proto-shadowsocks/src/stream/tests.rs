@@ -706,6 +706,64 @@ async fn ss2022_64k_chunks_with_small_caller_buffer_do_not_stall() {
     server.await.unwrap();
 }
 
+/// Chunks already received must be delivered even when the peer stays silent.
+#[tokio::test]
+async fn buffered_whole_chunks_are_read_without_more_input() {
+    // 8 KiB stays on the direct path until the carry outgrows it; the switch to
+    // 1 KiB covers callers below the direct path's minimum.
+    for later_read in [8 * 1024, 1024] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let conf = CipherConf::for_method(METHOD).unwrap();
+        let master = master_key(PASSWORD, conf.key_len);
+        let (send, recv) = ciphers(&master, &[7; 16], &[9; 16]);
+        let (_, peer_send) = ciphers(&master, &[7; 16], &[9; 16]);
+        let mut stream = legacy_stream(client, send, recv);
+
+        let expected: Vec<u8> = (0..20 * 1024).map(|i| (i % 251) as u8).collect();
+        let mut nonce = vec![0u8; 12];
+        let mut wire = Vec::new();
+        for chunk in expected.chunks(1024) {
+            let len = (chunk.len() as u16).to_be_bytes();
+            peer_send.seal_into(&nonce, &len, &mut wire).unwrap();
+            increment_nonce(&mut nonce);
+            peer_send.seal_into(&nonce, chunk, &mut wire).unwrap();
+            increment_nonce(&mut nonce);
+        }
+        peer.write_all(&wire).await.unwrap();
+        // One socket read must return the whole batch for the carry to build up.
+        let mut peeked = vec![0u8; wire.len()];
+        while stream
+            .read_half
+            .as_mut()
+            .unwrap()
+            .peek(&mut peeked)
+            .await
+            .unwrap()
+            < wire.len()
+        {
+            tokio::task::yield_now().await;
+        }
+
+        let mut got = Vec::new();
+        let mut buf = vec![0u8; 8 * 1024];
+        while got.len() < expected.len() {
+            let n = tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buf))
+                .await
+                .expect("received chunks were not delivered")
+                .unwrap();
+            assert_ne!(n, 0);
+            got.extend_from_slice(&buf[..n]);
+            buf.truncate(later_read);
+        }
+        assert_eq!(got, expected);
+        drop(peer);
+    }
+}
+
 #[tokio::test]
 async fn carry_fast_path_decrypts_unaligned_chunks_and_detects_truncated_eof() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
