@@ -160,14 +160,193 @@ pub async fn wrap_http(
     stream.write_all(req.as_bytes()).await?;
     stream.flush().await?;
 
-    let head = crate::stream::read_http1_head(&mut stream, "HTTP transport").await?;
-    anyhow::ensure!(
-        (200..300).contains(&head.status_code),
-        "HTTP transport rejected with status {}",
-        head.status_code
-    );
-    Ok(Box::new(crate::stream::PrependStream {
-        head: head.trailing,
-        inner: stream,
-    }))
+    // Defer reading the HTTP/1.1 response header until the first read so
+    // servers/CDNs that wait for the request body before sending response
+    // headers do not deadlock (sing-box `v2rayhttp` parity).
+    Ok(Box::new(LazyHttp1Stream::new(stream)))
+}
+
+#[derive(Debug)]
+struct LazyHttp1Stream {
+    inner: Box<dyn AsyncReadWrite>,
+    head_done: bool,
+    head_buf: Vec<u8>,
+    trailing: bytes::Bytes,
+}
+
+impl LazyHttp1Stream {
+    fn new(inner: Box<dyn AsyncReadWrite>) -> Self {
+        Self {
+            inner,
+            head_done: false,
+            head_buf: Vec::with_capacity(512),
+            trailing: bytes::Bytes::new(),
+        }
+    }
+
+    fn parse_head(&mut self, header_end: usize) -> std::io::Result<()> {
+        let head_str = std::str::from_utf8(&self.head_buf[..header_end]).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "HTTP transport response header is not valid UTF-8",
+            )
+        })?;
+        let status_line = head_str.split("\r\n").next().unwrap_or("");
+        let mut status_parts = status_line.split_whitespace();
+        let version = status_parts.next().unwrap_or("");
+        let code_str = status_parts.next().unwrap_or("");
+        if !matches!(version, "HTTP/1.1" | "HTTP/1.0") {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "HTTP transport unexpected HTTP version",
+            ));
+        }
+        let status_code: u16 = code_str.parse().map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "HTTP transport invalid HTTP status code",
+            )
+        })?;
+        if !(200..300).contains(&status_code) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionRefused,
+                format!("HTTP transport rejected with status {status_code}"),
+            ));
+        }
+        self.trailing = bytes::Bytes::copy_from_slice(&self.head_buf[header_end..]);
+        self.head_buf = Vec::new();
+        self.head_done = true;
+        Ok(())
+    }
+}
+
+impl tokio::io::AsyncRead for LazyHttp1Stream {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        use bytes::Buf as _;
+        const MAX_HTTP1_HEAD: usize = 16 * 1024;
+
+        let this = self.get_mut();
+        while !this.head_done {
+            let mut chunk = [0u8; 1024];
+            let mut rb = tokio::io::ReadBuf::new(&mut chunk);
+            match std::pin::Pin::new(&mut *this.inner).poll_read(cx, &mut rb) {
+                std::task::Poll::Pending => return std::task::Poll::Pending,
+                std::task::Poll::Ready(Err(err)) => return std::task::Poll::Ready(Err(err)),
+                std::task::Poll::Ready(Ok(())) => {
+                    let n = rb.filled().len();
+                    if n == 0 {
+                        return std::task::Poll::Ready(Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "HTTP transport peer closed before response headers",
+                        )));
+                    }
+                    this.head_buf.extend_from_slice(&chunk[..n]);
+                    if let Some(pos) = this.head_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let header_end = pos + 4;
+                        if header_end > MAX_HTTP1_HEAD {
+                            return std::task::Poll::Ready(Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "HTTP transport response header exceeds 16 KiB limit",
+                            )));
+                        }
+                        if let Err(err) = this.parse_head(header_end) {
+                            return std::task::Poll::Ready(Err(err));
+                        }
+                    } else if this.head_buf.len() >= MAX_HTTP1_HEAD {
+                        return std::task::Poll::Ready(Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "HTTP transport response header exceeds 16 KiB limit",
+                        )));
+                    }
+                }
+            }
+        }
+        if !this.trailing.is_empty() {
+            let take = this.trailing.len().min(buf.remaining());
+            buf.put_slice(&this.trailing[..take]);
+            this.trailing.advance(take);
+            return std::task::Poll::Ready(Ok(()));
+        }
+        std::pin::Pin::new(&mut *this.inner).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for LazyHttp1Stream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut *self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut *self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut *self.inner).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn http1_transport_defers_response_headers_until_first_read() {
+        let mut node = Node {
+            name: "http-test".into(),
+            outbound: honk_config::node::OutboundConfig::Trojan(Default::default()),
+            host: "example.com".into(),
+            port: 80,
+            ..Default::default()
+        };
+        node.tls_mut().unwrap().enabled = false;
+        let transport = node.transport_mut().unwrap();
+        transport.transport = "http".into();
+        transport.ws_path = Some("/tunnel".into());
+        transport.http_method = Some("PUT".into());
+
+        let (client_io, mut server_io) = tokio::io::duplex(4096);
+        let server = tokio::spawn(async move {
+            // Wait until both HTTP/1.1 request headers AND client's first body
+            // payload arrive before sending response headers.
+            let mut req = Vec::new();
+            let mut buf = [0u8; 256];
+            while !req.windows(5).any(|w| w == b"hello") {
+                let n = server_io.read(&mut buf).await.unwrap();
+                assert!(n > 0);
+                req.extend_from_slice(&buf[..n]);
+            }
+            let req_str = String::from_utf8_lossy(&req);
+            assert!(req_str.starts_with("PUT /tunnel HTTP/1.1\r\n"));
+            server_io
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nworld")
+                .await
+                .unwrap();
+            server_io.flush().await.unwrap();
+        });
+
+        // Must return immediately without blocking for response headers.
+        let mut stream = wrap_http(&node, Box::new(client_io), None).await.unwrap();
+        stream.write_all(b"hello").await.unwrap();
+        stream.flush().await.unwrap();
+
+        let mut reply = [0u8; 5];
+        stream.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"world");
+        server.await.unwrap();
+    }
 }
