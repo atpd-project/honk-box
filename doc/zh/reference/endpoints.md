@@ -53,5 +53,5 @@ RFC 9484 `CONNECT-IP` HTTP/3 服务端端点，支持中心星型组网：多台
 | `allow_peer_forward` | 是否允许已接入客户端经中心节点进行三层互通转发（默认 `true`）；设为 `false` 可隔离客户端。 |
 | `path` | 可选，限制 `CONNECT-IP` 请求的 `:path`。 |
 | `tls.certificate_path` / `tls.key_path` | 必填，HTTP/3 使用的 PEM 证书与私钥路径。 |
-| `users[]` | 可选的 Basic 认证用户列表（`username`、`password` 及必须落在 `address` 网段内的固定 `address[]`）。当 `users` 与顶层 `username`/`password` 均为空时允许匿名接入——**公网暴露前务必配置 `users`**。 |
+| `users[]` | 可选的 Basic 认证用户列表（`username`、`password`、必须落在 `address` 网段内的固定 `address[]`，以及授权客户端通告且跨用户不得重叠的 `allowed_routes[]`）。当 `users` 与顶层 `username`/`password` 均为空时允许匿名接入——**公网暴露前务必配置 `users`**。 |
 | `mtu` | 隧道 MTU（`1280..=9000`，默认 `1280`）。 |

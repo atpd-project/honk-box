@@ -1,8 +1,8 @@
 # Documentation / 文档
 
-The **honk** design, configuration, and operations docs are in [en/](./en/) for English, [zh/](./zh/) for Simplified Chinese and [zh-TW/](./zh-TW/) for Traditional Chinese (Taiwan). All three trees have the same layout.
+The **honk** design, configuration, and operations docs are in [en/](./en/) for English, [zh/](./zh/) for Simplified Chinese and [zh-TW/](./zh-TW/) for Traditional Chinese (Taiwan). All three trees share the same layout, except `design/tailscale.md` which is English-only.
 
-**honk** 的设计、配置与运维文档按语言分目录：英文在 [en/](./en/)，简体中文在 [zh/](./zh/)，正体中文（台湾）在 [zh-TW/](./zh-TW/)。三个目录结构相同。
+**honk** 的设计、配置与运维文档按语言分目录：英文在 [en/](./en/)，简体中文在 [zh/](./zh/)，正体中文（台湾）在 [zh-TW/](./zh-TW/)。三个目录结构基本一致（仅 `design/tailscale.md` 目前为英文独有）。
 
 Start with the Startup guide to install honk and choose a minimal configuration, then use the Configuration guide to add routing, DNS, Tailscale and subscriptions. Use Reference for exact fields, Operations for deployment checks, and Migration when upgrading. The root [README.md](../README.md) gives the project overview.
 
@@ -28,17 +28,17 @@ Field-by-field configuration and API reference. / 逐字段的配置与 API 参�
 | `routing { }` | [en/reference/routing.md](./en/reference/routing.md) | [zh/reference/routing.md](./zh/reference/routing.md) | [zh-TW/reference/routing.md](./zh-TW/reference/routing.md) |
 | `dns { }` | [en/reference/dns.md](./en/reference/dns.md) | [zh/reference/dns.md](./zh/reference/dns.md) | [zh-TW/reference/dns.md](./zh-TW/reference/dns.md) |
 | `tailscale { }` | [en/reference/tailscale.md](./en/reference/tailscale.md) | [zh/reference/tailscale.md](./zh/reference/tailscale.md) | [zh-TW/reference/tailscale.md](./zh-TW/reference/tailscale.md) |
-| `endpoints[]` | [en/reference/endpoints.md](./en/reference/endpoints.md) | [zh/reference/endpoints.md](./zh/reference/endpoints.md) | — |
+| `endpoints[]` | [en/reference/endpoints.md](./en/reference/endpoints.md) | [zh/reference/endpoints.md](./zh/reference/endpoints.md) | [zh-TW/reference/endpoints.md](./zh-TW/reference/endpoints.md) |
 | `assets { }` | [en/reference/assets.md](./en/reference/assets.md) | [zh/reference/assets.md](./zh/reference/assets.md) | [zh-TW/reference/assets.md](./zh-TW/reference/assets.md) |
 | `experimental { }` | [en/reference/experimental.md](./en/reference/experimental.md) | [zh/reference/experimental.md](./zh/reference/experimental.md) | [zh-TW/reference/experimental.md](./zh-TW/reference/experimental.md) |
 | Native API, Clash API and `/stats` | [en/reference/api.md](./en/reference/api.md) | [zh/reference/api.md](./zh/reference/api.md) | [zh-TW/reference/api.md](./zh-TW/reference/api.md) |
-| MCP (`POST /mcp` & `honk-mcp`) | [en/reference/mcp.md](./en/reference/mcp.md) | [zh/reference/mcp.md](./zh/reference/mcp.md) | — |
+| MCP (`POST /mcp` & `honk-mcp`) | [en/reference/mcp.md](./en/reference/mcp.md) | [zh/reference/mcp.md](./zh/reference/mcp.md) | [zh-TW/reference/mcp.md](./zh-TW/reference/mcp.md) |
 | CLI (`honk-box`) | [en/reference/cli.md](./en/reference/cli.md) | [zh/reference/cli.md](./zh/reference/cli.md) | [zh-TW/reference/cli.md](./zh-TW/reference/cli.md) |
 | Legacy `.dae` format removal (JSON cutover) | [en/reference/dialect.md](./en/reference/dialect.md) | [zh/reference/dialect.md](./zh/reference/dialect.md) | [zh-TW/reference/dialect.md](./zh-TW/reference/dialect.md) |
 
 ## Migration / 迁移
 
-Per-release configuration changes that affect an existing configuration. One file per release tag, named after the tag. / 每个发行版中会影响已有配置的变更；每个发行 tag 一个文件，以 tag 命名。
+Per-release configuration changes that affect an existing configuration (added for releases with breaking configuration changes). / 影响已有配置的版本迁移说明（仅对含破坏性配置变更的发行版提供）。
 
 | Release | English | 简体中文 | 正體中文 |
 | --------- | --------- | ------ | ------ |

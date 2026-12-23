@@ -59,7 +59,7 @@ For doona, enable `experimental.native_api` and set `ui: 'embedded'` in a `nativ
 
 ## Documentation
 
-The [documentation index](doc/README.md) links configuration guides, native and Clash API references, subsystem designs, and operations guides in both languages.
+The [documentation index](doc/README.md) links configuration guides, native and Clash API references, subsystem designs, and operations guides in English, Simplified Chinese, and Traditional Chinese (Taiwan).
 
 ## Versions and compatibility
 
@@ -70,7 +70,7 @@ The [documentation index](doc/README.md) links configuration guides, native and 
 
 ## Development
 
-The workspace contains 15 crates (adapter, config, eBPF-common, netstack, TUN, NFQUEUE, outbound, inbound, endpoint, platform, router, Tailscale, core, MCP, and the `honk-box` entrypoint); `crates/honk-ebpf` builds separately, for 16 crates in total. See the [Justfile](Justfile) and [contribution policy](CONTRIBUTING.md).
+The workspace contains 23 core crates (`honk-adapter`, `honk-config`, `honk-ebpf-common`, `honk-netstack`, `honk-tun`, `honk-nfqueue`, `honk-transport`, `honk-outbound`, `honk-group`, `honk-inbound`, `honk-endpoint`, `honk-platform`, `honk-router`, `honk-dns`, `honk-ebpf-runtime`, `honk-provider`, `honk-tailscale`, `honk-service`, `honk-core`, `honk-clash-api`, `honk-native-api`, `honk-mcp`, and `honk-box`) plus the protocol crates under `crates/protocol/*`; `crates/honk-ebpf` builds separately. See the [Justfile](Justfile) and [contribution policy](CONTRIBUTING.md).
 
 Use [mock mode](doc/en/how-to-start.md#unprivileged-development) for unprivileged userspace development. `--mock-ebpf` does not intercept traffic or test the datapath.
 
@@ -98,6 +98,8 @@ Copyright (c) 2025, glassyiris <honk@catmint.cc> and honk contributors
 ```
 
 ### Third-party notices
+
+- `vendor/tun-rs/` vendors [`tun-rs`](https://crates.io/crates/tun-rs) `2.8.16` under the Apache-2.0 license with local Windows/checksum patches (see [vendor/tun-rs/PATCHES.md](vendor/tun-rs/PATCHES.md)).
 
 The Snell codecs and simple-obfs client in `crates/honk-outbound/src/proxy/snell/` are ported from [meow-rs](https://github.com/meow-rs/meow-rs), whose Snell client is itself derived from [opensnell](https://github.com/missuo/opensnell) (GPLv3). opensnell ports its TCP protocol layer from [mihomo](https://github.com/MetaCubeX/mihomo) (GPL-3.0, PR #2817), and its obfs code originates from the open-snell / [clash](https://github.com/Dreamacro/clash) projects. Those GPL-licensed portions are distributed here under this repository's GPL-3.0-only license, which the MIT grant below does not replace. meow-rs is distributed under the following license:
 

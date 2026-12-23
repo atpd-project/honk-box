@@ -53,5 +53,5 @@ RFC 9484 `CONNECT-IP` HTTP/3 server endpoint supporting hub-and-spoke networking
 | `allow_peer_forward` | Allow hub-and-spoke L3 forwarding between connected clients (default `true`). Set `false` to isolate clients. |
 | `path` | Optional HTTP `:path` constraint for `CONNECT-IP` requests. |
 | `tls.certificate_path` / `tls.key_path` | Required PEM certificate and private key for HTTP/3. |
-| `users[]` | Optional Basic auth users (`username`, `password`, optional pinned `address[]` inside `address`). When both `users` and top-level `username`/`password` are empty, anonymous connections are allowed — **always configure `users` before exposing the listener publicly**. |
+| `users[]` | Optional Basic auth users (`username`, `password`, optional pinned `address[]` inside `address`, and optional `allowed_routes[]` authorizing non-overlapping client-advertised routes). When both `users` and top-level `username`/`password` are empty, anonymous connections are allowed — **always configure `users` before exposing the listener publicly**. |
 | `mtu` | Tunnel MTU (`1280..=9000`, default `1280`). |

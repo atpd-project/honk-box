@@ -2,3 +2,4 @@
 
 - [English](doc/en/how-to-start.md)
 - [简体中文](doc/zh/how-to-start.md)
+- [正體中文](doc/zh-TW/how-to-start.md)
