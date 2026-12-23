@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 /// skb mark bits reserved for datapath classification and pending decisions.
@@ -146,7 +149,15 @@ struct WireCondition {
     ip_is_private: bool,
     #[serde(default, skip_serializing)]
     source_ip_is_private: bool,
+    /// Keys no field above claims. Ignoring one would widen the rule.
+    #[serde(flatten, skip_serializing)]
+    unknown: BTreeMap<String, IgnoredAny>,
 }
+
+/// The loader keeps operator-supplied names out of its errors, so this names
+/// the command that prints them.
+pub(crate) const UNKNOWN_ROUTE_RULE_KEY: &str =
+    "a route rule has an unsupported key; `honk-box check` names it";
 
 const PRIVATE_IP_CIDRS: &[&str] = &[
     "10.0.0.0/8",
@@ -238,6 +249,7 @@ impl WireCondition {
             rule_set_ip_cidr_match_source: c.rule_set_ip_cidr_match_source,
             ip_is_private: false,
             source_ip_is_private: false,
+            unknown: BTreeMap::new(),
         }
     }
 
@@ -271,6 +283,7 @@ impl WireCondition {
             rule_set_ip_cidr_match_source: c.rule_set_ip_cidr_match_source,
             ip_is_private: false,
             source_ip_is_private: false,
+            unknown: BTreeMap::new(),
         }
     }
 
@@ -440,19 +453,32 @@ impl WireRule {
         }
     }
 
+    fn dropped_action(&self) -> Option<&'static str> {
+        let action = self.action.as_deref()?;
+        ["sniff", "resolve", "hijack-dns", "route-options"]
+            .into_iter()
+            .find(|name| self.outbound.is_none() && *name == action)
+    }
+
+    fn unknown_keys(&self) -> Vec<String> {
+        let own = self.cond.unknown.keys().cloned();
+        let negated = self.not.unknown.keys().map(|key| format!("not.{key}"));
+        own.filter(|key| !key.starts_with('_'))
+            .chain(negated.filter(|key| !key.starts_with("not._")))
+            .collect()
+    }
+
     fn into_parsed(self) -> Result<ParsedWireRule, &'static str> {
+        if let Some(action) = self.dropped_action() {
+            return Ok(ParsedWireRule::ActionOnly(action));
+        }
+        if !self.unknown_keys().is_empty() {
+            return Err(UNKNOWN_ROUTE_RULE_KEY);
+        }
         let outbound = match (self.outbound, self.action.as_deref()) {
             (Some(out), _) => out,
             (None, Some("reject")) => RoutingOutbound::Simple("block".to_owned()),
             (None, Some("direct")) => RoutingOutbound::Simple("direct".to_owned()),
-            (None, Some("sniff")) => return Ok(ParsedWireRule::ActionOnly("sniff")),
-            (None, Some("resolve")) => return Ok(ParsedWireRule::ActionOnly("resolve")),
-            (None, Some("hijack-dns")) => {
-                return Ok(ParsedWireRule::ActionOnly("hijack-dns"));
-            }
-            (None, Some("route-options")) => {
-                return Ok(ParsedWireRule::ActionOnly("route-options"));
-            }
             (None, Some(_)) => return Err("unsupported route rule action"),
             (None, None) => return Err("route rule requires outbound or action"),
         };
@@ -470,6 +496,16 @@ impl WireRule {
             mark: self.mark,
         })))
     }
+}
+
+/// Keys of one `route.rules[]` entry that honk does not support. Empty for a
+/// rule the loader drops with a warning, or one that fails to decode at all.
+pub(crate) fn unknown_rule_keys(rule: &serde_json::Value) -> Vec<String> {
+    WireRule::deserialize(rule)
+        .ok()
+        .filter(|wire| wire.dropped_action().is_none())
+        .map(|wire| wire.unknown_keys())
+        .unwrap_or_default()
 }
 
 impl Serialize for RoutingRule {
