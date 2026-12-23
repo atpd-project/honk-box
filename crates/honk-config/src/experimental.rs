@@ -535,10 +535,16 @@ impl NativeApiConfig {
                 "native API secret must be visible ASCII without commas or whitespace",
             ));
         }
-        if self.config_write && !(self.credentialed() || self.deny_public || self.allow_tailscale) {
+        if self.allow_tailscale && !self.credentialed() {
+            return Err(invalid(
+                "allow_tailscale",
+                "experimental.native_api.allow_tailscale requires experimental.native_api.secret or password_auth=true; set a secret, enable password_auth, or remove allow_tailscale",
+            ));
+        }
+        if self.config_write && !(self.credentialed() || self.deny_public) {
             return Err(invalid(
                 "secret",
-                "configuration administration requires a bearer secret, password login, or non-public/Tailscale-only access",
+                "configuration administration requires a bearer secret, password login, or deny_public access",
             ));
         }
         if self.password_auth && !self.secret.is_empty() {
@@ -568,7 +574,6 @@ impl NativeApiConfig {
             if !self.credentialed()
                 && !(self.allow_anonymous
                     || self.deny_public
-                    || self.allow_tailscale
                     || (self.allow_anonymous_loopback && listen.ip().is_loopback()))
             {
                 return Err(invalid(
@@ -963,9 +968,17 @@ mod tests {
     }
 
     #[test]
-    fn allow_tailscale_and_deny_public_permit_passwordless_access() {
+    fn allow_tailscale_requires_credentials() {
         let source = crate::diagnostic::DiagnosticSources::new(None).root();
-        let cfg = NativeApiConfig {
+        let alone = NativeApiConfig {
+            enabled: true,
+            listen: "0.0.0.0:9080".into(),
+            allow_tailscale: true,
+            ..NativeApiConfig::default()
+        };
+        assert!(alone.validate_detailed(&source).is_err());
+
+        let with_deny_public = NativeApiConfig {
             enabled: true,
             listen: "0.0.0.0:9080".into(),
             allow_tailscale: true,
@@ -973,6 +986,24 @@ mod tests {
             config_write: true,
             ..NativeApiConfig::default()
         };
-        assert!(cfg.validate_detailed(&source).is_ok());
+        assert!(with_deny_public.validate_detailed(&source).is_err());
+
+        let with_secret = NativeApiConfig {
+            enabled: true,
+            listen: "0.0.0.0:9080".into(),
+            allow_tailscale: true,
+            secret: "example-secret-token".into(),
+            ..NativeApiConfig::default()
+        };
+        assert!(with_secret.validate_detailed(&source).is_ok());
+
+        let with_password = NativeApiConfig {
+            enabled: true,
+            listen: "0.0.0.0:9080".into(),
+            allow_tailscale: true,
+            password_auth: true,
+            ..NativeApiConfig::default()
+        };
+        assert!(with_password.validate_detailed(&source).is_ok());
     }
 }

@@ -39,7 +39,11 @@ pub(in crate::gateway) async fn export(
         .clone()
         .with_config(&config)
         .mask(&inlined);
-    let body = inlined;
+    let body = if service.principal() == "anonymous" {
+        honk_adapter::redact::redact_config_text(&inlined)
+    } else {
+        inlined
+    };
     let store = service.store_value();
     let filename = match store["revision"].as_i64() {
         Some(revision) if store["recorded"] == true => format!("honk-r{revision}.json"),

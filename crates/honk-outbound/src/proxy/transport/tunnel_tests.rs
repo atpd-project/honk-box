@@ -89,31 +89,41 @@ async fn tls_runs_over_a_tunneled_carrier() {
         sni: Some(sni.into()),
         ..skip_verify_tls()
     };
-    for tls in [
-        skip_verify_tls(),
-        ech_with_sni("127.0.0.1"),
-        ech_with_sni("[::1]"),
-    ] {
-        let (client, server) = tokio::io::duplex(64 * 1024);
-        let server = tokio::spawn(async move {
-            let mut tls = tls_server(server).await;
-            let mut request = [0; 4];
-            tls.read_exact(&mut request).await.unwrap();
-            assert_eq!(&request, b"ping");
-            tls.write_all(b"pong").await.unwrap();
-            tls.flush().await.unwrap();
-        });
+    // Plain TLS without ECH succeeds; ECH discovery without a static config fails closed on IP literals.
+    let (client, server) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(async move {
+        let mut tls = tls_server(server).await;
+        let mut request = [0; 4];
+        tls.read_exact(&mut request).await.unwrap();
+        assert_eq!(&request, b"ping");
+        tls.write_all(b"pong").await.unwrap();
+        tls.flush().await.unwrap();
+    });
+    let node = tls_node(skip_verify_tls());
+    let mut stream = tokio::time::timeout(
+        TIMEOUT,
+        wrap_tunnel(&node, Box::new(client), TunnelDialOptions::new(TIMEOUT)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    ping_pong(&mut stream).await;
+    server.await.unwrap();
 
+    for tls in [ech_with_sni("127.0.0.1"), ech_with_sni("[::1]")] {
+        let (client, _server) = tokio::io::duplex(64 * 1024);
         let node = tls_node(tls);
-        let mut stream = tokio::time::timeout(
+        let err = match tokio::time::timeout(
             TIMEOUT,
             wrap_tunnel(&node, Box::new(client), TunnelDialOptions::new(TIMEOUT)),
         )
         .await
         .unwrap()
-        .unwrap();
-        ping_pong(&mut stream).await;
-        server.await.unwrap();
+        {
+            Ok(_) => panic!("ECH discovery on literal IP without static config must fail closed"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("ECH"), "{err}");
     }
 }
 

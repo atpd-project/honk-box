@@ -178,7 +178,8 @@ async fn quic_client_config_rejects_malformed_ech_without_dns_discovery() {
     assert!(
         crate::quic::client_config(&discovery_only, &[b"h3"], Default::default())
             .await
-            .is_ok()
+            .is_err(),
+        "discovery-only QUIC node must fail closed when DNS HTTPS RR returns no ECHConfigList"
     );
     assert_eq!(
         dns_count.load(Ordering::SeqCst),

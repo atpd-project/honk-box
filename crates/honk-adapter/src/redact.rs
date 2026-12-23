@@ -38,7 +38,7 @@ fn is_sensitive_key(key: &str) -> bool {
 
 /// Keeps a server address, but no userinfo, path or query: subscription URLs carry their token in
 /// any of them. The schemes of share links are hidden whole, since those are credentials.
-fn redact_string(text: &str) -> Option<String> {
+pub fn redact_url(text: &str) -> Option<String> {
     if text.contains("tskey-") {
         return Some(REDACTED.to_owned());
     }
@@ -102,7 +102,7 @@ fn redact_json(text: &str) -> String {
                 } else if hide && !matches!(value.as_str(), "" | "none") {
                     out.push_str(&quoted(REDACTED));
                 } else {
-                    match redact_string(&value) {
+                    match redact_url(&value) {
                         Some(redacted) => out.push_str(&quoted(&redacted)),
                         None => out.push_str(raw),
                     }
@@ -151,7 +151,7 @@ pub fn redact_mcp_result(value: &mut Value) {
                 match key.as_str() {
                     "content" => *text = redact_config_text(text),
                     "url" | "url_redacted" | "source_redacted" => {
-                        if let Some(redacted) = redact_string(text) {
+                        if let Some(redacted) = redact_url(text) {
                             *text = redacted;
                         }
                     }

@@ -301,7 +301,7 @@ impl ServerTlsAcceptor {
 
         let (cert_pem, key_pem) = resolve_pem_pair(tls, label)?;
         let client_ca = resolve_client_ca_pem(tls, label)?;
-        let (verify_mode, accept_any) = client_auth_mode(tls.client_authentication);
+        let (verify_mode, accept_any) = client_auth_mode(tls.effective_client_authentication());
         let min_version = tls
             .min_version
             .as_deref()
@@ -380,7 +380,7 @@ pub(crate) fn build_quic_server_config_with_reloader(
         custom_alpn.as_slice()
     };
     let client_ca = resolve_client_ca_pem(tls, label)?;
-    let (verify_mode, accept_any) = client_auth_mode(tls.client_authentication);
+    let (verify_mode, accept_any) = client_auth_mode(tls.effective_client_authentication());
     let crypto = BoringQuicServerConfig::from_pem_bytes_with_client_auth(
         &cert_pem,
         &key_pem,
@@ -599,5 +599,45 @@ mod tests {
         tls.max_version = None;
         tls.alpn = vec!["h3".into()];
         assert!(build_quic_server_config(Some(&tls), "hysteria2", &[b"h3"]).is_ok());
+    }
+
+    #[tokio::test]
+    async fn inbound_mtls_client_certificate_only_rejects_missing_client_cert() {
+        let (cert_pem, key_pem) = generate_self_signed_pem();
+        let tls = InboundTlsConfig {
+            enabled: Some(true),
+            certificate: vec![cert_pem.clone()],
+            key: vec![key_pem],
+            // client_authentication intentionally omitted (defaults to No)
+            client_certificate: vec![cert_pem.clone()],
+            ..Default::default()
+        };
+
+        let acceptor = ServerTlsAcceptor::from_tls_config(Some(&tls), "trojan")
+            .unwrap()
+            .expect("enabled tls");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            acceptor.accept(sock).await
+        });
+
+        let mut client_cfg = boring::ssl::SslConnector::builder(SslMethod::tls()).unwrap();
+        let mut store = X509StoreBuilder::new().unwrap();
+        store
+            .add_cert(X509::from_pem(cert_pem.as_bytes()).unwrap())
+            .unwrap();
+        client_cfg.set_verify_cert_store(store.build()).unwrap();
+        let connector = client_cfg.build();
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let ssl_cfg = connector.configure().unwrap();
+        let client_res = tokio_boring::connect(ssl_cfg, "localhost", tcp).await;
+        let server_res = server_task.await.unwrap();
+        assert!(
+            server_res.is_err() || client_res.is_err(),
+            "mTLS with client_certificate only must reject client without certificate"
+        );
     }
 }

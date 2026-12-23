@@ -120,10 +120,7 @@ impl Security {
             && listen.ip().is_loopback();
         let anonymous = config.secret.is_empty()
             && !config.password_auth
-            && (config.allow_anonymous
-                || anonymous_loopback
-                || config.deny_public
-                || config.allow_tailscale);
+            && (config.allow_anonymous || anonymous_loopback || config.deny_public);
         Self {
             expected: (!config.secret.is_empty())
                 .then(|| Sha256::digest(config.secret.as_bytes()).into()),
@@ -374,6 +371,9 @@ fn public_route(method: &Method, path: &str) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct AnonymousCaller;
+
 #[derive(Clone)]
 pub(super) struct Boundary {
     pub(super) state: Arc<NativeState>,
@@ -418,6 +418,28 @@ pub(super) async fn boundary(
             ) {
                 Ok(session) => {
                     lease = session;
+                    let on_mcp = security.mcp_access(request.uri().path()).is_some();
+                    let mcp_has_secret = security
+                        .mcp_access(request.uri().path())
+                        .is_some_and(|m| m.expected.is_some());
+                    let is_anonymous = !public
+                        && security.anonymous
+                        && security.expected.is_none()
+                        && lease.is_none()
+                        && !mcp_has_secret;
+                    // Anonymous native callers are read-only, including MCP tool calls.
+                    if is_anonymous {
+                        if on_mcp {
+                            request.extensions_mut().insert(AnonymousCaller);
+                        } else if !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
+                            tracing::warn!(
+                                status = 403u64,
+                                domain = request.uri().path(),
+                                message = "native_api: rejected anonymous write request"
+                            );
+                            return Err(forbidden(&request_id));
+                        }
+                    }
                     request.extensions_mut().insert(Admitted);
                 }
                 Err(error) if !public || carries_credential(&request) => {

@@ -1535,7 +1535,7 @@ mod tests {
         cfg.ebpf_inbound_mut().nfqueue_enable = false;
         cfg.runtime_mut().store_subscribe = false;
         cfg.experimental.native_api.enabled = true;
-        cfg.experimental.native_api.allow_anonymous_loopback = true;
+        cfg.experimental.native_api.secret = "mode-test-secret".into();
         cfg.ensure_builtin_nodes();
 
         let resolver = honk_dns::DnsResolver::new(&cfg.dns).unwrap();
@@ -1581,6 +1581,7 @@ mod tests {
                     .method(axum::http::Method::GET)
                     .uri("/api/v1/x-honk/runtime/mode")
                     .header("host", "127.0.0.1:9080")
+                    .header("authorization", "Bearer mode-test-secret")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -1607,6 +1608,7 @@ mod tests {
                     .method(axum::http::Method::PUT)
                     .uri("/api/v1/x-honk/runtime/mode")
                     .header("host", "127.0.0.1:9080")
+                    .header("authorization", "Bearer mode-test-secret")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(r#"{"mode":"Direct"}"#))
                     .unwrap(),
@@ -1626,6 +1628,7 @@ mod tests {
                     .method(axum::http::Method::PUT)
                     .uri("/api/v1/x-honk/runtime/mode")
                     .header("host", "127.0.0.1:9080")
+                    .header("authorization", "Bearer mode-test-secret")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(r#"{"mode":"direct"}"#))
                     .unwrap(),
@@ -1652,6 +1655,7 @@ mod tests {
                     .method(axum::http::Method::PUT)
                     .uri("/api/v1/x-honk/runtime/mode")
                     .header("host", "127.0.0.1:9080")
+                    .header("authorization", "Bearer mode-test-secret")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(r#"{"mode":"Global"}"#))
                     .unwrap(),
@@ -1673,6 +1677,7 @@ mod tests {
                     .method(axum::http::Method::PUT)
                     .uri("/api/v1/x-honk/runtime/mode")
                     .header("host", "127.0.0.1:9080")
+                    .header("authorization", "Bearer mode-test-secret")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(r#"{"mode":"NonExistentMode"}"#))
                     .unwrap(),

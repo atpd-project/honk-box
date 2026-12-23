@@ -537,6 +537,34 @@ async fn ech_discovery_end_to_end() {
     crate::bootstrap::set_global(None);
 }
 
+/// Fail-closed: `ech_enabled` with no static config refuses plaintext SNI
+/// fallback when DNS HTTPS-RR discovery returns no ECHConfigList.
+#[tokio::test]
+async fn ech_discovery_fails_closed_when_dns_returns_no_record() {
+    if crate::bootstrap::run_global_test_in_child(
+        "tls::tests::ech_discovery_fails_closed_when_dns_returns_no_record",
+    ) {
+        return;
+    }
+
+    let (addr, _count) = crate::test_support::spawn_https_dns(None, 120).await;
+    crate::bootstrap::set_global(crate::bootstrap::BootstrapResolver::parse(&format!(
+        "udp://{addr}"
+    )));
+    let mut node = test_node();
+    node.tls_mut().unwrap().ech_enabled = true;
+    let connector = build_connector(&node).unwrap();
+    let err = match connector
+        .connect_configuration("ech-fail-closed.test")
+        .await
+    {
+        Ok(_) => panic!("ECH discovery failure must fail closed"),
+        Err(err) => err,
+    };
+    assert!(err.to_string().contains("ECH"), "{err}");
+    crate::bootstrap::set_global(None);
+}
+
 #[test]
 fn dns_connector_shares_context_and_root_store_per_shape() {
     use foreign_types::{ForeignType, ForeignTypeRef};

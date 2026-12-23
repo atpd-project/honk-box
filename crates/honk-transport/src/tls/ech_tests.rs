@@ -227,7 +227,6 @@ fn load_ech_config_list_validates_and_preserves_io_error() {
 #[tokio::test]
 async fn discover_ech_config_negatively_caches_malformed_https_rr() {
     use std::sync::atomic::Ordering as AOrd;
-    use tokio::io::AsyncWriteExt;
 
     if crate::bootstrap::run_global_test_in_child(
         "tls::ech_tests::discover_ech_config_negatively_caches_malformed_https_rr",
@@ -252,14 +251,12 @@ async fn discover_ech_config_negatively_caches_malformed_https_rr() {
     let mut node = test_node();
     node.tls_mut().unwrap().ech_enabled = true;
     let (cert, key) = server_cert();
-    let (port, server) = spawn_server(&cert, &key);
-    let mut stream = loopback_connect(&node, true, port)
-        .await
-        .expect("malformed discovered ECH must fail open");
-    assert!(!stream.ssl().ech_accepted());
-    stream.write_all(b"ok").await.unwrap();
-    stream.shutdown().await.unwrap();
-    assert_eq!(server.join().unwrap(), b"ok");
+    let (port, _server) = spawn_server(&cert, &key);
+    let err = match loopback_connect(&node, true, port).await {
+        Ok(_) => panic!("malformed discovered ECH must fail closed"),
+        Err(err) => err,
+    };
+    assert!(err.to_string().contains("ECH"), "{err}");
     assert_eq!(count.load(AOrd::SeqCst), 2);
     assert_eq!(discover_ech_config("localhost").await, None);
     assert_eq!(count.load(AOrd::SeqCst), 2);

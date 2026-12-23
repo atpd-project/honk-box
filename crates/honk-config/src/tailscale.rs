@@ -14,6 +14,7 @@ pub fn default_control_url() -> String {
 
 /// A single configured pure-Rust Tailscale instance (`"endpoints"` entry with `"type": "tailscale"`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TailscaleConfig {
     #[serde(rename = "tag")]
     pub name: String,
@@ -439,5 +440,19 @@ mod tests {
         cfg.validate().expect("derived instances validate");
         crate::node::validate_node_collection(&cfg.nodes_vec())
             .expect("the runtime registry admits structured tailscale instances");
+    }
+
+    #[test]
+    fn tailscale_rejects_unknown_fields_like_ssh_server() {
+        let err = crate::Config::from_json_str(
+            r#"{"endpoints":[{"type":"tailscale","tag":"ts0","ssh_server":true}]}"#,
+        )
+        .expect_err("ssh_server must be rejected instead of silently ignored");
+        assert!(err.to_string().contains("endpoints"), "{err}");
+
+        let raw_err =
+            serde_json::from_str::<super::TailscaleConfig>(r#"{"tag":"ts0","ssh_server":true}"#)
+                .expect_err("TailscaleConfig must reject unknown field ssh_server");
+        assert!(raw_err.to_string().contains("ssh_server"), "{raw_err}");
     }
 }

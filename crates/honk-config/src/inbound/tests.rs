@@ -150,6 +150,24 @@ fn nested_tls_transport_multiplex_roundtrip_and_validation() {
 }
 
 #[test]
+fn inbound_tls_client_certificate_upgrades_client_auth_to_require_and_verify() {
+    let mut tls = super::InboundTlsConfig::default();
+    assert_eq!(tls.effective_client_authentication(), ClientAuthType::No);
+
+    tls.client_certificate = vec!["PEM".into()];
+    assert_eq!(
+        tls.effective_client_authentication(),
+        ClientAuthType::RequireAndVerify
+    );
+
+    tls.client_authentication = ClientAuthType::Request;
+    assert_eq!(
+        tls.effective_client_authentication(),
+        ClientAuthType::Request
+    );
+}
+
+#[test]
 fn tun_redirect_tproxy_direct_roundtrip_and_validation() {
     let json = r#"{
         "inbounds": [
