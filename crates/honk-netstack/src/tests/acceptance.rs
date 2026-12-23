@@ -712,6 +712,58 @@ async fn time_wait_answers_only_a_fin_and_goes_on_any_reset() {
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn time_wait_ignores_out_of_window_reset() {
+    let mut stack = TcpStack::new(StackConfig::default());
+    let mut out = Wire::default();
+    let (mut stream, ack, peer) = accepted(&mut stack, &mut out);
+    stream.shutdown().await.unwrap();
+    stack.poll(&mut out);
+    let after_fin = ack.wrapping_add(1);
+    flagged(
+        &mut stack,
+        &mut out,
+        FLAG_FIN | FLAG_ACK,
+        (peer, after_fin),
+        120,
+        b"",
+    );
+    stack.poll(&mut out);
+    out.packets.clear();
+
+    // Out-of-window RST (before rcv_nxt and far beyond right_edge) must be ignored.
+    flagged(
+        &mut stack,
+        &mut out,
+        FLAG_RST,
+        (peer.wrapping_sub(100), after_fin),
+        130,
+        b"",
+    );
+    flagged(
+        &mut stack,
+        &mut out,
+        FLAG_RST,
+        (peer.wrapping_add(10_000_000), after_fin),
+        130,
+        b"",
+    );
+    stack.poll(&mut out);
+    assert!(!stack.is_empty());
+
+    // In-window RST closes TIME_WAIT.
+    flagged(
+        &mut stack,
+        &mut out,
+        FLAG_RST,
+        (peer.wrapping_add(1), after_fin),
+        130,
+        b"",
+    );
+    stack.poll(&mut out);
+    assert!(stack.is_empty());
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_timestamp_is_taken_from_a_segment_without_an_ack() {
     let mut stack = TcpStack::new(StackConfig::default());
     let mut out = Wire::default();

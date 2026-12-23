@@ -96,7 +96,14 @@ impl Reassembler {
             return false;
         }
         let conflicting_end = !frag.more && entry.total.is_some_and(|t| t != end);
+        // RFC 5722 §4: IPv6 overlapping fragments must discard the entire datagram.
+        let v6_overlap = v6
+            && entry
+                .ranges
+                .iter()
+                .any(|&(s, e)| frag.offset < e && end > s);
         if conflicting_end
+            || v6_overlap
             || entry.total.is_some_and(|t| end > t)
             || !merge(&mut entry.ranges, frag.offset, end)
         {
@@ -613,5 +620,34 @@ mod tests {
         assert_eq!(table.len(), capacity as usize);
         assert!(table.entries.iter().all(|entry| entry.key.2 != 0));
         assert!(table.entries.iter().any(|entry| entry.key.2 == capacity));
+    }
+
+    #[test]
+    fn ipv6_overlapping_fragments_drop_entire_datagram_per_rfc5722() {
+        let mut header = [0u8; IPV6_HEADER];
+        header[0] = 0x60;
+        header[6] = 44;
+        let first = fragment(true, &header, &[1u8; 16]);
+        let overlap = FragmentView {
+            offset: 8,
+            more: true,
+            payload: &[2u8; 16],
+            ..first
+        };
+        let tail = FragmentView {
+            offset: 16,
+            more: false,
+            payload: &[3u8; 8],
+            ..first
+        };
+        let mut table = Reassembler::default();
+        let mut out = Vec::new();
+        assert!(!table.push(&first, 0, &mut out));
+        assert_eq!(table.len(), 1);
+        // Overlapping IPv6 fragment must silently discard the entire reassembly entry.
+        assert!(!table.push(&overlap, 0, &mut out));
+        assert!(table.is_empty());
+        // Subsequent tail alone cannot complete the dropped datagram.
+        assert!(!table.push(&tail, 0, &mut out));
     }
 }

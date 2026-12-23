@@ -642,10 +642,13 @@ impl Tcb {
         match self.state {
             State::Closed => return false,
             State::SynSent => return self.input_syn_sent(seg, now, state, wakes),
-            // sing-tun `inputTombstone` (`stack_go_tcp_input.go:331-343`).
+            // sing-tun `inputTombstone` (`stack_go_tcp_input.go:331-343`) + RFC 9293 §3.10.7.4
+            // sequence validation so spoofed out-of-window RSTs cannot prematurely drop TIME_WAIT.
             State::TimeWait => {
                 if seg.has(FLAG_RST) {
-                    self.close(state, wakes, None);
+                    if self.acceptable(seg, payload) {
+                        self.close(state, wakes, None);
+                    }
                 } else if seg.has(FLAG_FIN) {
                     self.ack_now = true;
                 }
