@@ -13,10 +13,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::compat::{
-    Address, BoxStream, FlowHandler, FlowKey, FlowMeta, IcmpAnswer, InboundInfo, InboundKind,
-    Network, Tasks, UdpFlow, UdpPayload, UdpReply,
-};
+use crate::compat::{BoxStream, FlowKey, IcmpAnswer, Network, Tasks, UdpReply};
 use tokio_util::sync::CancellationToken;
 
 use crate::device::Device;
@@ -49,72 +46,9 @@ pub trait FlowSink: Send + Sync + 'static {
         false
     }
 
-    /// One receive round, so the sink can send that round's datagrams together; see
-    /// [`FlowHandler::udp_round`].
+    /// One receive round, so the sink can send that round's datagrams together.
     fn udp_round(&self, round: &mut dyn FnMut()) {
         round();
-    }
-}
-
-pub struct HandlerSink {
-    handler: Arc<dyn FlowHandler>,
-    inbound: InboundInfo,
-    tasks: Tasks,
-}
-
-impl HandlerSink {
-    /// The handler runs in the runtime of `tasks`, whichever thread the stack calls from.
-    pub fn new(handler: Arc<dyn FlowHandler>, inbound_name: &str, tasks: Tasks) -> Self {
-        let mut inbound = InboundInfo::new(InboundKind::Tun);
-        inbound.name = Arc::from(inbound_name);
-        HandlerSink {
-            handler,
-            inbound,
-            tasks,
-        }
-    }
-
-    fn meta(&self, flow: &FlowKey) -> FlowMeta {
-        let mut inbound = self.inbound.clone();
-        if flow.network == Network::Tcp {
-            inbound.addr = Some(flow.dst);
-        }
-        FlowMeta {
-            dscp: 0,
-            network: flow.network,
-            inbound,
-            src: flow.src,
-            dst: Address::Socket(flow.dst),
-        }
-    }
-}
-
-impl FlowSink for HandlerSink {
-    fn tcp(&self, flow: FlowKey, stream: BoxStream) {
-        let _owner = self.tasks.enter();
-        self.handler.handle_tcp(self.meta(&flow), stream);
-    }
-
-    fn udp(&self, flow: FlowKey, payload: &[u8], reply: &Arc<dyn UdpReply>) {
-        let flow = UdpFlow {
-            inbound: &self.inbound,
-            src: flow.src,
-            conn: 0,
-            dst: Address::Socket(flow.dst),
-            dscp: 0,
-        };
-        self.handler
-            .handle_udp(flow, UdpPayload::Borrowed(payload), reply);
-    }
-
-    fn icmp(&self, dst: IpAddr, message: &[u8], answer: IcmpAnswer) -> bool {
-        let _owner = self.tasks.enter();
-        self.handler.handle_icmp(dst, message, answer)
-    }
-
-    fn udp_round(&self, round: &mut dyn FnMut()) {
-        let _owner = self.tasks.enter();
-        self.handler.udp_round(round);
     }
 }
 
@@ -216,94 +150,4 @@ pub(crate) fn flow_key(
     dst: std::net::SocketAddr,
 ) -> FlowKey {
     FlowKey { network, src, dst }
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "test setup and assertions")]
-mod tests {
-    use super::*;
-
-    struct Idle;
-
-    impl FlowHandler for Idle {
-        fn handle_tcp(&self, _meta: FlowMeta, _stream: BoxStream) {}
-
-        fn handle_udp(
-            &self,
-            _flow: UdpFlow<'_>,
-            _payload: UdpPayload<'_>,
-            _reply: &Arc<dyn UdpReply>,
-        ) {
-        }
-    }
-
-    fn key(network: Network) -> FlowKey {
-        FlowKey {
-            network,
-            src: "10.0.0.2:5000".parse().unwrap(),
-            dst: "1.1.1.1:443".parse().unwrap(),
-        }
-    }
-
-    #[tokio::test]
-    async fn tcp_reports_the_destination_as_the_inbound_address_and_udp_none() {
-        let sink = HandlerSink::new(
-            Arc::new(Idle),
-            "tun",
-            Tasks::current(Default::default(), Default::default()),
-        );
-        let tcp = sink.meta(&key(Network::Tcp));
-        assert_eq!(tcp.inbound.addr, Some("1.1.1.1:443".parse().unwrap()));
-        assert_eq!(sink.meta(&key(Network::Udp)).inbound.addr, None);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn handler_dispatch_retains_the_callers_runtime() {
-        struct Probe(
-            std::sync::Mutex<Option<tokio::sync::oneshot::Sender<tokio::runtime::RuntimeFlavor>>>,
-        );
-        impl FlowHandler for Probe {
-            fn handle_tcp(&self, _meta: FlowMeta, _stream: BoxStream) {
-                let sent = crate::compat::sync::lock(&self.0).take().unwrap();
-                tokio::spawn(async move {
-                    let _ = sent.send(tokio::runtime::Handle::current().runtime_flavor());
-                });
-            }
-            fn handle_udp(
-                &self,
-                _flow: UdpFlow<'_>,
-                _payload: UdpPayload<'_>,
-                _reply: &Arc<dyn UdpReply>,
-            ) {
-            }
-        }
-        let (sent, received) = tokio::sync::oneshot::channel();
-        let tasks = Tasks::current(Default::default(), Default::default());
-        let sink = HandlerSink::new(
-            Arc::new(Probe(std::sync::Mutex::new(Some(sent)))),
-            "tun",
-            tasks,
-        );
-        std::thread::spawn(move || {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(async move {
-                    assert_eq!(
-                        tokio::runtime::Handle::current().runtime_flavor(),
-                        tokio::runtime::RuntimeFlavor::CurrentThread
-                    );
-                    let (stream, _peer) = tokio::io::duplex(16);
-                    sink.tcp(key(Network::Tcp), Box::new(stream));
-                });
-        })
-        .join()
-        .unwrap();
-        assert_eq!(
-            received.await.unwrap(),
-            tokio::runtime::RuntimeFlavor::MultiThread
-        );
-    }
 }

@@ -4,7 +4,7 @@
 //! `honk-core`: unified cross-platform proxy engine library.
 //!
 //! - Cross-platform core (Linux, Windows, macOS, Android): configuration,
-//!   routing (`honk-router`), protocol registry, outbound proxy/group stack,
+//!   routing (`honk-router`), outbound proxy/group stack,
 //!   remote `.srs` rule-set fetching & caching (`rule_set_remote`), sniffing,
 //!   and HTTP/TLS download transport (`marked_http`).
 //! - Unix / Linux gateway datapath (`#[cfg(unix)]` + optional `ebpf`,
@@ -41,7 +41,6 @@ pub mod native_bridge;
 #[doc(hidden)]
 pub mod observe;
 pub mod pool;
-pub mod protocol;
 pub mod relay;
 #[cfg(all(unix, test))]
 mod routing_memory_tests;
