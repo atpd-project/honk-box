@@ -66,6 +66,6 @@ mod runtime;
 #[cfg(all(unix, test))]
 pub(crate) use runtime::TEST_INSTANCE_LOCK;
 #[cfg(unix)]
-pub(crate) use runtime::report_runtime_admission_error;
-#[cfg(unix)]
 pub use runtime::*;
+#[cfg(unix)]
+pub(crate) use runtime::{reclaim_memory, report_runtime_admission_error};
