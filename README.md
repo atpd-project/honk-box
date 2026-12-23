@@ -115,3 +115,5 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 
 - [ ] Evaluate AF_XDP and XDP paths for further performance gains
 - [ ] Explore macOS support; there is currently no macOS TUN/datapath or release build (Linux/Android use eBPF, Windows uses TUN)
+
+<!-- temporary ci docs-only acceptance probe -->
