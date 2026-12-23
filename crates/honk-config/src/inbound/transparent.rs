@@ -203,12 +203,19 @@ impl TunInboundConfig {
         validate_tag(&self.tag)?;
         if let Some(ifname) = &self.interface_name {
             let trimmed = ifname.trim();
-            if trimmed.is_empty()
-                || trimmed.len() > 15
-                || !trimmed
+            #[cfg(target_os = "windows")]
+            let valid = !trimmed.is_empty()
+                && trimmed.chars().count() <= 128
+                && !trimmed
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '/' | '\\' | '"' | '\''));
+            #[cfg(not(target_os = "windows"))]
+            let valid = !trimmed.is_empty()
+                && trimmed.len() <= 15
+                && trimmed
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            {
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+            if !valid {
                 return Err(format!(
                     "inbound '{}': invalid tun.interface_name '{ifname}'",
                     self.tag

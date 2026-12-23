@@ -388,13 +388,26 @@ pub async fn fetch_remote_rule_set_routed(
     bail!("redirect loop fetching remote rule-set '{tag}'")
 }
 
+/// Outcome of a rule-set reload callback invoked by [`spawn_rule_set_updater`].
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleSetReloadResult {
+    /// Reload succeeded (or was a no-op); clear pending reload state.
+    Applied,
+    /// Reload was rejected (e.g. control plane busy / transient failure); retry on the next tick.
+    Retry,
+    /// Control plane channel closed; terminate the updater task.
+    Closed,
+}
+
 /// Spawn the background rule-set updater task:
 /// - Periodically refreshes `type: "remote"` rule-sets according to
 ///   `update_interval` (default 24h) via `download_detour` / routing rules.
 /// - Watches `type: "local"` rule-set files for on-disk modification (`len`,
 ///   `mtime`) and invokes `on_reload(request_id, latest_cfg)` whenever any file
-///   changes. Returning `false` from `on_reload` (or `true` from `is_closed`)
-///   terminates the updater loop.
+///   changes. Returning [`RuleSetReloadResult::Closed`] (or `true` from
+///   `is_closed`) terminates the updater loop; returning
+///   [`RuleSetReloadResult::Retry`] schedules a retry on the next tick.
 #[cfg(unix)]
 pub fn spawn_rule_set_updater<C, F, Fut>(
     outbounds: SharedOutbounds,
@@ -404,11 +417,12 @@ pub fn spawn_rule_set_updater<C, F, Fut>(
 where
     C: FnMut() -> bool + Send + 'static,
     F: FnMut(u64, Config) -> Fut + Send + 'static,
-    Fut: Future<Output = bool> + Send,
+    Fut: Future<Output = RuleSetReloadResult> + Send,
 {
     tokio::spawn(async move {
         let mut last_remote_check: HashMap<String, Instant> = HashMap::new();
         let mut local_stamps: HashMap<PathBuf, (u64, Option<SystemTime>)> = HashMap::new();
+        let mut pending_reload = false;
         let mut ticker = tokio::time::interval(UPDATER_TICK_INTERVAL);
         // First tick fires immediately; seed stamps without triggering a spurious reload.
         ticker.tick().await;
@@ -500,11 +514,13 @@ where
                 }
             }
 
-            if changed {
+            if changed || pending_reload {
                 let latest_cfg = (*outbounds.config.read().await).as_ref().clone();
                 let request_id = RULE_SET_RELOAD_ID.fetch_add(1, Ordering::Relaxed);
-                if !on_reload(request_id, latest_cfg).await {
-                    break;
+                match on_reload(request_id, latest_cfg).await {
+                    RuleSetReloadResult::Applied => pending_reload = false,
+                    RuleSetReloadResult::Retry => pending_reload = true,
+                    RuleSetReloadResult::Closed => break,
                 }
             }
         }

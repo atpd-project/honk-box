@@ -453,19 +453,53 @@ fn parse_http_request(data: &[u8]) -> Option<Option<String>> {
             .is_some_and(|name| name.eq_ignore_ascii_case("host:"))
         {
             let raw = line["host:".len()..].trim();
-            // Bracketed IPv6 literal is not a domain name.
-            if raw.starts_with('[') {
-                return Some(None);
+            return Some(extract_http_hostname(raw));
+        }
+    }
+
+    // Fallback to absolute-form URI (`GET http://example.com:8080/path HTTP/1.1`)
+    // or authority-form (`CONNECT example.com:443 HTTP/1.1`) on the request line.
+    if let Some(request_line) = text.lines().next() {
+        let mut parts = request_line.split_whitespace();
+        if let (Some(method), Some(target)) = (parts.next(), parts.next()) {
+            let authority = if method == "CONNECT" {
+                Some(target)
+            } else if let Some(rest) = target
+                .strip_prefix("http://")
+                .or_else(|| target.strip_prefix("https://"))
+                .or_else(|| target.strip_prefix("HTTP://"))
+                .or_else(|| target.strip_prefix("HTTPS://"))
+            {
+                Some(rest.split('/').next().unwrap_or(rest))
+            } else {
+                None
+            };
+            if let Some(authority) = authority {
+                let host_port = authority
+                    .rsplit_once('@')
+                    .map_or(authority, |(_, right)| right);
+                if let Some(host) = extract_http_hostname(host_port) {
+                    return Some(Some(host));
+                }
             }
-            let host = raw.split(':').next().unwrap_or(raw).trim_end_matches('.');
-            if !host.is_empty() && is_valid_hostname(host) {
-                return Some(Some(host.to_lowercase()));
-            }
-            return Some(None);
         }
     }
 
     Some(None)
+}
+
+fn extract_http_hostname(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    // Bracketed IPv6 literal is not a domain name.
+    if raw.starts_with('[') {
+        return None;
+    }
+    let host = raw.split(':').next().unwrap_or(raw).trim_end_matches('.');
+    if !host.is_empty() && is_valid_hostname(host) {
+        Some(host.to_lowercase())
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -752,5 +786,21 @@ mod tests {
         assert!(is_server_first_port(25));
         assert!(is_server_first_port(993));
         assert!(!is_server_first_port(443));
+    }
+
+    #[test]
+    fn test_http_request_line_absolute_and_connect_fallback() {
+        assert_eq!(
+            parse_http_host(b"GET http://Example.COM.:8080/path HTTP/1.1\r\n\r\n"),
+            Some("example.com".to_string())
+        );
+        assert_eq!(
+            parse_http_host(b"CONNECT proxy.example.org:443 HTTP/1.1\r\n\r\n"),
+            Some("proxy.example.org".to_string())
+        );
+        assert_eq!(
+            parse_http_request(b"GET http://1.2.3.4:8080/path HTTP/1.1\r\n\r\n"),
+            Some(None)
+        );
     }
 }

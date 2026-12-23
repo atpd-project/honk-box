@@ -237,6 +237,19 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 Field::Route => {
                     let routing: crate::routing::RoutingConfig = map.next_value()?;
                     record_dropped_action_only_rules(&routing, self.diagnostics, &self.source);
+                    if routing
+                        .default_domain_match_strategy
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+                    {
+                        self.diagnostics.push(DetailedDiagnostic::warning(
+                            "ignored-route-field",
+                            self.source.clone(),
+                            SettingPath::new("route").field("default_domain_match_strategy"),
+                            crate::diagnostic::SafeValue::Redacted,
+                            "route.default_domain_match_strategy is not implemented by honk-router yet; this key is ignored",
+                        ));
+                    }
                     auto_detect_interface = routing.auto_detect_interface;
                     default_interface = routing.default_interface.clone();
                     config.routing = routing;
