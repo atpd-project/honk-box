@@ -659,7 +659,7 @@ fn empty_scalar_predicates_preserve_rule_reachability() {
         r#"{
             "route": {
                 "rules": [
-                    { "name": "r1", "network": ["icmp"], "outbound": "block" },
+                    { "name": "r1", "ip_version": ["9"], "outbound": "block" },
                     { "name": "r2", "not": { "ip_version": ["9"] }, "port": ["8443"], "outbound": "proxy", "must": true },
                     { "name": "r3", "port": ["443"], "outbound": "block" },
                     { "name": "r4", "not": { "dscp": ["invalid"] }, "outbound": "direct", "must": true },

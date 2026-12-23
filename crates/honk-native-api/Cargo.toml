@@ -83,6 +83,7 @@ brotli.workspace = true
 flate2.workspace = true
 honk-clash-api.workspace = true
 honk-core = { workspace = true, default-features = false, features = ["userspace", "native_api", "test_support"] }
+honk-mcp.workspace = true
 jsonschema = { version = "0.64", default-features = false }
 rcgen.workspace = true
 regex.workspace = true

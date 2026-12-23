@@ -75,6 +75,12 @@ pub trait Device: Send + Sync + 'static {
         None
     }
 
+    /// Optional lock-free, non-blocking sink allowing callers to transmit steady-state
+    /// TCP data segments directly to the device without waiting on the driver loop.
+    fn direct_tx_sink(&self) -> Option<std::sync::Arc<dyn honk_netstack::DirectTxSink>> {
+        None
+    }
+
     /// The queue's own poller, for sockets whose readiness the driver takes over.
     fn socket_watcher(
         &self,
@@ -188,7 +194,10 @@ fn send_one<D: Device + ?Sized>(
 }
 
 enum DeviceIo {
+    #[cfg(not(windows))]
     Tokio(tun_rs::AsyncDevice),
+    #[cfg(windows)]
+    Tokio(std::sync::Arc<tun_rs::AsyncDevice>),
     #[cfg(any(target_os = "linux", target_os = "android"))]
     Queued {
         device: std::sync::Arc<tun_rs::SyncDevice>,
@@ -440,7 +449,10 @@ impl TunDevice {
         #[cfg(target_os = "android")]
         let (name, index) = (String::new(), None);
         TunDevice {
+            #[cfg(not(windows))]
             inner: DeviceIo::Tokio(inner),
+            #[cfg(windows)]
+            inner: DeviceIo::Tokio(std::sync::Arc::new(inner)),
             name,
             index,
             #[cfg(target_os = "linux")]

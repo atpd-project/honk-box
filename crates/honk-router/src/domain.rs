@@ -140,7 +140,7 @@ pub(super) type DomainMatcherKey = Vec<(u8, String)>;
 pub(super) struct DomainMatcher {
     exact: CompactDomainSet,
     patterns: CompiledRegexSet,
-    suffixes: Box<[Box<str>]>,
+    suffixes: CompactDomainSet,
     keywords: Box<[Box<str>]>,
 }
 
@@ -162,18 +162,31 @@ impl DomainMatcher {
         for wildcard in domains {
             let re_str = glob_to_regex(wildcard);
             if wildcard.contains(['*', '?']) {
-                pattern_strings.push(re_str.clone());
+                pattern_strings.push(format!("(?i){re_str}"));
             } else {
                 // Keep exact fingerprint key compatibility while avoiding a Regex DFA per literal.
-                exact.push(wildcard.to_owned());
+                exact.push(wildcard.to_ascii_lowercase());
             }
             pattern_keys.push((0, re_str));
         }
         let patterns = CompiledRegexSet::build(pattern_strings.iter().map(String::as_str))?;
+        let normalized_suffixes: Vec<String> = suffixes
+            .iter()
+            .map(|s| s.trim_start_matches('.').to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let normalized_keywords: Box<[Box<str>]> = keywords
+            .iter()
+            .map(|s| s.to_ascii_lowercase().into_boxed_str())
+            .collect();
         let mut key = pattern_keys
             .into_iter()
-            .chain(suffixes.iter().cloned().map(|value| (1, value)))
-            .chain(keywords.iter().cloned().map(|value| (2, value)))
+            .chain(normalized_suffixes.iter().cloned().map(|value| (1, value)))
+            .chain(
+                normalized_keywords
+                    .iter()
+                    .map(|value| (2, value.as_ref().to_owned())),
+            )
             .collect::<Vec<_>>();
         key.sort();
         key.dedup();
@@ -182,8 +195,8 @@ impl DomainMatcher {
             Self {
                 exact: CompactDomainSet::from_vec(exact),
                 patterns,
-                suffixes: suffixes.iter().map(|s| s.as_str().into()).collect(),
-                keywords: keywords.iter().map(|s| s.as_str().into()).collect(),
+                suffixes: CompactDomainSet::from_vec(normalized_suffixes),
+                keywords: normalized_keywords,
             },
         ))
     }
@@ -197,13 +210,18 @@ impl DomainMatcher {
         domain: &str,
         deadline: Option<std::time::Instant>,
     ) -> bool {
-        (!self.exact.is_empty() && self.exact.contains(domain))
+        let lower_owned;
+        let domain_lower = if domain.bytes().any(|b| b.is_ascii_uppercase()) {
+            lower_owned = domain.to_ascii_lowercase();
+            lower_owned.as_str()
+        } else {
+            domain
+        };
+        (!self.exact.is_empty() && self.exact.contains(domain_lower))
             || self.patterns.is_match_bounded::<BOUNDED>(domain, deadline)
-            || bounded_any::<BOUNDED, _>(&self.suffixes, deadline, |suffix| {
-                domain.ends_with(suffix.as_ref())
-            })
+            || (!self.suffixes.is_empty() && self.suffixes.contains_dot_suffix(domain_lower))
             || bounded_any::<BOUNDED, _>(&self.keywords, deadline, |keyword| {
-                domain.contains(keyword.as_ref())
+                domain_lower.contains(keyword.as_ref())
             })
     }
 }

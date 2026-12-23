@@ -57,6 +57,9 @@ pub struct CompiledRoute {
     pub rule_payload: String,
     pub priority: u32,
     pub conditions: Vec<CompiledCondition>,
+    /// Rule-level negation (`NOT(all conditions)`), matching sing-box `invert: true`.
+    /// Single-condition inverted rules fold into `conditions[0].not` during compilation.
+    pub invert: bool,
     pub action: RouteAction,
     /// The configured conditions as dae text, bounded; rendered once here so
     /// every API projection shows the same spelling without touching matchers.
@@ -261,6 +264,22 @@ impl Router {
                 .clash_rule_parts()
                 .map(|(kind, payload)| (kind.to_owned(), payload))
                 .unwrap_or_else(|| ("Match".to_owned(), String::new()));
+            let mut conditions = conditions;
+            let invert = if rule.condition.invert && conditions.len() == 1 {
+                conditions[0].not = !conditions[0].not;
+                false
+            } else {
+                rule.condition.invert
+            };
+            // Direct mode rewrites only group outbounds, and `must` also skips
+            // honk's DNS and sniffing, so `direct` and `block` rules stay as written.
+            let explicit_direct_mode = !matches!(outbound.as_str(), "direct" | "block")
+                && !rule.condition.invert
+                && rule
+                    .condition
+                    .clash_mode
+                    .iter()
+                    .any(|m| m.eq_ignore_ascii_case("direct"));
             compiled.push(CompiledRoute {
                 id: source_index as u32,
                 name: rule.name.clone(),
@@ -268,9 +287,10 @@ impl Router {
                 rule_payload,
                 priority: rule.priority,
                 conditions,
+                invert,
                 action: RouteAction {
                     outbound,
-                    must: rule.must,
+                    must: rule.must || explicit_direct_mode,
                     mark: DirectMark::new(rule.mark),
                     direct_mark_index: None,
                 },
@@ -484,7 +504,7 @@ impl Router {
             android_user: conn.android_user,
             package_name: conn.package_name.as_deref(),
         };
-        !route.conditions.is_empty()
+        let matched = !route.conditions.is_empty()
             && route
                 .conditions
                 .iter()
@@ -502,7 +522,8 @@ impl Router {
                     let matched = if condition.not { !matched } else { matched };
                     observe(index, matched);
                     matched
-                })
+                });
+        if route.invert { !matched } else { matched }
     }
 
     fn evaluate_predicate<const BOUNDED: bool>(
@@ -957,7 +978,7 @@ fn append_conditions(
     if !protocols.is_empty() {
         conditions.push(CompiledCondition {
             not,
-            predicate: CompiledPredicate::Protocol(protocol_mask(protocols)),
+            predicate: CompiledPredicate::Protocol(protocol_mask(protocols)?),
         });
     }
     if !process_names.is_empty() {
@@ -1012,14 +1033,16 @@ fn append_conditions(
     Ok(())
 }
 
-fn protocol_mask(protocols: &[String]) -> u8 {
-    protocols.iter().fold(0, |mask, protocol| {
-        mask | if protocol.eq_ignore_ascii_case("tcp") {
-            1
+fn protocol_mask(protocols: &[String]) -> anyhow::Result<u8> {
+    protocols.iter().try_fold(0, |mask, protocol| {
+        if protocol.eq_ignore_ascii_case("tcp") {
+            Ok(mask | 1)
         } else if protocol.eq_ignore_ascii_case("udp") {
-            2
+            Ok(mask | 2)
         } else {
-            0
+            anyhow::bail!(
+                "unsupported routing protocol/network matcher {protocol:?}: only \"tcp\" and \"udp\" are supported (L7 sniffed protocol matching is not yet implemented)"
+            )
         }
     })
 }

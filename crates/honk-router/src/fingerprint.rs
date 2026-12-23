@@ -74,6 +74,7 @@ fn encode_route(encoder: &mut Encoder<'_>, route: &CompiledRoute) {
     encoder.string(&route.rule_payload);
     encoder.u32(route.priority);
     encoder.list(&route.conditions, encode_condition);
+    encoder.bool(route.invert);
     encode_action(encoder, &route.action);
 }
 
@@ -214,6 +215,7 @@ mod tests {
                 not: false,
                 predicate: condition,
             }],
+            invert: false,
             action: RouteAction {
                 outbound: "direct".into(),
                 must: false,

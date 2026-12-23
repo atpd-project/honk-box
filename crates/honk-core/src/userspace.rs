@@ -15,8 +15,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use honk_config::Config;
 use honk_config::config::{BLOCK_NODE_ID, DIRECT_NODE_ID};
+use honk_config::dns::DnsRequestAction;
 use honk_config::node::Node;
-use honk_config::types::NodeProtocol;
+use honk_config::types::{DnsProtocol, NodeProtocol};
 use honk_endpoint::{Endpoint, EndpointManager};
 use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
 use honk_group::group::{
@@ -27,13 +28,16 @@ use honk_outbound::proxy::{
     AsyncReadWrite, DialRef, PacketTransport, ProxyRegistry, UdpSocketTransport,
 };
 use honk_outbound::runtime::OutboundRuntimeRegistry;
-use honk_router::{ConnectionInfo, Router};
+use honk_router::{ConnectionInfo, Router, SharedMatchers};
 use tokio::net::UdpSocket;
 
 use crate::connection_tracker::ConnectionTracker;
 use crate::mode::{ModeState, SharedModeState};
 use crate::stats::StatsManager;
 use honk_dns::DnsResolver;
+use honk_dns::planner::PlanError;
+use honk_dns::routing::DnsRouter;
+use honk_dns::upstream_pool::UpstreamPool;
 use honk_provider::state::StateDb;
 
 /// Update the global WAN egress interface used by bypass-marked outbound sockets.
@@ -72,14 +76,23 @@ struct UserspaceState {
     nodes: Arc<HashMap<String, Node>>,
     needs_process_lookup: bool,
     runtimes: Arc<OutboundRuntimeRegistry>,
-    dns_resolver: Option<Arc<DnsResolver>>,
+    dns_resolver: Arc<DnsResolver>,
+    /// Set while the configuration leaves DNS at its defaults.
+    os_dns_fallback: bool,
     connect_timeout: Duration,
     check_interval: Duration,
     check_timeout: Duration,
 }
 
 impl UserspaceState {
-    fn build(cfg: &Config, alive: &Arc<AliveDialerSet>) -> anyhow::Result<Self> {
+    /// Every fallible step runs before `alive` changes, so a rejected reload
+    /// leaves the active state untouched.
+    fn build(
+        cfg: &Config,
+        alive: &Arc<AliveDialerSet>,
+        registry: &Arc<ProxyRegistry>,
+        modes: &[String],
+    ) -> anyhow::Result<Self> {
         let mut cfg_nodes = cfg.nodes_vec();
         let _ = honk_config::node::bind_node_collection(&mut cfg_nodes)?;
         let mut cfg_groups = cfg.groups_vec();
@@ -89,6 +102,11 @@ impl UserspaceState {
             nodes_map.insert(node.name.clone(), node.clone());
         }
         let nodes = Arc::new(nodes_map);
+        let mut shared = SharedMatchers::default();
+        let router = Router::from_config_sharing(&cfg.routing, modes, &mut shared)?;
+        let runtimes = Arc::new(OutboundRuntimeRegistry::build(&cfg_nodes)?);
+        let (dns_resolver, dns_pool) =
+            build_dns(cfg, &cfg_nodes, registry, &runtimes, modes, &mut shared)?;
 
         let health_targets: HashMap<uuid::Uuid, (&str, Option<&str>)> = cfg_nodes
             .iter()
@@ -167,24 +185,8 @@ impl UserspaceState {
                 || !r.condition.rule_set.is_empty()
                 || !r.condition.not.rule_set.is_empty()
         });
-        let router = Router::from_config(&cfg.routing).unwrap_or_else(|err| {
-            tracing::warn!(error = %err, "failed to compile honk_router::Router; falling back to default outbound");
-            Router::new(&[], &cfg.routing.default_outbound).expect("empty router")
-        });
-        let runtimes = Arc::new(OutboundRuntimeRegistry::build(&cfg_nodes)?);
         groups.bind_transport_quality(&runtimes);
-
-        let dns_resolver = if cfg.dns.has_upstreams() {
-            match DnsResolver::new(&cfg.dns) {
-                Ok(resolver) => Some(Arc::new(resolver)),
-                Err(err) => {
-                    tracing::warn!(error = %err, "failed to initialize cross-platform DnsResolver; falling back to OS DNS");
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        dns_pool.set_group_manager_snapshot(Arc::clone(&groups));
 
         Ok(Self {
             config: Arc::new(cfg.clone()),
@@ -195,12 +197,45 @@ impl UserspaceState {
             nodes,
             needs_process_lookup,
             runtimes,
-            dns_resolver,
+            dns_resolver: Arc::new(dns_resolver),
+            os_dns_fallback: cfg.dns == honk_config::dns::DnsConfig::default(),
             connect_timeout: Duration::from_millis(cfg.runtime().connect_timeout_ms.max(1000)),
             check_interval,
             check_timeout,
         })
     }
+}
+
+fn build_dns(
+    cfg: &Config,
+    nodes: &[Node],
+    registry: &Arc<ProxyRegistry>,
+    runtimes: &Arc<OutboundRuntimeRegistry>,
+    modes: &[String],
+    shared: &mut SharedMatchers,
+) -> anyhow::Result<(DnsResolver, Arc<UpstreamPool>)> {
+    let mut dns = cfg.dns.clone();
+    // With no server to ask, rules still apply and other names go to the OS.
+    if !dns.has_upstreams()
+        && dns.routing.request.fallback == DnsRequestAction::Upstream("default".to_owned())
+    {
+        dns.routing.request.fallback = DnsRequestAction::AsIs;
+    }
+    let upstreams = dns.upstreams();
+    let router = Arc::new(DnsRouter::new_sharing(&dns, modes, shared)?);
+    let pool = Arc::new(
+        UpstreamPool::new_with_proxy(
+            &upstreams,
+            Arc::clone(&router),
+            Some(Arc::clone(registry)),
+            nodes.to_vec(),
+            Vec::new(),
+        )?
+        .with_client_subnet(dns.effective_client_subnet()?),
+    );
+    pool.set_runtime_generation(Arc::clone(runtimes))?;
+    let resolver = DnsResolver::with_upstream_pool(&dns, router, Arc::clone(&pool))?;
+    Ok((resolver, pool))
 }
 
 /// Unified cross-platform userspace router (`honk-router` + `GroupManager` +
@@ -237,14 +272,16 @@ impl UserspaceRouter {
                 }
             }
         });
-        let initial_state = Arc::new(UserspaceState::build(cfg, &alive)?);
+        let modes = cfg.experimental.clash_api.effective_modes();
+        let initial_state = Arc::new(UserspaceState::build(cfg, &alive, &registry, &modes)?);
         let default_mode = cfg.experimental.clash_api.default_mode.as_str();
         let default_global = cfg.routing.default_outbound.as_str();
-        let mode = Arc::new(parking_lot::RwLock::new(ModeState::new(
+        let mode = Arc::new(parking_lot::RwLock::new(ModeState::with_modes(
+            modes.into(),
             default_mode,
             default_global,
         )));
-        Ok(Self {
+        let router = Self {
             state: parking_lot::RwLock::new(initial_state),
             alive,
             endpoints,
@@ -255,7 +292,49 @@ impl UserspaceRouter {
             mode,
             tracker: Arc::new(ConnectionTracker::new()),
             stats: Arc::new(StatsManager::new()),
-        })
+        };
+        router.warn_unusable_references(&router.state());
+        Ok(router)
+    }
+
+    fn warn_unusable_references(&self, state: &UserspaceState) {
+        let routing = &state.config.routing;
+        let names: std::collections::BTreeSet<&str> = routing
+            .rules
+            .iter()
+            .map(|rule| rule.outbound.as_str())
+            .chain([routing.default_outbound.as_str()])
+            .chain(self.outbound_override.as_deref())
+            .map(str::trim)
+            .filter(|name| !self.is_outbound(state, name))
+            .collect();
+        for outbound in names {
+            tracing::warn!(
+                outbound,
+                "routing names an undefined outbound; its traffic is blocked"
+            );
+        }
+        for upstream in state.config.dns.upstreams() {
+            let detour = upstream.outbound.as_deref().unwrap_or("direct");
+            let usable = self.is_outbound(state, detour) && self.endpoints.get(detour).is_none();
+            if !usable || upstream.protocol == DnsProtocol::Tailscale {
+                tracing::warn!(
+                    server = upstream.name,
+                    detour,
+                    "the userspace router cannot reach this DNS server; its lookups fail"
+                );
+            }
+        }
+    }
+
+    fn is_outbound(&self, state: &UserspaceState, name: &str) -> bool {
+        name.is_empty()
+            || ["direct", "must_direct", "block"]
+                .iter()
+                .any(|builtin| name.eq_ignore_ascii_case(builtin))
+            || state.nodes.contains_key(name)
+            || self.endpoints.get(name).is_some()
+            || state.groups.get_group_policy(name).is_some()
     }
 
     fn state(&self) -> Arc<UserspaceState> {
@@ -267,7 +346,10 @@ impl UserspaceRouter {
     /// Fail-closed: if building the new state fails, the active configuration remains
     /// intact and the error is returned to the caller.
     pub fn reload(&self, cfg: &Config) -> anyhow::Result<()> {
-        let new_state = UserspaceState::build(cfg, &self.alive)?;
+        // The mode list is fixed for the process; its ids must match `self.mode`.
+        let modes = self.mode.read().modes().to_vec();
+        let new_state = UserspaceState::build(cfg, &self.alive, &self.registry, &modes)?;
+        self.warn_unusable_references(&new_state);
         let old_state = self.state();
         for group in &old_state.group_names {
             if let Some(choice) = old_state
@@ -303,8 +385,8 @@ impl UserspaceRouter {
         &self.alive
     }
 
-    pub fn dns_resolver(&self) -> Option<Arc<DnsResolver>> {
-        self.state().dns_resolver.clone()
+    pub fn dns_resolver(&self) -> Arc<DnsResolver> {
+        Arc::clone(&self.state().dns_resolver)
     }
 
     pub fn check_schedule(&self) -> (Duration, Duration) {
@@ -350,18 +432,25 @@ impl UserspaceRouter {
         port: u16,
         src_addr: SocketAddr,
     ) -> io::Result<Vec<SocketAddr>> {
-        if let Some(ref dns) = state.dns_resolver
-            && let Ok(resolved) = dns.resolve_for_source(host, src_addr).await
-        {
-            let mut addrs = Vec::with_capacity(resolved.ipv4.len() + resolved.ipv6.len());
-            for ip in resolved.ipv4.into_iter().chain(resolved.ipv6) {
-                addrs.push(SocketAddr::new(ip, port));
+        match state.dns_resolver.resolve_for_source(host, src_addr).await {
+            Ok(resolved) => Ok(resolved
+                .ipv4
+                .into_iter()
+                .chain(resolved.ipv6)
+                .map(|ip| SocketAddr::new(ip, port))
+                .collect()),
+            // `as_is` asks for the client's own resolver, here the OS one.
+            Err(err)
+                if state.os_dns_fallback
+                    || matches!(
+                        err.downcast_ref(),
+                        Some(PlanError::MissingOriginalDestination)
+                    ) =>
+            {
+                Ok(tokio::net::lookup_host((host, port)).await?.collect())
             }
-            if !addrs.is_empty() {
-                return Ok(addrs);
-            }
+            Err(err) => Err(io::Error::other(format!("configured DNS failed: {err:#}"))),
         }
-        Ok(tokio::net::lookup_host((host, port)).await?.collect())
     }
 
     pub fn decide(
@@ -514,13 +603,13 @@ impl UserspaceRouter {
             return RouteDecision::Endpoint(ep);
         }
         let groups = &state.groups;
-        if groups.get_group_policy(trimmed).is_none() {
-            return RouteDecision::Direct;
-        }
-        let network = SelectionNetwork::from_probe_domain(domain);
-        let context = ScoreSelectionContext::aggregate(network, domain, ipver);
-        let (plan, _) = groups.dial_plan_for_target(trimmed, &context, None);
-        match plan.entries.into_iter().next() {
+        let entry = groups.get_group_policy(trimmed).and_then(|_| {
+            let network = SelectionNetwork::from_probe_domain(domain);
+            let context = ScoreSelectionContext::aggregate(network, domain, ipver);
+            let (plan, _) = groups.dial_plan_for_target(trimmed, &context, None);
+            plan.entries.into_iter().next()
+        });
+        match entry {
             // A built-in `final` has no runtime to dial through.
             Some(entry) if entry.node.id == DIRECT_NODE_ID && entry.route.is_none() => {
                 RouteDecision::Direct
@@ -535,7 +624,11 @@ impl UserspaceRouter {
             None if dst_port == 53 => RouteDecision::Direct,
             // Going direct would silently bypass the proxy the rules chose.
             None => {
-                tracing::debug!(group = trimmed, ?domain, "group has no usable member");
+                tracing::debug!(
+                    outbound = trimmed,
+                    ?domain,
+                    "outbound is undefined or has no usable member"
+                );
                 RouteDecision::Block
             }
         }
@@ -808,7 +901,8 @@ mod tests {
         )
         .unwrap();
         let alive = Arc::new(AliveDialerSet::new());
-        UserspaceState::build(&config, &alive).unwrap();
+        let registry = Arc::new(ProxyRegistry::default_resolver().unwrap());
+        UserspaceState::build(&config, &alive, &registry, &[]).unwrap();
         let raw: std::collections::HashMap<_, _> = alive
             .registered_nodes()
             .into_values()
@@ -1140,7 +1234,6 @@ mod tests {
         )
         .expect("cfg1");
         let router = UserspaceRouter::from_config(&cfg1, None, None).expect("router");
-        assert!(router.dns_resolver().is_some());
         let src: SocketAddr = "127.0.0.1:50000".parse().unwrap();
         assert!(matches!(
             router.decide(Some("blocked.example"), None, 443, src, "tcp", None),
@@ -1166,5 +1259,217 @@ mod tests {
             router.decide(Some("other.example"), None, 443, src, "tcp", None),
             RouteDecision::Block
         ));
+    }
+
+    fn local_src() -> SocketAddr {
+        "127.0.0.1:50000".parse().unwrap()
+    }
+
+    fn json_router(config: serde_json::Value) -> anyhow::Result<UserspaceRouter> {
+        let config = Config::from_json_str(&config.to_string()).unwrap();
+        UserspaceRouter::from_config(&config, None, None)
+    }
+
+    #[test]
+    fn rules_that_do_not_compile_are_refused_and_keep_the_active_state() {
+        let config = |tag: &str, path: &str| {
+            serde_json::json!({
+                "outbounds": [
+                    { "tag": tag, "type": "socks", "server": "127.0.0.1", "server_port": 1080 }
+                ],
+                "route": {
+                    "rule_set": [{ "tag": "ads", "type": "local", "format": "source", "path": path }],
+                    "rules": [{ "rule_set": "ads", "outbound": "block" }]
+                }
+            })
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let ads = dir.path().join("ads.json");
+        std::fs::write(
+            &ads,
+            r#"{ "version": 3, "rules": [{ "domain_suffix": ["ads.example"] }] }"#,
+        )
+        .unwrap();
+        let missing = dir.path().join("missing.json");
+        let missing = missing.to_str().unwrap();
+
+        assert!(json_router(config("new", missing)).is_err());
+
+        let router = json_router(config("old", ads.to_str().unwrap())).unwrap();
+        let broken = Config::from_json_str(&config("new", missing).to_string()).unwrap();
+        assert!(router.reload(&broken).is_err());
+        assert!(matches!(
+            router.decide(Some("x.ads.example"), None, 443, local_src(), "tcp", None),
+            RouteDecision::Block
+        ));
+        let probed: Vec<_> = router
+            .alive_set()
+            .registered_nodes()
+            .into_values()
+            .map(|node| node.name)
+            .collect();
+        assert_eq!(probed, ["old"]);
+    }
+
+    #[test]
+    fn rules_match_a_declared_clash_mode_across_reloads() {
+        let config = serde_json::json!({
+            "experimental": { "clash_api": { "mode_list": ["Work"] } },
+            "route": { "rules": [{ "clash_mode": ["Work"], "outbound": "block" }] }
+        });
+        let router = json_router(config.clone()).unwrap();
+        let decide = || router.decide(None, None, 443, local_src(), "tcp", None);
+        assert!(matches!(decide(), RouteDecision::Direct));
+        assert!(router.mode_state().write().set_mode_str("Work"));
+        assert!(matches!(decide(), RouteDecision::Block));
+        router
+            .reload(&Config::from_json_str(&config.to_string()).unwrap())
+            .unwrap();
+        assert!(matches!(decide(), RouteDecision::Block));
+    }
+
+    #[test]
+    fn an_undefined_outbound_is_blocked() {
+        let router = json_router(serde_json::json!({
+            "route": { "rules": [{ "port": [443], "outbound": "typo" }], "final": "typo" }
+        }))
+        .unwrap();
+        for protocol in ["tcp", "udp"] {
+            for port in [80, 443] {
+                assert!(matches!(
+                    router.decide(None, None, port, local_src(), protocol, None),
+                    RouteDecision::Block
+                ));
+            }
+        }
+        // The OS may be looking up the subscription that defines it.
+        assert!(matches!(
+            router.decide(None, None, 53, local_src(), "udp", None),
+            RouteDecision::Direct
+        ));
+    }
+
+    #[tokio::test]
+    async fn os_dns_answers_only_for_default_or_as_is_dns() {
+        let lookup = async |dns: serde_json::Value| {
+            let router = json_router(serde_json::json!({ "dns": dns })).unwrap();
+            let state = router.state();
+            UserspaceRouter::resolve_domain_addrs(&state, "localhost", 80, local_src()).await
+        };
+        assert!(
+            json_router(serde_json::json!({}))
+                .unwrap()
+                .state()
+                .os_dns_fallback
+        );
+        let server = serde_json::json!([{ "tag": "d", "type": "udp", "server": "127.0.0.1" }]);
+
+        // The OS would resolve `localhost`.
+        let refused = lookup(serde_json::json!({
+            "servers": server, "rules": [{ "domain": ["localhost"], "action": "reject" }]
+        }))
+        .await;
+        assert!(refused.is_err(), "{refused:?}");
+
+        // No server is left to ask, but the rule still holds.
+        let hosts = serde_json::json!([{ "tag": "h", "type": "hosts" }]);
+        let refused = lookup(serde_json::json!({
+            "servers": hosts, "rules": [{ "domain": ["localhost"], "action": "reject" }]
+        }))
+        .await;
+        assert!(refused.is_err(), "{refused:?}");
+        assert!(
+            lookup(serde_json::json!({ "servers": hosts }))
+                .await
+                .is_ok()
+        );
+
+        let refusing = Config::from_json_str(
+            r#"{ "dns": { "rules": [{ "domain": ["localhost"], "action": "reject" }] } }"#,
+        )
+        .unwrap();
+        let mut state = UserspaceState::build(
+            &refusing,
+            &Arc::new(AliveDialerSet::new()),
+            &Arc::new(ProxyRegistry::default_resolver().unwrap()),
+            &[],
+        )
+        .unwrap();
+        state.os_dns_fallback = true;
+        UserspaceRouter::resolve_domain_addrs(&state, "localhost", 80, local_src())
+            .await
+            .unwrap();
+
+        let as_is = lookup(serde_json::json!({ "servers": server, "final": "as_is" }))
+            .await
+            .unwrap();
+        assert!(
+            as_is.iter().all(|addr| addr.ip().is_loopback()),
+            "{as_is:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dns_uses_rule_sets_and_crosses_its_detour() {
+        use crate::test_support::routed_udp::{Peer, front};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dns = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dns_addr = dns.local_addr().unwrap();
+        let _dns = Peer::start(dns, |mut stream, _| async move {
+            while let Ok(len) = stream.read_u16().await {
+                let mut reply = vec![0; len.into()];
+                stream.read_exact(&mut reply).await.unwrap();
+                let (_, qtype) = honk_dns::forwarder::parse_dns_question(&reply).unwrap();
+                reply[2..4].copy_from_slice(&[0x81, 0x80]);
+                if qtype == 1 {
+                    reply[6..8].copy_from_slice(&1_u16.to_be_bytes());
+                    let mut name_end = 12;
+                    assert!(honk_dns::wire::skip_dns_name(&reply, &mut name_end));
+                    reply.truncate(name_end + 4);
+                    reply[10..12].copy_from_slice(&[0, 0]);
+                    reply.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+                    reply.extend_from_slice(&[192, 0, 2, 1]);
+                }
+                stream.write_u16(reply.len() as u16).await.unwrap();
+                stream.write_all(&reply).await.unwrap();
+            }
+        });
+        let entry = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let entry_addr = entry.local_addr().unwrap();
+        let entry = Peer::start(entry, move |stream, _| front(stream, dns_addr, false));
+
+        for detour in ["front", "proxy"] {
+            let crossed = entry.count();
+            let router = json_router(serde_json::json!({
+                "dns": {
+                    "servers": [{
+                        "tag": "remote", "type": "tcp", "server": dns_addr.ip(),
+                        "server_port": dns_addr.port(), "detour": detour
+                    }],
+                    "rules": [{ "rule_set": ["ads"], "action": "reject" }]
+                },
+                "outbounds": [
+                    { "tag": "front", "type": "socks", "server": entry_addr.ip(), "server_port": entry_addr.port() },
+                    { "tag": "proxy", "type": "selector", "outbounds": ["front"] }
+                ],
+                "route": {
+                    "rule_set": [{ "tag": "ads", "type": "inline", "rules": [{ "domain_suffix": ["ads.example"] }] }]
+                }
+            }))
+            .unwrap();
+            let state = router.state();
+            let lookup =
+                |host| UserspaceRouter::resolve_domain_addrs(&state, host, 443, local_src());
+            let addrs = tokio::time::timeout(Duration::from_secs(5), lookup("site.example"))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(addrs, ["192.0.2.1:443".parse().unwrap()]);
+            assert!(entry.count() > crossed, "{detour} was not used");
+            assert!(lookup("x.ads.example").await.is_err());
+        }
     }
 }

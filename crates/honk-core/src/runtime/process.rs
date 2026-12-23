@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use crate::control;
-#[cfg(feature = "ebpf")]
+#[cfg(all(target_os = "android", feature = "ebpf"))]
 use honk_ebpf_runtime::ebpf;
 use honk_platform as platform;
 use tracing::{info, warn};

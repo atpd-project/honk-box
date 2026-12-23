@@ -105,10 +105,12 @@ This example combines a subscription, a static backup, a `subtag` filter, geo ro
     { "type": "block", "tag": "block" }
   ],
   "route": {
+    "rule_set": [
+      { "tag": "geosite-cn", "type": "local", "format": "binary", "path": "/etc/honk/geosite-cn.srs" }
+    ],
     "rules": [
-      { "geoip": ["private"], "outbound": "direct", "must": true },
-      { "geosite": ["geolocation-cn"], "outbound": "direct" },
-      { "geosite": ["geolocation-!cn"], "outbound": "proxy" }
+      { "ip_is_private": true, "outbound": "direct", "must": true },
+      { "rule_set": ["geosite-cn"], "outbound": "direct" }
     ],
     "final": "proxy"
   },
@@ -119,7 +121,7 @@ This example combines a subscription, a static backup, a `subtag` filter, geo ro
       { "tag": "fakeip", "type": "fakeip", "inet4_range": "198.18.0.0/15" }
     ],
     "rules": [
-      { "geosite": ["geolocation-cn"], "server": "direct_dns" }
+      { "rule_set": ["geosite-cn"], "server": "direct_dns" }
     ],
     "final": "proxy_doh"
   },

@@ -505,13 +505,14 @@ where
     const RX_MAX: usize = 256 * 1024;
     let chunk_max = 2 + TAG_LEN + len_mask + TAG_LEN;
     let mut rx_buf = Vec::with_capacity(chunk_max);
+    let mut rx_head = 0usize;
     let mut pending_len: Option<usize> = None;
     let vectored = up_w.is_write_vectored();
     let mut spans = [(0usize, 0usize); 32];
 
     loop {
         let mut eof = false;
-        let mut rx_pos = 0usize;
+        let mut rx_pos = rx_head;
         // Fallback path compacts plaintext to the front when vectored I/O is unavailable.
         let mut plain_end = 0usize;
         let mut n_spans = 0usize;
@@ -575,17 +576,32 @@ where
         if eof {
             break;
         }
-        rx_buf.drain(..rx_pos);
+        rx_head = rx_pos;
+        if rx_head == rx_buf.len() {
+            rx_buf.clear();
+            rx_head = 0;
+        } else if !vectored {
+            rx_buf.drain(..rx_head);
+            rx_head = 0;
+        }
         if span_full {
             continue;
         }
         if rx_buf.capacity() - rx_buf.len() < chunk_max {
-            rx_buf.reserve(chunk_max);
+            if rx_head > 0 {
+                let remaining = rx_buf.len() - rx_head;
+                rx_buf.copy_within(rx_head.., 0);
+                rx_buf.truncate(remaining);
+                rx_head = 0;
+            }
+            if rx_buf.capacity() - rx_buf.len() < chunk_max {
+                rx_buf.reserve(chunk_max);
+            }
         }
         let spare = rx_buf.capacity() - rx_buf.len();
         let n = c_r.read_buf(&mut rx_buf).await?;
         if n == 0 {
-            if rx_buf.is_empty() && pending_len.is_none() {
+            if rx_head == rx_buf.len() && pending_len.is_none() {
                 break;
             }
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof));

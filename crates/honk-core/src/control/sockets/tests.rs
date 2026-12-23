@@ -841,22 +841,31 @@ fn accepted_client_sockets_detect_a_vanished_peer() {
     );
 }
 
-/// Allocators zero-fill each mid-sized buffer, so per-slot buffers stay
-/// resident; one large zeroed allocation starts as untouched fresh pages.
+/// `UdpRecvBatch::new()` allocates nothing at startup so idle and TCP-only
+/// processes avoid reserving 4.0 MiB across 8 UDP listeners; the first
+/// `recv_now` allocates the entire batch in one contiguous zeroed block.
 #[test]
 fn udp_recv_batch_buffers_are_one_allocation() {
     const NAME: &str = "control::sockets::tests::udp_recv_batch_buffers_are_one_allocation";
     if crate::test_support::run_exact_in_child("HONK_UDP_RECV_BATCH_CHILD", NAME) {
         return;
     }
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let local_addr = socket.local_addr().unwrap();
     let region = stats_alloc::Region::new(crate::test_support::GLOBAL);
-    let batch = UdpRecvBatch::new().unwrap();
-    let stats = region.change();
+    let mut batch = UdpRecvBatch::new().unwrap();
+    let new_stats = region.change();
+    assert_eq!(new_stats.allocations, 0, "{new_stats:?}");
+    assert_eq!(new_stats.bytes_allocated, 0, "{new_stats:?}");
+
+    let err = batch.recv_now(socket.as_raw_fd(), local_addr).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    let recv_stats = region.change();
     drop(batch);
-    assert_eq!(stats.allocations, 1, "{stats:?}");
+    assert_eq!(recv_stats.allocations, 1, "{recv_stats:?}");
     assert_eq!(
-        stats.bytes_allocated,
+        recv_stats.bytes_allocated,
         UDP_RECV_BATCH_SIZE * UDP_RECV_PACKET_CAPACITY,
-        "{stats:?}"
+        "{recv_stats:?}"
     );
 }

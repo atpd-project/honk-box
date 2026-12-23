@@ -276,6 +276,35 @@ pub(super) async fn trace(
     .into_response())
 }
 
+/// The rule sets the running configuration declares, in the shape the userspace server uses.
+pub(super) async fn rule_sets(
+    state: &NativeState,
+    uri: &Uri,
+    id: &RequestId,
+) -> Result<Response, ApiError> {
+    parse_query(uri, &[], id)?;
+    let config = state.config.read().await;
+    let rule_sets: Vec<Value> = config
+        .routing
+        .rule_set
+        .iter()
+        .map(|rule_set| {
+            json!({
+                "tag": rule_set.tag,
+                "type": rule_set.kind,
+                "format": rule_set.format,
+                "rule_count": rule_set.rules.len(),
+                "url": rule_set.url,
+                "path": rule_set.path,
+                "update_interval": rule_set.update_interval,
+            })
+        })
+        .collect();
+    let mut value = json!({"rule_sets": rule_sets});
+    honk_adapter::redact_mcp_result(&mut value);
+    Ok(Json(super::config::administrative_projection(state, value)?).into_response())
+}
+
 pub(super) async fn rules(
     state: &NativeState,
     uri: &Uri,

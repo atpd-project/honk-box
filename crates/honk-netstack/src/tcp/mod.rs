@@ -229,7 +229,7 @@ pub(crate) struct Tcb {
     iss: Seq,
     snd_una: Seq,
     snd_nxt: Seq,
-    send_base: Seq,
+    pub(crate) send_base: Seq,
     snd_wnd: u32,
     snd_wl1: Seq,
     snd_shift: u8,

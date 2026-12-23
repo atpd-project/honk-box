@@ -18,7 +18,7 @@ The top-level `dns` object in the JSON configuration configures DNS: named serve
     ],
     "rules": [
       { "source_ip_cidr": ["192.168.50.0/24", "100.64.0.0/10"], "server": "google_doh" },
-      { "geosite": ["category-ads-all"], "action": "reject" },
+      { "rule_set": ["ads"], "action": "reject" },
       { "domain_suffix": ["cn"], "server": "default" },
       { "query_type": [65], "action": "reject" }
     ],
@@ -27,8 +27,8 @@ The top-level `dns` object in the JSON configuration configures DNS: named serve
       "rules": [
         { "conditions": [{ "type": "upstream", "names": ["google_doh"] }], "action": "accept" },
         { "conditions": [
-            { "type": "ip", "geoip": ["private"] },
-            { "type": "qname", "not": true, "matchers": [{ "geosite": "cn" }] }
+            { "type": "ip", "cidrs": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"] },
+            { "type": "qname", "not": true, "matchers": [{ "suffix": "cn" }] }
           ],
           "action": { "upstream": "google_doh" } }
       ],
@@ -36,6 +36,11 @@ The top-level `dns` object in the JSON configuration configures DNS: named serve
     },
     "cache": { "enabled": true, "ttl": 600, "max_size": 10000 },
     "fixed_domain_ttl": { "ddns.example.org": 10, "nocache.test": 0 }
+  },
+  "route": {
+    "rule_set": [
+      { "tag": "ads", "type": "inline", "rules": [{ "domain_suffix": ["doubleclick.net"] }] }
+    ]
   }
 }
 ```
@@ -67,6 +72,8 @@ The top-level `dns` object in the JSON configuration configures DNS: named serve
 All keys are optional. `omitted` in the Default column marks a key you may leave out; the parenthesized text is its default value. See [Parsing rules](#parsing-rules) for accepted JSON types.
 
 A SIGHUP reload rejects a change to the `bind` host, port or transport set as restart-required; see [`bind`](#standalone-listener-bind).
+
+The userspace router (Windows, `tun` and server inbounds) resolves names through these servers. With no `dns` settings it falls back to the operating system's resolver when the default server fails. Once `dns` is configured, a failed, empty or rejected lookup fails the connection instead. Use a `"type": "local"` server to ask the operating system on purpose; `as_is` does so too, because a name lookup has no original DNS destination. When `servers` lists only `hosts` or `rcode` entries, rules still apply and other names go to the operating system; the entries themselves are not used. A `tailscale` server, or a `detour` naming an endpoint, does not work here: honk warns at startup and those lookups fail.
 
 ## Standalone listener (`bind`)
 
@@ -250,11 +257,11 @@ A group with an [`exit`](./groups.md#exit) carries TCP, DoT, DoH and proxied UDP
 
 Request routing is the ordered `dns.rules[]` array with `dns.final` as fallback; response routing is `dns.response.rules[]` with `dns.response.fallback`. The first matching rule wins.
 
-A request rule carries matcher fields plus either `server` (a server tag) or `action` (`reject`, `as_is`, or `fakeip`). The matcher fields are `domain` (exact), `domain_suffix`, `domain_keyword`, `domain_regex`, `geosite`, `source_ip_cidr`, `clash_mode`, `query_type`, and `rule_set`; each takes one string or an array of strings (`query_type` takes numbers or QTYPE names). Values within one field are OR-ed, and different fields in one rule are AND-ed. `"invert": true` negates the rule's matcher fields as a whole.
+A request rule carries matcher fields plus either `server` (a server tag) or `action` (`reject`, `as_is`, or `fakeip`). The matcher fields are `domain` (exact), `domain_suffix`, `domain_keyword`, `domain_regex`, `source_ip_cidr`, `clash_mode`, `query_type`, and `rule_set`; each takes one string or an array of strings (`query_type` takes numbers or QTYPE names). Values within one field are OR-ed, and different fields in one rule are AND-ed. `"invert": true` negates the rule's matcher fields as a whole.
 
 Conditions that the flat fields cannot express — `subtag` matchers, per-condition negation, or mixing condition kinds with separate negation — use the explicit `conditions[]` form instead, with `action` as `"reject"`, `"as_is"`, or `{"upstream": "<tag>"}`. Each condition is an object with a `type` (`qname`, `qtype`, `sip`, `subtag`, `clash_mode`, `upstream`, `ip`, `rule_set`), an optional `"not": true`, and its matcher list; conditions are AND-ed and matchers within one condition are OR-ed. Response rules always use this `conditions[]` form, with `action` as `"accept"`, `"reject"`, or `{"upstream": "<tag>"}`.
 
-Unknown QTYPE names in `query_type` fail loading; correct the name or use its numeric code. An empty `query_type` list matches nothing. An invalid `domain_regex` or `subtag` regexp and an empty source list pass JSON loading but fail startup or reload. Malformed networks in `source_ip_cidr` likewise fail validation of the whole configuration rather than dropping the rule.
+Unknown QTYPE names in `query_type` fail loading; correct the name or use its numeric code. A key honk does not support in a rule or a condition also fails loading, and `honk-box check` prints it; keys that start with `_` are comments. A request rule without conditions fails too, because it would match every query: use `dns.final` for the default server. Matcher fields and `conditions[]` cannot be combined in one rule. An invalid `domain_regex` or `subtag` regexp and an empty source list pass JSON loading but fail startup or reload. Malformed networks in `source_ip_cidr` likewise fail validation of the whole configuration rather than dropping the rule.
 
 ### Conditions
 
@@ -264,32 +271,29 @@ Unknown QTYPE names in `query_type` fail loading; correct the name or use its nu
 | `domain_keyword: ["ads"]`, or `{"keyword": "ads"}` | Request and response | Substring match. |
 | `domain: ["api.example.com"]`, or `{"full": "api.example.com"}` | Request and response | Exact domain match. |
 | `domain_regex: ["..."]`, or `{"regex": "..."}` | Request and response | Rust regular expression match. |
-| `geosite: ["cn"]`, or `{"geosite": "cn"}` | Request and response | Match domains expanded from the named geosite category; `category@attr` keeps only entries carrying that attribute. |
+| `rule_set: ["geosite-cn"]`, or a `rule_set` condition's `tags` | Request and response | Match any listed [`route.rule_set`](./routing.md#rule-sets) tag. |
 | `query_type: [1, 28]`, or a `qtype` condition's `types` | Request and response | Match QTYPEs by numeric code or name. Recognized names are `A`, `AAAA`, `CNAME`, `MX`, `TXT`, `NS`, `PTR`, `SOA`, `SRV`, `HTTPS`, `SVCB`, `ANY`, and `*`. `*` is an alias for `ANY` (255), not a wildcard. |
 | `source_ip_cidr: ["192.168.50.1", "100.64.0.0/10"]`, or a `sip` condition's `cidrs` | Request only | Match the logical client source against any listed IP host or CIDR. |
 | `clash_mode: ["Rule", "Google VPN"]`, or a `clash_mode` condition's `names` | Request only | Match the active Clash mode; names follow routing [`clash_mode`](./routing.md#clash_mode). |
 | a `subtag` condition's `tags`: `[{"exact": "MyAirport"}, {"keyword": "Air"}, {"regex": "^Paid"}]` | Request only | Match the subscription tags of a [node server host](#node-server-hosts) lookup: exact, keyword or regex, case-sensitive. |
 | an `upstream` condition's `names` | Response only | Match the server tag that produced the current response. Names compare exactly. |
-| an `ip` condition's `cidrs` and `geoip` | Response only | Match when any answer IP belongs to a listed CIDR or GeoIP set. |
+| an `ip` condition's `cidrs` | Response only | Match when any answer IP belongs to a listed CIDR. |
 
 Domain matchers run against the lowercase query name without a trailing dot. `domain` and `domain_suffix` patterns are lowercased, but a trailing dot in a pattern is kept and never matches. `domain_keyword` and `domain_regex` patterns are case-sensitive; write them in lowercase or add `(?i)`.
 
-Regexp and geosite values are plain JSON strings, so parentheses and `!` need no quoting (JSON string escaping still applies):
+Regexp values are plain JSON strings, so parentheses need no quoting (JSON string escaping still applies):
 
 ```json
 {
   "dns": {
     "rules": [
       { "domain_regex": ["^(foo|bar)\\.example$"], "server": "default" },
-      { "geosite": ["geolocation-!cn@cn"], "server": "default" },
       { "query_type": [255], "action": "reject" },
       { "query_type": [1, 28], "server": "default" }
     ]
   }
 }
 ```
-
-When `geosite.dat` or `geoip.dat` is unavailable, its expansion matches nothing. An unknown category, code or attribute warns and matches nothing, so negating it alone makes the condition always true. `"geoip": ["private"]` is built in and needs no asset file; see [asset locations](./global.md#data-directory-and-asset-paths).
 
 A `subtag` matcher object selects its kind explicitly: `{"exact": "keyword: Air"}` matches the tag `keyword: Air`, while `{"keyword": "Air"}` matches any tag containing `Air`.
 

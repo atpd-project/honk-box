@@ -220,11 +220,74 @@ impl Tcb {
     /// Sends what the windows allow: SYN or SYN-ACK, lost segments, new data, FIN, and an ACK
     /// if one is owed. A turn that used the last slot goes behind other blocked connections.
     pub fn output(&mut self, now: u64, state: &mut SharedState, egress: &mut dyn Egress) -> Output {
+        self.sync_direct_tx(state, now);
         let mut on_full = Output::Blocked;
         let done = self.output_inner(now, state, egress, &mut on_full);
         self.sync_sent(state);
         self.update_persist(now, state);
         if done { Output::Done } else { on_full }
+    }
+
+    /// Reconciles segments transmitted directly on the caller's thread with `Tcb`'s
+    /// sequence counter, `Sent` retransmit queue, and RTO deadline.
+    pub(crate) fn sync_direct_tx(&mut self, state: &mut SharedState, now: u64) {
+        if !state.direct_pending {
+            return;
+        }
+        state.direct_pending = false;
+        if state.send_base != self.send_base.0 {
+            return;
+        }
+        let direct_end = self.send_base + state.transmitted as u32;
+        if !direct_end.gt(self.snd_nxt) {
+            return;
+        }
+        let room = self.payload_room(0);
+        if self.snd_una == self.snd_nxt {
+            self.tx_start(now);
+        }
+        let stamp = self.stamp(now);
+        let mut from = self.snd_nxt;
+        while direct_end.gt(from) {
+            let chunk = direct_end.since(from).min(room);
+            let to = from + chunk;
+            self.sent.push_back(Sent {
+                start: from,
+                end: to,
+                fin: false,
+                sent_at: now,
+                sacked: false,
+                lost: false,
+                retrans: false,
+                stamp,
+            });
+            from = to;
+        }
+        self.snd_nxt = direct_end;
+        self.rto_at.get_or_insert(now + self.rto());
+        self.after_send(FLAG_ACK | FLAG_PSH, now);
+    }
+
+    /// Builds the lock-free snapshot used by caller-side direct TCP transmission.
+    pub(crate) fn direct_tx_params(&mut self, now: u64) -> crate::direct_tx::DirectTxParams {
+        let ready = matches!(self.state, State::Established)
+            && self.lost_bytes == 0
+            && !self.cc.paced()
+            && self.snd_wnd > 0
+            && self.fin_seq.is_none();
+        let snd_wnd_end = self.snd_una + self.snd_wnd.min(self.cc.cwnd);
+        let window = (self.rcv_published.since(self.rcv_nxt) >> self.rcv_shift).min(65_535) as u16;
+        let ts_val = if self.ts_ok { self.ts_value(now) } else { 0 };
+        crate::direct_tx::DirectTxParams {
+            ready,
+            snd_wnd_end: snd_wnd_end.0,
+            rcv_nxt: self.rcv_nxt.0,
+            rcv_wnd: window,
+            mss: self.payload_room(0),
+            ts_ok: self.ts_ok,
+            ts_recent: self.ts_recent,
+            ts_val,
+        }
     }
 
     pub(super) fn sync_sent(&self, state: &mut SharedState) {
