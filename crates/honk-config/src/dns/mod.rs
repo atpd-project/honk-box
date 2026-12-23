@@ -28,6 +28,9 @@ pub(crate) use upstream::MANAGED_DOH_HEADERS;
 pub use upstream::{DnsUpstream, DohMethod};
 
 use routing::default_dns_request_fallback;
+pub(crate) use routing::{
+    DNS_CONDITION_KEYS, EMPTY_DNS_RULE, MIXED_DNS_RULE, UNKNOWN_DNS_RULE_KEY,
+};
 
 /// A canonical network plus the information needed for an admission warning.
 pub struct DecodedNetwork {
