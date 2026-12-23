@@ -52,8 +52,8 @@ pub(super) struct WireUtls {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct WireTls {
-    #[serde(default)]
-    pub(super) enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) server_name: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -175,7 +175,7 @@ impl WireTls {
             || tls.fragment_fallback_delay.is_some()
             || tls.record_fragment;
         active.then(|| Self {
-            enabled: tls.enabled,
+            enabled: tls.enabled.then_some(true),
             server_name: tls.sni.clone(),
             disable_sni: tls.disable_sni,
             insecure: tls.skip_cert_verify,
@@ -240,7 +240,7 @@ impl WireTls {
             }
         });
         TlsOptions {
-            enabled: self.enabled,
+            enabled: self.enabled.unwrap_or(false),
             sni: self.server_name.filter(|s| !s.trim().is_empty()),
             disable_sni: self.disable_sni,
             skip_cert_verify: self.insecure,

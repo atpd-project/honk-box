@@ -1116,7 +1116,8 @@ fn parse_transport(
         "ws" => parse_ws_transport(transport, out),
         "httpupgrade" => parse_httpupgrade_transport(transport, out),
         "grpc" => parse_grpc_transport(transport, out),
-        _ => unreachable!("stream_transport returned an unknown transport"),
+        "http" => Err("sing-box HTTP transport is not supported in subscription import"),
+        _ => Err("unsupported sing-box stream transport"),
     }
 }
 

@@ -11,6 +11,49 @@ impl DnsConfig {
         &self,
         source: &SourceRef,
     ) -> Result<(), DetailedConfigError> {
+        for (index, server) in self.servers.iter().enumerate() {
+            let tag = server.tag().trim();
+            if tag.is_empty() {
+                let mut error = DetailedConfigError::new(
+                    ErrorCategory::Validation,
+                    "invalid-config-value",
+                    source.clone(),
+                    SettingPath::new("dns")
+                        .field("servers")
+                        .index(index + 1)
+                        .field("tag"),
+                    "DNS server tag must not be empty",
+                );
+                error.diagnostic.entry_index = Some(index + 1);
+                return Err(error);
+            }
+            if matches!(
+                server,
+                super::DnsServer::Hosts(_) | super::DnsServer::Rcode(_)
+            ) {
+                let message = match server {
+                    super::DnsServer::Hosts(_) => {
+                        "DNS server type 'hosts' is not implemented as a runtime upstream in honk-box; remove it or use a supported upstream type"
+                    }
+                    super::DnsServer::Rcode(_) => {
+                        "DNS server type 'rcode' is not implemented as a runtime upstream in honk-box; remove it or use a supported upstream type"
+                    }
+                    _ => unreachable!(),
+                };
+                let mut error = DetailedConfigError::new(
+                    ErrorCategory::Validation,
+                    "unsupported-dns-server-type",
+                    source.clone(),
+                    SettingPath::new("dns")
+                        .field("servers")
+                        .index(index + 1)
+                        .field("type"),
+                    message,
+                );
+                error.diagnostic.entry_index = Some(index + 1);
+                return Err(error);
+            }
+        }
         let upstreams = self.upstreams();
         for (index, upstream) in upstreams.iter().enumerate() {
             let is_doh = matches!(upstream.protocol, DnsProtocol::Https | DnsProtocol::H3);
@@ -252,6 +295,24 @@ impl DnsConfig {
                         .index(index + 1)
                         .field(field),
                     message,
+                );
+                error.diagnostic.entry_index = Some(index + 1);
+                return Err(error);
+            }
+        }
+        let mut seen_tags = std::collections::HashSet::new();
+        for (index, server) in self.servers.iter().enumerate() {
+            let tag = server.tag().trim();
+            if !seen_tags.insert(tag.to_owned()) {
+                let mut error = DetailedConfigError::new(
+                    ErrorCategory::Validation,
+                    "duplicate-dns-server",
+                    source.clone(),
+                    SettingPath::new("dns")
+                        .field("servers")
+                        .index(index + 1)
+                        .field("tag"),
+                    "duplicate DNS server tag; each dns.servers entry must have a unique tag",
                 );
                 error.diagnostic.entry_index = Some(index + 1);
                 return Err(error);

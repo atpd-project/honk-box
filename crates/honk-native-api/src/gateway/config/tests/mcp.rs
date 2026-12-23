@@ -262,9 +262,9 @@ async fn every_tool_reaches_the_api_from_both_servers() {
         for name in ["groups", "rules", "rule_sets", "dns_rules", "tailscale"] {
             assert_eq!(status(name), "pass", "{name}: {report}");
         }
-        // The mock datapath intercepts nothing and a rejected name has no records.
+        // The mock datapath intercepts nothing and a rejected name returns REFUSED.
         assert_eq!(status("datapath"), "warn", "{report}");
-        assert_eq!(status("dns_probe"), "warn", "{report}");
+        assert_eq!(status("dns_probe"), "fail", "{report}");
         assert_ne!(status("runtime"), "unknown", "{report}");
 
         // The dry run checks an included file as part of the whole configuration.

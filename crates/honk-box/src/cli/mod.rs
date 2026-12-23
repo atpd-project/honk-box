@@ -271,13 +271,17 @@ fn collect_config_files(paths: &[PathBuf], dirs: &[PathBuf]) -> Result<Vec<PathB
     }
     if files.is_empty() {
         files.push(PathBuf::from("config.json"));
+    } else {
+        // Align with sing-box: sort all collected config paths lexicographically so
+        // merge precedence is deterministic and independent of CLI flag order.
+        files.sort_by(|a, b| a.to_string_lossy().cmp(&b.to_string_lossy()));
     }
     Ok(files)
 }
 
 /// Deep-merge multiple JSON configuration files following `sing-box merge`
-/// semantics (arrays concatenate in declaration order; objects merge recursively;
-/// scalars are overridden by later files).
+/// semantics (paths sorted globally; arrays concatenate in path order; objects
+/// merge recursively; first file's scalar wins on conflict).
 pub fn merge_config_sources(paths: &[PathBuf], dirs: &[PathBuf]) -> Result<serde_json::Value> {
     let files = collect_config_files(paths, dirs)?;
     let mut merged = serde_json::Value::Object(serde_json::Map::new());
@@ -304,7 +308,9 @@ fn deep_merge(dst: &mut serde_json::Value, src: serde_json::Value) {
         (serde_json::Value::Array(dst_arr), serde_json::Value::Array(mut src_arr)) => {
             dst_arr.append(&mut src_arr);
         }
-        (slot, replacement) => *slot = replacement,
+        // Align with sing-box badjson.MergeJSON: destination (first file) scalar wins.
+        (slot @ serde_json::Value::Null, replacement) => *slot = replacement,
+        (_, _) => {}
     }
 }
 
@@ -522,7 +528,8 @@ mod tests {
         .unwrap();
         let merged = merge_config_sources(&[], std::slice::from_ref(&dir)).unwrap();
         let cfg = Config::from_json_str(&serde_json::to_string(&merged).unwrap()).unwrap();
-        assert_eq!(cfg.log.effective_level(), "debug");
+        // sing-box merge semantics: first file in sorted path order wins scalar conflicts.
+        assert_eq!(cfg.log.effective_level(), "info");
         assert_eq!(cfg.node_count(), 1);
         assert_eq!(cfg.routing.rules.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);

@@ -169,36 +169,112 @@ pub fn default_true() -> bool {
     true
 }
 
-/// Parse a duration string like `30s`, `1m`, `500ms` or `2h` into seconds.
-pub fn parse_duration_secs(s: &str) -> Option<u64> {
-    let s = s.trim();
-    if let Some(v) = s.strip_suffix("ms") {
-        let value = v.parse::<f64>().ok()?;
-        if !value.is_finite() || value < 0.0 {
+/// Parse a Go/sing-box compound duration string (e.g. `1d`, `1m30s`, `1.5s`,
+/// `500ms`, `100us`, `500ns`) into total nanoseconds (as `f64`).
+fn parse_compound_duration_ns(s: &str) -> Option<f64> {
+    let mut rest = s.trim();
+    if rest.is_empty() || rest.starts_with('-') || rest.starts_with('+') {
+        return None;
+    }
+    let mut total_ns = 0.0_f64;
+    let mut any = false;
+    while !rest.is_empty() {
+        let num_end = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        if num_end == 0 {
             return None;
         }
-        return checked_duration_float((value / 1000.0).ceil());
+        let num_str = &rest[..num_end];
+        if num_str == "." {
+            return None;
+        }
+        let val = num_str.parse::<f64>().ok()?;
+        if !val.is_finite() || val < 0.0 {
+            return None;
+        }
+        rest = &rest[num_end..];
+        let unit_end = rest
+            .find(|c: char| c.is_ascii_digit() || c == '.')
+            .unwrap_or(rest.len());
+        if unit_end == 0 {
+            return None;
+        }
+        let unit = &rest[..unit_end];
+        let factor = match unit {
+            "ns" => 1.0,
+            "us" | "µs" | "μs" => 1e3,
+            "ms" => 1e6,
+            "s" => 1e9,
+            "m" => 60.0 * 1e9,
+            "h" => 3600.0 * 1e9,
+            "d" => 86_400.0 * 1e9,
+            _ => return None,
+        };
+        total_ns += val * factor;
+        if !total_ns.is_finite() {
+            return None;
+        }
+        rest = &rest[unit_end..];
+        any = true;
     }
-    if let Some(v) = s.strip_suffix('s') {
-        return v.parse().ok();
-    }
-    if let Some(v) = s.strip_suffix('m') {
-        return v.parse::<u64>().ok().and_then(|v| v.checked_mul(60));
-    }
-    if let Some(v) = s.strip_suffix('h') {
-        return v.parse::<u64>().ok().and_then(|v| v.checked_mul(3600));
-    }
-    s.parse().ok()
+    any.then_some(total_ns)
 }
 
-/// Parse a millisecond duration like `500ms`, `0.5s` or a bare `500`. The
-/// minute and hour suffixes `parse_duration_secs` accepts are deliberately
+/// Parse a duration string like `30s`, `1m30s`, `1.5s`, `500ms`, `100us`, `2h`,
+/// or `1d` into seconds.
+pub fn parse_duration_secs(s: &str) -> Option<u64> {
+    let s = s.trim();
+    if let Ok(bare) = s.parse::<u64>() {
+        return Some(bare);
+    }
+    if let Some(v) = s.strip_suffix("ms") {
+        if let Ok(value) = v.parse::<f64>() {
+            if !value.is_finite() || value < 0.0 {
+                return None;
+            }
+            return checked_duration_float((value / 1000.0).ceil());
+        }
+    } else if let Some(v) = s.strip_suffix('s')
+        && let Ok(n) = v.parse::<u64>()
+    {
+        return Some(n);
+    } else if let Some(v) = s.strip_suffix('m')
+        && let Ok(n) = v.parse::<u64>()
+    {
+        return n.checked_mul(60);
+    } else if let Some(v) = s.strip_suffix('h')
+        && let Ok(n) = v.parse::<u64>()
+    {
+        return n.checked_mul(3600);
+    } else if let Some(v) = s.strip_suffix('d')
+        && let Ok(n) = v.parse::<u64>()
+    {
+        return n.checked_mul(86_400);
+    }
+    let ns = parse_compound_duration_ns(s)?;
+    checked_duration_float((ns / 1e9).ceil())
+}
+
+/// Parse a millisecond duration like `500ms`, `0.5s`, `100us`, or a bare `500`.
+/// The minute and hour suffixes `parse_duration_secs` accepts are deliberately
 /// not part of this grammar. `as u64` saturates, so a non-finite or negative
 /// value is refused rather than becoming `u64::MAX` or zero.
 pub fn parse_duration_ms(s: &str) -> Option<u64> {
     let s = s.trim();
     if let Some(v) = s.strip_suffix("ms") {
         return v.parse().ok();
+    }
+    if let Some(v) = s
+        .strip_suffix("us")
+        .or_else(|| s.strip_suffix("µs"))
+        .or_else(|| s.strip_suffix("μs"))
+    {
+        let value = v.parse::<f64>().ok()?;
+        if !value.is_finite() || value < 0.0 {
+            return None;
+        }
+        return checked_duration_float((value / 1000.0).ceil());
     }
     if let Some(v) = s.strip_suffix('s') {
         return v

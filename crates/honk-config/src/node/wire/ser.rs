@@ -705,7 +705,7 @@ impl<'a> OutboundWireSer<'a> {
                     WireTls::from_options(&c.tls, None)
                 } else {
                     Some(WireTls {
-                        enabled: false,
+                        enabled: Some(false),
                         ..Default::default()
                     })
                 },

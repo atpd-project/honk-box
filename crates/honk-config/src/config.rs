@@ -1882,16 +1882,15 @@ mod builtin_nodes_tests {
         .unwrap();
         assert!(dup_svc.validate_detailed().is_err());
 
-        // Unknown service type produces a visible structured warning (sing-box compat)
+        // Unknown service type is rejected fail-closed.
         let mut bogus_diags = Vec::new();
-        let _ = Config::from_json_str_with_detailed_diagnostics(
-            r#"{ "services": [{ "type": "bogus_svc" }] }"#,
-            &mut bogus_diags,
-        )
-        .unwrap();
         assert!(
-            bogus_diags.iter().any(|d| d.code == "unknown-service-type"),
-            "expected unknown-service-type warning, got {bogus_diags:?}"
+            Config::from_json_str_with_detailed_diagnostics(
+                r#"{ "services": [{ "type": "bogus_svc" }] }"#,
+                &mut bogus_diags,
+            )
+            .is_err(),
+            "expected unknown service type to be rejected"
         );
 
         // OriginCa with cert but no key rejected fail-closed

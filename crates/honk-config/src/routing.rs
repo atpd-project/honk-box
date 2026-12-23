@@ -858,6 +858,8 @@ pub struct RoutingConfig {
     /// ordinal, action name); the config loader turns these into
     /// warnings so the drop is not silent. Never serialized.
     pub(crate) dropped_action_only_rules: Vec<(usize, &'static str)>,
+    /// True when `"final"` was explicitly provided in `"route"`.
+    pub(crate) final_explicit: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -867,8 +869,8 @@ struct WireRouting {
     rules: Vec<WireRule>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     rule_set: Vec<RuleSetConfig>,
-    #[serde(rename = "final", default = "default_outbound")]
-    final_outbound: String,
+    #[serde(rename = "final", default, skip_serializing_if = "Option::is_none")]
+    final_outbound: Option<String>,
     #[serde(skip_serializing_if = "is_false")]
     default_must: bool,
     #[serde(skip_serializing_if = "is_zero_u32")]
@@ -910,7 +912,7 @@ impl Serialize for RoutingConfig {
         WireRouting {
             rules: self.rules.iter().map(WireRule::from_rule).collect(),
             rule_set: self.rule_set.clone(),
-            final_outbound: self.default_outbound.clone(),
+            final_outbound: Some(self.default_outbound.clone()),
             default_must: self.default_must,
             default_mark: self.default_mark,
             find_process: self.find_process,
@@ -942,10 +944,18 @@ impl<'de> Deserialize<'de> for RoutingConfig {
                 }
             }
         }
+        let final_explicit = wire
+            .final_outbound
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
+        let default_outbound = wire
+            .final_outbound
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(default_outbound);
         Ok(Self {
             rules,
             rule_set: wire.rule_set,
-            default_outbound: wire.final_outbound,
+            default_outbound,
             default_must: wire.default_must,
             default_mark: wire.default_mark,
             find_process: wire.find_process,
@@ -960,6 +970,7 @@ impl<'de> Deserialize<'de> for RoutingConfig {
             default_http_client: wire.default_http_client,
             default_domain_match_strategy: wire.default_domain_match_strategy,
             dropped_action_only_rules,
+            final_explicit,
         })
     }
 }
@@ -988,6 +999,7 @@ impl Default for RoutingConfig {
             default_http_client: None,
             default_domain_match_strategy: None,
             dropped_action_only_rules: Vec::new(),
+            final_explicit: false,
         }
     }
 }

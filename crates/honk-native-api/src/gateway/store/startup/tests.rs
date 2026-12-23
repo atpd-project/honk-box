@@ -58,7 +58,7 @@ fn import_strips_secrets_and_a_later_start_reads_only_the_head() {
     let mut parsed: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&entry).unwrap()).unwrap();
     parsed["ntp"] = serde_json::json!({
-        "enabled": true,
+        "enabled": false,
         "server": "PRIVATE.ntp.example"
     });
     fs::write(&entry, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();

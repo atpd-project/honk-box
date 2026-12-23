@@ -60,8 +60,11 @@ impl OutboundWireDe {
                     None => StreamTransportOptions::default(),
                 };
                 let multiplex = parse_stream_multiplex(c.multiplex, source, setting)?;
+                let explicit_disabled = c.tls.as_ref().is_some_and(|t| t.enabled == Some(false));
                 let mut tls = c.tls.map(WireTls::into_options).unwrap_or_default();
-                tls.enabled = true;
+                if !explicit_disabled {
+                    tls.enabled = true;
+                }
                 let shadowsocks = c.ss_opts.map(|mut ss| {
                     ss.normalize();
                     ss
@@ -178,7 +181,13 @@ impl OutboundWireDe {
                     match c.obfs {
                         None => (None, None, None, None),
                         Some(obfs) => match obfs.kind.as_deref().map(str::trim) {
-                            None | Some("") => (None, None, None, None),
+                            None | Some("") => {
+                                return Err(semantic_error(
+                                    source,
+                                    setting.clone().field("obfs").field("type"),
+                                    "Hysteria2 obfs requires 'type' ('salamander' or 'gecko'); remove the 'obfs' block if obfuscation is not used",
+                                ));
+                            }
                             Some(kind)
                                 if kind.eq_ignore_ascii_case("salamander")
                                     || kind.eq_ignore_ascii_case("gecko") =>
@@ -226,6 +235,13 @@ impl OutboundWireDe {
                             semantic_error(source, setting.clone().field("bbr_profile"), msg)
                         })?
                         .map(str::to_owned);
+                if c.tls.as_ref().is_some_and(|t| t.enabled == Some(false)) {
+                    return Err(semantic_error(
+                        source,
+                        setting.clone().field("tls").field("enabled"),
+                        "Hysteria2 requires TLS; remove 'tls.enabled': false or set it to true",
+                    ));
+                }
                 let mut tls = c.tls.map(WireTls::into_options).unwrap_or_default();
                 tls.alpn.clear();
                 let outbound = OutboundConfig::Hysteria2(Hysteria2Config {
@@ -309,6 +325,13 @@ impl OutboundWireDe {
                 let meta = c.take_meta();
                 let (host, port) = extract_host_port(&meta);
                 let network = normalize_network(c.network, source, setting)?;
+                if c.tls.as_ref().is_some_and(|t| t.enabled == Some(false)) {
+                    return Err(semantic_error(
+                        source,
+                        setting.clone().field("tls").field("enabled"),
+                        "AnyTLS requires TLS; remove 'tls.enabled': false or set it to true",
+                    ));
+                }
                 let mut tls = c.tls.map(WireTls::into_options).unwrap_or_default();
                 tls.enabled = true;
                 let padding_scheme = parse_padding_scheme(c.padding_scheme, source, setting)?;
@@ -435,6 +458,13 @@ impl OutboundWireDe {
                     setting,
                     "extra_headers",
                 )?;
+                if c.tls.as_ref().is_some_and(|t| t.enabled == Some(false)) {
+                    return Err(semantic_error(
+                        source,
+                        setting.clone().field("tls").field("enabled"),
+                        "Naive requires TLS; remove 'tls.enabled': false or set it to true",
+                    ));
+                }
                 let mut tls = c.tls.map(WireTls::into_options).unwrap_or_default();
                 tls.enabled = true;
                 let mut config = NaiveConfig {
@@ -488,6 +518,13 @@ impl OutboundWireDe {
             Self::ShadowTls(mut c) => {
                 let meta = c.take_meta();
                 let (host, port) = extract_host_port(&meta);
+                if c.tls.as_ref().is_some_and(|t| t.enabled == Some(false)) {
+                    return Err(semantic_error(
+                        source,
+                        setting.clone().field("tls").field("enabled"),
+                        "ShadowTLS requires TLS; remove 'tls.enabled': false or set it to true",
+                    ));
+                }
                 let mut tls = c.tls.map(WireTls::into_options).unwrap_or_default();
                 tls.enabled = true;
                 let version = parse_u8_val(c.version, source, setting, "version")?;

@@ -87,11 +87,18 @@ impl<'de> DeserializeSeed<'de> for RawConfigSeed<'_> {
     }
 }
 
-fn normalize_log_level(level: &str) -> String {
-    match level.trim().to_ascii_lowercase().as_str() {
-        "warning" => "warn".to_owned(),
-        "fatal" | "panic" => "error".to_owned(),
-        other => other.to_owned(),
+fn normalize_log_level(level: &str) -> Result<String, String> {
+    let trimmed = level.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "trace" | "debug" | "info" | "warn" | "error" | "off" => Ok(trimmed.to_ascii_lowercase()),
+        "warning" => Ok("warn".to_owned()),
+        "fatal" | "panic" => Ok("error".to_owned()),
+        other => Err(format!(
+            "log.level: unsupported value '{other}'; expected one of trace, debug, info, warn, warning, error, fatal, panic, off"
+        )),
     }
 }
 
@@ -108,6 +115,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         let mut default_interface: Option<String> = None;
         let mut service_native_api: Option<crate::experimental::NativeApiConfig> = None;
         let mut builtin_tags = HashMap::new();
+        let mut first_outbound_tag: Option<String> = None;
         while let Some(raw_key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
             if raw_key.starts_with('_') {
                 map.next_value::<serde::de::IgnoredAny>()?;
@@ -137,17 +145,43 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 Field::Schema | Field::Include => {
                     map.next_value::<serde::de::IgnoredAny>()?;
                 }
-                Field::Ntp | Field::Certificate | Field::NetworkNamespaces => {
+                Field::Ntp => {
+                    let val: serde_json::Value = map.next_value()?;
+                    let enabled = val
+                        .as_object()
+                        .and_then(|o| o.get("enabled"))
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    if enabled {
+                        return Err(A::Error::custom(
+                            "ntp.enabled=true is not supported by honk-box; remove the 'ntp' section or set 'ntp.enabled': false",
+                        ));
+                    }
+                    if !val.is_null() {
+                        self.diagnostics.push(DetailedDiagnostic::warning(
+                            "ignored-config-section",
+                            self.source.clone(),
+                            SettingPath::new("ntp"),
+                            crate::diagnostic::SafeValue::Redacted,
+                            "disabled ntp section is ignored by honk-box; it has no effect",
+                        ));
+                    }
+                }
+                Field::Certificate => {
+                    let val: serde_json::Value = map.next_value()?;
+                    let non_empty = val.as_object().is_some_and(|o| !o.is_empty());
+                    if non_empty {
+                        return Err(A::Error::custom(
+                            "top-level 'certificate' section is not supported by honk-box; configure TLS certificates per outbound/inbound or remove 'certificate'",
+                        ));
+                    }
+                }
+                Field::NetworkNamespaces => {
                     map.next_value::<serde::de::IgnoredAny>()?;
-                    let section = match field {
-                        Field::Ntp => "ntp",
-                        Field::Certificate => "certificate",
-                        _ => "network_namespaces",
-                    };
                     self.diagnostics.push(DetailedDiagnostic::warning(
                         "ignored-config-section",
                         self.source.clone(),
-                        SettingPath::new(section),
+                        SettingPath::new("network_namespaces"),
                         crate::diagnostic::SafeValue::Redacted,
                         "section is accepted for sing-box compatibility but not implemented by honk-box; it has no effect",
                     ));
@@ -170,6 +204,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                         diagnostics: self.diagnostics,
                         source: self.source.clone(),
                         builtin_tags: &mut builtin_tags,
+                        first_outbound_tag: &mut first_outbound_tag,
                     })?;
                 }
                 Field::Endpoints => {
@@ -195,10 +230,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     config.dns = dns;
                 }
                 Field::Services => {
-                    let (api, sys_services) = map.next_value_seed(ServicesSeed {
-                        diagnostics: self.diagnostics,
-                        source: self.source.clone(),
-                    })?;
+                    let (api, sys_services) = map.next_value_seed(ServicesSeed)?;
                     if api.is_some() {
                         service_native_api = api;
                     }
@@ -236,7 +268,26 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             log_input,
             auto_detect_interface,
             default_interface,
-        );
+        )
+        .map_err(A::Error::custom)?;
+        if !config.routing.final_explicit
+            && let Some(first_tag) = first_outbound_tag
+        {
+            let resolved_first = builtin_tags
+                .get(first_tag.as_str())
+                .copied()
+                .unwrap_or(first_tag.as_str());
+            if !resolved_first.eq_ignore_ascii_case("direct") {
+                config.routing.default_outbound = first_tag.clone();
+                self.diagnostics.push(DetailedDiagnostic::warning(
+                    "implicit-route-final",
+                    self.source.clone(),
+                    SettingPath::new("route").field("final"),
+                    crate::diagnostic::SafeValue::Redacted,
+                    "route.final is omitted and now defaults to the first declared outbound (sing-box semantics; previously defaulted to 'direct'). Set route.final explicitly to silence this warning.",
+                ));
+            }
+        }
         resolve_builtin_tags(&mut config, builtin_tags);
         Ok(config)
     }
@@ -245,11 +296,13 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         let log_input: Option<crate::config::LogConfig> = seq.next_element()?.unwrap_or(None);
         let inbounds: Vec<crate::inbound::InboundConfig> = seq.next_element()?.unwrap_or_default();
         let mut builtin_tags = HashMap::new();
+        let mut first_outbound_tag = None;
         let outbounds = seq
             .next_element_seed(OutboundsSeed {
                 diagnostics: self.diagnostics,
                 source: self.source.clone(),
                 builtin_tags: &mut builtin_tags,
+                first_outbound_tag: &mut first_outbound_tag,
             })?
             .unwrap_or_default();
         let endpoints = seq.next_element()?.unwrap_or_default();
@@ -282,7 +335,8 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             log_input,
             auto_detect_interface,
             default_interface,
-        );
+        )
+        .map_err(A::Error::custom)?;
         resolve_builtin_tags(&mut config, builtin_tags);
         Ok(config)
     }
@@ -452,9 +506,9 @@ fn apply_log_and_route_hints(
     log: Option<crate::config::LogConfig>,
     auto_detect_interface: bool,
     default_interface: Option<String>,
-) {
+) -> Result<(), String> {
     if let Some(mut log) = log {
-        log.level = normalize_log_level(&log.level);
+        log.level = normalize_log_level(&log.level)?;
         config.log = log;
     }
     if let Some(ebpf) = config.inbounds.iter_mut().find_map(|ib| ib.as_ebpf_mut()) {
@@ -467,6 +521,7 @@ fn apply_log_and_route_hints(
             ebpf.wan_interface = vec!["auto".to_owned()];
         }
     }
+    Ok(())
 }
 
 /// The loader keeps no entry for a `direct` or `block` outbound, so a reference
@@ -527,6 +582,7 @@ struct OutboundsSeed<'a> {
     diagnostics: &'a mut Vec<DetailedDiagnostic>,
     source: SourceRef,
     builtin_tags: &'a mut HashMap<String, &'static str>,
+    first_outbound_tag: &'a mut Option<String>,
 }
 
 impl<'de> DeserializeSeed<'de> for OutboundsSeed<'_> {
@@ -559,6 +615,18 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
                 "block" => Some("block"),
                 _ => None,
             };
+            if self.first_outbound_tag.is_none() && (builtin.is_some() || is_group_type(&kind)) {
+                if let Some(tag) = obj
+                    .get("tag")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                {
+                    *self.first_outbound_tag = Some(tag.to_owned());
+                } else if let Some(builtin) = builtin {
+                    *self.first_outbound_tag = Some(builtin.to_owned());
+                }
+            }
             if let Some(builtin) = builtin
                 && let Some(tag) = obj.get("tag").and_then(|v| v.as_str())
             {
@@ -568,6 +636,7 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
                 continue;
             }
             if is_group_type(&kind) {
+                let explicit_outbounds = obj.contains_key("outbounds");
                 let raw_outbounds = obj
                     .remove("outbounds")
                     .map(serde_json::from_value::<Vec<String>>)
@@ -576,6 +645,19 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
                     .unwrap_or_default();
                 let group = Group::deserialize(item)
                     .map_err(|e| A::Error::custom(format!("invalid outbound group: {e}")))?;
+                if explicit_outbounds
+                    && raw_outbounds.is_empty()
+                    && group.groups.is_empty()
+                    && group.filter.is_none()
+                    && group.exclude_filter.is_none()
+                    && group.providers.is_empty()
+                    && group.final_outbound.is_none()
+                    && group.exit.is_none()
+                {
+                    return Err(A::Error::custom(
+                        "outbound group 'outbounds' must not be empty; add outbound tags, 'providers', or 'filter': '.*'",
+                    ));
+                }
                 raw_items.push(RawOutboundItem::Group(Box::new(group), raw_outbounds));
             } else {
                 let node = RawNodeSeed {
@@ -810,24 +892,21 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
     }
 }
 
-struct ServicesSeed<'a> {
-    diagnostics: &'a mut Vec<DetailedDiagnostic>,
-    source: SourceRef,
-}
+struct ServicesSeed;
 
 type ParsedServices = (
     Option<crate::experimental::NativeApiConfig>,
     Vec<crate::experimental::SystemServiceConfig>,
 );
 
-impl<'de> DeserializeSeed<'de> for ServicesSeed<'_> {
+impl<'de> DeserializeSeed<'de> for ServicesSeed {
     type Value = ParsedServices;
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         deserializer.deserialize_seq(self)
     }
 }
 
-impl<'de> Visitor<'de> for ServicesSeed<'_> {
+impl<'de> Visitor<'de> for ServicesSeed {
     type Value = ParsedServices;
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("a services sequence")
@@ -888,11 +967,14 @@ impl<'de> Visitor<'de> for ServicesSeed<'_> {
                         system_services.push(crate::experimental::SystemServiceConfig::Mcp(mcp));
                     }
                 }
-                Some("oomkiller" | "oom_killer" | "ssmapi" | "ssm_api" | "derp" | "resolved") => {
+                Some(
+                    "oomkiller" | "oom_killer" | "oom-killer" | "ssmapi" | "ssm_api" | "ssm-api"
+                    | "derp" | "resolved",
+                ) => {
                     if let Some(obj) = item.as_object_mut() {
                         let canonical = match kind.as_deref() {
-                            Some("oomkiller" | "oom_killer") => "oom_killer",
-                            Some("ssmapi" | "ssm_api") => "ssm_api",
+                            Some("oomkiller" | "oom_killer" | "oom-killer") => "oom_killer",
+                            Some("ssmapi" | "ssm_api" | "ssm-api") => "ssm_api",
                             Some("derp") => "derp",
                             Some("resolved") => "resolved",
                             _ => unreachable!(),
@@ -906,14 +988,20 @@ impl<'de> Visitor<'de> for ServicesSeed<'_> {
                         .map_err(|e| A::Error::custom(format!("invalid system service: {e}")))?;
                     system_services.push(svc);
                 }
-                _ => {
-                    self.diagnostics.push(DetailedDiagnostic::warning(
-                        "unknown-service-type",
-                        self.source.clone(),
-                        SettingPath::new("services").index(index),
-                        crate::diagnostic::SafeValue::Redacted,
-                        "unknown service type is ignored; the entry has no effect",
-                    ));
+                Some(removed @ ("ccm" | "ocm")) => {
+                    return Err(A::Error::custom(format!(
+                        "services[{index}]: service type '{removed}' was removed; remove it from 'services'"
+                    )));
+                }
+                Some(other) => {
+                    return Err(A::Error::custom(format!(
+                        "services[{index}]: unsupported service type '{other}'; supported types are api, mcp, oom-killer, ssm-api, derp, resolved"
+                    )));
+                }
+                None => {
+                    return Err(A::Error::custom(format!(
+                        "services[{index}]: missing required 'type' field"
+                    )));
                 }
             }
         }

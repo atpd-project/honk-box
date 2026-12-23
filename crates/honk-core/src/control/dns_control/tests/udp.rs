@@ -229,7 +229,7 @@ async fn alias_failures_preserve_routing_projection() {
     for (case, rcode, mut config) in [
         ("BADVERS", 16u16, DnsConfig::default()),
         ("extended low NXDOMAIN", 19, DnsConfig::default()),
-        ("request rejection", 0, request_reject),
+        ("request rejection", 5, request_reject),
         ("response rejection", 0, response_reject),
     ] {
         config.hosts = vec![hosts.path().to_string_lossy().into_owned()];

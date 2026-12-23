@@ -440,8 +440,11 @@ impl<'de> Deserialize<'de> for DnsRequestRule {
                     DnsRequestAction::Upstream(server)
                 } else if let Some(action) = action_val {
                     match action {
-                        serde_json::Value::String(s) if s == "reject" || s == "predefined" => {
-                            DnsRequestAction::Reject
+                        serde_json::Value::String(s) if s == "reject" => DnsRequestAction::Reject,
+                        serde_json::Value::String(s) if s == "predefined" => {
+                            return Err(serde::de::Error::custom(
+                                "DNS rule action 'predefined' is not yet supported by honk-box; use 'reject' or route to a server instead",
+                            ));
                         }
                         serde_json::Value::String(s) if s == "as_is" || s == "asis" => {
                             DnsRequestAction::AsIs
