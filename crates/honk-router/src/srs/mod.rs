@@ -500,10 +500,13 @@ impl SrsDefaultRule {
 
         if !self.process_name.is_empty() {
             has_any = true;
-            if !input
-                .process_name
-                .is_some_and(|pn| self.process_name.iter().any(|p| p == pn))
-            {
+            // A Windows name may be listed without its `.exe`.
+            if !input.process_name.is_some_and(|pn| {
+                self.process_name.iter().any(|p| {
+                    pn.strip_prefix(p.as_str())
+                        .is_some_and(|rest| rest.is_empty() || rest.eq_ignore_ascii_case(".exe"))
+                })
+            }) {
                 return false;
             }
         }

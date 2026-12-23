@@ -485,15 +485,6 @@ impl UserspaceRouter {
         process_name: Option<&str>,
         meta: Option<&InboundMeta>,
     ) -> (RouteDecision, String) {
-        // Strip `.exe` suffix on Windows so rules written for `curl` match `curl.exe`.
-        let normalized_pname = process_name.map(|p| {
-            let trimmed = p.trim();
-            if trimmed.len() > 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".exe") {
-                trimmed[..trimmed.len() - 4].to_owned()
-            } else {
-                trimmed.to_owned()
-            }
-        });
         let mode_snapshot = self.mode.read().clone();
         let (inbound, inbound_type, auth_user) = match meta {
             Some(m) => (
@@ -510,7 +501,7 @@ impl UserspaceRouter {
             src_ip: src_addr.ip(),
             src_port: src_addr.port(),
             protocol,
-            process_name: normalized_pname,
+            process_name: process_name.map(|name| name.trim().to_owned()),
             clash_mode: mode_snapshot.mode_id,
             inbound,
             inbound_type,
@@ -1151,6 +1142,42 @@ mod tests {
             entry.finish(1).await;
             exit.finish(1).await;
             server.await.unwrap();
+        }
+    }
+
+    #[test]
+    fn windows_process_names_match_with_or_without_exe() {
+        let rule_set = |pattern: &str| {
+            serde_json::json!({
+                "rule_set": [{
+                    "tag": "apps", "type": "inline", "rules": [{ "process_name": [pattern] }]
+                }],
+                "rules": [{ "rule_set": "apps", "outbound": "block" }]
+            })
+        };
+        let inline = |pattern: &str| {
+            serde_json::json!({
+                "rules": [{ "process_name": [pattern], "outbound": "block" }]
+            })
+        };
+        for (pattern, name, blocked) in [
+            ("chrome.exe", "chrome.exe", true),
+            ("chrome", "chrome.exe", true),
+            ("chrome", "chrome.EXE", true),
+            ("GoogleUpdate.exe", "GoogleUpdate.exe", true),
+            ("微信", "微信", true),
+            ("chrome.exe", "firefox.exe", false),
+        ] {
+            for route in [inline(pattern), rule_set(pattern)] {
+                let router = json_router(serde_json::json!({ "route": route })).unwrap();
+                let ip = Some("192.0.2.1".parse().unwrap());
+                let decision = router.decide(None, ip, 443, local_src(), "tcp", Some(name));
+                assert_eq!(
+                    matches!(decision, RouteDecision::Block),
+                    blocked,
+                    "{route}, {name}: {decision:?}"
+                );
+            }
         }
     }
 

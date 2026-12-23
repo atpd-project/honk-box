@@ -95,7 +95,7 @@ The glob above matches subdomains but not the apex `example.com`; the regex incl
 
 ### `process_name`
 
-`process_name` matches the process name by substring patterns normalized to 15 bytes, against the executable basename from `argv[0]`.
+`process_name` matches the process name by substring patterns normalized to 15 bytes, against the executable basename from `argv[0]`. On Windows, a name matches with or without its `.exe`.
 
 Without runtime BTF offsets or verifier-safe kernel argv access, the cgroup hook uses the calling thread's `comm` synchronously. Matches processes on the honk host only, not applications on LAN clients.
 
