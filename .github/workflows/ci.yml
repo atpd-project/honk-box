@@ -1814,6 +1814,15 @@ jobs:
       - lint
       - test
       - build-ebpf
+      - smoke
+      - ebpf
+      - ebpf-recent
+      - aarch64
+      - features-check
+      - features-native
+      - features-boundaries
+      - windows-lint
+      - android-lint
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
