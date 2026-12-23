@@ -2782,3 +2782,82 @@ async fn clash_api_serve_when_ready_exits_without_binding_when_dropped() {
     assert!(tokio::net::TcpStream::connect(addr).await.is_err());
     assert!(!tracker.is_enabled());
 }
+
+#[tokio::test]
+async fn test_gateway_sing_box_meta_endpoints_and_fields() {
+    let app = spawn_app("", "").await;
+    let client = http_client();
+
+    // GET /configs emits both `mode-list` and `modes`, plus redir/tproxy ports.
+    let cfgs: serde_json::Value = client
+        .get(app.url("/configs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cfgs["mode-list"], cfgs["modes"]);
+    assert_eq!(cfgs["redir-port"], 0);
+    assert_eq!(cfgs["tproxy-port"], 0);
+
+    // GET /group lists groups with udp: true; GET /group/{name} returns one or 404.
+    let groups: serde_json::Value = client
+        .get(app.url("/group"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let list = groups["proxies"].as_array().unwrap();
+    assert!(!list.is_empty());
+    let first_name = list[0]["name"].as_str().unwrap();
+    assert_eq!(list[0]["udp"], true);
+
+    let one: serde_json::Value = client
+        .get(app.url(&format!("/group/{first_name}")))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(one["name"], first_name);
+    assert_eq!(one["udp"], true);
+
+    let missing_group = client
+        .get(app.url("/group/no-such-group"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_group.status(), 404);
+
+    // GLOBAL carries udp: true and history: [].
+    let global: serde_json::Value = client
+        .get(app.url("/proxies/GLOBAL"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(global["udp"], true);
+    assert!(global["history"].is_array());
+
+    // GET /providers/rules/{name} returns 404 for unknown provider.
+    let missing_rp = client
+        .get(app.url("/providers/rules/no-such-provider"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_rp.status(), 404);
+
+    // POST /cache/fakeip/flush returns 204.
+    let flush = client
+        .post(app.url("/cache/fakeip/flush"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(flush.status(), 204);
+}

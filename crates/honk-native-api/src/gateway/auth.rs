@@ -32,6 +32,11 @@ use storage::{CredentialStore, StoreError};
 mod tests;
 
 const RECORD_LIMIT: usize = 4096;
+/// OWASP-recommended PBKDF2-HMAC-SHA256 work factor for new credentials.
+/// Existing 100k-iteration records continue to verify via `ITERATIONS_RANGE`.
+#[cfg(not(test))]
+pub(crate) const PBKDF2_ITERATIONS: u32 = 600_000;
+#[cfg(test)]
 pub(crate) const PBKDF2_ITERATIONS: u32 = 100_000;
 pub(crate) const SESSION_LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
 pub(crate) const SESSION_LIMIT: usize = 32;

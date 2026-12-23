@@ -69,6 +69,7 @@ fn build_group_proxy_info(
     let mut info = serde_json::json!({
         "name": group.name,
         "type": clash_group_type(group.policy),
+        "udp": true,
         "all": node_names,
         "now": now,
         "history": history,
@@ -143,9 +144,35 @@ fn build_global_proxy_info(config: &Config, global_selection: &str) -> serde_jso
     serde_json::json!({
         "name": "GLOBAL",
         "type": "selector",
+        "udp": true,
         "all": all,
         "now": now,
+        "history": [],
     })
+}
+
+/// GET /group — list all configured proxy groups (sing-box/mihomo parity).
+pub(super) async fn get_groups(State(s): State<Arc<ClashState>>) -> Json<serde_json::Value> {
+    let config = s.config.read().await;
+    let group_manager = s.group_manager.read().clone();
+    let proxies: Vec<serde_json::Value> = config
+        .groups()
+        .map(|group| build_group_proxy_info(group, &group_manager, &s.alive_set))
+        .collect();
+    Json(serde_json::json!({ "proxies": proxies }))
+}
+
+/// GET /group/{name} — inspect one proxy group (sing-box/mihomo parity).
+pub(super) async fn get_group(
+    State(s): State<Arc<ClashState>>,
+    Path(name): Path<String>,
+) -> Response {
+    let config = s.config.read().await;
+    let group_manager = s.group_manager.read().clone();
+    if let Some(group) = config.groups().find(|g| g.name == name) {
+        return Json(build_group_proxy_info(group, &group_manager, &s.alive_set)).into_response();
+    }
+    error_response(StatusCode::NOT_FOUND, "group not found")
 }
 
 pub(super) async fn get_proxies(State(s): State<Arc<ClashState>>) -> Json<serde_json::Value> {

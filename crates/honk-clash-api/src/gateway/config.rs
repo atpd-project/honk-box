@@ -46,9 +46,12 @@ pub(super) async fn get_configs(State(s): State<Arc<ClashState>>) -> Json<serde_
     Json(serde_json::json!({
         "mode": mode,
         "mode-list": modes,
+        "modes": modes,
         "port": 0,
         "socks-port": 0,
         "mixed-port": 0,
+        "redir-port": 0,
+        "tproxy-port": 0,
         "allow-lan": false,
         "ipv6": false,
         "bind-address": "*",
