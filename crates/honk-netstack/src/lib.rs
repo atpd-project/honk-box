@@ -10,7 +10,6 @@ mod attach;
 mod bbr;
 pub mod buffer;
 mod cc;
-mod direct_tx;
 mod engine;
 pub mod frag;
 #[cfg(any(test, feature = "fuzzing"))]
@@ -33,7 +32,6 @@ pub mod wire;
 pub use attach::{Gather, INLINE_WRITE_SUPPORTED as INLINE_RX_SUPPORTED};
 pub use buffer::{ChunkPool, POOL_LIMIT, POOL_LIMIT_MIN};
 pub use cc::Congestion;
-pub use direct_tx::DirectTxSink;
 pub use engine::{
     Accepted, Admit, FlowOwner, MIN_FLOW_CAPACITY, StackConfig, TcpArrival, TcpInput, TcpStack,
 };

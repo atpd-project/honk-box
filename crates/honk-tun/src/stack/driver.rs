@@ -270,8 +270,7 @@ impl<D: Device> Driver<D> {
             max_connections: options.max_tcp_flows,
             pool_limit,
         })
-        .with_socket_owner(dev.socket_owner())
-        .with_direct_tx(dev.direct_tx_sink());
+        .with_socket_owner(dev.socket_owner());
         if let QueueRole::Multi { index, queues } = &queue {
             tcp.set_flow_owner(queues.flow_owner(*index));
         }
