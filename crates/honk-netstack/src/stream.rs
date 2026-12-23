@@ -13,7 +13,7 @@ use tokio::net::TcpStream;
 
 use crate::attach::{Handle, PendingAttachment, Socket};
 use crate::buffer::{ByteQueue, ChunkPool};
-use crate::direct_tx::{DirectTx, try_direct_send};
+use crate::direct_tx::{DirectTx, try_direct_send_locked};
 
 const DIRECT_SLICES: usize = 8;
 
@@ -325,6 +325,11 @@ fn poll_read_from(
 }
 
 fn poll_write_to(shared: &Shared, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
+    let direct_guard = shared
+        .direct_tx
+        .as_ref()
+        .filter(|direct| direct.can_direct_send())
+        .and_then(DirectTx::try_acquire);
     let mut state = shared.lock();
     if let Some(kind) = state.error {
         return Poll::Ready(Err(io::Error::from(kind)));
@@ -342,14 +347,16 @@ fn poll_write_to(shared: &Shared, cx: &mut Context<'_>, data: &[u8]) -> Poll<io:
     if let Some(take) = data.get(..n) {
         state.send.push(&shared.pool, take);
     }
-    drop(state);
     let mut need_notify = true;
-    if let Some(direct) = shared.direct_tx.as_ref()
-        && try_direct_send(shared, direct)
+    if direct_guard.is_some()
+        && let Some(direct) = shared.direct_tx.as_ref()
+        && try_direct_send_locked(&mut state, direct)
         && had_inflight
     {
         need_notify = false;
     }
+    drop(state);
+    drop(direct_guard);
     if need_notify {
         shared.notify();
     }

@@ -33,7 +33,7 @@ pub mod wire;
 pub use attach::{Gather, INLINE_WRITE_SUPPORTED as INLINE_RX_SUPPORTED};
 pub use buffer::{ChunkPool, POOL_LIMIT, POOL_LIMIT_MIN};
 pub use cc::Congestion;
-pub use direct_tx::DirectTxSink;
+pub use direct_tx::{DirectTxBatch, DirectTxSink};
 pub use engine::{
     Accepted, Admit, FlowOwner, MIN_FLOW_CAPACITY, StackConfig, TcpArrival, TcpInput, TcpStack,
 };

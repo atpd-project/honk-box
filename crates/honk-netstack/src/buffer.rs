@@ -8,8 +8,9 @@ use crate::compat::sync::lock;
 use crate::seq::Seq;
 
 pub(crate) const CHUNK: usize = 32 * 1024;
-pub const POOL_LIMIT: usize = 128;
+pub const POOL_LIMIT: usize = 512;
 pub const POOL_LIMIT_MIN: usize = 8;
+const LOCAL_SPARE_MAX: usize = 4;
 
 /// Fixed-size chunks recycled between connections, so a busy stack does not allocate per
 /// segment and an idle one returns its memory.
@@ -100,6 +101,7 @@ impl ChunkPool {
 #[derive(Default)]
 pub(crate) struct ByteQueue {
     chunks: VecDeque<Box<[u8]>>,
+    spare: Vec<Box<[u8]>>,
     head: usize,
     len: usize,
 }
@@ -113,12 +115,18 @@ impl ByteQueue {
         self.len == 0
     }
 
+    #[inline]
+    fn take_chunk(&mut self, pool: &ChunkPool) -> Box<[u8]> {
+        self.spare.pop().unwrap_or_else(|| pool.take())
+    }
+
     pub fn push(&mut self, pool: &ChunkPool, mut data: &[u8]) {
         while !data.is_empty() {
             let tail = self.head + self.len;
             let (index, within) = (tail / CHUNK, tail % CHUNK);
             if index >= self.chunks.len() {
-                self.chunks.push_back(pool.take());
+                let chunk = self.take_chunk(pool);
+                self.chunks.push_back(chunk);
             }
             let take = (CHUNK - within).min(data.len());
             let (now, rest) = data.split_at(take);
@@ -195,13 +203,20 @@ impl ByteQueue {
             while let Some(chunk) = self.chunks.pop_front() {
                 pool.give(chunk);
             }
+            while let Some(chunk) = self.spare.pop() {
+                pool.give(chunk);
+            }
             return;
         }
         while self.head >= CHUNK {
             let Some(chunk) = self.chunks.pop_front() else {
                 break;
             };
-            pool.give(chunk);
+            if self.spare.len() < LOCAL_SPARE_MAX {
+                self.spare.push(chunk);
+            } else {
+                pool.give(chunk);
+            }
             self.head -= CHUNK;
         }
     }
@@ -242,7 +257,8 @@ impl ByteQueue {
             end = ((end / CHUNK + 1) * CHUNK).min(tail + max);
         }
         while self.chunks.len() < end.div_ceil(CHUNK) {
-            self.chunks.push_back(pool.take());
+            let chunk = self.take_chunk(pool);
+            self.chunks.push_back(chunk);
         }
         let mut pos = tail;
         let mut count = 0;
