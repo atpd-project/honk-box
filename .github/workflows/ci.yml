@@ -144,14 +144,20 @@ jobs:
         id: ebpf-cache-check
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: crates/honk-ebpf/target/bpfel-unknown-none/release
+          # Same list as the save step: the cache version hashes these paths.
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
           key: ${{ steps.obj-keys.outputs.key }}
           lookup-only: true
       - name: Check exact routing-test eBPF object cache hit
         id: ebpf-rt-cache-check
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: target/honk-ebpf-routing-test/bpfel-unknown-none/release
+          # Same list as the save step: the cache version hashes these paths.
+          path: |
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf.toolchain
           key: ${{ steps.obj-keys.outputs.rt_key }}
           lookup-only: true
       - name: Record lane selection
