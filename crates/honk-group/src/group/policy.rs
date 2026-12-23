@@ -247,8 +247,8 @@ impl GroupManager {
 
         // Without real UDP ranking evidence, keep the TCP-chosen member.
         // Synthetic dial failures alone must not disable this mirror.
-        if network == SelectionNetwork::Udp
-            && !self.alive_set.as_ref().is_some_and(|alive| {
+        let udp_has_evidence = network == SelectionNetwork::Udp
+            && self.alive_set.as_ref().is_some_and(|alive| {
                 candidates.iter().any(|c| {
                     alive
                         .get_moving_average(c.node.id, ProbeDomain::DataUdp, ipver)
@@ -257,8 +257,8 @@ impl GroupManager {
                             .get_moving_average(c.node.id, ProbeDomain::DnsUdp, ipver)
                             .is_some()
                 })
-            })
-        {
+            });
+        let ranking_network = if network == SelectionNetwork::Udp && !udp_has_evidence {
             let tcp_entry = {
                 let cache = self.urltest_cache.read();
                 cache.get(&group.name).and_then(|sel| sel.tcp.clone())
@@ -276,11 +276,20 @@ impl GroupManager {
                 }
                 return c.clone();
             }
-            // No usable TCP selection yet — fall through to the normal
-            // evaluation (which ranks by the latency fallback chain).
-        }
+            // No usable TCP selection yet — fall back to TCP latency ranking
+            // instead of tying every candidate at Duration::MAX (#79 #15).
+            SelectionNetwork::Tcp
+        } else {
+            network
+        };
 
-        let best = self.pick_best_by_latency(candidates, group, network, ipver);
+        let best = self.pick_best_by_latency_with_ranking(
+            candidates,
+            group,
+            network,
+            ranking_network,
+            ipver,
+        );
 
         {
             let cache = self.urltest_cache.read();
@@ -292,7 +301,7 @@ impl GroupManager {
             {
                 let best_latency = self.node_latency(
                     best.node,
-                    network,
+                    ranking_network,
                     ipver,
                     group.check_url.as_deref(),
                     best.tag(),
@@ -306,7 +315,7 @@ impl GroupManager {
                 // — a just-failed incumbent is replaced immediately.
                 let current_latency = self.node_latency(
                     candidates[pos].node,
-                    network,
+                    ranking_network,
                     ipver,
                     group.check_url.as_deref(),
                     candidates[pos].tag(),
@@ -323,7 +332,7 @@ impl GroupManager {
 
         let latency = self.node_latency(
             best.node,
-            network,
+            ranking_network,
             ipver,
             group.check_url.as_deref(),
             best.tag(),
@@ -426,11 +435,12 @@ impl GroupManager {
     /// strikes not yet cleared by consecutive real successes) ranks below
     /// every non-demoted candidate; within a tier the (real-only) moving
     /// average decides.
-    pub(super) fn pick_best_by_latency<'a>(
+    fn pick_best_by_latency_with_ranking<'a>(
         &self,
         candidates: &[Candidate<'a>],
         group: &Group,
         network: SelectionNetwork,
+        ranking_network: SelectionNetwork,
         ipver: IpVersion,
     ) -> Candidate<'a> {
         candidates
@@ -440,7 +450,13 @@ impl GroupManager {
                 observation::latency_tier(c, demoted);
                 (
                     demoted,
-                    self.node_latency(c.node, network, ipver, group.check_url.as_deref(), c.tag()),
+                    self.node_latency(
+                        c.node,
+                        ranking_network,
+                        ipver,
+                        group.check_url.as_deref(),
+                        c.tag(),
+                    ),
                 )
             })
             .cloned()
@@ -521,7 +537,17 @@ impl GroupManager {
         ipver: IpVersion,
         check_url: Option<&str>,
     ) -> Vec<Candidate<'a>> {
-        candidates.sort_by_key(|c| self.node_latency(c.node, network, ipver, check_url, c.tag()));
+        let ranking_network = if network == SelectionNetwork::Udp
+            && !candidates.iter().any(|c| {
+                self.node_latency(c.node, SelectionNetwork::Udp, ipver, check_url, c.tag())
+                    != Duration::MAX
+            }) {
+            SelectionNetwork::Tcp
+        } else {
+            network
+        };
+        candidates
+            .sort_by_key(|c| self.node_latency(c.node, ranking_network, ipver, check_url, c.tag()));
         observation::ordered(&candidates);
         candidates
     }

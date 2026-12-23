@@ -371,18 +371,21 @@ impl SupervisorState {
 
     fn reconcile(&mut self, subscriptions: Vec<AuthorizedSubscription>) {
         let mut previous = std::mem::take(&mut self.providers);
-        let ids: Vec<_> = subscriptions.iter().map(|a| a.subscription.id).collect();
+        let mut to_schedule = Vec::new();
         self.providers = subscriptions
             .into_iter()
             .map(|authorized| {
                 let id = authorized.subscription.id;
-                let provider = match previous.remove(&id) {
+                let (provider, changed) = match previous.remove(&id) {
                     Some(mut provider) if provider.authorized.revision == authorized.revision => {
                         provider.authorized = authorized;
-                        provider
+                        (provider, false)
                     }
-                    _ => Provider::new(authorized),
+                    _ => (Provider::new(authorized), true),
                 };
+                if changed {
+                    to_schedule.push(id);
+                }
                 (id, provider)
             })
             .collect();
@@ -425,7 +428,9 @@ impl SupervisorState {
         }
         // Existing work keeps its captured revision until the control owner fences its result.
         // Do not abort a task that may already have committed a runtime publication.
-        for id in ids {
+        // Only schedule newly added or revision-changed providers so unrelated reloads do not
+        // hammer unchanged or manual (`update_interval == 0`) subscription endpoints (#79 P1-2).
+        for id in to_schedule {
             self.schedule(id);
         }
     }
@@ -607,8 +612,10 @@ impl SupervisorState {
         operation.accept();
         if matches!(provider.schedule, ProviderSchedule::Deferred) {
             provider.schedule = ProviderSchedule::RefreshEligible(None);
-            provider.reset_deadline(Instant::now());
         }
+        // Reset the periodic deadline on manual refresh so a scheduled tick does not
+        // immediately re-fetch right after an explicit user refresh (#79 P1-2).
+        provider.reset_deadline(Instant::now());
         self.flights.insert(
             id,
             Flight {
