@@ -430,38 +430,25 @@ Clash 面板要透過 Clash API 存取。使用啟用了 `clash-api` 的建置�
 
 同時包含兩種 API feature 的建置可以一起執行，例如 `full`。把 `native_api` 和 `clash_api` 並排寫在同一個 `experimental` 小節裡，各自使用不同的監聽連接埠。
 
-### GeoIP 和 Geosite
+### 網域和 IP 清單的規則集
 
-只有設定引用 `geoip:` 或 `geosite:` 時才需要下載：
+honk 不讀取 `geoip.dat` 和 `geosite.dat`。要比對已發布的網域或 IP 清單，請把每份清單作為 `sing-box` 規則集宣告在 `route.rule_set` 下，再於路由或 DNS 規則中用 `rule_set` 引用它的 tag：
 
-```shell
-sudo curl -fL --retry 3 -o /var/lib/honk/geosite.dat \
-  https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat
-sudo curl -fL --retry 3 -o /var/lib/honk/geoip.dat \
-  https://github.com/v2fly/geoip/releases/latest/download/geoip.dat
+```json
+{
+  "route": {
+    "rule_set": [
+      { "tag": "geosite-cn", "type": "remote", "format": "binary", "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs" },
+      { "tag": "geoip-cn", "type": "remote", "format": "binary", "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs" }
+    ],
+    "rules": [
+      { "rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct" }
+    ]
+  }
+}
 ```
 
-引擎依下列順序選擇第一個存在的一般檔案：
-
-1. `$DAE_LOCATION_ASSET/<name>`
-2. `<data_dir>/<name>`
-3. `/var/share/honk/<name>`
-4. `./<name>`
-5. `/usr/local/share/honk/<name>`
-6. `/usr/share/honk/<name>`
-7. `/usr/local/share/dae/<name>`
-8. `/usr/share/dae/<name>`
-9. `/etc/dae/<name>`
-
-OpenWrt 上，`v2ray-geosite` 與 `v2ray-geoip` 套件把檔案安裝在 `/usr/share/v2ray`，honk 不搜尋這個目錄。把檔案連結到 `/usr/share/dae`：
-
-```shell
-mkdir -p /usr/share/dae
-ln -s ../v2ray/geosite.dat /usr/share/dae/geosite.dat
-ln -s ../v2ray/geoip.dat /usr/share/dae/geoip.dat
-```
-
-設定的 `data_dir` 裡已有的檔案優先於這些連結。
+把這些項目合併進現有的 `route` 物件。`local` 類型的規則集用 `path` 指向 `.srs` 檔案，取代 `url`。
 
 ## 使用 systemd 執行
 
@@ -548,7 +535,7 @@ printf '%s\n' '/etc/honk/' '/etc/init.d/honk-box' >> /etc/sysupgrade.conf
 sysupgrade -l
 ```
 
-備份不會還原 `/usr/bin/honk-box`、核心模組或 geodata 套件；升級後要重新安裝。
+備份不會還原 `/usr/bin/honk-box` 和核心模組；升級後要重新安裝。
 
 ## 使用 Docker 執行
 
@@ -566,7 +553,7 @@ sudo docker compose up -d
 sudo docker compose logs -f
 ```
 
-該檔案把主機的 `/sys`、`/etc/honk`、`/var/lib/honk` 掛載進容器，並以唯讀方式掛載 `/etc/localtime`，讓容器的日誌時間戳和 geodata 更新時間跟隨主機時區。主機沒有 `/etc/localtime` 時，請刪除這項掛載，改在服務的 `environment` 裡把 `TZ` 設為 `CST-8` 這類 POSIX 字串。設定目錄的掛載會蓋過映像裡只走直連的預設設定；`/var/lib/honk` 儲存執行階段狀態，例如原生 API 的管理員帳號，重新啟動或升級後仍然保留。要 reload 設定，執行 `sudo docker compose exec honk honk-box reload`。映像自帶 iproute2 和 nftables，容器又和主機共用網路命名空間，所以 `sudo docker compose exec honk ip rule`、`ip route show table all`、`tc filter show dev <網卡> ingress` 和 `nft list ruleset` 顯示的就是主機的狀態。
+該檔案把主機的 `/sys`、`/etc/honk`、`/var/lib/honk` 掛載進容器，並以唯讀方式掛載 `/etc/localtime`，讓容器的日誌時間戳跟隨主機時區。主機沒有 `/etc/localtime` 時，請刪除這項掛載，改在服務的 `environment` 裡把 `TZ` 設為 `CST-8` 這類 POSIX 字串。設定目錄的掛載會蓋過映像裡只走直連的預設設定；`/var/lib/honk` 儲存執行階段狀態，例如原生 API 的管理員帳號，重新啟動或升級後仍然保留。要 reload 設定，執行 `sudo docker compose exec honk honk-box reload`。映像自帶 iproute2 和 nftables，容器又和主機共用網路命名空間，所以 `sudo docker compose exec honk ip rule`、`ip route show table all`、`tc filter show dev <網卡> ingress` 和 `nft list ruleset` 顯示的就是主機的狀態。
 
 鎖定檔的掛載讓容器和原生執行個體共用 `/run/honk-core.lock`，容器因此無法接管正在執行的資料路徑。停止後也要保留這個檔案，不要刪除、替換或截斷仍可能被執行個體持有的鎖定檔。每次開機都要先建立鎖定檔，再啟動容器。使用 systemd 的主機可以設定不截斷既有檔案的開機建立規則：
 
@@ -749,7 +736,7 @@ cargo run --release -p honk-box --features core,ebpf -- \
 | `GET /runtime` 出現 `interface_binding` 降級 | 某個已設定的介面還沒繫結，日誌裡有介面名稱。`pending`：介面不存在，或 `auto` 條目沒有 IPv4 預設路由。`unsupported_type`：連結型別遭拒，例如 `lo`、VRF 裝置或 `dae0`，請改成受支援的介面或其成員。`attach_failed`：TCX link 無法建立、更新或驗證，原因見日誌中的 warning。介面狀態欄位見[原生 API 參考](./reference/api.md#原生-api)。 |
 | 單臂閘道器的用戶端繞過 honk，或轉送的流量被丟棄 | 把 `all` 和 LAN 介面的 `send_redirects` 設為 `0`，並把 `net.ipv4.conf.all.rp_filter` 設為 `0`，見[單臂閘道器](#單臂閘道器)；直連流量仍不通時，見[直連流量不通](#直連流量不通)。 |
 | VLESS/VMess 回報 `No handler for protocol` | 建置缺少 `rprx`；使用預設 feature，或明確加上 `rprx`。 |
-| Geo 規則載入失敗 | 把 `geoip.dat`/`geosite.dat` 放進設定的 `data_dir`，或檢查文件列出的舊目錄和共用目錄；不需要 Geo 規則就刪掉。 |
+| 規則集規則載入失敗 | 檢查每個 `rule_set` tag 都在 `route.rule_set` 中宣告，`local` 項目的 `path` 存在，`remote` 項目的 `url` 可連線。 |
 | GNU 二進位檔在 VyOS/精簡系統無法執行 | 改用同架構的 musl 發行版本。 |
 
 ## 繼續閱讀

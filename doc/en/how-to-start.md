@@ -430,38 +430,25 @@ Open `http://127.0.0.1:9080/ui/` after startup.
 
 Both APIs can run together in a build that includes both features. Put `native_api` and `clash_api` beside each other inside one `experimental` object; keep their separate listen ports.
 
-### GeoIP and Geosite
+### Rule-sets for domain and IP lists
 
-Download these files only when the configuration references `geoip:` or `geosite:`:
+honk does not read `geoip.dat` or `geosite.dat`. To match published domain or IP lists, declare each one as a `sing-box` rule-set under `route.rule_set` and reference its tag with `rule_set` in routing or DNS rules:
 
-```shell
-sudo curl -fL --retry 3 -o /var/lib/honk/geosite.dat \
-  https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat
-sudo curl -fL --retry 3 -o /var/lib/honk/geoip.dat \
-  https://github.com/v2fly/geoip/releases/latest/download/geoip.dat
+```json
+{
+  "route": {
+    "rule_set": [
+      { "tag": "geosite-cn", "type": "remote", "format": "binary", "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs" },
+      { "tag": "geoip-cn", "type": "remote", "format": "binary", "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs" }
+    ],
+    "rules": [
+      { "rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct" }
+    ]
+  }
+}
 ```
 
-The engine selects the first existing regular file in this order:
-
-1. `$DAE_LOCATION_ASSET/<name>`
-2. `<data_dir>/<name>`
-3. `/var/share/honk/<name>`
-4. `./<name>`
-5. `/usr/local/share/honk/<name>`
-6. `/usr/share/honk/<name>`
-7. `/usr/local/share/dae/<name>`
-8. `/usr/share/dae/<name>`
-9. `/etc/dae/<name>`
-
-On OpenWrt, the `v2ray-geosite` and `v2ray-geoip` packages install under `/usr/share/v2ray`, which honk does not search. Link the files into `/usr/share/dae`:
-
-```shell
-mkdir -p /usr/share/dae
-ln -s ../v2ray/geosite.dat /usr/share/dae/geosite.dat
-ln -s ../v2ray/geoip.dat /usr/share/dae/geoip.dat
-```
-
-Files in the configured `data_dir` take precedence over these links.
+Merge these entries into the existing `route` object. A `local` rule-set takes a `path` to an `.srs` file instead of a `url`.
 
 ## Run with systemd
 
@@ -548,7 +535,7 @@ printf '%s\n' '/etc/honk/' '/etc/init.d/honk-box' >> /etc/sysupgrade.conf
 sysupgrade -l
 ```
 
-The backup does not restore `/usr/bin/honk-box`, kernel modules or geodata packages. Install those again after the upgrade.
+The backup does not restore `/usr/bin/honk-box` or kernel modules. Install those again after the upgrade.
 
 ## Run with Docker
 
@@ -566,7 +553,7 @@ sudo docker compose up -d
 sudo docker compose logs -f
 ```
 
-The file mounts `/sys`, `/etc/honk` and `/var/lib/honk` from the host. It also mounts `/etc/localtime` read-only, which gives the container the host's time zone for log timestamps and the geodata update schedule. On a host without `/etc/localtime`, remove that mount and set `TZ` in the service's `environment` to a POSIX string such as `CST-8`. The configuration mount replaces the image's direct-only default. `/var/lib/honk` keeps the runtime state across restarts and upgrades, including the native API administrator account. Reload the configuration with `sudo docker compose exec honk honk-box reload`. The image ships iproute2 and nftables. The container shares the host's network namespace, so `sudo docker compose exec honk ip rule`, `ip route show table all`, `tc filter show dev <interface> ingress` and `nft list ruleset` show the host's state.
+The file mounts `/sys`, `/etc/honk` and `/var/lib/honk` from the host. It also mounts `/etc/localtime` read-only, which gives the container the host's time zone for log timestamps. On a host without `/etc/localtime`, remove that mount and set `TZ` in the service's `environment` to a POSIX string such as `CST-8`. The configuration mount replaces the image's direct-only default. `/var/lib/honk` keeps the runtime state across restarts and upgrades, including the native API administrator account. Reload the configuration with `sudo docker compose exec honk honk-box reload`. The image ships iproute2 and nftables. The container shares the host's network namespace, so `sudo docker compose exec honk ip rule`, `ip route show table all`, `tc filter show dev <interface> ingress` and `nft list ruleset` show the host's state.
 
 The lock-file bind shares the native instance's `/run/honk-core.lock`, so a container cannot take over an active datapath. Leave this file in place after stopping; never delete, replace or truncate an active lock. It must exist before automatic container startup on every boot. On systemd hosts, arrange non-truncating boot-time creation:
 
@@ -749,7 +736,7 @@ cargo run --release -p honk-box --features core,ebpf -- \
 | `GET /runtime` shows an `interface_binding` degradation | A configured interface is not bound yet; the logs name it. `pending`: it does not exist or an `auto` entry has no IPv4 default route. `unsupported_type`: the link type is refused (for example `lo`, a VRF device or `dae0`); name a supported interface or a member. `attach_failed`: the TCX link could not be created, updated or verified; see the warning in the logs. See the [native API reference](./reference/api.md#native-api) for interface-state fields. |
 | On a single-arm gateway, clients bypass honk or forwarded traffic is dropped | Set `send_redirects` to `0` for `all` and the LAN interface, and `net.ipv4.conf.all.rp_filter` to `0`. See [Single-arm gateways](#single-arm-gateways); if direct traffic still fails, see [Direct traffic fails](#direct-traffic-fails). |
 | VLESS/VMess reports `No handler for protocol` | The build lacks `rprx`; use the default features or add `rprx` explicitly. |
-| A Geo rule fails to load | Put `geoip.dat`/`geosite.dat` in the configured `data_dir`, or verify the documented legacy/share search locations; remove unused Geo rules if not needed. |
+| A rule-set rule fails to load | Check that every `rule_set` tag is declared in `route.rule_set`, that a `local` entry's `path` exists and that a `remote` entry's `url` is reachable. |
 | A GNU binary does not execute on VyOS or a minimal system | Use the musl release for the same architecture. |
 
 ## Further reading
