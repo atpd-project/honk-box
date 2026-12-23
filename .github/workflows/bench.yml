@@ -1,19 +1,10 @@
-name: "Bench: Unified Server & 20G Stress Compare"
+name: "Bench: Server & Windows Client Compare"
 
 on:
   workflow_dispatch:
     inputs:
-      suite:
-        description: Benchmark suite to run (server, stress, or all)
-        required: false
-        type: choice
-        options:
-          - server
-          - stress
-          - all
-        default: "server"
       platform:
-        description: "[server] Platform(s) to benchmark (linux, windows, or both)"
+        description: Platform(s) to benchmark (linux, windows, or both)
         required: false
         type: choice
         options:
@@ -35,74 +26,20 @@ on:
           - release-perf
         default: "release-perf"
       server_host:
-        description: "[server] Optional external Linux server IP for Windows client bench"
+        description: Optional external Linux server IP for Windows client bench
         required: false
         type: string
         default: ""
       target_port:
-        description: "[server] Optional external HTTP target port when server_host is set"
+        description: Optional external HTTP target port when server_host is set
         required: false
         type: string
         default: "18080"
       tun_only:
-        description: "[server] On Windows, run only the Windows TUN benchmark"
+        description: On Windows, run only the Windows TUN benchmark
         required: false
         type: boolean
         default: false
-      duration:
-        description: "[stress] Seconds per benchmark stage"
-        required: false
-        type: string
-        default: "12"
-      concurrency:
-        description: "[stress] HTTP concurrency for wrk"
-        required: false
-        type: string
-        default: "128"
-      max_conns:
-        description: "[stress] Concurrent keep-alive sockets for memory scaling test"
-        required: false
-        type: string
-        default: "1000"
-      include_gvisor:
-        description: "[stress] Also benchmark gvisor TUN stack in Direct mode"
-        required: false
-        type: boolean
-        default: false
-      upstream_compare:
-        description: "[stress] Upstream server comparison mode"
-        required: false
-        type: choice
-        options:
-          - default
-          - honk-vs-shoes
-          - full-with-shoes
-        default: "default"
-      bench_image:
-        description: "[stress] Prebuilt benchmark container image"
-        required: false
-        type: string
-        default: "ghcr.io/atpd-project/honk-bench:alpine"
-      require_aws:
-        description: "[stress] Skip and re-dispatch if runner is not AWS"
-        required: false
-        type: boolean
-        default: true
-      attempt:
-        description: "[stress] Internal retry attempt counter for require_aws"
-        required: false
-        type: string
-        default: "1"
-      max_attempts:
-        description: "[stress] Max attempts when require_aws is true"
-        required: false
-        type: string
-        default: "12"
-      archive_to_bench:
-        description: "[stress] Archive stress comparison report to the bench branch on success"
-        required: false
-        type: boolean
-        default: true
 
 permissions:
   contents: write
@@ -113,13 +50,13 @@ env:
   CARGO_TERM_COLOR: always
 
 concurrency:
-  group: bench-${{ github.ref }}-${{ inputs.suite || 'server' }}-${{ inputs.platform || 'both' }}-${{ inputs.require_aws && inputs.attempt || 'default' }}
+  group: bench-server-${{ github.ref }}-${{ inputs.platform || 'both' }}
   cancel-in-progress: true
 
 jobs:
   e2e-and-stress:
     name: Linux E2E & Stress Compare (honk vs sing-box / shoes / concord)
-    if: ${{ (inputs.suite == 'server' || inputs.suite == 'all') && (inputs.platform == 'both' || inputs.platform == 'linux') }}
+    if: ${{ inputs.platform == 'both' || inputs.platform == 'linux' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -362,7 +299,7 @@ jobs:
 
   windows-client-compare:
     name: Windows Client Compare (honk vs sing-box vs concord)
-    if: ${{ (inputs.suite == 'server' || inputs.suite == 'all') && (inputs.platform == 'both' || inputs.platform == 'windows') }}
+    if: ${{ inputs.platform == 'both' || inputs.platform == 'windows' }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -547,325 +484,3 @@ jobs:
             exit 1
           fi
 
-  stress-compare:
-    name: honk vs sing-box / concord stress comparison
-    if: ${{ inputs.suite == 'stress' || inputs.suite == 'all' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    container:
-      image: ${{ inputs.bench_image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-      options: --privileged -v /sys/fs/bpf:/sys/fs/bpf -v /lib/modules:/lib/modules:ro
-    defaults:
-      run:
-        shell: bash
-    env:
-      CARGO_TERM_COLOR: never
-    steps:
-      - name: Check AWS runner
-        id: cloud-gate
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          attempt="${{ inputs.attempt }}"
-          max_attempts="${{ inputs.max_attempts }}"
-          [[ "$attempt" =~ ^[1-9][0-9]*$ ]] || { echo "invalid attempt: $attempt"; exit 1; }
-          [[ "$max_attempts" =~ ^[1-9][0-9]*$ ]] || { echo "invalid max_attempts: $max_attempts"; exit 1; }
-          vendor=$(cat /sys/devices/virtual/dmi/id/sys_vendor 2>/dev/null || true)
-          krel=$(uname -r)
-          echo "uname=$krel vendor=$vendor attempt=$attempt/$max_attempts"
-          if [[ "${{ inputs.require_aws }}" == "true" && "$krel" != *-aws* && "$vendor" != *Amazon* ]]; then
-            next=$(( attempt + 1 ))
-            if (( next <= max_attempts )); then
-              echo "::notice::Non-AWS runner ($krel); re-dispatching attempt $next/$max_attempts."
-              payload=$(
-                REF_NAME="${{ github.ref_name }}" \
-                IN_DURATION="${{ inputs.duration }}" \
-                IN_CONCURRENCY="${{ inputs.concurrency }}" \
-                IN_MAX_CONNS="${{ inputs.max_conns }}" \
-                IN_GVISOR="${{ inputs.include_gvisor }}" \
-                IN_UPSTREAM_COMPARE="${{ inputs.upstream_compare }}" \
-                IN_IMAGE="${{ inputs.bench_image }}" \
-                NEXT_ATTEMPT="$next" \
-                MAX_ATTEMPTS="$max_attempts" \
-                IN_ARCHIVE="${{ inputs.archive_to_bench }}" \
-                IN_PROTOCOLS="${{ inputs.protocols }}" \
-                IN_BUILD_PROFILE="${{ inputs.build_profile }}" \
-                python3 -c '
-          import json, os
-          print(json.dumps({
-              "ref": os.environ["REF_NAME"],
-              "inputs": {
-                  "duration": os.environ["IN_DURATION"],
-                  "concurrency": os.environ["IN_CONCURRENCY"],
-                  "max_conns": os.environ["IN_MAX_CONNS"],
-                  "include_gvisor": os.environ["IN_GVISOR"],
-                  "upstream_compare": os.environ["IN_UPSTREAM_COMPARE"],
-                  "bench_image": os.environ["IN_IMAGE"],
-                  "require_aws": "true",
-                  "attempt": os.environ["NEXT_ATTEMPT"],
-                  "max_attempts": os.environ["MAX_ATTEMPTS"],
-                  "archive_to_bench": os.environ["IN_ARCHIVE"],
-                  "protocols": os.environ["IN_PROTOCOLS"],
-                  "build_profile": os.environ["IN_BUILD_PROFILE"],
-              },
-          }))
-          '
-              )
-              curl -fsSL -X POST \
-                -H "Accept: application/vnd.github+json" \
-                -H "Authorization: Bearer ${GH_TOKEN}" \
-                -H "X-GitHub-Api-Version: 2022-11-28" \
-                "https://api.github.com/repos/${{ github.repository }}/actions/workflows/bench.yml/dispatches" \
-                -d "$payload"
-            else
-              echo "::error::Exhausted $max_attempts attempts without landing on AWS."
-              exit 1
-            fi
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - if: steps.cloud-gate.outputs.skip != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Print benchmark image manifest & read toolchains
-        if: steps.cloud-gate.outputs.skip != 'true'
-        id: toolchain
-        run: |
-          set -euo pipefail
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          cat /opt/bench/manifest.json || true
-          echo "stable=$(grep -oP '^channel\s*=\s*"\K[^"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-          echo "ebpf=$(grep -oP '^channel\s*=\s*"\K[^"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-
-      - name: Ensure GNU tar for rust-cache on Alpine
-        if: steps.cloud-gate.outputs.skip != 'true'
-        run: |
-          if command -v apk >/dev/null 2>&1; then
-            apk add --no-cache tar
-          fi
-
-      - if: steps.cloud-gate.outputs.skip != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: stress-compare-${{ inputs.bench_image }}-${{ steps.toolchain.outputs.stable }}-${{ steps.toolchain.outputs.ebpf }}
-          save-if: false
-          workspaces: |
-            . -> target
-            crates/honk-ebpf -> target
-
-      - name: Resolve sing-box binary
-        if: steps.cloud-gate.outputs.skip != 'true'
-        run: |
-          set -euo pipefail
-          echo "SING_BOX_BIN=/opt/bench/bin/sing-box" >> "$GITHUB_ENV"
-          /opt/bench/bin/sing-box version
-
-      - name: Build eBPF object and ${{ inputs.build_profile }} honk-core & honk server
-        if: steps.cloud-gate.outputs.skip != 'true'
-        run: |
-          set -euo pipefail
-          profile="${{ inputs.build_profile }}"
-          [[ "$profile" =~ ^(release|release-perf)$ ]] || { echo "invalid build_profile: $profile"; exit 1; }
-          (cd crates/honk-ebpf && cargo build --release -Zbuild-std=core --target bpfel-unknown-none)
-          mkdir -p target/release
-          if ldd --version 2>&1 | grep -qi musl; then
-            cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-box --bin honk-box \
-              --no-default-features --features core,ebpf,jemalloc,rprx,clash_api,native_api,server
-            cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-core
-            cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-box --bin honk-box
-            cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-server
-          else
-            cargo build --profile "$profile" -p honk-box --bin honk-box \
-              --no-default-features --features core,ebpf,jemalloc,rprx,clash_api,native_api,server
-            cp "target/$profile/honk-box" target/release/honk-core
-            cargo build --profile "$profile" -p honk-box --bin honk-box
-            cp "target/$profile/honk-box" target/release/honk-server
-          fi
-
-      - name: Prepare kernel networking & bpffs
-        if: steps.cloud-gate.outputs.skip != 'true'
-        run: |
-          set -euo pipefail
-          modprobe -a tun veth sch_ingress cls_bpf nf_tables nfnetlink_queue nft_queue || true
-          if ! mountpoint -q /sys/fs/bpf; then
-            mount -t bpf bpf /sys/fs/bpf
-          fi
-          stat -f -c '%T' /sys/fs/bpf
-
-      - name: Download latest meow-rs binary (Linux)
-        if: steps.cloud-gate.outputs.skip != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/meow-dl" "$RUNNER_TEMP/meow-bin"
-          gh release download -R meow-rs/meow-rs -p 'meow-*-x86_64-unknown-linux-gnu.tar.gz' -D "$RUNNER_TEMP/meow-dl" || true
-          tgz=$(ls "$RUNNER_TEMP"/meow-dl/meow-*-x86_64-unknown-linux-gnu.tar.gz 2>/dev/null | head -n1 || true)
-          if [[ -n "$tgz" ]]; then
-            tar -xzf "$tgz" -C "$RUNNER_TEMP/meow-bin"
-            bin=$(find "$RUNNER_TEMP/meow-bin" -type f -name meow | head -n1 || true)
-            if [[ -n "$bin" ]]; then
-              chmod +x "$bin"
-              echo "MEOW_BIN=$bin" >> "$GITHUB_ENV"
-            fi
-          fi
-
-      - name: Run stress comparison suite
-        if: steps.cloud-gate.outputs.skip != 'true'
-        env:
-          BENCH_PROTOCOLS: ${{ inputs.protocols }}
-        run: |
-          set -euo pipefail
-          gvisor_flag=""
-          if [[ "${{ inputs.include_gvisor }}" == "true" ]]; then
-            gvisor_flag="--include-gvisor"
-          fi
-          shoes_flags=""
-          if [[ "${{ inputs.upstream_compare }}" != "default" ]]; then
-            shoes_flags="--shoes-bin /opt/bench/bin/shoes --compare-shoes"
-            if [[ "${{ inputs.upstream_compare }}" == "honk-vs-shoes" ]]; then
-              shoes_flags="$shoes_flags --server-compare-only"
-            fi
-          fi
-          concord_flags=""
-          if [[ -x /opt/bench/bin/concord ]]; then
-            concord_flags="--concord-bin /opt/bench/bin/concord"
-          fi
-          meow_flags=""
-          if [[ -n "${MEOW_BIN:-}" && -x "$MEOW_BIN" ]]; then
-            meow_flags="--meow-bin $MEOW_BIN"
-          fi
-          proto_flags=()
-          if [[ -n "$BENCH_PROTOCOLS" ]]; then
-            proto_flags=(--protocols "$BENCH_PROTOCOLS")
-          fi
-          python3 ci/stress-compare.py \
-            --honk-bin "$PWD/target/release/honk-core" \
-            --honk-server-bin "$PWD/target/release/honk-server" \
-            --singbox-bin "$SING_BOX_BIN" \
-            --out-dir "$PWD/target/stress-compare" \
-            --duration "${{ inputs.duration }}" \
-            --concurrency "${{ inputs.concurrency }}" \
-            --max-conns "${{ inputs.max_conns }}" \
-            $gvisor_flag \
-            $shoes_flags \
-            $concord_flags \
-            $meow_flags \
-            "${proto_flags[@]}"
-          cat "$PWD/target/stress-compare/summary.md" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Clean bpf pins
-        if: always() && steps.cloud-gate.outputs.skip != 'true'
-        run: rm -rf /sys/fs/bpf/stress_* /sys/fs/bpf/sing-box* || true
-
-      - name: Upload stress comparison report
-        if: always() && steps.cloud-gate.outputs.skip != 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bench-router-${{ github.run_id }}
-          path: target/stress-compare
-          retention-days: 30
-
-      - name: Archive stress comparison report to bench branch
-        if: success() && steps.cloud-gate.outputs.skip != 'true' && inputs.archive_to_bench
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          short_sha="$(git rev-parse --short HEAD)"
-          bench_dir="$RUNNER_TEMP/bench-repo"
-          rm -rf "$bench_dir"
-          git clone --depth 1 --branch bench --single-branch \
-            "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" \
-            "$bench_dir"
-          dest="$bench_dir/runs/${{ github.run_id }}"
-          mkdir -p "$dest"
-          for item in summary.md stress-report.json timeseries.csv charts; do
-            if [ -e "$PWD/target/stress-compare/$item" ]; then
-              cp -r "$PWD/target/stress-compare/$item" "$dest/"
-            fi
-          done
-          if [[ -f "$dest/stress-report.json" && -f "$bench_dir/README.md" ]]; then
-            RUN_ID="${{ github.run_id }}" \
-            TEST_DATE="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')" \
-            UPSTREAM_SERVER="${{ inputs.upstream_compare == 'default' && 'dual-end (honk/sb)' || inputs.upstream_compare }}" \
-            REPORT_JSON="$dest/stress-report.json" \
-            README_PATH="$bench_dir/README.md" \
-            python3 - <<'PYEOF'
-          import json, os
-
-          with open(os.environ["REPORT_JSON"]) as f:
-              r = json.load(f)
-          meta = r.get("meta", {})
-          raw_sc = r.get("scenarios", [])
-          sc = (
-              {s["name"]: s for s in raw_sc if isinstance(s, dict) and "name" in s}
-              if isinstance(raw_sc, list)
-              else (raw_sc if isinstance(raw_sc, dict) else {})
-          )
-
-          def g(name, *keys):
-              cur = sc.get(name, {})
-              for k in keys:
-                  if not isinstance(cur, dict):
-                      return None
-                  cur = cur.get(k)
-              return cur
-
-          def pair(name):
-              s1 = g(name, "tcp_1stream", "gbps")
-              s8 = g(name, "tcp_8stream", "gbps")
-              a = f"{s1:.2f}" if isinstance(s1, (int, float)) else "-"
-              b = f"{s8:.2f}" if isinstance(s8, (int, float)) else "-"
-              return f"{a} / {b}"
-
-          ka = g("honk_direct", "http_keepalive", "rps")
-          ka_str = f"{int(round(ka))}" if isinstance(ka, (int, float)) else "-"
-          hwm = g("honk_direct", "overall_peak_hwm_mib")
-          hwm_str = f"{hwm:.1f}" if isinstance(hwm, (int, float)) else "-"
-          size = meta.get("honk_size_mib")
-          size_str = f"{size:.2f} MiB" if isinstance(size, (int, float)) else "-"
-          kernel = meta.get("uname", "-")
-          rid = os.environ["RUN_ID"]
-          dt = os.environ["TEST_DATE"]
-          upstream = os.environ.get("UPSTREAM_SERVER", "honk")
-          row = (
-              f"| `{rid}` | `{dt}` | `{upstream}` | `{kernel}` | {size_str} | "
-              f"{pair('honk_direct')} | {ka_str} | {pair('honk_vless_tls')} | "
-              f"{pair('honk_vless_vision')} | {pair('honk_ss_aead')} | "
-              f"{pair('honk_snell_v6')} | {pair('honk_hy2')} | {hwm_str} | "
-              f"[summary](runs/{rid}/summary.md) |"
-          )
-          readme_path = os.environ["README_PATH"]
-          with open(readme_path) as f:
-              text = f.read()
-          sep = "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n"
-          if f"`{rid}`" not in text and sep in text:
-              text = text.replace(sep, sep + row + "\n", 1)
-              with open(readme_path, "w") as f:
-                  f.write(text)
-          PYEOF
-          fi
-          cd "$bench_dir"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "runs/${{ github.run_id }}" README.md
-          if git diff --cached --quiet; then
-            echo "No changes to archive."
-            exit 0
-          fi
-          TZ=Asia/Tokyo git commit --no-gpg-sign -m "chore(bench): archive stress-compare run ${{ github.run_id }} (${short_sha})"
-          for attempt in 1 2 3; do
-            if git push origin bench; then
-              exit 0
-            fi
-            git pull --rebase origin bench
-          done
-          echo "::error::Failed to push archived benchmark results to bench branch"
-          exit 1
