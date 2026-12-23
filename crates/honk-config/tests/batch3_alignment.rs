@@ -294,3 +294,29 @@ fn unused_experimental_runtime_fields_emit_structured_warnings() {
         );
     }
 }
+
+#[test]
+fn route_default_domain_match_strategy_emits_structured_warning() {
+    use honk_config::{config::ConfigSeed, diagnostic::DiagnosticSources};
+    use serde::de::DeserializeSeed;
+
+    let json = r#"{
+        "route": {
+            "default_domain_match_strategy": "prefer_fqdn"
+        }
+    }"#;
+    let mut diagnostics = Vec::new();
+    ConfigSeed {
+        diagnostics: &mut diagnostics,
+        source: DiagnosticSources::new(None).root(),
+    }
+    .deserialize(&mut serde_json::Deserializer::from_str(json))
+    .expect("default_domain_match_strategy must still parse");
+    assert!(
+        diagnostics.iter().any(|d| d.code == "ignored-route-field"
+            && d.setting
+                .to_string()
+                .contains("default_domain_match_strategy")),
+        "expected ignored-route-field warning, got: {diagnostics:?}"
+    );
+}

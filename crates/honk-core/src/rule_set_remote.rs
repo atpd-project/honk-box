@@ -5,14 +5,18 @@
 //! [`crate::control::ControlCommand`].
 
 #[cfg(unix)]
+use honk_adapter::ReloadOutcome;
+#[cfg(unix)]
+use honk_provider::download_route::SharedOutbounds;
+#[cfg(unix)]
+use honk_provider::rule_set_remote::RuleSetReloadResult;
+#[cfg(unix)]
 use tokio::sync::mpsc;
 #[cfg(unix)]
-use tracing::info;
+use tracing::{info, warn};
 
 #[cfg(unix)]
 use crate::control::ControlCommand;
-#[cfg(unix)]
-use honk_provider::download_route::SharedOutbounds;
 
 /// Spawn the background rule-set updater task backed by `honk_provider`,
 /// forwarding updates into the control plane via `ControlCommand::ReloadConfig`.
@@ -40,14 +44,22 @@ pub(crate) fn spawn_rule_set_updater(
                     result: tx,
                 };
                 if cmd_tx.send(cmd).await.is_err() {
-                    return false;
+                    return RuleSetReloadResult::Closed;
                 }
                 match rx.await {
                     Ok(reply) => {
-                        info!(outcome = ?reply.outcome, "reloaded runtime after rule-set update");
-                        true
+                        if reply.outcome == ReloadOutcome::Rejected {
+                            warn!(
+                                outcome = ?reply.outcome,
+                                "rule-set update reload rejected; will retry on next updater tick"
+                            );
+                            RuleSetReloadResult::Retry
+                        } else {
+                            info!(outcome = ?reply.outcome, "reloaded runtime after rule-set update");
+                            RuleSetReloadResult::Applied
+                        }
                     }
-                    Err(_) => false,
+                    Err(_) => RuleSetReloadResult::Closed,
                 }
             }
         },
