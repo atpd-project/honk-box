@@ -23,11 +23,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_http::cors::CorsLayer;
 
+use crate::{clash_group_type, clash_protocol_type, connection_addr_parts};
+use honk_core::connection_tracker::CloseOutcome;
 use honk_core::userspace::UserspaceRouter;
 
 struct ApiState {
     userspace: Arc<UserspaceRouter>,
     secret: String,
+    last_traffic: parking_lot::Mutex<Option<(u64, u64)>>,
 }
 
 /// Cross-platform Clash REST API hosted inside [`honk_core::box_runtime::BoxRuntime`].
@@ -83,6 +86,7 @@ impl Lifecycle for UserspaceClashApiComponent {
         let state = Arc::new(ApiState {
             userspace: Arc::clone(&self.userspace),
             secret: self.secret.clone(),
+            last_traffic: parking_lot::Mutex::new(None),
         });
         let app = build_router(state);
         tracing::info!(listen = %addr, "userspace Clash API listening");
@@ -134,7 +138,10 @@ fn build_router(state: Arc<ApiState>) -> Router {
         .route("/proxies", get(get_proxies))
         .route("/proxies/{name}", get(get_proxy).put(put_proxy))
         .route("/rules", get(get_rules))
-        .route("/connections", get(get_connections))
+        .route(
+            "/connections",
+            get(get_connections).delete(delete_connections),
+        )
         .route("/connections/{id}", delete(delete_connection))
         .route("/traffic", get(get_traffic))
         .layer(middleware::from_fn_with_state(
@@ -146,21 +153,37 @@ fn build_router(state: Arc<ApiState>) -> Router {
 }
 
 async fn hello() -> impl IntoResponse {
-    axum::Json(json!({ "hello": "honk" }))
+    axum::Json(json!({ "hello": "clash" }))
 }
 
 async fn version() -> impl IntoResponse {
     axum::Json(json!({
-        "version": honk_core::VERSION,
+        "version": format!("honk {}", honk_core::VERSION),
+        "premium": true,
         "meta": true,
     }))
 }
 
 async fn get_configs(State(s): State<Arc<ApiState>>) -> impl IntoResponse {
-    let mode = s.userspace.mode_state().read().mode.clone();
+    let config = s.userspace.config();
+    let (mode, modes) = {
+        let state = s.userspace.mode_state().read();
+        (state.mode.clone(), state.modes().to_vec())
+    };
     axum::Json(json!({
         "mode": mode,
+        "mode-list": modes,
+        "modes": modes,
+        "port": 0,
+        "socks-port": 0,
+        "mixed-port": 0,
+        "redir-port": 0,
+        "tproxy-port": 0,
         "allow-lan": true,
+        "ipv6": false,
+        "bind-address": "*",
+        "log-level": config.log.effective_level(),
+        "tun": {"enable": false},
     }))
 }
 
@@ -272,7 +295,7 @@ fn proxy_entry(userspace: &UserspaceRouter, name: &str) -> Option<Value> {
             .unwrap_or_default();
         return Some(json!({
             "name": name,
-            "type": format!("{policy:?}"),
+            "type": clash_group_type(policy),
             "now": now,
             "all": all,
             "alive": true,
@@ -283,7 +306,7 @@ fn proxy_entry(userspace: &UserspaceRouter, name: &str) -> Option<Value> {
     if let Some(node) = userspace.nodes().get(name) {
         return Some(json!({
             "name": node.name,
-            "type": format!("{:?}", node.protocol()),
+            "type": clash_protocol_type(node.protocol()),
             "alive": true,
             "udp": true,
             "history": [],
@@ -352,6 +375,13 @@ async fn put_proxy(
             .into_response();
     };
     if group_name == "GLOBAL" {
+        if proxy_entry(&s.userspace, &parsed.name).is_none() || parsed.name == "GLOBAL" {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({ "message": "proxy not found" })),
+            )
+                .into_response();
+        }
         s.userspace
             .mode_state()
             .write()
@@ -364,9 +394,9 @@ async fn put_proxy(
         SelectorNetworks::Both,
     ) {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(err) => (
+        Err(_) => (
             StatusCode::BAD_REQUEST,
-            axum::Json(json!({ "message": format!("{err:?}") })),
+            axum::Json(json!({ "message": "selector update rejected" })),
         )
             .into_response(),
     }
@@ -399,19 +429,35 @@ async fn get_connections(State(s): State<Arc<ApiState>>) -> impl IntoResponse {
         .map(|c| {
             active_up += c.upload;
             active_down += c.download;
+            let (src_ip, src_port) = connection_addr_parts(&c.source);
+            let (dst_ip, dst_port) = connection_addr_parts(&c.destination);
+            let start = std::time::SystemTime::now()
+                .checked_sub(c.start_time.elapsed())
+                .map(|time| {
+                    jiff::Timestamp::try_from(time)
+                        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+                        .to_string()
+                })
+                .unwrap_or_default();
             json!({
                 "id": c.id,
                 "upload": c.upload,
                 "download": c.download,
+                "start": start,
                 "chains": c.chains,
                 "rule": c.rule,
                 "rulePayload": c.rule_payload,
                 "metadata": {
                     "network": c.network,
-                    "sourceIP": c.source,
-                    "destinationIP": c.destination,
+                    "type": c.network,
+                    "sourceIP": src_ip,
+                    "destinationIP": dst_ip,
+                    "sourcePort": src_port,
+                    "destinationPort": dst_port,
                     "host": c.domain.unwrap_or_default(),
+                    "dnsMode": "normal",
                     "process": c.process.unwrap_or_default(),
+                    "processPath": c.process_path.unwrap_or_default(),
                 }
             })
         })
@@ -423,13 +469,30 @@ async fn get_connections(State(s): State<Arc<ApiState>>) -> impl IntoResponse {
     }))
 }
 
-async fn delete_connection(State(s): State<Arc<ApiState>>, Path(id): Path<String>) -> Response {
-    s.userspace.connection_tracker().remove(&id);
-    StatusCode::NO_CONTENT.into_response()
+async fn delete_connections(State(s): State<Arc<ApiState>>) -> StatusCode {
+    let summary = s
+        .userspace
+        .connection_tracker()
+        .close_matching(None, None, usize::MAX)
+        .await
+        .expect("all current tracked entries fit usize");
+    if summary.failed {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::NO_CONTENT
+    }
+}
+
+async fn delete_connection(State(s): State<Arc<ApiState>>, Path(id): Path<String>) -> StatusCode {
+    match s.userspace.connection_tracker().close_id(&id).await {
+        CloseOutcome::Closed | CloseOutcome::Gone => StatusCode::NO_CONTENT,
+        CloseOutcome::NotClosable => StatusCode::CONFLICT,
+        CloseOutcome::Failed => StatusCode::SERVICE_UNAVAILABLE,
+    }
 }
 
 async fn get_traffic(State(s): State<Arc<ApiState>>) -> impl IntoResponse {
-    let (up, down) = s
+    let (total_up, total_down) = s
         .userspace
         .stats()
         .snapshot()
@@ -437,6 +500,18 @@ async fn get_traffic(State(s): State<Arc<ApiState>>) -> impl IntoResponse {
         .fold((0u64, 0u64), |(u, d), st| {
             (u.saturating_add(st.tx_bytes), d.saturating_add(st.rx_bytes))
         });
+    let (up, down) = {
+        let mut prev = s.last_traffic.lock();
+        let delta = match *prev {
+            Some((prev_up, prev_down)) => (
+                total_up.saturating_sub(prev_up),
+                total_down.saturating_sub(prev_down),
+            ),
+            None => (0, 0),
+        };
+        *prev = Some((total_up, total_down));
+        delta
+    };
     let mut resp = axum::Json(json!({
         "up": up,
         "down": down,
@@ -461,32 +536,83 @@ mod tests {
         let state = Arc::new(ApiState {
             userspace,
             secret: "top-secret".to_owned(),
+            last_traffic: parking_lot::Mutex::new(None),
         });
         let app = build_router(state);
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
 
+        async fn send(addr: SocketAddr, req: &str) -> String {
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut out = String::new();
+            stream.read_to_string(&mut out).await.unwrap();
+            out
+        }
+
         // 1. Unauthorized without Bearer token
-        let mut s1 = tokio::net::TcpStream::connect(addr).await.unwrap();
-        s1.write_all(b"GET /version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-            .await
-            .unwrap();
-        let mut out1 = String::new();
-        s1.read_to_string(&mut out1).await.unwrap();
+        let out1 = send(
+            addr,
+            "GET /version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
         assert!(out1.starts_with("HTTP/1.1 401"), "unexpected: {out1}");
 
-        // 2. Authorized GET /version
-        let mut s2 = tokio::net::TcpStream::connect(addr).await.unwrap();
-        s2.write_all(
-            b"GET /version HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer top-secret\r\nConnection: close\r\n\r\n",
+        // 2. Authorized GET / and GET /version (gateway/sing-box parity)
+        let hello = send(
+            addr,
+            "GET / HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer top-secret\r\nConnection: close\r\n\r\n",
         )
-        .await
-        .unwrap();
-        let mut out2 = String::new();
-        s2.read_to_string(&mut out2).await.unwrap();
+        .await;
+        assert!(hello.contains("\"hello\":\"clash\""), "unexpected: {hello}");
+
+        let out2 = send(
+            addr,
+            "GET /version HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer top-secret\r\nConnection: close\r\n\r\n",
+        )
+        .await;
         assert!(out2.starts_with("HTTP/1.1 200"), "unexpected: {out2}");
         assert!(out2.contains("\"meta\":true"), "unexpected: {out2}");
+        assert!(out2.contains("\"premium\":true"), "unexpected: {out2}");
+        assert!(out2.contains("\"version\":\"honk "), "unexpected: {out2}");
+
+        // 3. GET /configs includes mode-list, modes, and log-level
+        let cfgs = send(
+            addr,
+            "GET /configs HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer top-secret\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(cfgs.contains("\"mode-list\""), "unexpected: {cfgs}");
+        assert!(cfgs.contains("\"log-level\""), "unexpected: {cfgs}");
+
+        // 4. PUT /proxies/GLOBAL rejects unknown targets and accepts DIRECT
+        let bad_global = send(
+            addr,
+            "PUT /proxies/GLOBAL HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer top-secret\r\nContent-Type: application/json\r\nContent-Length: 23\r\nConnection: close\r\n\r\n{\"name\":\"does-not-est\"}",
+        )
+        .await;
+        assert!(
+            bad_global.starts_with("HTTP/1.1 400"),
+            "expected 400 for unknown GLOBAL target: {bad_global}"
+        );
+        let ok_global = send(
+            addr,
+            "PUT /proxies/GLOBAL HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer top-secret\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"name\":\"DIRECT\"}",
+        )
+        .await;
+        assert!(
+            ok_global.starts_with("HTTP/1.1 204"),
+            "expected 204 for valid GLOBAL target: {ok_global}"
+        );
+
+        // 5. GET /traffic returns delta instead of cumulative totals
+        let t1 = send(
+            addr,
+            "GET /traffic HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer top-secret\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(t1.contains("\"up\":0") && t1.contains("\"down\":0"), "{t1}");
 
         server.abort();
     }

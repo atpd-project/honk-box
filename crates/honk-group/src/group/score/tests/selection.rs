@@ -669,3 +669,125 @@ fn publication_between_ranking_and_plan_construction_refuses_node_work() {
         (0, 0, 1)
     );
 }
+
+#[test]
+fn automatic_parent_peeks_unselected_subgroups_and_commits_winner() {
+    use honk_config::group::{Group, GroupPolicy};
+
+    let nodes = [node("fast"), node("lb_a"), node("lb_b")];
+    let sub_url = Group {
+        name: "sub_url".into(),
+        policy: GroupPolicy::URLTest,
+        nodes: vec![nodes[0].id],
+        ..Default::default()
+    };
+    let sub_lb = Group {
+        name: "sub_lb".into(),
+        policy: GroupPolicy::LoadBalance,
+        nodes: vec![nodes[1].id, nodes[2].id],
+        ..Default::default()
+    };
+    let parent = Group {
+        name: "parent".into(),
+        policy: GroupPolicy::URLTest,
+        groups: vec!["sub_url".into(), "sub_lb".into()],
+        ..Default::default()
+    };
+
+    let alive = Arc::new(crate::alive::AliveDialerSet::new());
+    alive.record_probe_latency(
+        nodes[0].id,
+        ProbeDomain::Tcp,
+        IpVersion::V4,
+        Duration::from_millis(10),
+    );
+    alive.record_probe_latency(
+        nodes[1].id,
+        ProbeDomain::Tcp,
+        IpVersion::V4,
+        Duration::from_millis(200),
+    );
+    alive.record_probe_latency(
+        nodes[2].id,
+        ProbeDomain::Tcp,
+        IpVersion::V4,
+        Duration::from_millis(250),
+    );
+
+    let manager =
+        GroupManager::with_alive_set(&[parent, sub_url, sub_lb], &nodes, Some(Arc::clone(&alive)));
+    let ctx =
+        ScoreSelectionContext::aggregate(SelectionNetwork::Tcp, ProbeDomain::Tcp, IpVersion::V4);
+
+    // Parent picks sub_url (10ms). Unselected sub_lb must NOT advance its
+    // round-robin counter, while winning sub_url commits its urltest cache.
+    for _ in 0..3 {
+        let plan = manager.selection_plan_for_target("parent", &ctx);
+        assert_eq!(plan.entries[0].node.id, nodes[0].id);
+    }
+    assert_eq!(
+        manager.get_urltest_selection("sub_url").as_deref(),
+        Some("fast"),
+        "winning subgroup must commit its urltest cache"
+    );
+    let direct_lb = manager.selection_plan_for_target("sub_lb", &ctx);
+    assert_eq!(
+        direct_lb.entries[0].node.id, nodes[1].id,
+        "unselected load-balance subgroup must not advance round-robin counter"
+    );
+
+    // Now test the reverse: parent picks sub_lb, so unselected sub_url must
+    // leave its urltest cache untouched (None).
+    let nodes2 = [node("slow_url"), node("fast_lb_a"), node("fast_lb_b")];
+    let sub_url2 = Group {
+        name: "sub_url2".into(),
+        policy: GroupPolicy::URLTest,
+        nodes: vec![nodes2[0].id],
+        ..Default::default()
+    };
+    let sub_lb2 = Group {
+        name: "sub_lb2".into(),
+        policy: GroupPolicy::LoadBalance,
+        nodes: vec![nodes2[1].id, nodes2[2].id],
+        ..Default::default()
+    };
+    let parent2 = Group {
+        name: "parent2".into(),
+        policy: GroupPolicy::URLTest,
+        groups: vec!["sub_url2".into(), "sub_lb2".into()],
+        ..Default::default()
+    };
+    let alive2 = Arc::new(crate::alive::AliveDialerSet::new());
+    alive2.record_probe_latency(
+        nodes2[0].id,
+        ProbeDomain::Tcp,
+        IpVersion::V4,
+        Duration::from_millis(300),
+    );
+    alive2.record_probe_latency(
+        nodes2[1].id,
+        ProbeDomain::Tcp,
+        IpVersion::V4,
+        Duration::from_millis(15),
+    );
+    alive2.record_probe_latency(
+        nodes2[2].id,
+        ProbeDomain::Tcp,
+        IpVersion::V4,
+        Duration::from_millis(20),
+    );
+    let manager2 = GroupManager::with_alive_set(
+        &[parent2, sub_url2, sub_lb2],
+        &nodes2,
+        Some(Arc::clone(&alive2)),
+    );
+    let first = manager2.selection_plan_for_target("parent2", &ctx);
+    let second = manager2.selection_plan_for_target("parent2", &ctx);
+    assert_eq!(first.entries[0].node.id, nodes2[1].id);
+    assert_eq!(second.entries[0].node.id, nodes2[2].id);
+    assert_eq!(
+        manager2.get_urltest_selection("sub_url2"),
+        None,
+        "unselected urltest subgroup must not write its cache"
+    );
+}

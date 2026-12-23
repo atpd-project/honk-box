@@ -22,15 +22,11 @@ pub(super) struct ConnectionsQuery {
     interval: Option<u64>,
 }
 
+use crate::connection_addr_parts;
+
 /// Build the clash connections document from the tracker snapshot.
 fn connections_json(s: &ClashState) -> serde_json::Value {
     connections_json_tracker(&s.connection_tracker)
-}
-
-fn connection_addr_parts(raw: &str) -> (String, String) {
-    raw.parse::<std::net::SocketAddr>()
-        .map(|addr| (addr.ip().to_string(), addr.port().to_string()))
-        .unwrap_or_default()
 }
 
 fn connections_json_tracker(
