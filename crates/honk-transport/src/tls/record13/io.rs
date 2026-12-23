@@ -39,6 +39,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Tls13RecordStream<S> {
         if this.eof {
             return Poll::Ready(Ok(()));
         }
+        if let Some(err) = this.pending_rx_err.take() {
+            return Poll::Ready(Err(err));
+        }
         if this.direct_rx {
             if this.rx_off < this.rx_len {
                 let take = (this.rx_len - this.rx_off).min(buf.remaining());
@@ -55,7 +58,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Tls13RecordStream<S> {
         }
 
         loop {
-            let delivered = this.drain_records_into(buf)?;
+            let before_filled = buf.filled().len();
+            let delivered = match this.drain_records_into(buf) {
+                Ok(delivered) => delivered,
+                Err(err) => {
+                    if buf.filled().len() > before_filled {
+                        this.pending_rx_err = Some(err);
+                        return Poll::Ready(Ok(()));
+                    }
+                    return Poll::Ready(Err(err));
+                }
+            };
             if this.send_off < this.send_buf.len() {
                 let _ = this.poll_flush_send(cx);
             }
@@ -107,6 +120,12 @@ impl<S: AsyncWrite + PipelineTcp + Unpin> AsyncWrite for Tls13RecordStream<S> {
         let this = self.as_mut().get_mut();
         if this.direct_tx {
             return Pin::new(&mut this.inner).poll_write(cx, buf);
+        }
+        if this.close_notify_queued {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "TLS 1.3 stream already sent close_notify",
+            )));
         }
         if buf.is_empty() {
             return Poll::Ready(Ok(0));

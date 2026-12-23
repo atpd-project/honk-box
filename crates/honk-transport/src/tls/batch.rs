@@ -238,9 +238,6 @@ impl tokio::io::AsyncWrite for TlsBatchStream {
 
     #[inline]
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if !self.inner.get_ref().is_staging() && self.inner.get_ref().stage_len() == 0 {
-            return Poll::Ready(Ok(()));
-        }
         Pin::new(&mut self.inner).poll_flush(cx)
     }
 
