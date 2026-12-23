@@ -825,8 +825,10 @@ impl super::GroupManager {
             self.mark_used(&group.name, idle_activity);
         }
         let ordinary_score = policy == honk_config::group::GroupPolicy::Score;
-        let (mut candidates, withdrawn) = if policy == honk_config::group::GroupPolicy::Selector
-            && let Some(GroupMember::Group(subgroup)) = selected_member
+        let direct_selector_subgroup = policy == honk_config::group::GroupPolicy::Selector
+            && matches!(selected_member, Some(GroupMember::Group(_)));
+        let (mut candidates, withdrawn) = if let (true, Some(GroupMember::Group(subgroup))) =
+            (direct_selector_subgroup, selected_member)
         {
             // Apply must reach the chosen child even when its committed readonly view is empty.
             visited.push(group.name.as_str());
@@ -956,16 +958,22 @@ impl super::GroupManager {
         {
             observation::metric("sorting_latency", None);
             observation::reason("cold_candidates_pending");
-            return (
-                super::SelectionPlanMode::ColdUrlTest,
-                self.order_by_latency(
-                    candidates,
-                    context.network,
-                    context.health_family,
-                    group.check_url.as_deref(),
-                ),
-                false,
+            let mut ordered = self.order_by_latency(
+                candidates,
+                context.network,
+                context.health_family,
+                group.check_url.as_deref(),
             );
+            if !direct_selector_subgroup && effects.applies() {
+                for candidate in &mut ordered {
+                    if let Some(committed) = self.commit_peeked_subgroup(
+                        group, candidate, context, visited, depth, effects, rules,
+                    ) {
+                        *candidate = committed;
+                    }
+                }
+            }
+            return (super::SelectionPlanMode::ColdUrlTest, ordered, false);
         }
         let pin_effects = if rules.node_targets_only {
             effects.peek()
@@ -1018,6 +1026,20 @@ impl super::GroupManager {
                 effects,
                 rules.allow_trials,
             ),
+        };
+        let candidate = match candidate {
+            Some(mut chosen) if !direct_selector_subgroup && effects.applies() => {
+                if let Some(committed) = self
+                    .commit_peeked_subgroup(group, &chosen, context, visited, depth, effects, rules)
+                {
+                    let mut committed = committed;
+                    committed.score_work.append(&mut chosen.score_work);
+                    Some(committed)
+                } else {
+                    Some(chosen)
+                }
+            }
+            other => other,
         };
         observation::chosen(candidate.as_ref());
         if candidate.is_none() {
@@ -1186,6 +1208,49 @@ impl super::GroupManager {
         .next()
     }
 
+    fn subgroup_needs_deferred_commit(subgroup: &honk_config::group::Group) -> bool {
+        subgroup.policy != honk_config::group::GroupPolicy::Score
+            && !(subgroup.policy == honk_config::group::GroupPolicy::Selector
+                && subgroup.groups.is_empty())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_peeked_subgroup<'a>(
+        &'a self,
+        parent: &'a honk_config::group::Group,
+        chosen: &super::Candidate<'a>,
+        context: &ScoreSelectionContext,
+        visited: &mut Vec<&'a str>,
+        depth: usize,
+        effects: super::SelectionEffects,
+        rules: ScoreSelectionRules<'_>,
+    ) -> Option<super::Candidate<'a>> {
+        let subgroup = chosen.via?;
+        if !Self::subgroup_needs_deferred_commit(subgroup) {
+            return None;
+        }
+        visited.push(parent.name.as_str());
+        let committed = self
+            .groups
+            .get(subgroup.name.as_str())
+            .and_then(|sub_entry| {
+                self.pick_candidate_for_entry(
+                    &sub_entry.group,
+                    Some(&sub_entry.idle_activity),
+                    context,
+                    visited,
+                    depth + 1,
+                    effects,
+                    rules,
+                )
+            });
+        visited.pop();
+        committed.map(|mut candidate| {
+            candidate.via = Some(subgroup);
+            candidate
+        })
+    }
+
     pub(in crate::group) fn flatten_candidates_for_target<'a>(
         &'a self,
         group: &'a honk_config::group::Group,
@@ -1199,18 +1264,15 @@ impl super::GroupManager {
             return (Vec::new(), Vec::new());
         }
         visited.push(group.name.as_str());
-        // Only the serving Selector or pinned member may advance nested policy
-        // state.
-        let sub_effects = if effects.applies()
-            && (group.policy == honk_config::group::GroupPolicy::Selector
-                || self
-                    .plan_selector_member(group, context.network, rules.selector)
-                    .is_some())
-        {
-            effects.peek()
-        } else {
-            effects
-        };
+        // Peek non-Score subgroups while collecting candidates so unselected
+        // URLTest/Fallback/LoadBalance subgroups do not mutate caches,
+        // interrupt connections, advance round-robin counters, or refresh idle
+        // activity. Score subgroups keep their own work-reservation/refund
+        // semantics under automatic parents.
+        let parent_is_selector = group.policy == honk_config::group::GroupPolicy::Selector
+            || self
+                .plan_selector_member(group, context.network, rules.selector)
+                .is_some();
         let mut candidates: Vec<_> = group
             .nodes
             .iter()
@@ -1253,6 +1315,13 @@ impl super::GroupManager {
                 continue;
             };
             let subgroup = &sub_entry.group;
+            let sub_effects = if effects.applies()
+                && (parent_is_selector || Self::subgroup_needs_deferred_commit(subgroup))
+            {
+                effects.peek()
+            } else {
+                effects
+            };
             if let Some(mut candidate) = self.pick_candidate_for_entry(
                 subgroup,
                 Some(&sub_entry.idle_activity),

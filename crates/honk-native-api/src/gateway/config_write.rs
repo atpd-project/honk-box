@@ -536,7 +536,7 @@ impl TemporaryFile {
             .map_err(|_| WriteError::Unavailable)?;
         temporary
             .file
-            .set_permissions(Permissions::from_mode(mode & 0o7777))
+            .set_permissions(Permissions::from_mode(mode & 0o777))
             .map_err(|_| WriteError::Unavailable)?;
         temporary
             .file

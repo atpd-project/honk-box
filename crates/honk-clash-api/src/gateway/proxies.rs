@@ -1,4 +1,5 @@
 use super::{ClashState, error_response, score};
+use crate::{clash_group_type, clash_protocol_type};
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -8,48 +9,11 @@ use bytes::Bytes;
 use honk_config::Config;
 use honk_config::group::GroupPolicy;
 use honk_config::node::{Group, Node};
-use honk_config::types::NodeProtocol;
 use honk_group::alive::{AliveDialerSet, HealthCheckError, IpVersion, ProbeDomain, ProbeTicket};
 use honk_group::group::{GroupManager, SelectionNetwork};
 use honk_group::urltest::{urltest_group_with_feedback, urltest_node_in_generation_with_feedback};
 use std::sync::Arc;
 use std::time::Duration;
-
-/// Map a node protocol to a Clash-compatible type name.
-fn clash_protocol_type(protocol: NodeProtocol) -> &'static str {
-    match protocol {
-        NodeProtocol::SS => "Shadowsocks",
-        NodeProtocol::Trojan => "Trojan",
-        NodeProtocol::VMess => "Vmess",
-        NodeProtocol::VLess => "Vless",
-        NodeProtocol::Socks5 => "Socks5",
-        NodeProtocol::Hysteria2 => "Hysteria2",
-        NodeProtocol::Tuic => "Tuic",
-        NodeProtocol::AnyTLS => "AnyTLS",
-        NodeProtocol::Snell => "Snell",
-        NodeProtocol::Http => "Http",
-        NodeProtocol::Naive => "Naive",
-        NodeProtocol::TrustTunnel => "TrustTunnel",
-        NodeProtocol::ShadowTls => "ShadowTLS",
-        NodeProtocol::WireGuard => "WireGuard",
-        NodeProtocol::Masque => "MASQUE",
-        NodeProtocol::Direct => "Direct",
-        NodeProtocol::Block => "Reject",
-        NodeProtocol::Chain => "Chain",
-        NodeProtocol::Tailscale => "Tailscale",
-    }
-}
-
-/// Map a GroupPolicy to a Clash-compatible type name.
-fn clash_group_type(policy: GroupPolicy) -> &'static str {
-    match policy {
-        GroupPolicy::Selector => "selector",
-        GroupPolicy::URLTest => "url_test",
-        GroupPolicy::LoadBalance => "load_balance",
-        GroupPolicy::Fallback => "fallback",
-        GroupPolicy::Score => "url_test",
-    }
-}
 
 /// Build a single proxy info object used by zashboard/Metacubexd for a group.
 fn build_group_proxy_info(

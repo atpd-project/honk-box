@@ -1518,15 +1518,17 @@ fn test_urltest_parent_with_urltest_subgroup() {
     // The direct member is fastest → picked under its own node name.
     assert_eq!(m.select_node("parent").unwrap().name, "d");
     assert_eq!(m.get_urltest_selection("parent"), Some("d".into()));
-    // Flattening formed the sub-group's own selection as a side effect.
-    assert_eq!(m.get_urltest_selection("sub"), Some("l1".into()));
+    // Flattening peeks unselected sub-groups without committing their cache.
+    assert_eq!(m.get_urltest_selection("sub"), None);
     assert_eq!(m.selection_chain("parent"), vec!["parent", "d"]);
 
     // Kill the direct member → the sub-group's representative leaf wins.
     alive.report_unavailable_forced(nid("d"), ProbeDomain::Tcp, IpVersion::V4);
     assert_eq!(m.select_node("parent").unwrap().name, "l1");
-    // `now` displays the sub-group tag, the chain resolves to the leaf.
+    // `now` displays the sub-group tag, the chain resolves to the leaf, and the
+    // winning sub-group commits its own selection cache.
     assert_eq!(m.get_urltest_selection("parent"), Some("sub".into()));
+    assert_eq!(m.get_urltest_selection("sub"), Some("l1".into()));
     assert_eq!(m.selection_chain("parent"), vec!["parent", "sub", "l1"]);
 
     // Cold start with no data anywhere: every flattened leaf races.
