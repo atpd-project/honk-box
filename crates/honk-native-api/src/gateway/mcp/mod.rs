@@ -13,10 +13,11 @@ use axum::extract::{Extension, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, post};
-use honk_adapter::{drop_config_content, is_read_only_mcp_tool, mcp_tools, redact_mcp_result};
+use honk_adapter::mcp_dispatch::{self, ApiRequest, McpApi as _};
+use honk_adapter::{is_read_only_mcp_tool, mcp_tools};
 use serde_json::{Value, json};
 
-use self::dispatch::{call_internal, dispatch_tool};
+use self::dispatch::Embedded;
 use self::tools::list_tools_json;
 use super::NativeState;
 use super::body;
@@ -105,6 +106,10 @@ async fn handle_rpc(state: &Arc<NativeState>, req_id: &RequestId, req: &Value) -
         return None;
     }
     let id = id.unwrap_or(Value::Null);
+    let api = Embedded {
+        state: Arc::clone(state),
+        id: req_id.clone(),
+    };
 
     let reply = match method {
         "initialize" => {
@@ -159,30 +164,12 @@ async fn handle_rpc(state: &Arc<NativeState>, req_id: &RequestId, req: &Value) -
                     "tool '{tool_name}' is disabled because services[type=mcp].read_only is true"
                 ))
             } else {
-                dispatch_tool(state, req_id, tool_name, &arguments).await
-            };
-            match outcome {
-                Ok(mut result) => {
-                    redact_mcp_result(&mut result);
-                    let text = serde_json::to_string_pretty(&result)
-                        .unwrap_or_else(|_| result.to_string());
-                    let mut payload = json!({
-                        "content": [{ "type": "text", "text": text }],
-                        "isError": false,
-                    });
-                    if result.is_object() {
-                        payload["structuredContent"] = result;
-                    }
-                    json_rpc_result(id, payload)
+                match mcp_tools::validate_args(tool_name, &arguments, false) {
+                    Ok(()) => mcp_dispatch::dispatch(&api, tool_name, &arguments).await,
+                    Err(msg) => Err(msg),
                 }
-                Err(msg) => json_rpc_result(
-                    id,
-                    json!({
-                        "content": [{ "type": "text", "text": msg }],
-                        "isError": true,
-                    }),
-                ),
-            }
+            };
+            json_rpc_result(id, mcp_dispatch::tool_result(outcome))
         }
         "resources/list" => json_rpc_result(
             id,
@@ -195,27 +182,10 @@ async fn handle_rpc(state: &Arc<NativeState>, req_id: &RequestId, req: &Value) -
                 .and_then(Value::as_str)
                 .unwrap_or("");
             match mcp_tools::resource_api_path(uri) {
-                Some(path) => {
-                    match call_internal(state, req_id, axum::http::Method::GET, path, None).await {
-                        Ok(mut value) => {
-                            drop_config_content(&mut value);
-                            redact_mcp_result(&mut value);
-                            let text = serde_json::to_string_pretty(&value)
-                                .unwrap_or_else(|_| value.to_string());
-                            json_rpc_result(
-                                id,
-                                json!({
-                                    "contents": [{
-                                        "uri": uri,
-                                        "mimeType": "application/json",
-                                        "text": text,
-                                    }]
-                                }),
-                            )
-                        }
-                        Err(msg) => json_rpc_error(id, -32000, &msg),
-                    }
-                }
+                Some(path) => match api.call(ApiRequest::get(path)).await {
+                    Ok(value) => json_rpc_result(id, mcp_dispatch::resource_result(uri, value)),
+                    Err(msg) => json_rpc_error(id, -32000, &msg),
+                },
                 None => json_rpc_error(id, -32602, &format!("unknown resource uri: {uri}")),
             }
         }

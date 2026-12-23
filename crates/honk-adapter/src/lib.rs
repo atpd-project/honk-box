@@ -5,6 +5,7 @@
 //!   (`derp`, `acme`, `ssmapi`, `resolved`, etc.).
 
 pub mod contracts;
+pub mod mcp_dispatch;
 pub mod mcp_tools;
 pub mod outbound;
 pub mod redact;
