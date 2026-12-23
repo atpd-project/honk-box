@@ -21,7 +21,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use super::seal_chunks_into;
 use super::{
     AeadCipher, CHUNK_MAX_LEN, CHUNK_MAX_LEN_2022, CipherConf, RELAY_BATCH,
-    decrypt_chunks_in_place, hkdf_sha1_derive, seal_chunks_append_with_limit,
+    decrypt_chunks_in_place, decrypt_chunks_into, hkdf_sha1_derive, seal_chunks_append_with_limit,
 };
 use honk_transport::tx_pipeline::{PIPELINE_BULK_THRESHOLD, PIPELINE_MIN_WRITE, TxPipeline};
 
@@ -336,10 +336,14 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             }
         }
 
-        if self.plain_start == self.plain_end && self.carry < out.remaining() {
-            // Fast path (steady state): prepend any carried tail and read
-            // batches straight into the caller's buffer, decrypting in place
-            // without a full staging-buffer copy.
+        if self.plain_start == self.plain_end
+            && self.carry < out.remaining()
+            && out.remaining() >= 4096
+        {
+            // Fast path (steady state): read wire batches into `self.recv_buf`
+            // and decrypt directly into the caller's contiguous `ReadBuf` via
+            // `EVP_AEAD_CTX_open_gather`, avoiding per-chunk `copy_within` and
+            // carry round-trip copies.
             let this = self.as_mut().get_mut();
             let tag_len = this.tag_len();
             let min_full_chunk = if this.is_2022 {
@@ -347,173 +351,145 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             } else {
                 CHUNK_MAX_LEN + 2 + 2 * tag_len
             };
-            let mut initialized = out.initialized().len() - out.filled().len();
-            // SAFETY: we only pass uninitialized tail slices to `ReadBuf::uninit`
-            // (which never de-initializes bytes) and track exact initialized
-            // extents via `initialized`, `total_plain`, and `rest`.
-            let dst = unsafe { out.unfilled_mut() };
-            let dst_len = dst.len();
+            let dst_len = out.remaining();
+            let read_cap = dst_len
+                .saturating_add(min_full_chunk)
+                .min(RECV_BATCH_READ_LIMIT);
+            this.ensure_recv_buf(read_cap.max(this.carry));
             let mut total_plain = 0usize;
-            let mut rest = this.carry;
-            if rest > 0 {
-                // SAFETY: `this.recv_buf[..rest]` is initialized and does not
-                // overlap `dst`; the guard above guarantees `rest < dst.len()`.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        this.recv_buf.as_ptr().cast::<std::mem::MaybeUninit<u8>>(),
-                        dst.as_mut_ptr(),
-                        rest,
-                    );
-                }
-                initialized = initialized.max(rest);
-            }
-            let mut carry_dirty = false;
-            loop {
-                let n = {
-                    let read_half = this.read_half.as_mut().expect("prologue completed");
-                    let offset = total_plain + rest;
-                    let mut read_buf = ReadBuf::uninit(&mut dst[offset..]);
-                    if initialized > offset {
-                        // SAFETY: `dst[offset..initialized]` was initialized by
-                        // the carry copy or an earlier `poll_read` on `dst`.
-                        unsafe { read_buf.assume_init(initialized - offset) };
-                    }
-                    let poll = Pin::new(read_half).poll_read(cx, &mut read_buf);
-                    let new_init = offset + read_buf.initialized().len();
-                    if new_init > initialized {
-                        initialized = new_init;
-                    }
-                    match poll {
-                        Poll::Ready(Ok(())) => read_buf.filled().len(),
-                        Poll::Ready(Err(e)) => {
-                            this.recv_failed = true;
-                            if total_plain > 0 {
-                                this.pending_error = Some(e);
-                                break;
-                            }
-                            if initialized > 0 {
-                                // SAFETY: `dst[..initialized]` was initialized above.
-                                unsafe { out.assume_init(initialized) };
-                            }
-                            return Poll::Ready(Err(e));
-                        }
-                        Poll::Pending => {
-                            if total_plain > 0 {
-                                break;
-                            }
-                            if carry_dirty {
-                                if rest > 0 {
-                                    this.ensure_recv_buf(rest);
-                                    // SAFETY: `dst[..rest]` holds initialized carry bytes.
-                                    let tail = unsafe {
-                                        std::slice::from_raw_parts(dst.as_ptr().cast::<u8>(), rest)
-                                    };
-                                    this.recv_buf[..rest].copy_from_slice(tail);
+            let mut used = 0usize;
+            let mut end = this.carry;
+            {
+                // SAFETY: we only pass uninitialized tail slices to
+                // `decrypt_chunks_into` and advance `out` by `total_plain` only
+                // after it succeeds and initializes `dst[..total_plain]`.
+                let dst = unsafe { out.unfilled_mut() };
+                loop {
+                    if end > used {
+                        let (out_len, consumed) = match decrypt_chunks_into(
+                            this.recv_cipher.as_ref().expect("prologue completed"),
+                            &mut this.recv_nonce,
+                            &mut this.recv_pending_len,
+                            &this.recv_buf[used..end],
+                            end - used,
+                            &mut dst[total_plain..],
+                            tag_len,
+                        ) {
+                            Ok(pair) => pair,
+                            Err(e) => {
+                                this.recv_failed = true;
+                                let err = io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    honk_transport::error::NodeFailure(e),
+                                );
+                                if total_plain > 0 {
+                                    this.pending_error = Some(err);
+                                    used = end;
+                                    break;
                                 }
-                                this.carry = rest;
+                                this.carry = 0;
+                                return Poll::Ready(Err(err));
                             }
-                            if initialized > 0 {
-                                // SAFETY: `dst[..initialized]` was initialized above.
-                                unsafe { out.assume_init(initialized) };
-                            }
-                            return Poll::Pending;
-                        }
-                    }
-                };
-                if n == 0 {
-                    if rest > 0 || this.recv_pending_len.is_some() {
-                        this.recv_failed = true;
-                        let err = io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
-                            "ss stream closed mid-chunk",
-                        );
-                        if total_plain > 0 {
-                            this.pending_error = Some(err);
+                        };
+                        total_plain += out_len;
+                        used += consumed;
+                        if total_plain > 0
+                            && (out_len < BULK_COALESCE_MIN
+                                || dst_len - total_plain < min_full_chunk)
+                        {
                             break;
                         }
-                        if initialized > 0 {
-                            // SAFETY: `dst[..initialized]` was initialized above.
-                            unsafe { out.assume_init(initialized) };
-                        }
-                        return Poll::Ready(Err(err));
-                    }
-                    break;
-                }
-                let total = rest + n;
-                // SAFETY: `dst[total_plain..total_plain + rest]` was initialized by
-                // carry or the previous decrypt step, and
-                // `dst[total_plain + rest..total_plain + total]` was just filled.
-                let chunk_slice = unsafe {
-                    std::slice::from_raw_parts_mut(
-                        dst.as_mut_ptr().add(total_plain).cast::<u8>(),
-                        total,
-                    )
-                };
-                let (out_len, next_rest) = match decrypt_chunks_in_place(
-                    this.recv_cipher.as_ref().expect("prologue completed"),
-                    &mut this.recv_nonce,
-                    &mut this.recv_pending_len,
-                    chunk_slice,
-                    total,
-                    tag_len,
-                ) {
-                    Ok(pair) => pair,
-                    Err(e) => {
-                        this.recv_failed = true;
-                        let err = io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            honk_transport::error::NodeFailure(e),
-                        );
-                        if total_plain > 0 {
-                            this.pending_error = Some(err);
-                            rest = 0;
+                        if total_plain == 0
+                            && this
+                                .recv_pending_len
+                                .is_some_and(|pending| pending as usize > dst_len)
+                        {
+                            // Caller's buffer is smaller than the next chunk;
+                            // fall through to the staging path below.
                             break;
                         }
-                        if initialized > 0 {
-                            // SAFETY: `dst[..initialized]` was initialized above.
-                            unsafe { out.assume_init(initialized) };
+                        if out_len > 0 && end > used {
+                            let need_wire = match this.recv_pending_len {
+                                Some(pending) => pending as usize + 2 + 2 * tag_len,
+                                None => min_full_chunk,
+                            };
+                            if need_wire > dst_len - total_plain + 2 + 2 * tag_len {
+                                break;
+                            }
                         }
-                        return Poll::Ready(Err(err));
                     }
-                };
-                carry_dirty = true;
-                total_plain += out_len;
-                rest = next_rest;
-                let room = dst_len - (total_plain + rest);
-                if out_len == 0 {
-                    // Keep reading straight into `dst` when a large SS-2022
-                    // chunk spans multiple socket reads and fits in `dst`.
-                    let need_wire = match this.recv_pending_len {
-                        Some(pending) => pending as usize + 2 + 2 * tag_len,
-                        None => min_full_chunk,
-                    };
-                    if room == 0 || dst_len - total_plain < need_wire {
+                    let rest = end - used;
+                    let buf_cap = this.recv_buf.len().min(read_cap);
+                    if used > 0 && buf_cap - end < min_full_chunk {
+                        this.recv_buf.copy_within(used..end, 0);
+                        used = 0;
+                        end = rest;
+                    }
+                    if end >= buf_cap {
                         break;
                     }
-                    continue;
-                }
-                if out_len < BULK_COALESCE_MIN || room < min_full_chunk {
-                    break;
+                    let n = {
+                        let read_half = this.read_half.as_mut().expect("prologue completed");
+                        let mut read_buf = ReadBuf::new(&mut this.recv_buf[end..buf_cap]);
+                        match Pin::new(read_half).poll_read(cx, &mut read_buf) {
+                            Poll::Ready(Ok(())) => read_buf.filled().len(),
+                            Poll::Ready(Err(e)) => {
+                                this.recv_failed = true;
+                                if total_plain > 0 {
+                                    this.pending_error = Some(e);
+                                    break;
+                                }
+                                this.carry = end - used;
+                                if used > 0 && this.carry > 0 {
+                                    this.recv_buf.copy_within(used..end, 0);
+                                }
+                                return Poll::Ready(Err(e));
+                            }
+                            Poll::Pending => {
+                                if total_plain > 0 {
+                                    break;
+                                }
+                                let rem = end - used;
+                                if rem > 0 && used > 0 {
+                                    this.recv_buf.copy_within(used..end, 0);
+                                }
+                                this.carry = rem;
+                                return Poll::Pending;
+                            }
+                        }
+                    };
+                    if n == 0 {
+                        if end - used > 0 || this.recv_pending_len.is_some() {
+                            this.recv_failed = true;
+                            let err = io::Error::new(
+                                io::ErrorKind::UnexpectedEof,
+                                "ss stream closed mid-chunk",
+                            );
+                            if total_plain > 0 {
+                                this.pending_error = Some(err);
+                                break;
+                            }
+                            this.carry = 0;
+                            return Poll::Ready(Err(err));
+                        }
+                        break;
+                    }
+                    end += n;
                 }
             }
-            if rest > 0 {
-                this.ensure_recv_buf(rest);
-                // SAFETY: `dst[total_plain..total_plain + rest]` holds initialized carry bytes.
-                let tail = unsafe {
-                    std::slice::from_raw_parts(dst.as_ptr().add(total_plain).cast::<u8>(), rest)
-                };
-                this.recv_buf[..rest].copy_from_slice(tail);
+            let rest = end - used;
+            if rest > 0 && used > 0 {
+                this.recv_buf.copy_within(used..end, 0);
             }
             this.carry = rest;
-            if initialized > 0 {
-                // SAFETY: `dst[..initialized]` was initialized above; propagate
-                // the watermark to `out` (always >= `total_plain`).
-                unsafe { out.assume_init(initialized) };
-            }
             if total_plain > 0 {
+                // SAFETY: `decrypt_chunks_into` initialized `dst[..total_plain]`.
+                unsafe {
+                    out.assume_init(total_plain);
+                    out.advance(total_plain);
+                }
                 this.peer_authenticated = true;
                 this.observe_pressure();
-                out.advance(total_plain);
                 return Poll::Ready(Ok(()));
             }
             if let Some(err) = this.pending_error.take() {
@@ -522,9 +498,8 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             if rest == 0 {
                 return Poll::Ready(Ok(()));
             }
-            // The caller's buffer was too small for even one chunk
-            // (everything landed in carry): fall through to the staging
-            // path — advancing 0 bytes here would look like EOF.
+            // The caller's buffer was too small for even one chunk: fall through
+            // to the staging path so returning 0 bytes isn't mistaken for EOF.
         }
 
         if self.plain_start == self.plain_end {

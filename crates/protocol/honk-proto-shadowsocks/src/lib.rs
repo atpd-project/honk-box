@@ -312,6 +312,49 @@ impl AeadCipher {
         }
     }
 
+    /// Decrypt `ct_with_tag` directly into `out`, avoiding a separate copy pass.
+    ///
+    /// `out` must have at least `ct_with_tag.len() - self.tag_len()` bytes and
+    /// must not overlap `ct_with_tag`.
+    pub fn open_into(
+        &self,
+        nonce: &[u8],
+        ct_with_tag: &[u8],
+        out: &mut [std::mem::MaybeUninit<u8>],
+    ) -> Result<usize, aes_gcm::aead::Error> {
+        let tag_len = self.tag_len();
+        if ct_with_tag.len() < tag_len {
+            return Err(aes_gcm::aead::Error);
+        }
+        let plain_len = ct_with_tag.len() - tag_len;
+        if out.len() < plain_len {
+            return Err(aes_gcm::aead::Error);
+        }
+        let (ct, tag) = ct_with_tag.split_at(plain_len);
+        match self {
+            AeadCipher::Aes128Gcm(c)
+            | AeadCipher::Aes256Gcm(c)
+            | AeadCipher::ChaCha20Poly1305(c) => {
+                boring_open_gather(c, nonce, ct, tag, out.as_mut_ptr().cast::<u8>(), plain_len)?;
+            }
+            AeadCipher::Aes192Gcm(c) => {
+                let mut tmp = ct.to_vec();
+                rustcrypto_open_with_aad_in_place(c.as_ref(), nonce, &mut tmp, tag, b"")?;
+                for (dst, src) in out[..plain_len].iter_mut().zip(&tmp) {
+                    dst.write(*src);
+                }
+            }
+            AeadCipher::XChaCha20Poly1305(c) => {
+                let mut tmp = ct.to_vec();
+                rustcrypto_open_with_aad_in_place(c.as_ref(), nonce, &mut tmp, tag, b"")?;
+                for (dst, src) in out[..plain_len].iter_mut().zip(&tmp) {
+                    dst.write(*src);
+                }
+            }
+        }
+        Ok(plain_len)
+    }
+
     pub fn tag_len(&self) -> usize {
         16
     }
@@ -543,6 +586,43 @@ pub fn seal_chunks_append_with_limit(
     Ok(())
 }
 
+/// BoringSSL disjoint open directly into `dst` (inverse of `boring_seal_into`),
+/// fusing AEAD decryption and placement into a single pass without `copy_within`.
+fn boring_open_gather(
+    ctx: &boring::aead::AeadCtx,
+    nonce: &[u8],
+    ct: &[u8],
+    tag: &[u8],
+    dst: *mut u8,
+    dst_len: usize,
+) -> Result<(), aes_gcm::aead::Error> {
+    use foreign_types::ForeignTypeRef as _;
+
+    if ct.len() > dst_len {
+        return Err(aes_gcm::aead::Error);
+    }
+    // SAFETY: `dst` points to `dst_len >= ct.len()` writable bytes that do not
+    // overlap `nonce`, `ct`, or `tag`.
+    let ok = unsafe {
+        boring_sys::EVP_AEAD_CTX_open_gather(
+            ctx.as_ptr(),
+            dst,
+            nonce.as_ptr(),
+            nonce.len(),
+            ct.as_ptr(),
+            ct.len(),
+            tag.as_ptr(),
+            tag.len(),
+            std::ptr::null(),
+            0,
+        )
+    };
+    if ok != 1 {
+        return Err(aes_gcm::aead::Error);
+    }
+    Ok(())
+}
+
 /// Batched chunk-decrypting reader: decrypts complete chunks in place and
 /// compacts plaintext at the front; returns `(plaintext_len, carry)`.
 pub fn decrypt_chunks_in_place(
@@ -590,6 +670,60 @@ pub fn decrypt_chunks_in_place(
         buf.copy_within(pos..total, out_len);
     }
     Ok((out_len, carry))
+}
+
+/// Fused batch decryptor: reads ciphertext from `src[..total]` and writes
+/// contiguous plaintext directly into `dst`, returning `(plain_len, consumed)`.
+/// Eliminates per-chunk `copy_within` compaction on bulk RX paths.
+pub fn decrypt_chunks_into(
+    cipher: &AeadCipher,
+    nonce: &mut [u8],
+    pending_len: &mut Option<u16>,
+    src: &[u8],
+    total: usize,
+    dst: &mut [std::mem::MaybeUninit<u8>],
+    tag_len: usize,
+) -> anyhow::Result<(usize, usize)> {
+    let len_field = 2 + tag_len;
+    let mut pos = 0usize;
+    let mut out_len = 0usize;
+    loop {
+        let len = match *pending_len {
+            Some(len) => len as usize,
+            None => {
+                if pos + len_field > total {
+                    break;
+                }
+                let mut hdr = [std::mem::MaybeUninit::new(0u8); 2];
+                cipher
+                    .open_into(nonce, &src[pos..pos + len_field], &mut hdr)
+                    .map_err(|e| anyhow::anyhow!("decrypt length failed: {:?}", e))?;
+                increment_nonce(nonce);
+                // SAFETY: `open_into` succeeded and wrote both header bytes.
+                let len =
+                    u16::from_be_bytes(unsafe { [hdr[0].assume_init(), hdr[1].assume_init()] })
+                        as usize;
+                *pending_len = Some(len as u16);
+                len
+            }
+        };
+        let chunk_end = pos + len_field + len + tag_len;
+        if chunk_end > total || out_len + len > dst.len() {
+            break;
+        }
+        cipher
+            .open_into(
+                nonce,
+                &src[pos + len_field..chunk_end],
+                &mut dst[out_len..out_len + len],
+            )
+            .map_err(|e| anyhow::anyhow!("decrypt payload failed: {:?}", e))?;
+        increment_nonce(nonce);
+        *pending_len = None;
+        out_len += len;
+        pos = chunk_end;
+    }
+    Ok((out_len, pos))
 }
 
 /// Derive a per-session subkey with HKDF-SHA1.
