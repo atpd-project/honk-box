@@ -312,6 +312,7 @@ pub fn build_tun_options(
         exclude_interface: tun.exclude_interface.clone(),
         dns_hijack: tun.dns_hijack.clone(),
         disable_icmp_forwarding: tun.disable_icmp_forwarding,
+        exclude_mark: tun.auto_route.then(honk_transport::util::bypass_mark),
         ..TunOptions::default()
     };
 
@@ -441,6 +442,9 @@ pub(crate) async fn spawn(
         tasks,
     };
 
+    if cfg!(target_os = "linux") && opts.auto_route {
+        honk_transport::util::mark_direct_sockets();
+    }
     let runner = TunRunner::start(&opts, source, deps).wait().await?;
     let auto_redirect = if tun.auto_redirect {
         let (redirect_shutdown_tx, redirect_shutdown) = crate::InboundShutdown::new_pair();
@@ -562,6 +566,7 @@ mod tests {
         assert_eq!(opts.inet4_address.len(), 1);
         assert_eq!(opts.inet6_address.len(), 1);
         assert!(opts.auto_route && opts.strict_route);
+        assert_eq!(opts.exclude_mark, Some(honk_transport::util::bypass_mark()));
         assert_eq!(opts.route_address.len(), 1);
         assert_eq!(opts.route_exclude_address.len(), 1);
         assert_eq!(opts.include_uid.len(), 1);

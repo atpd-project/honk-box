@@ -3,6 +3,7 @@
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::net::TcpStream;
 
@@ -614,6 +615,54 @@ pub fn marked_udp_socket_with_options(
     }
     socket.bind(&effective_bind.into())?;
     Ok(socket.into())
+}
+
+static MARK_DIRECT: AtomicBool = AtomicBool::new(false);
+
+/// Direct sockets carry [`bypass_mark`] from now on. An auto-routed Linux TUN needs it: its
+/// rules let that mark out, and an unmarked direct socket would come back in and loop.
+pub fn mark_direct_sockets() {
+    MARK_DIRECT.store(true, Ordering::Relaxed);
+}
+
+/// Unlike [`set_mark_best_effort`] this never binds the WAN device: a direct target may be
+/// behind any interface.
+#[cfg(target_os = "linux")]
+fn mark_direct(socket: socket2::SockRef<'_>) -> io::Result<()> {
+    if MARK_DIRECT.load(Ordering::Relaxed) {
+        set_mark_result_best_effort(socket.set_mark(bypass_mark()))?;
+    }
+    Ok(())
+}
+
+/// Applies [`mark_direct_sockets`] to a UDP socket that has not sent or connected yet.
+pub fn mark_direct_udp(socket: &tokio::net::UdpSocket) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    mark_direct(socket2::SockRef::from(socket))?;
+    #[cfg(not(target_os = "linux"))]
+    let _ = socket;
+    Ok(())
+}
+
+/// [`TcpStream::connect`] honouring [`mark_direct_sockets`].
+#[cfg(not(target_os = "windows"))]
+pub async fn connect_direct(target: impl tokio::net::ToSocketAddrs) -> io::Result<TcpStream> {
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host(target).await?.collect();
+    let mut last = io::Error::new(io::ErrorKind::AddrNotAvailable, "no address");
+    for addr in addrs {
+        let socket = if addr.is_ipv4() {
+            tokio::net::TcpSocket::new_v4()?
+        } else {
+            tokio::net::TcpSocket::new_v6()?
+        };
+        #[cfg(target_os = "linux")]
+        mark_direct(socket2::SockRef::from(&socket))?;
+        match socket.connect(addr).await {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
 }
 
 /// [`marked_udp_socket`] as a tokio socket.

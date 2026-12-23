@@ -148,6 +148,7 @@ impl Endpoint for WireGuardEndpoint {
                 let listen = self.cfg.listen_addr().map_err(anyhow::Error::msg)?;
                 let mut peers = self.build_peers()?;
                 let socket = Arc::new(UdpSocket::bind(listen).await?);
+                honk_transport::util::mark_direct_udp(&socket)?;
                 let mtu = self.cfg.effective_mtu();
                 let name = self.cfg.tag.clone();
                 info!(
