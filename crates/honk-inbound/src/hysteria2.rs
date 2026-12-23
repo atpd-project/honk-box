@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::IoSlice;
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -11,10 +11,11 @@ use bytes::{Bytes, BytesMut};
 use honk_adapter::PacketTransport;
 use honk_config::inbound::{Hysteria2InboundConfig, Hysteria2MasqueradeConfig};
 use honk_outbound::proxy::hysteria2::codec::{
-    BrutalConfig, Defragmenter, Hy2UdpSocket, MAX_UDP_SIZE, RawUdpDatagram, h3_headers_frame,
-    plan_udp_message, qpack_decode_field_section, qpack_encode_response_fields, random_padding,
-    read_varint_stream, skip_bytes, write_varint,
+    Defragmenter, Hy2UdpSocket, MAX_UDP_SIZE, RawUdpDatagram, h3_headers_frame, plan_udp_message,
+    qpack_decode_field_section, qpack_encode_response_fields, random_padding, read_varint_stream,
+    skip_bytes, write_varint,
 };
+use honk_transport::quic::{BbrProfile, Hy2CongestionConfig};
 use quinn::{Endpoint, EndpointConfig, ServerConfig, TransportConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -39,7 +40,59 @@ const UDP_SESSION_IDLE_TTL: Duration = Duration::from_secs(60);
 struct Hy2ServerPolicy {
     passwords: Arc<Vec<(String, String)>>,
     cc_rx_header: Arc<str>,
+    server_down_bytes_per_sec: u64,
+    ignore_client_bandwidth: bool,
     masquerade: Option<Arc<Hysteria2MasqueradeConfig>>,
+}
+
+/// Compute the effective server TX rate in bytes/sec from server `down_mbps`,
+/// `ignore_client_bandwidth`, and the client's `Hysteria-CC-RX` header.
+/// Returns `0` to select BBR, or a positive byte/s target for Brutal.
+fn negotiate_server_tx_rate(
+    server_down_bytes_per_sec: u64,
+    ignore_client_bandwidth: bool,
+    client_cc_rx: Option<&str>,
+) -> u64 {
+    if ignore_client_bandwidth {
+        return server_down_bytes_per_sec;
+    }
+    let Some(raw) = client_cc_rx.map(str::trim).filter(|v| !v.is_empty()) else {
+        return server_down_bytes_per_sec;
+    };
+    if raw.eq_ignore_ascii_case("auto") {
+        return 0;
+    }
+    match raw.parse::<u64>() {
+        Ok(0) => server_down_bytes_per_sec,
+        Ok(client_rx) => {
+            if server_down_bytes_per_sec > 0 {
+                server_down_bytes_per_sec.min(client_rx)
+            } else {
+                client_rx
+            }
+        }
+        Err(_) => server_down_bytes_per_sec,
+    }
+}
+
+fn build_hysteria2_transport(cc: Arc<Hy2CongestionConfig>) -> anyhow::Result<TransportConfig> {
+    let mut transport = TransportConfig::default();
+    transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
+    transport.initial_rtt(Duration::from_millis(20));
+    transport.initial_mtu(1252);
+    let mut mtud = quinn::MtuDiscoveryConfig::default();
+    mtud.upper_bound(1452);
+    transport.mtu_discovery_config(Some(mtud));
+    transport.stream_receive_window((8 * 1024 * 1024u32).into());
+    transport.receive_window((20 * 1024 * 1024u32).into());
+    transport.send_window(32 * 1024 * 1024);
+    transport.max_concurrent_bidi_streams(256u32.into());
+    transport.max_concurrent_uni_streams(256u32.into());
+    transport.datagram_receive_buffer_size(Some(1024 * 1024));
+    transport.datagram_send_buffer_size(1024 * 1024);
+    let factory: Arc<dyn quinn::congestion::ControllerFactory + Send + Sync> = cc;
+    transport.congestion_controller_factory(factory);
+    Ok(transport)
 }
 
 pub async fn spawn(
@@ -65,9 +118,15 @@ pub async fn spawn(
         } else {
             Arc::from("0")
         };
+    let server_down_bps = cfg
+        .down_mbps
+        .filter(|&v| v > 0)
+        .map_or(0, |down| u64::from(down) * 1_000_000);
     let policy = Hy2ServerPolicy {
         passwords,
         cc_rx_header,
+        server_down_bytes_per_sec: server_down_bps / 8,
+        ignore_client_bandwidth: cfg.ignore_client_bandwidth,
         masquerade: cfg.masquerade.clone().map(Arc::new),
     };
     let obfs_mode = cfg.obfs.as_ref().and_then(|o| {
@@ -86,33 +145,15 @@ pub async fn spawn(
         }
     });
 
-    let crypto = crate::tls::build_quic_server_config(cfg.tls.as_ref(), "hysteria2", &[b"h3"])?;
-    let mut transport = TransportConfig::default();
-    transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
-    transport.initial_rtt(Duration::from_millis(20));
-    transport.initial_mtu(1252);
-    let mut mtud = quinn::MtuDiscoveryConfig::default();
-    mtud.upper_bound(1452);
-    transport.mtu_discovery_config(Some(mtud));
-    transport.stream_receive_window((8 * 1024 * 1024u32).into());
-    transport.receive_window((20 * 1024 * 1024u32).into());
-    transport.send_window(32 * 1024 * 1024);
-    transport.max_concurrent_bidi_streams(256u32.into());
-    transport.max_concurrent_uni_streams(256u32.into());
-    transport.datagram_receive_buffer_size(Some(1024 * 1024));
-    transport.datagram_send_buffer_size(1024 * 1024);
-    if let Some(down) = cfg.down_mbps.filter(|&v| v > 0) {
-        transport.congestion_controller_factory(Arc::new(BrutalConfig::from_bps(
-            u64::from(down) * 1_000_000,
-        )));
-    } else {
-        let mut cubic = quinn::congestion::CubicConfig::default();
-        cubic.initial_window(256 * 1024);
-        transport.congestion_controller_factory(Arc::new(cubic));
-    }
-
-    let mut server_cfg = ServerConfig::with_crypto(Arc::new(crypto));
-    server_cfg.transport_config(Arc::new(transport));
+    let crypto: Arc<dyn quinn::crypto::ServerConfig> = Arc::new(
+        crate::tls::build_quic_server_config(cfg.tls.as_ref(), "hysteria2", &[b"h3"])?,
+    );
+    let default_cc = Arc::new(Hy2CongestionConfig::from_bps_with_bbr_profile(
+        server_down_bps,
+        BbrProfile::default(),
+    ));
+    let mut server_cfg = ServerConfig::with_crypto(Arc::clone(&crypto));
+    server_cfg.transport_config(Arc::new(build_hysteria2_transport(default_cc)?));
 
     let endpoint =
         honk_transport::quic::server_endpoint_with(listen, false, |std_udp, runtime| {
@@ -140,10 +181,27 @@ pub async fn spawn(
             let router = Arc::clone(&router);
             let policy = policy.clone();
             let name = name.clone();
+            let crypto = Arc::clone(&crypto);
             tokio::spawn(async move {
-                match incoming.await {
+                let conn_cc = Arc::new(Hy2CongestionConfig::from_bps_with_bbr_profile(
+                    server_down_bps,
+                    BbrProfile::default(),
+                ));
+                let conn_result = match build_hysteria2_transport(Arc::clone(&conn_cc)) {
+                    Ok(transport) => {
+                        let mut per_conn_cfg = ServerConfig::with_crypto(crypto);
+                        per_conn_cfg.transport_config(Arc::new(transport));
+                        match incoming.accept_with(Arc::new(per_conn_cfg)) {
+                            Ok(connecting) => connecting.await,
+                            Err(err) => Err(err),
+                        }
+                    }
+                    Err(_) => incoming.await,
+                };
+                match conn_result {
                     Ok(conn) => {
-                        handle_connection(conn, policy, name, router).await;
+                        let cc_rate = conn_cc.take_connection_rate();
+                        handle_connection(conn, policy, cc_rate, name, router).await;
                     }
                     Err(err) => {
                         debug!(inbound = %name, error = %err, "hysteria2 QUIC handshake failed");
@@ -157,6 +215,7 @@ pub async fn spawn(
 async fn handle_connection(
     conn: quinn::Connection,
     policy: Hy2ServerPolicy,
+    cc_rate: Option<Arc<AtomicU64>>,
     inbound_name: String,
     router: Arc<dyn InboundRouter>,
 ) {
@@ -212,15 +271,28 @@ async fn handle_connection(
     let bi_router = Arc::clone(&router);
     let bi_name = inbound_name.clone();
     let bi_policy = policy.clone();
+    let bi_cc_rate = cc_rate.clone();
     let bi_task = tokio::spawn(async move {
         while let Ok((send, recv)) = bi_conn.accept_bi().await {
             let auth = Arc::clone(&bi_auth);
             let auth_tx = bi_auth_tx.clone();
             let policy = bi_policy.clone();
+            let cc_rate = bi_cc_rate.clone();
             let router = Arc::clone(&bi_router);
             let name = bi_name.clone();
             tokio::spawn(async move {
-                handle_bi_stream(send, recv, peer, auth, auth_tx, &policy, &name, router).await;
+                handle_bi_stream(
+                    send,
+                    recv,
+                    peer,
+                    auth,
+                    auth_tx,
+                    &policy,
+                    cc_rate.as_ref(),
+                    &name,
+                    router,
+                )
+                .await;
             });
         }
     });
@@ -383,6 +455,7 @@ async fn handle_bi_stream(
     authed_user: Arc<OnceLock<String>>,
     auth_tx: watch::Sender<bool>,
     policy: &Hy2ServerPolicy,
+    cc_rate: Option<&Arc<AtomicU64>>,
     inbound_name: &str,
     router: Arc<dyn InboundRouter>,
 ) {
@@ -391,7 +464,7 @@ async fn handle_bi_stream(
     };
     match frame_type {
         H3_FRAME_HEADERS => {
-            handle_http3_request(&mut send, &mut recv, authed_user, auth_tx, policy).await;
+            handle_http3_request(&mut send, &mut recv, authed_user, auth_tx, policy, cc_rate).await;
         }
         FRAME_TYPE_TCP_REQUEST => {
             if let Some(auth_user) = authed_user.get() {
@@ -408,6 +481,7 @@ async fn handle_http3_request(
     authed_user_slot: Arc<OnceLock<String>>,
     auth_tx: watch::Sender<bool>,
     policy: &Hy2ServerPolicy,
+    cc_rate: Option<&Arc<AtomicU64>>,
 ) {
     let Ok(len) = read_varint_stream(recv).await else {
         return;
@@ -443,6 +517,14 @@ async fn handle_http3_request(
         })
     {
         debug!(user = user_name, "hysteria2 user authenticated");
+        if let Some(rate) = cc_rate {
+            let negotiated = negotiate_server_tx_rate(
+                policy.server_down_bytes_per_sec,
+                policy.ignore_client_bandwidth,
+                get("hysteria-cc-rx"),
+            );
+            rate.store(negotiated, Ordering::Relaxed);
+        }
         let _ = authed_user_slot.set(user_name.to_owned());
         let _ = auth_tx.send(true);
         let padding = random_padding(64, 512);
@@ -1257,5 +1339,35 @@ mod tests {
                 "expected header value {bad_val:?} to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn negotiate_server_tx_rate_honors_client_cc_rx_and_auto() {
+        // Server down 200 Mbps (25_000_000 B/s), client rx 100 Mbps (12_500_000 B/s) -> min
+        assert_eq!(
+            negotiate_server_tx_rate(25_000_000, false, Some("12500000")),
+            12_500_000
+        );
+        // Client rx higher than server cap -> server cap wins
+        assert_eq!(
+            negotiate_server_tx_rate(6_250_000, false, Some("12500000")),
+            6_250_000
+        );
+        // Client requests auto -> switch to BBR (0)
+        assert_eq!(negotiate_server_tx_rate(25_000_000, false, Some("auto")), 0);
+        // Server has no down_mbps cap -> honor client rx
+        assert_eq!(
+            negotiate_server_tx_rate(0, false, Some("10000000")),
+            10_000_000
+        );
+        // ignore_client_bandwidth -> ignore client header
+        assert_eq!(
+            negotiate_server_tx_rate(25_000_000, true, Some("auto")),
+            25_000_000
+        );
+        assert_eq!(
+            negotiate_server_tx_rate(25_000_000, true, Some("1000000")),
+            25_000_000
+        );
     }
 }

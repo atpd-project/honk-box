@@ -605,12 +605,10 @@ pub fn build_connector_from_tls(
         };
     let default_alpn = if h2_only {
         Some(b"\x02h2".as_slice())
+    } else if http1_only {
+        Some(HTTP11_ALPN_WIRE)
     } else {
-        chrome.then_some(if http1_only {
-            HTTP11_ALPN_WIRE
-        } else {
-            CHROME_ALPN_WIRE
-        })
+        chrome.then_some(CHROME_ALPN_WIRE)
     };
     let alpn_wire = custom_alpn.as_deref().or(default_alpn);
     let skip_verify = tls.skip_cert_verify || pin.is_some();
