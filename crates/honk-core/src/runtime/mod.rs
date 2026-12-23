@@ -2,6 +2,22 @@ mod cli;
 mod gateway;
 mod process;
 
+use std::sync::OnceLock;
+
+static ALLOCATOR_PURGE: OnceLock<fn()> = OnceLock::new();
+
+/// Registers the binary's allocator-purge callback (e.g. jemalloc `arena.purge`
+/// plus TUN chunk-pool trim) to run after startup and configuration reloads.
+pub fn register_allocator_purge(purge: fn()) {
+    let _ = ALLOCATOR_PURGE.set(purge);
+}
+
+pub(crate) fn reclaim_memory() {
+    if let Some(purge) = ALLOCATOR_PURGE.get() {
+        purge();
+    }
+}
+
 pub use cli::{
     AdminCommand, ClashCommand, Cli, ConfigCommand, ConfigStore, handle_clash_command,
     handle_clash_command_with_native, preload_startup_btf,

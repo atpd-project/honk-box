@@ -110,7 +110,10 @@ impl ControlPlane {
             )
             .await
         {
-            Ok(applied) => applied,
+            Ok(applied) => {
+                crate::reclaim_memory();
+                applied
+            }
             Err(error) => {
                 crate::report_runtime_admission_error(&error);
                 ReloadOutcome::Rejected
@@ -153,19 +156,24 @@ impl ControlPlane {
                 Some((subscription.id, subscription.source.as_ref()?.0.clone()))
             })
             .collect();
-        self.apply_resolved_runtime_config_locked(
-            new_config,
-            drain,
-            DiagnosticUpdate::Rebase {
-                static_diagnostics: diagnostics,
-                retained_provider_ids: retained_providers,
-                declared,
-            },
-            Some(authorizations),
-            #[cfg(feature = "native_api")]
-            sources,
-        )
-        .await
+        let result = self
+            .apply_resolved_runtime_config_locked(
+                new_config,
+                drain,
+                DiagnosticUpdate::Rebase {
+                    static_diagnostics: diagnostics,
+                    retained_provider_ids: retained_providers,
+                    declared,
+                },
+                Some(authorizations),
+                #[cfg(feature = "native_api")]
+                sources,
+            )
+            .await;
+        if result.is_ok() {
+            crate::reclaim_memory();
+        }
+        result
     }
 
     /// Validate and publish an explicit runtime configuration through the serialized

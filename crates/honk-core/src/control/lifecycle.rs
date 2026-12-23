@@ -882,6 +882,11 @@ impl ControlPlane {
         if fatal.is_none() {
             let active = epoch.as_mut().expect("startup epoch");
             self.start_epoch_maintenance(active).await;
+            crate::reclaim_memory();
+            tokio::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                crate::reclaim_memory();
+            });
             #[cfg(feature = "clash_api")]
             if let Some(ready_tx) = self.clash_api_ready.take() {
                 let _ = ready_tx.send(());
