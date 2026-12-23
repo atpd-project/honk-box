@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::ser::SerializeMap;
@@ -152,7 +153,7 @@ pub enum DnsTagMatcher {
 
 /// One AND-ed condition. Matchers within the condition are OR-ed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DnsCond {
     /// Match the query name.
     Qname {
@@ -223,6 +224,48 @@ pub enum DnsCond {
         #[serde(default)]
         ip_cidr_accept_empty: bool,
     },
+}
+
+pub(crate) const UNKNOWN_DNS_RULE_KEY: &str =
+    "a DNS rule has an unsupported key; `honk-box check` names it";
+pub(crate) const EMPTY_DNS_RULE: &str =
+    "a DNS rule has no conditions; use dns.final for the default server";
+pub(crate) const MIXED_DNS_RULE: &str =
+    "a DNS rule mixes `conditions` with matcher fields; move them into `conditions`";
+
+/// Keys of any `conditions[]` entry; [`DnsCond`] checks them per type.
+pub(crate) const DNS_CONDITION_KEYS: &[&str] = &[
+    "type",
+    "not",
+    "matchers",
+    "types",
+    "cidrs",
+    "tags",
+    "names",
+    "ip_cidr_accept_empty",
+];
+
+/// `conditions[]` that refuses unknown keys but keeps `_` comments.
+#[derive(Default)]
+struct StrictConditions(Vec<DnsCond>);
+
+impl<'de> Deserialize<'de> for StrictConditions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<serde_json::Map<String, serde_json::Value>>::deserialize(deserializer)?
+            .into_iter()
+            .map(|mut condition| {
+                condition.retain(|key, _| !key.starts_with('_'));
+                DnsCond::deserialize(serde_json::Value::Object(condition)).map_err(|error| {
+                    if error.to_string().starts_with("unknown field") {
+                        serde::de::Error::custom(UNKNOWN_DNS_RULE_KEY)
+                    } else {
+                        serde::de::Error::custom(error)
+                    }
+                })
+            })
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
 }
 
 /// A single request routing rule.
@@ -359,7 +402,7 @@ impl<'de> Deserialize<'de> for DnsRequestRule {
                 let mut invert = false;
                 let mut server: Option<String> = None;
                 let mut action_val: Option<serde_json::Value> = None;
-                let mut conditions: Vec<DnsCond> = Vec::new();
+                let mut conditions = StrictConditions::default();
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
@@ -386,9 +429,10 @@ impl<'de> Deserialize<'de> for DnsRequestRule {
                         "server" => server = map.next_value()?,
                         "action" => action_val = map.next_value()?,
                         "conditions" => conditions = map.next_value()?,
-                        _ => {
+                        _ if key.starts_with('_') => {
                             let _ = map.next_value::<IgnoredAny>()?;
                         }
+                        _ => return Err(serde::de::Error::custom(UNKNOWN_DNS_RULE_KEY)),
                     }
                 }
 
@@ -411,9 +455,8 @@ impl<'de> Deserialize<'de> for DnsRequestRule {
                     ));
                 };
 
-                let conditions = if !conditions.is_empty() {
-                    conditions
-                } else {
+                let StrictConditions(conditions) = conditions;
+                let flat = {
                     let mut out = Vec::new();
                     let mut matchers = Vec::new();
                     for v in domain {
@@ -461,6 +504,13 @@ impl<'de> Deserialize<'de> for DnsRequestRule {
                     }
                     out
                 };
+                // The router reads an empty condition list as "match every query".
+                let conditions = match (conditions.is_empty(), flat.is_empty()) {
+                    (true, true) => return Err(serde::de::Error::custom(EMPTY_DNS_RULE)),
+                    (true, false) => flat,
+                    (false, true) if !invert => conditions,
+                    (false, _) => return Err(serde::de::Error::custom(MIXED_DNS_RULE)),
+                };
 
                 Ok(DnsRequestRule { conditions, action })
             }
@@ -474,11 +524,34 @@ impl<'de> Deserialize<'de> for DnsRequestRule {
 ///
 /// All conditions are AND-ed; first matching rule wins.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "WireDnsResponseRule")]
 pub struct DnsResponseRule {
     /// Conditions that must all be true.
     pub conditions: Vec<DnsCond>,
     /// Action to take when all conditions match.
     pub action: DnsResponseAction,
+}
+
+#[derive(Deserialize)]
+struct WireDnsResponseRule {
+    conditions: StrictConditions,
+    action: DnsResponseAction,
+    #[serde(flatten)]
+    unknown: BTreeMap<String, IgnoredAny>,
+}
+
+impl TryFrom<WireDnsResponseRule> for DnsResponseRule {
+    type Error = &'static str;
+
+    fn try_from(wire: WireDnsResponseRule) -> Result<Self, Self::Error> {
+        if wire.unknown.keys().any(|key| !key.starts_with('_')) {
+            return Err(UNKNOWN_DNS_RULE_KEY);
+        }
+        Ok(Self {
+            conditions: wire.conditions.0,
+            action: wire.action,
+        })
+    }
 }
 
 pub(super) fn default_dns_request_fallback() -> DnsRequestAction {

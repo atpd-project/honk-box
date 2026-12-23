@@ -1671,3 +1671,32 @@ fn multi_field_invert_negates_full_conjunction() {
     assert!(!router.compiled_routes()[0].invert);
     assert!(router.compiled_routes()[0].conditions[0].not);
 }
+
+#[test]
+fn explicit_direct_clash_mode_rule_is_mode_exempt() {
+    let modes = ["Rule", "Global", "Direct"].map(String::from);
+    let must = |mode: &str, outbound: &str, invert: bool| {
+        let mut routing = honk_config::routing::RoutingConfig::default();
+        routing.rules = vec![RoutingRule {
+            name: "mode".into(),
+            condition: RoutingCondition {
+                clash_mode: vec![mode.into()],
+                invert,
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple(outbound.into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        }];
+        let router = Router::from_config_with_modes(&routing, &modes).unwrap();
+        router.compiled_routes()[0].action.must
+    };
+    assert!(must("Direct", "proxy", false));
+    assert!(must("direct", "proxy", false));
+    assert!(!must("Direct", "proxy", true));
+    assert!(!must("Rule", "proxy", false));
+    // Direct mode never changes these, and `must` would take their DNS away from honk.
+    assert!(!must("Direct", "direct", false));
+    assert!(!must("Direct", "block", false));
+}
