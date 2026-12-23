@@ -342,10 +342,16 @@ fn poll_write_to(shared: &Shared, cx: &mut Context<'_>, data: &[u8]) -> Poll<io:
         state.send.push(&shared.pool, take);
     }
     drop(state);
-    if let Some(direct) = shared.direct_tx.as_ref() {
-        try_direct_send(shared, direct);
+    let should_notify = match shared.direct_tx.as_ref() {
+        Some(direct) => {
+            let res = try_direct_send(shared, direct);
+            !res.drained || res.needs_sync_notify
+        }
+        None => true,
+    };
+    if should_notify {
+        shared.notify();
     }
-    shared.notify();
     Poll::Ready(Ok(n))
 }
 

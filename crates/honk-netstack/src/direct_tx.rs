@@ -153,132 +153,164 @@ fn write_tcp_with_checksum(dst: &mut [u8], head: &[u8], payload: &[u8]) {
     }
 }
 
+/// Outcome of a caller-side direct transmit burst.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DirectTxResult {
+    /// True when no unsent bytes remain in `state.send` after the burst.
+    pub drained: bool,
+    /// True when `state.direct_pending` transitioned from `false` to `true`,
+    /// signalling the driver must wake once to record `Sent` entries and arm RTO.
+    pub needs_sync_notify: bool,
+}
+
 /// Attempts a bounded, strictly non-blocking burst of TCP data segments directly on
-/// the caller's thread. Releases `shared.lock()` before touching the device sink, and
-/// returns immediately on `TryLock` contention or `WouldBlock`.
-pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) {
+/// the caller's thread. Snapshots up to `DIRECT_BURST_MAX` segments under a single
+/// `shared.lock()`, transmits without holding any lock, and commits the advanced
+/// `transmitted` offset in one final lock acquisition.
+pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) -> DirectTxResult {
     if !direct.ready.load(Ordering::Acquire) || direct.blocked.load(Ordering::Acquire) {
-        return;
+        return DirectTxResult::default();
     }
     let Some(_guard) = direct.try_acquire() else {
-        return;
+        return DirectTxResult::default();
     };
     if !direct.ready.load(Ordering::Acquire) || direct.blocked.load(Ordering::Acquire) {
-        return;
+        return DirectTxResult::default();
     }
 
-    for _ in 0..DIRECT_BURST_MAX {
-        if !direct.ready.load(Ordering::Acquire) || direct.blocked.load(Ordering::Acquire) {
-            break;
-        }
-        let mss = direct.mss.load(Ordering::Relaxed) as usize;
-        if mss == 0 {
-            break;
-        }
-        let snd_wnd_end = Seq(direct.snd_wnd_end.load(Ordering::Relaxed));
-        let rcv_nxt = direct.rcv_nxt.load(Ordering::Relaxed);
-        let rcv_wnd = direct.rcv_wnd.load(Ordering::Relaxed).min(u16::MAX as u32) as u16;
-        let ts_ok = direct.ts_ok.load(Ordering::Relaxed);
-        let ts_recent = direct.ts_recent.load(Ordering::Relaxed);
-        let ts_val = direct.ts_val.load(Ordering::Relaxed);
+    let mss = direct.mss.load(Ordering::Relaxed) as usize;
+    if mss == 0 {
+        return DirectTxResult::default();
+    }
+    let snd_wnd_end = Seq(direct.snd_wnd_end.load(Ordering::Relaxed));
+    let rcv_nxt = direct.rcv_nxt.load(Ordering::Relaxed);
+    let rcv_wnd = direct.rcv_wnd.load(Ordering::Relaxed).min(u16::MAX as u32) as u16;
+    let ts_ok = direct.ts_ok.load(Ordering::Relaxed);
+    let ts_recent = direct.ts_recent.load(Ordering::Relaxed);
+    let ts_val = direct.ts_val.load(Ordering::Relaxed);
 
-        let prepared = SCRATCH.with(|cell| {
-            let mut scratch = cell.borrow_mut();
+    let burst = SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        let (seq, avail, copy_len) = {
             let state = shared.lock();
             if state.error.is_some() || !state.established || state.write_closed {
-                return None;
+                return Err(DirectTxResult::default());
             }
             let base = Seq(state.send_base);
             let offset = state.transmitted;
             let avail = state.send.len().saturating_sub(offset);
             if avail == 0 {
-                return None;
+                return Err(DirectTxResult {
+                    drained: true,
+                    needs_sync_notify: false,
+                });
             }
             let seq = base + offset as u32;
             if !snd_wnd_end.gt(seq) {
-                return None;
+                return Err(DirectTxResult::default());
             }
             let wnd_room = snd_wnd_end.since(seq) as usize;
-            let len = avail.min(mss).min(wnd_room);
-            if len == 0 {
-                return None;
+            let copy_len = avail
+                .min(wnd_room)
+                .min(mss.saturating_mul(DIRECT_BURST_MAX));
+            if copy_len == 0 {
+                return Err(DirectTxResult::default());
             }
-            if scratch.len() < len {
-                scratch.resize(len, 0);
+            if scratch.len() < copy_len {
+                scratch.resize(copy_len, 0);
             }
-            let buf = scratch.get_mut(..len)?;
+            let Some(buf) = scratch.get_mut(..copy_len) else {
+                return Err(DirectTxResult::default());
+            };
             if !state.send.copy_at(offset, buf) {
-                return None;
+                return Err(DirectTxResult::default());
             }
-            let is_last = len == avail;
-            Some((seq, len, is_last))
-        });
-
-        let Some((seq, len, is_last)) = prepared else {
-            break;
+            (seq, avail, copy_len)
         };
 
-        let mut flags = FLAG_ACK;
-        if is_last {
-            flags |= FLAG_PSH;
-        }
         let mut options = TcpOptions::default();
         if ts_ok {
             options.timestamp = Some((ts_val, ts_recent));
         }
-        let header = TcpHeader {
-            src: direct.local,
-            dst: direct.remote,
-            seq: seq.0,
-            ack: rcv_nxt,
-            flags,
-            window: rcv_wnd,
-        };
-
-        let sent = SCRATCH.with(|cell| {
-            let scratch = cell.borrow();
-            let Some(payload) = scratch.get(..len) else {
-                return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        let mut sent_bytes = 0usize;
+        let mut head = [0u8; MAX_HEAD];
+        while sent_bytes < copy_len {
+            if !direct.ready.load(Ordering::Acquire) || direct.blocked.load(Ordering::Acquire) {
+                break;
+            }
+            let chunk_len = (copy_len - sent_bytes).min(mss);
+            let Some(payload) = scratch.get(sent_bytes..sent_bytes + chunk_len) else {
+                break;
+            };
+            let is_last = sent_bytes + chunk_len == avail;
+            let mut flags = FLAG_ACK;
+            if is_last {
+                flags |= FLAG_PSH;
+            }
+            let header = TcpHeader {
+                src: direct.local,
+                dst: direct.remote,
+                seq: (seq + sent_bytes as u32).0,
+                ack: rcv_nxt,
+                flags,
+                window: rcv_wnd,
             };
             let payload_slices = [IoSlice::new(payload)];
-            let mut head = [0u8; MAX_HEAD];
             let Some(head_len) = emit_tcp_head_with_checksum(
                 &mut head,
                 &header,
                 &options,
                 L4Checksum::Pseudo,
-                len,
+                chunk_len,
                 &payload_slices,
             ) else {
-                return Err(io::Error::from(io::ErrorKind::InvalidInput));
+                break;
             };
             let Some(head_bytes) = head.get(..head_len) else {
-                return Err(io::Error::from(io::ErrorKind::InvalidInput));
-            };
-            let total = head_len + len;
-            direct.sink.try_send_tcp_with(total, &mut |dst| {
-                write_tcp_with_checksum(dst, head_bytes, payload);
-            })
-        });
-
-        match sent {
-            Ok(_) => {
-                let mut state = shared.lock();
-                let base = Seq(state.send_base);
-                let sent_end = seq + len as u32;
-                if sent_end.gt(base) {
-                    let new_off = (sent_end.since(base) as usize).min(state.send.len());
-                    if new_off > state.transmitted {
-                        state.transmitted = new_off;
-                        state.direct_pending = true;
-                    }
-                }
-            }
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                direct.blocked.store(true, Ordering::Release);
                 break;
+            };
+            let total = head_len + chunk_len;
+            match direct.sink.try_send_tcp_with(total, &mut |dst| {
+                write_tcp_with_checksum(dst, head_bytes, payload);
+            }) {
+                Ok(_) => {
+                    sent_bytes += chunk_len;
+                }
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    direct.blocked.store(true, Ordering::Release);
+                    break;
+                }
+                Err(_) => break,
             }
-            Err(_) => break,
         }
+        Ok((seq, sent_bytes))
+    });
+
+    let (seq, sent_bytes) = match burst {
+        Ok(pair) => pair,
+        Err(res) => return res,
+    };
+    if sent_bytes == 0 {
+        return DirectTxResult::default();
+    }
+
+    let mut state = shared.lock();
+    let base = Seq(state.send_base);
+    let sent_end = seq + sent_bytes as u32;
+    let mut needs_sync_notify = false;
+    if sent_end.gt(base) {
+        let new_off = (sent_end.since(base) as usize).min(state.send.len());
+        if new_off > state.transmitted {
+            state.transmitted = new_off;
+            if !state.direct_pending {
+                state.direct_pending = true;
+                needs_sync_notify = true;
+            }
+        }
+    }
+    let drained = state.send.len() <= state.transmitted;
+    DirectTxResult {
+        drained,
+        needs_sync_notify,
     }
 }
