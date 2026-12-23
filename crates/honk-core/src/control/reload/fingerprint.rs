@@ -1,9 +1,15 @@
 use honk_config::Config;
 
 fn normalize_reload_metadata(current: &Config, candidate: &mut Config) {
-    for (node, current) in candidate.nodes_mut().zip(current.nodes()) {
-        node.created_at = current.created_at;
-        node.updated_at = current.updated_at;
+    let current_nodes: std::collections::HashMap<_, _> = current
+        .nodes()
+        .map(|node| (node.id, (node.created_at, node.updated_at)))
+        .collect();
+    for node in candidate.nodes_mut() {
+        if let Some(&(created_at, updated_at)) = current_nodes.get(&node.id) {
+            node.created_at = created_at;
+            node.updated_at = updated_at;
+        }
     }
     let current_groups: Vec<&honk_config::group::Group> = current.groups().collect();
     let group_positions: Vec<usize> = candidate
@@ -44,14 +50,17 @@ fn normalize_reload_metadata(current: &Config, candidate: &mut Config) {
         group.id = current.id;
         group.created_at = current.created_at;
     }
-    for (subscription, current) in candidate
+    let current_subs: std::collections::HashMap<_, _> = current
         .subscriptions
-        .iter_mut()
-        .zip(&current.subscriptions)
-    {
-        subscription.created_at = current.created_at;
-        subscription.last_updated = current.last_updated;
-        subscription.node_count = current.node_count;
+        .iter()
+        .map(|sub| (sub.id, (sub.created_at, sub.last_updated, sub.node_count)))
+        .collect();
+    for subscription in &mut candidate.subscriptions {
+        if let Some(&(created_at, last_updated, node_count)) = current_subs.get(&subscription.id) {
+            subscription.created_at = created_at;
+            subscription.last_updated = last_updated;
+            subscription.node_count = node_count;
+        }
     }
 }
 

@@ -102,6 +102,7 @@ pub async fn wrap_http(
 
     let tls_enabled = node.tls().is_some_and(|t| t.enabled);
     let use_h2 = alpn == Some(b"h2")
+        || (tls_enabled && alpn != Some(b"http/1.1"))
         || (alpn.is_none()
             && node
                 .tls()

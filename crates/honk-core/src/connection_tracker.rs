@@ -308,13 +308,29 @@ impl ConnectionTracker {
             .fetch_or(INTERRUPT_CONSUMER, Ordering::AcqRel);
     }
 
+    fn fold_and_clear_entries(&self) {
+        let mut up = 0u64;
+        let mut down = 0u64;
+        for entry in &self.entries {
+            up = up.saturating_add(entry.value().entry.upload.load(Ordering::Relaxed));
+            down = down.saturating_add(entry.value().entry.download.load(Ordering::Relaxed));
+        }
+        self.entries.clear();
+        if up > 0 {
+            self.closed_upload.fetch_add(up, Ordering::Relaxed);
+        }
+        if down > 0 {
+            self.closed_download.fetch_add(down, Ordering::Relaxed);
+        }
+    }
+
     /// Stop API-only tracking after its server terminates.
     #[cfg(any(feature = "clash_api", feature = "userspace", test))]
     pub fn disable_api(&self) {
         let _transition = self.consumer_transition.lock();
         let previous = self.consumers.fetch_and(!API_CONSUMER, Ordering::AcqRel);
         if previous & !API_CONSUMER == 0 {
-            self.entries.clear();
+            self.fold_and_clear_entries();
         }
     }
 
@@ -337,7 +353,7 @@ impl ConnectionTracker {
         let _transition = self.consumer_transition.lock();
         let previous = self.consumers.fetch_and(!NATIVE_CONSUMER, Ordering::AcqRel);
         if previous & !NATIVE_CONSUMER == 0 {
-            self.entries.clear();
+            self.fold_and_clear_entries();
         }
     }
 
@@ -356,7 +372,10 @@ impl ConnectionTracker {
     }
 
     /// Register a new connection and return its unique ID (UUID v4).
-    pub fn register(&self, entry: ConnectionEntry) -> String {
+    pub fn register(&self, mut entry: ConnectionEntry) -> String {
+        if entry.id.is_empty() {
+            entry.id = uuid::Uuid::new_v4().to_string();
+        }
         let id = entry.id.clone();
         self.entries.insert(
             id.clone(),
@@ -369,7 +388,14 @@ impl ConnectionTracker {
         id
     }
 
-    pub(crate) fn register_owned(&self, entry: ConnectionEntry, owner: ConnectionOwner) -> String {
+    pub(crate) fn register_owned(
+        &self,
+        mut entry: ConnectionEntry,
+        owner: ConnectionOwner,
+    ) -> String {
+        if entry.id.is_empty() {
+            entry.id = uuid::Uuid::new_v4().to_string();
+        }
         let id = entry.id.clone();
         self.entries.insert(
             id.clone(),
@@ -607,7 +633,7 @@ impl ConnectionTracker {
         let upload = Arc::new(AtomicU64::new(0));
         let download = Arc::new(AtomicU64::new(0));
         let entry = ConnectionEntry {
-            id: String::new(),
+            id: uuid::Uuid::new_v4().to_string(),
             source: src.to_string(),
             destination: destination.clone(),
             proxy: proxy.clone(),
@@ -824,5 +850,49 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["new"]
         );
+    }
+
+    #[tokio::test]
+    async fn track_stream_assigns_unique_uuids_and_preserves_concurrent_entries() {
+        let tracker = std::sync::Arc::new(ConnectionTracker::new());
+        tracker.enable();
+        let (a_client, _a_peer) = tokio::io::duplex(64);
+        let (b_client, _b_peer) = tokio::io::duplex(64);
+        let src: std::net::SocketAddr = "127.0.0.1:40001".parse().unwrap();
+
+        let stream_a = tracker.track_stream(
+            Box::new(a_client),
+            src,
+            "1.1.1.1:443".into(),
+            Some("a.example".into()),
+            "direct".into(),
+            "MATCH".into(),
+            None,
+        );
+        let stream_b = tracker.track_stream(
+            Box::new(b_client),
+            src,
+            "8.8.8.8:443".into(),
+            Some("b.example".into()),
+            "direct".into(),
+            "MATCH".into(),
+            None,
+        );
+
+        let snap = tracker.snapshot();
+        assert_eq!(snap.len(), 2, "concurrent userspace streams must coexist");
+        assert!(!snap[0].id.is_empty());
+        assert!(!snap[1].id.is_empty());
+        assert_ne!(snap[0].id, snap[1].id);
+
+        drop(stream_a);
+        let remaining = tracker.snapshot();
+        assert_eq!(
+            remaining.len(),
+            1,
+            "dropping one stream must not clobber the other"
+        );
+        drop(stream_b);
+        assert!(tracker.snapshot().is_empty());
     }
 }

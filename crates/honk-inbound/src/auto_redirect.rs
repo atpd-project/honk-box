@@ -34,14 +34,33 @@ fn validate_iface_name(name: &str) -> anyhow::Result<&str> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android", test))]
-fn validate_ipv4_exclude_cidrs(options: &TunOptions) -> anyhow::Result<Vec<String>> {
-    let mut out = Vec::new();
-    for prefix in &options.route_exclude_address {
+fn split_cidrs(prefixes: &[honk_tun::Prefix]) -> (Vec<String>, Vec<String>) {
+    let mut v4 = Vec::new();
+    let mut v6 = Vec::new();
+    for prefix in prefixes {
+        let formatted = format!("{}/{}", prefix.addr(), prefix.len());
         if prefix.is_ipv4() {
-            out.push(format!("{}/{}", prefix.addr(), prefix.len()));
+            v4.push(formatted);
+        } else {
+            v6.push(formatted);
         }
     }
-    Ok(out)
+    (v4, v6)
+}
+
+#[cfg(target_os = "linux")]
+fn format_uid_set(ranges: &[honk_tun::IdRange]) -> String {
+    ranges
+        .iter()
+        .map(|r| {
+            if r.start == r.end {
+                r.start.to_string()
+            } else {
+                format!("{}-{}", r.start, r.end)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(target_os = "linux")]
@@ -52,7 +71,8 @@ pub(crate) fn build_nft_script(
     dns_redirect_port: Option<u16>,
 ) -> anyhow::Result<String> {
     let tun = validate_iface_name(tun_name)?;
-    let excludes = validate_ipv4_exclude_cidrs(options)?;
+    let (excludes_v4, excludes_v6) = split_cidrs(&options.route_exclude_address);
+    let (routes_v4, routes_v6) = split_cidrs(&options.route_address);
     let mut lines = vec![
         format!("delete table inet {NFT_TABLE}"),
         format!("add table inet {NFT_TABLE}"),
@@ -68,10 +88,40 @@ pub(crate) fn build_nft_script(
             "add rule inet {NFT_TABLE} prerouting iifname \"{iface}\" return"
         ));
     }
-    if !excludes.is_empty() {
+    if !excludes_v4.is_empty() {
         lines.push(format!(
             "add rule inet {NFT_TABLE} prerouting ip daddr {{ {} }} return",
-            excludes.join(", ")
+            excludes_v4.join(", ")
+        ));
+    }
+    if !excludes_v6.is_empty() {
+        lines.push(format!(
+            "add rule inet {NFT_TABLE} prerouting ip6 daddr {{ {} }} return",
+            excludes_v6.join(", ")
+        ));
+    }
+    if !routes_v4.is_empty() {
+        lines.push(format!(
+            "add rule inet {NFT_TABLE} prerouting ip daddr != {{ {} }} return",
+            routes_v4.join(", ")
+        ));
+    }
+    if !routes_v6.is_empty() {
+        lines.push(format!(
+            "add rule inet {NFT_TABLE} prerouting ip6 daddr != {{ {} }} return",
+            routes_v6.join(", ")
+        ));
+    }
+    if !options.exclude_uid.is_empty() {
+        lines.push(format!(
+            "add rule inet {NFT_TABLE} prerouting meta skuid {{ {} }} return",
+            format_uid_set(&options.exclude_uid)
+        ));
+    }
+    if !options.include_uid.is_empty() {
+        lines.push(format!(
+            "add rule inet {NFT_TABLE} prerouting meta skuid != {{ {} }} return",
+            format_uid_set(&options.include_uid)
         ));
     }
     lines.push(format!(
@@ -111,7 +161,19 @@ pub(crate) fn build_android_iptables_cmds(
     output_mark: u32,
 ) -> anyhow::Result<Vec<Vec<String>>> {
     let tun = validate_iface_name(tun_name)?;
-    let excludes = validate_ipv4_exclude_cidrs(options)?;
+    let (excludes, excludes_v6) = split_cidrs(&options.route_exclude_address);
+    anyhow::ensure!(
+        excludes_v6.is_empty(),
+        "Android tun.auto_redirect (IPv4 iptables) does not support IPv6 route_exclude_address"
+    );
+    anyhow::ensure!(
+        options.route_address.is_empty(),
+        "Android tun.auto_redirect (iptables) does not support route_address scoping yet"
+    );
+    anyhow::ensure!(
+        options.include_uid.is_empty() && options.exclude_uid.is_empty(),
+        "Android tun.auto_redirect (PREROUTING iptables) does not support include_uid/exclude_uid"
+    );
     let mark_arg = format!("0x{output_mark:x}/0x{output_mark:x}");
     let port_arg = redirect_port.to_string();
     let chain = "HONK_REDIRECT";
@@ -400,6 +462,31 @@ mod tests {
         assert!(script.contains("ip daddr { 10.201.1.0/24 } return"));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_nft_script_scopes_v6_excludes_routes_and_uids() {
+        let opts = TunOptions {
+            route_exclude_address: vec![
+                Prefix::parse("10.0.0.0/8").unwrap(),
+                Prefix::parse("fd00::/8").unwrap(),
+            ],
+            route_address: vec![
+                Prefix::parse("198.51.100.0/24").unwrap(),
+                Prefix::parse("2001:db8::/32").unwrap(),
+            ],
+            include_uid: vec![honk_tun::IdRange::single(1000)],
+            exclude_uid: vec![honk_tun::IdRange::parse("0:99").unwrap()],
+            ..TunOptions::default()
+        };
+        let script = build_nft_script("honk_tun0", &opts, 12345, None).unwrap();
+        assert!(script.contains("ip daddr { 10.0.0.0/8 } return"));
+        assert!(script.contains("ip6 daddr { fd00::/8 } return"));
+        assert!(script.contains("ip daddr != { 198.51.100.0/24 } return"));
+        assert!(script.contains("ip6 daddr != { 2001:db8::/32 } return"));
+        assert!(script.contains("meta skuid { 0-99 } return"));
+        assert!(script.contains("meta skuid != { 1000 } return"));
+    }
+
     #[test]
     fn android_iptables_uses_non_netd_mark() {
         let opts = TunOptions {
@@ -414,5 +501,20 @@ mod tests {
         );
         assert!(cmds.iter().any(|c| c.contains(&"5353".to_string())));
         assert!(cmds.iter().any(|c| c.contains(&"REDIRECT".to_string())));
+    }
+
+    #[test]
+    fn android_iptables_rejects_v6_excludes_and_route_address() {
+        let v6_opts = TunOptions {
+            route_exclude_address: vec![Prefix::parse("fd00::/8").unwrap()],
+            ..TunOptions::default()
+        };
+        assert!(build_android_iptables_cmds("tun0", &v6_opts, 12345, None, 0x200000).is_err());
+
+        let route_opts = TunOptions {
+            route_address: vec![Prefix::parse("198.51.100.0/24").unwrap()],
+            ..TunOptions::default()
+        };
+        assert!(build_android_iptables_cmds("tun0", &route_opts, 12345, None, 0x200000).is_err());
     }
 }

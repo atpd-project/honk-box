@@ -42,6 +42,10 @@ use tls::{validate_opt_tls, validate_opt_tls_required};
 pub enum InboundType {
     /// Combined SOCKS5 + HTTP proxy listener.
     Mixed,
+    /// Dedicated SOCKS4/4a/5 proxy listener.
+    Socks,
+    /// Dedicated HTTP proxy listener.
+    Http,
     /// Shadowsocks AEAD TCP/UDP server.
     SS,
     /// Hysteria2 QUIC/HTTP3 server.
@@ -81,7 +85,9 @@ pub enum InboundType {
 impl InboundType {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "mixed" | "socks" | "socks5" | "http" => Some(Self::Mixed),
+            "mixed" => Some(Self::Mixed),
+            "socks" | "socks5" => Some(Self::Socks),
+            "http" => Some(Self::Http),
             "ss" | "shadowsocks" => Some(Self::SS),
             "hysteria2" | "hy2" => Some(Self::Hysteria2),
             "vless" => Some(Self::VLess),
@@ -106,6 +112,8 @@ impl InboundType {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Mixed => "mixed",
+            Self::Socks => "socks",
+            Self::Http => "http",
             Self::SS => "ss",
             Self::Hysteria2 => "hysteria2",
             Self::VLess => "vless",
@@ -218,8 +226,12 @@ fn deser_listable_strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum InboundConfig {
-    #[serde(rename = "mixed", alias = "socks", alias = "socks5", alias = "http")]
+    #[serde(rename = "mixed")]
     Mixed(Box<MixedInboundConfig>),
+    #[serde(rename = "socks", alias = "socks5")]
+    Socks(Box<MixedInboundConfig>),
+    #[serde(rename = "http")]
+    Http(Box<MixedInboundConfig>),
     #[serde(rename = "ss", alias = "shadowsocks")]
     Ss(Box<SsInboundConfig>),
     #[serde(rename = "hysteria2", alias = "hy2")]
@@ -269,7 +281,7 @@ impl InboundConfig {
 
     pub fn tag(&self) -> &str {
         match self {
-            Self::Mixed(c) => &c.tag,
+            Self::Mixed(c) | Self::Socks(c) | Self::Http(c) => &c.tag,
             Self::Ss(c) => &c.tag,
             Self::Hysteria2(c) => &c.tag,
             Self::Vless(c) => &c.tag,
@@ -308,6 +320,8 @@ impl InboundConfig {
     pub fn kind(&self) -> InboundType {
         match self {
             Self::Mixed(_) => InboundType::Mixed,
+            Self::Socks(_) => InboundType::Socks,
+            Self::Http(_) => InboundType::Http,
             Self::Ss(_) => InboundType::SS,
             Self::Hysteria2(_) => InboundType::Hysteria2,
             Self::Vless(_) => InboundType::VLess,
@@ -330,7 +344,7 @@ impl InboundConfig {
 
     pub fn listen_addr(&self) -> Result<SocketAddr, String> {
         match self {
-            Self::Mixed(c) => c.listen_addr(),
+            Self::Mixed(c) | Self::Socks(c) | Self::Http(c) => c.listen_addr(),
             Self::Ss(c) => c.listen_addr(),
             Self::Hysteria2(c) => c.listen_addr(),
             Self::Vless(c) => c.listen_addr(),
@@ -368,7 +382,8 @@ impl InboundConfig {
 
     pub fn allows_udp(&self) -> bool {
         match self {
-            Self::Mixed(c) => c.udp,
+            Self::Mixed(c) | Self::Socks(c) => c.udp,
+            Self::Http(_) => false,
             Self::Ss(c) => c.udp_enabled(),
             Self::Vless(c) => c.udp,
             Self::Vmess(c) => c.udp,
@@ -417,7 +432,7 @@ impl InboundConfig {
 
     pub fn validate(&self) -> Result<(), String> {
         match self {
-            Self::Mixed(c) => c.validate(),
+            Self::Mixed(c) | Self::Socks(c) | Self::Http(c) => c.validate(),
             Self::Ss(c) => c.validate(),
             Self::Hysteria2(c) => c.validate(),
             Self::Vless(c) => c.validate(),

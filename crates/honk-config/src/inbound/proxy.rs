@@ -90,6 +90,12 @@ impl MixedInboundConfig {
         validate_tag(&self.tag)?;
         self.listen_addr()?;
         validate_opt_tls(self.tls.as_ref(), &self.tag, false)?;
+        if self.tls.as_ref().is_some_and(|t| t.is_active()) {
+            return Err(format!(
+                "inbound '{}': mixed/http/socks inbound does not support TLS listener yet",
+                self.tag
+            ));
+        }
         match (&self.username, &self.password) {
             (None, None) => {}
             (Some(u), Some(p)) if !u.trim().is_empty() && !p.trim().is_empty() => {}

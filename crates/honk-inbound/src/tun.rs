@@ -303,6 +303,38 @@ pub fn build_tun_options(
     inbound_name: &str,
     tun: &TunInboundConfig,
 ) -> anyhow::Result<(TunOptions, Congestion)> {
+    if !tun.include_android_user.is_empty()
+        || !tun.include_package.is_empty()
+        || !tun.exclude_package.is_empty()
+    {
+        anyhow::bail!(
+            "tun inbound '{inbound_name}': Android per-app TUN routing (include_android_user/include_package/exclude_package) is not implemented yet"
+        );
+    }
+    if let Some(stack) = tun.stack.as_deref()
+        && stack.eq_ignore_ascii_case("system")
+    {
+        tracing::warn!(
+            inbound = %inbound_name,
+            stack,
+            "tun.stack='system' is not supported; honk TUN always runs the built-in userspace netstack"
+        );
+    }
+    if tun.dns_mode.is_some() || !tun.dns_address.is_empty() {
+        tracing::warn!(
+            inbound = %inbound_name,
+            dns_mode = ?tun.dns_mode,
+            dns_address = ?tun.dns_address,
+            "tun.dns_mode/dns_address are not wired on TUN; use dns_hijack or auto_redirect instead"
+        );
+    }
+    if tun.multi_queue {
+        tracing::warn!(
+            inbound = %inbound_name,
+            "tun.multi_queue is currently ignored; queue count is managed automatically by honk-tun"
+        );
+    }
+
     let mut opts = TunOptions {
         device: tun.interface_name.clone(),
         inbound_name: inbound_name.to_owned(),

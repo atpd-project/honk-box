@@ -265,19 +265,13 @@ impl ControlPlaneHandle {
             }
             if matches!(outcome, QuicSniffOutcome::Incomplete) {
                 debug!(
-                    "QUIC ClientHello unresolved within budget; dropping for retransmit {} -> {}",
+                    "QUIC ClientHello unresolved within budget; forwarding buffered packets without domain {} -> {}",
                     client_addr, original_dst
                 );
-                #[cfg(feature = "ebpf")]
-                if let Some((verdicts, identity)) = &pending {
-                    verdicts.cancel(*identity).await?;
-                }
-                if let Some(terminal) = &native_terminal {
-                    terminal.outcome(UdpTerminal::QuicSniffIncomplete);
-                }
-                return Ok(());
+                None
+            } else {
+                outcome.into_domain()
             }
-            outcome.into_domain()
         };
         observation.udp_sniffed(quic_domain.as_deref(), handoff.as_ref());
         let (quic_domain, domain_verified, domain_verification) = self

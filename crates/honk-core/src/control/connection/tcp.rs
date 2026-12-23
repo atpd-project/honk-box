@@ -258,9 +258,10 @@ impl ControlPlaneHandle {
                 };
 
                 let routing_dial_mode = dial_mode;
-                // Skip sniffing when the datapath already made a final decision.
-                // In ip mode we always dial by original_dst.
-                let mut skip_sniff = matches!(dial_mode, DialMode::Ip);
+                // Skip sniffing when the datapath already made a final decision,
+                // in ip mode, or on server-first mail ports (SMTP/IMAP/POP3).
+                let mut skip_sniff = matches!(dial_mode, DialMode::Ip)
+                    || sniffing::is_server_first_port(original_dst.port());
                 if let Some(ref ho) = handoff {
                     let final_handoff = matches!(
                         ho.outbound,
@@ -308,7 +309,7 @@ impl ControlPlaneHandle {
                     let now = std::time::Instant::now();
                     if domain.is_some() {
                         self.tcp_sniff_neg_cache.clear_sniff_negative(&cache_key);
-                    } else {
+                    } else if sniff_result.traffic_type == sniffing::TrafficType::Unknown {
                         self.tcp_sniff_neg_cache.note_sniff_failure(cache_key, now);
                     }
                 }

@@ -252,7 +252,7 @@ async fn mux_brutal_exchange_negotiates_and_propagates_remote_error() {
                 }
                 assert_eq!(
                     u64::from_be_bytes(req_buf[REQ_HDR_LEN..REQ_HDR_LEN + 8].try_into().unwrap()),
-                    200_000_000
+                    25_000_000
                 );
                 // Respond ok=true with server_receive_bps=100_000_000.
                 let mut resp = vec![1u8];

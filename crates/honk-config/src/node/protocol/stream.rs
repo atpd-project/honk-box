@@ -288,12 +288,14 @@ impl MultiplexBrutalOptions {
         }
     }
 
+    /// Upload rate in bytes/sec (matching sing-box `MbpsToBps = 125_000`).
     pub fn send_bps(&self) -> u64 {
-        u64::from(self.up_mbps).saturating_mul(1_000_000)
+        u64::from(self.up_mbps).saturating_mul(125_000)
     }
 
+    /// Download rate in bytes/sec (matching sing-box `MbpsToBps = 125_000`).
     pub fn receive_bps(&self) -> u64 {
-        u64::from(self.down_mbps).saturating_mul(1_000_000)
+        u64::from(self.down_mbps).saturating_mul(125_000)
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {

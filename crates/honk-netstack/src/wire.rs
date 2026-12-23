@@ -359,8 +359,18 @@ fn parse_v4(packet: &[u8]) -> Result<Parsed<'_>, DropReason> {
     }))
 }
 
+const PROTO_IPV6_HOPOPTS: u8 = 0;
+const PROTO_IPV6_ROUTING: u8 = 43;
+const PROTO_IPV6_AH: u8 = 51;
+const PROTO_IPV6_DSTOPTS: u8 = 60;
+const MAX_IPV6_EXT_HEADERS: usize = 16;
+
 fn parse_v6(packet: &[u8]) -> Result<Parsed<'_>, DropReason> {
     let payload_len = usize::from(be16(packet, 4).ok_or(DropReason::Malformed)?);
+    if payload_len == 0 {
+        // RFC 2675 IPv6 jumbogram is unsupported; do not truncate to 40 bytes.
+        return Err(DropReason::Unsupported);
+    }
     let total = IPV6_HEADER + payload_len;
     if total > packet.len() {
         return Err(DropReason::Malformed);
@@ -378,31 +388,61 @@ fn parse_v6(packet: &[u8]) -> Result<Parsed<'_>, DropReason> {
     if martian_v6(src, dst) {
         return Err(DropReason::Martian);
     }
-    let next = *packet.get(6).ok_or(DropReason::Malformed)?;
-    if next == PROTO_IPV6_FRAG {
-        let frag = packet.get(IPV6_HEADER..).ok_or(DropReason::Malformed)?;
-        let inner = *frag.first().ok_or(DropReason::Malformed)?;
-        let field = be16(frag, 2).ok_or(DropReason::Malformed)?;
-        let id = be32(frag, 4).ok_or(DropReason::Malformed)?;
-        let payload = frag.get(8..).ok_or(DropReason::Malformed)?;
-        return Ok(Parsed::Fragment(FragmentView {
-            src: IpAddr::V6(src),
-            dst: IpAddr::V6(dst),
-            id,
-            proto: inner,
-            offset: usize::from(field & 0xfff8),
-            more: field & 1 != 0,
-            header: packet.get(..IPV6_HEADER).ok_or(DropReason::Malformed)?,
-            payload,
-        }));
+    let mut next = *packet.get(6).ok_or(DropReason::Malformed)?;
+    let mut offset = IPV6_HEADER;
+    for _ in 0..MAX_IPV6_EXT_HEADERS {
+        match next {
+            PROTO_IPV6_HOPOPTS | PROTO_IPV6_ROUTING | PROTO_IPV6_DSTOPTS => {
+                let ext = packet.get(offset..).ok_or(DropReason::Malformed)?;
+                let next_hdr = *ext.first().ok_or(DropReason::Malformed)?;
+                let hdr_ext_len = *ext.get(1).ok_or(DropReason::Malformed)?;
+                let ext_len = (usize::from(hdr_ext_len) + 1) * 8;
+                if ext.len() < ext_len {
+                    return Err(DropReason::Malformed);
+                }
+                next = next_hdr;
+                offset += ext_len;
+            }
+            PROTO_IPV6_AH => {
+                let ext = packet.get(offset..).ok_or(DropReason::Malformed)?;
+                let next_hdr = *ext.first().ok_or(DropReason::Malformed)?;
+                let payload_words = *ext.get(1).ok_or(DropReason::Malformed)?;
+                let ext_len = (usize::from(payload_words) + 2) * 4;
+                if ext.len() < ext_len {
+                    return Err(DropReason::Malformed);
+                }
+                next = next_hdr;
+                offset += ext_len;
+            }
+            PROTO_IPV6_FRAG => {
+                let frag = packet.get(offset..).ok_or(DropReason::Malformed)?;
+                let inner = *frag.first().ok_or(DropReason::Malformed)?;
+                let field = be16(frag, 2).ok_or(DropReason::Malformed)?;
+                let id = be32(frag, 4).ok_or(DropReason::Malformed)?;
+                let payload = frag.get(8..).ok_or(DropReason::Malformed)?;
+                return Ok(Parsed::Fragment(FragmentView {
+                    src: IpAddr::V6(src),
+                    dst: IpAddr::V6(dst),
+                    id,
+                    proto: inner,
+                    offset: usize::from(field & 0xfff8),
+                    more: field & 1 != 0,
+                    header: packet.get(..IPV6_HEADER).ok_or(DropReason::Malformed)?,
+                    payload,
+                }));
+            }
+            _ => {
+                return Ok(Parsed::Packet(IpView {
+                    src: IpAddr::V6(src),
+                    dst: IpAddr::V6(dst),
+                    kind: kind_of(next, PROTO_ICMPV6)?,
+                    l4: packet.get(offset..).ok_or(DropReason::Malformed)?,
+                    packet,
+                }));
+            }
+        }
     }
-    Ok(Parsed::Packet(IpView {
-        src: IpAddr::V6(src),
-        dst: IpAddr::V6(dst),
-        kind: kind_of(next, PROTO_ICMPV6)?,
-        l4: packet.get(IPV6_HEADER..).ok_or(DropReason::Malformed)?,
-        packet,
-    }))
+    Err(DropReason::Unsupported)
 }
 
 /// Writes an IP header for `l4_len` bytes of `proto` and returns its length.
@@ -1276,5 +1316,38 @@ mod tests {
         let mut vectored = head[..head_len].to_vec();
         vectored.extend_from_slice(&payload);
         assert_eq!(vectored, single);
+    }
+
+    #[test]
+    fn parse_v6_walks_extension_headers_and_rejects_jumbogram() {
+        let src: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let dst: Ipv6Addr = "2001:db8::2".parse().unwrap();
+        // Hop-by-Hop (8B) -> Destination Options (8B) -> UDP (8B)
+        let mut pkt = vec![0u8; IPV6_HEADER + 8 + 8 + 8];
+        pkt[0] = 0x60;
+        let payload_len = (8 + 8 + 8) as u16;
+        pkt[4..6].copy_from_slice(&payload_len.to_be_bytes());
+        pkt[6] = PROTO_IPV6_HOPOPTS;
+        pkt[7] = 64;
+        pkt[8..24].copy_from_slice(&src.octets());
+        pkt[24..40].copy_from_slice(&dst.octets());
+        // Hop-by-Hop ext: next=DSTOPTS, len=0 (8 bytes)
+        pkt[40] = PROTO_IPV6_DSTOPTS;
+        pkt[41] = 0;
+        // Destination Options ext: next=UDP(17), len=0 (8 bytes)
+        pkt[48] = PROTO_UDP;
+        pkt[49] = 0;
+        // Minimal 8-byte UDP header
+        pkt[56..58].copy_from_slice(&12345u16.to_be_bytes());
+        pkt[58..60].copy_from_slice(&53u16.to_be_bytes());
+        pkt[60..62].copy_from_slice(&8u16.to_be_bytes());
+
+        let view = parse_ip(&pkt).expect("IPv6 with extension headers must parse");
+        assert_eq!(view.kind, L4Kind::Udp);
+        assert_eq!(view.l4.len(), 8);
+
+        // Jumbogram (payload_len == 0) must be rejected as Unsupported, not truncated.
+        pkt[4..6].copy_from_slice(&0u16.to_be_bytes());
+        assert_eq!(parse_ip(&pkt).unwrap_err(), DropReason::Unsupported);
     }
 }

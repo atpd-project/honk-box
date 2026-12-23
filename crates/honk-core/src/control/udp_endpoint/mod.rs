@@ -51,6 +51,7 @@ pub(in crate::control) enum UdpTerminal {
     LocalRefusal,
     NoAvailableCandidate,
     PacketRejected,
+    #[allow(dead_code)]
     QuicSniffIncomplete,
     ReplyFamilyMismatch,
     ReplySocketFailed,
