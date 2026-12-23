@@ -287,15 +287,22 @@ impl BrutalConfig {
 }
 
 impl congestion::ControllerFactory for BrutalConfig {
-    fn build(self: Arc<Self>, _now: Instant, current_mtu: u16) -> Box<dyn congestion::Controller> {
-        Box::new(Brutal {
-            rate: self.bytes_per_second,
-            // RFC 9002 initial RTT; refined by the first ACK.
-            rtt: Duration::from_millis(333),
-            mtu: current_mtu,
-        })
+    fn build(self: Arc<Self>, now: Instant, current_mtu: u16) -> Box<dyn congestion::Controller> {
+        Box::new(Brutal::new(self.bytes_per_second, current_mtu, now))
     }
 }
+
+const BRUTAL_WINDOW_SECS: usize = 5;
+const BRUTAL_MIN_ACK_RATE: f64 = 0.2;
+const BRUTAL_MIN_SAMPLE_BYTES: u64 = 60_000;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct BrutalSlot {
+    sec: u64,
+    acked: u64,
+    lost: u64,
+}
+
 #[derive(Debug, Clone)]
 struct Brutal {
     /// Target send rate, bytes per second.
@@ -303,9 +310,65 @@ struct Brutal {
     /// Latest smoothed RTT estimate.
     rtt: Duration,
     mtu: u16,
+    epoch: Instant,
+    last_sec: u64,
+    slots: [BrutalSlot; BRUTAL_WINDOW_SECS],
 }
 
 impl Brutal {
+    fn new(rate: u64, mtu: u16, now: Instant) -> Self {
+        Self {
+            rate,
+            // RFC 9002 initial RTT; refined by the first ACK.
+            rtt: Duration::from_millis(333),
+            mtu,
+            epoch: now,
+            last_sec: 0,
+            slots: [BrutalSlot::default(); BRUTAL_WINDOW_SECS],
+        }
+    }
+
+    fn record_ack_bytes(&mut self, now: Instant, bytes: u64) {
+        let slot = self.slot_mut(now);
+        slot.acked = slot.acked.saturating_add(bytes);
+    }
+
+    fn slot_mut(&mut self, now: Instant) -> &mut BrutalSlot {
+        let sec = now.saturating_duration_since(self.epoch).as_secs();
+        if sec > self.last_sec {
+            self.last_sec = sec;
+        }
+        let idx = (sec as usize) % BRUTAL_WINDOW_SECS;
+        if self.slots[idx].sec != sec {
+            self.slots[idx] = BrutalSlot {
+                sec,
+                acked: 0,
+                lost: 0,
+            };
+        }
+        &mut self.slots[idx]
+    }
+
+    /// Compensate for packet loss over the last 5 seconds by dividing target
+    /// rate by the observed ACK rate (clamped to `[0.2, 1.0]`, i.e. at most 5x),
+    /// matching apernet Hysteria2 Brutal (#78 P1-7).
+    fn effective_rate(&self, base_rate: u64) -> u64 {
+        let mut acked = 0u64;
+        let mut lost = 0u64;
+        for slot in &self.slots {
+            if self.last_sec.saturating_sub(slot.sec) < BRUTAL_WINDOW_SECS as u64 {
+                acked = acked.saturating_add(slot.acked);
+                lost = lost.saturating_add(slot.lost);
+            }
+        }
+        let total = acked.saturating_add(lost);
+        if lost == 0 || total < BRUTAL_MIN_SAMPLE_BYTES {
+            return base_rate;
+        }
+        let ack_rate = (acked as f64 / total as f64).clamp(BRUTAL_MIN_ACK_RATE, 1.0);
+        ((base_rate as f64 / ack_rate).round() as u64).max(base_rate)
+    }
+
     #[cfg(test)]
     fn bdp(&self) -> u64 {
         self.bdp_for(self.rate)
@@ -317,16 +380,18 @@ impl Brutal {
     }
 
     fn window_for(&self, rate: u64) -> u64 {
-        self.bdp_for(rate).max(10 * u64::from(self.mtu))
+        let effective = self.effective_rate(rate);
+        self.bdp_for(effective).max(10 * u64::from(self.mtu))
     }
 
     fn metrics_for(&self, rate: u64) -> congestion::ControllerMetrics {
+        let effective = self.effective_rate(rate);
         // ControllerMetrics is #[non_exhaustive]: no struct literals outside
         // the crate, mutate a default value instead.
         let mut metrics = congestion::ControllerMetrics::default();
         metrics.congestion_window = self.window_for(rate);
-        metrics.pacing_rate = Some(rate.saturating_mul(8));
-        metrics.pacer_rate = Some(rate);
+        metrics.pacing_rate = Some(effective.saturating_mul(8));
+        metrics.pacer_rate = Some(effective);
         metrics
     }
 }
@@ -334,23 +399,27 @@ impl Brutal {
 impl congestion::Controller for Brutal {
     fn on_ack(
         &mut self,
-        _now: Instant,
+        now: Instant,
         _sent: Instant,
-        _bytes: u64,
+        bytes: u64,
         _app_limited: bool,
         rtt: &quinn_proto::RttEstimator,
     ) {
         self.rtt = rtt.get();
+        self.record_ack_bytes(now, bytes);
     }
 
-    /// Brutal never slows down for loss or ECN — that is its entire point.
+    /// Brutal never slows down for loss — instead it tracks lost bytes to
+    /// compensate the send rate so delivered throughput tracks the target rate.
     fn on_congestion_event(
         &mut self,
-        _now: Instant,
+        now: Instant,
         _sent: Instant,
         _is_persistent_congestion: bool,
-        _lost_bytes: u64,
+        lost_bytes: u64,
     ) {
+        let slot = self.slot_mut(now);
+        slot.lost = slot.lost.saturating_add(lost_bytes);
     }
 
     fn on_mtu_update(&mut self, new_mtu: u16) {
@@ -417,11 +486,7 @@ impl congestion::ControllerFactory for Hy2CongestionConfig {
         *self.latest_rate.lock() = Some(Arc::clone(&rate));
         Box::new(Hy2Controller {
             rate,
-            brutal: Brutal {
-                rate: self.configured_bytes_per_second,
-                rtt: Duration::from_millis(333),
-                mtu: current_mtu,
-            },
+            brutal: Brutal::new(self.configured_bytes_per_second, current_mtu, now),
             bbr: Arc::clone(&self.bbr).build(now, current_mtu),
         })
     }
@@ -505,6 +570,8 @@ impl congestion::Controller for Hy2Controller {
         is_persistent_congestion: bool,
         lost_bytes: u64,
     ) {
+        self.brutal
+            .on_congestion_event(now, sent, is_persistent_congestion, lost_bytes);
         self.bbr
             .on_congestion_event(now, sent, is_persistent_congestion, lost_bytes);
     }
@@ -932,7 +999,7 @@ mod label_tests {
         use quinn::congestion::Controller as _;
         use std::sync::Arc;
         use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-        use std::time::{Duration, Instant};
+        use std::time::Instant;
 
         #[derive(Clone, Default)]
         struct RecordingController {
@@ -1027,17 +1094,13 @@ mod label_tests {
         }
 
         let rec = RecordingController::default();
+        let now = Instant::now();
         let mut hy2 = super::Hy2Controller {
             rate: Arc::new(AtomicU64::new(0)),
-            brutal: super::Brutal {
-                rate: 0,
-                rtt: Duration::from_millis(333),
-                mtu: 1200,
-            },
+            brutal: super::Brutal::new(0, 1200, now),
             bbr: Box::new(rec.clone()),
         };
 
-        let now = Instant::now();
         hy2.on_sent(now, 1200, 1);
         hy2.on_packet_sent(now, 1200, 1, quinn_proto::SpaceId::Data);
         hy2.on_end_acks(now, 1200, false, Some(1));

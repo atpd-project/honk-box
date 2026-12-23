@@ -15,12 +15,28 @@ fn window_is_rate_times_rtt() {
 
 #[test]
 fn bdp_divides_before_u64_clamp() {
-    let brutal = Brutal {
-        rate: 1_000_000_000_000_000,
-        rtt: Duration::from_secs(1),
-        mtu: 1200,
-    };
+    let mut brutal = Brutal::new(1_000_000_000_000_000, 1200, Instant::now());
+    brutal.rtt = Duration::from_secs(1);
     assert_eq!(brutal.bdp(), 1_000_000_000_000_000);
+}
+
+#[test]
+fn brutal_compensates_send_rate_for_packet_loss_with_floor() {
+    use congestion::Controller;
+
+    let start = Instant::now();
+    let mut brutal = Brutal::new(1_000_000, 1200, start);
+
+    // 20% packet loss (80 KB acked, 20 KB lost) => ack_rate = 0.8 => 1.25x send rate.
+    brutal.record_ack_bytes(start, 80_000);
+    brutal.on_congestion_event(start, start, false, 20_000);
+    assert_eq!(brutal.metrics().pacer_rate, Some(1_250_000));
+
+    // 90% loss in a later window => clamped to 0.2 ack_rate => capped at 5x send rate.
+    let later = start + Duration::from_secs(6);
+    brutal.record_ack_bytes(later, 10_000);
+    brutal.on_congestion_event(later, later, false, 90_000);
+    assert_eq!(brutal.metrics().pacer_rate, Some(5_000_000));
 }
 
 #[test]

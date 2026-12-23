@@ -3010,3 +3010,36 @@ fn custom_check_url_group_demotes_incumbent_after_real_dial_failure() {
         "custom check_url group must demote an incumbent with real TCP dial strikes"
     );
 }
+
+#[test]
+fn urltest_udp_cold_start_ranks_by_tcp_latency_instead_of_tying() {
+    let (slow, fast) = (nid("slow"), nid("fast"));
+    let nodes = vec![make_node(slow, "slow"), make_node(fast, "fast")];
+    let group = make_group("auto", GroupPolicy::URLTest, vec![slow, fast]);
+    let alive = Arc::new(AliveDialerSet::new());
+    alive.record_probe_latency(
+        slow,
+        ProbeDomain::Tcp,
+        IpVersion::V4,
+        Duration::from_millis(200),
+    );
+    alive.record_probe_latency(
+        fast,
+        ProbeDomain::Tcp,
+        IpVersion::V4,
+        Duration::from_millis(20),
+    );
+
+    let manager = GroupManager::with_alive_set(&[group], &nodes, Some(alive));
+    // UDP traffic arrives before any TCP selection is cached and before UDP probes run.
+    let picked = manager
+        .select_nodes_in_order_for_domain("auto", ProbeDomain::DataUdp, IpVersion::V4)
+        .into_iter()
+        .next()
+        .map(|n| n.id);
+    assert_eq!(
+        picked,
+        Some(fast),
+        "cold-start UDP selection should fall back to TCP latency instead of tying on first member"
+    );
+}

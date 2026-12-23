@@ -929,3 +929,27 @@ async fn startup_fetch_replaces_the_providers_own_nodes() {
     assert_eq!((load.error, load.rejection), (None, None));
     state.shutdown().await.unwrap();
 }
+
+#[test]
+fn same_revision_reconcile_does_not_reschedule_unchanged_or_manual_provider() {
+    let id = uuid::Uuid::new_v4();
+    let mut manual = authorized(id, 1, "http://127.0.0.1:9/manual".into());
+    manual.subscription.update_interval = 0;
+    let mut state = state();
+    state.reconcile(vec![manual.clone()]);
+    assert_eq!(state.pending.len(), 1);
+    state.pending.clear();
+    state.flights.clear();
+
+    // Unrelated config reload with the same provider revision must not re-schedule.
+    state.reconcile(vec![manual]);
+    assert!(
+        state.pending.is_empty(),
+        "same-revision reconcile must not re-fetch unchanged or manual providers"
+    );
+
+    // A revision change still schedules a fresh fetch.
+    let updated = authorized(id, 2, "http://127.0.0.1:9/manual-v2".into());
+    state.reconcile(vec![updated]);
+    assert_eq!(state.pending.len(), 1);
+}
