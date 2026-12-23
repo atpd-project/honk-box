@@ -312,12 +312,7 @@ impl GroupManager {
                     candidates[pos].tag(),
                 );
                 if current_latency != Duration::MAX
-                    && !self.failure_demoted(
-                        candidates[pos].node,
-                        network,
-                        ipver,
-                        group.check_url.as_deref(),
-                    )
+                    && !self.failure_demoted(candidates[pos].node, network, ipver)
                     && best_latency.saturating_add(tolerance) >= current_latency
                 {
                     observation::reason("tolerance_held");
@@ -441,8 +436,7 @@ impl GroupManager {
         candidates
             .iter()
             .min_by_key(|c| {
-                let demoted =
-                    self.failure_demoted(c.node, network, ipver, group.check_url.as_deref());
+                let demoted = self.failure_demoted(c.node, network, ipver);
                 observation::latency_tier(c, demoted);
                 (
                     demoted,
@@ -453,23 +447,16 @@ impl GroupManager {
             .unwrap_or_else(|| candidates[0].clone())
     }
 
-    /// Whether the node carries pending failure strikes. UDP checks both
-    /// UDP domains; the per-(node, url) TCP path tracks no strikes and
-    /// always reports not demoted.
-    fn failure_demoted(
-        &self,
-        node: &Node,
-        network: SelectionNetwork,
-        ipver: IpVersion,
-        check_url: Option<&str>,
-    ) -> bool {
+    /// Whether the node carries pending failure strikes on real traffic.
+    /// Applies to both default-URL and custom-`check_url` groups so a failing
+    /// incumbent loses tolerance hysteresis and is demoted immediately instead
+    /// of waiting for per-URL probe strikes.
+    fn failure_demoted(&self, node: &Node, network: SelectionNetwork, ipver: IpVersion) -> bool {
         let Some(alive) = self.alive_set.as_ref() else {
             return false;
         };
         match network {
-            SelectionNetwork::Tcp => {
-                check_url.is_none() && alive.is_failure_demoted(node.id, ProbeDomain::Tcp, ipver)
-            }
+            SelectionNetwork::Tcp => alive.is_failure_demoted(node.id, ProbeDomain::Tcp, ipver),
             SelectionNetwork::Udp => {
                 alive.is_failure_demoted(node.id, ProbeDomain::DataUdp, ipver)
                     || alive.is_failure_demoted(node.id, ProbeDomain::DnsUdp, ipver)

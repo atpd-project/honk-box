@@ -2981,3 +2981,32 @@ async fn cached_idle_activity_slot_obeys_sync_idle_groups_generation_changes() {
     tokio::time::sleep(Duration::from_millis(65)).await;
     assert!(alive.is_group_idle("fb"));
 }
+
+#[test]
+fn custom_check_url_group_demotes_incumbent_after_real_dial_failure() {
+    let (a, b) = (nid("a"), nid("b"));
+    let nodes = vec![make_node(a, "a"), make_node(b, "b")];
+    let url = "https://custom-check.example/generate_204";
+    let mut group = make_group("auto", GroupPolicy::URLTest, vec![a, b]);
+    group.check_url = Some(url.into());
+    group.tolerance = 100;
+
+    let alive = Arc::new(AliveDialerSet::new());
+    alive.sync_group_check_urls(&[("auto".into(), url.into())]);
+    alive.record_url_probe_success("a", url, Duration::from_millis(10));
+    alive.record_url_probe_success("b", url, Duration::from_millis(20));
+
+    let manager = GroupManager::with_alive_set(&[group], &nodes, Some(Arc::clone(&alive)));
+    assert_eq!(manager.select_node("auto").map(|n| n.id), Some(a));
+
+    // Real TCP dial failures demote `a` even though its per-URL probe is still healthy.
+    for _ in 0..3 {
+        alive.record_dial_failure(a, ProbeDomain::Tcp, IpVersion::V4);
+    }
+    assert!(alive.is_failure_demoted(a, ProbeDomain::Tcp, IpVersion::V4));
+    assert_eq!(
+        manager.select_node("auto").map(|n| n.id),
+        Some(b),
+        "custom check_url group must demote an incumbent with real TCP dial strikes"
+    );
+}
