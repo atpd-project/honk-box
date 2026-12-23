@@ -91,14 +91,7 @@ impl GroupManager {
         else {
             return None;
         };
-        let selectable = if domain == ProbeDomain::Tcp
-            && let Some(url) = group.check_url.as_deref()
-            && let Some(alive) = &self.alive_set
-        {
-            alive.is_alive_for_url(&node.name, url)
-        } else {
-            self.is_node_selectable_for_domain(node.id, domain, ipver)
-        };
+        let selectable = self.is_node_selectable_for_domain(node.id, domain, ipver);
         selectable.then_some(node)
     }
 

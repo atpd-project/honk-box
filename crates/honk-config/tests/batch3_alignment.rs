@@ -320,3 +320,28 @@ fn route_default_domain_match_strategy_emits_structured_warning() {
         "expected ignored-route-field warning, got: {diagnostics:?}"
     );
 }
+
+#[test]
+fn provider_update_interval_parses_zero_as_manual_and_rejects_invalid_strings() {
+    let manual = r#"{
+        "providers": [{
+            "tag": "sub-manual",
+            "url": "https://example.com/sub.txt",
+            "update_interval": "0s"
+        }]
+    }"#;
+    let cfg = Config::from_json_str(manual).expect("0s update_interval must parse as manual (0)");
+    assert_eq!(cfg.subscriptions[0].update_interval, 0);
+
+    let invalid = r#"{
+        "providers": [{
+            "tag": "sub-bad",
+            "url": "https://example.com/sub.txt",
+            "update_interval": "not-a-duration"
+        }]
+    }"#;
+    assert!(
+        Config::from_json_str(invalid).is_err(),
+        "invalid update_interval string must fail instead of silently defaulting to 24h"
+    );
+}

@@ -349,11 +349,14 @@ pub(super) struct DelayQuery {
     timeout: Option<u64>,
 }
 
+/// Maximum delay test timeout (matches sing-box `ParseInt(..., 16)` int16 cap).
+const MAX_DELAY_TIMEOUT_MS: u64 = i16::MAX as u64;
+
 impl DelayQuery {
     fn timeout(&self) -> Duration {
         // Zero means "use the urltest default" (the measurement normalizes it).
         self.timeout
-            .map(Duration::from_millis)
+            .map(|ms| Duration::from_millis(ms.min(MAX_DELAY_TIMEOUT_MS)))
             .unwrap_or(Duration::ZERO)
     }
 }
@@ -448,10 +451,17 @@ async fn proxy_delay(
                 );
                 Json(serde_json::json!({"delay": delay_ms(measurement.latency)})).into_response()
             }
-            Err(e) => error_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                &format!("An error occurred in the delay test: {e}"),
-            ),
+            Err(e) => {
+                let msg = e.to_string().to_ascii_lowercase();
+                if msg.contains("timed out") || msg.contains("timeout") {
+                    error_response(StatusCode::GATEWAY_TIMEOUT, "Gateway Timeout")
+                } else {
+                    error_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "An error occurred in the delay test",
+                    )
+                }
+            }
         };
     }
 

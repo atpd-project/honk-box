@@ -116,6 +116,7 @@ impl GroupManager {
             );
         }
         if domain == ProbeDomain::Tcp
+            && group.policy != GroupPolicy::Selector
             && let Some(url) = group.check_url.as_deref()
             && let Some(alive) = &self.alive_set
         {
