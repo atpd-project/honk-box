@@ -136,6 +136,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: linux-unified-e2e
+          save-if: false
 
       - name: Install boring-sys build deps
         run: |
@@ -397,6 +398,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: bench-win-client-only-x86_64
+          save-if: false
 
       - name: Build client-only honk-box.exe (--no-default-features)
         shell: pwsh
@@ -652,7 +654,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: stress-compare-${{ inputs.bench_image }}-${{ steps.toolchain.outputs.stable }}-${{ steps.toolchain.outputs.ebpf }}
-          cache-on-failure: true
+          save-if: false
           workspaces: |
             . -> target
             crates/honk-ebpf -> target
