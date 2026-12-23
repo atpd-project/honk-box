@@ -228,6 +228,9 @@ fn display(conditions: &[DnsCond]) -> String {
             DnsCond::ClashMode { not, names } => render("clash_mode", *not, names.clone()),
             DnsCond::Ip { not, cidrs } => render("ip", *not, cidrs.clone()),
             DnsCond::RuleSet { not, tags, .. } => render("rule_set", *not, tags.clone()),
+            DnsCond::NotAll { conditions } => {
+                format!("!({})", display(conditions))
+            }
         })
         .collect::<Vec<_>>()
         .join(" && ")

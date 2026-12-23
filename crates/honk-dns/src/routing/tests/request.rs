@@ -597,3 +597,49 @@ fn dns_rule_set_shares_loaded_srs_with_traffic_router() {
         DnsRequestDecision::Upstream("remote-dns".into())
     );
 }
+
+#[test]
+fn dns_invert_negates_whole_conjunction_and_accepts_as_is_strategy() {
+    let json = r#"{
+        "dns": {
+            "strategy": "as_is",
+            "servers": [
+                { "tag": "special", "type": "udp", "server": "1.1.1.1" },
+                { "tag": "fallback", "type": "udp", "server": "8.8.8.8" }
+            ],
+            "rules": [
+                {
+                    "domain_suffix": ["cn"],
+                    "query_type": ["AAAA"],
+                    "invert": true,
+                    "server": "special"
+                }
+            ],
+            "final": "fallback"
+        }
+    }"#;
+    let config = honk_config::Config::from_json_str(json).expect("parse config");
+    assert_eq!(config.dns.strategy, honk_config::dns::DnsStrategy::Both);
+    let dns_router = DnsRouter::new(&config.dns.routing).expect("compile dns router");
+
+    // Both conditions match (cn + AAAA=28) => !(true && true) == false => fallback.
+    assert_eq!(
+        dns_router.select_request("www.example.cn", 28),
+        DnsRequestDecision::Upstream("fallback".into())
+    );
+    // Only domain matches (cn + A=1) => !(true && false) == true => special.
+    assert_eq!(
+        dns_router.select_request("www.example.cn", 1),
+        DnsRequestDecision::Upstream("special".into())
+    );
+    // Only qtype matches (com + AAAA=28) => !(false && true) == true => special.
+    assert_eq!(
+        dns_router.select_request("www.example.com", 28),
+        DnsRequestDecision::Upstream("special".into())
+    );
+    // Neither matches => !(false && false) == true => special.
+    assert_eq!(
+        dns_router.select_request("www.example.com", 1),
+        DnsRequestDecision::Upstream("special".into())
+    );
+}

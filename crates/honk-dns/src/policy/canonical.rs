@@ -307,6 +307,10 @@ fn conditions(writer: &mut Writer, values: &[DnsCond]) -> Result<(), PolicyError
                     writer.string(&exact(tag, "rule_set tag")?)?;
                 }
             }
+            DnsCond::NotAll { conditions: inner } => {
+                writer.byte(8);
+                conditions(writer, inner)?;
+            }
         }
     }
     Ok(())

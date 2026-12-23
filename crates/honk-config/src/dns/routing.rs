@@ -224,6 +224,12 @@ pub enum DnsCond {
         #[serde(default)]
         ip_cidr_accept_empty: bool,
     },
+    /// Whole-conjunction negation (`!(c1 && c2 && ...)`), used for sing-box
+    /// multi-field `invert: true` DNS rules (#65).
+    NotAll {
+        /// Inner conditions that are AND-ed, then the conjunction is negated.
+        conditions: Vec<DnsCond>,
+    },
 }
 
 pub(crate) const UNKNOWN_DNS_RULE_KEY: &str =
@@ -474,38 +480,50 @@ impl<'de> Deserialize<'de> for DnsRequestRule {
                     for v in domain_regex {
                         matchers.push(DnsDomainMatcher::Regex(v));
                     }
+                    let field_count = usize::from(!matchers.is_empty())
+                        + usize::from(!source_ip_cidr.is_empty())
+                        + usize::from(!clash_mode.is_empty())
+                        + usize::from(!query_type.is_empty())
+                        + usize::from(!rule_set.is_empty());
+                    // Sing-box `invert: true` negates the whole rule conjunction
+                    // `!(c1 && c2 && ...)`, not each condition independently (#65).
+                    let leaf_not = invert && field_count == 1;
                     if !matchers.is_empty() {
                         out.push(DnsCond::Qname {
-                            not: invert,
+                            not: leaf_not,
                             matchers,
                         });
                     }
                     if !source_ip_cidr.is_empty() {
                         out.push(DnsCond::Sip {
-                            not: invert,
+                            not: leaf_not,
                             cidrs: source_ip_cidr,
                         });
                     }
                     if !clash_mode.is_empty() {
                         out.push(DnsCond::ClashMode {
-                            not: invert,
+                            not: leaf_not,
                             names: clash_mode,
                         });
                     }
                     if !query_type.is_empty() {
                         out.push(DnsCond::Qtype {
-                            not: invert,
+                            not: leaf_not,
                             types: query_type,
                         });
                     }
                     if !rule_set.is_empty() {
                         out.push(DnsCond::RuleSet {
-                            not: invert,
+                            not: leaf_not,
                             tags: rule_set,
                             ip_cidr_accept_empty: rule_set_ip_cidr_accept_empty,
                         });
                     }
-                    out
+                    if invert && field_count > 1 {
+                        vec![DnsCond::NotAll { conditions: out }]
+                    } else {
+                        out
+                    }
                 };
                 // The router reads an empty condition list as "match every query".
                 let conditions = match (conditions.is_empty(), flat.is_empty()) {
