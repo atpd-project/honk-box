@@ -10,26 +10,6 @@ impl honk_netstack::DirectTxSink for WindowsDirectTxSink {
     ) -> io::Result<usize> {
         self.0.try_send_with(total, fill)
     }
-
-    fn try_send_tcp_batch(&self, f: &mut dyn FnMut(&mut dyn honk_netstack::DirectTxBatch)) {
-        struct WinBatch<'a, F: ?Sized>(&'a mut F);
-        impl<F> honk_netstack::DirectTxBatch for WinBatch<'_, F>
-        where
-            F: FnMut(usize, &mut dyn FnMut(&mut [u8])) -> io::Result<usize> + ?Sized,
-        {
-            fn try_send_tcp_with(
-                &mut self,
-                total: usize,
-                fill: &mut dyn FnMut(&mut [u8]),
-            ) -> io::Result<usize> {
-                (self.0)(total, fill)
-            }
-        }
-        let _ = self.0.try_send_with_batch(&mut |send| {
-            let mut batch = WinBatch(send);
-            f(&mut batch);
-        });
-    }
 }
 
 /// tun-rs answers from wintun's rings without drawing on Tokio's cooperative budget, which only

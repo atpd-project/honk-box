@@ -249,13 +249,125 @@ impl Drop for RouterFlowSink {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
+async fn relay_tun_direct_io(
+    stream: &mut BoxStream,
+    tcp: &mut tokio::net::TcpStream,
+    label: &str,
+) -> (u64, u64) {
+    use std::pin::Pin;
+    use std::task::Poll;
+    use tokio::io::AsyncWrite as _;
+
+    const POLL_BUDGET: usize = 2 * 1024 * 1024;
+
+    let mut up_bytes = 0u64;
+    let mut down_bytes = 0u64;
+    let mut up_done = false;
+    let mut down_done = false;
+
+    let res = tokio::task::coop::unconstrained(std::future::poll_fn(|cx| {
+        let mut moved = 0usize;
+        if !up_done {
+            loop {
+                let Some(io) = stream.as_direct_io() else {
+                    up_done = true;
+                    break;
+                };
+                match io.poll_send_to(cx, tcp) {
+                    Poll::Ready(Ok(0)) => {
+                        let _ = Pin::new(&mut *tcp).poll_shutdown(cx);
+                        up_done = true;
+                        break;
+                    }
+                    Poll::Ready(Ok(n)) => {
+                        up_bytes += n as u64;
+                        moved += n;
+                        if moved >= POLL_BUDGET {
+                            cx.waker().wake_by_ref();
+                            return Poll::Pending;
+                        }
+                    }
+                    Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                    Poll::Pending => break,
+                }
+            }
+        }
+        if !down_done {
+            loop {
+                let Some(io) = stream.as_direct_io() else {
+                    down_done = true;
+                    break;
+                };
+                match io.poll_recv_from(cx, tcp) {
+                    Poll::Ready(Ok(0)) => {
+                        let _ = Pin::new(&mut *stream).poll_shutdown(cx);
+                        down_done = true;
+                        break;
+                    }
+                    Poll::Ready(Ok(n)) => {
+                        down_bytes += n as u64;
+                        moved += n;
+                        if moved >= POLL_BUDGET {
+                            cx.waker().wake_by_ref();
+                            return Poll::Pending;
+                        }
+                    }
+                    Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                    Poll::Pending => break,
+                }
+            }
+        }
+        if up_done && down_done {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        }
+    }))
+    .await;
+    if let Err(err) = res {
+        debug!(inbound = label, error = %err, "tun direct-io TCP relay ended");
+    }
+    (up_bytes, down_bytes)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 async fn relay_tun_tcp(
-    stream: BoxStream,
+    mut stream: BoxStream,
     upstream: Box<dyn honk_adapter::AsyncReadWrite>,
     label: &str,
 ) {
-    // Keep Windows Wintun (no GSO) on the async relay path so NetStream::poll_write
-    // drives multi-core DirectTx concurrently with the driver's RX ACK loop.
+    // Keep Windows Wintun (no GSO) on caller-driven async tasks (not driver-inlined
+    // `attach_owned`) so multi-core DirectTx runs concurrently with the RX ACK loop,
+    // while using `DirectIo::poll_recv_from` / `poll_send_to` to eliminate the extra
+    // 288 KiB intermediate relay buffer copy on plain TCP upstreams.
+    if stream.as_direct_io().is_some() {
+        if (*upstream).as_any().is::<honk_adapter::GuardedPlainTcp>() {
+            let guarded = upstream
+                .into_any()
+                .downcast::<honk_adapter::GuardedPlainTcp>()
+                .ok();
+            if let Some(mut guarded) = guarded {
+                let (up, down) = relay_tun_direct_io(&mut stream, &mut guarded.stream, label).await;
+                if up > 0 {
+                    guarded.upload.fetch_add(up, Ordering::Relaxed);
+                }
+                if down > 0 {
+                    guarded.download.fetch_add(down, Ordering::Relaxed);
+                }
+            }
+            return;
+        }
+        match honk_outbound::proxy::try_unwrap_plain_tcp(upstream) {
+            Ok((mut tcp, _guard)) => {
+                let _ = relay_tun_direct_io(&mut stream, &mut tcp, label).await;
+                return;
+            }
+            Err(upstream) => {
+                relay_bidirectional(stream, upstream, label).await;
+                return;
+            }
+        }
+    }
     relay_bidirectional(stream, upstream, label).await;
 }
 
