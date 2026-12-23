@@ -52,7 +52,7 @@ mod userspace_entry {
     use honk_core::box_runtime::{
         BoxRuntime, EndpointComponent, HealthCheckComponent, InboundComponent,
     };
-    use honk_core::userspace::UserspaceRouter;
+    use honk_core::userspace::{ProcessLookupFn, UserspaceRouter};
     use honk_inbound::InboundRouter;
     use tracing::info;
 
@@ -169,7 +169,8 @@ mod userspace_entry {
         let userspace = Arc::new(UserspaceRouter::from_config(
             &cfg,
             cli.outbound.as_deref(),
-            Some(Arc::new(lookup_process_name)),
+            // Only Windows has a lookup; elsewhere it always returns nothing.
+            cfg!(windows).then(|| Arc::new(lookup_process_name) as ProcessLookupFn),
         )?);
         let domain_rules = userspace.domain_rule_count();
         if has_tun && domain_rules > 0 {

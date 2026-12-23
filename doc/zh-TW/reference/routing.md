@@ -120,6 +120,8 @@ JSON 設定頂層的 `route` 物件定義有序流量規則（`route.rules[]`）
 }
 ```
 
+在 Windows 上，只有規則或規則所用的規則集包含 `process_name` 時，honk 才會查詢新連線所屬的行程。要為每個連線都查詢（例如在 Clash 面板中顯示行程名），請將 `route.find_process` 設為 `true`。
+
 ### clash_mode
 
 目前的 Clash 模式等於所列任一名稱時，`clash_mode` 匹配，與 sing-box 的 `clash_mode` 規則項一致。名稱為 `Rule`、`Global`、`Direct` 或 [`experimental.clash_api.mode_list`](./experimental.md#clash_apimode_list) 中的項目，按 ASCII 不區分大小寫比較；其他名稱驗證失敗，報 `unknown-clash-mode`。

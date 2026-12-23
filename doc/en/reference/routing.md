@@ -120,6 +120,8 @@ Without runtime BTF offsets or verifier-safe kernel argv access, the cgroup hook
 }
 ```
 
+On Windows, honk looks up the process of a new connection only when a rule, or a rule set used by a rule, contains `process_name`. Set `route.find_process` to `true` to look it up for every connection, for example to show process names in a Clash dashboard.
+
 ### clash_mode
 
 `clash_mode` matches when the active Clash mode is any listed name, as sing-box's `clash_mode` rule item does. Names are `Rule`, `Global`, `Direct` or an [`experimental.clash_api.mode_list`](./experimental.md#clash_apimode_list) entry, compared ASCII case-insensitively; another name fails validation with `unknown-clash-mode`.
