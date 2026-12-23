@@ -435,6 +435,10 @@ struct Hy2Controller {
 }
 
 impl congestion::Controller for Hy2Controller {
+    fn on_sent(&mut self, now: Instant, bytes: u64, last_packet_number: u64) {
+        self.bbr.on_sent(now, bytes, last_packet_number);
+    }
+
     fn on_ack(
         &mut self,
         now: Instant,
@@ -445,6 +449,53 @@ impl congestion::Controller for Hy2Controller {
     ) {
         self.brutal.on_ack(now, sent, bytes, app_limited, rtt);
         self.bbr.on_ack(now, sent, bytes, app_limited, rtt);
+    }
+
+    fn on_end_acks(
+        &mut self,
+        now: Instant,
+        in_flight: u64,
+        app_limited: bool,
+        largest_packet_num_acked: Option<u64>,
+    ) {
+        self.bbr
+            .on_end_acks(now, in_flight, app_limited, largest_packet_num_acked);
+    }
+
+    fn on_packet_sent(&mut self, now: Instant, bytes: u16, pn: u64, space: quinn_proto::SpaceId) {
+        self.bbr.on_packet_sent(now, bytes, pn, space);
+    }
+
+    fn on_packet_acked(
+        &mut self,
+        now: Instant,
+        sent: Instant,
+        bytes: u16,
+        pn: u64,
+        space: quinn_proto::SpaceId,
+        app_limited: bool,
+        rtt: &quinn_proto::RttEstimator,
+    ) {
+        self.bbr
+            .on_packet_acked(now, sent, bytes, pn, space, app_limited, rtt);
+    }
+
+    fn on_packet_lost(&mut self, now: Instant, bytes: u16, pn: u64, space: quinn_proto::SpaceId) {
+        self.bbr.on_packet_lost(now, bytes, pn, space);
+    }
+
+    fn on_ecn_congestion(
+        &mut self,
+        now: Instant,
+        sent: Instant,
+        largest_pn: u64,
+        space: quinn_proto::SpaceId,
+    ) {
+        self.bbr.on_ecn_congestion(now, sent, largest_pn, space);
+    }
+
+    fn on_cwnd_limited(&mut self) {
+        self.bbr.on_cwnd_limited();
     }
 
     fn on_congestion_event(
@@ -874,5 +925,136 @@ mod label_tests {
         let mut out = [0; 16];
         assert!(super::hkdf_expand_label(&prk, &[b'a'; 249], &mut out).is_ok());
         assert!(super::hkdf_expand_label(&prk, &[b'a'; 250], &mut out).is_err());
+    }
+
+    #[test]
+    fn hy2_controller_forwards_all_bbr_callbacks() {
+        use quinn::congestion::Controller as _;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        #[derive(Clone, Default)]
+        struct RecordingController {
+            sent: Arc<AtomicUsize>,
+            end_acks: Arc<AtomicUsize>,
+            packet_sent: Arc<AtomicUsize>,
+            packet_lost: Arc<AtomicUsize>,
+            ecn: Arc<AtomicUsize>,
+            cwnd_limited: Arc<AtomicUsize>,
+            congestion_events: Arc<AtomicUsize>,
+            mtu_updates: Arc<AtomicUsize>,
+        }
+
+        impl quinn::congestion::Controller for RecordingController {
+            fn on_sent(&mut self, _now: Instant, _bytes: u64, _last_pn: u64) {
+                self.sent.fetch_add(1, Ordering::Relaxed);
+            }
+
+            fn on_end_acks(
+                &mut self,
+                _now: Instant,
+                _in_flight: u64,
+                _app_limited: bool,
+                _largest_pn: Option<u64>,
+            ) {
+                self.end_acks.fetch_add(1, Ordering::Relaxed);
+            }
+
+            fn on_packet_sent(
+                &mut self,
+                _now: Instant,
+                _bytes: u16,
+                _pn: u64,
+                _space: quinn_proto::SpaceId,
+            ) {
+                self.packet_sent.fetch_add(1, Ordering::Relaxed);
+            }
+
+            fn on_packet_lost(
+                &mut self,
+                _now: Instant,
+                _bytes: u16,
+                _pn: u64,
+                _space: quinn_proto::SpaceId,
+            ) {
+                self.packet_lost.fetch_add(1, Ordering::Relaxed);
+            }
+
+            fn on_ecn_congestion(
+                &mut self,
+                _now: Instant,
+                _sent: Instant,
+                _largest_pn: u64,
+                _space: quinn_proto::SpaceId,
+            ) {
+                self.ecn.fetch_add(1, Ordering::Relaxed);
+            }
+
+            fn on_cwnd_limited(&mut self) {
+                self.cwnd_limited.fetch_add(1, Ordering::Relaxed);
+            }
+
+            fn on_congestion_event(
+                &mut self,
+                _now: Instant,
+                _sent: Instant,
+                _is_persistent_congestion: bool,
+                _lost_bytes: u64,
+            ) {
+                self.congestion_events.fetch_add(1, Ordering::Relaxed);
+            }
+
+            fn on_mtu_update(&mut self, _new_mtu: u16) {
+                self.mtu_updates.fetch_add(1, Ordering::Relaxed);
+            }
+
+            fn window(&self) -> u64 {
+                99_999
+            }
+
+            fn clone_box(&self) -> Box<dyn quinn::congestion::Controller> {
+                Box::new(self.clone())
+            }
+
+            fn initial_window(&self) -> u64 {
+                12_000
+            }
+
+            fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+                self
+            }
+        }
+
+        let rec = RecordingController::default();
+        let mut hy2 = super::Hy2Controller {
+            rate: Arc::new(AtomicU64::new(0)),
+            brutal: super::Brutal {
+                rate: 0,
+                rtt: Duration::from_millis(333),
+                mtu: 1200,
+            },
+            bbr: Box::new(rec.clone()),
+        };
+
+        let now = Instant::now();
+        hy2.on_sent(now, 1200, 1);
+        hy2.on_packet_sent(now, 1200, 1, quinn_proto::SpaceId::Data);
+        hy2.on_end_acks(now, 1200, false, Some(1));
+        hy2.on_packet_lost(now, 1200, 1, quinn_proto::SpaceId::Data);
+        hy2.on_ecn_congestion(now, now, 1, quinn_proto::SpaceId::Data);
+        hy2.on_cwnd_limited();
+        hy2.on_congestion_event(now, now, false, 1200);
+        hy2.on_mtu_update(1452);
+
+        assert_eq!(rec.sent.load(Ordering::Relaxed), 1);
+        assert_eq!(rec.packet_sent.load(Ordering::Relaxed), 1);
+        assert_eq!(rec.end_acks.load(Ordering::Relaxed), 1);
+        assert_eq!(rec.packet_lost.load(Ordering::Relaxed), 1);
+        assert_eq!(rec.ecn.load(Ordering::Relaxed), 1);
+        assert_eq!(rec.cwnd_limited.load(Ordering::Relaxed), 1);
+        assert_eq!(rec.congestion_events.load(Ordering::Relaxed), 1);
+        assert_eq!(rec.mtu_updates.load(Ordering::Relaxed), 1);
+        assert_eq!(hy2.window(), 99_999);
     }
 }
