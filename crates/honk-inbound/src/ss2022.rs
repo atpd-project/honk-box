@@ -605,15 +605,15 @@ where
             Vec::with_capacity(server_salt.len() + enc_hdr.len() + first_n + TAG_LEN);
         init_frame.extend_from_slice(&server_salt);
         init_frame.extend_from_slice(&enc_hdr);
-        if first_n > 0 {
-            let (p_pt, p_tag) =
-                first_buf[PAYLOAD_OFF..PAYLOAD_OFF + first_n + TAG_LEN].split_at_mut(first_n);
-            resp_aead
-                .seal_in_place(&resp_nonce, p_pt, p_tag, b"")
-                .map_err(io::Error::other)?;
-            increment_nonce(&mut resp_nonce);
-            init_frame.extend_from_slice(&first_buf[PAYLOAD_OFF..PAYLOAD_OFF + first_n + TAG_LEN]);
-        }
+        // The header doubles as the first length chunk, so its payload chunk (at
+        // least a tag) always follows, even when the upstream closed without data.
+        let (p_pt, p_tag) =
+            first_buf[PAYLOAD_OFF..PAYLOAD_OFF + first_n + TAG_LEN].split_at_mut(first_n);
+        resp_aead
+            .seal_in_place(&resp_nonce, p_pt, p_tag, b"")
+            .map_err(io::Error::other)?;
+        increment_nonce(&mut resp_nonce);
+        init_frame.extend_from_slice(&first_buf[PAYLOAD_OFF..PAYLOAD_OFF + first_n + TAG_LEN]);
         c_write.write_all(&init_frame).await?;
 
         if first_n > 0 {
@@ -1228,6 +1228,143 @@ mod tests {
         assert!(filter.check_and_insert_at(&salt_c, after_ttl));
     }
 
+    fn build_client_handshake(psk: &[u8; 16], salt: &[u8; 16]) -> Vec<u8> {
+        let subkey = derive_subkey("shadowsocks 2022 session subkey", psk, salt, 16);
+        let ctx = AeadCtx::new_default_tag(&Ss2022Cipher::Aes128Gcm.boring_alg(), &subkey).unwrap();
+        let mut nonce = [0u8; NONCE_LEN];
+
+        let mut var_plain = Vec::new();
+        var_plain.extend_from_slice(&[1, 127, 0, 0, 1, 0, 80]); // IPv4 127.0.0.1:80
+        var_plain.extend_from_slice(&0u16.to_be_bytes()); // pad_len = 0
+        var_plain.extend_from_slice(b"hello");
+
+        let mut fixed_plain = Vec::with_capacity(11);
+        fixed_plain.push(HEADER_TYPE_CLIENT);
+        fixed_plain.extend_from_slice(&unix_timestamp().to_be_bytes());
+        fixed_plain.extend_from_slice(&(var_plain.len() as u16).to_be_bytes());
+
+        let enc_fixed = aead_seal(&ctx, &mut nonce, &fixed_plain).unwrap();
+        let enc_var = aead_seal(&ctx, &mut nonce, &var_plain).unwrap();
+
+        let mut wire = Vec::with_capacity(salt.len() + enc_fixed.len() + enc_var.len());
+        wire.extend_from_slice(salt);
+        wire.extend_from_slice(&enc_fixed);
+        wire.extend_from_slice(&enc_var);
+        wire
+    }
+
+    fn server_key(psk: &[u8; 16]) -> Ss2022ServerKey {
+        Ss2022ServerKey {
+            cipher: Ss2022Cipher::Aes128Gcm,
+            server_psk: psk.to_vec(),
+            users_by_hash: HashMap::new(),
+            salt_replay: SaltReplayFilter::new(SALT_REPLAY_TTL, SALT_REPLAY_MAX_ENTRIES),
+        }
+    }
+
+    #[tokio::test]
+    async fn tcp_upload_survives_upstream_closing_without_data() {
+        struct DialRouter(SocketAddr);
+
+        #[async_trait::async_trait]
+        impl InboundRouter for DialRouter {
+            async fn open_tcp(
+                &self,
+                _meta: &InboundMeta,
+                _target: &TargetAddr,
+            ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+                Ok(Box::new(TcpStream::connect(self.0).await?))
+            }
+
+            async fn open_udp(
+                &self,
+                _meta: &InboundMeta,
+                _target: &TargetAddr,
+            ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
+                Err(io::Error::new(io::ErrorKind::Unsupported, "stub"))
+            }
+        }
+
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let router = Arc::new(DialRouter(upstream.local_addr().unwrap()));
+        let upstream_task = tokio::spawn(async move {
+            let (mut peer, _) = upstream.accept().await.unwrap();
+            peer.shutdown().await.unwrap();
+            let mut uploaded = Vec::new();
+            peer.read_to_end(&mut uploaded).await.unwrap();
+            uploaded
+        });
+
+        let psk = [0x42u8; 16];
+        let request_salt = [0x33u8; 16];
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (client, accepted) = tokio::join!(
+            TcpStream::connect(listener.local_addr().unwrap()),
+            listener.accept()
+        );
+        let mut client = client.unwrap();
+        let (server, peer) = accepted.unwrap();
+        let server_task = tokio::spawn(async move {
+            handle_tcp(
+                server,
+                peer,
+                &server_key(&psk),
+                "ss2022-test",
+                false,
+                router,
+            )
+            .await
+        });
+        client
+            .write_all(&build_client_handshake(&psk, &request_salt))
+            .await
+            .unwrap();
+
+        let session = |salt: &[u8]| {
+            let subkey = derive_subkey("shadowsocks 2022 session subkey", &psk, salt, 16);
+            AeadCtx::new_default_tag(&Ss2022Cipher::Aes128Gcm.boring_alg(), &subkey).unwrap()
+        };
+        let mut response_salt = [0u8; 16];
+        client.read_exact(&mut response_salt).await.unwrap();
+        let response = session(&response_salt);
+        let mut nonce = [0u8; NONCE_LEN];
+        let mut header = [0u8; 1 + 8 + 16 + 2 + TAG_LEN];
+        client.read_exact(&mut header).await.unwrap();
+        let header = aead_open(&response, &mut nonce, &header).unwrap();
+        assert_eq!(header[0], HEADER_TYPE_SERVER);
+        assert_eq!(&header[9..25], &request_salt);
+        assert_eq!(&header[25..], &[0, 0]);
+        let mut first_chunk = [0u8; TAG_LEN];
+        client.read_exact(&mut first_chunk).await.unwrap();
+        assert!(
+            aead_open(&response, &mut nonce, &first_chunk)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(client.read(&mut [0u8; 1]).await.unwrap(), 0);
+
+        // The two request header chunks used nonces 0 and 1.
+        let mut request_nonce = [0u8; NONCE_LEN];
+        request_nonce[0] = 2;
+        let payload = vec![0x5a; 100_000];
+        let mut wire = fill_slots(&payload);
+        let len = seal_slots(
+            &session(&request_salt),
+            &mut request_nonce,
+            &mut wire,
+            payload.len(),
+            MAX_CHUNK,
+        )
+        .unwrap();
+        client.write_all(&wire[..len]).await.unwrap();
+        client.shutdown().await.unwrap();
+
+        let uploaded = upstream_task.await.unwrap();
+        assert_eq!(&uploaded[..5], b"hello");
+        assert_eq!(&uploaded[5..], payload);
+        server_task.await.unwrap().unwrap();
+    }
+
     #[tokio::test]
     async fn tcp_handle_rejects_replayed_salt_and_allows_distinct_salt() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1256,39 +1393,8 @@ mod tests {
             }
         }
 
-        fn build_client_handshake(psk: &[u8; 16], salt: &[u8; 16]) -> Vec<u8> {
-            let subkey = derive_subkey("shadowsocks 2022 session subkey", psk, salt, 16);
-            let ctx =
-                AeadCtx::new_default_tag(&Ss2022Cipher::Aes128Gcm.boring_alg(), &subkey).unwrap();
-            let mut nonce = [0u8; NONCE_LEN];
-
-            let mut var_plain = Vec::new();
-            var_plain.extend_from_slice(&[1, 127, 0, 0, 1, 0, 80]); // IPv4 127.0.0.1:80
-            var_plain.extend_from_slice(&0u16.to_be_bytes()); // pad_len = 0
-            var_plain.extend_from_slice(b"hello");
-
-            let mut fixed_plain = Vec::with_capacity(11);
-            fixed_plain.push(HEADER_TYPE_CLIENT);
-            fixed_plain.extend_from_slice(&unix_timestamp().to_be_bytes());
-            fixed_plain.extend_from_slice(&(var_plain.len() as u16).to_be_bytes());
-
-            let enc_fixed = aead_seal(&ctx, &mut nonce, &fixed_plain).unwrap();
-            let enc_var = aead_seal(&ctx, &mut nonce, &var_plain).unwrap();
-
-            let mut wire = Vec::with_capacity(salt.len() + enc_fixed.len() + enc_var.len());
-            wire.extend_from_slice(salt);
-            wire.extend_from_slice(&enc_fixed);
-            wire.extend_from_slice(&enc_var);
-            wire
-        }
-
         let psk = [0x42u8; 16];
-        let key = Ss2022ServerKey {
-            cipher: Ss2022Cipher::Aes128Gcm,
-            server_psk: psk.to_vec(),
-            users_by_hash: HashMap::new(),
-            salt_replay: SaltReplayFilter::new(SALT_REPLAY_TTL, SALT_REPLAY_MAX_ENTRIES),
-        };
+        let key = server_key(&psk);
         let router = Arc::new(CountingRouter {
             open_tcp_calls: AtomicUsize::new(0),
         });
