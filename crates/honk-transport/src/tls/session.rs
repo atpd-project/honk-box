@@ -25,6 +25,8 @@ pub(super) struct ConnectorKey {
     pub(super) cipher_list: Option<String>,
     pub(super) ca_hash: Option<[u8; 32]>,
     pub(super) client_identity_hash: Option<[u8; 32]>,
+    pub(super) ech_hash: Option<[u8; 32]>,
+    pub(super) disable_sni: bool,
     pub(super) utls: UtlsProfile,
 }
 
@@ -71,7 +73,8 @@ fn store_session_ticket(key: SessionTicketKey, session: SslSession) {
 }
 
 pub(super) fn take_session_ticket(key: &SessionTicketKey) -> Option<SslSession> {
-    session_tickets().lock().get(key).cloned()
+    // Consume single-use TLS 1.3 PSK on offer so concurrent dials do not replay the same ticket (#78).
+    session_tickets().lock().pop(key)
 }
 
 fn evict_session_ticket_if_current(key: &SessionTicketKey, offered_ptr: usize) {
