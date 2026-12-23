@@ -472,15 +472,20 @@ fn apply_log_and_route_hints(
 /// The loader keeps no entry for a `direct` or `block` outbound, so a reference
 /// to one by its own tag is rewritten to the built-in name.
 fn resolve_builtin_tags(config: &mut Config, mut tags: HashMap<String, &'static str>) {
-    // A tag spelled `direct` or `block` must not redefine the built-in, and a
-    // node or group keeps its own name.
+    // A node or group keeps its own name.
     tags.retain(|tag, _| {
-        !["direct", "block"]
-            .iter()
-            .any(|builtin| tag.eq_ignore_ascii_case(builtin))
-            && !config.nodes().any(|node| node.name == *tag)
+        !config.nodes().any(|node| node.name == *tag)
             && !config.groups().any(|group| group.name == *tag)
     });
+    // A tag spelled `direct` or `block` must not redefine the built-in.
+    for (tag, builtin) in &mut tags {
+        if let Some(own) = ["direct", "block"]
+            .into_iter()
+            .find(|name| tag.eq_ignore_ascii_case(name))
+        {
+            *builtin = own;
+        }
+    }
     let resolve = |name: &mut String| {
         if let Some(builtin) = tags.get(name.as_str()) {
             *name = (*builtin).to_owned();
@@ -495,6 +500,14 @@ fn resolve_builtin_tags(config: &mut Config, mut tags: HashMap<String, &'static 
         if let Some(detour) = server.detour_mut() {
             resolve(detour);
         }
+    }
+    for group in config.groups_mut() {
+        group
+            .outbounds
+            .iter_mut()
+            .chain(&mut group.default)
+            .chain(&mut group.final_outbound)
+            .for_each(resolve);
     }
 }
 

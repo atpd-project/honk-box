@@ -247,16 +247,16 @@ fn proxy_entry(userspace: &UserspaceRouter, name: &str) -> Option<Value> {
     }
     if name.eq_ignore_ascii_case("DIRECT") {
         return Some(json!({
-            "name": "DIRECT",
+            "name": name,
             "type": "Direct",
             "alive": true,
             "udp": true,
             "history": [],
         }));
     }
-    if name.eq_ignore_ascii_case("REJECT") {
+    if name.eq_ignore_ascii_case("REJECT") || name == "block" {
         return Some(json!({
-            "name": "REJECT",
+            "name": name,
             "type": "Reject",
             "alive": true,
             "udp": true,
@@ -303,7 +303,8 @@ fn proxy_entry(userspace: &UserspaceRouter, name: &str) -> Option<Value> {
 
 async fn get_proxies(State(s): State<Arc<ApiState>>) -> impl IntoResponse {
     let mut map = BTreeMap::new();
-    for builtin in ["GLOBAL", "DIRECT", "REJECT"] {
+    // Groups list the built-ins as `direct` and `block`.
+    for builtin in ["GLOBAL", "DIRECT", "REJECT", "direct", "block"] {
         if let Some(v) = proxy_entry(&s.userspace, builtin) {
             map.insert(builtin.to_owned(), v);
         }
@@ -488,5 +489,15 @@ mod tests {
         assert!(out2.contains("\"meta\":true"), "unexpected: {out2}");
 
         server.abort();
+    }
+
+    #[test]
+    fn built_in_group_members_have_a_proxy_entry() {
+        let userspace = UserspaceRouter::from_config(&Config::default(), None, None).unwrap();
+        for (name, kind) in [("direct", "Direct"), ("block", "Reject")] {
+            let entry = proxy_entry(&userspace, name).unwrap();
+            assert_eq!(entry["name"], name);
+            assert_eq!(entry["type"], kind);
+        }
     }
 }

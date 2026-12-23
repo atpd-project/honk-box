@@ -95,13 +95,19 @@ impl UserspaceState {
     ) -> anyhow::Result<Self> {
         let mut cfg_nodes = cfg.nodes_vec();
         let _ = honk_config::node::bind_node_collection(&mut cfg_nodes)?;
-        let mut cfg_groups = cfg.groups_vec();
-        honk_config::resolve_group_filters(&mut cfg_groups, &cfg_nodes, &cfg.subscriptions);
         let mut nodes_map = HashMap::with_capacity(cfg_nodes.len());
         for node in &cfg_nodes {
             nodes_map.insert(node.name.clone(), node.clone());
         }
+        // Groups may list the built-ins; `nodes` holds only configured servers.
+        for builtin in [Config::builtin_direct_node(), Config::builtin_block_node()] {
+            if !nodes_map.contains_key(&builtin.name) {
+                cfg_nodes.push(builtin);
+            }
+        }
         let nodes = Arc::new(nodes_map);
+        let mut cfg_groups = cfg.groups_vec();
+        honk_config::resolve_group_filters(&mut cfg_groups, &cfg_nodes, &cfg.subscriptions);
         let mut shared = SharedMatchers::default();
         let router = Router::from_config_sharing(&cfg.routing, modes, &mut shared)?;
         let runtimes = Arc::new(OutboundRuntimeRegistry::build(&cfg_nodes)?);
@@ -110,6 +116,8 @@ impl UserspaceState {
 
         let health_targets: HashMap<uuid::Uuid, (&str, Option<&str>)> = cfg_nodes
             .iter()
+            // A built-in has no server to probe.
+            .filter(|n| ![DIRECT_NODE_ID, BLOCK_NODE_ID].contains(&n.id))
             .map(|n| {
                 // An exit may be reachable only through its front, so a failed
                 // direct connect says nothing about it.
@@ -610,7 +618,7 @@ impl UserspaceRouter {
             plan.entries.into_iter().next()
         });
         match entry {
-            // A built-in `final` has no runtime to dial through.
+            // Direct traffic dials here, not through the registry.
             Some(entry) if entry.node.id == DIRECT_NODE_ID && entry.route.is_none() => {
                 RouteDecision::Direct
             }
@@ -1265,6 +1273,37 @@ mod tests {
     fn json_router(config: serde_json::Value) -> anyhow::Result<UserspaceRouter> {
         let config = Config::from_json_str(&config.to_string()).unwrap();
         UserspaceRouter::from_config(&config, None, None)
+    }
+
+    #[test]
+    fn a_selector_can_default_to_a_built_in_outbound() {
+        let ip = Some("192.0.2.1".parse().unwrap());
+        for (tag, kind) in [
+            ("direct", "direct"),
+            ("block", "block"),
+            ("REJECT", "block"),
+        ] {
+            let router = json_router(serde_json::json!({
+                "outbounds": [
+                    { "tag": "a", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
+                    { "tag": tag, "type": kind },
+                    { "tag": "proxy", "type": "selector", "outbounds": ["a", tag], "default": tag }
+                ],
+                "route": { "final": "proxy" }
+            }))
+            .unwrap();
+            for protocol in ["tcp", "udp"] {
+                let decision = router.decide(None, ip, 443, local_src(), protocol, None);
+                let expected = if kind == "block" {
+                    matches!(decision, RouteDecision::Block)
+                } else {
+                    matches!(decision, RouteDecision::Direct)
+                };
+                assert!(expected, "{tag}, {protocol}: {decision:?}");
+            }
+            // A probe of a built-in would fail and take it out of the group.
+            assert_eq!(router.alive_set().registered_nodes().len(), 1);
+        }
     }
 
     #[test]

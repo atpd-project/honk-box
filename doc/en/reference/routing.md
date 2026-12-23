@@ -173,7 +173,7 @@ A rule is one object in `route.rules[]`: matcher fields, an `outbound` target, a
 
 `Config::validate` rejects a bare node name as an outbound target. Wrap the node in a group, for example `"filters": ["name('node')"]`, and reference the group. A group and a node may not share a name. A configuration may define at most 250 top-level user groups; higher routing ordinals are reserved by the ABI.
 
-A `direct` or `block` entry in `outbounds[]` may carry its own tag, such as `{ "type": "block", "tag": "REJECT" }`. Rules, `route.final` and a DNS server's `detour` may use that tag for the built-in outbound. A group's member list does not resolve it yet; name `direct` or `block` there.
+A `direct` or `block` entry in `outbounds[]` may carry its own tag, such as `{ "type": "block", "tag": "REJECT" }`. Rules, `route.final`, a DNS server's `detour` and a group's `outbounds`, `default` and `final` may use that tag for the built-in outbound.
 
 The userspace router (Windows, `tun` and server inbounds) also accepts a node or endpoint name. It logs a warning for an undefined outbound and blocks its traffic, except port 53, which goes direct so that the operating system can still look up the servers that define it. A rule that does not compile, such as one with a missing rule-set file, fails startup; a reload with one is rejected and the active configuration stays.
 
