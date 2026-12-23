@@ -65,6 +65,8 @@ JSON 設定頂層的 `route` 物件定義有序流量規則（`route.rules[]`）
 
 一條規則裡的各網域欄位共享一個條件，因此同時寫 `"domain_keyword": ["netflix"]` 和 `"domain_suffix": ["imgur.com"]` 的規則命中任一即可。
 
+來自 `tun` 入站或 Windows TUN 介面卡的流量只帶 IP 位址：沒有嗅探，也沒有 fake-IP，因此網域條件（包括規則集裡的）對它永不命中，取反的網域條件則總是命中。同時使用 TUN 和這類規則時，使用者態路由器（Windows）會在啟動時記錄警告；Linux 閘道不會。請對 TUN 流量使用 `ip_cidr`、位址規則集、`port` 或 `process_name` 規則。
+
 `domain`、`domain_suffix` 和 `domain_keyword` 不區分大小寫。`domain` 匹配整個名稱：`*` 匹配任意字元序列，`?` 匹配一個字元，其他字元都按字面處理。`domain_suffix` 按標籤邊界匹配，因此 `"example.com"` 匹配 `example.com` 和 `www.example.com`，不匹配 `notexample.com`；開頭有沒有點都一樣。
 
 `domain_regex` 使用 [Rust regex 語法](https://docs.rs/regex/latest/regex/#syntax)，不是 glob 語法。無效模式會使 honk 建構路由器時失敗。空字尾值不匹配任何網域。

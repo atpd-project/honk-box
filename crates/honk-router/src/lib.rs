@@ -70,11 +70,18 @@ pub struct CompiledRoute {
 }
 
 impl CompiledRoute {
-    /// Whether the rule references any domain-class matcher, positive or negated.
+    /// Whether the rule references any domain-class matcher, positive or negated,
+    /// directly or in a rule set.
     pub fn has_domain_conditions(&self) -> bool {
         self.conditions
             .iter()
-            .any(|condition| matches!(condition.predicate, CompiledPredicate::Domain(_)))
+            .any(|condition| match &condition.predicate {
+                CompiledPredicate::Domain(_) => true,
+                CompiledPredicate::RuleSet { sets, .. } => sets
+                    .iter()
+                    .any(|(_, set)| set.metadata().contains_domain_rule),
+                _ => false,
+            })
     }
 }
 

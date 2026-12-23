@@ -65,6 +65,8 @@ The domain fields match the flow's domain: `domain_suffix` for a suffix, `domain
 
 All domain fields in one rule share one condition, so a rule with `"domain_keyword": ["netflix"]` and `"domain_suffix": ["imgur.com"]` matches either.
 
+Traffic from a `tun` inbound or the Windows TUN adapter carries only IP addresses: there is no sniffing or fake-IP, so a domain condition, including one in a rule set, never matches it, and a negated one always does. The userspace router (Windows) logs a warning at startup when such rules are combined with TUN; the Linux gateway does not. Use `ip_cidr`, a rule set of addresses, `port` or `process_name` for TUN traffic.
+
 `domain`, `domain_suffix` and `domain_keyword` ignore case. `domain` matches the whole name: `*` stands for any run of characters, `?` for one character, and every other character is literal. `domain_suffix` matches on label boundaries, so `"example.com"` matches `example.com` and `www.example.com` but not `notexample.com`; a leading dot makes no difference.
 
 `domain_regex` uses [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax), not glob syntax. An invalid pattern fails when honk builds the router. An empty suffix value matches nothing.
