@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Args;
-use honk_adapter::{drop_config_content, mcp_tools, redact_mcp_result};
+use honk_adapter::mcp_dispatch::{self, ApiRequest, McpApi as _};
+use honk_adapter::mcp_tools;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -125,28 +126,10 @@ pub async fn handle_line(cfg: &McpConfig, line: &str) -> Option<Value> {
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match tools::dispatch_tool(cfg, tool_name, &arguments).await {
-                Ok(mut result) => {
-                    redact_mcp_result(&mut result);
-                    let text = serde_json::to_string_pretty(&result)
-                        .unwrap_or_else(|_| result.to_string());
-                    let mut payload = json!({
-                        "content": [{ "type": "text", "text": text }],
-                        "isError": false,
-                    });
-                    if result.is_object() {
-                        payload["structuredContent"] = result;
-                    }
-                    json_rpc_result(id, payload)
-                }
-                Err(err) => json_rpc_result(
-                    id,
-                    json!({
-                        "content": [{ "type": "text", "text": err.to_string() }],
-                        "isError": true,
-                    }),
-                ),
-            }
+            let outcome = tools::dispatch_tool(cfg, tool_name, &arguments)
+                .await
+                .map_err(|err| err.to_string());
+            json_rpc_result(id, mcp_dispatch::tool_result(outcome))
         }
         "resources/list" => json_rpc_result(
             id,
@@ -163,24 +146,9 @@ pub async fn handle_line(cfg: &McpConfig, line: &str) -> Option<Value> {
                     .resolve(device)
                     .and_then(|(_, profile)| HonkApiClient::from_profile(profile))
                 {
-                    Ok(client) => match client.get_json(path).await {
-                        Ok(mut value) => {
-                            drop_config_content(&mut value);
-                            redact_mcp_result(&mut value);
-                            let text = serde_json::to_string_pretty(&value)
-                                .unwrap_or_else(|_| value.to_string());
-                            json_rpc_result(
-                                id,
-                                json!({
-                                    "contents": [{
-                                        "uri": uri,
-                                        "mimeType": "application/json",
-                                        "text": text,
-                                    }]
-                                }),
-                            )
-                        }
-                        Err(err) => json_rpc_error(id, -32000, &err.to_string()),
+                    Ok(client) => match client.call(ApiRequest::get(path)).await {
+                        Ok(value) => json_rpc_result(id, mcp_dispatch::resource_result(uri, value)),
+                        Err(msg) => json_rpc_error(id, -32000, &msg),
                     },
                     Err(err) => json_rpc_error(id, -32000, &err.to_string()),
                 },

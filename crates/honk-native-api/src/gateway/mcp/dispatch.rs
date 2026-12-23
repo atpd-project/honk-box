@@ -3,885 +3,102 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{Method, header};
+use axum::http::header;
 use futures::StreamExt as _;
-use honk_adapter::{
-    drop_config_content, encode_path_segment, mcp_tools, parse_sse_frame, redact_sensitive_lines,
-    refuse_placeholder,
-};
-use serde_json::{Map, Value, json};
+use honk_adapter::mcp_dispatch::{ApiRequest, EventWatch, McpApi};
+use honk_adapter::redact_sensitive_lines;
+use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use super::super::types::RequestId;
-use super::super::{NativeState, Peer, handlers};
+use super::super::{NativeState, Peer, events, handlers};
 
-pub(super) async fn call_internal(
-    state: &Arc<NativeState>,
-    req_id: &RequestId,
-    method: Method,
-    uri: &str,
-    json_body: Option<&Value>,
-) -> Result<Value, String> {
-    call_internal_with_headers(state, req_id, method, uri, json_body, &[]).await
+/// Runs tool requests on the in-process API handlers.
+pub(super) struct Embedded {
+    pub(super) state: Arc<NativeState>,
+    pub(super) id: RequestId,
 }
 
-async fn call_internal_with_headers(
-    state: &Arc<NativeState>,
-    req_id: &RequestId,
-    method: Method,
-    uri: &str,
-    json_body: Option<&Value>,
-    extra_headers: &[(&str, &str)],
-) -> Result<Value, String> {
-    let mut builder = axum::http::Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::ACCEPT, "application/json");
-    for &(name, value) in extra_headers {
-        builder = builder.header(name, value);
-    }
-    let body = if let Some(payload) = json_body {
-        if !extra_headers
+impl McpApi for Embedded {
+    async fn call(&self, request: ApiRequest) -> Result<Value, String> {
+        let mut builder = axum::http::Request::builder()
+            .method(request.method)
+            .uri(request.path)
+            .header(header::ACCEPT, "application/json");
+        let typed = request
+            .headers
             .iter()
-            .any(|(name, _)| *name == "content-type")
-        {
-            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            .any(|(name, _)| *name == "content-type");
+        for (name, value) in request.headers {
+            builder = builder.header(name, value);
         }
-        let bytes = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
-        Body::from(bytes)
-    } else {
-        Body::empty()
-    };
-    let mut req = builder.body(body).map_err(|e| e.to_string())?;
-    req.extensions_mut().insert(req_id.clone());
-    req.extensions_mut()
-        .insert(Peer(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        let body = if let Some(payload) = request.body {
+            if !typed {
+                builder = builder.header(header::CONTENT_TYPE, "application/json");
+            }
+            Body::from(serde_json::to_vec(&payload).map_err(|e| e.to_string())?)
+        } else {
+            Body::empty()
+        };
+        let mut req = builder.body(body).map_err(|e| e.to_string())?;
+        req.extensions_mut().insert(self.id.clone());
+        req.extensions_mut()
+            .insert(Peer(IpAddr::V4(Ipv4Addr::LOCALHOST)));
 
-    let app = handlers::routes().with_state(Arc::clone(state));
-    let resp = app
-        .oneshot(req)
-        .await
-        .map_err(|e| format!("internal dispatch error: {e}"))?;
-    let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .map_err(|e| format!("failed to read internal response: {e}"))?;
-    let text = String::from_utf8_lossy(&bytes);
-    if !status.is_success() {
-        let snippet: String = redact_sensitive_lines(&text).chars().take(600).collect();
-        return Err(format!(
-            "honk API returned HTTP {}: {}",
-            status.as_u16(),
-            snippet
-        ));
+        let app = handlers::routes().with_state(Arc::clone(&self.state));
+        let resp = app
+            .oneshot(req)
+            .await
+            .map_err(|e| format!("internal dispatch error: {e}"))?;
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .map_err(|e| format!("failed to read internal response: {e}"))?;
+        let text = String::from_utf8_lossy(&bytes);
+        if !status.is_success() {
+            let snippet: String = redact_sensitive_lines(&text).chars().take(600).collect();
+            return Err(format!(
+                "honk API returned HTTP {}: {}",
+                status.as_u16(),
+                snippet
+            ));
+        }
+        if text.trim().is_empty() {
+            return Ok(json!({ "ok": true, "status": status.as_u16() }));
+        }
+        serde_json::from_str::<Value>(&text)
+            .or_else(|_| Ok(json!({ "raw": redact_sensitive_lines(&text) })))
     }
-    if text.trim().is_empty() {
-        return Ok(json!({ "ok": true, "status": status.as_u16() }));
-    }
-    serde_json::from_str::<Value>(&text)
-        .or_else(|_| Ok(json!({ "raw": redact_sensitive_lines(&text) })))
-}
 
-pub(super) async fn dispatch_tool(
-    state: &Arc<NativeState>,
-    req_id: &RequestId,
-    name: &str,
-    args: &Value,
-) -> Result<Value, String> {
-    mcp_tools::validate_args(name, args, false)?;
-    match name {
-        "get_status" => call_internal(state, req_id, Method::GET, "/api/v1/runtime", None).await,
-        "get_datapath_diagnostics" => {
-            let detail = match args.get("detail").and_then(Value::as_str) {
-                Some("deep") => "deep",
-                _ => "summary",
-            };
-            call_internal(
-                state,
-                req_id,
-                Method::GET,
-                &format!("/api/v1/x-honk/datapath/diagnostics?detail={detail}"),
-                None,
-            )
-            .await
-        }
-        "get_tailscale_status" => {
-            call_internal(state, req_id, Method::GET, "/api/v1/x-honk/tailscale", None).await
-        }
-        "list_groups" => call_internal(state, req_id, Method::GET, "/api/v1/groups", None).await,
-        "get_group" => {
-            let group_id = required_str(args, "group_id")?;
-            call_internal(
-                state,
-                req_id,
-                Method::GET,
-                &format!("/api/v1/groups/{}", encode_path_segment(group_id)),
-                None,
-            )
-            .await
-        }
-        "list_connections" => {
-            let filter = args.get("filter").and_then(Value::as_str);
-            let limit = args
-                .get("limit")
-                .and_then(Value::as_u64)
-                .unwrap_or(100)
-                .clamp(1, 500) as usize;
-            // The API limits before this filter runs, so read as much as it allows.
-            let mut data = call_internal(
-                state,
-                req_id,
-                Method::GET,
-                "/api/v1/connections?detail=full&limit=1000",
-                None,
-            )
-            .await?;
-            mcp_tools::filter_connections(&mut data, filter, limit);
-            Ok(data)
-        }
-        "get_dns_logs" => {
-            let mut path = "/api/v1/dns/log".to_owned();
-            if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
-                use std::fmt::Write as _;
-                let _ = write!(path, "?limit={}", limit.clamp(1, 500));
-            }
-            call_internal(state, req_id, Method::GET, &path, None).await
-        }
-        "trace_route" => {
-            let network = args.get("network").and_then(Value::as_str).unwrap_or("tcp");
-            let dst_port = args.get("dst_port").and_then(Value::as_u64).unwrap_or(443);
-            let mut input = Map::new();
-            input.insert("network".into(), json!(network));
-            input.insert("dst_port".into(), json!(dst_port));
-            if let Some(domain) = args
-                .get("domain")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                input.insert("domain".into(), json!(domain));
-            }
-            if let Some(dst_ip) = args
-                .get("dst_ip")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                input.insert("dst_ip".into(), json!(dst_ip));
-            }
-            if let Some(pname) = args
-                .get("pname")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                input.insert("pname".into(), json!(pname));
-            }
-            let detail = args.get("detail").and_then(Value::as_str).unwrap_or("full");
-            let payload = json!({
-                "input": Value::Object(input),
-            });
-            let result = call_internal(
-                state,
-                req_id,
-                Method::POST,
-                "/api/v1/routing/trace",
-                Some(&payload),
-            )
-            .await?;
-            if detail == "summary" {
-                Ok(mcp_tools::summarize_trace_route(&result))
-            } else {
-                Ok(result)
-            }
-        }
-        "get_logs" => {
-            call_internal(
-                state,
-                req_id,
-                Method::GET,
-                &mcp_tools::logs_path(args),
-                None,
-            )
-            .await
-        }
-        "get_config" => {
-            let mut meta =
-                call_internal(state, req_id, Method::GET, "/api/v1/config", None).await?;
-            drop_config_content(&mut meta);
-            let include_source = args
-                .get("include_source")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if include_source
-                && let Some(source_id) = meta
-                    .get("sources")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| arr.first())
-                    .and_then(|s| s.get("id"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                && let Ok(src) = call_internal(
-                    state,
-                    req_id,
-                    Method::GET,
-                    &format!("/api/v1/config/sources/{}", encode_path_segment(&source_id)),
-                    None,
-                )
-                .await
-                && let Some(obj) = meta.as_object_mut()
-            {
-                obj.insert("primary_source".into(), src);
-            }
-            Ok(meta)
-        }
-        "validate_config" => {
-            let content = required_str(args, "content")?;
-            let payload = json!({
-                "sources": [{ "content": content }],
-                "mode": "full",
-            });
-            call_internal(
-                state,
-                req_id,
-                Method::POST,
-                "/api/v1/config/validate",
-                Some(&payload),
-            )
-            .await
-        }
-        "set_mode" => {
-            let mode = required_str(args, "mode")?;
-            call_internal(
-                state,
-                req_id,
-                Method::PUT,
-                "/api/v1/x-honk/runtime/mode",
-                Some(&json!({ "mode": mode })),
-            )
-            .await
-        }
-        "select_group_node" => {
-            let group_id = required_str(args, "group_id")?;
-            let member_id = required_str(args, "member_id")?;
-            let network = args
-                .get("network")
-                .and_then(Value::as_str)
-                .unwrap_or("both");
-            call_internal(
-                state,
-                req_id,
-                Method::PUT,
-                &format!("/api/v1/groups/{}/selection", encode_path_segment(group_id)),
-                Some(&json!({ "member_id": member_id, "network": network })),
-            )
-            .await
-        }
-        "probe_delay" => {
-            let target_type = args
-                .get("target_type")
-                .and_then(Value::as_str)
-                .unwrap_or("group");
-            let target_id = required_str(args, "target_id")?;
-            let kind = args.get("kind").and_then(Value::as_str).unwrap_or("http");
-            let target = if target_type == "node" {
-                json!({ "type": "node", "node_id": target_id })
-            } else {
-                json!({ "type": "group", "group_id": target_id })
-            };
-            let payload = json!({
-                "target": target,
-                "kind": kind,
-                "transport": ["tcp"],
-                "ip_version": "any",
-                "warmth": "cold",
-            });
-            call_internal(
-                state,
-                req_id,
-                Method::POST,
-                "/api/v1/probes",
-                Some(&payload),
-            )
-            .await
-        }
-        "set_tailscale_exit_node" => {
-            let ts_name = required_str(args, "name")?;
-            let exit_node = args
-                .get("exit_node")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            call_internal(
-                state,
-                req_id,
-                Method::PUT,
-                &format!(
-                    "/api/v1/x-honk/tailscale/{}/exit-node",
-                    encode_path_segment(ts_name)
-                ),
-                Some(&json!({ "exit_node": exit_node })),
-            )
-            .await
-        }
-        "flush_dns_cache" => {
-            call_internal(state, req_id, Method::POST, "/api/v1/dns/cache/flush", None).await
-        }
-        "close_connection" => {
-            let conn_id = required_str(args, "connection_id")?;
-            call_internal(
-                state,
-                req_id,
-                Method::DELETE,
-                &format!("/api/v1/connections/{}", encode_path_segment(conn_id)),
-                None,
-            )
-            .await
-        }
-        "close_all_connections" => {
-            call_internal(
-                state,
-                req_id,
-                Method::DELETE,
-                "/api/v1/connections?all=true",
-                None,
-            )
-            .await
-        }
-        "reload_config" => {
-            call_internal(
-                state,
-                req_id,
-                Method::POST,
-                "/api/v1/operations/reload",
-                None,
-            )
-            .await
-        }
-        "update_config_source" => {
-            required_str(args, "content")?;
-            // Saved as sent: the check above returns trimmed text.
-            let content = args["content"].as_str().unwrap_or_default();
-            refuse_placeholder(content)?;
-            let source_id = resolve_source_id(state, req_id, args).await?;
-            let if_match = mcp_tools::if_match(Some(required_str(args, "if_match")?))?;
-            call_internal_with_headers(
-                state,
-                req_id,
-                Method::PUT,
-                &format!("/api/v1/config/sources/{}", encode_path_segment(&source_id)),
-                Some(&json!({ "content": content })),
-                &[("if-match", &if_match)],
-            )
-            .await
-        }
-        "patch_config_source" => {
-            let target = args
-                .get("target")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "missing required string parameter 'target'".to_owned())?;
-            let replacement = args
-                .get("replacement")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "missing required string parameter 'replacement'".to_owned())?;
-            refuse_placeholder(replacement)?;
-            let replace_all = args
-                .get("replace_all")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let dry_run = args
-                .get("dry_run")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let source_id = resolve_source_id(state, req_id, args).await?;
-            let src = call_internal(
-                state,
-                req_id,
-                Method::GET,
-                &format!("/api/v1/config/sources/{}", encode_path_segment(&source_id)),
-                None,
-            )
-            .await?;
-            let current = src
-                .get("content")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "config source content unavailable".to_owned())?;
-            let matches = current.matches(target).count();
-            if matches == 0 {
-                return Err("target text not found in config source".to_owned());
-            }
-            if matches > 1 && !replace_all {
-                return Err(format!(
-                    "target text matched {matches} times; narrow target or set replace_all=true"
-                ));
-            }
-            let updated = if replace_all {
-                current.replace(target, replacement)
-            } else {
-                current.replacen(target, replacement, 1)
-            };
-            let if_match = mcp_tools::if_match(src["content_sha256"].as_str())?;
-            if dry_run {
-                let config =
-                    call_internal(state, req_id, Method::GET, "/api/v1/config", None).await?;
-                let validation = call_internal(
-                    state,
-                    req_id,
-                    Method::POST,
-                    "/api/v1/config/validate",
-                    Some(&json!({
-                        "sources": mcp_tools::candidate_sources(&config, &src, &updated),
-                        "mode": "full",
-                    })),
-                )
-                .await?;
-                return Ok(json!({
-                    "dry_run": true,
-                    "source_id": source_id,
-                    "matches": matches,
-                    "if_match": if_match,
-                    "validation": validation,
-                }));
-            }
-            call_internal_with_headers(
-                state,
-                req_id,
-                Method::PUT,
-                &format!("/api/v1/config/sources/{}", encode_path_segment(&source_id)),
-                Some(&json!({ "content": updated })),
-                &[("if-match", &if_match)],
-            )
-            .await
-        }
-        "list_config_revisions" => {
-            call_internal(
-                state,
-                req_id,
-                Method::GET,
-                "/api/v1/x-honk/config/revisions",
-                None,
-            )
-            .await
-        }
-        "activate_config_revision" => {
-            let number = args
-                .get("number")
-                .and_then(Value::as_u64)
-                .filter(|&n| n >= 1)
-                .ok_or_else(|| "missing required integer parameter 'number'".to_owned())?;
-            call_internal(
-                state,
-                req_id,
-                Method::POST,
-                &format!("/api/v1/x-honk/config/revisions/{number}/activate"),
-                None,
-            )
-            .await
-        }
-        "patch_group_config" => {
-            let group_id = required_str(args, "group_id")?;
-            let patch = args
-                .get("patch")
-                .filter(|v| v.is_array())
-                .ok_or_else(|| "missing required array parameter 'patch'".to_owned())?;
-            let dry_run = args
-                .get("dry_run")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let group = call_internal(
-                state,
-                req_id,
-                Method::GET,
-                &format!("/api/v1/groups/{}", encode_path_segment(group_id)),
-                None,
-            )
-            .await?;
-            let if_match = mcp_tools::if_match(group["config_revision"].as_str())?;
-            if dry_run {
-                return Ok(json!({
-                    "dry_run": true,
-                    "group_id": group_id,
-                    "if_match": if_match,
-                    "patch": patch,
-                }));
-            }
-            call_internal_with_headers(
-                state,
-                req_id,
-                Method::PATCH,
-                &format!("/api/v1/groups/{}/config", encode_path_segment(group_id)),
-                Some(patch),
-                &[
-                    ("if-match", &if_match),
-                    ("content-type", "application/json-patch+json"),
-                ],
-            )
-            .await
-        }
-        "list_providers" => {
-            let limit = args
-                .get("limit")
-                .and_then(Value::as_u64)
-                .unwrap_or(200)
-                .clamp(1, 1000);
-            call_internal(
-                state,
-                req_id,
-                Method::GET,
-                &format!("/api/v1/providers?limit={limit}"),
-                None,
-            )
-            .await
-        }
-        "refresh_provider" => {
-            let provider_id = required_str(args, "provider_id")?;
-            call_internal(
-                state,
-                req_id,
-                Method::POST,
-                &format!(
-                    "/api/v1/providers/{}/refresh",
-                    encode_path_segment(provider_id)
-                ),
-                None,
-            )
-            .await
-        }
-        "list_nodes" => {
-            let mut params = Vec::new();
-            if let Some(group_id) = args
-                .get("group_id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                params.push(format!("group_id={}", encode_path_segment(group_id)));
-            }
-            if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
-                params.push(format!("limit={}", limit.clamp(1, 1000)));
-            }
-            if let Some(cursor) = args
-                .get("cursor")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                params.push(format!("cursor={}", encode_path_segment(cursor)));
-            }
-            let path = if params.is_empty() {
-                "/api/v1/nodes".to_owned()
-            } else {
-                format!("/api/v1/nodes?{}", params.join("&"))
-            };
-            call_internal(state, req_id, Method::GET, &path, None).await
-        }
-        "get_node" => {
-            let node_id = required_str(args, "node_id")?;
-            call_internal(
-                state,
-                req_id,
-                Method::GET,
-                &format!("/api/v1/nodes/{}", encode_path_segment(node_id)),
-                None,
-            )
-            .await
-        }
-        "list_rules" => call_internal(state, req_id, Method::GET, "/api/v1/rules", None).await,
-        "list_rule_sets" => {
-            call_internal(state, req_id, Method::GET, "/api/v1/rule-sets", None).await
-        }
-        "list_dns_rules" => {
-            call_internal(state, req_id, Method::GET, "/api/v1/dns/rules", None).await
-        }
-        "query_dns" => {
-            let domain = required_str(args, "domain")?;
-            let detail = match args.get("detail").and_then(Value::as_str) {
-                Some("summary") => "summary",
-                _ => "full",
-            };
-            let mut payload = Map::new();
-            payload.insert("domain".into(), json!(domain));
-            if let Some(types) = args.get("types").and_then(Value::as_array) {
-                payload.insert("type".into(), Value::Array(types.clone()));
-            }
-            call_internal(
-                state,
-                req_id,
-                Method::POST,
-                &format!("/api/v1/dns/query?detail={detail}"),
-                Some(&Value::Object(payload)),
-            )
-            .await
-        }
-        "list_dns_cache" => {
-            let detail = match args.get("detail").and_then(Value::as_str) {
-                Some("full") => "full",
-                _ => "summary",
-            };
-            let mut path = format!("/api/v1/dns/cache?detail={detail}");
-            if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
-                use std::fmt::Write as _;
-                let _ = write!(path, "&limit={}", limit.clamp(1, 500));
-            }
-            call_internal(state, req_id, Method::GET, &path, None).await
-        }
-        "list_flows" => {
-            let detail = match args.get("detail").and_then(Value::as_str) {
-                Some("full") => "full",
-                _ => "summary",
-            };
-            let mut params = vec![format!("detail={detail}")];
-            if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
-                params.push(format!("limit={}", limit.clamp(1, 1000)));
-            }
-            if let Some(cursor) = args
-                .get("cursor")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                params.push(format!("cursor={}", encode_path_segment(cursor)));
-            }
-            call_internal(
-                state,
-                req_id,
-                Method::GET,
-                &format!("/api/v1/flows?{}", params.join("&")),
-                None,
-            )
-            .await
-        }
-        "get_flow" => {
-            let flow_id = required_str(args, "flow_id")?;
-            call_internal(
-                state,
-                req_id,
-                Method::GET,
-                &format!("/api/v1/flows/{}", encode_path_segment(flow_id)),
-                None,
-            )
-            .await
-        }
-        "get_memory" => {
-            call_internal(state, req_id, Method::GET, "/api/v1/runtime/memory", None).await
-        }
-        "get_outbounds" => {
-            call_internal(
-                state,
-                req_id,
-                Method::GET,
-                "/api/v1/runtime/outbounds",
-                None,
-            )
-            .await
-        }
-        "get_runtime_settings" => {
-            call_internal(state, req_id, Method::GET, "/api/v1/runtime/settings", None).await
-        }
-        "patch_runtime_settings" => {
-            let settings = args
-                .get("settings")
-                .filter(|v| v.is_object())
-                .ok_or_else(|| "missing required object parameter 'settings'".to_owned())?;
-            call_internal(
-                state,
-                req_id,
-                Method::PATCH,
-                "/api/v1/runtime/settings",
-                Some(settings),
-            )
-            .await
-        }
-        "get_operation" => {
-            let op_id = required_str(args, "operation_id")?;
-            call_internal(
-                state,
-                req_id,
-                Method::GET,
-                &format!("/api/v1/operations/{}", encode_path_segment(op_id)),
-                None,
-            )
-            .await
-        }
-        "reauth_tailscale" => {
-            let ts_name = required_str(args, "name")?;
-            call_internal(
-                state,
-                req_id,
-                Method::POST,
-                &format!(
-                    "/api/v1/x-honk/tailscale/{}/reauth",
-                    encode_path_segment(ts_name)
-                ),
-                None,
-            )
-            .await
-        }
-        "run_diagnostics" => {
-            let runtime = call_internal(state, req_id, Method::GET, "/api/v1/runtime", None).await;
-            let datapath = call_internal(
-                state,
-                req_id,
-                Method::GET,
-                "/api/v1/x-honk/datapath/diagnostics?detail=summary",
-                None,
-            )
-            .await;
-            let groups = call_internal(state, req_id, Method::GET, "/api/v1/groups", None).await;
-            let nodes =
-                call_internal(state, req_id, Method::GET, "/api/v1/nodes?limit=1000", None).await;
-            let rules = call_internal(state, req_id, Method::GET, "/api/v1/rules", None).await;
-            let rule_sets =
-                call_internal(state, req_id, Method::GET, "/api/v1/rule-sets", None).await;
-            let dns_rules =
-                call_internal(state, req_id, Method::GET, "/api/v1/dns/rules", None).await;
-            let tailscale =
-                call_internal(state, req_id, Method::GET, "/api/v1/x-honk/tailscale", None).await;
-            let dns_probe = if let Some(domain) = args
-                .get("probe_domain")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let payload = json!({ "domain": domain });
-                let result = call_internal(
-                    state,
-                    req_id,
-                    Method::POST,
-                    "/api/v1/dns/query?detail=full",
-                    Some(&payload),
-                )
-                .await;
-                Some((domain.to_owned(), result))
-            } else {
-                None
-            };
-            Ok(mcp_tools::evaluate_diagnostics(
-                mcp_tools::DiagnosticsInputs {
-                    runtime,
-                    datapath,
-                    groups,
-                    nodes,
-                    rules,
-                    rule_sets,
-                    dns_rules,
-                    tailscale,
-                    dns_probe,
-                },
-            ))
-        }
-        "watch_events" => {
-            let kinds: Option<Vec<String>> =
-                args.get("kinds").and_then(Value::as_array).map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                });
-            let flow_id = args
-                .get("flow_id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let timeout_secs = args
-                .get("timeout_secs")
-                .and_then(Value::as_u64)
-                .unwrap_or(5)
-                .clamp(1, 30);
-            let max_events = args
-                .get("max_events")
-                .and_then(Value::as_u64)
-                .unwrap_or(20)
-                .clamp(1, 100) as usize;
+    async fn watch_events(&self, mut watch: EventWatch) -> Result<Value, String> {
+        let (filter, demand) = events::events_filter(watch.kinds.as_deref(), watch.flow_id.take())?;
+        let observation = &self.state.observation;
+        let admit = || observation.events.subscribe(filter, None, &self.id);
+        let mut sub = observation
+            .settings
+            .subscribe(observation, demand, admit)
+            .map_err(|e| format!("failed to subscribe to events: {:?}", e.error.code))?;
 
-            let (filter, demand) = super::super::events::events_filter(kinds.as_deref(), flow_id)?;
-            let admit = || state.observation.events.subscribe(filter, None, req_id);
-            let mut sub = state
-                .observation
-                .settings
-                .subscribe(&state.observation, demand, admit)
-                .map_err(|e| format!("failed to subscribe to events: {:?}", e.error.code))?;
-
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
-            let mut buf = String::new();
-            let mut events = Vec::new();
-            let mut timed_out = false;
-
-            while events.len() < max_events {
-                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                if remaining.is_zero() {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(watch.timeout_secs);
+        let mut timed_out = false;
+        while !watch.is_full() {
+            // `timeout_at` polls the stream first, so a busy one would never time out.
+            if tokio::time::Instant::now() >= deadline {
+                timed_out = true;
+                break;
+            }
+            match tokio::time::timeout_at(deadline, sub.next()).await {
+                Ok(Some(Ok(chunk))) => watch.push(&chunk),
+                Ok(Some(Err(err))) if watch.is_empty() => {
+                    return Err(format!("event stream error: {err}"));
+                }
+                Ok(Some(Err(_)) | None) => break,
+                Err(_) => {
                     timed_out = true;
                     break;
                 }
-                match tokio::time::timeout(remaining, sub.next()).await {
-                    Ok(Some(Ok(chunk))) => {
-                        buf.push_str(&String::from_utf8_lossy(&chunk));
-                        while let Some(pos) = buf.find("\n\n") {
-                            let block = buf[..pos].to_owned();
-                            buf.drain(..pos + 2);
-                            if let Some(frame) = parse_sse_frame(&block) {
-                                let data: Value = serde_json::from_str(&frame.data)
-                                    .unwrap_or(Value::String(frame.data));
-                                events.push(json!({
-                                    "id": frame.id,
-                                    "event": frame.event,
-                                    "data": data,
-                                }));
-                                if events.len() >= max_events {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    Ok(Some(Err(err))) => {
-                        if events.is_empty() {
-                            return Err(format!("event stream error: {err}"));
-                        }
-                        break;
-                    }
-                    Ok(None) => break,
-                    Err(_) => {
-                        timed_out = true;
-                        break;
-                    }
-                }
             }
-            drop(sub);
-
-            Ok(json!({
-                "count": events.len(),
-                "timed_out": timed_out,
-                "timeout_secs": timeout_secs,
-                "events": events,
-            }))
         }
-        other => Err(format!("unknown tool '{other}'")),
+        Ok(watch.finish(timed_out))
     }
-}
-
-async fn resolve_source_id(
-    state: &Arc<NativeState>,
-    req_id: &RequestId,
-    args: &Value,
-) -> Result<String, String> {
-    if let Some(id) = args
-        .get("source_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Ok(id.to_owned());
-    }
-    let meta = call_internal(state, req_id, Method::GET, "/api/v1/config", None).await?;
-    meta.get("sources")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(|s| s.get("id"))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| "primary config source id not found".to_owned())
-}
-
-fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("missing required string parameter '{key}'"))
 }
