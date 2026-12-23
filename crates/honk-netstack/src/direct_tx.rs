@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::io::{self, IoSlice};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -12,11 +11,13 @@ use crate::wire::{
 };
 
 const MAX_HEAD: usize = IPV6_HEADER + TCP_HEADER + 40;
-const DIRECT_BURST_MAX: usize = 16;
+const DIRECT_BURST_MAX: usize = 48;
+const DIRECT_PAYLOAD_SLICES: usize = 8;
 
-thread_local! {
-    static SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-}
+/// Cache-line-isolated transmit lock to prevent cross-CCX false sharing between
+/// caller `tx_active` CAS and driver `publish()` stores.
+#[repr(align(64))]
+struct CachePaddedBool(AtomicBool);
 
 /// Non-blocking platform sink used by callers to transmit steady-state TCP data
 /// segments directly to the device ring without taking any `Tcb` lock.
@@ -36,7 +37,7 @@ pub(crate) struct DirectTx {
     sink: Arc<dyn DirectTxSink>,
     local: SocketAddr,
     remote: SocketAddr,
-    tx_active: AtomicBool,
+    tx_active: CachePaddedBool,
     ready: AtomicBool,
     blocked: AtomicBool,
     snd_wnd_end: AtomicU32,
@@ -54,7 +55,7 @@ pub(crate) struct DirectTxGuard<'a> {
 
 impl Drop for DirectTxGuard<'_> {
     fn drop(&mut self) {
-        self.direct.tx_active.store(false, Ordering::Release);
+        self.direct.tx_active.0.store(false, Ordering::Release);
     }
 }
 
@@ -76,7 +77,7 @@ impl DirectTx {
             sink,
             local,
             remote,
-            tx_active: AtomicBool::new(false),
+            tx_active: CachePaddedBool(AtomicBool::new(false)),
             ready: AtomicBool::new(false),
             blocked: AtomicBool::new(false),
             snd_wnd_end: AtomicU32::new(0),
@@ -92,6 +93,7 @@ impl DirectTx {
     /// Attempts to gain exclusive transmit rights for this connection without blocking.
     pub(crate) fn try_acquire(&self) -> Option<DirectTxGuard<'_>> {
         self.tx_active
+            .0
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .ok()
             .map(|_| DirectTxGuard { direct: self })
@@ -123,8 +125,8 @@ impl DirectTx {
 }
 
 /// Writes `head` (containing the pseudo-header checksum at TCP offset 16..18)
-/// and copies `payload` into `dst` while computing the full TCP checksum in one pass.
-fn write_tcp_with_checksum(dst: &mut [u8], head: &[u8], payload: &[u8]) {
+/// and copies `payload` slices into `dst` while computing the full TCP checksum in one pass.
+fn write_tcp_with_checksum(dst: &mut [u8], head: &[u8], payload: &[IoSlice<'_>]) {
     let head_len = head.len();
     let Some((dst_head, dst_body)) = dst.split_at_mut_checked(head_len) else {
         return;
@@ -146,80 +148,75 @@ fn write_tcp_with_checksum(dst: &mut [u8], head: &[u8], payload: &[u8]) {
         csum_slot.copy_from_slice(&[0, 0]);
     }
     let with_head = sum_bytes(pseudo, tcp_head);
-    let slice = [IoSlice::new(payload)];
-    let sum = finish(copy_and_sum_slices(with_head, dst_body, &slice));
+    let sum = finish(copy_and_sum_slices(with_head, dst_body, payload));
     if let Some(csum_slot) = tcp_head.get_mut(16..18) {
         csum_slot.copy_from_slice(&sum.to_be_bytes());
     }
 }
 
 /// Attempts a bounded, strictly non-blocking burst of TCP data segments directly on
-/// the caller's thread. Releases `shared.lock()` before touching the device sink, and
-/// returns immediately on `TryLock` contention or `WouldBlock`.
-pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) {
+/// the caller's thread. Holds `shared.lock()` across the zero-copy burst so `state.transmitted`
+/// and `state.direct_pending` are always published before any incoming ACK can reach `Tcb::input`.
+///
+/// Returns `true` when at least one segment was sent and no unsent bytes remain in `state.send`.
+pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) -> bool {
     if !direct.ready.load(Ordering::Acquire) || direct.blocked.load(Ordering::Acquire) {
-        return;
+        return false;
     }
     let Some(_guard) = direct.try_acquire() else {
-        return;
+        return false;
     };
     if !direct.ready.load(Ordering::Acquire) || direct.blocked.load(Ordering::Acquire) {
-        return;
+        return false;
     }
 
+    let mss = direct.mss.load(Ordering::Relaxed) as usize;
+    if mss == 0 {
+        return false;
+    }
+    let snd_wnd_end = Seq(direct.snd_wnd_end.load(Ordering::Relaxed));
+    let rcv_nxt = direct.rcv_nxt.load(Ordering::Relaxed);
+    let rcv_wnd = direct.rcv_wnd.load(Ordering::Relaxed).min(u16::MAX as u32) as u16;
+    let ts_ok = direct.ts_ok.load(Ordering::Relaxed);
+    let ts_recent = direct.ts_recent.load(Ordering::Relaxed);
+    let ts_val = direct.ts_val.load(Ordering::Relaxed);
+
+    let mut state = shared.lock();
+    if state.error.is_some() || !state.established || state.write_closed {
+        return false;
+    }
+
+    let mut sent_any = false;
     for _ in 0..DIRECT_BURST_MAX {
         if !direct.ready.load(Ordering::Acquire) || direct.blocked.load(Ordering::Acquire) {
-            break;
+            return false;
         }
-        let mss = direct.mss.load(Ordering::Relaxed) as usize;
-        if mss == 0 {
-            break;
+        let base = Seq(state.send_base);
+        let offset = state.transmitted;
+        let avail = state.send.len().saturating_sub(offset);
+        if avail == 0 {
+            return sent_any;
         }
-        let snd_wnd_end = Seq(direct.snd_wnd_end.load(Ordering::Relaxed));
-        let rcv_nxt = direct.rcv_nxt.load(Ordering::Relaxed);
-        let rcv_wnd = direct.rcv_wnd.load(Ordering::Relaxed).min(u16::MAX as u32) as u16;
-        let ts_ok = direct.ts_ok.load(Ordering::Relaxed);
-        let ts_recent = direct.ts_recent.load(Ordering::Relaxed);
-        let ts_val = direct.ts_val.load(Ordering::Relaxed);
+        let seq = base + offset as u32;
+        if !snd_wnd_end.gt(seq) {
+            return false;
+        }
+        let wnd_room = snd_wnd_end.since(seq) as usize;
+        let len = avail.min(mss).min(wnd_room);
+        if len == 0 {
+            return false;
+        }
 
-        let prepared = SCRATCH.with(|cell| {
-            let mut scratch = cell.borrow_mut();
-            let state = shared.lock();
-            if state.error.is_some() || !state.established || state.write_closed {
-                return None;
-            }
-            let base = Seq(state.send_base);
-            let offset = state.transmitted;
-            let avail = state.send.len().saturating_sub(offset);
-            if avail == 0 {
-                return None;
-            }
-            let seq = base + offset as u32;
-            if !snd_wnd_end.gt(seq) {
-                return None;
-            }
-            let wnd_room = snd_wnd_end.since(seq) as usize;
-            let len = avail.min(mss).min(wnd_room);
-            if len == 0 {
-                return None;
-            }
-            if scratch.len() < len {
-                scratch.resize(len, 0);
-            }
-            let buf = scratch.get_mut(..len)?;
-            if !state.send.copy_at(offset, buf) {
-                return None;
-            }
-            let is_last = len == avail;
-            Some((seq, len, is_last))
-        });
-
-        let Some((seq, len, is_last)) = prepared else {
-            break;
+        let mut slices = [IoSlice::new(&[]); DIRECT_PAYLOAD_SLICES];
+        let Some(count) = state.send.slices_at(offset, len, &mut slices) else {
+            return false;
+        };
+        let Some(payload_slices) = slices.get(..count) else {
+            return false;
         };
 
         let mut flags = FLAG_ACK;
-        if is_last {
+        if len == avail {
             flags |= FLAG_PSH;
         }
         let mut options = TcpOptions::default();
@@ -235,50 +232,36 @@ pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) {
             window: rcv_wnd,
         };
 
-        let sent = SCRATCH.with(|cell| {
-            let scratch = cell.borrow();
-            let Some(payload) = scratch.get(..len) else {
-                return Err(io::Error::from(io::ErrorKind::InvalidInput));
-            };
-            let payload_slices = [IoSlice::new(payload)];
-            let mut head = [0u8; MAX_HEAD];
-            let Some(head_len) = emit_tcp_head_with_checksum(
-                &mut head,
-                &header,
-                &options,
-                L4Checksum::Pseudo,
-                len,
-                &payload_slices,
-            ) else {
-                return Err(io::Error::from(io::ErrorKind::InvalidInput));
-            };
-            let Some(head_bytes) = head.get(..head_len) else {
-                return Err(io::Error::from(io::ErrorKind::InvalidInput));
-            };
-            let total = head_len + len;
-            direct.sink.try_send_tcp_with(total, &mut |dst| {
-                write_tcp_with_checksum(dst, head_bytes, payload);
-            })
-        });
-
-        match sent {
+        let mut head = [0u8; MAX_HEAD];
+        let Some(head_len) = emit_tcp_head_with_checksum(
+            &mut head,
+            &header,
+            &options,
+            L4Checksum::Pseudo,
+            len,
+            payload_slices,
+        ) else {
+            return false;
+        };
+        let Some(head_bytes) = head.get(..head_len) else {
+            return false;
+        };
+        let total = head_len + len;
+        match direct.sink.try_send_tcp_with(total, &mut |dst| {
+            write_tcp_with_checksum(dst, head_bytes, payload_slices);
+        }) {
             Ok(_) => {
-                let mut state = shared.lock();
-                let base = Seq(state.send_base);
-                let sent_end = seq + len as u32;
-                if sent_end.gt(base) {
-                    let new_off = (sent_end.since(base) as usize).min(state.send.len());
-                    if new_off > state.transmitted {
-                        state.transmitted = new_off;
-                        state.direct_pending = true;
-                    }
-                }
+                state.transmitted = offset + len;
+                state.direct_pending = true;
+                sent_any = true;
             }
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
                 direct.blocked.store(true, Ordering::Release);
-                break;
+                return false;
             }
-            Err(_) => break,
+            Err(_) => return false,
         }
     }
+
+    sent_any && state.send.len() <= state.transmitted
 }

@@ -337,15 +337,22 @@ fn poll_write_to(shared: &Shared, cx: &mut Context<'_>, data: &[u8]) -> Poll<io:
         state.write_waker = Some(cx.waker().clone());
         return Poll::Pending;
     }
+    let had_inflight = state.transmitted > 0;
     let n = room.min(data.len());
     if let Some(take) = data.get(..n) {
         state.send.push(&shared.pool, take);
     }
     drop(state);
-    if let Some(direct) = shared.direct_tx.as_ref() {
-        try_direct_send(shared, direct);
+    let mut need_notify = true;
+    if let Some(direct) = shared.direct_tx.as_ref()
+        && try_direct_send(shared, direct)
+        && had_inflight
+    {
+        need_notify = false;
     }
-    shared.notify();
+    if need_notify {
+        shared.notify();
+    }
     Poll::Ready(Ok(n))
 }
 

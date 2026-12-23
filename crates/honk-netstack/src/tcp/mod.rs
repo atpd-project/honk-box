@@ -717,6 +717,7 @@ impl Tcb {
             self.on_established(now, state);
             established = true;
         }
+        self.sync_direct_tx(state, now);
         let outcome = self.process_ack(seg, payload, now, state, pool, wakes);
         if outcome == AckOutcome::DropSegment || self.state == State::Closed {
             return established;
