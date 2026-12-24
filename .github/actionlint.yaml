@@ -1,5 +1,6 @@
-# Blacksmith runner labels used by heavy Rust lanes in ci.yml.
+# Blacksmith 4 vCPU runner labels used by every job in ci.yml.
 self-hosted-runner:
   labels:
-    - blacksmith-16vcpu-ubuntu-2404
-    - blacksmith-16vcpu-ubuntu-2404-arm
+    - blacksmith-4vcpu-ubuntu-2404
+    - blacksmith-4vcpu-ubuntu-2404-arm
+    - blacksmith-4vcpu-windows-2025
