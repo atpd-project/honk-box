@@ -117,6 +117,8 @@ jobs:
               - 'Justfile'
               - '.github/ci/pins.env'
               - '.github/ci/run-vm-gate.sh'
+              - '.github/ci/prepare-kernel-test-bins.sh'
+              - '.github/ci/install-vm-deps.sh'
               - '.github/ci/ebpf-vm-tests.sh'
               - 'rust-toolchain.toml'
               - '.cargo/**'
@@ -219,8 +221,7 @@ jobs:
             if (windows) lanes.push("windows-lint");
             if (android) lanes.push("android-lint");
             if (runEbpfObject) lanes.push("build-ebpf");
-            if (floor) lanes.push("ebpf");
-            if (ebpfRecent) lanes.push("ebpf-recent");
+            if (floor) lanes.push("ebpf-build", "ebpf");
             if (heavy || floor) lanes.push("features-check");
             if (heavy) lanes.push("smoke", "aarch64", "features-native", "features-boundaries");
             if (docs) lanes.push("docs");
@@ -905,13 +906,12 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  ebpf:
+  ebpf-build:
     needs: [changes, build-ebpf, docs, scripts, lint, test]
     if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
-    name: eBPF object + real VM kernel tests
-    # These tests attach TC/cgroup programs and therefore cannot run in a job container.
+    name: Real-kernel test build
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read Rust toolchains
@@ -924,65 +924,26 @@ jobs:
         with:
           toolchain: ${{ steps.toolchain.outputs.stable }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        id: rust-cache
         with:
+          shared-key: ebpf
           cache-on-failure: true
           save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
           workspaces: . -> target
       - name: Install build and VM dependencies
+        run: .github/ci/install-vm-deps.sh
+      - name: Select the linker and generator
         run: |
-          set -euo pipefail
-          echo 'debconf debconf/frontend select Noninteractive' | sudo debconf-set-selections
-          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install --yes --no-install-recommends \
-            busybox-static clang cmake coreutils file iproute2 iptables jq kbd kmod \
-            libbpf-dev libclang-dev libvirt-clients llvm mold ninja-build pkg-config python3-argcomplete \
-            python3-requests python3-venv qemu-kvm rsync udev util-linux virtiofsd zstd
-          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-      - name: Configure KVM
-        run: |
-          set -euo pipefail
-          if test -e /dev/kvm; then
-            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | \
-              sudo tee /etc/udev/rules.d/99-kvm4all.rules
-            sudo udevadm control --reload-rules
-            sudo udevadm trigger --name-match=kvm || true
-            sudo chmod 666 /dev/kvm || true
-            if test -r /dev/kvm -a -w /dev/kvm; then
-              echo "HONK_CI_VNG_DISABLE_KVM=0" >> "$GITHUB_ENV"
-              exit 0
-            fi
-          fi
-          echo "KVM unavailable on this runner; using virtme-ng software emulation"
-          echo "HONK_CI_VNG_DISABLE_KVM=1" >> "$GITHUB_ENV"
+          {
+            echo "CMAKE_GENERATOR=Ninja"
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang"
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold"
+          } >> "$GITHUB_ENV"
       - name: Read download cache keys
         id: pins
         run: |
           set -euo pipefail
           source .github/ci/pins.env
           echo "geo=$GEOSITE_SHA256-$GEOIP_SHA256" >> "$GITHUB_OUTPUT"
-          echo "virtme=$VIRTME_NG_SHA256" >> "$GITHUB_OUTPUT"
-          echo "kernel=$KERNEL_FLOOR_IMAGE_SHA256-$KERNEL_FLOOR_MODULES_SHA256" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/virtme-wheel
-          key: virtme-${{ runner.os }}-${{ steps.pins.outputs.virtme }}
-      - name: Install pinned virtme-ng
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          wheel_dir="$RUNNER_TEMP/virtme-wheel"
-          mkdir -p "$wheel_dir"
-          wheel="$wheel_dir/${VIRTME_NG_WHEEL_URL##*/}"
-          test -f "$wheel" || curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$wheel" "$VIRTME_NG_WHEEL_URL"
-          echo "$VIRTME_NG_SHA256  $wheel" | sha256sum -c -
-          /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/virtme-ng"
-          "$RUNNER_TEMP/virtme-ng/bin/pip" --disable-pip-version-check install --no-deps \
-            "$wheel"
-          echo "$RUNNER_TEMP/virtme-ng/bin" >> "$GITHUB_PATH"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/geo-assets
@@ -1061,11 +1022,7 @@ jobs:
         with:
           name: ebpf-unit-junit
           path: target/nextest/ci/junit.xml
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/kernel-floor/*.deb
-          key: kernel-floor-${{ steps.pins.outputs.kernel }}
-      - name: Build and archive kernel VM test binaries
+      - name: Build and archive kernel VM test binaries and eBPF objects
         env:
           CARGO_PROFILE_TEST_DEBUG: 0
         run: |
@@ -1078,7 +1035,9 @@ jobs:
             "$(realpath --relative-to="$GITHUB_WORKSPACE" "$HONK_DATAPATH_TEST_BIN")" \
             "$(realpath --relative-to="$GITHUB_WORKSPACE" "$HONK_EBPF_RUNTIME_TEST_BIN")" \
             "$(realpath --relative-to="$GITHUB_WORKSPACE" "$HONK_NFQUEUE_TEST_BIN")" \
-            "$(realpath --relative-to="$GITHUB_WORKSPACE" "$HONK_OUTBOUND_TEST_BIN")"
+            "$(realpath --relative-to="$GITHUB_WORKSPACE" "$HONK_OUTBOUND_TEST_BIN")" \
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf
       - name: Upload shared kernel VM test binary archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1086,106 +1045,30 @@ jobs:
           path: target/ci-kernel-test-bins.tar.zst
           retention-days: 1
           if-no-files-found: error
-      - name: Run all real-kernel gates on Linux 6.12
-        timeout-minutes: 45
-        env:
-          CARGO_PROFILE_TEST_DEBUG: 0
-          HONK_PREBUILT_KERNEL_BINS: "1"
-        run: .github/ci/run-vm-gate.sh floor
-      - name: Upload guest output
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: vm-tests-floor
-          path: target/vm-tests/floor
-      - name: Write floor-VM CI report
-        if: always()
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
-          JOB_STATUS: ${{ job.status }}
-          MEASURED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          TOOLCHAIN: ${{ steps.toolchain.outputs.stable }}
-        with:
-          script: |
-            const fs = require("node:fs");
-            const cp = require("node:child_process");
-            fs.mkdirSync("target/ci-report", {recursive: true});
-            const values = {};
-            const units = {};
-            try {
-              const rustc = cp.execFileSync("rustc", ["-V"], {encoding: "utf8"}).trim();
-              const raw = process.env.CACHE_HIT;
-              const cache = raw === "true" ? true : raw === "false" ? false : null;
-              units.toolchain = "rustc-cache";
-              values.toolchain = {value: {rustc, cache_hit: cache}, unit: "rustc-cache", available: true};
-            } catch {}
-            try {
-              const summary = fs.readFileSync("target/vm-tests/floor/summary.md", "utf8");
-              const kernel = summary.match(/^Guest uname -r: (.+)$/m)?.[1];
-              if (kernel) {
-                units.vm_environment = "kernel-accelerator";
-                values.vm_environment = {
-                  value: {kernel, accelerator: process.env.HONK_CI_VNG_DISABLE_KVM === "1" ? "TCG" : "KVM"},
-                  unit: "kernel-accelerator", available: true,
-                };
-              }
-            } catch {}
-            const status = process.env.JOB_STATUS;
-            fs.writeFileSync("target/ci-report/ebpf.json", JSON.stringify({
-              schema_version: 1, run_id: context.runId,
-              run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT), lane: "ebpf",
-              matrix: {target: "x86_64-unknown-linux-gnu", toolchain: process.env.TOOLCHAIN, kernel: "floor"},
-              measured_sha: process.env.MEASURED_SHA, baseline_sha: null, units, values, signals: [],
-              failure: status === "success" ? null : {summary: `ebpf lane ${status}`, detail_lines: []},
-            }, null, 2) + "\n");
-      - name: Upload floor-VM CI report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ci-report-ebpf
-          path: target/ci-report/ebpf.json
-          retention-days: 30
-          if-no-files-found: error
 
-  ebpf-recent:
-    needs: [changes, build-ebpf, docs, scripts, lint, test, ebpf]
-    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf_recent == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') && (needs.ebpf.result == 'success' || needs.ebpf.result == 'skipped') }}
-    name: eBPF real VM tests (recent kernel)
+  ebpf:
+    needs: [changes, ebpf-build]
+    if: ${{ !cancelled() && needs.ebpf-build.result == 'success' }}
+    name: eBPF real VM tests (${{ matrix.kernel }} kernel)
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: ${{ fromJSON((needs.changes.result != 'success' || needs.changes.outputs.run_ebpf_recent == 'true') && '["floor","recent"]' || '["floor"]') }}
     # These tests attach TC/cgroup programs and therefore cannot run in a job container.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      KERNEL: ${{ matrix.kernel }}
+      LANE: ${{ matrix.kernel == 'floor' && 'ebpf' || 'ebpf-recent' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read Rust toolchains
+      - name: Read Rust toolchain
         id: toolchain
         run: |
           set -euo pipefail
           echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-          echo "ebpf=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.toolchain.outputs.stable }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        id: rust-cache
-        with:
-          key: ${{ github.job }}-${{ steps.toolchain.outputs.stable }}
-          cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
-          workspaces: . -> target
       - name: Install build and VM dependencies
-        run: |
-          set -euo pipefail
-          echo 'debconf debconf/frontend select Noninteractive' | sudo debconf-set-selections
-          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install --yes --no-install-recommends \
-            busybox-static clang cmake coreutils file iproute2 iptables jq kbd kmod \
-            libbpf-dev libclang-dev libvirt-clients llvm mold ninja-build pkg-config python3-argcomplete \
-            python3-requests python3-venv qemu-kvm rsync udev util-linux virtiofsd zstd
-          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+        run: .github/ci/install-vm-deps.sh
       - name: Configure KVM
         run: |
           set -euo pipefail
@@ -1207,8 +1090,9 @@ jobs:
         run: |
           set -euo pipefail
           source .github/ci/pins.env
+          image="KERNEL_${KERNEL^^}_IMAGE_SHA256" modules="KERNEL_${KERNEL^^}_MODULES_SHA256"
           echo "virtme=$VIRTME_NG_SHA256" >> "$GITHUB_OUTPUT"
-          echo "kernel=$KERNEL_RECENT_IMAGE_SHA256-$KERNEL_RECENT_MODULES_SHA256" >> "$GITHUB_OUTPUT"
+          echo "kernel=${!image}-${!modules}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/virtme-wheel
@@ -1226,100 +1110,44 @@ jobs:
           "$RUNNER_TEMP/virtme-ng/bin/pip" --disable-pip-version-check install --no-deps \
             "$wheel"
           echo "$RUNNER_TEMP/virtme-ng/bin" >> "$GITHUB_PATH"
-      - name: Download shared eBPF object
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ci-honk-ebpf
-          path: crates/honk-ebpf/target/bpfel-unknown-none/release
-      - name: Restore cached shared eBPF object
-        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
-            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
-          key: ${{ needs.changes.outputs.ebpf_object_key }}
-          fail-on-cache-miss: true
-      - name: Download shared routing-test eBPF object
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_rt == 'true' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ci-honk-ebpf-routing-test
-          path: target/honk-ebpf-routing-test/bpfel-unknown-none/release
-      - name: Restore cached routing-test eBPF object
-        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_rt != 'true' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf
-            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf.toolchain
-          key: ${{ needs.changes.outputs.routing_test_object_key }}
-          fail-on-cache-miss: true
-      - name: Verify and stamp eBPF objects
-        env:
-          EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
-        run: |
-          set -euo pipefail
-          for object in \
-            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
-            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf
-          do
-            readelf -S "$object" | grep -q '\.BTF'
-            cmp -s "${object}.toolchain" <(printf '%s' "$EBPF_TOOLCHAIN")
-            touch "$object" "${object}.toolchain"
-          done
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/kernel-recent/*.deb
-          key: kernel-recent-${{ steps.pins.outputs.kernel }}
+          path: ${{ runner.temp }}/kernel-${{ matrix.kernel }}/*.deb
+          key: kernel-${{ matrix.kernel }}-${{ steps.pins.outputs.kernel }}
       - name: Download shared kernel VM test binary archive
-        if: ${{ needs.ebpf.result == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-kernel-test-bins
           path: target
+      # The paths in the archive stay valid: every job checks out to the same directory.
       - name: Extract shared kernel VM test binary archive
-        if: ${{ needs.ebpf.result == 'success' }}
-        run: |
-          set -euo pipefail
-          tar -I zstd -xf target/ci-kernel-test-bins.tar.zst -C "$GITHUB_WORKSPACE"
-          echo "HONK_PREBUILT_KERNEL_BINS=1" >> "$GITHUB_ENV"
-      - name: Run all real-kernel gates on the recent kernel
+        run: tar -I zstd -xf target/ci-kernel-test-bins.tar.zst -C "$GITHUB_WORKSPACE"
+      - name: Run all real-kernel gates
         timeout-minutes: 45
         env:
-          CARGO_PROFILE_TEST_DEBUG: 0
-        run: .github/ci/run-vm-gate.sh recent
+          HONK_PREBUILT_KERNEL_BINS: "1"
+        run: .github/ci/run-vm-gate.sh "$KERNEL"
       - name: Upload guest output
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: vm-tests-recent
-          path: target/vm-tests/recent
-      - name: Write recent-VM CI report
+          name: vm-tests-${{ matrix.kernel }}
+          path: target/vm-tests/${{ matrix.kernel }}
+      - name: Write VM CI report
         if: always()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
           JOB_STATUS: ${{ job.status }}
           MEASURED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           TOOLCHAIN: ${{ steps.toolchain.outputs.stable }}
         with:
           script: |
             const fs = require("node:fs");
-            const cp = require("node:child_process");
             fs.mkdirSync("target/ci-report", {recursive: true});
             const values = {};
             const units = {};
             try {
-              const rustc = cp.execFileSync("rustc", ["-V"], {encoding: "utf8"}).trim();
-              const raw = process.env.CACHE_HIT;
-              const cache = raw === "true" ? true : raw === "false" ? false : null;
-              units.toolchain = "rustc-cache";
-              values.toolchain = {value: {rustc, cache_hit: cache}, unit: "rustc-cache", available: true};
-            } catch {}
-            try {
-              const summary = fs.readFileSync("target/vm-tests/recent/summary.md", "utf8");
+              const summary = fs.readFileSync(`target/vm-tests/${process.env.KERNEL}/summary.md`, "utf8");
               const kernel = summary.match(/^Guest uname -r: (.+)$/m)?.[1];
               if (kernel) {
                 units.vm_environment = "kernel-accelerator";
@@ -1330,19 +1158,19 @@ jobs:
               }
             } catch {}
             const status = process.env.JOB_STATUS;
-            fs.writeFileSync("target/ci-report/ebpf-recent.json", JSON.stringify({
+            fs.writeFileSync(`target/ci-report/${process.env.LANE}.json`, JSON.stringify({
               schema_version: 1, run_id: context.runId,
-              run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT), lane: "ebpf-recent",
-              matrix: {target: "x86_64-unknown-linux-gnu", toolchain: process.env.TOOLCHAIN, kernel: "recent"},
+              run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT), lane: process.env.LANE,
+              matrix: {target: "x86_64-unknown-linux-gnu", toolchain: process.env.TOOLCHAIN, kernel: process.env.KERNEL},
               measured_sha: process.env.MEASURED_SHA, baseline_sha: null, units, values, signals: [],
-              failure: status === "success" ? null : {summary: `ebpf-recent lane ${status}`, detail_lines: []},
+              failure: status === "success" ? null : {summary: `${process.env.LANE} lane ${status}`, detail_lines: []},
             }, null, 2) + "\n");
-      - name: Upload recent-VM CI report
+      - name: Upload VM CI report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ci-report-ebpf-recent
-          path: target/ci-report/ebpf-recent.json
+          name: ci-report-${{ env.LANE }}
+          path: target/ci-report/${{ env.LANE }}.json
           retention-days: 30
           if-no-files-found: error
 
@@ -1769,8 +1597,8 @@ jobs:
       - test
       - build-ebpf
       - smoke
+      - ebpf-build
       - ebpf
-      - ebpf-recent
       - aarch64
       - features-check
       - features-native
