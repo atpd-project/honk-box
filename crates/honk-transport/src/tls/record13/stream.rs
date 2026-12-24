@@ -38,6 +38,7 @@ pub struct Tls13RecordStream<S> {
     pub(super) rx_len: usize,
     pub(super) plain_off: usize,
     pub(super) plain_end: usize,
+    post_hs_buf: Vec<u8>,
     pub(super) eof: bool,
     pub(super) pending_rx_err: Option<io::Error>,
     pub(super) close_notify_queued: bool,
@@ -87,6 +88,7 @@ impl<S> Tls13RecordStream<S> {
             rx_len: 0,
             plain_off: 0,
             plain_end: 0,
+            post_hs_buf: Vec::new(),
             eof: false,
             pending_rx_err: None,
             close_notify_queued: false,
@@ -344,6 +346,10 @@ impl<S> Tls13RecordStream<S> {
         if self.rx_off == self.rx_len {
             self.rx_off = 0;
             self.rx_len = 0;
+            if min_free <= RECV_BUF_INIT && self.recv_buf.len() > RECV_BUF_INIT {
+                self.recv_buf.truncate(RECV_BUF_INIT);
+                self.recv_buf.shrink_to_fit();
+            }
         }
         if self.recv_buf.len() - self.rx_len < min_free && self.rx_off > 0 {
             let rem = self.rx_len - self.rx_off;
@@ -362,51 +368,83 @@ impl<S> Tls13RecordStream<S> {
         }
     }
 
-    fn handle_post_handshake(&mut self, mut payload: &[u8]) -> io::Result<()> {
-        while !payload.is_empty() {
-            if payload.len() < 4 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "truncated TLS 1.3 post-handshake message",
-                ));
-            }
-            let msg_type = payload[0];
-            let msg_len = ((payload[1] as usize) << 16)
-                | ((payload[2] as usize) << 8)
-                | (payload[3] as usize);
-            if payload.len() < 4 + msg_len {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "incomplete TLS 1.3 post-handshake message",
-                ));
-            }
-            let (msg, rest) = payload.split_at(4 + msg_len);
-            let body = &msg[4..];
-            payload = rest;
-            match msg_type {
-                HANDSHAKE_NEW_SESSION_TICKET => {
-                    if let Some(tickets) = self.tickets.as_mut() {
-                        tickets.accept(msg);
-                    }
+    fn handle_post_handshake(&mut self, payload: &[u8]) -> io::Result<()> {
+        const MAX_POST_HANDSHAKE_BUF: usize = 64 * 1024;
+        if payload.is_empty() {
+            return Ok(());
+        }
+        if self.post_hs_buf.len().saturating_add(payload.len()) > MAX_POST_HANDSHAKE_BUF {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "TLS 1.3 post-handshake message exceeds buffer limit",
+            ));
+        }
+        // Fast path: complete message(s) in a single record with no prior fragment.
+        if self.post_hs_buf.is_empty() {
+            let mut slice = payload;
+            while !slice.is_empty() {
+                if slice.len() < 4 {
+                    self.post_hs_buf.extend_from_slice(slice);
+                    return Ok(());
                 }
-                HANDSHAKE_KEY_UPDATE => {
-                    if body.len() != 1 || body[0] > 1 {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "malformed TLS 1.3 KeyUpdate",
-                        ));
-                    }
-                    self.rekey_rx()?;
-                    if body[0] == 1 && !self.direct_tx {
-                        self.queue_key_update_and_rekey_tx()?;
-                    }
+                let msg_len =
+                    ((slice[1] as usize) << 16) | ((slice[2] as usize) << 8) | (slice[3] as usize);
+                if slice.len() < 4 + msg_len {
+                    self.post_hs_buf.extend_from_slice(slice);
+                    return Ok(());
                 }
-                other => {
+                let (msg, rest) = slice.split_at(4 + msg_len);
+                self.dispatch_post_handshake_msg(msg)?;
+                slice = rest;
+            }
+            return Ok(());
+        }
+
+        // Reassembly path: append fragment and drain all complete messages (#78 #4).
+        self.post_hs_buf.extend_from_slice(payload);
+        let mut consumed = 0;
+        while consumed + 4 <= self.post_hs_buf.len() {
+            let hdr = &self.post_hs_buf[consumed..consumed + 4];
+            let msg_len = ((hdr[1] as usize) << 16) | ((hdr[2] as usize) << 8) | (hdr[3] as usize);
+            if consumed + 4 + msg_len > self.post_hs_buf.len() {
+                break;
+            }
+            let msg = self.post_hs_buf[consumed..consumed + 4 + msg_len].to_vec();
+            consumed += 4 + msg_len;
+            self.dispatch_post_handshake_msg(&msg)?;
+        }
+        if consumed > 0 {
+            self.post_hs_buf.drain(..consumed);
+        }
+        Ok(())
+    }
+
+    fn dispatch_post_handshake_msg(&mut self, msg: &[u8]) -> io::Result<()> {
+        let msg_type = msg[0];
+        let body = &msg[4..];
+        match msg_type {
+            HANDSHAKE_NEW_SESSION_TICKET => {
+                if let Some(tickets) = self.tickets.as_mut() {
+                    tickets.accept(msg);
+                }
+            }
+            HANDSHAKE_KEY_UPDATE => {
+                if body.len() != 1 || body[0] > 1 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        format!("unexpected TLS 1.3 post-handshake message type {other}"),
+                        "malformed TLS 1.3 KeyUpdate",
                     ));
                 }
+                self.rekey_rx()?;
+                if body[0] == 1 && !self.direct_tx {
+                    self.queue_key_update_and_rekey_tx()?;
+                }
+            }
+            other => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unexpected TLS 1.3 post-handshake message type {other}"),
+                ));
             }
         }
         Ok(())

@@ -382,7 +382,7 @@ impl<S: ManagedSession + 'static> SessionPool<S> {
                     );
                     return;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
         });
         if spawned.is_none() {
