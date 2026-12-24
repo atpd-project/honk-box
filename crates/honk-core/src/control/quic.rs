@@ -463,8 +463,12 @@ impl CryptoReassembly {
 pub(crate) enum ClientHelloParse {
     /// Not enough CRYPTO data yet; wait for more Initial packets.
     Incomplete,
-    /// The ClientHello is complete; carries the SNI hostname when present.
+    /// The ClientHello is complete; carries the SNI hostname when present
+    /// (excluding ECH outer SNI).
     Complete(Option<String>),
+    /// The ClientHello is complete and carries the ECH extension (`0xfe0d`);
+    /// outer SNI is suppressed so routing can match `domain_is_ech`.
+    CompleteEch,
     /// The stream does not start with a well-formed ClientHello.
     Invalid,
 }
@@ -488,9 +492,11 @@ pub(crate) fn parse_client_hello(stream: &[u8]) -> ClientHelloParse {
     if stream.len() < 4 + hs_len {
         return ClientHelloParse::Incomplete;
     }
-    ClientHelloParse::Complete(crate::sniffing::parse_client_hello_body(
-        &stream[4..4 + hs_len],
-    ))
+    match crate::sniffing::parse_client_hello_details(&stream[4..4 + hs_len]) {
+        Some(hello) if hello.has_ech => ClientHelloParse::CompleteEch,
+        Some(hello) => ClientHelloParse::Complete(hello.domain),
+        None => ClientHelloParse::Complete(None),
+    }
 }
 
 #[cfg(test)]
@@ -524,6 +530,11 @@ pub(crate) mod test_utils {
     /// Build a TLS ClientHello handshake message (type + 3-byte length +
     /// body), optionally carrying an SNI extension.
     pub(crate) fn build_client_hello(sni: Option<&str>) -> Vec<u8> {
+        build_client_hello_with(sni, &[])
+    }
+
+    /// [`build_client_hello`] with raw `extra` extensions after the SNI.
+    pub(crate) fn build_client_hello_with(sni: Option<&str>, extra: &[u8]) -> Vec<u8> {
         let mut extensions = Vec::new();
         if let Some(sni) = sni {
             let name = sni.as_bytes();
@@ -535,6 +546,7 @@ pub(crate) mod test_utils {
             extensions.extend_from_slice(&(name.len() as u16).to_be_bytes());
             extensions.extend_from_slice(name);
         }
+        extensions.extend_from_slice(extra);
 
         let mut body = Vec::new();
         body.extend_from_slice(&0x0303u16.to_be_bytes()); // legacy_version: TLS 1.2

@@ -35,6 +35,10 @@ pub(super) const MAX_INITIAL_SNIFF_PACKETS: u32 = 16;
 const SNIFFER_SHARDS: usize = 32;
 /// Hard per-shard cap on positive QUIC domain cache entries (32 * 512 = 16,384 max).
 const MAX_POSITIVE_DOMAINS_PER_SHARD: usize = 512;
+/// Hard per-shard cap on negative DCID entries (32 * 512 = 16,384 max).
+const MAX_FAILED_DCIDS_PER_SHARD: usize = 512;
+/// Hard per-shard cap on active sniffer sessions (32 * 512 = 16,384 max).
+const MAX_SESSIONS_PER_SHARD: usize = 512;
 
 /// Coarse UDP application protocol detected from a single datagram
 /// (sing-box packet sniffer parity: DNS, STUN, DTLS, NTP, BitTorrent, QUIC).
@@ -230,6 +234,9 @@ pub enum QuicSniffOutcome {
     /// (or an unparsable one).  The flow is provably QUIC and no domain
     /// will ever arrive — a terminal state.
     CompleteNoDomain,
+    /// A genuine, fully reassembled ClientHello carrying the ECH extension
+    /// (`0xfe0d`).  Outer SNI is suppressed so routing can match `domain_is_ech`.
+    CompleteEch,
     /// SNI extracted from a decrypted Initial — a terminal state.
     Domain(String),
 }
@@ -240,7 +247,10 @@ impl QuicSniffOutcome {
     /// Incomplete input may still change the routing decision when its
     /// remaining CRYPTO fragments arrive.
     pub fn is_terminal(&self) -> bool {
-        matches!(self, Self::CompleteNoDomain | Self::Domain(_))
+        matches!(
+            self,
+            Self::CompleteNoDomain | Self::CompleteEch | Self::Domain(_)
+        )
     }
 
     /// The sniffed SNI, if extraction succeeded.
@@ -294,6 +304,8 @@ impl PacketSnifferKey {
 struct SnifferSession {
     /// The sniffed domain (if extraction succeeded).
     domain: Option<String>,
+    /// Whether the ClientHello carried the ECH extension (`0xfe0d`).
+    has_ech: bool,
     /// Number of packets processed for this session.
     packets_seen: u32,
     /// Number of decrypted packets whose ClientHello was unusable.
@@ -313,6 +325,7 @@ impl SnifferSession {
     fn new() -> Self {
         Self {
             domain: None,
+            has_ech: false,
             packets_seen: 0,
             no_sni_count: 0,
             error_count: 0,
@@ -436,13 +449,15 @@ impl PacketSnifferPool {
         if !session.done {
             return None;
         }
-        Some(
+        Some(if session.has_ech {
+            QuicSniffOutcome::CompleteEch
+        } else {
             session
                 .domain
                 .clone()
                 .map(QuicSniffOutcome::Domain)
-                .unwrap_or(QuicSniffOutcome::CompleteNoDomain),
-        )
+                .unwrap_or(QuicSniffOutcome::CompleteNoDomain)
+        })
     }
 
     fn is_dcid_failed_at(&self, shard: usize, key: &PacketSnifferKey) -> bool {
@@ -470,10 +485,18 @@ impl PacketSnifferPool {
     fn mark_dcid_failed_for_shard(&self, shard: usize, key: PacketSnifferKey, ttl: Duration) {
         let mut cache = self.failed_dcids[shard].lock();
         let now = Instant::now();
-        cache.insert(key, now + ttl);
-        if cache.len() > 512 {
+        if !cache.contains_key(&key) && cache.len() >= MAX_FAILED_DCIDS_PER_SHARD {
             cache.retain(|_, expires_at| *expires_at > now);
+            if cache.len() >= MAX_FAILED_DCIDS_PER_SHARD
+                && let Some(oldest) = cache
+                    .iter()
+                    .min_by_key(|(_, expires_at)| *expires_at)
+                    .map(|(k, _)| *k)
+            {
+                cache.remove(&oldest);
+            }
         }
+        cache.insert(key, now + ttl);
     }
 
     fn mark_dcid_failed_for(&self, key: PacketSnifferKey, ttl: Duration) {
@@ -497,15 +520,31 @@ impl PacketSnifferPool {
         let fragments = quic::decrypt_initial_datagram(data);
 
         let mut sessions = self.sessions[shard].lock();
+        if !sessions.contains_key(&key) && sessions.len() >= MAX_SESSIONS_PER_SHARD {
+            let now = Instant::now();
+            sessions.retain(|_, session| now <= session.expires_at);
+            if sessions.len() >= MAX_SESSIONS_PER_SHARD
+                && let Some(oldest) = sessions
+                    .iter()
+                    .min_by_key(|(_, session)| session.expires_at)
+                    .map(|(k, _)| *k)
+            {
+                sessions.remove(&oldest);
+            }
+        }
         let session = sessions.entry(key).or_insert_with(SnifferSession::new);
 
         // Another packet on this flow may have completed while decryption ran.
         if session.done {
-            return session
-                .domain
-                .clone()
-                .map(QuicSniffOutcome::Domain)
-                .unwrap_or(QuicSniffOutcome::CompleteNoDomain);
+            return if session.has_ech {
+                QuicSniffOutcome::CompleteEch
+            } else {
+                session
+                    .domain
+                    .clone()
+                    .map(QuicSniffOutcome::Domain)
+                    .unwrap_or(QuicSniffOutcome::CompleteNoDomain)
+            };
         }
 
         session.packets_seen += 1;
@@ -562,6 +601,13 @@ impl PacketSnifferPool {
                     domain, packets_seen
                 );
                 QuicSniffOutcome::Domain(domain)
+            }
+            quic::ClientHelloParse::CompleteEch => {
+                session.has_ech = true;
+                session.done = true;
+                drop(sessions);
+                debug!("QUIC ClientHello carried ECH; outer SNI suppressed");
+                QuicSniffOutcome::CompleteEch
             }
             quic::ClientHelloParse::Complete(None) => {
                 // Complete ClientHello without SNI: this flow never yields
@@ -1002,5 +1048,43 @@ mod tests {
                 .as_deref(),
             Some(last_domain.as_str())
         );
+    }
+
+    #[test]
+    fn test_failed_dcids_and_sessions_are_bounded_when_all_entries_are_fresh() {
+        let pool = PacketSnifferPool::new();
+        let src: SocketAddr = "10.0.0.1:12345".parse().unwrap();
+        let mut inserted_in_shard0 = 0usize;
+        for port in 1u16..=u16::MAX {
+            let dst = SocketAddr::new("8.8.8.8".parse().unwrap(), port);
+            let key = PacketSnifferKey::new(src, dst);
+            if PacketSnifferPool::shard_index(&key) == 0 {
+                pool.mark_dcid_failed_decrypt(key);
+                inserted_in_shard0 += 1;
+                if inserted_in_shard0 >= MAX_FAILED_DCIDS_PER_SHARD + 100 {
+                    break;
+                }
+            }
+        }
+        assert!(inserted_in_shard0 > MAX_FAILED_DCIDS_PER_SHARD);
+        assert_eq!(
+            pool.failed_dcids[0].lock().len(),
+            MAX_FAILED_DCIDS_PER_SHARD
+        );
+
+        let mut sessions_in_shard0 = 0usize;
+        for port in 1u16..=u16::MAX {
+            let dst = SocketAddr::new("9.9.9.9".parse().unwrap(), port);
+            let key = PacketSnifferKey::new(src, dst);
+            if PacketSnifferPool::shard_index(&key) == 0 {
+                let _ = pool.feed_quic_initial(key, b"not-a-quic-initial");
+                sessions_in_shard0 += 1;
+                if sessions_in_shard0 >= MAX_SESSIONS_PER_SHARD + 100 {
+                    break;
+                }
+            }
+        }
+        assert!(sessions_in_shard0 > MAX_SESSIONS_PER_SHARD);
+        assert_eq!(pool.sessions[0].lock().len(), MAX_SESSIONS_PER_SHARD);
     }
 }
