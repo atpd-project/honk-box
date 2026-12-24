@@ -503,6 +503,8 @@ Each fixed TTL is an unsigned 32-bit JSON number of seconds, including `0` and `
 
 Request routing runs before cache lookup. Clients share a cache entry only when their queries are identical apart from the transaction ID. The queries must also arrive through the same ingress type and select the same DNS policy and the same upstream or `as_is` destination. The raw client source is not part of the key.
 
+honk drops Additional records about other names before it routes, caches or returns a response. It keeps OPT, and A and AAAA records whose owner is a queried name or a name below it. An upstream therefore cannot place addresses for an unrelated domain in the cache or in a client's reply.
+
 Without a `cache.ttl` or `fixed_domain_ttl` override, a positive NOERROR answer uses the minimum TTL across all non-OPT answer, authority, and additional records. A cached answer has every non-OPT record TTL rewritten to that minimum. If any such TTL is zero, honk does not cache the response and supersedes the exact cache slot. That prevents either an old address or an older negative from returning. A nonzero configured or fixed TTL still overrides that zero.
 
 honk rewrites reply TTLs only for a response it caches. An uncacheable query or `"cache": {"enabled": false}` leaves upstream TTLs unchanged. Failure codes never follow `cache.ttl`; see [Negative answers](#negative-answers).

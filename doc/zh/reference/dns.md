@@ -503,6 +503,8 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 
 Request 路由在缓存查询之前执行。查询除事务 ID 外完全相同，走同一类入口，又选中相同的 DNS 策略和相同的上游或 `as_is` 目的地址时，客户端才共享缓存条目；原始客户端来源不参与缓存 key。
 
+honk 在路由、缓存和返回应答之前，会丢弃 additional 段里关于其他名称的记录。保留的只有 OPT，以及属主是被查询名称或其下级名称的 A、AAAA 记录。因此上游无法把无关域名的地址放进缓存或客户端收到的应答。
+
 没有 `cache.ttl` 或 `fixed_domain_ttl` 覆盖时，`NOERROR` 正应答取 answer、authority 和 additional 段里所有非 OPT 记录的最小 TTL。缓存这份应答时，honk 把每个非 OPT 记录的 TTL 改写成这个最小值。只要有一条记录的 TTL 为零，honk 就不缓存该应答，并移除精确缓存槽，避免旧地址或更早的负应答再次返回。非零的配置 TTL 或固定 TTL 仍能覆盖零值。
 
 honk 只在缓存应答时改写回复 TTL；不可缓存的查询，或者 `"cache": {"enabled": false}` 时，保留上游 TTL。失败响应码从不按 `cache.ttl` 处理，见[负应答](#负应答)。

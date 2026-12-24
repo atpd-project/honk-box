@@ -503,6 +503,8 @@ Request 規則帶 matcher 欄位，外加 `server`（伺服器 tag）或 `action
 
 Request 路由在快取查詢之前執行。查詢除交易 ID 外完全相同，走同一類入口，又選中相同的 DNS 策略和相同的上游或 `as_is` 目的位址時，用戶端才共享快取條目；原始用戶端來源不參與快取 key。
 
+honk 在路由、快取和傳回應答之前，會捨棄 additional 段裡關於其他名稱的記錄。保留的只有 OPT，以及擁有者是被查詢名稱或其下層名稱的 A、AAAA 記錄。因此上游無法把無關網域的位址放進快取或用戶端收到的應答。
+
 沒有 `cache.ttl` 或 `fixed_domain_ttl` 覆寫時，`NOERROR` 正應答取 answer、authority 和 additional 段裡所有非 OPT 記錄的最小 TTL。快取這份應答時，honk 把每個非 OPT 記錄的 TTL 改寫成這個最小值。只要有一條記錄的 TTL 為零，honk 就不快取該應答，並移除精確快取槽，避免舊位址或更早的負應答再次返回。非零的設定 TTL 或固定 TTL 仍能覆寫零值。
 
 honk 只在快取應答時改寫回復 TTL；不可快取的查詢，或者 `"cache": {"enabled": false}` 時，保留上游 TTL。失敗回應碼從不按 `cache.ttl` 處理，見[負應答](#負應答)。

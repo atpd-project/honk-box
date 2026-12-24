@@ -198,6 +198,7 @@ impl DnsEngine {
         strict: bool,
         route_response: bool,
     ) -> Result<ResponseDirective, EngineError> {
+        let wire = super::response::strip_foreign_additional(&prepared.query, wire);
         let truncated = super::response::is_truncated(&wire);
         let strict_reusable = if strict {
             ResponseTemplate::check(&prepared.query, &wire)?;
