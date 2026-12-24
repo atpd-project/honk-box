@@ -740,6 +740,13 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
                 self.builtin_tags.insert(tag.to_owned(), builtin);
             }
             if builtin.is_some() || kind == "dns" {
+                for key in obj.keys() {
+                    if key != "type" && key != "tag" && !key.starts_with('_') {
+                        return Err(A::Error::custom(format!(
+                            "outbounds[{idx}]: unsupported field `{key}` on `{kind}` outbound"
+                        )));
+                    }
+                }
                 continue;
             }
             if is_group_type(&kind) {

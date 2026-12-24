@@ -292,7 +292,7 @@ impl McpServiceConfig {
 
 /// Background ecosystem service entry inside top-level `"services": [...]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SystemServiceConfig {
     /// Independent opt-in MCP Streamable HTTP service (`mcp`).
     Mcp(McpServiceConfig),
@@ -376,6 +376,7 @@ fn is_false(v: &bool) -> bool {
 
 /// ACME External Account Binding (EAB) credentials (e.g. ZeroSSL).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AcmeExternalAccountConfig {
     pub key_id: String,
     pub mac_key: String,
@@ -392,7 +393,7 @@ impl std::fmt::Debug for AcmeExternalAccountConfig {
 
 /// ACME DNS-01 challenge provider configuration (matches sing-box `dns01_challenge`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "provider", rename_all = "snake_case")]
+#[serde(tag = "provider", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AcmeDns01ChallengeConfig {
     Cloudflare {
         api_token: String,
@@ -446,7 +447,7 @@ impl std::fmt::Debug for AcmeDns01ChallengeConfig {
 
 /// Top-level `"certificate_providers": [...]` entry (`acme` / `origin_ca`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CertificateProviderConfig {
     /// ACME / Let's Encrypt certificate provider.
     Acme {

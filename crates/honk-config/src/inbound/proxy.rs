@@ -390,6 +390,20 @@ impl VlessInboundConfig {
     }
 }
 
+/// sing-box users may carry `alterId`; `0` selects AEAD, the only mode honk has.
+fn deser_vmess_users<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<InboundUser>, D::Error> {
+    use serde::de::Error;
+    Vec::<serde_json::Map<String, serde_json::Value>>::deserialize(d)?
+        .into_iter()
+        .map(|mut user| {
+            if user.remove("alterId").is_some_and(|id| id != 0) {
+                return Err(D::Error::custom("vmess users[].alterId must be 0"));
+            }
+            serde_json::from_value(user.into()).map_err(D::Error::custom)
+        })
+        .collect()
+}
+
 /// VMess AEAD (`alterId=0`) TCP/UDP server inbound (`vmess`).
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -402,7 +416,11 @@ pub struct VmessInboundConfig {
     pub listen_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uuid: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_vmess_users"
+    )]
     pub users: Vec<InboundUser>,
     #[serde(default = "default_udp", skip_serializing_if = "is_true")]
     pub udp: bool,
