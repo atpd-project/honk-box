@@ -105,14 +105,13 @@ pub(super) fn safe_json_reason(error: &serde_json::Error) -> &'static str {
     let reason = text
         .rsplit_once(" at line ")
         .map_or(text.as_str(), |(reason, _)| reason);
-    let rule_reasons = [
-        crate::routing::UNKNOWN_ROUTE_RULE_KEY,
-        crate::dns::UNKNOWN_DNS_RULE_KEY,
-        crate::dns::EMPTY_DNS_RULE,
-        crate::dns::MIXED_DNS_RULE,
-    ];
-    if let Some(reason) = rule_reasons.into_iter().find(|known| *known == reason) {
-        reason
+    if reason == crate::routing::UNKNOWN_ROUTE_RULE_KEY {
+        crate::routing::UNKNOWN_ROUTE_RULE_KEY
+    } else if let Some(known) = crate::dns::DNS_RULE_REASONS
+        .iter()
+        .find(|known| **known == reason)
+    {
+        known
     } else if let Some(reason) = crate::routing::action_rule_reason(reason) {
         reason
     } else if reason == "expected value" {

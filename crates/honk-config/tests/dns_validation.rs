@@ -352,6 +352,17 @@ fn subtag_rules_need_a_direct_upstream_and_only_qname() {
             "subtag-dns-condition",
             "dns.routing.request.rules[1].conditions",
         ),
+        (
+            serde_json::json!([{ "tag": "providerdoh", "type": "https", "server": "203.0.113.1", "detour": "direct" }]),
+            serde_json::json!([{
+                "conditions": [{ "type": "not_all", "conditions": [
+                    { "type": "subtag", "tags": [{ "exact": "MyAirport" }] }
+                ] }],
+                "server": "providerdoh"
+            }]),
+            "subtag-dns-condition",
+            "dns.routing.request.rules[1].conditions",
+        ),
     ] {
         let error = mk(servers, rules)
             .validate_detailed()

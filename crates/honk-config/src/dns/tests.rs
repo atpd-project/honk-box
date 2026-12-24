@@ -392,3 +392,157 @@ fn dns_server_tls_insecure_and_alpn_roundtrip_to_upstream() {
     let rebuilt = DnsServer::from_upstream(&upstreams[0]);
     assert_eq!(rebuilt.to_upstream(), Some(upstreams[0].clone()));
 }
+
+fn request_rule(json: serde_json::Value) -> Result<DnsRequestRule, String> {
+    serde_json::from_value(json).map_err(|error| error.to_string())
+}
+
+#[test]
+fn dns_rule_matchers_and_actions_parse_and_round_trip() {
+    use serde_json::json;
+    let port = |not, port| DnsCond::Port {
+        not,
+        ports: vec![port],
+    };
+    let udp = || DnsCond::Network {
+        not: false,
+        networks: vec![DnsNetwork::Udp],
+    };
+    let tcp = || DnsCond::Network {
+        not: false,
+        networks: vec![DnsNetwork::Tcp],
+    };
+    let aaaa = || DnsCond::Qtype {
+        not: false,
+        types: vec![28],
+    };
+    for (matchers, conditions) in [
+        (json!({ "ip_version": 6 }), vec![aaaa()]),
+        (json!({ "network": "udp" }), vec![udp()]),
+        (json!({ "port": 53, "invert": true }), vec![port(true, 53)]),
+        (
+            json!({ "network": ["tcp"], "port": [53], "invert": true }),
+            vec![DnsCond::NotAll {
+                conditions: vec![tcp(), port(false, 53)],
+            }],
+        ),
+        (
+            json!({ "type": "logical", "mode": "and",
+                    "rules": [{ "network": "udp" }, { "ip_version": 6 }] }),
+            vec![udp(), aaaa()],
+        ),
+        (
+            json!({ "type": "logical", "mode": "or", "invert": true, "rules": [
+                { "network": "udp", "port": 53 },
+                { "type": "logical", "mode": "or", "rules": [{ "ip_version": 6 }] }
+            ] }),
+            vec![DnsCond::NotAll {
+                conditions: vec![DnsCond::AnyOf {
+                    rules: vec![
+                        vec![udp(), port(false, 53)],
+                        vec![DnsCond::AnyOf {
+                            rules: vec![vec![aaaa()]],
+                        }],
+                    ],
+                }],
+            }],
+        ),
+    ] {
+        let mut wire = matchers.clone();
+        wire["server"] = json!("up");
+        let rule = request_rule(wire).unwrap();
+        assert_eq!(rule.conditions, conditions, "{matchers}");
+        let encoded = serde_json::to_value(&rule).unwrap();
+        assert_eq!(request_rule(encoded).unwrap(), rule, "{matchers}");
+    }
+
+    let nxdomain: DnsRcode = serde_json::from_value(json!("nxdomain")).unwrap();
+    assert_eq!(nxdomain.code(), 3);
+    for (wire, action) in [
+        (json!({ "action": "reject" }), DnsRequestAction::Reject),
+        (
+            json!({ "action": "reject", "method": "default" }),
+            DnsRequestAction::Reject,
+        ),
+        (
+            json!({ "action": "reject", "method": "drop" }),
+            DnsRequestAction::Drop,
+        ),
+        (
+            json!({ "action": "reject", "rcode": "NXDOMAIN" }),
+            DnsRequestAction::Answer(nxdomain),
+        ),
+        (
+            json!({ "action": "predefined" }),
+            DnsRequestAction::Answer(DnsRcode::NOERROR),
+        ),
+        (
+            json!({ "action": "predefined", "rcode": "REFUSED", "answer": [] }),
+            DnsRequestAction::Answer(DnsRcode::REFUSED),
+        ),
+    ] {
+        for matcher in [json!({ "domain": "a.test" }), json!({ "port": 53 })] {
+            let mut rule = wire.clone();
+            rule.as_object_mut()
+                .unwrap()
+                .extend(matcher.as_object().unwrap().clone());
+            let rule = request_rule(rule).unwrap();
+            assert_eq!(rule.action, action, "{wire}");
+            let encoded = serde_json::to_value(&rule).unwrap();
+            assert_eq!(request_rule(encoded).unwrap(), rule, "{wire}");
+        }
+    }
+}
+
+#[test]
+fn a_dns_rule_honk_cannot_honour_fails_with_its_reason() {
+    use super::routing::*;
+    use serde_json::json;
+    for (rule, reason) in [
+        (json!({ "ip_version": 5 }), DNS_RULE_IP_VERSION),
+        (json!({ "inbound": "tun" }), DNS_RULE_NO_FACT),
+        (json!({ "process_name": "curl" }), DNS_RULE_NO_FACT),
+        (
+            json!({ "type": "logical", "rules": [{ "port": 1 }] }),
+            DNS_RULE_LOGICAL,
+        ),
+        (
+            json!({ "type": "logical", "mode": "or", "rules": [] }),
+            DNS_RULE_LOGICAL,
+        ),
+        (
+            json!({ "type": "logical", "mode": "or", "port": 1, "rules": [{ "port": 1 }] }),
+            DNS_RULE_LOGICAL,
+        ),
+        (json!({ "mode": "or", "port": 1 }), DNS_RULE_LOGICAL),
+        (
+            json!({ "type": "logical", "mode": "or", "rules": [{}] }),
+            EMPTY_DNS_RULE,
+        ),
+        (
+            json!({ "port": 1, "method": "teapot" }),
+            DNS_RULE_REJECT_METHOD,
+        ),
+        (
+            json!({ "port": 1, "method": "drop", "rcode": "REFUSED" }),
+            DNS_RULE_REJECT_METHOD,
+        ),
+        (json!({ "port": 1, "rcode": "BADVERS" }), UNKNOWN_DNS_RCODE),
+        (
+            json!({ "port": 1, "action": "predefined", "answer": ["a.test. IN A 192.0.2.1"] }),
+            DNS_RULE_PREDEFINED_RECORDS,
+        ),
+        (
+            json!({ "port": 1, "action": "as_is", "rcode": "REFUSED" }),
+            DNS_RULE_ACTION_OPTION,
+        ),
+    ] {
+        let mut wire = json!({ "action": "reject" });
+        wire.as_object_mut()
+            .unwrap()
+            .extend(rule.as_object().unwrap().clone());
+        let config = json!({ "dns": { "rules": [wire] } }).to_string();
+        let error = crate::Config::from_json_str(&config).expect_err(reason);
+        assert!(error.to_string().contains(reason), "{rule}: {error}");
+    }
+}

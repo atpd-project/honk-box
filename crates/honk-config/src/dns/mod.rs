@@ -15,9 +15,9 @@ mod validation;
 
 pub use bind::{DnsBindEndpoint, DnsBindError, DnsBindTransport};
 pub use routing::{
-    DnsCond, DnsDomainMatcher, DnsRequestAction, DnsRequestRouting, DnsRequestRule,
-    DnsResponseAction, DnsResponseRouting, DnsResponseRule, DnsRouting, DnsTagMatcher,
-    parse_qtype_token,
+    DnsCond, DnsDomainMatcher, DnsNetwork, DnsRcode, DnsRequestAction, DnsRequestRouting,
+    DnsRequestRule, DnsResponseAction, DnsResponseRouting, DnsResponseRule, DnsRouting,
+    DnsTagMatcher, parse_qtype_token,
 };
 pub use server::{
     DhcpDnsServer, DnsServer, DnsServerTlsConfig, DohDnsServer, GroupDnsServer,
@@ -28,9 +28,9 @@ pub(crate) use upstream::MANAGED_DOH_HEADERS;
 pub use upstream::{DnsUpstream, DohMethod};
 
 use routing::default_dns_request_fallback;
-pub(crate) use routing::{
-    DNS_CONDITION_KEYS, EMPTY_DNS_RULE, MIXED_DNS_RULE, UNKNOWN_DNS_RULE_KEY,
-};
+pub(crate) use routing::{DNS_CONDITION_KEYS, DNS_RULE_REASONS};
+#[cfg(test)]
+pub(crate) use routing::{EMPTY_DNS_RULE, MIXED_DNS_RULE, UNKNOWN_DNS_RULE_KEY};
 
 /// A canonical network plus the information needed for an admission warning.
 pub struct DecodedNetwork {
@@ -160,6 +160,9 @@ pub struct DnsConfig {
     pub servers: Vec<DnsServer>,
     #[serde(flatten)]
     pub routing: DnsRouting,
+    /// Answer of `"action": "reject"` rules without their own `rcode`; REFUSED when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_reject_rcode: Option<DnsRcode>,
     /// DNS request strategy
     pub strategy: DnsStrategy,
     /// Cache settings
@@ -394,6 +397,7 @@ impl Default for DnsConfig {
             resolved_client_subnet: None,
             servers: default_dns_servers(),
             routing: DnsRouting::default(),
+            default_reject_rcode: None,
             strategy: DnsStrategy::Both,
             cache: DnsCacheConfig {
                 enabled: true,

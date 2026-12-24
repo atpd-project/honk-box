@@ -114,12 +114,15 @@ fn dns_duplicate_tags_hosts_rcode_and_predefined_are_rejected() {
         Config::from_json_str(
             r#"{
                 "dns": {
-                    "rules": [{ "domain": "ads.test", "action": "predefined" }]
+                    "rules": [{
+                        "domain": "ads.test", "action": "predefined",
+                        "answer": ["ads.test. IN A 192.0.2.1"]
+                    }]
                 }
             }"#
         )
         .is_err(),
-        "DNS rule action 'predefined' must not be silently swallowed as reject"
+        "records of a 'predefined' action must not be silently dropped"
     );
 }
 

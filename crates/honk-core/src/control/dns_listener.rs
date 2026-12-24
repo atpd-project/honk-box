@@ -510,6 +510,9 @@ async fn run_udp_supervisor(
                             .try_answer_local(&admission, query, metadata, ingress)
                             .await
                         {
+                            if response.is_dropped() {
+                                continue;
+                            }
                             if let Some(audit) = audit {
                                 audit.finish(response.wire(), response.outcome());
                             }
@@ -567,6 +570,9 @@ async fn run_udp_supervisor(
                         let response = child_controller
                             .answer_query(&admission, &query, metadata, ingress)
                             .await;
+                        if response.is_dropped() {
+                            return;
+                        }
                         if let Some(audit) = audit { audit.finish(response.wire(), response.outcome()); }
                         match admission
                             .run_reply(send_bound_udp_response(

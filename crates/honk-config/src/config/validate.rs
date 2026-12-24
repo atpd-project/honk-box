@@ -339,7 +339,9 @@ impl Config {
         }
         for (index, rule) in self.dns.routing.request.rules.iter().enumerate() {
             let names_unknown = rule.conditions.iter().any(|condition| {
-                matches!(condition, crate::dns::DnsCond::ClashMode { names, .. } if unknown(names))
+                condition.any(&mut |condition| {
+                    matches!(condition, crate::dns::DnsCond::ClashMode { names, .. } if unknown(names))
+                })
             });
             if names_unknown {
                 return Err(config_validation_error(
@@ -356,11 +358,11 @@ impl Config {
         }
         // dae input omits such rules at parse time; structured input reaches here.
         for (index, rule) in self.dns.routing.response.rules.iter().enumerate() {
-            if rule
-                .conditions
-                .iter()
-                .any(|condition| matches!(condition, crate::dns::DnsCond::ClashMode { .. }))
-            {
+            if rule.conditions.iter().any(|condition| {
+                condition.any(&mut |condition| {
+                    matches!(condition, crate::dns::DnsCond::ClashMode { .. })
+                })
+            }) {
                 return Err(config_validation_error(
                     source,
                     SettingPath::new("dns")
@@ -801,43 +803,47 @@ impl Config {
             }
         }
         for (index, rule) in self.dns.routing.request.rules.iter().enumerate() {
-            for cond in &rule.conditions {
-                if let crate::dns::DnsCond::RuleSet { tags, .. } = cond {
-                    for tag in tags {
-                        if !seen_rule_sets.contains(tag.as_str()) {
-                            return Err(config_validation_error(
-                                source,
-                                SettingPath::new("dns")
-                                    .field("request")
-                                    .field("rules")
-                                    .index(index + 1)
-                                    .field("rule_set"),
-                                "unknown-rule-set",
-                                "DNS rule references an undeclared rule_set tag",
-                            ));
-                        }
-                    }
-                }
+            let undeclared = rule.conditions.iter().any(|condition| {
+                condition.any(&mut |condition| match condition {
+                    crate::dns::DnsCond::RuleSet { tags, .. } => tags
+                        .iter()
+                        .any(|tag| !seen_rule_sets.contains(tag.as_str())),
+                    _ => false,
+                })
+            });
+            if undeclared {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("dns")
+                        .field("request")
+                        .field("rules")
+                        .index(index + 1)
+                        .field("rule_set"),
+                    "unknown-rule-set",
+                    "DNS rule references an undeclared rule_set tag",
+                ));
             }
         }
         for (index, rule) in self.dns.routing.response.rules.iter().enumerate() {
-            for cond in &rule.conditions {
-                if let crate::dns::DnsCond::RuleSet { tags, .. } = cond {
-                    for tag in tags {
-                        if !seen_rule_sets.contains(tag.as_str()) {
-                            return Err(config_validation_error(
-                                source,
-                                SettingPath::new("dns")
-                                    .field("response")
-                                    .field("rules")
-                                    .index(index + 1)
-                                    .field("rule_set"),
-                                "unknown-rule-set",
-                                "DNS rule references an undeclared rule_set tag",
-                            ));
-                        }
-                    }
-                }
+            let undeclared = rule.conditions.iter().any(|condition| {
+                condition.any(&mut |condition| match condition {
+                    crate::dns::DnsCond::RuleSet { tags, .. } => tags
+                        .iter()
+                        .any(|tag| !seen_rule_sets.contains(tag.as_str())),
+                    _ => false,
+                })
+            });
+            if undeclared {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("dns")
+                        .field("response")
+                        .field("rules")
+                        .index(index + 1)
+                        .field("rule_set"),
+                    "unknown-rule-set",
+                    "DNS rule references an undeclared rule_set tag",
+                ));
             }
         }
         let mut seen_services = std::collections::HashSet::new();

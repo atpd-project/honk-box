@@ -2,8 +2,10 @@ use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
+use honk_config::dns::DnsRcode;
+
 use crate::query::DnsRequestMeta;
-use crate::routing::{DnsRequestDecision, DnsResponseDecision, DnsRouter};
+use crate::routing::{DnsClient, DnsRequestDecision, DnsResponseDecision, DnsRouter};
 
 pub const MAX_RESPONSE_UPSTREAMS: usize = 3;
 
@@ -31,7 +33,10 @@ pub enum RequestScope {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestPlan {
+    /// Answer REFUSED.
     Reject,
+    Answer(DnsRcode),
+    Drop,
     Exchange(RequestScope),
 }
 
@@ -143,10 +148,14 @@ impl Planner {
                 crate::outcome::RouteSource::Forced,
             ));
         }
-        let (decision, source) = self.router.select_request_with_source(
+        let (decision, source) = self.router.select_request_for_client(
             context.domain,
             context.qtype,
-            context.metadata.source_ip(),
+            DnsClient {
+                source_ip: context.metadata.source_ip(),
+                network: context.metadata.network(),
+                port: context.metadata.original_dst().map(|dst| dst.port()),
+            },
             honk_adapter::published_mode_id(),
         );
         if let Some(evidence) = evidence {
@@ -154,6 +163,8 @@ impl Planner {
         }
         let plan = match decision {
             DnsRequestDecision::Reject => Ok(RequestPlan::Reject),
+            DnsRequestDecision::Answer(rcode) => Ok(RequestPlan::Answer(rcode)),
+            DnsRequestDecision::Drop => Ok(RequestPlan::Drop),
             DnsRequestDecision::AsIs => context
                 .metadata
                 .original_dst()

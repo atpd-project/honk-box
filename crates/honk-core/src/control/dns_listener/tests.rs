@@ -555,6 +555,51 @@ async fn tcp_listener_serves_persistent_frames_and_closes_malformed_connections(
 }
 
 #[tokio::test]
+async fn a_dropped_query_gets_no_answer_and_closes_tcp() {
+    let config = honk_config::Config::from_json_str(
+        r#"{"dns":{"rules":[
+            {"domain":"drop.example","action":"reject","method":"drop"},
+            {"domain":"tcp.example","network":"tcp","action":"reject","method":"drop"}
+        ]}}"#,
+    )
+    .expect("config");
+    let (controller, calls) = controller_with_config([198, 51, 100, 12], &config.dns, 256);
+    let (mut udp, udp_address, udp_drain) =
+        start_listener("udp://127.0.0.1:0", Arc::clone(&controller));
+    let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    for (domain, txid) in [("drop.example", 0x1111), ("tcp.example", 0x2222)] {
+        client
+            .send_to(&query(domain, txid), udp_address)
+            .await
+            .unwrap();
+    }
+    let mut response = [0u8; 512];
+    tokio::time::timeout(Duration::from_secs(2), client.recv(&mut response))
+        .await
+        .expect("the UDP query passes the tcp rule")
+        .unwrap();
+    assert_eq!(response[..2], [0x22, 0x22]);
+    let silence =
+        tokio::time::timeout(Duration::from_millis(300), client.recv(&mut response)).await;
+    assert!(silence.is_err(), "a dropped query must stay unanswered");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    stop_listener(&mut udp, &udp_drain).await;
+
+    let (mut tcp, tcp_address, tcp_drain) = start_listener("tcp://127.0.0.1:0", controller);
+    let mut client = TcpStream::connect(tcp_address).await.unwrap();
+    honk_dns::transport::write_length_prefixed(&mut client, &query("tcp.example", 0x3333))
+        .await
+        .unwrap();
+    let mut byte = [0u8; 1];
+    let read = tokio::time::timeout(Duration::from_secs(2), client.read(&mut byte))
+        .await
+        .expect("a dropped TCP query closes the connection")
+        .unwrap();
+    assert_eq!(read, 0);
+    stop_listener(&mut tcp, &tcp_drain).await;
+}
+
+#[tokio::test]
 async fn tcp_listener_preserves_global_connection_capacity() {
     let (controller, _) = controller([203, 0, 113, 20]);
     let (mut listener, address, drain) =

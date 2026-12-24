@@ -101,6 +101,7 @@ pub(in crate::control) fn declaring_sources_replaced(current: &Config, candidate
 pub(in crate::control) fn dns_routing_state_reusable(current: &Config, candidate: &Config) -> bool {
     current.dns.routing == candidate.dns.routing
         && current.dns.fixed_domain_ttl == candidate.dns.fixed_domain_ttl
+        && current.dns.default_reject_rcode == candidate.dns.default_reject_rcode
         && current.routing.rule_set == candidate.routing.rule_set
 }
 /// Whether a fetched subscription would change the effective node set.
@@ -210,13 +211,17 @@ mod tests {
     }
 
     #[test]
-    fn unrelated_dns_fields_reuse_router_but_fixed_ttl_does_not() {
+    fn unrelated_dns_fields_reuse_router_but_compiled_ones_do_not() {
         let first = Config::default();
         let mut second = first.clone();
         second.dns.cache.ttl += 1;
         assert!(dns_routing_state_reusable(&first, &second));
 
         second.dns.fixed_domain_ttl.insert("example.com".into(), 60);
+        assert!(!dns_routing_state_reusable(&first, &second));
+
+        second = first.clone();
+        second.dns.default_reject_rcode = Some(honk_config::dns::DnsRcode::NOERROR);
         assert!(!dns_routing_state_reusable(&first, &second));
     }
 
