@@ -675,7 +675,7 @@ def main() -> int:
     parser.add_argument("--bench", action="store_true", help="Run throughput/latency/memory TUN benchmark")
     parser.add_argument("--bulk-mb", type=int, default=512, help="Per-stream bulk transfer size in MiB")
     parser.add_argument("--par4-mb", type=int, default=256, help="Per-stream parallel-4 transfer size in MiB")
-    parser.add_argument("--rounds", type=int, default=8, help="Benchmark rounds; every engine runs once in each")
+    parser.add_argument("--rounds", type=int, default=12, help="Benchmark rounds; every engine runs once in each")
     parser.add_argument("--baseline-exe", default=None, help="Optional second honk-box.exe to benchmark against")
     parser.add_argument("--md-out", default=None, help="Optional Markdown report path")
     parser.add_argument("--json-out", default=None, help="Optional JSON report path")
