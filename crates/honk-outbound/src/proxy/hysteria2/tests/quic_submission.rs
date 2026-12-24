@@ -1,5 +1,4 @@
 use super::*;
-use quinn::UdpPoller;
 
 #[tokio::test]
 async fn hy2_status_confirms_one_complete_wire_datagram_at_the_selected_port() {
@@ -232,6 +231,7 @@ mod flow {
     use crate::runtime::flow_observation::{
         Milestone, observe_chain_request, request_write, without_target_milestones,
     };
+    use quinn::UdpPoller;
 
     #[derive(Debug)]
     struct Verdict {

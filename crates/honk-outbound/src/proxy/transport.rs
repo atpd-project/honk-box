@@ -12,7 +12,7 @@ use super::AsyncReadWrite;
 
 #[cfg(any(feature = "rprx", all(test, feature = "flow_observation")))]
 pub(crate) use honk_transport::stream::write_request;
-#[cfg(any(feature = "rprx", test))]
+#[cfg(feature = "rprx")]
 pub(crate) use inner::MaybeFastTls;
 #[cfg(test)]
 pub(crate) use inner::MaybeTls;
