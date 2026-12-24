@@ -19,7 +19,7 @@ env:
 jobs:
   build-ebpf:
     name: Build shared eBPF object (Linux & Android)
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -144,10 +144,10 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            runner: ubuntu-24.04
+            runner: blacksmith-4vcpu-ubuntu-2404
             target: x86_64-unknown-linux-musl
           - arch: aarch64
-            runner: ubuntu-24.04-arm
+            runner: blacksmith-4vcpu-ubuntu-2404-arm
             target: aarch64-unknown-linux-musl
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -226,10 +226,10 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            runner: ubuntu-24.04
+            runner: blacksmith-4vcpu-ubuntu-2404
             target: x86_64-unknown-linux-musl
           - arch: aarch64
-            runner: ubuntu-24.04-arm
+            runner: blacksmith-4vcpu-ubuntu-2404-arm
             target: aarch64-unknown-linux-musl
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -296,7 +296,7 @@ jobs:
 
   build-windows:
     name: Build Windows x86_64 (embedded wintun.dll, no eBPF)
-    runs-on: windows-latest
+    runs-on: blacksmith-4vcpu-windows-2025
     timeout-minutes: 45
     env:
       # Without a generator, cmake-rs drops /O2 and /DNDEBUG from BoringSSL.
@@ -376,7 +376,7 @@ jobs:
   build-android:
     name: Build Android arm64 (NDK r29)
     needs: [build-ebpf]
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 60
     env:
       ANDROID_NDK_VERSION: 29.0.14206865
