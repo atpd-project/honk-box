@@ -178,12 +178,12 @@ impl Default for SnapshotSeg {
 }
 
 /// Attempts a bounded, strictly non-blocking burst of TCP data segments directly on
-/// the caller's thread. Snapshots `Arc<[u8]>` payload slices and advances `state.transmitted`
-/// under a brief `shared.lock()`, then drops `shared.lock()` before running AVX2 checksum
-/// and `WintunSendPacket` so the driver can process incoming ACKs and advance `snd_wnd_end`
-/// concurrently on another core.
+/// the caller's thread. Snapshots `Arc<[u8]>` payload slices under a brief `shared.lock()`, drops
+/// it before running AVX2 checksum and `WintunSendPacket` so the driver can process incoming ACKs
+/// and advance `snd_wnd_end` concurrently on another core, then records what the device took.
 ///
-/// Returns `true` when at least one segment was sent and no unsent bytes remain in `state.send`.
+/// Returns `true` when at least one segment was sent, no unsent bytes remain in `state.send` and
+/// the driver needs no notification: earlier bytes in flight already keep its timers running.
 pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) -> bool {
     if !direct.ready.load(Ordering::Acquire) || direct.blocked.load(Ordering::Acquire) {
         return false;
@@ -202,9 +202,11 @@ pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) -> bool {
     let ts_ok = direct.ts_ok.load(Ordering::Relaxed);
 
     let mut total_sent = 0usize;
+    let mut timers_idle = false;
     let mut segs: [SnapshotSeg; DIRECT_SNAPSHOT_BATCH] =
         std::array::from_fn(|_| SnapshotSeg::default());
 
+    let mut state = shared.lock();
     while total_sent < DIRECT_BURST_MAX {
         if !direct.ready.load(Ordering::Acquire) || direct.blocked.load(Ordering::Acquire) {
             return false;
@@ -219,59 +221,42 @@ pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) -> bool {
 
         let batch_cap = (DIRECT_BURST_MAX - total_sent).min(DIRECT_SNAPSHOT_BATCH);
         let mut batch_count = 0usize;
-        let mut drained_after_batch = false;
 
-        {
-            let mut state = shared.lock();
-            if state.error.is_some() || !state.established || state.write_closed {
-                return false;
-            }
-            for seg in segs.iter_mut().take(batch_cap) {
-                let base = Seq(state.send_base);
-                let offset = state.transmitted;
-                let avail = state.send.len().saturating_sub(offset);
-                if avail == 0 {
-                    drained_after_batch = true;
-                    break;
-                }
-                let seq = base + offset as u32;
-                if !snd_wnd_end.gt(seq) {
-                    break;
-                }
-                let wnd_room = snd_wnd_end.since(seq) as usize;
-                let len = avail.min(mss).min(wnd_room);
-                if len == 0 {
-                    break;
-                }
-                let Some(slice_count) = state.send.snapshot_at(offset, len, &mut seg.slices) else {
-                    break;
-                };
-                let mut flags = FLAG_ACK;
-                if len == avail {
-                    flags |= FLAG_PSH;
-                }
-                seg.seq = seq;
-                seg.flags = flags;
-                seg.len = len;
-                seg.slice_count = slice_count;
-                // Publish before dropping `shared.lock()` so any ACK arriving while we
-                // transmit lock-free reconciles cleanly in `Tcb::input`.
-                state.transmitted = offset + len;
-                state.direct_pending = true;
-                batch_count += 1;
-            }
-            if state.send.len() <= state.transmitted {
-                drained_after_batch = true;
-            }
+        if state.error.is_some() || !state.established || state.write_closed {
+            return false;
         }
-
+        let base = Seq(state.send_base);
+        let mut offset = state.transmitted;
+        for seg in segs.iter_mut().take(batch_cap) {
+            let avail = state.send.len().saturating_sub(offset);
+            let seq = base + offset as u32;
+            let len = avail.min(mss).min(snd_wnd_end.since(seq) as usize);
+            if len == 0 {
+                break;
+            }
+            let Some(slice_count) = state.send.snapshot_at(offset, len, &mut seg.slices) else {
+                break;
+            };
+            let mut flags = FLAG_ACK;
+            if len == avail {
+                flags |= FLAG_PSH;
+            }
+            seg.seq = seq;
+            seg.flags = flags;
+            seg.len = len;
+            seg.slice_count = slice_count;
+            offset += len;
+            batch_count += 1;
+        }
         if batch_count == 0 {
-            return total_sent > 0 && drained_after_batch;
+            break;
         }
+        state.direct_writing = Some(base + offset as u32);
+        drop(state);
 
         let mut sent_in_batch = 0usize;
         let mut failed = false;
-        let mut last_sent_end = Seq(0);
+        let mut sent_end = None;
 
         for seg in segs.iter().take(batch_count) {
             let mut io_slices = [IoSlice::new(&[]); DIRECT_PAYLOAD_SLICES];
@@ -353,14 +338,14 @@ pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) -> bool {
 
             if sent_ok {
                 sent_in_batch += 1;
-                last_sent_end = seg.seq + seg.len as u32;
+                sent_end = Some(seg.seq + seg.len as u32);
             } else {
                 failed = true;
                 break;
             }
         }
 
-        // Release Arc<[u8]> snapshots promptly before next batch or rollback.
+        // Release Arc<[u8]> snapshots promptly before the next batch.
         for seg in segs.iter_mut().take(batch_count) {
             for slot in seg.slices.iter_mut().take(seg.slice_count) {
                 slot.chunk = None;
@@ -368,32 +353,26 @@ pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) -> bool {
             seg.slice_count = 0;
         }
 
-        if failed {
-            // Roll back unsent tail of the optimistically reserved batch.
-            let rollback_seq = if sent_in_batch > 0 {
-                last_sent_end
-            } else if let Some(first) = segs.first() {
-                first.seq
-            } else {
-                return false;
-            };
-            let mut state = shared.lock();
-            let base = Seq(state.send_base);
-            if rollback_seq.gt(base) {
-                let kept = (rollback_seq.since(base) as usize).min(state.send.len());
-                state.transmitted = state.transmitted.min(kept);
-            } else {
-                state.transmitted = 0;
+        state = shared.lock();
+        state.direct_writing = None;
+        if let Some(end) = sent_end {
+            // The driver may have released acknowledged bytes meanwhile, moving `send_base`.
+            let sent = (end.since(Seq(state.send_base)) as usize).min(state.send.len());
+            if sent > state.transmitted {
+                timers_idle |= state.transmitted == 0;
+                state.transmitted = sent;
+                state.direct_pending = true;
             }
+        }
+        if failed {
             return false;
         }
 
         total_sent += sent_in_batch;
-        if drained_after_batch {
-            return true;
+        if state.send.len() <= state.transmitted {
+            return !timers_idle;
         }
     }
 
-    let state = shared.lock();
-    total_sent > 0 && state.send.len() <= state.transmitted
+    total_sent > 0 && !timers_idle && state.send.len() <= state.transmitted
 }

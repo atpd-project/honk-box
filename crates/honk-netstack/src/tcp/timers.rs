@@ -92,7 +92,7 @@ impl Tcb {
             }
             return;
         }
-        self.sync_direct_tx(state, now);
+        self.sync_direct_tx(state, None, now);
         if self.pace_at.is_some_and(|at| at <= now) {
             self.pace_at = None;
         }

@@ -14,6 +14,7 @@ use tokio::net::TcpStream;
 use crate::attach::{Handle, PendingAttachment, Socket};
 use crate::buffer::{ByteQueue, ChunkPool, SpareChunks};
 use crate::direct_tx::{DirectTx, try_direct_send};
+use crate::seq::Seq;
 
 const DIRECT_SLICES: usize = 8;
 
@@ -67,6 +68,9 @@ pub(crate) struct SharedState {
     pub send_base: u32,
     /// Set by caller-side direct TX when it advances `transmitted` ahead of `Tcb::snd_nxt`.
     pub direct_pending: bool,
+    /// End of the bytes a caller is writing to the device right now. They count as sent once
+    /// written, or once the peer acknowledges them.
+    pub direct_writing: Option<Seq>,
     pub write_closed: bool,
     /// In-order bytes the application has not read.
     pub recv: ByteQueue,
