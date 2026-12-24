@@ -4,13 +4,14 @@ honk provides a native HTTP API, a Clash-compatible HTTP API and a userspace sta
 
 ## Native API
 
-Enable the opt-in `native-api` Cargo feature with `--features native-api` (or `native-ui`). `--no-default-features --features native-api` works without Clash. Choose the release artifact by the interfaces you need:
+Enable the opt-in `native_api` Cargo feature with `--features native_api` (or `native_ui`). `--no-default-features --features native_api` works without Clash. The release artifacts differ:
 
 | Release | Native API | Embedded UI | Clash API |
 | --- | --- | --- | --- |
-| Full | Yes | Yes (`native-ui`) | Yes |
-| `-native-api` | Yes | No | No |
-| `-clash-api` | No | No | Yes |
+| `honk-box-linux-*` (gateway), `honk-box-android-arm64` | Yes | No | Yes |
+| `honk-box-server-linux-*`, `honk-box-windows-x86_64` | No | No | No |
+
+No release embeds the UI. Build with `native_ui`, or point `ui` at an installed doona directory.
 
 The listener stays disabled until you enable [`experimental.native_api`](./experimental.md#native_api). The configuration format is JSON: source administration edits the `-c` files. With `--store db`, source administration records revisions in a SQLite configuration db instead; see [Configuration db](#configuration-db---store-db).
 
@@ -231,7 +232,7 @@ Raw input stays subject to Hyper's transport handling. This is an accepted bound
 
 With `ui` configured, `/` and `/ui` redirect to `/ui/`. Directory hosting retains extensionless SPA fallback. Missing static assets, fonts, icons, the manifest and the service worker return 404, never HTML.
 
-Build with `--features native-ui`, as the full release does, then set `ui: embedded` to serve the pinned doona distribution without filesystem extraction or network access. `ui: embedded-lite` selects the lighter doona lite edition, which is in preview and also requires `native-ui`. Both editions connect to the native API on the page origin.
+Build with `--features native_ui`, then set `ui: embedded` to serve the pinned doona distribution without filesystem extraction or network access. `ui: embedded-lite` selects the lighter doona lite edition, which is in preview and also requires `native_ui`. Both editions connect to the native API on the page origin.
 
 The hash router uses `/ui/#/...`. Other safe embedded navigation paths redirect to `/ui/` so relative assets and the service worker resolve correctly. The embedded UI is stored precompressed and served as brotli or gzip when the browser accepts it.
 
@@ -1399,7 +1400,7 @@ A success restores the schedule.
 
 ### Embedded doona provenance
 
-Default-off `native-ui` implies `native-api`. The build embeds both editions:
+Default-off `native_ui` implies `native_api`. The build embeds both editions:
 
 | Edition | Absolute asset directory |
 | --- | --- |
@@ -1424,9 +1425,9 @@ From the repository root, run `export HONK_DOONA_DIR=$(ci/fetch-doona.sh)`. The 
 
 `just lint` and `just test-ci` run the script when the variable is unset.
 
-Full release builds include the embedded UI. The lean `-clash-api` and `-native-api` artifacts do not. The binary embeds each edition's own notices, and every full release tarball carries them under `doona/` and `doona-lite/`, respectively.
+Published releases do not include the embedded UI. A `native_ui` binary embeds each edition's own notices.
 
-The release workflow attaches `doona-source-0.1.0-rc.7.tar.gz` to the tag release and to the rolling Debug release. `ci/fetch-doona.sh --source` checks that the tag still points at the pinned commit and generates it with `git archive --format=tar --prefix=doona/ v0.1.0-rc.7 | gzip -n` (GNU gzip). Redistributors of a `native-ui` binary must preserve the notices and provide corresponding source through a method permitted by GPL-3.0 section 6.
+To obtain the corresponding source, `ci/fetch-doona.sh --source` checks that the tag still points at the pinned commit and generates `doona-source-0.1.0-rc.7.tar.gz` with `git archive --format=tar --prefix=doona/ v0.1.0-rc.7 | gzip -n` (GNU gzip). Redistributors of a `native_ui` binary must preserve the notices and provide corresponding source through a method permitted by GPL-3.0 section 6.
 
 To reproduce the assets, extract the source archive into its own directory, use Node matching `^22.13.0 || ^24.0.0 || >=26.0.0` and `pnpm@11.15.1`. From the extracted source directory:
 
@@ -1540,7 +1541,7 @@ These exceptions can extend total shutdown beyond nominal per-stage or HTTP grac
 
 ## Enablement and authentication
 
-The API server starts only when `experimental.clash_api.external_controller` is non-empty and the binary includes the default-on `clash-api` feature. The controller requires a numeric socket address such as `127.0.0.1:9090` or `[::1]:9090`, not a DNS hostname. A leading `:port` binds `0.0.0.0:port`.
+The API server starts only when `experimental.clash_api.external_controller` is non-empty and the binary includes the `clash_api` feature. The controller requires a numeric socket address such as `127.0.0.1:9090` or `[::1]:9090`, not a DNS hostname. A leading `:port` binds `0.0.0.0:port`.
 
 An invalid address is logged and does not stop the engine.
 

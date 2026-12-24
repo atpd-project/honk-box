@@ -127,7 +127,7 @@ Routed requests share route decisions and tunnels with geodata and external UI d
 | Change of scheme, host or port | Drop `Authorization`, `Cookie`, `Cookie2`, `WWW-Authenticate`, `Proxy-Authorization` and a configured `Host`. |
 | Referer | Set to the previous URL without userinfo or fragment. |
 
-Builds without `native-api` fetch subscriptions over the same route.
+Builds without `native_api` fetch subscriptions over the same route.
 
 A subscription can route through nodes it provides itself, for example when the rules send its URL to a group made only of its own nodes. On a fresh install those nodes do not exist yet. honk never falls back to direct. When the chosen route has no usable node, the fetch fails with an error that names the subscription and the outbound. The error says the route cannot carry the download yet, and suggests `"download_detour": "direct"` for that subscription. The provider status in the native API reports `last_error.code` as `route_unavailable`. Nodes restored from the stored body stay in service throughout.
 

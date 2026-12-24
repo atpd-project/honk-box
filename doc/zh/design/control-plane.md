@@ -381,11 +381,11 @@ UI 和 geodata 的生效设置里，包含从 `assets.route` 继承来的值。�
 
 ## 原生观测 API
 
-`native-api` 是独立且需要显式编译的 feature，用 `--features native-api` 或 `native-ui` 构建；full 和 `-native-api` 的发布产物也包含它。它提供一个默认关闭的 listener，启用后在控制面 admission 之前绑定。可选的 phase watch 只在 admission 开放后才报 running，在关闭 fence 之前报 draining；现有的 health handle 可以把 running 细化为 degraded。读取 generation 和 health 期间会保留 config 发布屏障，但不改变发布锁序。HTTP 可用并不代表数据面健康。
+`native_api` 是独立且需要显式编译的 feature，用 `--features native_api` 或 `native_ui` 构建；Linux 网关和 Android 发布产物也包含它。它提供一个默认关闭的 listener，启用后在控制面 admission 之前绑定。可选的 phase watch 只在 admission 开放后才报 running，在关闭 fence 之前报 draining；现有的 health handle 可以把 running 细化为 degraded。读取 generation 和 health 期间会保留 config 发布屏障，但不改变发布锁序。HTTP 可用并不代表数据面健康。
 
 `native_api/server.rs` 完整持有 listener、64 连接的 JoinSet、唯一的一秒 sampler 和 native tracker consumer，直到关闭时 join。header 预算五秒。30 秒读空闲期限只在这条连接没有进行中的请求时生效；请求从 body 结束算到响应完成都算进行中。停滞的写入另有独立的 30 秒期限；健康 SSE 和慢 handler 可以超过 30 秒。accept 出错时记日志后重试，EMFILE、ENFILE、ENOBUFS、ENOMEM 退避 100 ms；连接任务失败只记日志，不终止 server。HTTP 关闭共享五秒 grace，然后等已通过 admission 的真实阻塞凭据任务结束。
 
-`crate::observe` 拥有进程身份和引擎侧的有界存储，独立于客户端；`observe.rs` 里的 `Observation`、flows、rules、catalog 身份和 `DnsRecorder` 都属于它。`native_api` 只负责 HTTP 投影。没有启用 `native-api` 时，观测 hook 会编译成零开销的 inert 替身。TCP/UDP/DNS 的 producer 在真实执行点捕获不可变的来源证据，已接受的发布在既有屏障下发出 generation 事件。逐流完整性描述的是已捕获的执行进度，与生命周期和总体覆盖无关；native-only 的 final handoff 不会重复生成旧的选路证据，也不声称完整的内核透明观测。日志直接捕获审查过的结构化安全字段，不转发 Clash 的格式化输出；`/events` 和 `/logs` 的续传都是 ready → replay → live。
+`crate::observe` 拥有进程身份和引擎侧的有界存储，独立于客户端；`observe.rs` 里的 `Observation`、flows、rules、catalog 身份和 `DnsRecorder` 都属于它。`native_api` 只负责 HTTP 投影。没有启用 `native_api` 时，观测 hook 会编译成零开销的 inert 替身。TCP/UDP/DNS 的 producer 在真实执行点捕获不可变的来源证据，已接受的发布在既有屏障下发出 generation 事件。逐流完整性描述的是已捕获的执行进度，与生命周期和总体覆盖无关；native-only 的 final handoff 不会重复生成旧的选路证据，也不声称完整的内核透明观测。日志直接捕获审查过的结构化安全字段，不转发 Clash 的格式化输出；`/events` 和 `/logs` 的续传都是 ready → replay → live。
 
 `native_api/handlers.rs` 为每个资源只注册一份方法分派；共用安全边界仍先于方法和资源校验执行。`observe/flows/record.rs` 持有类型化摘要、输入及证据步骤，留存预算计入实际持有的堆容量、snapshot 与有界内核字典预留，JSON 只在 wire 边界投影。核心生命周期与模式命令返回类型化结果，而不是 HTTP 错误或 JSON。
 

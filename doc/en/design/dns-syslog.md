@@ -1,14 +1,14 @@
 # Client DNS audit over TCP syslog
 
-The optional `dns-syslog` feature sends one audit event per accepted client DNS
+The optional `dns_syslog` feature sends one audit event per accepted client DNS
 query to a TCP syslog receiver. Build honk with your usual eBPF and API
 features:
 
 ```sh
-cargo build --release -p honk-box --features dns-syslog
+cargo build --release -p honk-box --features dns_syslog
 ```
 
-The feature is off by default and is not implied by `native-api` or `native-ui`.
+The feature is off by default and is not implied by `native_api` or `native_ui`.
 A build without the feature rejects a configuration that enables DNS audit at
 startup. In that build the audit hooks are zero-sized and create no queue or
 sender. Release capability sets are unchanged, so build with this feature
@@ -55,7 +55,7 @@ separate requests. Cancellation before a response exists yields
 counted and omitted. Start time is the audit hook time, not kernel packet
 arrival time.
 
-Audit does not depend on `native-api`, UI attachment, `record_dns_log` and its
+Audit does not depend on `native_api`, UI attachment, `record_dns_log` and its
 512-entry history, or the log level. Diagnostic calls, background refresh and
 engine-generated resolution are excluded. Port-53 traffic that a raw
 direct/group TCP/UDP relay carries instead of the DNS controller is outside
@@ -226,5 +226,5 @@ Remove `syslog_dns_template` and `syslog_dns_json`. honk rejects both keys by
 presence, in dae and in structured configuration alike, even with an empty
 string, false or null. To keep the previous fixed CEE output, set
 `syslog_cee_enabled: true` explicitly; otherwise the default body is ordinary
-JSON. Enable audit only after you build the binary with the `dns-syslog`
+JSON. Enable audit only after you build the binary with the `dns_syslog`
 feature.

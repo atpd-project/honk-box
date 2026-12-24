@@ -127,7 +127,7 @@
 | 协议、主机或端口变化 | 协议、主机或端口一变，honk 就去掉 `Authorization`、`Cookie`、`Cookie2`、`WWW-Authenticate`、`Proxy-Authorization` 和配置的 `Host`。 |
 | Referer | Referer 设为上一跳 URL，并去掉 userinfo 和 fragment。 |
 
-未启用 `native-api` 的构建使用相同的订阅拉取路由规则。
+未启用 `native_api` 的构建使用相同的订阅拉取路由规则。
 
 订阅可能经由它自己提供的节点拉取，比如规则把订阅 URL 发往一个只含该订阅节点的组。全新安装时这些节点还不存在。honk 不会退回直连：所选路由没有可用节点时，拉取失败，错误信息给出订阅名和出站，说明这条路由暂时承载不了这次下载，并建议为该订阅设置 "download_detour": "direct"。原生 API 的 provider 状态里 `last_error.code` 是 `route_unavailable`。这期间，从已存正文恢复的节点照常生效。
 

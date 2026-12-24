@@ -1,12 +1,12 @@
 # 客户端 DNS TCP syslog 审计
 
-`dns-syslog` 是可选的 feature，可以和原有的 eBPF/API 编译选项组合，构建时显式打开：
+`dns_syslog` 是可选的 feature，可以和原有的 eBPF/API 编译选项组合，构建时显式打开：
 
 ```sh
-cargo build --release -p honk-box --features dns-syslog
+cargo build --release -p honk-box --features dns_syslog
 ```
 
-这个 feature 默认关闭，`native-api` 和 `native-ui` 都不会自动带上它。如果二进制
+这个 feature 默认关闭，`native_api` 和 `native_ui` 都不会自动带上它。如果二进制
 没编入这个 feature，又开启了 DNS 审计，启动会报错；审计入口是空实现，不创建队列，
 也不创建发送任务。发布构建的 feature 列表保持不变，要用 DNS 审计，得换成显式启用
 了该 feature 的构建。
@@ -44,7 +44,7 @@ DNS 控制器和独立 `dns.bind` 的 UDP/TCP 入口，会捕获实际客户端�
 记为 `result: "cancelled"`、`rcode: null`。无法投影的查询计数后跳过。开始时间是
 审计入口开始处理的时间，不是内核收包时间。
 
-审计和 `native-api`、UI、`record_dns_log`、512 条历史记录、日志级别都无关。诊断
+审计和 `native_api`、UI、`record_dns_log`、512 条历史记录、日志级别都无关。诊断
 调用、后台刷新和引擎内部解析不记录。只有原样 direct/group TCP/UDP 中继、没有经过
 DNS 控制器的 53 端口流量不在覆盖范围内，原有路由策略也不变。
 
@@ -177,4 +177,4 @@ syslog](https://docs.victoriametrics.com/victorialogs/data-ingestion/syslog/#cee
 `syslog_dns_template` 和 `syslog_dns_json` 已经删除。dae 配置和结构化配置只要出
 现旧 key 就拒绝，空字符串、false 和 null 也不能保留。如果要保持上一版固定 CEE 输
 出，显式设置 `syslog_cee_enabled: true`；否则默认发送普通 JSON。开启审计之前，还
-要确认二进制已经编入 `dns-syslog` feature。
+要确认二进制已经编入 `dns_syslog` feature。

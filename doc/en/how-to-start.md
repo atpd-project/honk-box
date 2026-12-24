@@ -71,7 +71,7 @@ Startup always loads raw BTF. The eBPF loader needs raw BTF for its target and f
 2. `/sys/kernel/btf/vmlinux` when no override is set.
 3. `/usr/lib/debug/boot/vmlinux` when the preceding default path is unreadable. OpenWrt's `vmlinux-btf` package installs this file.
 
-Only the optional `native-api` UDP receive-trace fallback attaches fentry/fexit programs. That fallback runs when UDP receive-priority ancillary metadata is unavailable. It needs the in-kernel BTF and ftrace; `HONK_VMLINUX_BTF` does not substitute. Without them it degrades:
+Only the optional `native_api` UDP receive-trace fallback attaches fentry/fexit programs. That fallback runs when UDP receive-priority ancillary metadata is unavailable. It needs the in-kernel BTF and ftrace; `HONK_VMLINUX_BTF` does not substitute. Without them it degrades:
 
 ```text
 CONFIG_DEBUG_INFO_BTF=y
@@ -215,7 +215,7 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 
 readelf -S crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
   | grep -q '\.BTF'
-cargo build --release -p honk-box --features core,ebpf,native-api,clash-api,rprx,jemalloc,server
+cargo build --release -p honk-box --features core,ebpf,native_api,clash_api,rprx,jemalloc,server
 sudo install -m 0755 target/release/honk-box /usr/local/bin/honk-box
 ```
 
@@ -373,7 +373,7 @@ On OpenWrt, enable masquerading on the LAN zone instead. Neither iptables rule p
 
 Add one of the following blocks to the configuration, then restart honk. These examples listen only on the local machine. See the [experimental reference](reference/experimental.md) for all other fields and reverse-proxy requirements.
 
-**doona (native API).** The example below requires a `native-ui` build, which embeds the UI. A build with `native-api` can instead serve a separately installed doona directory: set `ui` to that directory's path.
+**doona (native API).** The example below requires a `native_ui` build, which embeds the UI. A build with `native_api` can instead serve a separately installed doona directory: set `ui` to that directory's path.
 
 ```json
 {
@@ -412,7 +412,7 @@ Open `http://127.0.0.1:9080/ui/` after startup.
 }
 ```
 
-**Clash API for Clash dashboards.** Use a build with `clash-api` enabled, such as the Linux release build. Replace the secret with a long random string:
+**Clash API for Clash dashboards.** Use a build with `clash_api` enabled, such as the Linux release build. Replace the secret with a long random string:
 
 ```json
 {
@@ -546,7 +546,8 @@ The container runs privileged in the host's network and PID namespaces. It needs
 Prepare `/etc/honk/config.json` and `/var/lib/honk` as in [Minimal configuration](#minimal-configuration), then start the repository's `docker-compose.yml` with the release version in `.env`:
 
 ```shell
-curl -fLO https://raw.githubusercontent.com/atpd-project/honk-box/main/docker-compose.yml
+git clone https://github.com/atpd-project/honk-box
+cd honk-box
 echo 'HONK_VERSION=<version>' > .env   # for example 0.1.0-beta.4
 sudo touch /run/honk-core.lock
 sudo docker compose up -d
@@ -583,11 +584,9 @@ services:
 To upgrade, change `HONK_VERSION` in `.env` and recreate the container:
 
 ```shell
-sudo docker compose pull
-sudo docker compose up -d
+git pull
+sudo docker compose up -d --build
 ```
-
-In a repository checkout, `sudo docker compose build` builds the same image from the published release instead of pulling it.
 
 ## Service logs
 

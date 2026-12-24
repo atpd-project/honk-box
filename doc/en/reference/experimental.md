@@ -70,7 +70,7 @@ Cross-platform runtime tuning lives under `experimental.runtime` (`ExperimentalR
 
 ## `native_api`
 
-The `native_api` section requires the opt-in `native-api` Cargo feature. Build with `--features native-api` or `--features native-ui`, or use a full release or a release whose name contains `-native-api`. It does not require `clash-api`. The listener is off by default, and enabling it in a build without the feature fails startup.
+The `native_api` section requires the opt-in `native_api` Cargo feature. Build with `--features native_api` or `--features native_ui`, or use the Linux gateway or Android release. It does not require `clash_api`. The listener is off by default, and enabling it in a build without the feature fails startup.
 
 A sing-box style `services` entry also enables this listener: `{ "type": "api", "listen": "127.0.0.1", "listen_port": 9080 }`. That entry accepts both the split `listen` + `listen_port` form and the combined `listen: "127.0.0.1:9080"` form; `experimental.native_api` itself takes only the combined form. When both are present and `experimental.native_api.enabled` is true, the `experimental` section wins and the `services` entry is ignored with a warning.
 
@@ -179,7 +179,7 @@ Additional explicit HTTP Host authorities accepted, without URL schemes, paths, 
 
 ### `native_api.ui`
 
-`""` disables hosting. Otherwise the value is a trusted local directory with a readable `index.html`, or `embedded` / `embedded-lite` with the default-off `native-ui` feature. `embedded-lite` is the lighter doona lite edition (preview). honk performs no download, extraction or frontend build at startup.
+`""` disables hosting. Otherwise the value is a trusted local directory with a readable `index.html`, or `embedded` / `embedded-lite` with the default-off `native_ui` feature. `embedded-lite` is the lighter doona lite edition (preview). honk performs no download, extraction or frontend build at startup.
 
 ```json
 {
@@ -228,7 +228,7 @@ A relative `ui` path follows the existing dependency search: an existing path un
 
 ### Embedded UI
 
-To serve the UI from a single binary, use a full release build. Alternatively, build with `HONK_DOONA_DIR=$(ci/fetch-doona.sh) cargo build -p honk-box --features native-ui`, then set `"ui": "embedded"` or `"ui": "embedded-lite"`. The `native-ui` feature includes `native-api` without requiring Clash. Enabled embedded hosting fails startup in a build without it. The assets receive no injected credentials; sign-in and administrator setup are described in the [doona manual](https://daeuniverse.org/doona/). The [API reference](./api.md#embedded-doona-provenance) documents asset and source identities, corresponding-source distribution, and the management contract.
+To serve the UI from a single binary, build with `HONK_DOONA_DIR=$(ci/fetch-doona.sh) cargo build -p honk-box --features native_ui`, then set `"ui": "embedded"` or `"ui": "embedded-lite"`. The `native_ui` feature includes `native_api` without requiring Clash. Enabled embedded hosting fails startup in a build without it. The assets receive no injected credentials; sign-in and administrator setup are described in the [doona manual](https://daeuniverse.org/doona/). The [API reference](./api.md#embedded-doona-provenance) documents asset and source identities, corresponding-source distribution, and the management contract.
 
 ### Geodata sources
 
@@ -269,7 +269,7 @@ Probe targets come only from accepted configuration. Resolution, IPv4-mapped IPv
 
 ## `clash_api`
 
-The `clash_api` section requires the default-on `clash-api` Cargo feature. A build without it ignores `external_controller`.
+The `clash_api` section requires the `clash_api` Cargo feature, which the Linux gateway and Android releases include. A build without it ignores `external_controller`.
 
 `--store db` does not run the Clash API. A non-empty `external_controller` refuses startup in that mode; see [Configuration db](./api.md#configuration-db---store-db).
 
@@ -441,7 +441,7 @@ With `store_dns: true`, each answer is one `dns_answer` row holding an `HDNS` ve
 
 On the first start with a state db and `enabled` not `false`, honk imports the legacy `cache.db` that `path` names. An absolute path is used as written. A relative path prefers an existing path below `experimental.runtime.data_dir`, then below `/var/share/honk`, then relative to the original config directory.
 
-Only keys under this instance's `cache_id` prefix are read. honk copies per-network Selector choices of Selector groups in the configuration, and delay samples newer than 24 hours of configured nodes. It copies the Clash mode and the Clash GLOBAL selection only when `enabled: true`, the native API is disabled and `external_controller` is set in a `clash-api` build. Rows already in the state db win. Name-only Selector choices from older releases, DNS answers and FakeIP rows are not imported, so persisted DNS answers are refetched.
+Only keys under this instance's `cache_id` prefix are read. honk copies per-network Selector choices of Selector groups in the configuration, and delay samples newer than 24 hours of configured nodes. It copies the Clash mode and the Clash GLOBAL selection only when `enabled: true`, the native API is disabled and `external_controller` is set in a `clash_api` build. Rows already in the state db win. Name-only Selector choices from older releases, DNS answers and FakeIP rows are not imported, so persisted DNS answers are refetched.
 
 The import is recorded in the state db per file and `cache_id`, and it never repeats, even if an older binary recreates the file. Another `cache_id` can still import its own keys from a kept file.
 

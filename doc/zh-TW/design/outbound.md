@@ -35,6 +35,7 @@
 | VMess | `proxy/vmess/uot.rs` 準備 UoT 串流，`proxy/vmess/relay.rs` 轉送加密記錄。VMess 與 Trojan 共用 `transport::prepare_transport` 建立底層連線。 |
 | QUIC | `quic/{path_health,flow_control,metrics,endpoint,client,stream,boring}.rs` |
 | AnyTLS | `proxy/anytls/{padding,writer,overflow}.rs` |
+| Snell | `proxy/snell/{mod,aead,cipher,handler,obfs,pool,protocol,udp,v3,v4,v6,v6_shape}.rs` |
 | HTTP / Naive / ShadowTLS | `proxy/http.rs`, `proxy/naive/`, `proxy/shadow_tls/` |
 | Tailscale / WireGuard | `proxy/tailscale.rs`, `proxy/wireguard.rs`（基於 `honk-tailscale`） |
 | Score 與健康 | `group/score/{evidence,ranking,feedback}.rs`；`alive/{health,urltest}.rs` |
@@ -112,6 +113,7 @@ native socket 包在 `PacketTransport` 後面；tunnel 協定在自己的真實 
 | --- | --- | --- | --- | --- | --- |
 | Shadowsocks（含 2022） | 是 | 否 | 是 | `None` | `ss` |
 | Trojan | `network` 預設或包含 `udp` 時 | 僅 `tcp`/空 transport | XHTTP 之外 | `None` | `trojan` |
+| Snell | `network` 預設或包含 `udp` 時 | 否 | 未啟用 reuse 時 | `Snell` | 無 |
 | VMess | `udp_over_tcp` 為 `true` 且 `network` 允許 UDP 時 | 否 | XHTTP 之外 | `None` | `vmess` |
 | VLESS | `network` 允許 UDP 時 | 否 | direct TCP path 且非 XHTTP | `Vless` | `vless` |
 | SOCKS5 | 是 | 是 | 是 | `None` | `socks5`、`socks4`、`socks4a` |
@@ -158,6 +160,7 @@ capability 拒絕，呼叫方可以繼續回退到設定中的冷候選。顯式
 | `socks5` | SOCKS CONNECT | RFC 1928 UDP association。每個用戶端來源有一條控制流和一個連線到中繼的 socket，供其所有目的地共用。每個 header 寫入自己的目的地，每個應答返回真實線路來源（IPv4-mapped IPv6 規範化為 IPv4）。網域來源僅在等於撥號網域且埠一致時才投影為捕獲的目標，其他名字不經 DNS 直接丟棄。傳送時只寫入撥號網域，其他名字以數值目標發出。被截斷、RSV 非零、分片（`FRAG != 0`）或網域不是 UTF-8 的中繼 datagram 只丟棄該包並記 DEBUG；未知 ATYP 或控制流 EOF 結束 association。協商和認證、ASSOCIATE 請求和應答（含中繼網域解析）各有五秒逾時。 |
 | `ss` / Shadowsocks 2022 | Shadowsocks stream | Shadowsocks packet framing；每個用戶端來源一個已連線的伺服器 socket 與加密狀態，可發往任意目的地（見下文） |
 | `trojan` | 共享 transport 上的 Trojan stream | `network` 允許 UDP 時使用 Trojan UDP framing；每個用戶端來源一條 associate 流，每個 frame 自帶對端位址 |
+| `snell` | Snell stream（可選 simple-obfs，v4+ 支援 TCP 連線重複使用） | `network` 允許 UDP 時在 TCP 流上使用 Snell UDP framing；每個用戶端來源一條 stream，每個 frame 自帶對端位址 |
 | `vmess` | VMess stream | 啟用時以 `CMD_TCP` 連至 `sp.v2.udp-over-tcp.arpa:0`，承載非連線模式的 UoT v2 |
 | `vless` | 由獨立 multiplex policy 選擇 direct、H2 或 Mux.Cool | `network` 允許 UDP 時可用；encoding 與可選 UDP multiplex 決定路徑 |
 | `hysteria2` | QUIC stream | Hysteria2 QUIC datagram |
@@ -344,6 +347,8 @@ VMess 在關閉 duplex 半邊前記錄 relay 返回的錯誤，使回應標頭�
 VMess TCP 串流與 UoT 關聯在每個方向最多可用 65,536 個 AES-GCM 記錄 nonce。用完後，下一筆需要 nonce 的記錄會傳回 `BrokenPipe`。若要繼續傳輸，須建立新工作階段並使用新金鑰。
 
 #### XHTTP carrier 與邏輯流所有權
+
+`proxy/transport/xhttp.rs` 把 XHTTP carrier 轉接到既有的串流契約。預設用 H2/H2C；明確選擇或 ALPN 協商後用 HTTP/1.1；`alpn: ["h3"]` 且 TLS 不是 REALITY 時，經 `h3`/`h3-quinn` 使用 HTTP/3。它遵守 `xmux` 的池上限與請求上限、`hKeepAlivePeriod` ping 和 `xPaddingObfsMode` 的標頭位置。`proxy/mux/` 提供 Shadowsocks、Trojan（支援內層 `ss-opts` AEAD）和 VMess 共用的 `h2mux`/`smux`/`yamux` session 池（`MuxRuntime`）。Shadowsocks 與 SOCKS5 也共用 `StreamUotTransport` 來承載 SagerNet UoT v2。REALITY 在交握後驗證 ML-DSA-65 X.509 擴充簽章（`pqv`）和 `cipher_suites`。
 
 `proxy/transport/xhttp.rs` 把原始 H2 body 適配成已有的 stream 契約，並持有節點級 `SessionPool`。它不是新的代理協定，也不是 loopback relay。開啟下載後會多一個 peer：它有自己的 pool 和撥號節點，只承載 GET。呼叫方傳入的 socket 始終屬於上傳 peer。winner commit 在同一次 lifecycle 鎖內同時持有兩個 pool 鎖，先校驗兩側的 private carrier，再發布；任何一側的 carrier 已經斷開，兩側都不會發布。每個 pool 最多保留兩條可複用實體 carrier。draining carrier 可以在既有的行程 FD/VLESS-carrier gate 下與 replacement 短暫重疊。實體 driver 擁有 socket、觀測和 carrier permit；HTTP 請求和邏輯代理流使用獨立的 reservation。對端公布的並行 stream 上限保持權威，包括零、一和後續的縮小。
 

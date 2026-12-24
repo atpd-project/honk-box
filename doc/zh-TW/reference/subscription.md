@@ -127,7 +127,7 @@
 | 協定、主機或埠變化 | 協定、主機或埠一變，honk 就去掉 `Authorization`、`Cookie`、`Cookie2`、`WWW-Authenticate`、`Proxy-Authorization` 和設定的 `Host`。 |
 | Referer | Referer 設為上一跳 URL，並去掉 userinfo 和 fragment。 |
 
-未啟用 `native-api` 的建置使用相同的訂閱抓取路由規則。
+未啟用 `native_api` 的建置使用相同的訂閱抓取路由規則。
 
 訂閱可能經由它自己提供的節點抓取，例如規則把訂閱 URL 發往一個只含該訂閱節點的群組。全新安裝時這些節點還不存在。honk 不會退回直連：所選路由沒有可用節點時，抓取失敗，錯誤訊息給出訂閱名和出站，說明這條路由暫時承載不了這次下載，並建議為該訂閱設定 "download_detour": "direct"。原生 API 的 provider 狀態裡 `last_error.code` 是 `route_unavailable`。這期間，從已存正文恢復的節點照常生效。
 
@@ -240,6 +240,7 @@ vless://00000000-0000-4000-8000-000000000000@example.com:443?security=tls#edge
 | TUIC | UUID 與密碼、壅塞控制、ALPN、接收視窗、MTU 與路徑 MTU 探索。 |
 | AnyTLS | `idle-session-check-interval`、`idle-session-timeout`、`min-idle-session`。 |
 | VMess | `udp-over-tcp` 與 `udp_over_tcp` 都接受布林值或物件。`true` 或 `{enabled: true, version: 2}` 會啟用 UoT v2，版本可省略或設為 `0`、`2`。啟用其他封包編碼、逐包位址封裝或多工會使條目遭拒。 |
+| Snell | `psk`、整數 `version`（3–6，預設 4）、v6 `mode`、`reuse`（對映為 `snell_reuse`）、`obfs-opts` 的 `mode` http/tls 與 `host`（對映為 `snell_obfs`/`snell_obfs_host`；v6 上拒絕）；`udp` 對映為封包轉送能力（true -> tcp,udp，false -> tcp）。 |
 
 Hysteria2 和 TUIC 接受 `disable-mtu-discovery`、`disable_mtu_discovery`、`disable-path-mtu-discovery`、`disable_path_mtu_discovery` 和 `disablePathMTUDiscovery`。設為 `true` 即可停用路徑 MTU 探索。Clash 會忽略 `null`，其餘已設定的別名須使用相同的布林值。其他協定若帶有生效的值，該項目會以 `unsupported-subscription-entry` 遭拒。`false`、`null`、`0` 和 `""` 等未生效的值會被忽略。
 

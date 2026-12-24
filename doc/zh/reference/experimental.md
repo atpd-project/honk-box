@@ -70,7 +70,7 @@
 
 ## `native_api`
 
-原生 API 需要显式启用的 `native-api` Cargo feature。用 `--features native-api` 或 `--features native-ui` 构建，或直接用 full 发布版本、名字里带 `-native-api` 的发布版本。它不依赖 `clash-api`。listener 默认关闭；没编译该 feature 却在配置里启用时，启动会报错。
+原生 API 需要显式启用的 `native_api` Cargo feature。用 `--features native_api` 或 `--features native_ui` 构建，或直接用 Linux 网关、Android 发布版本。它不依赖 `clash_api`。listener 默认关闭；没编译该 feature 却在配置里启用时，启动会报错。
 
 sing-box 风格的 `services` 条目也可以启用这个监听器：`{ "type": "api", "listen": "127.0.0.1", "listen_port": 9080 }`。该条目同时接受 `listen` + `listen_port` 分离写法和 `listen: "127.0.0.1:9080"` 合并写法；`experimental.native_api` 本身只接受合并写法。两者同时存在且 `experimental.native_api.enabled` 为 true 时，以 `experimental` 段为准，`services` 条目会被忽略并发出警告。
 
@@ -179,7 +179,7 @@ token 至少 16 字节，并且不可预测。token 模式下，已启用的 lis
 
 ### `native_api.ui`
 
-`""` 关闭托管。其他值可以是本地目录，要求目录可信并含可读的 `index.html`；也可以是启用默认关闭的 `native-ui` feature 后的 `embedded` 或 `embedded-lite`。`embedded-lite` 是更轻量的 doona lite 预览版。启动阶段不下载、不解压，也不构建前端。
+`""` 关闭托管。其他值可以是本地目录，要求目录可信并含可读的 `index.html`；也可以是启用默认关闭的 `native_ui` feature 后的 `embedded` 或 `embedded-lite`。`embedded-lite` 是更轻量的 doona lite 预览版。启动阶段不下载、不解压，也不构建前端。
 
 ```json
 {
@@ -228,7 +228,7 @@ Host 和 Origin 的检查独立于认证：
 
 ### 内嵌 UI
 
-单文件部署可以用 full 发布产物，也可以执行 `HONK_DOONA_DIR=$(ci/fetch-doona.sh) cargo build -p honk-box --features native-ui` 自行构建，然后把 `ui` 设为 `"embedded"` 或 `"embedded-lite"`。`native-ui` 隐含 `native-api`，不需要 Clash。构建里没有 `native-ui` 却启用内嵌托管，启动会失败。静态资源里不注入凭据；登录和管理员设置见 [doona 手册](https://daeuniverse.org/doona/)。产物与源码的身份、对应源码的分发方式和管理契约见 [API 参考](./api.md#内嵌-doona-来源)。
+单文件部署可以执行 `HONK_DOONA_DIR=$(ci/fetch-doona.sh) cargo build -p honk-box --features native_ui` 自行构建，然后把 `ui` 设为 `"embedded"` 或 `"embedded-lite"`。`native_ui` 隐含 `native_api`，不需要 Clash。构建里没有 `native_ui` 却启用内嵌托管，启动会失败。静态资源里不注入凭据；登录和管理员设置见 [doona 手册](https://daeuniverse.org/doona/)。产物与源码的身份、对应源码的分发方式和管理契约见 [API 参考](./api.md#内嵌-doona-来源)。
 
 ### Geodata 来源
 
@@ -269,7 +269,7 @@ Geodata 的下载 URL 和出口由 [`assets.geodata`](./assets.md) 配置。加�
 
 ## `clash_api`
 
-`clash_api` 需要默认启用的 `clash-api` Cargo feature。没编译该 feature 时，`external_controller` 会被忽略。
+`clash_api` 需要 `clash_api` Cargo feature（Linux 网关与 Android 发布版本已包含）。没编译该 feature 时，`external_controller` 会被忽略。
 
 `--store db` 模式不运行 Clash API。该模式下 `external_controller` 非空会导致启动被拒，详见[配置数据库](./api.md#配置数据库--store-db)。
 
@@ -441,7 +441,7 @@ API 认证 token；空值关闭认证。短于 8 字节的值不会在原生 API
 
 有状态数据库，且 `enabled` 不是 `false` 时，首次启动会导入 `path` 指向的旧 `cache.db`。绝对路径按原样使用；相对路径依次在 `experimental.runtime.data_dir` 下、`/var/share/honk` 下，以及原配置目录的相对位置找已存在的文件。
 
-honk 只读本实例 `cache_id` 前缀下的 key，复制配置里 Selector 组在各网络上的选择，以及已配置节点 24 小时内的延迟样本。Clash 模式和 Clash GLOBAL 选择只在同时满足三个条件时复制：`enabled: true`、原生 API 未启用、`clash-api` 构建里设置了 `external_controller`。状态数据库里已有的行优先。旧版本按名称保存的 Selector 选择、DNS 应答和 FakeIP 记录不导入，所以已持久化的 DNS 应答需要重新查询。
+honk 只读本实例 `cache_id` 前缀下的 key，复制配置里 Selector 组在各网络上的选择，以及已配置节点 24 小时内的延迟样本。Clash 模式和 Clash GLOBAL 选择只在同时满足三个条件时复制：`enabled: true`、原生 API 未启用、`clash_api` 构建里设置了 `external_controller`。状态数据库里已有的行优先。旧版本按名称保存的 Selector 选择、DNS 应答和 FakeIP 记录不导入，所以已持久化的 DNS 应答需要重新查询。
 
 honk 按文件和 `cache_id` 在状态数据库里记录导入进度；旧版本即使重新建了该文件，也不会再导入一次。其他 `cache_id` 仍能从保留下来的文件里导入各自的 key。如果 `cache.db` 是符号链接、不是 honk 用户所有的普通文件、能被其他用户写入，或者无法当作 `cache.db` 读取，honk 会保留该文件并记一条 warning，下次启动再试。
 

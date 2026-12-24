@@ -51,7 +51,7 @@
 | `output` | `""` | 追加写入的日志文件路径。相对路径解析在 `experimental.runtime.data_dir` 下。 |
 | `timestamp` | `true` | 在日志行中包含时间戳。 |
 | `syslog_addr` | `""` | TCP syslog 目标地址（`ip:port`）。启用 `syslog_dns_enabled` 时必填。 |
-| `syslog_dns_enabled` | `false` | 通过 RFC 5424 syslog 启用客户端 DNS 审计（需要 `dns-syslog` feature；见 [DNS 审计](../design/dns-syslog.md)）。 |
+| `syslog_dns_enabled` | `false` | 通过 RFC 5424 syslog 启用客户端 DNS 审计（需要 `dns_syslog` feature；见 [DNS 审计](../design/dns-syslog.md)）。 |
 | `syslog_cee_enabled` | `false` | 在 syslog JSON 正文前加 `@cee: `。 |
 | `syslog_hostname` | `""` | RFC 5424 发送方主机名（为空时启动时读取一次系统主机名）。 |
 | `syslog_app_name` | `"honk"` | RFC 5424 APP-NAME（`1–48` 个不含空格的可打印 ASCII 字节）。 |

@@ -381,11 +381,11 @@ UI 和 geodata 的生效設定裡，包含從 `assets.route` 繼承來的值。�
 
 ## 原生觀測 API
 
-`native-api` 是獨立且需要顯式編譯的 feature，用 `--features native-api` 或 `native-ui` 建構；full 和 `-native-api` 的發布產物也包含它。它提供一個預設關閉的 listener，啟用後在控制面 admission 之前繫結。可選的 phase watch 只在 admission 開放後才報 running，在關閉 fence 之前報 draining；現有的 health handle 可以把 running 細化為 degraded。讀取 generation 和 health 期間會保留 config 發布屏障，但不改變發布鎖序。HTTP 可用並不代表資料面健康。
+`native_api` 是獨立且需要顯式編譯的 feature，用 `--features native_api` 或 `native_ui` 建構；Linux 閘道器和 Android 發行產物也包含它。它提供一個預設關閉的 listener，啟用後在控制面 admission 之前繫結。可選的 phase watch 只在 admission 開放後才報 running，在關閉 fence 之前報 draining；現有的 health handle 可以把 running 細化為 degraded。讀取 generation 和 health 期間會保留 config 發布屏障，但不改變發布鎖序。HTTP 可用並不代表資料面健康。
 
 `native_api/server.rs` 完整持有 listener、64 連線的 JoinSet、唯一的一秒 sampler 和 native tracker consumer，直到關閉時 join。header 預算五秒。30 秒讀空閒期限只在這條連線沒有進行中的請求時生效；請求從 body 結束算到回應完成都算進行中。停滯的寫入另有獨立的 30 秒期限；健康 SSE 和慢 handler 可以超過 30 秒。accept 出錯時記日誌後重試，EMFILE、ENFILE、ENOBUFS、ENOMEM 退避 100 ms；連線任務失敗只記日誌，不終止 server。HTTP 關閉共享五秒 grace，然後等已通過 admission 的真實阻塞憑據任務結束。
 
-`crate::observe` 擁有行程身份和引擎側的有界儲存，獨立於用戶端；`observe.rs` 裡的 `Observation`、flows、rules、catalog 身份和 `DnsRecorder` 都屬於它。`native_api` 只負責 HTTP 投影。沒有啟用 `native-api` 時，觀測 hook 會編譯成零開銷的 inert 替身。TCP/UDP/DNS 的 producer 在真實執行點擷取不可變的來源證據，已接受的發布在既有屏障下發出 generation 事件。逐流完整性描述的是已擷取的執行進度，與生命週期和總體覆蓋無關；native-only 的 final handoff 不會重複生成舊的選路證據，也不聲稱完整的核心透明觀測。日誌直接擷取審查過的結構化安全欄位，不轉發 Clash 的格式化輸出；`/events` 和 `/logs` 的續傳都是 ready → replay → live。
+`crate::observe` 擁有行程身份和引擎側的有界儲存，獨立於用戶端；`observe.rs` 裡的 `Observation`、flows、rules、catalog 身份和 `DnsRecorder` 都屬於它。`native_api` 只負責 HTTP 投影。沒有啟用 `native_api` 時，觀測 hook 會編譯成零開銷的 inert 替身。TCP/UDP/DNS 的 producer 在真實執行點擷取不可變的來源證據，已接受的發布在既有屏障下發出 generation 事件。逐流完整性描述的是已擷取的執行進度，與生命週期和總體覆蓋無關；native-only 的 final handoff 不會重複生成舊的選路證據，也不聲稱完整的核心透明觀測。日誌直接擷取審查過的結構化安全欄位，不轉發 Clash 的格式化輸出；`/events` 和 `/logs` 的續傳都是 ready → replay → live。
 
 `native_api/handlers.rs` 為每個資源只註冊一份方法分派；共用安全邊界仍先於方法和資源驗證執行。`observe/flows/record.rs` 持有型別化摘要、輸入及證據步驟，留存預算計入實際持有的堆容量、snapshot 與有界核心字典預留，JSON 只在 wire 邊界投影。核心生命週期與模式命令傳回型別化結果，而不是 HTTP 錯誤或 JSON。
 
