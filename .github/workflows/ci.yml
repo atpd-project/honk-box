@@ -308,7 +308,7 @@ jobs:
       - name: Test changelog scripts
         run: bash .github/ci/test-changelog.sh
       - name: Test release scripts
-        run: for t in artifacts prune assets version notes; do bash .github/ci/test-release-$t.sh; done
+        run: for t in artifacts prune assets version notes body; do bash .github/ci/test-release-$t.sh; done
       - name: Run Python compileall
         run: python3 -m compileall -q ci
       - name: Run shellcheck (errors)

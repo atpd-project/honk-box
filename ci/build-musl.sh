@@ -272,7 +272,7 @@ fi
         exit 1
       fi
     fi
-    cargo build --profile "$HONK_CARGO_PROFILE" -p "$HONK_PKG" --target "$HONK_TARGET" "$@"
+    cargo build --locked --profile "$HONK_CARGO_PROFILE" -p "$HONK_PKG" --target "$HONK_TARGET" "$@"
     bin="target/$HONK_TARGET/$HONK_CARGO_PROFILE/$HONK_BIN"
     if readelf -l "$bin" | grep -q INTERP; then
       echo "error: $bin is dynamically linked (PT_INTERP present)" >&2
