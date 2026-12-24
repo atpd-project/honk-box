@@ -32,19 +32,37 @@ async fn relay_plain_tcp_tracked(
 async fn relay_plain_tcp_tracked(
     a: tokio::net::TcpStream,
     b: tokio::net::TcpStream,
-    _counters: Option<(
+    counters: Option<(
         Arc<std::sync::atomic::AtomicU64>,
         Arc<std::sync::atomic::AtomicU64>,
     )>,
     label: &str,
 ) {
-    relay_plain_tcp(a, b, label).await;
+    copy_plain_tcp(a, b, counters, label).await;
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn relay_plain_tcp(mut a: tokio::net::TcpStream, mut b: tokio::net::TcpStream, label: &str) {
+async fn relay_plain_tcp(a: tokio::net::TcpStream, b: tokio::net::TcpStream, label: &str) {
+    copy_plain_tcp(a, b, None, label).await;
+}
+
+/// Relays through userspace buffers, counting `(a to b, b to a)` as it goes.
+pub(crate) async fn copy_plain_tcp(
+    mut a: tokio::net::TcpStream,
+    mut b: tokio::net::TcpStream,
+    counters: Option<(
+        Arc<std::sync::atomic::AtomicU64>,
+        Arc<std::sync::atomic::AtomicU64>,
+    )>,
+    label: &str,
+) {
+    let (mut a2b, mut b2a) = (CopyDir::new(&[]), CopyDir::new(&[]));
+    if let Some((up, down)) = counters {
+        a2b.counter = Some(up);
+        b2a.counter = Some(down);
+    }
     if let Err(err) =
-        tokio::task::coop::unconstrained(adaptive_copy_bidirectional(&mut a, &mut b, &[])).await
+        tokio::task::coop::unconstrained(copy_both(&mut a, &mut b, &mut a2b, &mut b2a)).await
     {
         warn!(inbound = label, error = %err, "inbound TCP relay ended with error");
     }
@@ -442,6 +460,7 @@ struct CopyDir {
     promote_bulk: bool,
     shutting_down: bool,
     done: bool,
+    counter: Option<Arc<std::sync::atomic::AtomicU64>>,
 }
 
 impl CopyDir {
@@ -462,6 +481,7 @@ impl CopyDir {
             promote_bulk: false,
             shutting_down: false,
             done: false,
+            counter: None,
         }
     }
 
@@ -500,6 +520,9 @@ impl CopyDir {
                         self.need_flush = true;
                         self.pos += written;
                         poll_bytes += written;
+                        if let Some(counter) = &self.counter {
+                            counter.fetch_add(written as u64, std::sync::atomic::Ordering::Relaxed);
+                        }
                     }
                     Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
                     Poll::Pending => return Poll::Pending,
@@ -572,10 +595,23 @@ where
     A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    use std::task::Poll;
-
     let mut a2b = CopyDir::new(&[]);
     let mut b2a = CopyDir::new(b_to_a_prefix);
+    copy_both(a, b, &mut a2b, &mut b2a).await
+}
+
+async fn copy_both<A, B>(
+    a: &mut A,
+    b: &mut B,
+    a2b: &mut CopyDir,
+    b2a: &mut CopyDir,
+) -> io::Result<()>
+where
+    A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use std::task::Poll;
+
     std::future::poll_fn(|cx| {
         let a_res = a2b.poll_step(cx, a, b)?;
         let b_res = b2a.poll_step(cx, b, a)?;
@@ -592,6 +628,37 @@ where
 mod adaptive_relay_tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn the_copy_relay_counts_both_directions() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use tokio::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let (accepted, _) = listener.accept().await.unwrap();
+        let upstream = TcpStream::connect(address).await.unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        let (up, down) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let relay = tokio::spawn(copy_plain_tcp(
+            accepted,
+            upstream,
+            Some((Arc::clone(&up), Arc::clone(&down))),
+            "test",
+        ));
+        client.write_all(b"request").await.unwrap();
+        server.write_all(b"reply").await.unwrap();
+        client.shutdown().await.unwrap();
+        server.shutdown().await.unwrap();
+        let mut received = Vec::new();
+        client.read_to_end(&mut received).await.unwrap();
+        assert_eq!(received, b"reply");
+        relay.await.unwrap();
+        assert_eq!(
+            (up.load(Ordering::Relaxed), down.load(Ordering::Relaxed)),
+            (7, 5)
+        );
+    }
 
     /// The relay takes the socket out of its wrapper, so it must watch the close itself.
     #[tokio::test]

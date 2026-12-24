@@ -13,7 +13,7 @@ use honk_transport::splice::{
 };
 use tokio::io::Interest;
 use tokio::net::TcpStream;
-use tracing::{debug, warn};
+use tracing::debug;
 
 const PIPE_SIZE: usize = 1024 * 1024;
 const MAX_COPY_BYTES_PER_YIELD: usize = 16 * 1024 * 1024;
@@ -148,8 +148,8 @@ pub(crate) async fn relay_tcp_splice(a: TcpStream, b: TcpStream, label: &str) {
 }
 
 pub(crate) async fn relay_tcp_splice_tracked(
-    mut a: TcpStream,
-    mut b: TcpStream,
+    a: TcpStream,
+    b: TcpStream,
     counters: Option<(Arc<AtomicU64>, Arc<AtomicU64>)>,
     label: &str,
 ) {
@@ -182,11 +182,7 @@ pub(crate) async fn relay_tcp_splice_tracked(
         }
     }
 
-    if let Err(err) =
-        tokio::io::copy_bidirectional_with_sizes(&mut a, &mut b, 256 * 1024, 256 * 1024).await
-    {
-        warn!(inbound = label, error = %err, "inbound TCP relay ended with error");
-    }
+    crate::relay::copy_plain_tcp(a, b, counters, label).await;
 }
 
 #[cfg(test)]
