@@ -534,6 +534,22 @@ mod udp_sniff_routing_tests {
 
     fn make_udp_sniff_config(rules: Vec<RoutingRule>) -> Config {
         let mut config = Config::default();
+        let mut groups = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for rule in &rules {
+            let target = rule.outbound.as_str();
+            if !matches!(
+                target,
+                Config::BUILTIN_DIRECT_NODE | Config::BUILTIN_BLOCK_NODE
+            ) && seen.insert(target.to_owned())
+            {
+                groups.push(honk_config::node::Group {
+                    name: target.to_owned(),
+                    ..Default::default()
+                });
+            }
+        }
+        config.set_groups(groups);
         config.routing.rules = rules;
         config.routing.default_outbound = "direct".into();
         config.ensure_builtin_nodes();

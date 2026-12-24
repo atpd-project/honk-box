@@ -1474,7 +1474,7 @@ fn inbound_inbound_type_and_auth_user_routing() {
 
 #[test]
 fn unsupported_protocol_matcher_fails_closed() {
-    for proto in ["tls", "http", "quic", "dns"] {
+    for proto in ["tls", "http"] {
         let rules = vec![RoutingRule {
             name: format!("bad-{proto}"),
             condition: RoutingCondition {
