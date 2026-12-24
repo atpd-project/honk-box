@@ -76,6 +76,26 @@ pub(super) fn build_connection_info(
     }
 }
 
+pub(super) fn build_udp_connection_info(
+    domain: Option<String>,
+    sniffed_protocol: Option<&'static str>,
+    original_dst: std::net::SocketAddr,
+    client_addr: std::net::SocketAddr,
+    handoff: Option<&HandoffResult>,
+    clash_mode: u8,
+) -> ConnectionInfo {
+    let mut info = build_connection_info(
+        domain,
+        original_dst,
+        client_addr,
+        "udp",
+        handoff,
+        clash_mode,
+    );
+    info.sniffed_protocol = sniffed_protocol;
+    info
+}
+
 impl ControlPlaneHandle {
     /// Verify that a sniffed domain actually resolves to the given IP address.
     ///

@@ -1,5 +1,7 @@
 use super::overall_dial_timeout;
-use super::routing::{RoutingDecision, build_connection_info, connection_chains};
+#[cfg(test)]
+use super::routing::build_connection_info;
+use super::routing::{RoutingDecision, build_udp_connection_info, connection_chains};
 use crate::control::udp_endpoint::{
     RawDnsRoute, UdpEndpoint, UdpInitLease, UdpTerminal, UdpTrafficEvidence,
 };
@@ -245,34 +247,15 @@ impl ControlPlaneHandle {
                             || x == OutboundIndex::MustRules as u8
                     )
             });
-        let mut follower_rx = None;
-        let mut sniffed_followers = Vec::new();
-        let quic_domain: Option<String> = if skip_sniff {
-            None
-        } else {
-            use crate::control::packet_sniffer::QuicSniffOutcome;
-            let sniffer_key =
-                crate::control::packet_sniffer::PacketSnifferKey::new(client_addr, original_dst);
-            let mut outcome = self.sniffer_pool.feed_quic_initial(sniffer_key, &data);
-            // A fragmented ClientHello: collect the rest of the Initial
-            // flight before deciding which outbound owns the flow.
-            if matches!(outcome, QuicSniffOutcome::Incomplete) {
-                follower_rx = lease.take_queue_receiver();
-                if let Some(rx) = follower_rx.as_mut() {
-                    (outcome, sniffed_followers) =
-                        self.collect_initial_fragments(sniffer_key, rx).await;
-                }
-            }
-            if matches!(outcome, QuicSniffOutcome::Incomplete) {
-                debug!(
-                    "QUIC ClientHello unresolved within budget; forwarding buffered packets without domain {} -> {}",
-                    client_addr, original_dst
-                );
-                None
-            } else {
-                outcome.into_domain()
-            }
-        };
+        let (quic_domain, sniffed_protocol, mut follower_rx, sniffed_followers) = self
+            .sniff_udp_first_datagram(
+                skip_sniff,
+                client_addr,
+                original_dst,
+                &data,
+                Some(&mut lease),
+            )
+            .await;
         observation.udp_sniffed(quic_domain.as_deref(), handoff.as_ref());
         let (quic_domain, domain_verified, domain_verification) = self
             .apply_domain_reality_check(dial_mode, quic_domain, original_dst.ip(), client_addr)
@@ -305,11 +288,11 @@ impl ControlPlaneHandle {
                 native_route: None,
             }
         } else {
-            let conn_info = build_connection_info(
+            let conn_info = build_udp_connection_info(
                 quic_domain.clone(),
+                sniffed_protocol.map(crate::control::packet_sniffer::UdpSniffProtocol::as_str),
                 original_dst,
                 client_addr,
-                "udp",
                 handoff.as_ref(),
                 mode.as_ref().map_or(0, |mode| mode.mode_id),
             );
@@ -967,6 +950,91 @@ impl ControlPlaneHandle {
             message = "UDP connection routed",
         );
         Ok(())
+    }
+
+    /// Sniff the first UDP datagram on the data plane when sniffing is enabled.
+    ///
+    /// Runs `detect_udp_protocol` for coarse L7 classification (STUN/DTLS/NTP/
+    /// BitTorrent/QUIC/DNS), attempts QUIC Initial SNI extraction (collecting
+    /// fragmented Initials when `lease` is present), and falls back to the
+    /// 5-minute QUIC positive-domain cache for non-Initial QUIC/0-RTT packets
+    /// to the same `(src_ip, dst_ip, dst_port)`.
+    pub(super) async fn sniff_udp_first_datagram(
+        &self,
+        skip_sniff: bool,
+        client_addr: SocketAddr,
+        original_dst: SocketAddr,
+        data: &[u8],
+        lease: Option<&mut UdpInitLease>,
+    ) -> (
+        Option<String>,
+        Option<crate::control::packet_sniffer::UdpSniffProtocol>,
+        Option<tokio::sync::mpsc::Receiver<crate::control::udp_endpoint::QueuedDatagram>>,
+        Vec<crate::control::udp_endpoint::QueuedDatagram>,
+    ) {
+        if skip_sniff {
+            return (None, None, None, Vec::new());
+        }
+        use crate::control::packet_sniffer::{
+            PacketSnifferKey, QuicSniffOutcome, UdpSniffProtocol, detect_udp_protocol,
+        };
+        let detected = detect_udp_protocol(data);
+        if !matches!(detected, None | Some(UdpSniffProtocol::Quic)) {
+            return (None, detected, None, Vec::new());
+        }
+        let mut follower_rx = None;
+        let mut sniffed_followers = Vec::new();
+        let sniffer_key = PacketSnifferKey::new(client_addr, original_dst);
+        let mut outcome = self.sniffer_pool.feed_quic_initial(sniffer_key, data);
+        // A fragmented ClientHello: collect the rest of the Initial
+        // flight before deciding which outbound owns the flow.
+        if matches!(outcome, QuicSniffOutcome::Incomplete) {
+            follower_rx = lease.and_then(UdpInitLease::take_queue_receiver);
+            if let Some(rx) = follower_rx.as_mut() {
+                (outcome, sniffed_followers) =
+                    self.collect_initial_fragments(sniffer_key, rx).await;
+            }
+        }
+        match outcome {
+            QuicSniffOutcome::Domain(domain) => (
+                Some(domain),
+                Some(UdpSniffProtocol::Quic),
+                follower_rx,
+                sniffed_followers,
+            ),
+            QuicSniffOutcome::CompleteNoDomain => (
+                None,
+                Some(UdpSniffProtocol::Quic),
+                follower_rx,
+                sniffed_followers,
+            ),
+            QuicSniffOutcome::Incomplete => {
+                debug!(
+                    "QUIC ClientHello unresolved within budget; forwarding buffered packets without domain {} -> {}",
+                    client_addr, original_dst
+                );
+                let cached = self
+                    .sniffer_pool
+                    .lookup_positive_domain(client_addr, original_dst);
+                let proto = if cached.is_some() {
+                    Some(UdpSniffProtocol::Quic)
+                } else {
+                    detected
+                };
+                (cached, proto, follower_rx, sniffed_followers)
+            }
+            QuicSniffOutcome::NotQuic => {
+                let cached = self
+                    .sniffer_pool
+                    .lookup_positive_domain(client_addr, original_dst);
+                let proto = if cached.is_some() {
+                    Some(UdpSniffProtocol::Quic)
+                } else {
+                    detected
+                };
+                (cached, proto, follower_rx, sniffed_followers)
+            }
+        }
     }
 
     /// A fragmented ClientHello: feed queued follower Initials to the

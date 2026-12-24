@@ -567,7 +567,8 @@ impl RoutingPushPlan {
                         );
                         KernelPredicate::ClashMode(ids.clone())
                     }
-                    CompiledPredicate::Inbound(_)
+                    CompiledPredicate::SniffedProtocol(_)
+                    | CompiledPredicate::Inbound(_)
                     | CompiledPredicate::InboundType(_)
                     | CompiledPredicate::AuthUser(_)
                     | CompiledPredicate::UserId(_)

@@ -114,6 +114,7 @@ pub struct ConnectionInfo {
     pub src_ip: IpAddr,
     pub src_port: u16,
     pub protocol: &'static str,
+    pub sniffed_protocol: Option<&'static str>,
     pub process_name: Option<String>,
     pub mac: Option<String>,
     pub dscp: Option<u8>,
@@ -141,6 +142,7 @@ impl Default for ConnectionInfo {
             src_ip: IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
             src_port: 0,
             protocol: "tcp",
+            sniffed_protocol: None,
             process_name: None,
             mac: None,
             dscp: None,
@@ -168,6 +170,7 @@ pub struct PredicateInput<'a> {
     pub src_ip: Option<IpAddr>,
     pub src_port: Option<u16>,
     pub protocol: &'a str,
+    pub sniffed_protocol: Option<&'a str>,
     pub process_name: Option<&'a str>,
     pub mac: Option<&'a str>,
     pub dscp: Option<u8>,
@@ -534,6 +537,7 @@ impl Router {
             src_ip: Some(conn.src_ip),
             src_port: Some(conn.src_port),
             protocol: conn.protocol,
+            sniffed_protocol: conn.sniffed_protocol,
             process_name: conn.process_name.as_deref(),
             mac: conn.mac.as_deref(),
             dscp: conn.dscp,
@@ -605,6 +609,9 @@ impl Router {
                 bounded_any::<BOUNDED, _>(ranges, deadline, |range| range.contains(port))
             }),
             CompiledPredicate::Protocol(mask) => Some(protocol_value(input.protocol) & *mask != 0),
+            CompiledPredicate::SniffedProtocol(mask) => input
+                .sniffed_protocol
+                .map(|proto| sniffed_protocol_bit(proto).is_some_and(|bit| bit & *mask != 0)),
             CompiledPredicate::IpVersion(mask) => input.dst_ip.map(|ip| {
                 let version = if ip.is_ipv4() { 1 } else { 2 };
                 *mask & version != 0
@@ -1183,10 +1190,19 @@ fn append_conditions(
         });
     }
     if !protocols.is_empty() {
-        conditions.push(CompiledCondition {
-            not,
-            predicate: CompiledPredicate::Protocol(protocol_mask(protocols)?),
-        });
+        let (l4_mask, l7_mask) = protocol_masks(protocols)?;
+        if l4_mask != 0 {
+            conditions.push(CompiledCondition {
+                not,
+                predicate: CompiledPredicate::Protocol(l4_mask),
+            });
+        }
+        if l7_mask != 0 {
+            conditions.push(CompiledCondition {
+                not,
+                predicate: CompiledPredicate::SniffedProtocol(l7_mask),
+            });
+        }
     }
     if !process_names.is_empty() {
         conditions.push(CompiledCondition {
@@ -1240,18 +1256,40 @@ fn append_conditions(
     Ok(())
 }
 
-fn protocol_mask(protocols: &[String]) -> anyhow::Result<u8> {
-    protocols.iter().try_fold(0, |mask, protocol| {
-        if protocol.eq_ignore_ascii_case("tcp") {
-            Ok(mask | 1)
-        } else if protocol.eq_ignore_ascii_case("udp") {
-            Ok(mask | 2)
-        } else {
-            anyhow::bail!(
-                "unsupported routing protocol/network matcher {protocol:?}: only \"tcp\" and \"udp\" are supported (L7 sniffed protocol matching is not yet implemented)"
-            )
-        }
-    })
+fn sniffed_protocol_bit(protocol: &str) -> Option<u8> {
+    if protocol.eq_ignore_ascii_case("quic") {
+        Some(1 << 0)
+    } else if protocol.eq_ignore_ascii_case("dns") {
+        Some(1 << 1)
+    } else if protocol.eq_ignore_ascii_case("stun") {
+        Some(1 << 2)
+    } else if protocol.eq_ignore_ascii_case("dtls") {
+        Some(1 << 3)
+    } else if protocol.eq_ignore_ascii_case("ntp") {
+        Some(1 << 4)
+    } else if protocol.eq_ignore_ascii_case("bittorrent") {
+        Some(1 << 5)
+    } else {
+        None
+    }
+}
+
+fn protocol_masks(protocols: &[String]) -> anyhow::Result<(u8, u8)> {
+    protocols
+        .iter()
+        .try_fold((0u8, 0u8), |(l4_mask, l7_mask), protocol| {
+            if protocol.eq_ignore_ascii_case("tcp") {
+                Ok((l4_mask | 1, l7_mask))
+            } else if protocol.eq_ignore_ascii_case("udp") {
+                Ok((l4_mask | 2, l7_mask))
+            } else if let Some(bit) = sniffed_protocol_bit(protocol) {
+                Ok((l4_mask, l7_mask | bit))
+            } else {
+                anyhow::bail!(
+                    "unsupported routing protocol/network matcher {protocol:?}: supported values are L4 \"tcp\"/\"udp\" and sniffed UDP L7 \"quic\"/\"dns\"/\"stun\"/\"dtls\"/\"ntp\"/\"bittorrent\""
+                )
+            }
+        })
 }
 
 fn protocol_value(protocol: &str) -> u8 {
