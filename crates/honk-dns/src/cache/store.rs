@@ -10,6 +10,9 @@ pub enum ExactLookup {
     Negative {
         rcode: u8,
         expires_at: Instant,
+        /// Original negative TTL; the advertised lifetime once the entry is
+        /// past `expires_at` under `disable_expire`.
+        ttl: u32,
         revision: u64,
     },
     Positive {
@@ -39,10 +42,20 @@ impl DnsCacheService {
         let (negative, clear_negative, positive) = match shard.get(&key) {
             Some(value) => {
                 let (negative, clear_negative) = match value.negative.as_ref() {
-                    Some(negative) if disable_expire || now <= negative.expires_at => (
-                        Some((negative.rcode, negative.expires_at, value.revision)),
-                        false,
-                    ),
+                    Some(negative)
+                        if negative.survives_expiry(disable_expire)
+                            || now <= negative.expires_at =>
+                    {
+                        (
+                            Some((
+                                negative.rcode,
+                                negative.expires_at,
+                                negative.ttl,
+                                value.revision,
+                            )),
+                            false,
+                        )
+                    }
                     Some(_) => (None, true),
                     None => (None, false),
                 };
@@ -73,10 +86,11 @@ impl DnsCacheService {
             shard.drop_negative(&key);
         }
 
-        let result = if let Some((rcode, expires_at, revision)) = negative {
+        let result = if let Some((rcode, expires_at, ttl, revision)) = negative {
             ExactLookup::Negative {
                 rcode,
                 expires_at,
+                ttl,
                 revision,
             }
         } else {
@@ -117,11 +131,16 @@ impl DnsCacheService {
 
     fn get_slot(&self, key: &CacheSlot) -> Option<CachedEntry> {
         let index = self.shard_index(key);
+        let disable_expire = self.disable_expire();
         let mut shard = lock(&self.shards[index]);
         let (result, clear_positive) = match shard.get(key) {
             Some(value) => match value.positive.as_ref() {
-                Some(entry) if entry.is_stale_retention_exceeded() => (None, true),
-                Some(entry) if !entry.is_expired() => (Some(entry.clone()), false),
+                Some(entry) if !disable_expire && entry.is_stale_retention_exceeded() => {
+                    (None, true)
+                }
+                Some(entry) if disable_expire || !entry.is_expired() => {
+                    (Some(entry.clone()), false)
+                }
                 Some(_) | None => (None, false),
             },
             None => (None, false),
@@ -333,6 +352,7 @@ impl DnsCacheService {
         let negative = NegativeEntry {
             expires_at: Instant::now() - Duration::from_secs(1),
             rcode,
+            ttl: 60,
         };
         let mut shard = lock(&self.shards[index]);
         let revision = shard.peek(&key).map_or_else(
@@ -474,6 +494,7 @@ impl DnsCacheService {
     fn negative_hit_slot(&self, key: &CacheSlot) -> Option<NegativeCacheHit> {
         let index = self.shard_index(key);
         let now = Instant::now();
+        let disable_expire = self.disable_expire();
         let mut shard = lock(&self.shards[index]);
         let (result, clear_negative) = match shard.peek(key) {
             Some(value) => match value.negative.as_ref() {
@@ -490,6 +511,16 @@ impl DnsCacheService {
                             false,
                         )
                     }
+                    // Past expiry under `disable_expire` only definitive
+                    // NOERROR/NXDOMAIN negatives stay; replay the original
+                    // TTL instead of a zero lifetime.
+                    None if negative.survives_expiry(disable_expire) => (
+                        Some(NegativeCacheHit {
+                            rcode: negative.rcode,
+                            remaining_ttl: Duration::from_secs(u64::from(negative.ttl.max(1))),
+                        }),
+                        false,
+                    ),
                     None => (None, true),
                 },
                 None => (None, false),
@@ -509,8 +540,10 @@ impl DnsCacheService {
 }
 
 fn negative_entry(ttl: u32, rcode: u8) -> NegativeEntry {
+    let ttl = ttl.clamp(1, 300);
     NegativeEntry {
-        expires_at: Instant::now() + Duration::from_secs(u64::from(ttl.clamp(1, 300))),
+        expires_at: Instant::now() + Duration::from_secs(u64::from(ttl)),
         rcode,
+        ttl,
     }
 }

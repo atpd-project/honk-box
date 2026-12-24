@@ -173,12 +173,15 @@ mod maintenance {
 
         pub fn purge_expired_negatives(&self) {
             let now = Instant::now();
+            let disable_expire = self.disable_expire();
             for shard in &self.shards {
                 let mut shard = lock(shard);
                 let expired: Vec<CacheSlot> = shard
                     .iter()
                     .filter(|(_, value)| {
-                        value.negative.is_some_and(|entry| now >= entry.expires_at)
+                        value.negative.is_some_and(|entry| {
+                            now >= entry.expires_at && !entry.survives_expiry(disable_expire)
+                        })
                     })
                     .map(|(key, _)| key.clone())
                     .collect();
@@ -195,17 +198,21 @@ mod maintenance {
         }
 
         pub fn purge_expired(&self) {
-            for shard in &self.shards {
-                let mut shard = lock(shard);
-                let expired: Vec<CacheSlot> = shard
-                    .iter()
-                    .filter(|(_, value)| {
-                        value.positive.as_ref().is_some_and(CachedEntry::is_expired)
-                    })
-                    .map(|(key, _)| key.clone())
-                    .collect();
-                for key in expired {
-                    shard.drop_positive(&key);
+            // Positive entries never expire under `disable_expire`; transient
+            // negatives still purge via `purge_expired_negatives` below.
+            if !self.disable_expire() {
+                for shard in &self.shards {
+                    let mut shard = lock(shard);
+                    let expired: Vec<CacheSlot> = shard
+                        .iter()
+                        .filter(|(_, value)| {
+                            value.positive.as_ref().is_some_and(CachedEntry::is_expired)
+                        })
+                        .map(|(key, _)| key.clone())
+                        .collect();
+                    for key in expired {
+                        shard.drop_positive(&key);
+                    }
                 }
             }
             self.purge_expired_negatives();
@@ -297,6 +304,18 @@ mod storage {
     pub(super) struct NegativeEntry {
         pub expires_at: Instant,
         pub rcode: u8,
+        /// Original negative TTL in seconds, replayed as the advertised
+        /// lifetime when `disable_expire` keeps the entry past expiry.
+        pub ttl: u32,
+    }
+
+    impl NegativeEntry {
+        /// Only definitive answers (NOERROR/NXDOMAIN) survive past expiry
+        /// under `disable_expire`; transient RCODEs (SERVFAIL, REFUSED, ...)
+        /// always expire so a temporary failure cannot pin forever.
+        pub(super) fn survives_expiry(&self, disable_expire: bool) -> bool {
+            disable_expire && matches!(self.rcode, 0 | 3)
+        }
     }
 
     pub(super) struct CacheValue {

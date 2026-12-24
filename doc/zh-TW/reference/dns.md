@@ -63,7 +63,7 @@ JSON 設定頂層的 `dns` 物件設定 DNS：命名伺服器（`dns.servers[]`�
 | `cache.max_size` | 省略（`10000`） | 快取條目數上限，最大 100,000；它也決定分片位元組預算。見 [`cache.max_size`](#cachemax_size)。 |
 | `fixed_domain_ttl` | 省略（空物件） | 按網域覆寫正應答和 NODATA 的 TTL，寫作 `{domain: seconds}` 物件；寫 `0` 時所有回應碼的應答都不快取。見 [`fixed_domain_ttl`](#fixed_domain_ttl)。 |
 | `disable_cache` | 省略（`false`） | `sing-box` 選項，停用 DNS 快取。 |
-| `disable_expire` | 省略（`false`） | `sing-box` 選項，停用 DNS 快取 TTL 過期。 |
+| `disable_expire` | 省略（`false`） | `sing-box` 選項，停用 DNS 快取 TTL 過期。正回應與確定性負回應（NOERROR/NXDOMAIN）超過 TTL 後仍保留；瞬時負回應（SERVFAIL、REFUSED 等）仍正常過期。 |
 | `optimistic` | 省略（`false`） | `sing-box` 選項，啟用過期快取回退（當 `cache.stale_reply_ttl` 為 `0` 時設為 `30`；不可與 `disable_cache` 或 `disable_expire` 同時啟用）。 |
 | `independent_cache` | 省略（`false`） | `sing-box` 選項，為每個上游伺服器維護獨立的 DNS 快取。 |
 | `cache_capacity` | 省略（`None`） | 可選的 `sing-box` DNS 快取容量（`u32`）。 |

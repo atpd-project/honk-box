@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tracing::debug;
 
@@ -35,6 +35,7 @@ pub(super) async fn lookup(
         ExactLookup::Negative {
             rcode,
             expires_at,
+            ttl,
             revision: _revision,
         } => {
             crate::observe::flows::dns::cache_state("hit");
@@ -68,9 +69,12 @@ pub(super) async fn lookup(
                     None,
                     OutcomeStatus::Accepted,
                     Provenance::Cache,
-                    EffectiveExpiry::cacheable(
+                    // An entry kept past expiry by `disable_expire` must not
+                    // advertise a zero lifetime to the DNS projection.
+                    EffectiveExpiry::cacheable(nonzero_lifetime(
                         expires_at.saturating_duration_since(Instant::now()),
-                    ),
+                        ttl,
+                    )),
                     None,
                     None,
                     Vec::new(),
@@ -98,9 +102,12 @@ pub(super) async fn lookup(
     crate::observe::flows::dns::cache_entry(entry_id.as_deref());
     let remaining = entry.remaining_ttl_secs();
     let expires_at = entry.expires_at;
+    let entry_min_ttl = entry.min_ttl;
     debug!(remaining, "DNS forwarder: positive cache hit");
     let refresh_after = (entry.min_ttl as u64 / 10).max(1);
-    if allow_refresh && remaining <= refresh_after {
+    // `remaining == 0` is an expired entry kept by `disable_expire`:
+    // refreshing it on every hit would storm the upstream.
+    if allow_refresh && remaining > 0 && remaining <= refresh_after {
         let refresh_key = context.cache_key.with_operation(OperationKind::Refresh);
         context.forwarder.maybe_spawn_refresh(
             context.raw_query,
@@ -135,7 +142,12 @@ pub(super) async fn lookup(
             OutcomeStatus::Accepted,
             Provenance::Cache,
             // Preferred-family probes must not extend the entry's expiry.
-            EffectiveExpiry::cacheable(expires_at.saturating_duration_since(Instant::now())),
+            // An entry kept past expiry by `disable_expire` replays its
+            // original TTL instead of a zero lifetime for the projection.
+            EffectiveExpiry::cacheable(nonzero_lifetime(
+                expires_at.saturating_duration_since(Instant::now()),
+                entry_min_ttl,
+            )),
             None,
             None,
             Vec::new(),
@@ -146,6 +158,14 @@ pub(super) async fn lookup(
             let outcome = outcome.with_cache_entry_id(entry_id);
             Some(outcome)
         })
+}
+
+fn nonzero_lifetime(remaining: Duration, original_ttl: u32) -> Duration {
+    if remaining.is_zero() {
+        Duration::from_secs(u64::from(original_ttl.max(1)))
+    } else {
+        remaining
+    }
 }
 
 pub(super) async fn store(
