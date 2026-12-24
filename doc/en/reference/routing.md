@@ -226,7 +226,7 @@ honk skips sniffing in these cases:
 
 ### Sniff rules
 
-A rule with `"action": "sniff"` selects no outbound. A flow that reaches it is sniffed there, and evaluation continues with the next rule. Without any such rule, honk sniffs every eligible flow before routing it.
+A rule with `"action": "sniff"` selects no outbound. A flow that reaches it is sniffed there, and evaluation continues with the next rule. Without any such rule, honk sniffs every eligible flow before routing it. sing-box does not sniff in that case; honk does, so that domain rules in a gateway configuration without a sniff rule keep working. To turn sniffing off, set `dial_mode` to `ip`.
 
 ```json
 {
