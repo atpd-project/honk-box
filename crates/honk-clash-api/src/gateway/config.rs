@@ -9,12 +9,13 @@ use std::sync::Arc;
 
 /// GET / — health check; redirects browsers to the UI when one is hosted.
 pub(super) async fn hello(State(s): State<Arc<ClashState>>, headers: HeaderMap) -> Response {
-    let accepts_json = headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .map(|a| a.contains("application/json"))
-        .unwrap_or(false);
-    if !s.external_ui.is_empty() && !accepts_json {
+    let wants_json = [header::ACCEPT, header::CONTENT_TYPE].iter().any(|name| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("application/json"))
+    });
+    if !s.external_ui.is_empty() && !wants_json {
         // 302 Found, same as a dashboard would follow after login.
         return Response::builder()
             .status(StatusCode::FOUND)

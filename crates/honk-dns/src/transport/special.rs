@@ -272,22 +272,44 @@ fn prepare_mdns_query(raw_query: &[u8]) -> anyhow::Result<(u16, Vec<u8>)> {
 }
 
 /// Send an RFC 6762 mDNS query to `224.0.0.251:5353` requesting a unicast reply.
+/// Returns whether `packet` is a DNS response (QR=1) whose question section
+/// matches `expected_qname` (case-insensitive) or has at least one answer.
+fn mdns_response_matches(packet: &[u8], expected_qname: &str) -> bool {
+    if packet.len() < 12 || (packet[2] & 0x80) == 0 {
+        return false;
+    }
+    let qdcount = u16::from_be_bytes([packet[4], packet[5]]);
+    if qdcount > 0 {
+        return parse_question(packet).is_ok_and(|q| q.qname.eq_ignore_ascii_case(expected_qname));
+    }
+    let ancount = u16::from_be_bytes([packet[6], packet[7]]);
+    ancount > 0
+}
+
 pub(crate) async fn query_mdns(raw_query: &[u8], timeout: Duration) -> anyhow::Result<Vec<u8>> {
+    let question = parse_question(raw_query)?;
     let (orig_txid, wire) = prepare_mdns_query(raw_query)?;
     let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 251)), 5353);
     let sock = UdpSocket::bind("0.0.0.0:0").await?;
     sock.send_to(&wire, target).await?;
-    let wait = timeout.min(Duration::from_secs(2));
+    let deadline = tokio::time::Instant::now() + timeout.min(Duration::from_secs(2));
     let mut buf = vec![0u8; MAX_UDP_DNS_LEN];
-    let (n, _) = tokio::time::timeout(wait, sock.recv_from(&mut buf))
-        .await
-        .map_err(|_| anyhow::anyhow!("mDNS query timed out"))??;
-    buf.truncate(n);
-    if buf.len() < 12 {
-        anyhow::bail!("short mDNS response ({} bytes)", buf.len());
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            anyhow::bail!("mDNS query timed out");
+        }
+        let (n, _) = tokio::time::timeout(remaining, sock.recv_from(&mut buf))
+            .await
+            .map_err(|_| anyhow::anyhow!("mDNS query timed out"))??;
+        let packet = &buf[..n];
+        if !mdns_response_matches(packet, &question.qname) {
+            continue;
+        }
+        buf.truncate(n);
+        buf[0..2].copy_from_slice(&orig_txid.to_be_bytes());
+        return Ok(buf);
     }
-    buf[0..2].copy_from_slice(&orig_txid.to_be_bytes());
-    Ok(buf)
 }
 
 #[cfg(test)]
@@ -338,6 +360,11 @@ mod tests {
         let qclass =
             u16::from_be_bytes([mdns_wire[q.question_end - 2], mdns_wire[q.question_end - 1]]);
         assert_eq!(qclass, QCLASS_IN | MDNS_QU_BIT);
+
+        // Unrelated or non-response mDNS packets must be ignored.
+        assert!(!mdns_response_matches(&q_bytes, "printer.local"));
+        assert!(mdns_response_matches(&resp, "PRINTER.local"));
+        assert!(!mdns_response_matches(&resp, "other.local"));
     }
 
     #[test]
