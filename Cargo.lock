@@ -2745,6 +2745,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "boring",
+ "crypto_box",
  "honk-adapter",
  "honk-config",
  "honk-inbound",

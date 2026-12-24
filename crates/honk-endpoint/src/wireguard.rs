@@ -10,12 +10,13 @@ use honk_config::endpoint::{EndpointType, WireGuardEndpointConfig};
 use honk_config::node::{decode_wireguard_key, parse_wireguard_local_ip};
 use honk_netstack::sharded::ShardedNetstack;
 use honk_tailscale::wg::timers::{TunnResult, WgPeerTunn};
+use honk_tailscale::wg::{UdpAdmission, WgRouter};
 use honk_transport::ProxyStream;
 use ipnet::IpNet;
 use parking_lot::Mutex;
 use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
-use tracing::info;
+use tracing::{debug, info, warn};
 
 use crate::bridge::{L3Bridge, NetstackPacketTransport};
 use crate::{Endpoint, EndpointStartStage};
@@ -26,7 +27,6 @@ struct WgPeerState {
     tunn: WgPeerTunn,
     endpoint: Option<SocketAddr>,
     allowed_ips: Vec<IpNet>,
-    last_src_ip: Option<IpAddr>,
 }
 
 struct RunningState {
@@ -134,8 +134,16 @@ impl WireGuardEndpoint {
                 ),
                 endpoint,
                 allowed_ips,
-                last_src_ip: None,
             });
+        }
+        // With a single peer there is nobody else to route to or to impersonate.
+        if let [only] = peers.as_mut_slice()
+            && only.allowed_ips.is_empty()
+        {
+            only.allowed_ips = vec![
+                IpNet::new_assert(Ipv4Addr::UNSPECIFIED.into(), 0),
+                IpNet::new_assert(Ipv6Addr::UNSPECIFIED.into(), 0),
+            ];
         }
         Ok(peers)
     }
@@ -173,6 +181,20 @@ impl Endpoint for WireGuardEndpoint {
                 let socket = Arc::new(UdpSocket::bind(listen).await?);
                 honk_transport::util::mark_direct_udp(&socket)?;
                 let mtu = self.cfg.effective_mtu();
+                for (peer, cfg) in peers.iter().zip(&self.cfg.peers) {
+                    if peer.allowed_ips.is_empty() {
+                        warn!(
+                            endpoint = %self.cfg.tag,
+                            peer = %cfg.public_key,
+                            "WireGuard peer has no allowed_ips, so no traffic passes in either direction"
+                        );
+                    }
+                }
+                let private_key =
+                    decode_wireguard_key(self.cfg.private_key.as_deref().unwrap_or_default())
+                        .ok_or_else(|| anyhow::anyhow!("invalid wireguard private_key"))?;
+                // Only its handshake admission is used; the sessions live in `peers`.
+                let admission = WgRouter::new(private_key, mtu);
                 let name = self.cfg.tag.clone();
                 info!(
                     endpoint = %name,
@@ -193,26 +215,40 @@ impl Endpoint for WireGuardEndpoint {
                             recv_res = socket.recv_from(&mut recv_buf) => {
                                 let Ok((n, peer_addr)) = recv_res else { continue };
                                 let pkt = &recv_buf[..n];
-                                for peer in &mut peers {
-                                    match peer.tunn.handle_incoming_packet(pkt) {
+                                match admission.admit_udp(peer_addr, pkt) {
+                                    UdpAdmission::Accept => {}
+                                    UdpAdmission::Reply(cookie) => {
+                                        let _ = socket.send_to(&cookie, peer_addr).await;
+                                        continue;
+                                    }
+                                    UdpAdmission::Drop => continue,
+                                }
+                                for idx in 0..peers.len() {
+                                    match peers[idx].tunn.handle_incoming_packet(pkt) {
                                         TunnResult::WriteToNetwork(reply) => {
-                                            peer.endpoint = Some(peer_addr);
+                                            peers[idx].endpoint = Some(peer_addr);
                                             let _ = socket.send_to(&reply, peer_addr).await;
-                                            for queued in peer.tunn.drain_queued_packets() {
+                                            for queued in peers[idx].tunn.drain_queued_packets() {
                                                 let _ = socket.send_to(&queued, peer_addr).await;
                                             }
                                             break;
                                         }
                                         TunnResult::WriteToTunnel(l3) => {
-                                            peer.endpoint = Some(peer_addr);
-                                            if let Some(src_ip) = extract_src_ip(&l3) {
-                                                peer.last_src_ip = Some(src_ip);
+                                            peers[idx].endpoint = Some(peer_addr);
+                                            let src = extract_src_ip(&l3);
+                                            if src.and_then(|ip| peer_for_ip(&peers, ip)) == Some(idx) {
+                                                bridge.netstack.deliver_inbound(&l3);
+                                            } else if !l3.is_empty() {
+                                                debug!(
+                                                    %peer_addr,
+                                                    ?src,
+                                                    "dropping WireGuard packet from outside the peer's allowed_ips"
+                                                );
                                             }
-                                            bridge.netstack.deliver_inbound(&l3);
                                             break;
                                         }
                                         TunnResult::Done => {
-                                            peer.endpoint = Some(peer_addr);
+                                            peers[idx].endpoint = Some(peer_addr);
                                             break;
                                         }
                                         TunnResult::Err(_) => {}
@@ -221,9 +257,8 @@ impl Endpoint for WireGuardEndpoint {
                             }
                             maybe_out = bridge.out_rx.recv() => {
                                 let Some(l3_out) = maybe_out else { break };
-                                let dst_ip = extract_dst_ip(&l3_out);
-                                let target_idx = select_peer_for_dst(&peers, dst_ip);
-                                if let Some(idx) = target_idx
+                                if let Some(idx) = extract_dst_ip(&l3_out)
+                                    .and_then(|ip| peer_for_ip(&peers, ip))
                                     && let Some(ep) = peers[idx].endpoint
                                     && let Some(enc) = peers[idx].tunn.handle_outgoing_packet(l3_out)
                                 {
@@ -231,6 +266,8 @@ impl Endpoint for WireGuardEndpoint {
                                 }
                             }
                             _ = timer.tick() => {
+                                // Resets the handshake counters.
+                                admission.update_timers();
                                 for peer in &mut peers {
                                     if let Ok(Some(pkt)) = peer.tunn.update_timers()
                                         && let Some(ep) = peer.endpoint
@@ -310,33 +347,16 @@ impl Drop for WireGuardEndpoint {
     }
 }
 
-fn select_peer_for_dst(peers: &[WgPeerState], dst_ip: Option<IpAddr>) -> Option<usize> {
-    if let Some(ip) = dst_ip {
-        if let Some(idx) = peers
-            .iter()
-            .position(|p| p.last_src_ip == Some(ip) && p.endpoint.is_some())
-        {
-            return Some(idx);
-        }
-        // Longest-prefix match across configured peer allowed_ips.
-        let best = peers
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.endpoint.is_some())
-            .filter_map(|(idx, p)| {
-                p.allowed_ips
-                    .iter()
-                    .filter(|net| net.contains(&ip))
-                    .map(|net| (net.prefix_len(), idx))
-                    .max_by_key(|(prefix, _)| *prefix)
-            })
-            .max_by_key(|(prefix, _)| *prefix)
-            .map(|(_, idx)| idx);
-        if best.is_some() {
-            return best;
-        }
-    }
-    peers.iter().position(|p| p.endpoint.is_some())
+/// The peer whose `allowed_ips` hold the longest prefix for `ip`: the only one
+/// that may send from it and the only one that receives packets for it.
+fn peer_for_ip(peers: &[WgPeerState], ip: IpAddr) -> Option<usize> {
+    peers
+        .iter()
+        .enumerate()
+        .flat_map(|(idx, peer)| peer.allowed_ips.iter().map(move |net| (net, idx)))
+        .filter(|(net, _)| net.contains(&ip))
+        .max_by_key(|(net, _)| net.prefix_len())
+        .map(|(_, idx)| idx)
 }
 
 fn extract_src_ip(pkt: &[u8]) -> Option<IpAddr> {
@@ -362,5 +382,150 @@ fn extract_dst_ip(pkt: &[u8]) -> Option<IpAddr> {
             Some(IpAddr::V6(Ipv6Addr::from(bytes)))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine as _;
+    use honk_adapter::{AsyncReadWrite, InboundMeta, TargetAddr};
+    use honk_config::endpoint::EndpointPeer;
+    use std::io;
+    use tokio::sync::mpsc;
+
+    /// Reports the flows peers open and never answers them.
+    struct Opened(mpsc::UnboundedSender<SocketAddr>);
+
+    #[async_trait::async_trait]
+    impl InboundRouter for Opened {
+        async fn open_tcp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Box<dyn AsyncReadWrite>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+
+        async fn open_udp(
+            &self,
+            meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Arc<dyn PacketTransport>> {
+            let _ = self.0.send(meta.src_addr);
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    const SERVER: [u8; 32] = [7; 32];
+
+    fn public(private: [u8; 32]) -> [u8; 32] {
+        WgRouter::new(private, 1420).local_public_bytes()
+    }
+
+    fn peer(private: [u8; 32], allowed_ips: &[&str]) -> EndpointPeer {
+        EndpointPeer {
+            public_key: base64::engine::general_purpose::STANDARD.encode(public(private)),
+            preshared_key: None,
+            endpoint: None,
+            address: None,
+            port: None,
+            allowed_ips: allowed_ips.iter().map(|net| (*net).to_owned()).collect(),
+            persistent_keepalive: None,
+        }
+    }
+
+    fn endpoint(listen: SocketAddr, peers: Vec<EndpointPeer>) -> WireGuardEndpoint {
+        WireGuardEndpoint::new(WireGuardEndpointConfig {
+            tag: "wg".into(),
+            listen: Some(listen.to_string()),
+            listen_port: None,
+            address: vec!["10.66.0.1/24".into()],
+            private_key: Some(base64::engine::general_purpose::STANDARD.encode(SERVER)),
+            peers,
+            mtu: None,
+            advertise_routes: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn allowed_ips_pick_the_peer_and_have_no_fallback() {
+        let listen = "127.0.0.1:0".parse().unwrap();
+        let peers = endpoint(
+            listen,
+            vec![
+                peer([1; 32], &["10.66.0.0/24"]),
+                peer([2; 32], &["10.66.0.3/32"]),
+                peer([3; 32], &[]),
+            ],
+        )
+        .build_peers()
+        .unwrap();
+        let pick = |ip: &str| peer_for_ip(&peers, ip.parse().unwrap());
+        assert_eq!(pick("10.66.0.2"), Some(0));
+        assert_eq!(pick("10.66.0.3"), Some(1));
+        assert_eq!(pick("192.0.2.1"), None);
+        assert_eq!(pick("fd00::1"), None);
+
+        let only = endpoint(listen, vec![peer([1; 32], &[])])
+            .build_peers()
+            .unwrap();
+        assert_eq!(peer_for_ip(&only, "192.0.2.1".parse().unwrap()), Some(0));
+        assert_eq!(peer_for_ip(&only, "fd00::1".parse().unwrap()), Some(0));
+    }
+
+    #[tokio::test]
+    async fn a_peer_cannot_send_from_the_address_of_another() {
+        let listen = {
+            let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            free.local_addr().unwrap()
+        };
+        let server = endpoint(
+            listen,
+            vec![
+                peer([1; 32], &["10.66.0.2/32"]),
+                peer([2; 32], &["10.66.0.3/32"]),
+            ],
+        );
+        let (tx, mut opened) = mpsc::unbounded_channel();
+        let router: Arc<dyn InboundRouter> = Arc::new(Opened(tx));
+        server
+            .start(EndpointStartStage::Start, router)
+            .await
+            .unwrap();
+
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        socket.connect(listen).await.unwrap();
+        let mut tunn = WgPeerTunn::from_raw_keys([1; 32], public(SERVER), None, None, false);
+        let init = tunn.format_handshake_initiation(false).unwrap();
+        socket.send(&init).await.unwrap();
+        let mut buf = [0; 2048];
+        let n = tokio::time::timeout(Duration::from_secs(5), socket.recv(&mut buf))
+            .await
+            .expect("handshake response")
+            .unwrap();
+        let TunnResult::WriteToNetwork(confirm) = tunn.handle_incoming_packet(&buf[..n]) else {
+            panic!("the handshake completes");
+        };
+        socket.send(&confirm).await.unwrap();
+
+        // UDP on loopback keeps the order, so the forged packet is handled first.
+        for src in ["10.66.0.3:1000", "10.66.0.2:1000"] {
+            let packet = crate::bridge::encode_l3_udp_packet(
+                src.parse().unwrap(),
+                "192.0.2.1:53".parse().unwrap(),
+                b"ping",
+            )
+            .unwrap();
+            let sealed = tunn.handle_outgoing_packet(packet.into()).unwrap();
+            socket.send(&sealed).await.unwrap();
+        }
+        let first = tokio::time::timeout(Duration::from_secs(5), opened.recv())
+            .await
+            .expect("the peer's own address passes")
+            .unwrap();
+        assert_eq!(first, "10.66.0.2:1000".parse().unwrap());
+        assert!(opened.try_recv().is_err());
+        server.close().await.unwrap();
     }
 }

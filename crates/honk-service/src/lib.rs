@@ -13,3 +13,6 @@ pub mod ssmapi;
 
 #[cfg(feature = "with_acme")]
 pub mod acme;
+
+/// Pause after a failed accept, so running out of file descriptors does not spin.
+const ACCEPT_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
