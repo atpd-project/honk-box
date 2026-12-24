@@ -1745,3 +1745,88 @@ fn test_phase_2_2_http_h3_naive_quic_http_transport_and_masque_options() {
     assert!(!nodes[3].masque().unwrap().includes_capsule_context_id());
     assert!(nodes[3].masque().unwrap().requests_static_addresses());
 }
+
+#[test]
+fn test_http_transport_multi_value_host_wire_roundtrip() {
+    let node: Node = serde_json::from_str(
+        r#"{
+            "tag": "vless-http-multi",
+            "type": "vless",
+            "server": "127.0.0.1",
+            "server_port": 80,
+            "uuid": "00000000-0000-4000-8000-000000000001",
+            "transport": {
+                "type": "http",
+                "host": ["a.example.com", "b.example.com", "c.example.com"],
+                "path": "/stream",
+                "method": "PUT"
+            }
+        }"#,
+    )
+    .expect("parse multi-host http transport");
+    let transport = node.transport().unwrap();
+    assert_eq!(
+        transport.http_hosts,
+        ["a.example.com", "b.example.com", "c.example.com"]
+    );
+    assert_eq!(transport.ws_host.as_deref(), Some("a.example.com"));
+
+    let serialized = serde_json::to_value(&node).expect("serialize");
+    assert_eq!(
+        serialized["transport"]["host"],
+        serde_json::json!(["a.example.com", "b.example.com", "c.example.com"])
+    );
+    let reparsed: Node = serde_json::from_value(serialized).expect("reparse");
+    assert_eq!(
+        reparsed.transport().unwrap().http_hosts,
+        transport.http_hosts
+    );
+    assert_eq!(reparsed.derive_id(), node.derive_id());
+}
+
+#[test]
+fn test_transport_host_array_rejects_malformed_entries() {
+    let node_with_host = |transport: &str| {
+        serde_json::from_str::<Node>(&format!(
+            r#"{{
+                "tag": "vless-host",
+                "type": "vless",
+                "server": "127.0.0.1",
+                "server_port": 80,
+                "uuid": "00000000-0000-4000-8000-000000000001",
+                "transport": {transport}
+            }}"#
+        ))
+    };
+    for (transport, message) in [
+        (
+            r#"{"type": "http", "host": ["a.example.com", 42]}"#,
+            "transport host array entries must be non-empty strings",
+        ),
+        (
+            r#"{"type": "http", "host": ["a.example.com", "  "]}"#,
+            "transport host array entries must be non-empty strings",
+        ),
+        (
+            r#"{"type": "http", "host": ["a.example.com", null]}"#,
+            "transport host array entries must be non-empty strings",
+        ),
+        (
+            r#"{"type": "http", "host": 42}"#,
+            "transport host must be a string or an array of strings",
+        ),
+        (
+            r#"{"type": "ws", "host": ["a.example.com", "b.example.com"]}"#,
+            "multi-value transport host requires HTTP transport",
+        ),
+        (
+            r#"{"type": "httpupgrade", "host": ["a.example.com", "b.example.com"]}"#,
+            "multi-value transport host requires HTTP transport",
+        ),
+    ] {
+        let error = node_with_host(transport)
+            .expect_err("malformed transport host must fail closed")
+            .to_string();
+        assert!(error.contains(message), "{transport}: {error}");
+    }
+}
