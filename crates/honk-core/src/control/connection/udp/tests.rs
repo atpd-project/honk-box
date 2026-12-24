@@ -1421,3 +1421,98 @@ async fn a_route_checks_the_port_policy_of_its_exit() {
             .is_ok()
     );
 }
+
+async fn sniff_queued(
+    first: &[u8],
+    followers: &[Vec<u8>],
+    plan: honk_router::SniffPlan,
+) -> (UdpSniffResult, Duration) {
+    let mut config = Config::default();
+    config.ensure_builtin_nodes();
+    let handle = crate::control::tests::support::control_plane(config).spawn_handle();
+    let client: SocketAddr = "127.0.0.1:40100".parse().unwrap();
+    let dst: SocketAddr = "192.0.2.1:443".parse().unwrap();
+    let permits = Arc::new(tokio::sync::Semaphore::new(1 + followers.len()));
+    let reserve = |data: &[u8]| {
+        let permit = Arc::clone(&permits).try_acquire_owned().unwrap();
+        handle
+            .udp_pool
+            .reserve_or_enqueue(client, dst, data, permit, &handle.stats)
+    };
+    let EndpointReservation::Initializing(lease) = reserve(first) else {
+        panic!("fresh lease");
+    };
+    for follower in followers {
+        assert!(!matches!(
+            reserve(follower),
+            EndpointReservation::Initializing(_)
+        ));
+    }
+    let started = tokio::time::Instant::now();
+    let sniffed = handle
+        .sniff_udp_first_datagram(Some(&plan), client, dst, first, Some(&lease))
+        .await;
+    (sniffed, started.elapsed())
+}
+
+/// The second part of a fragmented ClientHello, so the flow never completes.
+fn initial_tail(packet_number: u64) -> Vec<u8> {
+    use crate::control::quic::test_utils;
+    let hello = test_utils::build_client_hello(Some("quic.example.org"));
+    test_utils::protect_initial_packet(
+        b"dcid1234",
+        b"",
+        1,
+        packet_number,
+        1,
+        &test_utils::wrap_crypto_frame(40, &hello[40..]),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unfinished_quic_hello_keeps_every_queued_packet() {
+    let followers: Vec<_> = (2..5).map(initial_tail).collect();
+    let (sniffed, waited) =
+        sniff_queued(&initial_tail(1), &followers, honk_router::SniffPlan::ALL).await;
+    assert_eq!(sniffed.domain, None);
+    assert_eq!(waited, crate::sniffing::DEFAULT_SNIFF_TIMEOUT);
+    let kept: Vec<_> = sniffed
+        .followers
+        .iter()
+        .map(|d| d.payload().to_vec())
+        .collect();
+    assert_eq!(kept, followers);
+    assert!(sniffed.follower_rx.is_some(), "later packets still arrive");
+}
+
+#[tokio::test(start_paused = true)]
+async fn split_datagrams_that_are_not_quic_are_not_held_back() {
+    let followers = vec![vec![0x17; 1200], vec![0x18; 300]];
+    let (sniffed, waited) =
+        sniff_queued(&[0x16; 1200], &followers, honk_router::SniffPlan::ALL).await;
+    assert_eq!((sniffed.domain, sniffed.protocol), (None, None));
+    assert_eq!(waited, Duration::ZERO);
+    assert!(
+        sniffed.followers.is_empty() && sniffed.follower_rx.is_none(),
+        "the queue stays with the lease, which delivers it"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sniff_rule_limits_udp_protocols_and_the_wait() {
+    let plan = |sniffer: &str| {
+        let routing: honk_config::routing::RoutingConfig =
+            serde_json::from_value(serde_json::json!({
+                "rules": [{ "action": "sniff", "sniffer": sniffer, "timeout": "40ms" }]
+            }))
+            .unwrap();
+        Router::from_config(&routing)
+            .unwrap()
+            .sniff_plan(&Default::default())
+            .unwrap()
+    };
+    let (_, waited) = sniff_queued(&initial_tail(1), &[], plan("quic")).await;
+    assert_eq!(waited, Duration::from_millis(40));
+    let (sniffed, waited) = sniff_queued(&initial_tail(1), &[], plan("stun")).await;
+    assert_eq!((sniffed.protocol, waited), (None, Duration::ZERO));
+}

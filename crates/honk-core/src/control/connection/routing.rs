@@ -1,5 +1,6 @@
 use super::handoff::HandoffResult;
 use crate::control::*;
+use honk_router::SniffPlan;
 
 /// Clash lists captured hops exit first. A collapsed exit and the selected `direct` remain distinct.
 pub(super) fn connection_chains(
@@ -182,6 +183,37 @@ impl ControlPlaneHandle {
         }
     }
 
+    /// What to sniff an unsniffed flow for; `None` leaves it unsniffed.
+    pub(super) async fn sniff_plan(
+        &self,
+        conn_info: &ConnectionInfo,
+        handoff: Option<&HandoffResult>,
+        handoff_group: Option<&str>,
+    ) -> Option<SniffPlan> {
+        let (plan, unsniffed) = {
+            let router = self.router.read().await;
+            let plan = router.sniff_plan(conn_info)?;
+            let unsniffed = plan
+                .after_domain_rules
+                .then(|| router.route_action(conn_info).0.outbound.clone());
+            (plan, unsniffed)
+        };
+        if let (Some(handoff), Some(unsniffed)) = (handoff, unsniffed)
+            && handoff.outbound != OutboundIndex::ControlPlaneRouting as u8
+        {
+            let decided = match handoff_group {
+                Some(name) => name.to_owned(),
+                None => self.outbound_index_to_name(handoff.outbound).await,
+            };
+            // The kernel matched a domain rule above the sniff rule from DNS
+            // facts that userspace lacks, so the flow never reaches the sniff.
+            if decided != unsniffed {
+                return None;
+            }
+        }
+        Some(plan)
+    }
+
     /// Whether a sniffed domain should participate in userspace routing.
     /// `domain_verified` gates `domain`; `domain+` preserves the initial
     /// IP-rule decision, while `domain++` always re-evaluates it.
@@ -222,11 +254,14 @@ impl ControlPlaneHandle {
     pub(super) fn should_write_sniffed_domain_bitmap(
         handoff: Option<&HandoffResult>,
         reroute_by_sniffed_domain: bool,
+        plan: Option<&SniffPlan>,
     ) -> bool {
-        reroute_by_sniffed_domain
-            || handoff
-                .map(|handoff| handoff.outbound == OutboundIndex::ControlPlaneRouting as u8)
-                .unwrap_or(true)
+        // The kernel would apply the published name to the rules above the sniff too.
+        !plan.is_some_and(|plan| plan.after_domain_rules)
+            && (reroute_by_sniffed_domain
+                || handoff
+                    .map(|handoff| handoff.outbound == OutboundIndex::ControlPlaneRouting as u8)
+                    .unwrap_or(true))
     }
 
     pub(super) async fn prepare_routing(
@@ -628,7 +663,7 @@ mod udp_sniff_routing_tests {
 
         for (payload, expected_proto, expected_outbound) in cases {
             let sniffed = handle
-                .sniff_udp_first_datagram(false, client, dst, payload, None)
+                .sniff_udp_first_datagram(Some(&SniffPlan::ALL), client, dst, payload, None)
                 .await;
             assert_eq!(sniffed.protocol, Some(*expected_proto));
             let info = build_udp_connection_info(
@@ -659,7 +694,7 @@ mod udp_sniff_routing_tests {
             // When sniffing is disabled (skip_sniff = true, e.g. DialMode::Ip),
             // neither domain nor sniffed_protocol is populated and routing falls back.
             let skipped = handle
-                .sniff_udp_first_datagram(true, client, dst, payload, None)
+                .sniff_udp_first_datagram(None, client, dst, payload, None)
                 .await;
             assert_eq!(skipped.domain, None);
             assert_eq!(skipped.protocol, None);
@@ -711,7 +746,7 @@ mod udp_sniff_routing_tests {
         // 1) Initial QUIC handshake populates the 5m positive domain cache.
         let initial = quic_test_utils::rfc9001_client_initial();
         let first = handle
-            .sniff_udp_first_datagram(false, src1, dst, &initial, None)
+            .sniff_udp_first_datagram(Some(&SniffPlan::ALL), src1, dst, &initial, None)
             .await;
         assert_eq!(first.domain.as_deref(), Some("example.com"));
         assert_eq!(first.protocol, Some(UdpSniffProtocol::Quic));
@@ -720,7 +755,7 @@ mod udp_sniff_routing_tests {
         // to the same (src_ip, dst_ip, dst_port) reuses the cached domain on the data path.
         let short_header = vec![0x43u8; 40];
         let second = handle
-            .sniff_udp_first_datagram(false, src2, dst, &short_header, None)
+            .sniff_udp_first_datagram(Some(&SniffPlan::ALL), src2, dst, &short_header, None)
             .await;
         assert_eq!(second.domain.as_deref(), Some("example.com"));
         assert_eq!(second.protocol, Some(UdpSniffProtocol::Quic));
@@ -750,7 +785,7 @@ mod udp_sniff_routing_tests {
         let mut stun = vec![0u8; 20];
         stun[4..8].copy_from_slice(&[0x21, 0x12, 0xa4, 0x42]);
         let stun_res = handle
-            .sniff_udp_first_datagram(false, src2, dst, &stun, None)
+            .sniff_udp_first_datagram(Some(&SniffPlan::ALL), src2, dst, &stun, None)
             .await;
         assert_eq!(stun_res.domain, None);
         assert_eq!(stun_res.protocol, Some(UdpSniffProtocol::Stun));

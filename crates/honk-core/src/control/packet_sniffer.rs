@@ -30,7 +30,7 @@ const NO_SNI_THRESHOLD: u32 = 4;
 const NO_SNI_BYPASS_TTL: Duration = Duration::from_secs(1);
 /// Upper bound on Initial packets sniffed per flow while a ClientHello
 /// stays fragmented; beyond it the flow is treated as unresolvable.
-const MAX_INITIAL_SNIFF_PACKETS: u32 = 8;
+pub(super) const MAX_INITIAL_SNIFF_PACKETS: u32 = 16;
 /// Keep unrelated Initial decryptions off one pool mutex.
 const SNIFFER_SHARDS: usize = 32;
 /// Hard per-shard cap on positive QUIC domain cache entries (32 * 512 = 16,384 max).

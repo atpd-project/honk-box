@@ -34,6 +34,7 @@
 //! ```
 
 use bytes::BytesMut;
+use honk_router::SniffPlan;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tracing::debug;
 
@@ -41,6 +42,9 @@ use tracing::debug;
 /// Sized to hold post-quantum ClientHellos (e.g. X25519MLKEM768) and split
 /// records while keeping untrusted length fields strictly bounded (#64 P1-7).
 const MAX_CLIENT_HELLO_SIZE: usize = 16 * 1024;
+
+/// How long a flow is held back for its first bytes when no rule says otherwise.
+pub const DEFAULT_SNIFF_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Supported traffic types detected by sniffing; the domain lives in
 /// [`SniffResult::domain`].
@@ -52,6 +56,20 @@ pub enum TrafficType {
     Rdp,
     BitTorrent,
     Unknown,
+}
+
+impl TrafficType {
+    /// The name `protocol` and `sniffer` settings use.
+    pub const fn protocol(self) -> Option<&'static str> {
+        match self {
+            Self::Tls => Some("tls"),
+            Self::Http => Some("http"),
+            Self::Ssh => Some("ssh"),
+            Self::Rdp => Some("rdp"),
+            Self::BitTorrent => Some("bittorrent"),
+            Self::Unknown => None,
+        }
+    }
 }
 
 /// Server-first cleartext/TLS-upgraded mail ports where the server speaks
@@ -104,18 +122,18 @@ impl SniffResult {
 /// # Arguments
 ///
 /// * `stream` - The TCP stream to sniff
+/// * `plan` - Which protocols to look for, and for how long
 ///
 /// # Returns
 ///
 /// A `SniffResult` containing the extracted domain (if any) and
 /// the buffered initial bytes that must be forwarded.
-pub async fn sniff_tcp(stream: &mut (impl AsyncRead + Unpin)) -> SniffResult {
-    const SNIFF_DEADLINE: std::time::Duration = std::time::Duration::from_millis(300);
-    let deadline = tokio::time::Instant::now() + SNIFF_DEADLINE;
+pub async fn sniff_tcp(stream: &mut (impl AsyncRead + Unpin), plan: &SniffPlan) -> SniffResult {
+    let deadline = tokio::time::Instant::now() + plan.timeout.unwrap_or(DEFAULT_SNIFF_TIMEOUT);
     let mut buf = BytesMut::with_capacity(MAX_CLIENT_HELLO_SIZE);
 
     loop {
-        let required = sniff_required_len(&buf);
+        let required = sniff_required_len(&buf, plan);
         if required <= buf.len() || buf.len() == MAX_CLIENT_HELLO_SIZE {
             break;
         }
@@ -137,7 +155,9 @@ pub async fn sniff_tcp(stream: &mut (impl AsyncRead + Unpin)) -> SniffResult {
     }
 
     let data = buf.to_vec();
-    if let Some(tls) = parse_tls_client_hello(&data) {
+    if plan.wants("tls")
+        && let Some(tls) = parse_tls_client_hello(&data)
+    {
         return SniffResult {
             traffic_type: TrafficType::Tls,
             // Do not treat ECH outer public_name SNI as the real destination domain.
@@ -146,7 +166,9 @@ pub async fn sniff_tcp(stream: &mut (impl AsyncRead + Unpin)) -> SniffResult {
             buffered: data,
         };
     }
-    if let Some(host) = parse_http_request(&data) {
+    if plan.wants("http")
+        && let Some(host) = parse_http_request(&data)
+    {
         return SniffResult {
             traffic_type: TrafficType::Http,
             domain: host,
@@ -154,7 +176,9 @@ pub async fn sniff_tcp(stream: &mut (impl AsyncRead + Unpin)) -> SniffResult {
             buffered: data,
         };
     }
-    if let Some(protocol) = detect_non_domain_stream_protocol(&data) {
+    if let Some(protocol) = detect_non_domain_stream_protocol(&data)
+        && protocol.protocol().is_some_and(|name| plan.wants(name))
+    {
         return SniffResult {
             traffic_type: protocol,
             domain: None,
@@ -195,11 +219,11 @@ fn detect_non_domain_stream_protocol(data: &[u8]) -> Option<TrafficType> {
 /// TLS waits for its declared first record and ClientHello handshake; HTTP
 /// waits for the complete header terminator.  Unknown protocols get only the
 /// initial five-byte classification prefix, avoiding an unnecessary delay.
-fn sniff_required_len(data: &[u8]) -> usize {
+fn sniff_required_len(data: &[u8], plan: &SniffPlan) -> usize {
     if data.is_empty() {
         return 1;
     }
-    if data[0] == 0x16 {
+    if data[0] == 0x16 && plan.wants("tls") {
         if data.len() < 5 {
             return 5;
         }
@@ -239,7 +263,7 @@ fn sniff_required_len(data: &[u8]) -> usize {
         }
         return cursor.min(MAX_CLIENT_HELLO_SIZE);
     }
-    if is_http_request_prefix(data) {
+    if plan.wants("http") && is_http_request_prefix(data) {
         return if data.windows(4).any(|window| window == b"\r\n\r\n") {
             data.len()
         } else {
@@ -701,7 +725,7 @@ mod tests {
             }
         });
 
-        let sniffed = sniff_tcp(&mut reader).await;
+        let sniffed = sniff_tcp(&mut reader, &SniffPlan::ALL).await;
         producer.await.unwrap();
         assert_eq!(sniffed.domain.as_deref(), Some("fragmented.example"));
         assert_eq!(
@@ -721,17 +745,83 @@ mod tests {
             }
         });
 
-        let sniffed = sniff_tcp(&mut reader).await;
+        let sniffed = sniff_tcp(&mut reader, &SniffPlan::ALL).await;
         producer.await.unwrap();
         assert_eq!(sniffed.domain.as_deref(), Some("fragmented.example"));
         assert_eq!(sniffed.buffered, request);
+    }
+
+    #[test]
+    fn every_server_first_mail_port_skips_sniffing() {
+        for port in [25, 465, 587, 143, 993, 110, 995] {
+            assert!(is_server_first_port(port), "{port}");
+        }
+        for port in [22, 80, 443, 3389] {
+            assert!(!is_server_first_port(port), "{port}");
+        }
+    }
+
+    fn plan(sniffer: &[&str], timeout: &str) -> SniffPlan {
+        let config: honk_config::routing::RoutingConfig =
+            serde_json::from_value(serde_json::json!({
+                "rules": [{ "action": "sniff", "sniffer": sniffer, "timeout": timeout }],
+                "final": "direct"
+            }))
+            .unwrap();
+        honk_router::Router::from_config(&config)
+            .unwrap()
+            .sniff_plan(&Default::default())
+            .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_banner_ends_sniffing_at_once() {
+        for (banner, expected) in [
+            (&b"SSH-2.0-OpenSSH_9.6\r\n"[..], TrafficType::Ssh),
+            (&b"EHLO mail.example\r\n"[..], TrafficType::Unknown),
+        ] {
+            let (mut writer, mut reader) = tokio::io::duplex(8192);
+            writer.write_all(banner).await.unwrap();
+            let started = tokio::time::Instant::now();
+            let sniffed = sniff_tcp(&mut reader, &SniffPlan::ALL).await;
+            assert_eq!(sniffed.traffic_type, expected);
+            assert!(banner.starts_with(&sniffed.buffered));
+            assert_eq!(started.elapsed(), std::time::Duration::ZERO);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sniffing_waits_only_for_the_protocols_and_time_in_the_plan() {
+        // An unfinished ClientHello: worth waiting for only when TLS is wanted.
+        let partial = &build_tls_client_hello("a.example")[..20];
+        for (plan, waited) in [
+            (plan(&["tls"], "70ms"), 70),
+            (plan(&["http"], "70ms"), 0),
+            (SniffPlan::ALL, 300),
+        ] {
+            let (mut writer, mut reader) = tokio::io::duplex(8192);
+            writer.write_all(partial).await.unwrap();
+            let started = tokio::time::Instant::now();
+            let sniffed = sniff_tcp(&mut reader, &plan).await;
+            assert_eq!(started.elapsed().as_millis(), waited, "{plan:?}");
+            assert!(partial.starts_with(&sniffed.buffered));
+        }
+
+        for (sniffer, expected) in [("tls", TrafficType::Tls), ("http", TrafficType::Unknown)] {
+            let hello = build_tls_client_hello("a.example");
+            let (mut writer, mut reader) = tokio::io::duplex(8192);
+            writer.write_all(&hello).await.unwrap();
+            let sniffed = sniff_tcp(&mut reader, &plan(&[sniffer], "70ms")).await;
+            assert_eq!(sniffed.traffic_type, expected);
+            assert_eq!(sniffed.domain.is_some(), expected == TrafficType::Tls);
+        }
     }
 
     #[tokio::test]
     async fn sniff_tcp_timeout_replays_every_consumed_byte() {
         let (mut writer, mut reader) = tokio::io::duplex(8192);
         writer.write_all(&[0x16, 0x03, 0x03, 0x00]).await.unwrap();
-        let sniffed = sniff_tcp(&mut reader).await;
+        let sniffed = sniff_tcp(&mut reader, &SniffPlan::ALL).await;
         assert_eq!(sniffed.traffic_type, TrafficType::Unknown);
         assert_eq!(sniffed.buffered, [0x16, 0x03, 0x03, 0x00]);
     }
@@ -782,7 +872,7 @@ mod tests {
             client.write_all(&request[20..]).await.unwrap();
         });
 
-        let result = sniff_tcp(&mut server).await;
+        let result = sniff_tcp(&mut server, &SniffPlan::ALL).await;
         writer.await.unwrap();
 
         assert_eq!(result.domain.as_deref(), Some("fragmented.example.com"));
@@ -876,9 +966,6 @@ mod tests {
             Some(None),
             "HTTP without domain still detects HTTP protocol"
         );
-        assert!(is_server_first_port(25));
-        assert!(is_server_first_port(993));
-        assert!(!is_server_first_port(443));
     }
 
     #[test]
@@ -915,7 +1002,10 @@ mod tests {
             parse_tls_sni(&two_records),
             Some("split.example.org".to_string())
         );
-        assert_eq!(sniff_required_len(&two_records), two_records.len());
+        assert_eq!(
+            sniff_required_len(&two_records, &SniffPlan::ALL),
+            two_records.len()
+        );
     }
 
     #[test]

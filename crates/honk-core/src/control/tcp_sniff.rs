@@ -13,6 +13,7 @@
 //!
 //! Go ref: `tcp_sniff_policy.go` (311L)
 
+use crate::sniffing::TrafficType;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
@@ -72,6 +73,17 @@ impl Default for TcpSniffNegCache {
 }
 
 impl TcpSniffNegCache {
+    /// Learn from one sniff that looked for every protocol. Only traffic honk
+    /// cannot identify counts as a failure: a TLS or HTTP flow without a name
+    /// says nothing about the next flow to the same address.
+    pub fn record(&self, key: SniffNegKey, found: TrafficType, named: bool, now: Instant) {
+        if named {
+            self.clear_sniff_negative(&key);
+        } else if found == TrafficType::Unknown {
+            self.note_sniff_failure(key, now);
+        }
+    }
+
     /// Check whether sniffing should be skipped for this flow.
     ///
     /// Returns `true` if the flow has accumulated enough failures
@@ -262,6 +274,26 @@ mod tests {
         assert!(!cache.should_skip_sniff(&key2, now));
         let other_client = (IpAddr::from([192, 168, 1, 11]), key1.1, key1.2);
         assert!(!cache.should_skip_sniff(&other_client, now));
+    }
+
+    #[test]
+    fn flows_without_a_name_do_not_stop_sniffing_the_next_one() {
+        let cache = TcpSniffNegCache::new();
+        let now = Instant::now();
+        let record = |found, named| cache.record(test_key(), found, named, now);
+        for _ in 0..=SNIFF_FAILURE_THRESHOLD {
+            record(TrafficType::Tls, false);
+            record(TrafficType::Http, false);
+            record(TrafficType::Ssh, false);
+        }
+        assert!(!cache.should_skip_sniff(&test_key(), now));
+
+        for _ in 0..SNIFF_FAILURE_THRESHOLD {
+            record(TrafficType::Unknown, false);
+        }
+        assert!(cache.should_skip_sniff(&test_key(), now));
+        record(TrafficType::Tls, true);
+        assert!(!cache.should_skip_sniff(&test_key(), now));
     }
 
     #[test]

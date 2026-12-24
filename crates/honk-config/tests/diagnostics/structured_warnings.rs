@@ -171,10 +171,7 @@ fn ignored_sing_box_settings_warn_instead_of_dropping_silently() {
         by_code("ignored-tun-inbound-field"),
         ["inbounds[2].dns_hijack"]
     );
-    assert_eq!(
-        by_code("ignored-action-only-rule"),
-        ["route.rules[1]", "route.rules[2]"]
-    );
+    assert_eq!(by_code("ignored-action-only-rule"), ["route.rules[2]"]);
     assert!(diagnostics.iter().all(|d| !d.terminal));
     // Operator-supplied names and values stay out of diagnostics.
     let rendered = format!("{diagnostics:?}");
@@ -253,25 +250,70 @@ fn action_only_rules_warn_bare_but_fail_closed_with_options_or_outbound() {
     )
     .expect("bare action-only rules still parse");
     assert_eq!(config.routing.rules.len(), 1);
+    assert_eq!(config.routing.sniff_rules.len(), 1);
     let messages: Vec<&str> = diagnostics
         .iter()
         .filter(|d| d.code == "ignored-action-only-rule")
         .map(|d| d.message)
         .collect();
-    assert_eq!(messages.len(), 4, "{diagnostics:?}");
-    assert!(messages[0].contains("sniffs TCP TLS/HTTP by default"));
-    assert!(messages[1].contains("does not resolve the destination domain"));
-    assert!(messages[2].contains("gateway/TUN DNS settings"));
-    assert!(messages[3].contains("no per-rule route options"));
+    assert_eq!(messages.len(), 3, "{diagnostics:?}");
+    assert!(messages[0].contains("does not resolve the destination domain"));
+    assert!(messages[1].contains("gateway/TUN DNS settings"));
+    assert!(messages[2].contains("no per-rule route options"));
 
     // Action options and action/outbound combinations change behaviour
     // beyond a bare no-op, so they fail closed. Load errors are static text
     // naming the action; `honk-box check` names the exact option key.
     for (rule, message, named_key) in [
         (
-            r#"{"action":"sniff","timeout":"300ms"}"#,
+            r#"{"action":"sniff","strategy":"ipv4_only"}"#,
             "action 'sniff' has an unsupported option",
+            Some("route.rules[1].strategy"),
+        ),
+        (
+            r#"{"action":"sniff","sniff_override_destination":true}"#,
+            "action 'sniff' cannot override the destination",
+            Some("route.rules[1].sniff_override_destination"),
+        ),
+        (
+            r#"{"action":"sniff","override_destination":true}"#,
+            "action 'sniff' cannot override the destination",
+            Some("route.rules[1].override_destination"),
+        ),
+        (
+            r#"{"action":"sniff","sniffer":["tls","frobnicate"]}"#,
+            "action 'sniff' has an unknown sniffer",
+            None,
+        ),
+        (
+            r#"{"action":"sniff","timeout":"0s"}"#,
+            "action 'sniff' needs a timeout between",
+            None,
+        ),
+        (
+            r#"{"action":"sniff","timeout":"11s"}"#,
+            "action 'sniff' needs a timeout between",
+            None,
+        ),
+        (
+            r#"{"action":"sniff","must":true}"#,
+            "action 'sniff' cannot be combined with must or mark",
+            None,
+        ),
+        (
+            r#"{"action":"sniff","bogus":1}"#,
+            "unsupported",
+            Some("route.rules[1].bogus"),
+        ),
+        (
+            r#"{"action":"resolve","timeout":"300ms"}"#,
+            "action 'resolve' has an unsupported option",
             Some("route.rules[1].timeout"),
+        ),
+        (
+            r#"{"action":"route","outbound":"direct","sniffer":"tls"}"#,
+            "action 'route' has an unsupported option",
+            Some("route.rules[1].sniffer"),
         ),
         (
             r#"{"action":"resolve","strategy":"ipv4_only"}"#,
@@ -338,6 +380,53 @@ fn action_only_rules_warn_bare_but_fail_closed_with_options_or_outbound() {
                 "{rule}: check must name {named_key}, got {keys:?}"
             );
         }
+    }
+}
+
+#[test]
+fn sniff_rules_warn_only_where_nothing_sniffs() {
+    let warned = |inbounds: &str| {
+        let mut diagnostics = Vec::new();
+        Config::from_json_str_with_detailed_diagnostics(
+            &format!(
+                r#"{{"inbounds":[{inbounds}],"route":{{"rules":[{{"action":"sniff"}}],"final":"direct"}}}}"#
+            ),
+            &mut diagnostics,
+        )
+        .expect("sniff rule loads");
+        diagnostics
+            .iter()
+            .filter(|d| d.code == "inactive-sniff-rule")
+            .map(|d| d.message)
+            .collect::<Vec<_>>()
+    };
+    assert!(warned(r#"{"type":"ebpf","tag":"gw"}"#).is_empty());
+    let off = warned(r#"{"type":"ebpf","tag":"gw","dial_mode":"ip"}"#);
+    assert!(
+        off.len() == 1 && off[0].contains("dial_mode 'ip'"),
+        "{off:?}"
+    );
+    let client = warned(r#"{"type":"mixed","tag":"in","listen_port":1080}"#);
+    assert!(
+        client.len() == 1 && client[0].contains("no such inbound"),
+        "{client:?}"
+    );
+}
+
+#[test]
+fn sniff_rules_are_validated_like_other_rules() {
+    for (field, code) in [
+        (r#""rule_set":"missing""#, "unknown-rule-set"),
+        (r#""clash_mode":"missing""#, "unknown-clash-mode"),
+    ] {
+        let config = Config::from_json_str(&format!(
+            r#"{{"route":{{"rules":[{{"port":1,"outbound":"direct"}},{{"action":"sniff",{field}}}],"final":"direct"}}}}"#
+        ))
+        .expect("references are checked by validation");
+        let error = config.validate_detailed().unwrap_err();
+        assert_eq!(error.diagnostic.code, code);
+        let setting = error.diagnostic.setting.to_string();
+        assert!(setting.contains("rules[2]"), "{setting}");
     }
 }
 

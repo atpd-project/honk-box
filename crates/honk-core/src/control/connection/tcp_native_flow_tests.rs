@@ -86,7 +86,7 @@ impl Fixture {
         configure(&mut config);
         let obs = crate::observe::Observation::for_test(&config);
         obs.flows.set_recording(recording);
-        let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
+        let router = Router::from_config(&config.routing)?;
         let mut plane = ControlPlane::new(
             config,
             Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),

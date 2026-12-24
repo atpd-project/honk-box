@@ -1,23 +1,26 @@
 use sha2::{Digest, Sha256};
 
 use super::{
-    CompiledCondition, CompiledPredicate, CompiledRoute, RouteAction, domain::DomainMatcherKey,
+    CompiledCondition, CompiledPredicate, CompiledRoute, CompiledSniff, RouteAction,
+    domain::DomainMatcherKey,
 };
 
 /// Hash the policy's semantic inputs without depending on derived compiler state.
 pub(super) fn policy(
     routes: &[CompiledRoute],
+    sniffs: &[CompiledSniff],
     domain_keys: &[DomainMatcherKey],
     fallback: &RouteAction,
     rule_set_fingerprint: [u8; 32],
 ) -> [u8; 32] {
     let mut hash = Sha256::new();
-    hash.update(b"honk.routing-policy.v3\0");
+    hash.update(b"honk.routing-policy.v4\0");
     let mut encoder = Encoder { hash: &mut hash };
     encode_action(&mut encoder, fallback);
     encoder.fixed(&rule_set_fingerprint);
     encoder.list(routes, encode_route);
     encoder.list(domain_keys, encode_domain_key);
+    encoder.list(sniffs, encode_sniff);
     hash.finalize().into()
 }
 
@@ -78,6 +81,19 @@ fn encode_route(encoder: &mut Encoder<'_>, route: &CompiledRoute) {
     encode_action(encoder, &route.action);
 }
 
+fn encode_sniff(encoder: &mut Encoder<'_>, sniff: &CompiledSniff) {
+    encoder.u32(sniff.position as u32);
+    encoder.list(&sniff.conditions, encode_condition);
+    encoder.bool(sniff.invert);
+    encoder.u16(sniff.protocols);
+    encoder.fixed(
+        &sniff
+            .timeout
+            .map_or(0, |timeout| timeout.as_millis() as u64)
+            .to_le_bytes(),
+    );
+}
+
 fn encode_action(encoder: &mut Encoder<'_>, action: &RouteAction) {
     encoder.string(&action.outbound);
     encoder.bool(action.must);
@@ -119,7 +135,7 @@ fn encode_condition(encoder: &mut Encoder<'_>, condition: &CompiledCondition) {
         }
         CompiledPredicate::SniffedProtocol(mask) => {
             encoder.tag(26);
-            encoder.u8(*mask);
+            encoder.u16(*mask);
         }
         CompiledPredicate::IpVersion(mask) => {
             encoder.tag(6);

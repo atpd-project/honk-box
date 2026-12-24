@@ -862,3 +862,52 @@ async fn a_routed_flow_reports_the_captured_leaf() -> anyhow::Result<()> {
     })
     .await?
 }
+
+#[tokio::test]
+async fn tcp_flows_are_sniffed_only_from_the_sniff_rule_on() -> anyhow::Result<()> {
+    let rules = |first: &str| {
+        serde_json::json!({
+            "rules": [
+                { "ip_cidr": first, "outbound": "inner" },
+                { "domain": "example.test", "outbound": "block" },
+                { "action": "sniff", "sniffer": "http" },
+                { "domain": "example.test", "protocol": "http", "outbound": "direct" }
+            ],
+            "final": "outer"
+        })
+    };
+    let request = b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n";
+    for (first, domain, rule) in [
+        ("127.0.0.0/8", serde_json::Value::Null, 0),
+        ("198.51.100.0/24", "example.test".into(), 2),
+    ] {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let mut fixture = Fixture::with_config("direct", "domain++", true, |config| {
+                config.routing = serde_json::from_value(rules(first)).unwrap();
+            })
+            .await?;
+            fixture.client.write_all(request).await?;
+            let (mut upstream, _) = fixture.listener.accept().await?;
+            let mut received = vec![0; request.len()];
+            upstream.read_exact(&mut received).await?;
+            assert_eq!(received, request);
+            let flow = fixture.flow("active").await?;
+            assert_eq!(flow["input"]["domain"], domain, "{first}");
+            let route = steps(&flow, "route").pop().unwrap();
+            assert!(
+                route["data"]["rule_id"]
+                    .as_str()
+                    .is_some_and(|id| id.ends_with(&format!(":rule:{rule}"))),
+                "{route}"
+            );
+            fixture.client.shutdown().await?;
+            upstream.shutdown().await?;
+            (&mut fixture.task).await??;
+            fixture.finish_removals().await?;
+            fixture.server.shutdown().await;
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+    }
+    Ok(())
+}

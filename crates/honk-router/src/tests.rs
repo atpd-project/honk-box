@@ -2001,7 +2001,7 @@ fn sniffed_protocol_rules_match_all_six_udp_l7_protocols() {
 
 #[test]
 fn unmatchable_protocol_errors_at_router_load() {
-    for unsupported in ["tls", "http", "ssh", "bogus"] {
+    for unsupported in ["smtp", "bogus"] {
         let config: honk_config::routing::RoutingConfig =
             serde_json::from_value(serde_json::json!({
                 "rules": [
@@ -2018,4 +2018,139 @@ fn unmatchable_protocol_errors_at_router_load() {
             "unexpected error for {unsupported:?}: {err:#}"
         );
     }
+}
+
+fn sniff_router(rules: serde_json::Value) -> Router {
+    let config: honk_config::routing::RoutingConfig =
+        serde_json::from_value(serde_json::json!({ "rules": rules, "final": "fallback" })).unwrap();
+    Router::from_config(&config).unwrap()
+}
+
+fn sniffed_flow(dst: &str, port: u16, protocol: &'static str, domain: &str) -> ConnectionInfo {
+    ConnectionInfo {
+        dst_ip: dst.parse().unwrap(),
+        dst_port: port,
+        protocol: "tcp",
+        sniffed_protocol: Some(protocol),
+        domain: Some(domain.into()),
+        sniffed_by_rule: true,
+        ..Default::default()
+    }
+}
+
+fn unsniffed(dst: &str, port: u16) -> ConnectionInfo {
+    ConnectionInfo {
+        dst_ip: dst.parse().unwrap(),
+        dst_port: port,
+        protocol: "tcp",
+        ..Default::default()
+    }
+}
+
+#[test]
+fn sniffed_tcp_protocols_match_protocol_rules() {
+    let router = sniff_router(serde_json::json!([
+        { "protocol": "tls", "outbound": "tls" },
+        { "protocol": "http", "outbound": "http" },
+        { "protocol": "ssh", "outbound": "ssh" },
+        { "protocol": "rdp", "outbound": "rdp" }
+    ]));
+    for protocol in ["tls", "http", "ssh", "rdp"] {
+        let conn = ConnectionInfo {
+            protocol: "tcp",
+            sniffed_protocol: Some(protocol),
+            ..Default::default()
+        };
+        assert_eq!(router.route(&conn), protocol);
+    }
+}
+
+#[test]
+fn without_sniff_rules_every_flow_is_sniffed_for_everything() {
+    let router = sniff_router(serde_json::json!([{ "port": 443, "outbound": "a" }]));
+    let plan = router.sniff_plan(&unsniffed("192.0.2.1", 443)).unwrap();
+    assert_eq!(plan, SniffPlan::ALL);
+    assert!(plan.wants_all() && plan.wants("tls") && !plan.wants("smtp"));
+}
+
+#[test]
+fn a_flow_routed_above_the_sniff_rule_is_never_sniffed() {
+    let router = sniff_router(serde_json::json!([
+        { "ip_cidr": "10.0.0.0/8", "outbound": "lan" },
+        { "domain": "a.example", "outbound": "early" },
+        { "action": "sniff", "sniffer": ["tls", "http"], "timeout": "50ms" },
+        { "domain": "a.example", "outbound": "late" }
+    ]));
+    assert_eq!(router.sniff_plan(&unsniffed("10.1.1.1", 443)), None);
+
+    let plan = router.sniff_plan(&unsniffed("192.0.2.1", 443)).unwrap();
+    assert_eq!(plan.timeout, Some(std::time::Duration::from_millis(50)));
+    assert!(plan.wants("tls") && plan.wants("http") && !plan.wants("quic"));
+    assert!(plan.by_rule && plan.after_domain_rules && !plan.wants_all());
+
+    // Rules above the sniff rule do not see the name; a name known without sniffing they do.
+    let mut conn = sniffed_flow("192.0.2.1", 443, "tls", "a.example");
+    assert_eq!(router.route(&conn), "late");
+    conn.sniffed_by_rule = false;
+    assert_eq!(router.route(&conn), "early");
+}
+
+#[test]
+fn sniff_rule_conditions_decide_which_flows_are_sniffed() {
+    let router = sniff_router(serde_json::json!([
+        { "action": "sniff", "port": 443, "sniffer": "tls", "timeout": "50ms" },
+        { "domain": "a.example", "outbound": "first" },
+        { "action": "sniff", "network": "tcp", "sniffer": "http", "timeout": "80ms" },
+        { "domain": "a.example", "outbound": "second" }
+    ]));
+    let both = router.sniff_plan(&unsniffed("192.0.2.1", 443)).unwrap();
+    assert_eq!(both.timeout, Some(std::time::Duration::from_millis(80)));
+    assert!(both.wants("tls") && both.wants("http"));
+    let one = router.sniff_plan(&unsniffed("192.0.2.1", 80)).unwrap();
+    assert!(one.wants("http") && !one.wants("tls"));
+    let mut udp = unsniffed("192.0.2.1", 80);
+    udp.protocol = "udp";
+    assert_eq!(router.sniff_plan(&udp), None);
+
+    // A fact is visible from the rule that looked for its protocol.
+    let tls = sniffed_flow("192.0.2.1", 443, "tls", "a.example");
+    assert_eq!(router.route(&tls), "first");
+    let http = sniffed_flow("192.0.2.1", 443, "http", "a.example");
+    assert_eq!(router.route(&http), "second");
+}
+
+#[test]
+fn sniff_rules_follow_rule_priority() {
+    let router = sniff_router(serde_json::json!([
+        { "action": "sniff", "priority": 5 },
+        { "ip_cidr": "10.0.0.0/8", "outbound": "late", "priority": 9 },
+        { "ip_cidr": "10.0.0.0/16", "outbound": "early", "priority": 1 }
+    ]));
+    assert_eq!(router.sniff_plan(&unsniffed("10.0.1.1", 443)), None);
+    assert!(router.sniff_plan(&unsniffed("10.9.1.1", 443)).is_some());
+}
+
+#[test]
+fn sniff_rules_change_the_policy_fingerprint() {
+    let fingerprint = |sniff: serde_json::Value| {
+        sniff_router(serde_json::json!([{ "port": 1, "outbound": "a" }, sniff]))
+            .policy_fingerprint()
+    };
+    let base = fingerprint(serde_json::json!({ "action": "sniff" }));
+    for other in [
+        serde_json::json!({ "action": "sniff", "sniffer": "tls" }),
+        serde_json::json!({ "action": "sniff", "timeout": "50ms" }),
+        serde_json::json!({ "action": "sniff", "port": 443 }),
+        serde_json::json!({ "action": "sniff", "priority": 0, "network": "udp" }),
+    ] {
+        assert_ne!(fingerprint(other.clone()), base, "{other}");
+    }
+}
+
+#[test]
+fn process_name_in_a_sniff_rule_needs_process_lookup() {
+    let router = sniff_router(serde_json::json!([
+        { "action": "sniff", "process_name": "curl" }
+    ]));
+    assert!(router.uses_process_name());
 }

@@ -98,6 +98,62 @@ fn udp_domain_modes_reroute_only_eligible_handoffs() {
     ));
 }
 
+async fn sniff_rule_handle(rules: serde_json::Value) -> ControlPlaneHandle {
+    let mut config = Config::default();
+    config.set_groups(vec![
+        honk_config::node::Group {
+            name: "proxy".into(),
+            ..Default::default()
+        },
+        honk_config::node::Group {
+            name: "other".into(),
+            ..Default::default()
+        },
+    ]);
+    config.routing =
+        serde_json::from_value(serde_json::json!({ "rules": rules, "final": "proxy" })).unwrap();
+    config.ensure_builtin_nodes();
+    let router = Router::from_config(&config.routing).unwrap();
+    let handle = crate::control::tests::support::control_plane(config).spawn_handle();
+    *handle.router.write().await = router;
+    handle
+}
+
+#[tokio::test]
+async fn a_kernel_domain_match_above_the_sniff_rule_is_kept() {
+    let handle = sniff_rule_handle(serde_json::json!([
+        { "domain": "a.example", "outbound": "other" },
+        { "action": "sniff" }
+    ]))
+    .await;
+    let conn = ConnectionInfo {
+        dst_ip: "192.0.2.1".parse().unwrap(),
+        dst_port: 443,
+        protocol: "tcp",
+        ..Default::default()
+    };
+    let plan = |outbound: u8| {
+        let (handle, conn) = (handle.clone(), conn.clone());
+        async move {
+            let handoff = handoff(outbound, 0);
+            handle.sniff_plan(&conn, Some(&handoff), None).await
+        }
+    };
+    let base = OutboundIndex::UserBase as u8;
+    assert!(plan(base).await.is_some(), "fell through to the sniff rule");
+    assert!(plan(base + 1).await.is_none(), "matched above it from DNS");
+    let undecided = plan(OutboundIndex::ControlPlaneRouting as u8)
+        .await
+        .unwrap();
+    assert!(undecided.after_domain_rules);
+
+    // Published facts would let the kernel match the domain rule above the sniff.
+    let write = |plan| ControlPlaneHandle::should_write_sniffed_domain_bitmap(None, true, plan);
+    assert!(!write(Some(&undecided)));
+    assert!(write(Some(&SniffPlan::ALL)));
+    assert!(write(None));
+}
+
 #[test]
 fn udp_domain_reroute_preserves_reserved_and_final_decisions() {
     for outbound in [
