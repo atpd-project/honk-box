@@ -672,6 +672,26 @@ impl UpstreamPool {
     }
 }
 
+/// Return a member's result when it settles the group query. A failure rcode
+/// means the member could not answer, so the next one is still worth asking;
+/// the first such response outranks transport errors as the group's result.
+fn take_group_answer(
+    result: anyhow::Result<Vec<u8>>,
+    failure: &mut Option<anyhow::Result<Vec<u8>>>,
+) -> Option<Vec<u8>> {
+    if let Ok(response) = &result {
+        let rcode = crate::response::response_rcode(response)
+            .unwrap_or_else(|_| u16::from(response.get(3).copied().unwrap_or_default() & 0x0f));
+        if matches!(rcode, 0 | 3) {
+            return result.ok();
+        }
+    }
+    if !matches!(failure, Some(Ok(_))) {
+        *failure = Some(result);
+    }
+    None
+}
+
 impl UpstreamPool {
     async fn query_group(
         &self,
@@ -695,65 +715,53 @@ impl UpstreamPool {
         if members.is_empty() {
             anyhow::bail!("DNS group '{}' has no member servers", entry.name);
         }
-        match strategy {
-            "parallel" => {
-                let mut futs: Vec<_> = members
-                    .into_iter()
-                    .map(|m| Box::pin(self.query_inner_depth(m, raw_query, depth + 1)))
-                    .collect();
-                let mut last_err = None;
-                std::future::poll_fn(|cx| {
-                    let mut i = 0;
-                    while i < futs.len() {
-                        match futs[i].as_mut().poll(cx) {
-                            std::task::Poll::Ready(Ok(resp)) => {
-                                return std::task::Poll::Ready(Ok(resp));
+        let mut failure = None;
+        if strategy == "parallel" {
+            let mut futs: Vec<_> = members
+                .into_iter()
+                .map(|m| Box::pin(self.query_inner_depth(m, raw_query, depth + 1)))
+                .collect();
+            let answer = std::future::poll_fn(|cx| {
+                let mut i = 0;
+                while i < futs.len() {
+                    match futs[i].as_mut().poll(cx) {
+                        std::task::Poll::Ready(result) => {
+                            if let Some(answer) = take_group_answer(result, &mut failure) {
+                                return std::task::Poll::Ready(Some(answer));
                             }
-                            std::task::Poll::Ready(Err(err)) => {
-                                last_err = Some(err);
-                                drop(futs.swap_remove(i));
-                            }
-                            std::task::Poll::Pending => i += 1,
+                            drop(futs.swap_remove(i));
                         }
+                        std::task::Poll::Pending => i += 1,
                     }
-                    if futs.is_empty() {
-                        std::task::Poll::Ready(Err(last_err.take().unwrap_or_else(|| {
-                            anyhow::anyhow!("DNS group '{}' failed", entry.name)
-                        })))
-                    } else {
-                        std::task::Poll::Pending
-                    }
-                })
-                .await
+                }
+                if futs.is_empty() {
+                    std::task::Poll::Ready(None)
+                } else {
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
+            if let Some(answer) = answer {
+                return Ok(answer);
             }
-            "round_robin" => {
-                let start = entry
+        } else {
+            let start = if strategy == "round_robin" {
+                entry
                     .group_cursor
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                    % members.len();
-                let mut last_err = None;
-                for offset in 0..members.len() {
-                    let member = members[(start + offset) % members.len()];
-                    match Box::pin(self.query_inner_depth(member, raw_query, depth + 1)).await {
-                        Ok(resp) => return Ok(resp),
-                        Err(err) => last_err = Some(err),
-                    }
+                    % members.len()
+            } else {
+                0
+            };
+            for offset in 0..members.len() {
+                let member = members[(start + offset) % members.len()];
+                let result = Box::pin(self.query_inner_depth(member, raw_query, depth + 1)).await;
+                if let Some(answer) = take_group_answer(result, &mut failure) {
+                    return Ok(answer);
                 }
-                Err(last_err
-                    .unwrap_or_else(|| anyhow::anyhow!("DNS group '{}' failed", entry.name)))
-            }
-            _ => {
-                let mut last_err = None;
-                for member in members {
-                    match Box::pin(self.query_inner_depth(member, raw_query, depth + 1)).await {
-                        Ok(resp) => return Ok(resp),
-                        Err(err) => last_err = Some(err),
-                    }
-                }
-                Err(last_err
-                    .unwrap_or_else(|| anyhow::anyhow!("DNS group '{}' failed", entry.name)))
             }
         }
+        failure.unwrap_or_else(|| Err(anyhow::anyhow!("DNS group '{}' failed", entry.name)))
     }
 
     async fn query_inner(&self, upstream_name: &str, raw_query: &[u8]) -> anyhow::Result<Vec<u8>> {
