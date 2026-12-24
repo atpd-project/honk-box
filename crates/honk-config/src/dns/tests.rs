@@ -107,6 +107,18 @@ fn dns_client_subnet_parses_fixed_and_auto_modes() {
         config.client_subnet_mode().unwrap(),
         Some(DnsClientSubnet::Preset("198.51.100.0/24".parse().unwrap()))
     );
+    config.client_subnet = "2001:db8::1".into();
+    assert_eq!(
+        config.client_subnet_mode().unwrap(),
+        Some(DnsClientSubnet::Preset("2001:db8::1/128".parse().unwrap()))
+    );
+    config.client_subnet = "2001:db8:1234::9/48".into();
+    assert_eq!(
+        config.client_subnet_mode().unwrap(),
+        Some(DnsClientSubnet::Preset(
+            "2001:db8:1234::/48".parse().unwrap()
+        ))
+    );
     config.client_subnet = "auto".into();
     assert_eq!(
         config.client_subnet_mode().unwrap(),
@@ -126,7 +138,12 @@ fn dns_client_subnet_parses_fixed_and_auto_modes() {
 #[test]
 fn dns_client_subnet_rejects_ambiguous_values() {
     let mut config = DnsConfig::default();
-    for value in ["auto()", "auto(dns.google)", "2001:db8::1", "192.0.2.1/33"] {
+    for value in [
+        "auto()",
+        "auto(dns.google)",
+        "2001:db8::1/129",
+        "192.0.2.1/33",
+    ] {
         config.client_subnet = value.into();
         assert!(config.client_subnet_mode().is_err(), "accepted {value}");
     }

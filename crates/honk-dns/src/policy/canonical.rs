@@ -181,9 +181,20 @@ pub(super) fn encode(config: &DnsConfig) -> Result<Vec<u8>, PolicyError> {
     writer.u64(STALE_RETENTION_SECS);
     writer.u32(config.cache.stale_reply_ttl);
     if let Some(network) = client_subnet {
-        writer.byte(network.prefix_len());
-        for octet in network.network().octets() {
-            writer.byte(octet);
+        match network {
+            ipnet::IpNet::V4(v4) => {
+                writer.byte(v4.prefix_len());
+                for octet in v4.network().octets() {
+                    writer.byte(octet);
+                }
+            }
+            ipnet::IpNet::V6(v6) => {
+                writer.byte(0xff);
+                writer.byte(v6.prefix_len());
+                for octet in v6.network().octets() {
+                    writer.byte(octet);
+                }
+            }
         }
     }
     if upstreams
