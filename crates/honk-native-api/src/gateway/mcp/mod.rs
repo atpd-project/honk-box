@@ -118,6 +118,7 @@ async fn handle_rpc(
     let api = Embedded {
         state: Arc::clone(state),
         id: req_id.clone(),
+        anonymous,
     };
 
     let reply = match method {
@@ -150,9 +151,10 @@ async fn handle_rpc(
                 list_tools_json()
                     .into_iter()
                     .filter(|t| {
-                        t.get("name")
-                            .and_then(Value::as_str)
-                            .is_some_and(is_read_only_mcp_tool)
+                        t.get("name").and_then(Value::as_str).is_some_and(|name| {
+                            is_read_only_mcp_tool(name)
+                                && !(anonymous && sends_dns_query(name, &Value::Null))
+                        })
                     })
                     .collect()
             } else {
@@ -168,7 +170,11 @@ async fn handle_rpc(
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let read_only = anonymous || state.mcp.as_ref().is_some_and(|m| m.read_only);
-            let outcome = if read_only && !is_read_only_mcp_tool(tool_name) {
+            let outcome = if anonymous && sends_dns_query(tool_name, &arguments) {
+                Err(format!(
+                    "tool '{tool_name}' sends DNS queries, which needs a credential; set services[type=mcp].secret or experimental.native_api.secret"
+                ))
+            } else if read_only && !is_read_only_mcp_tool(tool_name) {
                 Err(if anonymous {
                     format!("tool '{tool_name}' is disabled for anonymous callers")
                 } else {
@@ -221,6 +227,12 @@ async fn handle_rpc(
     };
 
     Some(reply)
+}
+
+/// Read-only tools that query upstreams and fill the DNS cache. The API refuses the same request
+/// to anonymous callers.
+fn sends_dns_query(tool: &str, arguments: &Value) -> bool {
+    tool == "query_dns" || (tool == "run_diagnostics" && !arguments["probe_domain"].is_null())
 }
 
 fn json_rpc_result(id: Value, result: Value) -> Value {

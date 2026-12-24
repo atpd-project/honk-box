@@ -10,6 +10,7 @@ use honk_adapter::redact_sensitive_lines;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
+use super::super::security::AnonymousCaller;
 use super::super::types::RequestId;
 use super::super::{NativeState, Peer, events, handlers};
 
@@ -17,7 +18,11 @@ use super::super::{NativeState, Peer, events, handlers};
 pub(super) struct Embedded {
     pub(super) state: Arc<NativeState>,
     pub(super) id: RequestId,
+    pub(super) anonymous: bool,
 }
+
+/// Bounds what one tool call holds in memory.
+const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 impl McpApi for Embedded {
     async fn call(&self, request: ApiRequest) -> Result<Value, String> {
@@ -44,6 +49,9 @@ impl McpApi for Embedded {
         req.extensions_mut().insert(self.id.clone());
         req.extensions_mut()
             .insert(Peer(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        if self.anonymous {
+            req.extensions_mut().insert(AnonymousCaller);
+        }
 
         let app = handlers::routes().with_state(Arc::clone(&self.state));
         let resp = app
@@ -51,9 +59,11 @@ impl McpApi for Embedded {
             .await
             .map_err(|e| format!("internal dispatch error: {e}"))?;
         let status = resp.status();
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        let bytes = axum::body::to_bytes(resp.into_body(), MAX_RESPONSE_BYTES)
             .await
-            .map_err(|e| format!("failed to read internal response: {e}"))?;
+            .map_err(|e| {
+                format!("the response could not be read ({e}); ask for less with limit, filter or detail=summary")
+            })?;
         let text = String::from_utf8_lossy(&bytes);
         if !status.is_success() {
             let snippet: String = redact_sensitive_lines(&text).chars().take(600).collect();

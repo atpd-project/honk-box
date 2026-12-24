@@ -671,3 +671,44 @@ async fn a_dedicated_mcp_listener_serves_only_mcp_beside_the_native_one() {
         .unwrap();
     app.shutdown().await;
 }
+
+#[tokio::test]
+async fn anonymous_mcp_callers_cannot_send_dns_queries() {
+    let app = TestApp::new(|config| {
+        config.experimental.native_api.secret = String::new();
+        config.experimental.native_api.allow_anonymous_loopback = true;
+        config.set_mcp(Some(mcp("", "")));
+    })
+    .await;
+    let rpc = async |method: &str, params: serde_json::Value| -> serde_json::Value {
+        app.client
+            .0
+            .post(app.url("/mcp"))
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    };
+    for (tool, arguments, refused) in [
+        ("query_dns", json!({"domain":"a.example"}), true),
+        ("run_diagnostics", json!({"probe_domain":"a.example"}), true),
+        ("run_diagnostics", json!({}), false),
+        ("get_status", json!({}), false),
+    ] {
+        let reply = rpc("tools/call", json!({"name":tool,"arguments":arguments})).await;
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(reply["result"]["isError"], refused, "{tool}: {reply}");
+        assert_eq!(
+            text.contains("needs a credential"),
+            refused,
+            "{tool}: {text}"
+        );
+    }
+    let tools = rpc("tools/list", json!({})).await.to_string();
+    assert!(!tools.contains("\"query_dns\""));
+    assert!(tools.contains("\"run_diagnostics\""));
+    app.shutdown().await;
+}

@@ -150,6 +150,7 @@ pub fn redact_mcp_result(value: &mut Value) {
                 };
                 match key.as_str() {
                     "content" => *text = redact_config_text(text),
+                    "auth_url" => *text = REDACTED.to_owned(),
                     "url" | "url_redacted" | "source_redacted" => {
                         if let Some(redacted) = redact_url(text) {
                             *text = redacted;
@@ -285,12 +286,14 @@ mod tests {
     fn api_results_are_redacted_where_they_quote_configuration() {
         let mut value = json!({
             "sources":[{"id":"s","content":"{\"password\":\"MARK\"}"}],
-            "items":[{"name":"n","url_redacted":"https://sub.example/MARK"}]
+            "items":[{"name":"n","url_redacted":"https://sub.example/MARK"}],
+            "instances":[{"auth_url":"https://login.example/a/MARK"},{"auth_url":null}]
         });
         redact_mcp_result(&mut value);
         assert!(!value.to_string().contains("MARK"), "{value}");
         assert_eq!(value["sources"][0]["id"], "s");
         assert_eq!(value["items"][0]["name"], "n");
+        assert!(value["instances"][1]["auth_url"].is_null());
     }
 
     #[test]
