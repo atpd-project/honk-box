@@ -468,3 +468,22 @@ fn link_dump_kernel_error_is_os_error() {
         Some(libc::EPERM)
     );
 }
+
+#[test]
+fn an_oversized_datagram_does_not_block_the_next_one() {
+    let (peer, socket) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    let nl = NlSock {
+        fd: socket.into(),
+        seq: 0,
+    };
+    peer.send(&[0xff; 65]).unwrap();
+    peer.send(b"next").unwrap();
+    let mut buf = Vec::new();
+    let error = nl.recv_bounded(&mut buf, 64).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    let received = nl.recv_bounded(&mut buf, 64).unwrap();
+    assert_eq!(&buf[..received], b"next");
+}
