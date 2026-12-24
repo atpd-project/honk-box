@@ -133,6 +133,8 @@ impl ShardedNetstack {
                 let shard_idx = self.select_shard(tcp.dst_port, SocketAddr::new(src, tcp.src_port));
                 self.shards[shard_idx].enqueue_inbound(Bytes::copy_from_slice(pkt));
             }
+            // The TCP shards refuse these addresses when they parse the packet.
+            Some(DecodedPacket::Udp { src, dst, .. }) if crate::wire::martian(src, dst) => {}
             Some(DecodedPacket::Udp { src, dst, udp }) => {
                 if !self.udp_table.deliver(
                     SocketAddr::new(dst, udp.dst_port),
