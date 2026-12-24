@@ -318,11 +318,13 @@ impl Tcb {
             self.cwnd_blocked = true;
         }
         self.rto_at.get_or_insert(now + self.rto());
+        self.last_send = now;
+        // Such a segment carries no SACK blocks and maybe an older acknowledgement or window, so
+        // it stands in for a delayed ACK only, never for one that must go out now.
         if state.direct_ack == self.rcv_nxt {
-            self.after_send(FLAG_ACK | FLAG_PSH, now);
-        } else {
-            // Data arrived after the caller read `rcv_nxt`; its acknowledgement is still owed.
-            self.last_send = now;
+            self.ack_sent = self.rcv_nxt;
+            self.ack_pending = false;
+            self.ack_at = None;
         }
     }
 
@@ -744,13 +746,31 @@ mod tests {
         let pool = ChunkPool::default();
         direct_send(&tcb, &mut state, &pool, 100);
         tcb.rcv_nxt = tcb.rcv_nxt + 1;
-        tcb.ack_now = true;
+        tcb.ack_pending = true;
+        tcb.ack_at = Some(1000);
         tcb.sync_direct_tx(&mut state, 10);
-        assert!(tcb.ack_now);
+        assert!(tcb.ack_pending && tcb.ack_at.is_some());
 
         direct_send(&tcb, &mut state, &pool, 100);
         tcb.sync_direct_tx(&mut state, 20);
-        assert!(!tcb.ack_now);
+        assert!(!tcb.ack_pending && tcb.ack_at.is_none());
+        assert_eq!(tcb.ack_sent, tcb.rcv_nxt);
+    }
+
+    #[test]
+    fn a_direct_send_does_not_replace_a_duplicate_ack_or_a_window_update() {
+        // Both are owed at an unchanged acknowledgement number.
+        let (mut tcb, mut state) = established();
+        let pool = ChunkPool::default();
+        let mut wire = crate::tests::Wire::default();
+        direct_send(&tcb, &mut state, &pool, 100);
+        tcb.ack_now = true;
+        tcb.dsack = Some((Seq(1), Seq(2)));
+        tcb.sync_direct_tx(&mut state, 10);
+        assert!(tcb.ack_now && tcb.dsack.is_some());
+
+        tcb.output(20, &mut state, &mut wire);
+        assert!(!tcb.ack_now && tcb.dsack.is_none());
     }
 
     #[test]
@@ -770,6 +790,7 @@ mod tests {
         state.direct_refused = Some(tcb.send_base + 1000);
         tcb.sync_direct_tx(&mut state, 20);
         assert_eq!(tcb.snd_nxt, tcb.send_base + 1000);
+        assert!(tcb.ack_now, "a refused segment may have carried it");
         assert_eq!((tcb.sent.len(), tcb.lost_bytes), (1, 1000));
         assert!(tcb.rto_at.is_some());
 

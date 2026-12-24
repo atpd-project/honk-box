@@ -329,6 +329,17 @@ fn poll_read_from(
     Poll::Ready(Ok(()))
 }
 
+/// Sends newly queued bytes on this thread where that is possible, and has the driver do the rest.
+fn send_or_notify(shared: &Shared) {
+    let sent = shared
+        .direct_tx
+        .as_ref()
+        .is_some_and(|direct| try_direct_send(shared, direct));
+    if !sent {
+        shared.notify();
+    }
+}
+
 fn poll_write_to(shared: &Shared, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
     let mut state = shared.lock();
     if let Some(kind) = state.error {
@@ -342,22 +353,12 @@ fn poll_write_to(shared: &Shared, cx: &mut Context<'_>, data: &[u8]) -> Poll<io:
         state.write_waker = Some(cx.waker().clone());
         return Poll::Pending;
     }
-    let had_inflight = state.transmitted > 0;
     let n = room.min(data.len());
     if let Some(take) = data.get(..n) {
         state.send.push(&shared.pool, take);
     }
     drop(state);
-    let mut need_notify = true;
-    if let Some(direct) = shared.direct_tx.as_ref()
-        && try_direct_send(shared, direct)
-        && had_inflight
-    {
-        need_notify = false;
-    }
-    if need_notify {
-        shared.notify();
-    }
+    send_or_notify(shared);
     Poll::Ready(Ok(n))
 }
 
@@ -448,20 +449,20 @@ fn check_writable(state: &SharedState) -> io::Result<()> {
     Ok(())
 }
 
-/// Appends what `read` puts into `spare` to the send queue and returns its length, and whether
-/// sent bytes still wait for an ACK. The connection stays unlocked during `read`, so a long
-/// socket copy does not hold up the driver, which serves every connection.
+/// Appends what `read` puts into `spare` to the send queue and returns its length. The connection
+/// stays unlocked during `read`, so a long socket copy does not hold up the driver, which serves
+/// every connection.
 fn read_to_send(
     shared: &Shared,
     mut spare: SpareChunks,
     read: impl FnOnce(&mut [IoSliceMut<'_>]) -> io::Result<usize>,
-) -> io::Result<(usize, bool)> {
+) -> io::Result<usize> {
     let result = spare.fill(read);
     let mut state = shared.lock();
     match result.and_then(|n| check_writable(&state).map(|()| n)) {
         Ok(n) => {
             state.send.append_spare(&shared.pool, spare, n);
-            Ok((n, state.transmitted > 0))
+            Ok(n)
         }
         Err(err) => {
             drop(state);
@@ -513,7 +514,7 @@ impl DirectIo for NetStream {
         socket: &TcpStream,
     ) -> Poll<io::Result<usize>> {
         let shared = &self.closing.0;
-        let (read, had_inflight) = loop {
+        let read = loop {
             let spare = {
                 let mut state = shared.lock();
                 check_writable(&state)?;
@@ -531,16 +532,7 @@ impl DirectIo for NetStream {
             }
         };
         if read > 0 {
-            let mut need_notify = true;
-            if let Some(direct) = shared.direct_tx.as_ref()
-                && try_direct_send(shared, direct)
-                && had_inflight
-            {
-                need_notify = false;
-            }
-            if need_notify {
-                shared.notify();
-            }
+            send_or_notify(shared);
         }
         Poll::Ready(Ok(read))
     }
@@ -589,17 +581,86 @@ mod tests {
             state.transmitted = 7;
             state.send.detach_spare(&shared.pool, 1000)
         };
-        let (read, had_inflight) = read_to_send(&shared, spare, |slices| {
+        let read = read_to_send(&shared, spare, |slices| {
             let mut state = shared.try_lock().expect("the socket read holds the lock");
             state.send.consume(&shared.pool, 4);
             state.transmitted = 3;
             write(slices, b" newest")
         })
         .unwrap();
-        assert_eq!((read, had_inflight), (7, true));
+        assert_eq!(read, 7);
         let mut out = [0; 10];
         assert!(shared.lock().send.copy_at(0, &mut out));
         assert_eq!(&out, b"new newest");
+    }
+
+    /// Acknowledges everything sent so far each time it has taken `ack_after` segments.
+    struct AckingRing {
+        shared: std::sync::OnceLock<std::sync::Weak<Shared>>,
+        ack_after: usize,
+        taken: std::sync::atomic::AtomicUsize,
+    }
+
+    impl crate::DirectTxSink for AckingRing {
+        fn try_send_tcp_with(
+            &self,
+            total: usize,
+            _: &mut dyn FnMut(&mut [u8]),
+        ) -> io::Result<usize> {
+            if (self.taken.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(self.ack_after) {
+                let shared = self.shared.get().unwrap().upgrade().unwrap();
+                let mut state = shared.lock();
+                let acked = std::mem::take(&mut state.transmitted);
+                state.send.consume(&shared.pool, acked);
+                state.send_base = state.send_base.wrapping_add(acked as u32);
+            }
+            Ok(total)
+        }
+    }
+
+    #[test]
+    fn the_driver_runs_when_a_direct_send_starts_or_continues_an_empty_flight() {
+        // Nine segments go out as a batch of eight and one more.
+        for (in_flight, ack_after, sent) in [(0, 100, false), (100, 100, true), (100, 8, false)] {
+            let ring = Arc::new(AckingRing {
+                shared: std::sync::OnceLock::new(),
+                ack_after,
+                taken: Default::default(),
+            });
+            let sink: Arc<dyn crate::DirectTxSink> = Arc::<AckingRing>::clone(&ring);
+            let direct = DirectTx::new(
+                sink,
+                "10.0.0.1:80".parse().unwrap(),
+                "10.0.0.2:5000".parse().unwrap(),
+            );
+            direct.publish(crate::direct_tx::DirectTxParams {
+                ready: true,
+                snd_wnd_end: 1 << 20,
+                rcv_nxt: 1,
+                rcv_wnd: 1000,
+                mss: 100,
+                ts_ok: false,
+                ts_recent: 0,
+                ts_val: 0,
+            });
+            let shared = Arc::new(Shared {
+                direct_tx: Some(direct),
+                ..shared()
+            });
+            assert!(ring.shared.set(Arc::downgrade(&shared)).is_ok());
+            {
+                let mut state = shared.lock();
+                state.established = true;
+                state.send.push(&shared.pool, &vec![0; in_flight + 900]);
+                state.transmitted = in_flight;
+            }
+            assert_eq!(
+                try_direct_send(&shared, shared.direct_tx.as_ref().unwrap()),
+                sent,
+                "{in_flight} bytes in flight, all acknowledged after {ack_after} segments"
+            );
+            assert_eq!(ring.taken.load(Ordering::Relaxed), 9);
+        }
     }
 
     #[test]
