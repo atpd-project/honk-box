@@ -61,14 +61,14 @@ The top-level `dns` object in the JSON configuration configures DNS: named serve
 | `cache.enabled` | omitted (`true`) | Enables positive and negative cache reads and writes. See [`cache.enabled`](#cacheenabled). |
 | `cache.ttl` | omitted (`0`) | Fixed cache and wire TTL in seconds for every response except NODATA and failure codes; `0` uses the upstream's minimum TTL. See [`cache.ttl`](#cachettl). |
 | `cache.stale_reply_ttl` | omitted (`0`) | A non-zero value serves an expired answer while the upstream fails, with this TTL in seconds; `0` serves none. See [`cache.stale_reply_ttl`](#cachestale_reply_ttl). |
-| `cache.max_size` | omitted (`10000`) | Maximum number of cache entries, at most 100,000; it also sets the per-shard byte budget. See [`cache.max_size`](#cachemax_size). |
+| `cache.max_size` | omitted (`10000`) | Maximum number of cache entries, at most 100,000 (sing-box defaults to 1024); it also sets the per-shard byte budget. See [`cache.max_size`](#cachemax_size). |
 | `fixed_domain_ttl` | omitted (empty object) | Per-domain positive and NODATA TTL overrides as a `{domain: seconds}` object; `0` disables caching for every response code. See [`fixed_domain_ttl`](#fixed_domain_ttl). |
 | `disable_cache` | omitted (`false`) | `sing-box` option to disable DNS caching. |
 | `disable_expire` | omitted (`false`) | `sing-box` option to disable DNS cache TTL expiration. Cached answers, including NXDOMAIN, are kept past their TTL. |
 | `optimistic` | omitted (`false`) | Serves expired answers while the upstream fails; sets `cache.stale_reply_ttl` to `30` when it is zero. `sing-box` answers from the expired entry first; honk asks the upstream first. Cannot be combined with `disable_cache` or `disable_expire`. |
-| `independent_cache` | omitted (`false`) | `sing-box` option to keep an independent DNS cache per upstream server. |
+| `independent_cache` | omitted (`false`) | Deprecated `sing-box` option without effect: honk always caches per DNS server. Setting it logs a warning. |
 | `cache_capacity` | omitted (`None`) | `sing-box` DNS cache capacity. It applies while `cache.max_size` has its default; a value below `1024` becomes `1024`, as in `sing-box`. |
-| `reverse_mapping` | omitted (`false`) | `sing-box` option to store reverse IP→domain mappings for answered records. |
+| `reverse_mapping` | omitted (`false`) | Not implemented: honk logs a warning and ignores it. On the eBPF gateway, domain rules already match connections to the addresses in honk's DNS answers. |
 | `timeout` | omitted (`None`) | Optional `sing-box` default DNS query timeout duration string (e.g. `"5s"`). |
 
 All keys are optional. `omitted` in the Default column marks a key you may leave out; the parenthesized text is its default value. See [Parsing rules](#parsing-rules) for accepted JSON types.
@@ -212,7 +212,7 @@ Whole-config validation checks every effective named request and response rule o
 }
 ```
 
-For TLS-based types (`tls`, `https`, `h3`, `quic`), `tls.server_name` sets SNI and certificate validation. It defaults to the `server` hostname; an IP-literal endpoint needs an explicit `tls.server_name` when certificate validation requires a DNS name:
+For TLS-based types (`tls`, `https`, `h3`, `quic`), `tls.server_name` sets SNI and certificate validation. `tls.insecure` accepts any certificate, and `tls.alpn` replaces the protocol names honk offers. `tls.server_name` defaults to the `server` hostname; an IP-literal endpoint needs an explicit `tls.server_name` when certificate validation requires a DNS name:
 
 ```json
 {
@@ -228,6 +228,8 @@ For TLS-based types (`tls`, `https`, `h3`, `quic`), `tls.server_name` sets SNI a
 `tls.server_name` changes only SNI and certificate validation, so an IP-literal DoH server must still accept the IP as HTTP authority; the HTTP authority is the endpoint's host and port.
 
 DoH and DoH3 default to `POST` requests with `application/dns-message`, and also support `"method": "GET"` (sending `?dns=<base64url>` queries) and custom HTTP `headers` (within the bounded header map contract; protocol-managed headers such as `host`, `content-type`, `content-length`, `accept`, and hop-by-hop headers are rejected).
+
+There is no `fakeip` server type, unlike in `sing-box`: honk always returns real addresses. A configuration with one fails loading with an error that names it.
 
 ### `local` server
 
@@ -263,7 +265,7 @@ A `hosts` server answers A and AAAA queries with a TTL of 600 seconds. A name it
 
 An `rcode` server answers every query with `code` and no records. `code` takes the names listed under [Request actions](#request-actions) or sing-box's `success`, `format_error`, `server_failure`, `name_error`, `not_implemented` and `refused`. It defaults to `NOERROR`.
 
-In a server group, `NOERROR` and `NXDOMAIN` settle the query, so members after such a `hosts` or `rcode` server are not asked.
+In a server group, `NOERROR` and `NXDOMAIN` settle the query, so members after such a `hosts` or `rcode` server are not asked. A group may contain other groups, up to four levels in all; sing-box allows no groups inside a group.
 
 ### Outbound selection
 

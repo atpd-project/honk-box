@@ -61,14 +61,14 @@ JSON 配置顶层的 `dns` 对象配置 DNS：命名服务器（`dns.servers[]`�
 | `cache.enabled` | 省略（`true`） | 启用正、负缓存的读取和写入。见 [`cache.enabled`](#cacheenabled)。 |
 | `cache.ttl` | 省略（`0`） | 除 NODATA 和失败响应码外，所有应答的固定缓存 TTL 和报文 TTL（秒）；`0` 使用上游应答里的最小 TTL。见 [`cache.ttl`](#cachettl)。 |
 | `cache.stale_reply_ttl` | 省略（`0`） | 非零时，上游失败期间返回过期应答，并使用该 TTL（秒）；`0` 不返回过期应答。见 [`cache.stale_reply_ttl`](#cachestale_reply_ttl)。 |
-| `cache.max_size` | 省略（`10000`） | 缓存条目数上限，最大 100,000；它也决定分片字节预算。见 [`cache.max_size`](#cachemax_size)。 |
+| `cache.max_size` | 省略（`10000`） | 缓存条目数上限，最大 100,000（sing-box 默认为 1024）；它也决定分片字节预算。见 [`cache.max_size`](#cachemax_size)。 |
 | `fixed_domain_ttl` | 省略（空对象） | 按域名覆盖正应答和 NODATA 的 TTL，写作 `{domain: seconds}` 对象；写 `0` 时所有响应码的应答都不缓存。见 [`fixed_domain_ttl`](#fixed_domain_ttl)。 |
 | `disable_cache` | 省略（`false`） | `sing-box` 选项，禁用 DNS 缓存。 |
 | `disable_expire` | 省略（`false`） | `sing-box` 选项，禁用 DNS 缓存 TTL 过期。缓存的应答（包括 NXDOMAIN）超过 TTL 后仍保留。 |
 | `optimistic` | 省略（`false`） | 上游失败期间返回过期应答；`cache.stale_reply_ttl` 为零时将其设为 `30`。`sing-box` 先返回过期条目，honk 则先查询上游。不可与 `disable_cache` 或 `disable_expire` 同时启用。 |
-| `independent_cache` | 省略（`false`） | `sing-box` 选项，为每个上游服务器维护独立的 DNS 缓存。 |
+| `independent_cache` | 省略（`false`） | 已弃用的 `sing-box` 选项，不起作用：honk 始终按 DNS 服务器分别缓存。设置它会记录警告。 |
 | `cache_capacity` | 省略（`None`） | `sing-box` DNS 缓存容量。仅在 `cache.max_size` 为默认值时生效；与 `sing-box` 一样，小于 `1024` 的值按 `1024` 处理。 |
-| `reverse_mapping` | 省略（`false`） | `sing-box` 选项，为已应答记录保存反向 IP→域名映射。 |
+| `reverse_mapping` | 省略（`false`） | 未实现：honk 记录警告并忽略。在 eBPF 网关上，域名规则本来就会匹配发往 honk DNS 应答中地址的连接。 |
 | `timeout` | 省略（`None`） | 可选的 `sing-box` 默认 DNS 查询超时时间字符串（如 `"5s"`）。 |
 
 所有 key 都是可选的。默认值栏写「省略」，表示该 key 可以省略，括号里是它的默认值。接受的 JSON 类型见[解析规则](#解析规则)。
@@ -212,7 +212,7 @@ ECS 会把近似的客户端网络告诉上游权威服务器。只有 CDN 本�
 }
 ```
 
-基于 TLS 的类型（`tls`、`https`、`h3`、`quic`）用 `tls.server_name` 设置 SNI 和证书校验，默认取 `server` 主机名。证书校验需要 DNS 名称时，IP 字面量 endpoint 要显式写 `tls.server_name`：
+基于 TLS 的类型（`tls`、`https`、`h3`、`quic`）用 `tls.server_name` 设置 SNI 和证书校验，默认取 `server` 主机名。`tls.insecure` 接受任何证书，`tls.alpn` 替换 honk 提供的协议名称。证书校验需要 DNS 名称时，IP 字面量 endpoint 要显式写 `tls.server_name`：
 
 ```json
 {
@@ -228,6 +228,8 @@ ECS 会把近似的客户端网络告诉上游权威服务器。只有 CDN 本�
 `tls.server_name` 只改 SNI 和证书校验，所以 IP 字面量形式的 DoH 服务器仍必须接受把这个 IP 当作 HTTP authority；HTTP authority 是 endpoint 的主机和端口。
 
 DoH 和 DoH3 默认以 `application/dns-message` 发送 `POST` 请求，同时也支持设置 `"method": "GET"`（按 `?dns=<base64url>` 携带查询）以及自定义 HTTP `headers`（受限于统一 header 数量与字节上限；禁止覆盖 `host`、`content-type`、`content-length`、`accept` 等协议托管/逐跳头）。
+
+与 `sing-box` 不同，没有 `fakeip` 服务器类型：honk 始终返回真实地址。含有该类型的配置加载失败，错误信息会指出它。
 
 ### `local` 服务器
 
@@ -263,7 +265,7 @@ DoH 和 DoH3 默认以 `application/dns-message` 发送 `POST` 请求，同时�
 
 `rcode` 服务器对所有查询以 `code` 应答，不带记录。`code` 接受 [Request 动作](#request-动作)列出的名称，或 sing-box 的 `success`、`format_error`、`server_failure`、`name_error`、`not_implemented` 和 `refused`，默认为 `NOERROR`。
 
-在服务器组中，`NOERROR` 和 `NXDOMAIN` 就是最终应答，因此不会再查询排在这类 `hosts` 或 `rcode` 服务器之后的成员。
+在服务器组中，`NOERROR` 和 `NXDOMAIN` 就是最终应答，因此不会再查询排在这类 `hosts` 或 `rcode` 服务器之后的成员。组可以包含其他组，最多四层；sing-box 不允许组内嵌套组。
 
 ### 出站选择
 

@@ -355,7 +355,8 @@ pub(crate) const DNS_RULE_REJECT_METHOD: &str =
     "the DNS rule reject method must be 'default' or 'drop', and 'drop' takes no rcode";
 pub(crate) const DNS_RULE_PREDEFINED_RECORDS: &str = "the DNS rule action 'predefined' supports only 'rcode' in honk-box; use a hosts server for addresses";
 pub(crate) const DNS_RULE_NO_FACT: &str = "a DNS query in honk-box carries no inbound or process; remove 'inbound' or 'process_name' from the DNS rule";
-/// Fixed reasons a DNS rule fails to load, safe to show to the operator.
+pub(crate) const FAKEIP_UNSUPPORTED: &str = "honk-box does not support the DNS server type 'fakeip'; remove the server and the rules that name it";
+/// Fixed reasons a DNS section fails to load, safe to show to the operator.
 pub(crate) const DNS_RULE_REASONS: &[&str] = &[
     UNKNOWN_DNS_RULE_KEY,
     EMPTY_DNS_RULE,
@@ -367,6 +368,7 @@ pub(crate) const DNS_RULE_REASONS: &[&str] = &[
     DNS_RULE_REJECT_METHOD,
     DNS_RULE_PREDEFINED_RECORDS,
     DNS_RULE_NO_FACT,
+    FAKEIP_UNSUPPORTED,
 ];
 
 pub(crate) const UNKNOWN_DNS_RULE_KEY: &str =
