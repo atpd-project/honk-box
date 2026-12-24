@@ -176,7 +176,7 @@ honk-box reload
 
 从已加锁的 `/run/honk-core.lock` 读取 PID，发送 `SIGHUP`。
 
-只报告信号送达成功；运行中的进程随后记录 `applied` 或 `rejected`。mock 实例不持有这把锁。
+只报告信号送达成功；运行中的进程随后记录 `applied` 或 `rejected`。改动了路由规则、组或节点的 reload 生效后，会[关闭受影响的连接](../design/control-plane.md#reload-之后的连接)。mock 实例不持有这把锁。
 
 真实数据面进程在它整个生命周期里持有这把锁，`reload` 先确认文件仍被锁定，再信任里面的 PID。`kill(2)` 成功送达，并不表示候选配置通过了校验，也不表示需重启字段检查过。
 

@@ -37,6 +37,9 @@ pub(crate) use handoff::build_tuples_key;
 
 mod context;
 
+mod live_relays;
+pub(in crate::control) use live_relays::dial_survives;
+
 #[cfg_attr(not(feature = "native_api"), path = "observation/inert.rs")]
 pub(in crate::control) mod observation;
 

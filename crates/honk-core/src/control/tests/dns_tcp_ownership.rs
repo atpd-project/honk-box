@@ -316,13 +316,12 @@ fn netns_tcp_dns_must_keeps_pinned_node_and_runtime_across_reload() {
         assert_eq!(&received[..2], &wire[..2]);
 
         let mut replacement = plane.config.read().await.as_ref().clone();
-        replacement.retain_nodes(|node| node.id != old_node.id);
         replacement.push_node(new_node.clone());
         replacement
             .groups_mut()
             .find(|group| group.name == "group-a")
             .expect("group-a")
-            .nodes = vec![new_node.id];
+            .nodes = vec![new_node.id, old_node.id];
         assert!(
             plane
                 .apply_runtime_config(

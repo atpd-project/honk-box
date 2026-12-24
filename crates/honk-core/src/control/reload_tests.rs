@@ -2263,19 +2263,15 @@ async fn build_failure_leaves_live_config_untouched() {
 
 #[tokio::test]
 async fn reload_cancels_initializing_generation_before_swap_and_keeps_ready_endpoint() {
-    assert_reload_keeps_ready_endpoint(uuid::Uuid::from_u128(0x1ead9), "ready-node", false).await;
+    assert_ready_direct_endpoint_after_reload(false).await;
 }
 
 #[tokio::test]
-async fn routing_change_without_direct_marks_keeps_ready_direct_endpoint() {
-    assert_reload_keeps_ready_endpoint(honk_config::config::DIRECT_NODE_ID, "direct", true).await;
+async fn routing_change_closes_ready_direct_endpoint() {
+    assert_ready_direct_endpoint_after_reload(true).await;
 }
 
-async fn assert_reload_keeps_ready_endpoint(
-    node_id: uuid::Uuid,
-    node_name: &str,
-    change_routing: bool,
-) {
+async fn assert_ready_direct_endpoint_after_reload(change_routing: bool) {
     use honk_outbound::proxy::PacketTransport;
     use std::io;
     use std::sync::Mutex;
@@ -2347,7 +2343,7 @@ async fn assert_reload_keeps_ready_endpoint(
     let ready_endpoint = Arc::new(UdpEndpoint::new(
         transport.clone() as Arc<dyn PacketTransport>,
         relay,
-        node_id,
+        honk_config::config::DIRECT_NODE_ID,
     ));
     let queue_rx = ready_lease.take_queue_receiver().unwrap();
     let reply_socket = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
@@ -2361,7 +2357,7 @@ async fn assert_reload_keeps_ready_endpoint(
         reply_socket,
         Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(&stats),
-        stats.outbound_tracker(node_name, crate::stats::OutboundKind::Node),
+        stats.outbound_tracker("direct", crate::stats::OutboundKind::Node),
     );
     tokio::time::timeout(std::time::Duration::from_secs(1), driver.wait_ready())
         .await
@@ -2415,9 +2411,13 @@ async fn assert_reload_keeps_ready_endpoint(
     .expect("reload must complete");
     initializer.await.unwrap();
     assert!(pool.get(initializing_client, dst).is_none());
+    if change_routing {
+        assert!(pool.get(ready_client, dst).is_none());
+        return;
+    }
     assert!(
         Arc::ptr_eq(&pool.get(ready_client, dst).unwrap(), &ready_endpoint),
-        "a reload without direct marks must not retire Ready endpoint drivers"
+        "a reload that leaves routing alone must not retire Ready endpoint drivers"
     );
 
     // After production reload cancellation the Ready driver must still

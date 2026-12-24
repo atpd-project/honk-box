@@ -164,6 +164,8 @@ pub struct UdpEndpoint {
     target_is_domain: bool,
     /// Retirement index for the bound node or a composed route's framing exit.
     node_id: uuid::Uuid,
+    /// Every hop of the dial, for reload to tell whether its nodes survived.
+    dial_key: honk_group::group::DialKey,
     /// When this endpoint expires (monotonic nanos).
     expires_at: AtomicI64,
     /// Whether the endpoint has received at least one reply.
@@ -275,6 +277,7 @@ impl UdpEndpoint {
             relay_addr,
             target_is_domain,
             node_id,
+            dial_key: honk_group::group::DialKey::Node(node_id),
             expires_at: AtomicI64::new(now + nanos_from_dur(DEFAULT_NAT_TIMEOUT)),
             has_reply: AtomicBool::new(false),
             reply_epoch: AtomicU64::new(0),
@@ -302,6 +305,10 @@ impl UdpEndpoint {
             native: Default::default(),
             retirement: EndpointIoGuard(RetirementIo::new()),
         }
+    }
+
+    pub(in crate::control) fn set_dial_key(&mut self, key: honk_group::group::DialKey) {
+        self.dial_key = key;
     }
 
     pub(in crate::control) fn set_traffic_evidence(

@@ -43,7 +43,7 @@ impl CloseSignal {
         Arc::new(Self(watch::channel(ClosePhase::Active).0))
     }
 
-    fn claim(&self) -> bool {
+    pub(crate) fn claim(&self) -> bool {
         self.0.send_if_modified(|phase| {
             if *phase != ClosePhase::Active {
                 return false;

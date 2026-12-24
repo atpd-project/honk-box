@@ -150,6 +150,37 @@ pub(in crate::control) fn routing_state_reusable(current: &Config, candidate: &C
             .eq(candidate.groups().map(|group| &group.name))
 }
 
+/// Whether flows routed under `current` may be routed differently now, apart
+/// from nodes that are gone. Reordered groups and members added by a
+/// subscription refresh leave them valid; a surviving member that left its
+/// group does not. Call after `effective_config_unchanged` has matched group IDs.
+pub(in crate::control) fn routing_policy_changed(
+    current: &Config,
+    candidate: &Config,
+    survives: impl Fn(&uuid::Uuid) -> bool,
+) -> bool {
+    let definition = |group: &honk_config::node::Group| honk_config::node::Group {
+        nodes: Vec::new(),
+        icon: None,
+        created_at: Default::default(),
+        ..group.clone()
+    };
+    current.routing != candidate.routing
+        || current.ebpf_inbound().dial_mode != candidate.ebpf_inbound().dial_mode
+        || current.groups().count() != candidate.groups().count()
+        || current.groups().any(|group| {
+            let Some(replacement) = candidate.groups().find(|other| other.id == group.id) else {
+                return true;
+            };
+            let members: std::collections::HashSet<_> = replacement.nodes.iter().collect();
+            definition(group) != definition(replacement)
+                || group
+                    .nodes
+                    .iter()
+                    .any(|id| !members.contains(id) && survives(id))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

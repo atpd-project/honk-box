@@ -165,10 +165,9 @@ impl ControlPlaneHandle {
         });
         #[cfg(feature = "native_api")]
         let mut terminal = None;
-        let mut close = self
-            .connection_tracker
-            .is_enabled()
-            .then(|| CloseCompletion(CloseSignal::new()));
+        let tracked = self.connection_tracker.is_enabled();
+        let mut close = Some(CloseCompletion(CloseSignal::new()));
+        let routing_epoch = self.tcp_flow_pins.relays.routing_epoch();
         let result = {
             let operation = async {
                 let tuples = build_tuples_key(
@@ -381,9 +380,7 @@ impl ControlPlaneHandle {
                         // Config's publication guard pins the group and runtime handles.
                         let config = self.config.read().await;
                         #[cfg(feature = "native_api")]
-                        if observation.is_recording()
-                            || close.is_some()
-                            || mode_decision.group_id.is_some()
+                        if observation.is_recording() || tracked || mode_decision.group_id.is_some()
                         {
                             pinned_native = self.native.as_ref().map(|native| {
                                 (
@@ -715,7 +712,16 @@ impl ControlPlaneHandle {
                 let conn_download = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
                 let (outbound_upload, outbound_download) =
                     self.stats.byte_counters(&outbound_name, outbound_kind);
-                if let Some(close) = &close {
+                let _live_relay = close.as_ref().map(|close| {
+                    self.tcp_flow_pins.relays.register(
+                        routing_epoch,
+                        target.key(),
+                        &runtime_generation,
+                        &self.runtime_registry,
+                        &close.0,
+                    )
+                });
+                if tracked && let Some(close) = &close {
                     let groups = captured_groups(
                         selection_chains
                             .get(&target.key())

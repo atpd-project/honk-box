@@ -23,6 +23,7 @@ mod dns_udp_ownership;
 mod health;
 #[cfg(all(feature = "ebpf", target_os = "linux"))]
 mod nfqueue_retirement;
+mod reload_close;
 #[cfg(all(feature = "ebpf", target_os = "linux"))]
 mod tcp_binding;
 #[cfg(all(feature = "ebpf", target_os = "linux"))]

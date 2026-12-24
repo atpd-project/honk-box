@@ -454,6 +454,38 @@ impl UdpEndpointPool {
         }
     }
 
+    /// Closes what a committed reload no longer allows: every endpoint when
+    /// the routing policy changed, otherwise those whose dial did not survive.
+    pub(in crate::control) fn close_after_reload(
+        &self,
+        policy_changed: bool,
+        survives: impl Fn(&honk_group::group::DialKey) -> bool,
+    ) -> usize {
+        let _binding_gate = self.node_binding_gate.lock();
+        let stale: Vec<_> = self
+            .endpoints
+            .iter()
+            .filter_map(|entry| {
+                let (owner, generation) = match entry.value() {
+                    EndpointEntry::Ready(ready)
+                        if policy_changed || !survives(&ready.endpoint.dial_key) =>
+                    {
+                        (ready.owner, ready.generation)
+                    }
+                    EndpointEntry::Initializing(init) if policy_changed => {
+                        (init.owner, init.generation)
+                    }
+                    _ => return None,
+                };
+                Some((*entry.key(), owner.token, generation))
+            })
+            .collect();
+        stale
+            .into_iter()
+            .filter(|(key, token, generation)| self.close_if_same(*key, *token, *generation))
+            .count()
+    }
+
     pub(in crate::control) fn remove_by_routed_hop(
         &self,
         node: uuid::Uuid,

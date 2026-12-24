@@ -184,7 +184,7 @@ honk-box reload
 
 Reads the PID from the locked `/run/honk-core.lock` and sends `SIGHUP`.
 
-It reports successful signal delivery only. The running process later logs `applied` or `rejected`. Mock instances do not own the lock.
+It reports successful signal delivery only. The running process later logs `applied` or `rejected`. An applied reload that changes routing rules, groups or nodes [closes the affected connections](../design/control-plane.md#connections-after-a-reload). Mock instances do not own the lock.
 
 A real-datapath process holds the lock for its lifetime, and `reload` verifies that the file is still locked before trusting its PID. Successful `kill(2)` delivery does not mean the candidate configuration passed validation or restart-required checks.
 
