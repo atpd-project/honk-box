@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render pure-English GitHub Release body from CHANGELOG.md and .github/ci/pins.env."""
+"""Render pure-English GitHub Release body from CHANGELOG.md."""
 from pathlib import Path
 import re
 import subprocess
@@ -22,7 +22,7 @@ def main() -> None:
         sys.exit("usage: render-release-body.py <tag> [repo]")
 
     tag = sys.argv[1]
-    repo = sys.argv[2] if len(sys.argv) == 3 else "atpd-project/honk"
+    repo = sys.argv[2] if len(sys.argv) == 3 else "atpd-project/honk-box"
     version = tag.removeprefix("v")
 
     changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
@@ -39,14 +39,6 @@ def main() -> None:
     if not body:
         sys.exit(f"error: CHANGELOG.md section for {tag} is empty")
 
-    pins = Path(".github/ci/pins.env").read_text(encoding="utf-8")
-    doona_match = re.search(r"^DOONA_VERSION=(\S+)$", pins, re.M)
-    doona_line = (
-        f"- Embedded Web UI: [doona {doona_match.group(1)}](https://github.com/Zakkaus/doona/releases/tag/v{doona_match.group(1)})\n"
-        if doona_match
-        else ""
-    )
-
     stage = "Pre-release" if "-" in tag else "Release"
     prev = git_prev_tag(tag)
     compare_line = (
@@ -55,25 +47,25 @@ def main() -> None:
         else f"**Tag**: https://github.com/{repo}/releases/tag/{tag}"
     )
 
-    output = f"""# honk {tag} ({stage} — {release_date})
+    output = f"""# honk-box {tag} ({stage} — {release_date})
 
 ## Release Artifacts
 
 ### Standalone Server (Linux, Static musl, `release-perf` LTO)
-- **Debian / Ubuntu packages**: `honk-server-linux-x86_64.deb` (`amd64`), `honk-server-linux-aarch64.deb` (`arm64`)
-  - Installs `/usr/bin/honk`, `/usr/bin/honk-tool`, `/usr/lib/systemd/system/honk-server.service`, and `/etc/honk/server.dae` (does not conflict with `honk-core`).
+- **Debian / Ubuntu packages**: `honk-box-server-linux-x86_64.deb` (`amd64`), `honk-box-server-linux-aarch64.deb` (`arm64`)
+  - Installs `/usr/bin/honk-box`, `/usr/lib/systemd/system/honk-box-server.service` and `/etc/honk-box/server.json`.
   - Quick install:
     ```bash
-    sudo dpkg -i honk-server-linux-x86_64.deb
-    sudo systemctl enable --now honk-server
+    sudo dpkg -i honk-box-server-linux-x86_64.deb
+    sudo systemctl enable --now honk-box-server
     ```
-- **Tarballs**: `honk-server-linux-x86_64-musl.tar.gz`, `honk-server-linux-aarch64-musl.tar.gz`
+- **Tarballs**: `honk-box-server-linux-x86_64-musl.tar.gz`, `honk-box-server-linux-aarch64-musl.tar.gz`
 
 ### Client & Gateway Builds
-- **Linux eBPF Gateway (Static musl)**: `honk-linux-x86_64-musl.tar.gz`, `honk-linux-aarch64-musl.tar.gz`
-- **Windows x86_64 (TUN)**: `honk-windows-x86_64.zip`
-- **Android ARM64 (eBPF)**: `honk-android-arm64.tar.gz`
-{doona_line}- **Checksums**: Verify downloads with `sha256sum -c SHA256SUMS`.
+- **Linux eBPF Gateway (Static musl)**: `honk-box-linux-x86_64-musl.tar.gz`, `honk-box-linux-aarch64-musl.tar.gz`
+- **Windows x86_64 (TUN)**: `honk-box-windows-x86_64.zip`
+- **Android ARM64 (eBPF)**: `honk-box-android-arm64.tar.gz`
+- **Checksums**: Verify downloads with `sha256sum --ignore-missing -c SHA256SUMS`.
 
 ---
 

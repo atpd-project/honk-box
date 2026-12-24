@@ -341,7 +341,7 @@ jobs:
       - name: Build single-binary honk-box.exe (client-only, no server-inbounds)
         shell: pwsh
         run: |
-          cargo build --profile release-perf -p honk-box --bin honk-box --no-default-features
+          cargo build --locked --profile release-perf -p honk-box --bin honk-box --no-default-features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\target\release-perf\honk-box.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
