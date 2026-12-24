@@ -224,11 +224,18 @@ pub(super) struct GrpcTransportWireSer<'a> {
 }
 
 #[derive(Serialize)]
+#[serde(untagged)]
+enum HttpHostSer<'a> {
+    Single(&'a str),
+    Multiple(&'a [String]),
+}
+
+#[derive(Serialize)]
 pub(super) struct HttpTransportWireSer<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    host: Option<&'a str>,
+    host: Option<HttpHostSer<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     method: Option<&'a str>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -252,6 +259,7 @@ impl<'a> TransportWireSer<'a> {
         let active = t.transport != "tcp"
             || t.ws_path.is_some()
             || t.ws_host.is_some()
+            || !t.http_hosts.is_empty()
             || !t.ws_headers.is_empty()
             || t.ws_max_early_data > 0
             || t.ws_early_data_header.is_some()
@@ -272,7 +280,14 @@ impl<'a> TransportWireSer<'a> {
             "ws" => Self::Ws(ws_ser()),
             "http" => Self::Http(HttpTransportWireSer {
                 path: t.ws_path.as_deref(),
-                host: t.ws_host.as_deref(),
+                host: if t.http_hosts.len() > 1 {
+                    Some(HttpHostSer::Multiple(&t.http_hosts))
+                } else {
+                    t.ws_host
+                        .as_deref()
+                        .or_else(|| t.http_hosts.first().map(String::as_str))
+                        .map(HttpHostSer::Single)
+                },
                 method: t.http_method.as_deref(),
                 headers: &t.ws_headers,
             }),
@@ -376,6 +391,16 @@ impl WsTransportWire {
         source: &SourceRef,
         setting: &SettingPath,
     ) -> Result<StreamTransportOptions, crate::error::DetailedConfigError> {
+        let http_hosts: Vec<String> = match &self.host {
+            Some(serde_json::Value::Array(arr)) => arr
+                .iter()
+                .filter_map(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            _ => Vec::new(),
+        };
         let mut out = StreamTransportOptions {
             transport: kind.to_owned(),
             ws_path: self.path,
@@ -383,11 +408,10 @@ impl WsTransportWire {
             ws_early_data_header: self.early_data_header_name,
             ws_host: match self.host {
                 Some(serde_json::Value::String(s)) => Some(s),
-                Some(serde_json::Value::Array(arr)) => {
-                    arr.first().and_then(|v| v.as_str()).map(str::to_owned)
-                }
+                Some(serde_json::Value::Array(_)) => http_hosts.first().cloned(),
                 _ => None,
             },
+            http_hosts,
             ..StreamTransportOptions::default()
         };
         for (k, v) in self.headers {

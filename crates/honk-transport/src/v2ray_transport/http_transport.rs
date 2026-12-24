@@ -79,6 +79,21 @@ pub async fn wrap_httpupgrade(
     }))
 }
 
+/// Pick an HTTP transport `Host` header value, rotating across multi-value
+/// `transport.http_hosts` when configured (sing-box multi-host parity).
+fn select_http_host(transport: &honk_config::node::StreamTransportOptions) -> Option<&str> {
+    if transport.http_hosts.len() > 1 {
+        static NEXT_HOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let idx = NEXT_HOST.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            % transport.http_hosts.len();
+        return transport.http_hosts.get(idx).map(String::as_str);
+    }
+    transport
+        .ws_host
+        .as_deref()
+        .or_else(|| transport.http_hosts.first().map(String::as_str))
+}
+
 /// Upgrade an already-connected TCP/TLS stream via V2Ray HTTP/1.1 or HTTP/2 stream transport.
 pub async fn wrap_http(
     node: &Node,
@@ -94,9 +109,8 @@ pub async fn wrap_http(
     let target = format!("{slash}{raw_path}");
     let encoded_target = encode_uri_path(&target).to_string();
     let default_host = bracket_ipv6_host(node.host(), false);
-    let authority = transport
-        .ws_host
-        .as_deref()
+    let selected_host = select_http_host(transport);
+    let authority = selected_host
         .filter(|name| !name.is_empty())
         .map_or(default_host, |name| bracket_ipv6_host(name, false));
 
@@ -348,5 +362,24 @@ mod tests {
         stream.read_exact(&mut reply).await.unwrap();
         assert_eq!(&reply, b"world");
         server.await.unwrap();
+    }
+
+    #[test]
+    fn select_http_host_rotates_across_multi_value_hosts() {
+        let mut transport = honk_config::node::StreamTransportOptions {
+            transport: "http".into(),
+            ws_host: Some("a.example".into()),
+            http_hosts: vec!["a.example".into(), "b.example".into(), "c.example".into()],
+            ..Default::default()
+        };
+        let picked: Vec<&str> = (0..3)
+            .map(|_| select_http_host(&transport).unwrap())
+            .collect();
+        assert!(picked.contains(&"a.example"));
+        assert!(picked.contains(&"b.example"));
+        assert!(picked.contains(&"c.example"));
+
+        transport.http_hosts.clear();
+        assert_eq!(select_http_host(&transport), Some("a.example"));
     }
 }

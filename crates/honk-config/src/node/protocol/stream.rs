@@ -10,6 +10,10 @@ pub struct StreamTransportOptions {
     pub transport: String,
     pub ws_path: Option<String>,
     pub ws_host: Option<String>,
+    /// Multi-host list for V2Ray HTTP transport (`host: ["a", "b"]`); when
+    /// populated, requests rotate across entries instead of silently dropping
+    /// hosts after the first.
+    pub http_hosts: Vec<String>,
     /// Additional WebSocket/HTTPUpgrade upgrade headers (`Host` stays in [`Self::ws_host`]).
     pub ws_headers: BTreeMap<String, String>,
     /// WebSocket 0-RTT early data byte limit (`0` disables early data).
@@ -28,6 +32,7 @@ impl Default for StreamTransportOptions {
             transport: "tcp".to_string(),
             ws_path: None,
             ws_host: None,
+            http_hosts: Vec::new(),
             ws_headers: BTreeMap::new(),
             ws_max_early_data: 0,
             ws_early_data_header: None,
