@@ -105,8 +105,9 @@ fn build_tproxy_tcp(addr: SocketAddr, transparent: bool) -> anyhow::Result<std::
     Ok(socket.into())
 }
 
-// A dead client is reaped after IDLE + INTERVAL * RETRIES = about an hour of silence.
-const CLIENT_KEEPALIVE_IDLE: Duration = Duration::from_secs(3600);
+// A dead client is reaped after IDLE + INTERVAL * RETRIES (~6 minutes of silence,
+// aligned with sing-box TCPKeepAliveInitial = 5m, #74 P2-12).
+const CLIENT_KEEPALIVE_IDLE: Duration = Duration::from_secs(300);
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const CLIENT_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 #[cfg(any(target_os = "linux", target_os = "android"))]
