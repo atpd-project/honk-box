@@ -259,7 +259,7 @@ Selector 的 TCP 和 UDP 都跟隨已選成員，不會因健康狀態切換到�
 
 使用 `--store db` 時，honk 執行資料庫中的目前修訂版；啟動時只在資料庫為空時匯入 `-c` 檔案，見[設定資料庫](./reference/api.md#設定資料庫--store-db)。
 
-`experimental.clash_api.external_controller` 非空時，Clash API 伺服器就會啟用。沒有防火牆和非空 `secret` 保護時，應只繫結 loopback；secret 為空會關閉 API 驗證。`external_ui` 寫相對路徑時，先在 `data_dir` 下找既有的目錄，再找 `/var/share/honk`，最後找工作目錄；都沒有就在 `data_dir` 下下載 dashboard。ZIP 來源由 `assets.ui.url` 決定，下載出口由 `assets.ui.route` 決定，沒設定出口時沿用 `assets.route`。URL 和出口都沒設定時，分別使用內建 URL 和一般流量路由。`HONK_UI_DOWNLOAD_URL` 可以蓋過 ZIP URL。
+`experimental.clash_api.external_controller` 非空時，Clash API 伺服器就會啟用。沒有防火牆和非空 `secret` 保護時，應只繫結 loopback；在其他位址上 secret 為空時，honk 拒絕啟動。`external_ui` 寫相對路徑時，先在 `data_dir` 下找既有的目錄，再找 `/var/share/honk`，最後找工作目錄；都沒有就在 `data_dir` 下下載 dashboard。ZIP 來源由 `assets.ui.url` 決定，下載出口由 `assets.ui.route` 決定，沒設定出口時沿用 `assets.route`。URL 和出口都沒設定時，分別使用內建 URL 和一般流量路由。`HONK_UI_DOWNLOAD_URL` 可以蓋過 ZIP URL。
 
 預設情況下，Selector 選擇和延遲樣本會儲存在 `<data_dir>/state/honk.db`。設定 `experimental.cache_file.enabled: true` 後，如果原生 API 沒啟用，還會儲存 Clash 模式和 GLOBAL 選擇；原生 API 啟用時這兩項只是臨時狀態，不會持久化。再設定 `store_dns: true`，符合條件的 DNS 回應也會持久化；設成 `false` 則這些狀態都不儲存。`path`、`cache_id` 和 `store_fakeip` 已不起作用；首次啟動時 honk 會匯入並刪除舊的 `cache.db`，見[升級說明](./reference/experimental.md#從-cachedb-升級)。
 
