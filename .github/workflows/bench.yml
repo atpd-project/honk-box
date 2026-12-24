@@ -40,6 +40,11 @@ on:
         required: false
         type: boolean
         default: false
+      tun_baseline:
+        description: Commit or branch whose honk-box the Windows TUN benchmark also measures
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -340,6 +345,28 @@ jobs:
           key: bench-win-client-only-x86_64
           save-if: false
 
+      - name: Build the baseline honk-box.exe for the TUN benchmark
+        if: ${{ inputs.tun_baseline }}
+        shell: pwsh
+        env:
+          TUN_BASELINE: ${{ inputs.tun_baseline }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}\target
+        run: |
+          git fetch --depth 1 origin "$env:TUN_BASELINE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $src = Join-Path $env:RUNNER_TEMP "baseline-src"
+          git worktree add --detach $src FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location $src
+          cargo build --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          $dst = Join-Path $env:RUNNER_TEMP "baseline-bin"
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+          Copy-Item "target\${{ inputs.build_profile || 'release-perf' }}\honk-box.exe" "$dst\honk-box.exe"
+          Copy-Item "$env:HONK_WINTUN_DLL" "$dst\wintun.dll"
+          echo "BASELINE_EXE=$dst\honk-box.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Build client-only honk-box.exe (--no-default-features)
         shell: pwsh
         env:
@@ -387,7 +414,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path target\bench-win-client | Out-Null
           $binDir = ".\target\${{ inputs.build_profile || 'release-perf' }}"
           Copy-Item "$env:HONK_WINTUN_DLL" "$binDir\wintun.dll" -Force
-          python ci/windows-tun-e2e.py "$binDir\honk-box.exe" `
+          $baselineArgs = @()
+          if ($env:BASELINE_EXE) {
+            $baselineArgs += @("--baseline-exe", $env:BASELINE_EXE)
+            Get-FileHash "$binDir\honk-box.exe", $env:BASELINE_EXE | Format-List Hash, Path
+          }
+          python ci/windows-tun-e2e.py "$binDir\honk-box.exe" @baselineArgs `
             --sing-box "$env:SING_BOX_EXE" `
             --bench `
             --md-out target\bench-win-client\tun-compare.md `
@@ -433,7 +465,8 @@ jobs:
 
       - name: Archive windows benchmark report to bench branch
         # Filtered protocol runs carry partial tables; full and tun_only runs are archived.
-        if: success() && !inputs.protocols
+        # A run with a baseline is an experiment, not a record of this branch.
+        if: success() && !inputs.protocols && !inputs.tun_baseline
         shell: bash
         run: |
           set -euo pipefail
