@@ -74,9 +74,11 @@ Real transparent UDP53 requires valid per-packet `SO_RCVMARK` / `SOL_SOCKET` `SO
 
 ## Sniffing and flow initialization
 
-TCP sniffing reads at most 4096 bytes and extracts TLS SNI or HTTP `Host`. The returned buffer is part of the flow state and is written to the selected outbound before relay starts, so sniffing consumes no application bytes. TCP sniffing is skipped for `dial_mode: ip`, a final direct/block or `must` handoff, or a TCP negative-cache hit. Three consecutive failures suppress the same destination/outbound signature for ten minutes; a successful sniff removes the negative entry.
+TCP sniffing reads at most 16 KiB and extracts TLS SNI or HTTP `Host`. The returned buffer is part of the flow state and is written to the selected outbound before relay starts, so sniffing consumes no application bytes. TCP sniffing is skipped for `dial_mode: ip`, a server-first mail port, a final direct/block or `must` handoff, or a TCP negative-cache hit. Three consecutive unrecognized flows suppress the same client/destination/outbound signature for ten minutes; a sniffed name removes the negative entry.
 
-UDP domain discovery decrypts QUIC v1/v2 Initial packets, reassembles CRYPTO fragments, and parses the TLS ClientHello SNI. Per-flow sessions expire after five seconds, inspect at most eight Initial packets, and cap the CRYPTO stream at 64 KiB. When the first ClientHello is fragmented, the initializer retains up to eight FIFO followers for at most 250 ms. Failed-DCID caches bound repeated non-QUIC or undecryptable work.
+With `sniff` rules, `Router::sniff_plan` evaluates the flow without sniffed facts and returns the protocols and wait of the sniff rules it reaches before its first match, or nothing. The final evaluation gives the sniffed facts only to rules below the sniff rule that asked for that protocol. If the kernel already chose a different outbound through a domain rule above the sniff rule, its decision stays. The kernel plan carries no sniff rules.
+
+UDP domain discovery decrypts QUIC v1/v2 Initial packets, reassembles CRYPTO fragments, and parses the TLS ClientHello SNI. Per-flow sessions expire after five seconds, inspect at most 16 Initial packets, and cap the CRYPTO stream at 64 KiB. When the first ClientHello is fragmented, the initializer retains up to 16 FIFO followers for at most 300 ms, or the sniff rule's `timeout`, and forwards them whatever the outcome. Failed-DCID caches bound repeated non-QUIC or undecryptable work.
 
 `dial_mode: domain` applies a DNS reality check to a sniffed TCP or QUIC name. An exact answer for the destination family is accepted; an answer only in the other family is retained for dual-stack compatibility. A same-family mismatch, lookup failure, or timeout discards the sniffed name and continues by IP.
 
@@ -88,7 +90,7 @@ The sniffers feed the canonical initializer and may resolve a staged decision, b
 
 An authoritative URLTest setup failure retains one retry round over its latency-ordered top three. A Score-owned failure can try one different permitted leaf sequentially, excluding the failed identity before ranking even if its ordinary score remains highest. Score attempts share one absolute deadline; request-local recovery preserves the pinned generation, Selector choices and actual primary final-edge provenance. Typed refusal, local admission-capacity exhaustion, cancellation and shutdown remain terminal, including completed refusals found while draining a race. Application writes and established relays are never replayed.
 
-- `src/sniffing.rs` handles TCP only: TLS SNI and HTTP Host (≤4096 bytes, with buffered bytes returned for forwarding). `parse_client_hello_body` is shared with the QUIC sniffer in `control/quic.rs`.
+- `src/sniffing.rs` handles TCP only: TLS SNI, HTTP Host and protocol names (≤16 KiB, with buffered bytes returned for forwarding). `parse_client_hello_body` is shared with the QUIC sniffer in `control/quic.rs`.
 
 ## UDP endpoint pipeline
 

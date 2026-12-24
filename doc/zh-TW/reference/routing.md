@@ -51,6 +51,7 @@ JSON 設定頂層的 `route` 物件定義有序流量規則（`route.rules[]`）
 | `port` | 匹配目的埠，或 `0` 到 `65535` 的閉區間 `\"start-end\"`，且 `start <= end`。範例設定中取值為字串。 | `port` |
 | `source_port` | 匹配源埠，或 `0` 到 `65535` 的閉區間 `\"start-end\"`，且 `start <= end`。 | `source_port` |
 | `network` | 匹配 `\"tcp\"` 或 `\"udp\"`。 | `protocol` |
+| `protocol` | 匹配[嗅探](#嗅探)到的協定：TCP 為 `tls`、`http`、`ssh`、`rdp` 或 `bittorrent`；UDP 為 `quic`、`dns`、`stun`、`dtls`、`ntp` 或 `bittorrent`。 | `protocol` |
 | [`process_name`](#process_name) | 把子串模式按 15 位元組正規化後，匹配 `argv[0]` 裡執行檔的 basename。 | `process_name` |
 | `mac` | 匹配源 MAC 位址，寫作 `aa:bb:cc:dd:ee:ff`、`aa-bb-cc-dd-ee-ff`、`aabb.ccdd.eeff` 或 `aabbccddeeff`，不區分大小寫。 | `mac` |
 | `ip_version` | 匹配 `4` 或 `6`。 | `ip_version` |
@@ -209,17 +210,51 @@ admission 與策略規模限制見 [LAN 單源新流預算](../design/datapath.m
 
 honk 只嗅探資料路徑交給控制面的流量；TC hook 留在 Linux 原生路徑上的流量不經過嗅探。
 
-- TCP：最多讀取 4096 位元組，提取 TLS SNI 或 HTTP `Host`。讀到的位元組在中繼開始前寫入選中的出站，所以嗅探不消費應用資料。
-- UDP：解密 QUIC v1/v2 的 Initial packet，提取 TLS ClientHello 的 SNI。
+- TCP：最多讀取 16 KiB，識別 TLS、HTTP、SSH、RDP 和 BitTorrent，並提取 TLS SNI 或 HTTP `Host`；其中的 IP 位址不算名稱。讀到的位元組在中繼開始前寫入選中的出站，所以嗅探不消費應用資料。
+- UDP：解密 QUIC v1/v2 的 Initial packet，提取 TLS ClientHello 的 SNI；還能識別 DNS、STUN、DTLS、NTP 和 BitTorrent。等待 ClientHello 其餘部分時暫存的封包一定會轉送。
 
 以下情況跳過嗅探：
 
 - `dial_mode` 為 `ip`。
 - 資料路徑的 handoff 已是最終的 `direct` 或 `block`。
 - 命中的規則設定了 `"must": true`。
-- 僅 TCP：同一目的位址和出站簽名連續三次失敗後進入 negative cache，十分鐘內不再嗅探。
+- 規則中有 [`sniff` 動作](#嗅探規則)，而流量沒有到達其中任何一條。
+- 僅 TCP：目的埠是由伺服器先送資料的郵件埠：25、110、143、465、587、993 或 995。
+- 僅 TCP：同一用戶端到同一目的位址和出站的流量，連續三次無法識別協定後，十分鐘內不再嗅探。沒有名稱的 TLS 或 HTTP 不計入。
 
 嗅探到的名稱如何使用取決於 `dial_mode`，見[撥號模式](./global.md#撥號模式)；`domain` 模式下名稱要先通過 DNS reality check。`sniffing_timeout` 是相容欄位，控制面不讀取它。上限與逾時見[嗅探與流初始化](../design/control-plane.md#嗅探與流初始化)。
+
+### 嗅探規則
+
+帶 `"action": "sniff"` 的規則不選擇出站。流量到達這條規則時才嗅探，然後從下一條規則繼續匹配。沒有這類規則時，honk 在路由前嗅探所有符合條件的流量。
+
+```json
+{
+  "route": {
+    "rules": [
+      { "ip_cidr": ["10.0.0.0/8"], "outbound": "direct" },
+      { "action": "sniff", "network": "tcp", "sniffer": ["tls", "http"], "timeout": "200ms" },
+      { "domain_suffix": ["example.com"], "outbound": "proxy" }
+    ],
+    "final": "direct"
+  }
+}
+```
+
+上例中，私有位址直接路由，不嗅探，也不做 DNS reality check；只嗅探其餘 TCP 流量。
+
+| 欄位 | 含義 |
+| --- | --- |
+| 匹配欄位 | 與其他規則相同。不寫表示所有流量。 |
+| `sniffer` | 要識別的協定，名稱同 `protocol` 欄位。不寫表示全部。 |
+| `timeout` | 等待首筆資料的時間，`1ms` 到 `10s`，預設 `300ms`。 |
+
+- 嗅探規則之前的規則看不到嗅探結果，因此那裡的網域規則只能匹配核心已從 DNS 得知的名稱。
+- 嗅探規則之前有網域規則時，honk 不向核心發布嗅探到的名稱，每條新流量都會重新嗅探。
+- 流量在命中前經過多條嗅探規則時，honk 只嗅探一次，識別這些規則要求的所有協定，並依最長的 `timeout` 等待。
+- 名稱的用途仍由 `dial_mode` 決定。`dial_mode: ip` 關閉嗅探；若同時存在嗅探規則，會發出 warning。
+- 嗅探規則只作用於 `ebpf` 入站攔截的流量，其他入站和 TUN 不嗅探；設定中沒有 `ebpf` 入站時，honk 會發出 warning。
+- honk 沒有實作 sing-box 的逐規則目標覆寫。嗅探規則帶 `override_destination` 或 `sniff_override_destination` 時載入失敗，請使用 `dial_mode`。
 
 ## 策略路由 mark
 
