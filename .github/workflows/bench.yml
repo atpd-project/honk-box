@@ -47,12 +47,13 @@ on:
         default: ""
 
 permissions:
-  contents: write
-  actions: write
+  contents: read
+  actions: read
   packages: read
 
 env:
   CARGO_TERM_COLOR: always
+  SING_BOX_TAG: v1.15.0-beta.2-reF1nd # pinned competitor (#83); bump deliberately
 
 concurrency:
   group: bench-server-${{ github.ref }}-${{ inputs.platform || 'both' }}
@@ -64,6 +65,10 @@ jobs:
     if: ${{ inputs.platform == 'both' || inputs.platform == 'linux' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write # push results to bench branch only
+      actions: read
+      packages: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,14 +95,14 @@ jobs:
           sudo apt-get install -y cmake libclang-dev openssl strace
 
       - name: Build unified honk-box binary (${{ inputs.build_profile || 'release-perf' }})
-        run: cargo build --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box
+        run: cargo build --locked --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box
 
       - name: Download latest reF1nd/sing-box-releases binary (Linux)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag=$(gh api repos/reF1nd/sing-box-releases/releases --jq '[.[] | select(.prerelease == true)][0].tag_name')
+          tag="$SING_BOX_TAG"
           echo "Downloading reF1nd/sing-box-releases ${tag} (linux-amd64-glibc)"
           gh release download "$tag" -R reF1nd/sing-box-releases -p 'sing-box-*-linux-amd64-glibc.tar.gz' -D "$RUNNER_TEMP/ref1nd-dl"
           tar -xzf "$RUNNER_TEMP"/ref1nd-dl/sing-box-*-linux-amd64-glibc.tar.gz -C "$RUNNER_TEMP/ref1nd-dl"
@@ -309,6 +314,10 @@ jobs:
     if: ${{ inputs.platform == 'both' || inputs.platform == 'windows' }}
     runs-on: windows-latest
     timeout-minutes: 45
+    permissions:
+      contents: write # push results to bench branch only
+      actions: read
+      packages: read
     env:
       # Without a generator, cmake-rs drops /O2 and /DNDEBUG from BoringSSL.
       CMAKE_GENERATOR: Ninja
@@ -362,7 +371,7 @@ jobs:
           git worktree add --detach $src FETCH_HEAD
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Push-Location $src
-          cargo build --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features
+          cargo build --locked --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
           $dst = Join-Path $env:RUNNER_TEMP "baseline-bin"
@@ -380,7 +389,7 @@ jobs:
           if ($env:BENCH_PROTOCOLS -match '(^|,)\s*trusttunnel(-h2|-h3)?\s*(,|$)') {
             $extraFeatures += @("--features", "server_inbounds")
           }
-          cargo build --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features @extraFeatures
+          cargo build --locked --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features @extraFeatures
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\target\${{ inputs.build_profile || 'release-perf' }}\honk-box.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -394,7 +403,7 @@ jobs:
         run: |
           $sbDir = Join-Path $env:RUNNER_TEMP "ref1nd-dl"
           New-Item -ItemType Directory -Force -Path $sbDir | Out-Null
-          $tag = gh api repos/reF1nd/sing-box-releases/releases --jq '[.[] | select(.prerelease == true)][0].tag_name'
+          $tag = $env:SING_BOX_TAG
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           gh release download $tag -R reF1nd/sing-box-releases -p 'sing-box-*-windows-amd64.zip' -D $sbDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

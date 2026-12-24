@@ -396,7 +396,7 @@ jobs:
           fi
           echo "HONK_DOONA_DIR=$doona_dir" >> "$GITHUB_ENV"
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --all --all-targets --features honk-native-api/native_ui,honk-core/dns_syslog,honk-core/udp_bench,honk-core/dns_bench,honk-core/server -- -D warnings
+      - run: cargo clippy --locked --all --all-targets --features honk-native-api/native_ui,honk-core/dns_syslog,honk-core/udp_bench,honk-core/dns_bench,honk-core/server -- -D warnings
       - name: Write lint CI report
         if: always()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -526,7 +526,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p target/ci-report
-          cargo nextest list --workspace --features "$WORKSPACE_FEATURES" --profile ci --message-format json \
+          cargo nextest list --locked --workspace --features "$WORKSPACE_FEATURES" --profile ci --message-format json \
             > target/ci-report/nextest-list.json
           python3 - <<'PY'
           import json
@@ -543,7 +543,7 @@ jobs:
           print(f"Verified {len(goldens)} honk-router golden:: tests in workspace run")
           PY
       - name: Run workspace nextest suite
-        run: cargo nextest run --workspace --features "$WORKSPACE_FEATURES" --profile ci
+        run: cargo nextest run --locked --workspace --features "$WORKSPACE_FEATURES" --profile ci
       - name: Upload workspace JUnit
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -686,7 +686,7 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'thin' || 'fat' }}
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
-        run: cargo build --release -p honk-box --bin honk-box --no-default-features --features core,clash_api,native_api,jemalloc,rprx,tailscale
+        run: cargo build --locked --release -p honk-box --bin honk-box --no-default-features --features core,clash_api,native_api,jemalloc,rprx,tailscale
       - name: Run DNS smoke
         env:
           HONK_CORE_BIN: target/release/honk-box
@@ -855,7 +855,7 @@ jobs:
           fi
           if [ "$BUILD_RT" = "true" ]; then
             CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/honk-ebpf-routing-test" \
-              cargo build --release --features routing_test \
+              cargo build --locked --release --features routing_test \
                 -Zbuild-std=core --target bpfel-unknown-none
             objects+=("$GITHUB_WORKSPACE/target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf")
           fi
@@ -1054,7 +1054,7 @@ jobs:
       - name: Run eBPF-feature unit tests
         env:
           CARGO_PROFILE_TEST_DEBUG: 0
-        run: cargo nextest run -p honk-core --features ebpf,native_api --lib --profile ci
+        run: cargo nextest run --locked -p honk-core --features ebpf,native_api --lib --profile ci
       - name: Upload eBPF unit-test JUnit
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1385,7 +1385,7 @@ jobs:
       # workspace build turns on, so no gated test drops out.
       - name: Run architecture-sensitive tests
         run: |
-          cargo nextest run --profile ci \
+          cargo nextest run --locked --profile ci \
             -p honk-ebpf-common -p honk-netstack -p honk-nfqueue -p honk-platform \
             -p honk-transport -p honk-tun -p honk-proto-shadowsocks \
             -p honk-proto-shadowtls -p honk-proto-vless -p honk-proto-vmess \
@@ -1493,9 +1493,9 @@ jobs:
           cmp -s "${object}.toolchain" <(printf '%s' "$EBPF_TOOLCHAIN")
           touch "$object" "${object}.toolchain"
       # Minimal non-overlapping feature checks (others covered by lint/test/features-native/features-boundaries).
-      - run: cargo check -p honk-core --features ebpf,native_api --tests
+      - run: cargo check --locked -p honk-core --features ebpf,native_api --tests
       # The release native-api-only artifact drops the default-on clash-api.
-      - run: cargo check -p honk-core --no-default-features --features ebpf,native_api,rprx
+      - run: cargo check --locked -p honk-core --no-default-features --features ebpf,native_api,rprx
 
   features-native:
     name: Independent feature sets (native API tests)
@@ -1552,8 +1552,8 @@ jobs:
           set -euo pipefail
           run_one() {
             local features=$1 test_name=$2
-            test "$(cargo test -p honk-native-api --no-default-features --features "$features" --test native_api_test "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-            env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY cargo test -p honk-native-api --no-default-features --features "$features" --test native_api_test "$test_name" -- --exact
+            test "$(cargo test --locked -p honk-native-api --no-default-features --features "$features" --test native_api_test "$test_name" -- --exact --list --format terse)" = "$test_name: test"
+            env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY cargo test --locked -p honk-native-api --no-default-features --features "$features" --test native_api_test "$test_name" -- --exact
           }
           run_one gateway ui::ui_without_available_assets_rejects_startup
           run_one gateway,clash_api security::native_and_clash_tokens_do_not_cross_authorize
@@ -1593,21 +1593,21 @@ jobs:
         run: |
           set -euo pipefail
           test_name=parsed_vless_has_no_backend_without_rprx
-          test "$(cargo test -p honk-group --no-default-features --test feature_boundary "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-          cargo test -p honk-group --no-default-features --test feature_boundary
+          test "$(cargo test --locked -p honk-group --no-default-features --test feature_boundary "$test_name" -- --exact --list --format terse)" = "$test_name: test"
+          cargo test --locked -p honk-group --no-default-features --test feature_boundary
       - name: Test DNS syslog feature boundaries independently
         run: |
           set -euo pipefail
           for test_name in audit_feature_tests::disabled_feature_uses_zero_sized_inert_hooks audit_feature_tests::enabling_without_feature_is_rejected_before_sender_start; do
-            test "$(cargo test -p honk-dns --no-default-features --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
+            test "$(cargo test --locked -p honk-dns --no-default-features --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
           done
-          cargo test -p honk-dns --no-default-features --lib audit_feature_tests::
+          cargo test --locked -p honk-dns --no-default-features --lib audit_feature_tests::
           test_name=audit::tests::fixed_json_frames_preserve_events_with_and_without_cee
-          test "$(cargo test -p honk-dns --no-default-features --features dns_syslog --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-          cargo test -p honk-dns --no-default-features --features dns_syslog --lib -- audit::
+          test "$(cargo test --locked -p honk-dns --no-default-features --features dns_syslog --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
+          cargo test --locked -p honk-dns --no-default-features --features dns_syslog --lib -- audit::
           test_name=control::dns_control::tests::udp::transparent_udp_completion_is_exported_to_dns_syslog
-          test "$(cargo test -p honk-core --no-default-features --features dns_syslog --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-          cargo test -p honk-core --no-default-features --features dns_syslog --lib -- syslog
+          test "$(cargo test --locked -p honk-core --no-default-features --features dns_syslog --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
+          cargo test --locked -p honk-core --no-default-features --features dns_syslog --lib -- syslog
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: nextest
@@ -1656,30 +1656,30 @@ jobs:
       - name: Run Windows clippy (-D warnings)
         shell: pwsh
         run: |
-          cargo clippy -p honk-box --no-default-features --all-targets -- -D warnings
+          cargo clippy --locked -p honk-box --no-default-features --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy -p honk-box --all-targets -- -D warnings
+          cargo clippy --locked -p honk-box --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy -p honk-adapter -p honk-inbound -p honk-endpoint -p honk-netstack -p honk-tun -p honk-outbound -p honk-platform -p honk-router --lib -- -D warnings
+          cargo clippy --locked -p honk-adapter -p honk-inbound -p honk-endpoint -p honk-netstack -p honk-tun -p honk-outbound -p honk-platform -p honk-router --lib -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy -p honk-core --no-default-features --features userspace,rprx --lib -- -D warnings
+          cargo clippy --locked -p honk-core --no-default-features --features userspace,rprx --lib -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # honk-adapter, honk-endpoint and most of honk-router have no Windows-specific
       # code, so the Linux `test` lane covers their tests; clippy above still builds them.
       - name: Run Windows-dependent unit tests
         shell: pwsh
         run: |
-          cargo test -p honk-box --no-default-features
+          cargo test --locked -p honk-box --no-default-features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p honk-platform --lib
+          cargo test --locked -p honk-platform --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p honk-router --lib srs_mmap::
+          cargo test --locked -p honk-router --lib srs_mmap::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p honk-netstack --lib
+          cargo test --locked -p honk-netstack --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p honk-tun --lib
+          cargo test --locked -p honk-tun --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p honk-core --no-default-features --features userspace,rprx --lib
+          cargo test --locked -p honk-core --no-default-features --features userspace,rprx --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   android-lint:
