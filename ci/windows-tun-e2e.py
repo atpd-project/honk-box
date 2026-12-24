@@ -9,12 +9,17 @@ touching the host default route (no `--auto-route`):
 When `--bench` (and optionally `--sing-box <path>`) is passed, also benchmarks
 1-stream download, 4-stream parallel download, 1-stream upload, RTT p50/p99,
 and peak working-set memory against `sing-box.exe` (Go stack, MTU 9000).
+`--baseline-exe` adds a second honk-box build to compare on the same runner.
+Every engine runs once per round and the order rotates, so neither position nor
+drift of the runner favours one of them.
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
+import platform
 import shutil
 import socket
 import statistics
@@ -340,80 +345,112 @@ def run_rtt_bench(peer_ip: str, iters: int = 150) -> tuple[float, float]:
         sock.close()
 
 
-def measure_tun_engine(
-    label: str,
-    peer_ip: str,
-    pid: int,
-    bulk_mb: int = 64,
-    par4_mb: int = 32,
-    rtt_iters: int = 150,
-) -> dict:
-    # Warmup
-    run_bulk_download_once(peer_ip, 4 * 1024 * 1024)
+def cpu_name() -> str:
+    try:
+        import winreg
 
-    dl1_runs = [run_bulk_download_once(peer_ip, bulk_mb * 1024 * 1024) for _ in range(3)]
-    dl4_runs = [run_par4_download_once(peer_ip, par4_mb * 1024 * 1024) for _ in range(3)]
-    ul1_runs = [run_bulk_upload_once(peer_ip, bulk_mb * 1024 * 1024) for _ in range(3)]
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+        ) as key:
+            return str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).strip()
+    except (ImportError, OSError):
+        return platform.processor() or "unknown"
+
+
+def measure_round(peer_ip: str, pid: int, bulk_mb: int, par4_mb: int, rtt_iters: int = 150) -> dict:
+    run_bulk_download_once(peer_ip, 4 * 1024 * 1024)  # warmup
     p50_ms, p99_ms = run_rtt_bench(peer_ip, iters=rtt_iters)
-    peak_mib = query_peak_working_set_mib(pid)
-
-    res = {
-        "engine": label,
-        "dl_1s_mbs": round(statistics.median(dl1_runs), 2),
-        "dl_4s_mbs": round(statistics.median(dl4_runs), 2),
-        "ul_1s_mbs": round(statistics.median(ul1_runs), 2),
-        "rtt_p50_ms": round(p50_ms, 3),
-        "rtt_p99_ms": round(p99_ms, 3),
-        "peak_mem_mib": peak_mib,
-        "dl_1s_runs": [round(x, 2) for x in dl1_runs],
-        "dl_4s_runs": [round(x, 2) for x in dl4_runs],
-        "ul_1s_runs": [round(x, 2) for x in ul1_runs],
+    return {
+        "dl_1s": run_bulk_download_once(peer_ip, bulk_mb * 1024 * 1024),
+        "dl_4s": run_par4_download_once(peer_ip, par4_mb * 1024 * 1024),
+        "ul_1s": run_bulk_upload_once(peer_ip, bulk_mb * 1024 * 1024),
+        "rtt_p50": p50_ms,
+        "rtt_p99": p99_ms,
+        "peak_mem": query_peak_working_set_mib(pid),
     }
-    print(
-        f"[BENCH] {label}: 1s DL={res['dl_1s_mbs']} MB/s | 4s DL={res['dl_4s_mbs']} MB/s | "
-        f"1s UL={res['ul_1s_mbs']} MB/s | RTT p50={res['rtt_p50_ms']}ms p99={res['rtt_p99_ms']}ms | "
-        f"PeakMem={res['peak_mem_mib']} MiB",
-        flush=True,
-    )
-    return res
 
 
-def render_bench_markdown(bench_results: list[dict]) -> str:
+def run_rounds(engines: list[tuple[str, object]], rounds: int, optional: set[str]) -> dict[str, list[dict]]:
+    """Measures each `(label, measure)` once per round, rotating which one goes first."""
+    samples: dict[str, list[dict]] = {label: [] for label, _ in engines}
+    for index in range(rounds):
+        shift = index % len(engines)
+        for label, measure in engines[shift:] + engines[:shift]:
+            if label not in samples:
+                continue
+            try:
+                sample = measure()
+            except Exception as exc:
+                if label not in optional:
+                    raise
+                print(f"[WARN] {label} skipped: {exc}", file=sys.stderr)
+                del samples[label]
+                continue
+            samples[label].append(sample)
+            print(
+                f"[BENCH] round {index + 1}/{rounds} {label}: 1s DL={sample['dl_1s']:.0f} "
+                f"4s DL={sample['dl_4s']:.0f} 1s UL={sample['ul_1s']:.0f} MB/s | "
+                f"RTT p50={sample['rtt_p50']:.3f}ms | PeakMem={sample['peak_mem']} MiB",
+                flush=True,
+            )
+    return samples
+
+
+def summarize(label: str, rounds: list[dict]) -> dict:
+    def median(key: str, digits: int) -> float:
+        return round(statistics.median(r[key] for r in rounds), digits)
+
+    peaks = [r["peak_mem"] for r in rounds if r["peak_mem"] is not None]
+    return {
+        "engine": label,
+        "dl_1s_mbs": median("dl_1s", 2),
+        "dl_4s_mbs": median("dl_4s", 2),
+        "ul_1s_mbs": median("ul_1s", 2),
+        "rtt_p50_ms": median("rtt_p50", 3),
+        "rtt_p99_ms": median("rtt_p99", 3),
+        "peak_mem_mib": max(peaks) if peaks else None,
+        "dl_1s_runs": [round(r["dl_1s"], 2) for r in rounds],
+        "dl_4s_runs": [round(r["dl_4s"], 2) for r in rounds],
+        "ul_1s_runs": [round(r["ul_1s"], 2) for r in rounds],
+    }
+
+
+def paired_delta(ours: list[float], theirs: list[float]) -> str:
+    """Median and range of the per-round difference, in percent."""
+    deltas = [(a / b - 1) * 100 for a, b in zip(ours, theirs, strict=True)]
+    return f"{statistics.median(deltas):+.1f}% ({min(deltas):+.0f}..{max(deltas):+.0f})"
+
+
+def render_bench_markdown(bench_results: list[dict], cpu: str) -> str:
+    rounds = len(bench_results[0]["dl_1s_runs"])
     lines = [
-        "### Windows TUN Performance (`honk-box` vs `sing-box` Go stack, MTU 9000)",
+        "### Windows TUN Performance (MTU 9000)",
+        "",
+        f"Runner: `{cpu}`, {os.cpu_count()} vCPU. Median of {rounds} rounds, engine order rotated.",
         "",
         "| Engine | 1-Stream DL (MB/s) | 4-Stream DL (MB/s) | 1-Stream UL (MB/s) | RTT p50 / p99 (ms) | Peak Working Set (MiB) |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for r in bench_results:
-        mem_s = f"{r['peak_mem_mib']:.2f}" if r.get("peak_mem_mib") is not None else "-"
+        mem_s = f"{r['peak_mem_mib']:.2f}" if r["peak_mem_mib"] is not None else "-"
         lines.append(
             f"| **{r['engine']}** | {r['dl_1s_mbs']:.2f} | {r['dl_4s_mbs']:.2f} | "
             f"{r['ul_1s_mbs']:.2f} | {r['rtt_p50_ms']:.3f} / {r['rtt_p99_ms']:.3f} | {mem_s} |"
         )
-
-    honk_r = next((r for r in bench_results if r["engine"].startswith("honk")), None)
-    sb_go = next((r for r in bench_results if r["engine"] == "sing-box (Go stack)"), None)
-    if honk_r and sb_go:
-        def _pct(a: float, b: float) -> str:
-            if not b:
-                return "-"
-            return f"{((a - b) / b) * 100:+.1f}%"
-
-        mem_delta = (
-            _pct(honk_r["peak_mem_mib"], sb_go["peak_mem_mib"])
-            if honk_r.get("peak_mem_mib") and sb_go.get("peak_mem_mib")
-            else "-"
-        )
+    honk, *others = bench_results
+    if others:
         lines.extend([
             "",
-            f"**Delta (`honk` vs `sing-box` Go stack)**: "
-            f"1s DL `{_pct(honk_r['dl_1s_mbs'], sb_go['dl_1s_mbs'])}` | "
-            f"4s DL `{_pct(honk_r['dl_4s_mbs'], sb_go['dl_4s_mbs'])}` | "
-            f"1s UL `{_pct(honk_r['ul_1s_mbs'], sb_go['ul_1s_mbs'])}` | "
-            f"RTT p50 `{_pct(honk_r['rtt_p50_ms'], sb_go['rtt_p50_ms'])}` | "
-            f"PeakMem `{mem_delta}`",
+            f"`{honk['engine']}` against each engine, paired by round: median (min..max).",
+            "",
+            "| Against | 1-Stream DL | 4-Stream DL | 1-Stream UL |",
+            "| --- | ---: | ---: | ---: |",
         ])
+        for other in others:
+            cells = " | ".join(
+                paired_delta(honk[key], other[key]) for key in ("dl_1s_runs", "dl_4s_runs", "ul_1s_runs")
+            )
+            lines.append(f"| {other['engine']} | {cells} |")
     lines.append("")
     return "\n".join(lines)
 
@@ -488,7 +525,7 @@ def run_singbox_tun_bench(
         wait_for_adapter(adapter_name, timeout_s=20.0)
         time.sleep(0.5)
         verify_tcp_echo(peer_ip, 8080, payload_bytes=512 * 1024)
-        return measure_tun_engine(label, peer_ip, proc.pid, bulk_mb=bulk_mb, par4_mb=par4_mb)
+        return measure_round(peer_ip, proc.pid, bulk_mb=bulk_mb, par4_mb=par4_mb)
     except Exception:
         log_file.flush()
         try:
@@ -506,6 +543,60 @@ def run_singbox_tun_bench(
             proc.wait(timeout=5)
         log_file.close()
         wait_for_adapter_gone(adapter_name, timeout_s=15.0)
+
+
+@contextlib.contextmanager
+def honk_tun(honk_exe: Path, adapter: str, tun_ip: str, socks_port: int, tmpdir: Path, log_level: str):
+    """Runs `honk_exe --tun` until the block ends, printing its log if the block fails."""
+    cfg_path = tmpdir / "config.json"
+    log_path = tmpdir / "honk.log"
+    cfg = {
+        "outbounds": [
+            {
+                "tag": "socks-echo",
+                "type": "socks",
+                "server": "127.0.0.1",
+                "server_port": socks_port,
+            }
+        ],
+        "route": {"final": "socks-echo"},
+    }
+    cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    with open(log_path, "wb") as log_file:
+        proc = subprocess.Popen(
+            [
+                str(honk_exe),
+                "--config",
+                str(cfg_path),
+                "--tun",
+                "--tun-name",
+                adapter,
+                "--tun-ip",
+                tun_ip,
+                "--outbound",
+                "socks-echo",
+            ],
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            env={**os.environ, "RUST_LOG": log_level},
+        )
+        try:
+            wait_for_adapter(adapter, timeout_s=20.0)
+            time.sleep(0.5)
+            yield proc
+        except Exception:
+            log_file.flush()
+            print(f"=== {honk_exe} log ===", file=sys.stderr)
+            print(log_path.read_text(encoding="utf-8", errors="replace"), file=sys.stderr)
+            raise
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+            wait_for_adapter_gone(adapter, timeout_s=15.0)
 
 
 def verify_direct_stays_off_tun(honk_exe: Path, tmpdir: Path, target: str = "1.1.1.1") -> None:
@@ -582,8 +673,10 @@ def main() -> int:
     parser.add_argument("--peer-ip", default="198.18.0.2", help="In-subnet peer IPv4 target")
     parser.add_argument("--sing-box", dest="singbox_exe", default=None, help="Optional path to sing-box.exe for TUN Go stack comparison")
     parser.add_argument("--bench", action="store_true", help="Run throughput/latency/memory TUN benchmark")
-    parser.add_argument("--bulk-mb", type=int, default=64, help="Per-stream bulk transfer size in MiB")
-    parser.add_argument("--par4-mb", type=int, default=32, help="Per-stream parallel-4 transfer size in MiB")
+    parser.add_argument("--bulk-mb", type=int, default=512, help="Per-stream bulk transfer size in MiB")
+    parser.add_argument("--par4-mb", type=int, default=256, help="Per-stream parallel-4 transfer size in MiB")
+    parser.add_argument("--rounds", type=int, default=8, help="Benchmark rounds; every engine runs once in each")
+    parser.add_argument("--baseline-exe", default=None, help="Optional second honk-box.exe to benchmark against")
     parser.add_argument("--md-out", default=None, help="Optional Markdown report path")
     parser.add_argument("--json-out", default=None, help="Optional JSON report path")
     args = parser.parse_args()
@@ -592,134 +685,79 @@ def main() -> int:
     if not honk_exe.is_file():
         print(f"ERROR: honk-box.exe not found at {honk_exe}", file=sys.stderr)
         return 1
+    baseline_exe = Path(args.baseline_exe).resolve() if args.baseline_exe else None
+    singbox_exe = Path(args.singbox_exe).resolve() if args.singbox_exe else None
+    if args.bench:
+        if args.rounds < 1:
+            parser.error("--rounds must be at least 1")
+        for exe in filter(None, (baseline_exe, singbox_exe)):
+            if not exe.is_file():
+                print(f"ERROR: {exe} not found", file=sys.stderr)
+                return 1
 
     socks_port, stop_srv, srv_sock, handled = start_socks5_backend()
     print(f"[INFO] Local SOCKS5 backend listening on 127.0.0.1:{socks_port}")
 
     with tempfile.TemporaryDirectory(prefix="honk-win-tun-e2e-") as tmpdir_s:
         tmpdir = Path(tmpdir_s)
-        cfg_path = tmpdir / "config.json"
-        log_path = tmpdir / "honk.log"
-        cfg = {
-            "outbounds": [
-                {
-                    "tag": "socks-echo",
-                    "type": "socks",
-                    "server": "127.0.0.1",
-                    "server_port": socks_port,
-                }
-            ],
-            "route": {"final": "socks-echo"},
-        }
-        cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-
-        log_file = open(log_path, "wb")
-        env = os.environ.copy()
-        env["RUST_LOG"] = "warn" if args.bench else "info,honk_tun=debug"
-        proc = subprocess.Popen(
-            [
-                str(honk_exe),
-                "--config",
-                str(cfg_path),
-                "--tun",
-                "--tun-name",
-                args.adapter,
-                "--tun-ip",
-                args.tun_ip,
-                "--outbound",
-                "socks-echo",
-            ],
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            env=env,
-        )
-
         rows: list[tuple[str, str, str]] = []
         bench_results: list[dict] = []
+        cpu = cpu_name()
+        print(f"[runner] cpu={cpu} cores={os.cpu_count()}")
+
+        def run_honk(exe: Path) -> dict:
+            with honk_tun(exe, args.adapter, args.tun_ip, socks_port, tmpdir, "warn") as proc:
+                return measure_round(args.peer_ip, proc.pid, args.bulk_mb, args.par4_mb)
+
+        def run_singbox(adapter: str, stack: str | None, label: str) -> dict:
+            return run_singbox_tun_bench(
+                singbox_exe,
+                adapter,
+                args.tun_ip,
+                args.peer_ip,
+                socks_port,
+                stack=stack,
+                label=label,
+                tmpdir=tmpdir,
+                bulk_mb=args.bulk_mb,
+                par4_mb=args.par4_mb,
+            )
+
         try:
-            wait_for_adapter(args.adapter, timeout_s=20.0)
-            print(f"[PASS] Windows TUN adapter '{args.adapter}' is Up")
-            rows.append(("Windows TUN adapter bring-up", "PASS", f"`{args.adapter}` (`{args.tun_ip}/24`) Up"))
-            time.sleep(0.5)
-            verify_icmp_echo(args.peer_ip)
-            rows.append(("ICMP echo (in-subnet peer)", "PASS", f"`ping {args.peer_ip}` replied"))
-            sha12 = verify_tcp_echo(args.peer_ip, 8080, payload_bytes=512 * 1024)
-            if handled["count"] < 1:
-                raise RuntimeError("SOCKS5 backend handled 0 connections")
-            rows.append(("TCP 512 KiB echo via SOCKS5", "PASS", f"sha256=`{sha12}`, conns={handled['count']}"))
+            log_level = "warn" if args.bench else "info,honk_tun=debug"
+            with honk_tun(honk_exe, args.adapter, args.tun_ip, socks_port, tmpdir, log_level):
+                print(f"[PASS] Windows TUN adapter '{args.adapter}' is Up")
+                rows.append(("Windows TUN adapter bring-up", "PASS", f"`{args.adapter}` (`{args.tun_ip}/24`) Up"))
+                verify_icmp_echo(args.peer_ip)
+                rows.append(("ICMP echo (in-subnet peer)", "PASS", f"`ping {args.peer_ip}` replied"))
+                sha12 = verify_tcp_echo(args.peer_ip, 8080, payload_bytes=512 * 1024)
+                if handled["count"] < 1:
+                    raise RuntimeError("SOCKS5 backend handled 0 connections")
+                rows.append(("TCP 512 KiB echo via SOCKS5", "PASS", f"sha256=`{sha12}`, conns={handled['count']}"))
 
             if args.bench:
-                honk_bench = measure_tun_engine(
-                    "honk-box (honk-netstack)",
-                    args.peer_ip,
-                    proc.pid,
-                    bulk_mb=args.bulk_mb,
-                    par4_mb=args.par4_mb,
-                )
-                bench_results.append(honk_bench)
+                engines = [("honk-box (honk-netstack)", lambda: run_honk(honk_exe))]
+                if baseline_exe:
+                    engines.append(("baseline honk-box", lambda: run_honk(baseline_exe)))
+                gvisor = "sing-box (gVisor)"
+                if singbox_exe:
+                    # Ensure wintun.dll is available beside sing-box.exe.
+                    src_dll = honk_exe.parent / "wintun.dll"
+                    dst_dll = singbox_exe.parent / "wintun.dll"
+                    if src_dll.is_file() and not dst_dll.is_file():
+                        shutil.copy2(src_dll, dst_dll)
+                    go = "sing-box (Go stack)"
+                    # An unset `stack` selects sing-tun's Go stack.
+                    engines.append((go, lambda: run_singbox("sb-tun-go", None, go)))
+                    engines.append((gvisor, lambda: run_singbox("sb-tun-gvisor", "gvisor", gvisor)))
+                samples = run_rounds(engines, args.rounds, optional={gvisor})
+                bench_results = [summarize(label, rounds) for label, rounds in samples.items()]
+                rows.append(("TUN benchmark", "PASS", f"{args.rounds} rounds, {len(bench_results)} engines"))
         except Exception as exc:
             print(f"[FAIL] Windows TUN E2E failed: {exc}", file=sys.stderr)
             rows.append(("Windows TUN E2E", "FAIL", str(exc)))
             write_summary(rows)
-            log_file.flush()
-            try:
-                print("=== honk-box.exe log ===", file=sys.stderr)
-                print(log_path.read_text(encoding="utf-8", errors="replace"), file=sys.stderr)
-            except Exception:
-                pass
             return 1
-        finally:
-            proc.terminate()
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
-            log_file.close()
-            wait_for_adapter_gone(args.adapter, timeout_s=15.0)
-
-        if args.bench and args.singbox_exe:
-            singbox_exe = Path(args.singbox_exe).resolve()
-            if not singbox_exe.is_file():
-                print(f"[WARN] sing-box.exe not found at {singbox_exe}, skipping comparison", file=sys.stderr)
-            else:
-                # Ensure wintun.dll is available beside sing-box.exe.
-                src_dll = honk_exe.parent / "wintun.dll"
-                dst_dll = singbox_exe.parent / "wintun.dll"
-                if src_dll.is_file() and not dst_dll.is_file():
-                    shutil.copy2(src_dll, dst_dll)
-
-                sb_go = run_singbox_tun_bench(
-                    singbox_exe,
-                    "sb-tun-go",
-                    args.tun_ip,
-                    args.peer_ip,
-                    socks_port,
-                    stack=None,  # sing-box default Go stack (mixed)
-                    label="sing-box (Go stack)",
-                    tmpdir=tmpdir,
-                    bulk_mb=args.bulk_mb,
-                    par4_mb=args.par4_mb,
-                )
-                bench_results.append(sb_go)
-                rows.append(("sing-box TUN Go stack E2E", "PASS", f"1s={sb_go['dl_1s_mbs']} MB/s, 4s={sb_go['dl_4s_mbs']} MB/s"))
-
-                try:
-                    sb_gvisor = run_singbox_tun_bench(
-                        singbox_exe,
-                        "sb-tun-gvisor",
-                        args.tun_ip,
-                        args.peer_ip,
-                        socks_port,
-                        stack="gvisor",
-                        label="sing-box (gVisor)",
-                        tmpdir=tmpdir,
-                        bulk_mb=args.bulk_mb,
-                        par4_mb=args.par4_mb,
-                    )
-                    bench_results.append(sb_gvisor)
-                except Exception as exc:
-                    print(f"[WARN] sing-box (gVisor) skipped: {exc}", file=sys.stderr)
 
         if not args.bench:
             try:
@@ -731,7 +769,7 @@ def main() -> int:
                 return 1
             rows.append(("Direct traffic under auto_route", "PASS", "TCP and UDP replies arrived"))
 
-        bench_md = render_bench_markdown(bench_results) if bench_results else ""
+        bench_md = render_bench_markdown(bench_results, cpu) if bench_results else ""
         if args.md_out and bench_md:
             Path(args.md_out).parent.mkdir(parents=True, exist_ok=True)
             Path(args.md_out).write_text(bench_md, encoding="utf-8")
