@@ -1,3 +1,5 @@
+# Blacksmith runner labels used by the heavy Rust compile lanes in ci.yml.
+# Light jobs stay on GitHub-hosted runners to conserve free minutes.
 self-hosted-runner:
   labels:
     - blacksmith-16vcpu-ubuntu-2404
