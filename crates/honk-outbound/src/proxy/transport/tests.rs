@@ -156,7 +156,11 @@ async fn ws_transport_roundtrip(path: &str, expected: &str, with_headers: bool) 
     assert_eq!(host.as_deref(), Some("cdn.example.com"));
     assert_eq!(
         user_agent.as_deref(),
-        with_headers.then_some("Mozilla/5.0 (X11; Linux x86_64)")
+        Some(if with_headers {
+            "Mozilla/5.0 (X11; Linux x86_64)"
+        } else {
+            "Go-http-client/1.1"
+        })
     );
     assert_eq!(x_test.as_deref(), with_headers.then_some("ws-header"));
 

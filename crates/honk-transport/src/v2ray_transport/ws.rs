@@ -138,6 +138,15 @@ fn build_ws_request(
                 .map_err(|e| anyhow::anyhow!("invalid WebSocket header value: {}", e))?,
         );
     }
+    if !request
+        .headers()
+        .contains_key(tokio_tungstenite::tungstenite::http::header::USER_AGENT)
+    {
+        request.headers_mut().insert(
+            tokio_tungstenite::tungstenite::http::header::USER_AGENT,
+            tokio_tungstenite::tungstenite::http::HeaderValue::from_static("Go-http-client/1.1"),
+        );
+    }
     let mut expected_subprotocol = None;
     if let (Some(encoded), Some(header_name)) = (encoded_ed, &transport.ws_early_data_header) {
         let header = header_name
