@@ -755,6 +755,20 @@ impl WireRule {
 
     fn into_parsed(self) -> Result<ParsedWireRule, String> {
         if let Some(action) = self.action.as_deref() {
+            // Validate first so error messages only ever name known actions,
+            // never an operator-supplied value.
+            if !matches!(
+                action,
+                "route"
+                    | "reject"
+                    | "direct"
+                    | "sniff"
+                    | "resolve"
+                    | "hijack-dns"
+                    | "route-options"
+            ) {
+                return Err("unsupported route rule action".to_owned());
+            }
             if let Some(option) = ACTION_OPTION_KEYS
                 .iter()
                 .copied()
