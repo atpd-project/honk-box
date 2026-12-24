@@ -113,6 +113,8 @@ pub(super) fn safe_json_reason(error: &serde_json::Error) -> &'static str {
     ];
     if let Some(reason) = rule_reasons.into_iter().find(|known| *known == reason) {
         reason
+    } else if let Some(reason) = crate::routing::action_rule_reason(reason) {
+        reason
     } else if reason == "expected value" {
         "expected a JSON value"
     } else if reason == "expected ident" {

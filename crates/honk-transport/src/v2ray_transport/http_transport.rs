@@ -95,8 +95,8 @@ fn select_http_host<'a>(
         use std::sync::OnceLock;
 
         const MAX_TRACKED_OUTBOUNDS: usize = 4096;
-        static ROTATION: OnceLock<parking_lot::Mutex<HashMap<(uuid::Uuid, Box<str>), usize>>> =
-            OnceLock::new();
+        type RotationRegistry = parking_lot::Mutex<HashMap<(uuid::Uuid, Box<str>), usize>>;
+        static ROTATION: OnceLock<RotationRegistry> = OnceLock::new();
         let identity = if node.id.is_nil() {
             node.derive_id()
         } else {

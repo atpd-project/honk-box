@@ -1,3 +1,11 @@
+mod action_reasons;
+
+pub(crate) use action_reasons::{
+    ROUTE_ACTION_REQUIRES_OUTBOUND, ROUTE_RULE_REQUIRES_OUTBOUND_OR_ACTION,
+    UNSUPPORTED_ROUTE_ACTION, action_option_reason, action_outbound_conflict_reason,
+    action_rule_reason,
+};
+
 use std::collections::BTreeMap;
 
 use serde::de::IgnoredAny;
@@ -767,22 +775,18 @@ impl WireRule {
                     | "hijack-dns"
                     | "route-options"
             ) {
-                return Err("unsupported route rule action".to_owned());
+                return Err(UNSUPPORTED_ROUTE_ACTION.to_owned());
             }
-            if let Some(option) = ACTION_OPTION_KEYS
+            if ACTION_OPTION_KEYS
                 .iter()
-                .copied()
-                .find(|option| self.cond.unknown.contains_key(*option))
+                .any(|option| self.cond.unknown.contains_key(*option))
             {
-                return Err(format!(
-                    "route rule action '{action}' option '{option}' is not supported by \
-                     honk-box; remove the option or the rule"
-                ));
+                return Err(action_option_reason(action).to_owned());
             }
             match (action, self.outbound.is_some()) {
                 ("route", true) | ("reject" | "direct", false) => {}
                 ("route", false) => {
-                    return Err("route rule action 'route' requires outbound".to_owned());
+                    return Err(ROUTE_ACTION_REQUIRES_OUTBOUND.to_owned());
                 }
                 ("sniff" | "resolve" | "hijack-dns" | "route-options", false) => {
                     let action = self.dropped_action().expect("known action-only rule");
@@ -792,11 +796,9 @@ impl WireRule {
                     "sniff" | "resolve" | "hijack-dns" | "route-options" | "reject" | "direct",
                     true,
                 ) => {
-                    return Err(format!(
-                        "route rule action '{action}' cannot be combined with outbound"
-                    ));
+                    return Err(action_outbound_conflict_reason(action).to_owned());
                 }
-                _ => return Err("unsupported route rule action".to_owned()),
+                _ => return Err(UNSUPPORTED_ROUTE_ACTION.to_owned()),
             }
         }
         if !self.unknown_keys().is_empty() {
@@ -806,7 +808,7 @@ impl WireRule {
             (Some(out), _) => out,
             (None, Some("reject")) => RoutingOutbound::Simple("block".to_owned()),
             (None, Some("direct")) => RoutingOutbound::Simple("direct".to_owned()),
-            (None, _) => return Err("route rule requires outbound or action".to_owned()),
+            (None, _) => return Err(ROUTE_RULE_REQUIRES_OUTBOUND_OR_ACTION.to_owned()),
         };
         let condition = WireLogicalSubRule {
             rule_type: self.rule_type,
@@ -831,10 +833,17 @@ impl WireRule {
 
 /// Keys of one `route.rules[]` entry that honk does not support. Empty for a
 /// rule the loader drops with a warning, or one that fails to decode at all.
+/// A dropped-action rule carrying an action option fails closed instead of
+/// dropping, so its keys are named like any other unsupported key.
 pub(crate) fn unknown_rule_keys(rule: &serde_json::Value) -> Vec<String> {
     WireRule::deserialize(rule)
         .ok()
-        .filter(|wire| wire.dropped_action().is_none())
+        .filter(|wire| {
+            wire.dropped_action().is_none()
+                || ACTION_OPTION_KEYS
+                    .iter()
+                    .any(|option| wire.cond.unknown.contains_key(*option))
+        })
         .map(|wire| wire.unknown_keys())
         .unwrap_or_default()
 }
