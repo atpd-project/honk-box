@@ -144,7 +144,7 @@ The eBPF datapath and userspace evaluate the same mode: a mode switch through th
 
 ## Rule structure
 
-A rule is one object in `route.rules[]`: matcher fields, an `outbound` target, and optionally `"must": true` (and, for `direct`, a policy-routing `mark`; see [Policy-routing marks](#policy-routing-marks)). `route.final` names the fallback outbound used when no rule finalizes; when omitted, it is the first entry of `outbounds` that is a group, `direct` or `block`, with an `implicit-route-final` warning, or `direct` when there is none.
+A rule is one object in `route.rules[]`: matcher fields, an `outbound` target, and optionally `"must": true` (and, for `direct`, a policy-routing `mark`; see [Policy-routing marks](#policy-routing-marks)). `route.final` names the fallback outbound used when no rule finalizes; when omitted, it resolves to the first entry of `outbounds` that is a group, `direct` or `block` (plain node entries are skipped), or to `direct` when there is no such entry; an `implicit-route-final` warning is emitted only when that resolution lands on a non-`direct` outbound, so set `route.final` explicitly to silence it.
 
 - Rules are evaluated in array order; the JSON loader assigns the internal model's `priority` values `0, 1, ...` in that order. honk inserts no local-interface routing rules of its own.
 - Listed values within one field are alternatives. Every populated field on a rule must match.
