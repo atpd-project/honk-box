@@ -53,6 +53,12 @@ pub struct DnsUpstream {
     pub protocol: DnsProtocol,
     #[serde(default)]
     pub tls_server_name: Option<String>,
+    /// Skip TLS certificate verification for encrypted DNS upstreams (`dns.servers[].tls.insecure`).
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub tls_insecure: bool,
+    /// Custom TLS ALPN list for encrypted DNS upstreams (`dns.servers[].tls.alpn`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tls_alpn: Vec<String>,
     /// Outbound node/group to route this upstream through (e.g. `proxy`).
     ///
     /// dae syntax: `name: 'https://dns.google/dns-query' -> proxy`

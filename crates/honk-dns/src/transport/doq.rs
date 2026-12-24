@@ -43,7 +43,19 @@ pub struct DoqClient {
 
 impl DoqClient {
     pub async fn new(dial: DialContext) -> anyhow::Result<Arc<Self>> {
-        let quic_config = dns_quic_config(&[b"doq"]).await?;
+        let custom_alpn: Vec<&[u8]> = dial
+            .endpoint
+            .tls_alpn
+            .iter()
+            .map(|s| s.trim().as_bytes())
+            .filter(|b| !b.is_empty())
+            .collect();
+        let alpn: &[&[u8]] = if custom_alpn.is_empty() {
+            &[b"doq"]
+        } else {
+            &custom_alpn
+        };
+        let quic_config = dns_quic_config(alpn, dial.endpoint.tls_insecure).await?;
         Ok(Self::with_quic_config(dial, quic_config))
     }
 

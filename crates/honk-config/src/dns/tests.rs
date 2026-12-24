@@ -357,3 +357,21 @@ fn dns_optimistic_enables_stale_reply_and_rejects_cache_disable_conflicts() {
         .is_err()
     );
 }
+
+#[test]
+fn dns_server_tls_insecure_and_alpn_roundtrip_to_upstream() {
+    let cfg: DnsConfig = serde_json::from_str(
+        r#"{"servers":[{"tag":"dot","type":"tls","server":"1.1.1.1","tls":{"enabled":true,"server_name":"one.one.one.one","insecure":true,"alpn":["dot","h2"]}}]}"#,
+    )
+    .expect("parse dns server tls options");
+    let upstreams = cfg.upstreams();
+    assert_eq!(upstreams.len(), 1);
+    assert_eq!(
+        upstreams[0].tls_server_name.as_deref(),
+        Some("one.one.one.one")
+    );
+    assert!(upstreams[0].tls_insecure);
+    assert_eq!(upstreams[0].tls_alpn, vec!["dot", "h2"]);
+    let rebuilt = DnsServer::from_upstream(&upstreams[0]);
+    assert_eq!(rebuilt.to_upstream(), Some(upstreams[0].clone()));
+}

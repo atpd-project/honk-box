@@ -343,7 +343,11 @@ mod entries {
                 bootstrap_resolver,
                 strategy,
             )
-            .map(|endpoint| endpoint.with_doh_options(upstream.method, upstream.headers.clone()))
+            .map(|endpoint| {
+                endpoint
+                    .with_doh_options(upstream.method, upstream.headers.clone())
+                    .with_tls_options(upstream.tls_insecure, upstream.tls_alpn.clone())
+            })
             .map_err(|error| {
                 anyhow::anyhow!(
                     "invalid upstream '{}' address '{}': {error}",
