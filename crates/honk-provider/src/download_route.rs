@@ -27,7 +27,7 @@ use tokio::time::{Instant, timeout_at};
 use tracing::debug;
 
 use crate::marked_http::{self, Deadline, Reply};
-use honk_router::{ConnectionInfo, Router};
+use honk_router::{CompiledPredicate, ConnectionInfo, Router};
 
 /// What a download needs to be routed like user traffic.
 #[derive(Clone, Copy)]
@@ -141,6 +141,32 @@ fn parse_host_ip(host: &str) -> Option<IpAddr> {
         .or_else(|| host.strip_prefix('[')?.strip_suffix(']')?.parse().ok())
 }
 
+/// Whether routing looks at the destination address, positively or negated,
+/// up to and including the rule `matched`, or in any rule without one.
+fn needs_destination_ip(router: &Router, matched: Option<u32>) -> bool {
+    fn looks_at_it(predicate: &CompiledPredicate) -> bool {
+        match predicate {
+            // A rule set does not say cheaply whether it lists addresses.
+            CompiledPredicate::DestinationIp(_)
+            | CompiledPredicate::IpVersion(_)
+            | CompiledPredicate::RuleSet { .. } => true,
+            CompiledPredicate::Logical { children, .. } => children
+                .iter()
+                .flat_map(|child| &child.conditions)
+                .any(|condition| looks_at_it(&condition.predicate)),
+            _ => false,
+        }
+    }
+    let routes = router.compiled_routes();
+    let end = matched
+        .and_then(|id| routes.iter().position(|route| route.id == id))
+        .map_or(routes.len(), |index| index + 1);
+    routes[..end]
+        .iter()
+        .flat_map(|route| &route.conditions)
+        .any(|condition| looks_at_it(&condition.predicate))
+}
+
 impl Outbounds<'_> {
     /// Runs `host:port` through `detour`, or through the routing rules when it
     /// is `None`: `Router::route_action` for the outbound name, then the
@@ -199,8 +225,14 @@ impl Outbounds<'_> {
         inbound_ctx: Option<InboundRoutingContext<'_>>,
     ) -> anyhow::Result<Decision> {
         let host_ip = parse_host_ip(host);
+        // An inbound's domain is looked up only for rules that need its address.
+        let skip_lookup = inbound_ctx.is_some() && {
+            let router = self.router.read().await;
+            !needs_destination_ip(&router, None)
+        };
         let resolved = match (host_ip, strict_resolver) {
             (Some(ip), _) => Ok(vec![ip]),
+            (None, _) if skip_lookup => Ok(Vec::new()),
             (None, Some(resolver)) => {
                 match honk_transport::bootstrap::BootstrapResolver::parse(resolver) {
                     Some(resolver) => resolver.query(host).await,
@@ -252,9 +284,13 @@ impl Outbounds<'_> {
         // Reload publishes router, config, groups and runtimes under these locks, in this order.
         let router = self.router.read().await;
         let config = self.config.read().await;
+        let mut unchecked_ip_rules = false;
         let (outbound, rule) = match detour {
             None => {
                 let (action, matched) = router.route_action(&info);
+                unchecked_ip_rules = has_inbound_ctx
+                    && resolved_ip.is_none()
+                    && needs_destination_ip(&router, matched.as_ref().map(|hit| hit.rule_id));
                 let rule = matched.map(|m| format!("{}:{}", m.rule_type, m.rule_payload));
                 (action.outbound.clone(), rule)
             }
@@ -340,6 +376,18 @@ impl Outbounds<'_> {
             return Err(anyhow::Error::new(NoUsableNode { outbound }).context(purpose.to_owned()));
         };
         let route = match node.node.protocol() {
+            // A rule for this address might have blocked or proxied it.
+            NodeProtocol::Direct
+                if node.route.is_none()
+                    && unchecked_ip_rules
+                    && !config.endpoints.iter().any(|e| e.tag() == outbound) =>
+            {
+                anyhow::bail!(
+                    "{purpose}: '{host}' did not resolve, so the IP rules before its direct route \
+                     could not be checked; refusing to go direct (fix its DNS, or put a domain \
+                     rule for it above them)"
+                );
+            }
             NodeProtocol::Direct if node.route.is_none() => Route::Direct { feedback },
             NodeProtocol::Block => Route::Block,
             _ => Route::Proxy {

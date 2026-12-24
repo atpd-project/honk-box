@@ -181,6 +181,8 @@ A `direct` or `block` entry in `outbounds[]` may carry its own tag, such as `{ "
 
 The userspace router (Windows, `tun` and server inbounds) also accepts a node or endpoint name. It logs a warning for an undefined outbound and blocks its traffic, except port 53, which goes direct so that the operating system can still look up the servers that define it. A rule that does not compile, such as one with a missing rule-set file, fails startup; a reload with one is rejected and the active configuration stays.
 
+A server inbound of the gateway looks a requested domain up before routing only when some rule needs its address. If the lookup fails, an outbound proxy still receives the domain, but honk refuses to go direct when an IP rule or rule set at or above the matched rule could not be checked. Put a domain rule above the IP rules for a name that must go direct anyway.
+
 ### `must`
 
 Setting `"must": true` on a rule makes a matched result terminal: honk skips sniffing and later domain rerouting (`no_sniff` semantics). It keeps the selected direct, block, or group action; it is not a blanket bypass of honk. Clash `Global` and `Direct` modes never override a must result or `block`. `"must": true` is not the historical internal `MustRules` opcode, which continued scanning.
