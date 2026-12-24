@@ -4,14 +4,18 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use async_trait::async_trait;
+use crypto_box::aead::Aead as _;
+use crypto_box::{Nonce, PublicKey, SalsaBox, SecretKey};
 use honk_adapter::{Service, StartStage};
 use parking_lot::{Mutex, RwLock};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::tcp::OwnedReadHalf;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tracing::{debug, info};
 
 const DERP_MAGIC: &[u8; 8] = b"DERP\xF0\x9F\x94\x91";
@@ -21,10 +25,12 @@ const FRAME_SERVER_INFO: u8 = 0x03;
 const FRAME_SEND_PACKET: u8 = 0x04;
 const FRAME_RECV_PACKET: u8 = 0x05;
 const FRAME_KEEP_ALIVE: u8 = 0x06;
-const FRAME_PING: u8 = 0x08;
-const FRAME_PONG: u8 = 0x09;
+const FRAME_PING: u8 = 0x12;
+const FRAME_PONG: u8 = 0x13;
 const MAX_DERP_FRAME: usize = 64 * 1024;
 const PEER_QUEUE_CAP: usize = 256;
+const NONCE_LEN: usize = 24;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 const STUN_BINDING_REQUEST: u16 = 0x0001;
 const STUN_BINDING_RESPONSE: u16 = 0x0101;
@@ -40,7 +46,6 @@ pub struct DerpService {
     listen: String,
     stun_port: Option<u16>,
     verify_client_url: Option<String>,
-    server_key: PubKey,
     peers: PeerMap,
     ready: Arc<AtomicBool>,
     bound_addr: Arc<Mutex<Option<SocketAddr>>>,
@@ -50,14 +55,11 @@ pub struct DerpService {
 
 impl DerpService {
     pub fn new(tag: impl Into<String>, listen: impl Into<String>, stun_port: Option<u16>) -> Self {
-        let mut server_key = [0u8; 32];
-        rand::fill(&mut server_key);
         Self {
             tag: tag.into(),
             listen: listen.into(),
             stun_port,
             verify_client_url: None,
-            server_key,
             peers: Arc::new(RwLock::new(HashMap::new())),
             ready: Arc::new(AtomicBool::new(false)),
             bound_addr: Arc::new(Mutex::new(None)),
@@ -158,100 +160,140 @@ async fn verify_client_via_url(base_url: &str, client_key: &PubKey) -> bool {
         })
     };
     matches!(
-        tokio::time::timeout(std::time::Duration::from_secs(5), fut).await,
+        tokio::time::timeout(Duration::from_secs(5), fut).await,
         Ok(Some(true))
     )
 }
 
-async fn handle_derp_client(
-    mut stream: TcpStream,
-    server_key: PubKey,
-    peers: PeerMap,
-    verify_client_url: Option<Arc<String>>,
-) {
+/// Opens the client's sealed `nonce || box`. Only the holder of the private key
+/// for `client_key` can have sealed it to this connection's `server_secret`.
+fn proves_key(server_secret: &SecretKey, client_key: &PubKey, sealed: &[u8]) -> bool {
+    let Some((nonce, sealed)) = sealed.split_first_chunk::<NONCE_LEN>() else {
+        return false;
+    };
+    SalsaBox::new(&PublicKey::from(*client_key), server_secret)
+        .decrypt(&Nonce::from(*nonce), sealed)
+        .is_ok()
+}
+
+fn seal_server_info(server_secret: &SecretKey, client_key: &PubKey) -> Option<Vec<u8>> {
+    let mut nonce = [0u8; NONCE_LEN];
+    rand::fill(&mut nonce);
+    let sealed = SalsaBox::new(&PublicKey::from(*client_key), server_secret)
+        .encrypt(&Nonce::from(nonce), br#"{"version":2}"#.as_slice())
+        .ok()?;
+    Some([nonce.as_slice(), &sealed].concat())
+}
+
+/// Upgrades the connection and returns the key its client proved to hold.
+async fn accept_derp_client(
+    stream: &mut TcpStream,
+    verify_client_url: Option<&str>,
+) -> Option<PubKey> {
     let mut req_buf = Vec::with_capacity(512);
     let mut tmp = [0u8; 512];
-    let ok = loop {
-        let Ok(n) = stream.read(&mut tmp).await else {
-            return;
-        };
+    loop {
+        let n = stream.read(&mut tmp).await.ok()?;
         if n == 0 {
-            return;
+            return None;
         }
         req_buf.extend_from_slice(&tmp[..n]);
         if req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            break true;
+            break;
         }
         if req_buf.len() > 8192 {
-            break false;
+            return None;
         }
-    };
-    if !ok {
-        return;
     }
-    let head = String::from_utf8_lossy(&req_buf);
-    if !head.starts_with("GET /derp") {
+    if !req_buf.starts_with(b"GET /derp") {
         let _ = stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nDERP")
             .await;
-        return;
+        return None;
     }
 
     let upgrade_resp =
         b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: DERP\r\nConnection: Upgrade\r\n\r\n";
-    if stream.write_all(upgrade_resp).await.is_err() {
-        return;
-    }
+    stream.write_all(upgrade_resp).await.ok()?;
 
-    // Send server key frame: DERP_MAGIC (8) + server_key (32)
+    // A key per connection: this listener has no TLS, so a client info recorded
+    // on the wire must not open a second connection.
+    let mut secret = [0u8; 32];
+    rand::fill(&mut secret);
+    let server_secret = SecretKey::from(secret);
     let mut key_payload = Vec::with_capacity(40);
     key_payload.extend_from_slice(DERP_MAGIC);
-    key_payload.extend_from_slice(&server_key);
-    if stream
+    key_payload.extend_from_slice(server_secret.public_key().as_bytes());
+    stream
         .write_all(&encode_frame(FRAME_SERVER_KEY, &key_payload))
         .await
-        .is_err()
-    {
-        return;
-    }
+        .ok()?;
 
-    // Expect FRAME_CLIENT_INFO starting with client's 32-byte public key.
-    let Ok(Some((FRAME_CLIENT_INFO, info_payload))) = read_frame(&mut stream).await else {
-        return;
+    let Ok(Some((FRAME_CLIENT_INFO, info))) = read_frame(stream).await else {
+        return None;
     };
-    if info_payload.len() < 32 {
-        return;
+    let (client_key, sealed) = info.split_first_chunk::<32>()?;
+    if !proves_key(&server_secret, client_key, sealed) {
+        debug!("DERP client did not prove its node key");
+        return None;
     }
-    let mut client_key = [0u8; 32];
-    client_key.copy_from_slice(&info_payload[..32]);
-
-    if let Some(ref verify_url) = verify_client_url
-        && !verify_client_via_url(verify_url, &client_key).await
+    if let Some(verify_url) = verify_client_url
+        && !verify_client_via_url(verify_url, client_key).await
     {
         debug!("DERP client rejected by verify_client_url");
-        return;
+        return None;
     }
 
-    if stream
-        .write_all(&encode_frame(FRAME_SERVER_INFO, &[]))
+    let server_info = seal_server_info(&server_secret, client_key)?;
+    stream
+        .write_all(&encode_frame(FRAME_SERVER_INFO, &server_info))
         .await
-        .is_err()
-    {
+        .ok()?;
+    Some(*client_key)
+}
+
+async fn handle_derp_client(
+    mut stream: TcpStream,
+    peers: PeerMap,
+    verify_client_url: Option<Arc<String>>,
+) {
+    let accepted = accept_derp_client(&mut stream, verify_client_url.as_ref().map(|u| u.as_str()));
+    let Ok(Some(client_key)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, accepted).await else {
         return;
-    }
+    };
 
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(PEER_QUEUE_CAP);
-    peers.write().insert(client_key, tx);
+    peers.write().insert(client_key, tx.clone());
 
-    let (mut rd, mut wr) = stream.into_split();
-    let writer = tokio::spawn(async move {
+    let (rd, mut wr) = stream.into_split();
+    let write = async {
         while let Some(frame) = rx.recv().await {
             if wr.write_all(&frame).await.is_err() {
                 break;
             }
         }
-    });
+    };
+    tokio::select! {
+        () = write => {}
+        () = relay_client_frames(rd, &client_key, &tx, &peers) => {}
+    }
 
+    // A newer connection of the same client may have taken the entry over.
+    let mut peers = peers.write();
+    if peers
+        .get(&client_key)
+        .is_some_and(|current| current.same_channel(&tx))
+    {
+        peers.remove(&client_key);
+    }
+}
+
+async fn relay_client_frames(
+    mut rd: OwnedReadHalf,
+    client_key: &PubKey,
+    own_tx: &mpsc::Sender<Vec<u8>>,
+    peers: &PeerMap,
+) {
     let mut hdr = [0u8; 5];
     loop {
         if rd.read_exact(&mut hdr).await.is_err() {
@@ -273,23 +315,18 @@ async fn handle_derp_client(
                 let target = peers.read().get(&dst).cloned();
                 if let Some(peer_tx) = target {
                     let mut out = Vec::with_capacity(32 + payload.len() - 32);
-                    out.extend_from_slice(&client_key);
+                    out.extend_from_slice(client_key);
                     out.extend_from_slice(&payload[32..]);
                     let _ = peer_tx.try_send(encode_frame(FRAME_RECV_PACKET, &out));
                 }
             }
             FRAME_PING if payload.len() == 8 => {
-                if let Some(self_tx) = peers.read().get(&client_key).cloned() {
-                    let _ = self_tx.try_send(encode_frame(FRAME_PONG, &payload));
-                }
+                let _ = own_tx.try_send(encode_frame(FRAME_PONG, &payload));
             }
             FRAME_KEEP_ALIVE => {}
             _ => {}
         }
     }
-
-    peers.write().remove(&client_key);
-    writer.abort();
 }
 
 /// Build an RFC 5389 STUN Binding Response with `XOR-MAPPED-ADDRESS` for `peer`.
@@ -367,31 +404,41 @@ impl Service for DerpService {
                 *self.bound_addr.lock() = Some(local);
                 info!(service = %self.tag, %local, "DERP relay server listening");
 
-                let server_key = self.server_key;
+                // Bound before anything is served, so a failure leaves no task behind.
+                let stun = match self.stun_port {
+                    Some(port) => Some(UdpSocket::bind(SocketAddr::new(local.ip(), port)).await?),
+                    None => None,
+                };
+
                 let peers = Arc::clone(&self.peers);
                 let verify_url = self.verify_client_url.clone().map(Arc::new);
                 let tag = self.tag.clone();
                 let tcp_task = tokio::spawn(async move {
+                    // Dropped with this task, which ends the open connections.
+                    let mut clients = JoinSet::new();
                     loop {
-                        match listener.accept().await {
-                            Ok((stream, _)) => {
-                                let _ = stream.set_nodelay(true);
-                                tokio::spawn(handle_derp_client(
-                                    stream,
-                                    server_key,
-                                    Arc::clone(&peers),
-                                    verify_url.clone(),
-                                ));
-                            }
-                            Err(err) => debug!(service = %tag, error = %err, "DERP accept error"),
+                        tokio::select! {
+                            accepted = listener.accept() => match accepted {
+                                Ok((stream, _)) => {
+                                    let _ = stream.set_nodelay(true);
+                                    clients.spawn(handle_derp_client(
+                                        stream,
+                                        Arc::clone(&peers),
+                                        verify_url.clone(),
+                                    ));
+                                }
+                                Err(err) => {
+                                    debug!(service = %tag, error = %err, "DERP accept error");
+                                    tokio::time::sleep(crate::ACCEPT_RETRY).await;
+                                }
+                            },
+                            Some(_) = clients.join_next(), if !clients.is_empty() => {}
                         }
                     }
                 });
                 self.tasks.lock().push(tcp_task);
 
-                if let Some(stun_port) = self.stun_port {
-                    let stun_bind = SocketAddr::new(local.ip(), stun_port);
-                    let sock = UdpSocket::bind(stun_bind).await?;
+                if let Some(sock) = stun {
                     let stun_local = sock.local_addr()?;
                     *self.stun_addr.lock() = Some(stun_local);
                     info!(service = %self.tag, stun = %stun_local, "DERP STUN server listening");
@@ -427,7 +474,8 @@ impl Service for DerpService {
 mod tests {
     use super::*;
 
-    async fn connect_derp_peer(addr: SocketAddr, key: PubKey) -> TcpStream {
+    /// Connects up to the server key, which it returns.
+    async fn upgrade(addr: SocketAddr) -> (TcpStream, PubKey) {
         let mut s = TcpStream::connect(addr).await.unwrap();
         s.write_all(
             b"GET /derp HTTP/1.1\r\nHost: localhost\r\nUpgrade: DERP\r\nConnection: Upgrade\r\n\r\n",
@@ -445,12 +493,105 @@ mod tests {
         let (ftype, key_frame) = read_frame(&mut s).await.unwrap().unwrap();
         assert_eq!(ftype, FRAME_SERVER_KEY);
         assert_eq!(&key_frame[..8], DERP_MAGIC);
-        s.write_all(&encode_frame(FRAME_CLIENT_INFO, &key))
+        (s, key_frame[8..].try_into().unwrap())
+    }
+
+    /// What a client holding `secret` sends while claiming `claimed`.
+    fn client_info(secret: &SecretKey, claimed: &PubKey, server_key: PubKey) -> Vec<u8> {
+        let nonce = [3u8; NONCE_LEN];
+        let sealed = SalsaBox::new(&PublicKey::from(server_key), secret)
+            .encrypt(&Nonce::from(nonce), b"{}".as_slice())
+            .unwrap();
+        [claimed.as_slice(), &nonce, &sealed].concat()
+    }
+
+    async fn connect_derp_peer(addr: SocketAddr, secret: [u8; 32]) -> (TcpStream, PubKey) {
+        let secret = SecretKey::from(secret);
+        let key = *secret.public_key().as_bytes();
+        let (mut s, server_key) = upgrade(addr).await;
+        s.write_all(&encode_frame(
+            FRAME_CLIENT_INFO,
+            &client_info(&secret, &key, server_key),
+        ))
+        .await
+        .unwrap();
+        let (ftype, info) = read_frame(&mut s).await.unwrap().unwrap();
+        assert_eq!(ftype, FRAME_SERVER_INFO);
+        let (nonce, sealed) = info.split_first_chunk::<NONCE_LEN>().unwrap();
+        SalsaBox::new(&PublicKey::from(server_key), &secret)
+            .decrypt(&Nonce::from(*nonce), sealed)
+            .unwrap();
+        (s, key)
+    }
+
+    async fn started() -> (DerpService, SocketAddr) {
+        let svc = DerpService::new("derp-test", "127.0.0.1:0", None);
+        for stage in StartStage::ALL {
+            svc.start(stage).await.unwrap();
+        }
+        let addr = svc.bound_addr().unwrap();
+        (svc, addr)
+    }
+
+    #[tokio::test]
+    async fn a_client_without_the_private_key_is_refused() {
+        let (svc, addr) = started().await;
+        let own = SecretKey::from([1u8; 32]);
+        let victim = SecretKey::from([2u8; 32]);
+        let victim_key = *victim.public_key().as_bytes();
+
+        // The key alone, a box sealed with another key, and one replayed from an earlier connection.
+        let (_, earlier_server_key) = upgrade(addr).await;
+        for replayed in [None, Some(&own), Some(&victim)] {
+            let (mut s, server_key) = upgrade(addr).await;
+            assert_ne!(server_key, earlier_server_key);
+            let info = match replayed {
+                None => victim_key.to_vec(),
+                Some(secret) if std::ptr::eq(secret, &own) => {
+                    client_info(secret, &victim_key, server_key)
+                }
+                Some(secret) => client_info(secret, &victim_key, earlier_server_key),
+            };
+            s.write_all(&encode_frame(FRAME_CLIENT_INFO, &info))
+                .await
+                .unwrap();
+            assert!(!matches!(read_frame(&mut s).await, Ok(Some(_))));
+        }
+        assert!(svc.peers.read().is_empty());
+        svc.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_older_connection_ending_keeps_the_newer_one_reachable() {
+        let (svc, addr) = started().await;
+        let (older, key) = connect_derp_peer(addr, [1; 32]).await;
+        let registered = |svc: &DerpService| svc.peers.read().get(&key).cloned();
+        let first = wait_for(|| registered(&svc)).await;
+        let (_newer, _) = connect_derp_peer(addr, [1; 32]).await;
+        wait_for(|| registered(&svc).filter(|tx| !tx.same_channel(&first))).await;
+        drop(older);
+        // The older handler has ended once its receiver is gone.
+        tokio::time::timeout(Duration::from_secs(5), first.closed())
             .await
             .unwrap();
-        let (ftype, _) = read_frame(&mut s).await.unwrap().unwrap();
-        assert_eq!(ftype, FRAME_SERVER_INFO);
-        s
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(registered(&svc).is_some());
+
+        svc.close().await.unwrap();
+        assert!(svc.peers.read().is_empty());
+    }
+
+    async fn wait_for<T>(mut ready: impl FnMut() -> Option<T>) -> T {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(value) = ready() {
+                    return value;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("condition within 5 seconds")
     }
 
     #[tokio::test]
@@ -462,10 +603,18 @@ mod tests {
         let addr = svc.bound_addr().unwrap();
         let stun_addr = svc.stun_addr().unwrap();
 
-        let key_a = [0x11u8; 32];
-        let key_b = [0x22u8; 32];
-        let mut peer_a = connect_derp_peer(addr, key_a).await;
-        let mut peer_b = connect_derp_peer(addr, key_b).await;
+        let (mut peer_a, key_a) = connect_derp_peer(addr, [0x11; 32]).await;
+        let (mut peer_b, key_b) = connect_derp_peer(addr, [0x22; 32]).await;
+        wait_for(|| svc.peers.read().contains_key(&key_b).then_some(())).await;
+
+        peer_a
+            .write_all(&encode_frame(FRAME_PING, b"12345678"))
+            .await
+            .unwrap();
+        assert_eq!(
+            read_frame(&mut peer_a).await.unwrap().unwrap(),
+            (FRAME_PONG, b"12345678".to_vec())
+        );
 
         let mut send_payload = Vec::new();
         send_payload.extend_from_slice(&key_b);

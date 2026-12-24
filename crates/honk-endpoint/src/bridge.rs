@@ -37,6 +37,39 @@ impl L3PacketSink for ChannelSink {
     }
 }
 
+const MAX_UDP_SESSIONS: usize = 2048;
+const UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+struct UdpEntry {
+    transport: Arc<dyn PacketTransport>,
+    last_active: Arc<Mutex<Instant>>,
+    reply_task: JoinHandle<()>,
+}
+
+impl Drop for UdpEntry {
+    fn drop(&mut self) {
+        self.reply_task.abort();
+    }
+}
+
+/// Once full, drops idle and ended sessions, then the least recently used one.
+fn make_room(sessions: &mut HashMap<(SocketAddr, SocketAddr), UdpEntry>) {
+    if sessions.len() < MAX_UDP_SESSIONS {
+        return;
+    }
+    sessions.retain(|_, entry| {
+        !entry.reply_task.is_finished() && entry.last_active.lock().elapsed() < UDP_IDLE_TIMEOUT
+    });
+    if sessions.len() >= MAX_UDP_SESSIONS
+        && let Some(oldest) = sessions
+            .iter()
+            .min_by_key(|(_, entry)| *entry.last_active.lock())
+            .map(|(&key, _)| key)
+    {
+        sessions.remove(&oldest);
+    }
+}
+
 pub(crate) struct L3Bridge {
     pub(crate) netstack: Arc<ShardedNetstack>,
     pub(crate) out_rx: mpsc::Receiver<Bytes>,
@@ -91,37 +124,21 @@ impl L3Bridge {
             }
         });
 
-        struct UdpEntry {
-            transport: Arc<dyn PacketTransport>,
-            last_active: Arc<Mutex<Instant>>,
-            reply_task: JoinHandle<()>,
-        }
-
         let udp_router = router;
         let udp_name = endpoint_name;
         let udp_out = out_tx;
         let udp_task = tokio::spawn(async move {
-            let sessions: Arc<Mutex<HashMap<(SocketAddr, SocketAddr), UdpEntry>>> =
-                Arc::new(Mutex::new(HashMap::new()));
+            let mut sessions: HashMap<(SocketAddr, SocketAddr), UdpEntry> = HashMap::new();
             while let Some(pkt) = udp_rx.recv().await {
                 let key = (pkt.src, pkt.dst);
-                let transport = {
-                    let mut map = sessions.lock();
-                    if map.len() > 2048 {
-                        let cutoff = Instant::now() - Duration::from_secs(60);
-                        map.retain(|_, v| {
-                            let alive = *v.last_active.lock() > cutoff;
-                            if !alive {
-                                v.reply_task.abort();
-                            }
-                            alive
-                        });
-                    }
-                    map.get(&key).map(|entry| {
+                // A session whose reply task ended was closed or lost its transport.
+                let transport = sessions
+                    .get(&key)
+                    .filter(|entry| !entry.reply_task.is_finished())
+                    .map(|entry| {
                         *entry.last_active.lock() = Instant::now();
                         Arc::clone(&entry.transport)
-                    })
-                };
+                    });
 
                 let transport = match transport {
                     Some(t) => t,
@@ -153,7 +170,8 @@ impl L3Bridge {
                                 }
                             }
                         });
-                        sessions.lock().insert(
+                        make_room(&mut sessions);
+                        sessions.insert(
                             key,
                             UdpEntry {
                                 transport: Arc::clone(&t),
@@ -165,9 +183,6 @@ impl L3Bridge {
                     }
                 };
                 let _ = transport.send_packet(&pkt.payload).await;
-            }
-            for (_, entry) in sessions.lock().drain() {
-                entry.reply_task.abort();
             }
         });
 

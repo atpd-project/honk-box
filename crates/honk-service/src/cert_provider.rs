@@ -12,14 +12,45 @@ use honk_config::experimental::CertificateProviderConfig;
 use parking_lot::{Mutex, RwLock};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tracing::{debug, warn};
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Loaded PEM certificate chain and private key pair.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PemKeyPair {
     pub certificate_pem: Vec<u8>,
     pub key_pem: Vec<u8>,
+}
+
+/// Replaces `path` through a temporary file beside it. A `private` file is
+/// readable by its owner alone from the moment it exists.
+pub(crate) fn write_atomic(
+    path: &std::path::Path,
+    data: &[u8],
+    private: bool,
+) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    // Left behind by an interrupted write; a link here must not be followed either.
+    match std::fs::remove_file(&tmp) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    let mut file = options.open(&tmp)?;
+    std::io::Write::write_all(&mut file, data)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)
 }
 
 /// Concrete [`CertificateProvider`] supporting both `origin_ca` (inline/file PEM)
@@ -74,16 +105,7 @@ impl LocalCertificateProvider {
             {
                 std::fs::create_dir_all(parent)?;
             }
-            let tmp = path.with_extension("tmp");
-            std::fs::write(&tmp, data)?;
-            #[cfg(unix)]
-            if is_key {
-                use std::os::unix::fs::PermissionsExt as _;
-                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-            }
-            #[cfg(not(unix))]
-            let _ = is_key;
-            std::fs::rename(&tmp, path)?;
+            write_atomic(path, data, is_key)?;
         }
         Ok(())
     }
@@ -95,12 +117,21 @@ impl LocalCertificateProvider {
     ) -> anyhow::Result<JoinHandle<()>> {
         let listener = TcpListener::bind(("0.0.0.0", port)).await?;
         Ok(tokio::spawn(async move {
+            // Dropped with this task, which ends the open requests.
+            let mut requests = JoinSet::new();
             loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
+                let mut stream = tokio::select! {
+                    accepted = listener.accept() => match accepted {
+                        Ok((stream, _)) => stream,
+                        Err(_) => {
+                            tokio::time::sleep(crate::ACCEPT_RETRY).await;
+                            continue;
+                        }
+                    },
+                    Some(_) = requests.join_next(), if !requests.is_empty() => continue,
                 };
                 let challenges = Arc::clone(&challenges);
-                tokio::spawn(async move {
+                requests.spawn(tokio::time::timeout(REQUEST_TIMEOUT, async move {
                     let mut buf = [0u8; 2048];
                     let Ok(n) = stream.read(&mut buf).await else {
                         return;
@@ -140,7 +171,7 @@ impl LocalCertificateProvider {
                             b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                         )
                         .await;
-                });
+                }));
             }
         }))
     }
@@ -452,5 +483,27 @@ mod tests {
         );
         mgr.close_all().await.unwrap();
         assert!(provider.current_pem().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_never_readable_by_others() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("honk-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (key, elsewhere) = (dir.join("site.key"), dir.join("elsewhere"));
+        std::fs::write(&elsewhere, b"untouched").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.join("site.key.tmp")).unwrap();
+
+        write_atomic(&key, b"secret", true).unwrap();
+
+        assert_eq!(std::fs::read(&key).unwrap(), b"secret");
+        let mode = std::fs::symlink_metadata(&key)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(std::fs::read(&elsewhere).unwrap(), b"untouched");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

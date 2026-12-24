@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use honk_adapter::{Service, StartStage, constant_time_eq};
@@ -16,10 +17,11 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tracing::{debug, info};
 
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize)]
 struct SsmUserSpec {
@@ -313,16 +315,25 @@ impl Service for SsmApiService {
                 let allowed = Arc::clone(&self.allowed_servers);
                 let tag = self.tag.clone();
                 let handle = tokio::spawn(async move {
+                    // Dropped with this task, which ends the open requests.
+                    let mut clients = JoinSet::new();
                     loop {
-                        match listener.accept().await {
-                            Ok((stream, _peer)) => {
-                                let secret = Arc::clone(&secret);
-                                let allowed = Arc::clone(&allowed);
-                                tokio::spawn(handle_client(stream, secret, allowed));
-                            }
-                            Err(err) => {
-                                debug!(service = %tag, error = %err, "ssmapi accept error");
-                            }
+                        tokio::select! {
+                            accepted = listener.accept() => match accepted {
+                                Ok((stream, _peer)) => {
+                                    let secret = Arc::clone(&secret);
+                                    let allowed = Arc::clone(&allowed);
+                                    clients.spawn(tokio::time::timeout(
+                                        REQUEST_TIMEOUT,
+                                        handle_client(stream, secret, allowed),
+                                    ));
+                                }
+                                Err(err) => {
+                                    debug!(service = %tag, error = %err, "ssmapi accept error");
+                                    tokio::time::sleep(crate::ACCEPT_RETRY).await;
+                                }
+                            },
+                            Some(_) = clients.join_next(), if !clients.is_empty() => {}
                         }
                     }
                 });

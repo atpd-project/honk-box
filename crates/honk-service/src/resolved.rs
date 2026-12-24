@@ -10,10 +10,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use honk_adapter::{Service, StartStage};
+use honk_config::experimental::is_non_public_ip;
 use parking_lot::Mutex;
 use tokio::net::UdpSocket;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tracing::{debug, info};
+
+/// Queries answered at once; more are dropped and the client retries.
+const MAX_QUERIES: usize = 256;
 
 /// Local `systemd-resolved`-compatible UDP DNS responder implementing [`Service`].
 pub struct ResolvedService {
@@ -71,17 +75,27 @@ impl Service for ResolvedService {
                 let tag = self.tag.clone();
                 let handle = tokio::spawn(async move {
                     let mut buf = vec![0u8; 4096];
+                    // Dropped with this task, which ends the open queries.
+                    let mut queries = JoinSet::new();
                     loop {
-                        let (n, peer) = match sock.recv_from(&mut buf).await {
+                        let received = tokio::select! {
+                            received = sock.recv_from(&mut buf) => received,
+                            Some(_) = queries.join_next(), if !queries.is_empty() => continue,
+                        };
+                        let (n, peer) = match received {
                             Ok(pair) => pair,
                             Err(err) => {
                                 debug!(service = %tag, error = %err, "resolved recv error");
                                 continue;
                             }
                         };
+                        // UDP sources can be forged, so a public listener would amplify attacks.
+                        if !is_non_public_ip(peer.ip()) || queries.len() >= MAX_QUERIES {
+                            continue;
+                        }
                         let query = buf[..n].to_vec();
                         let sock = Arc::clone(&sock);
-                        tokio::spawn(async move {
+                        queries.spawn(async move {
                             if let Some(resp) =
                                 answer_local_dns_query(&query, Duration::from_secs(3)).await
                             {
