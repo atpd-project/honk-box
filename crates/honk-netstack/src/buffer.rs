@@ -15,7 +15,7 @@ const LOCAL_SPARE_MAX: usize = 4;
 /// Fixed-size chunks recycled between connections, so a busy stack does not allocate per
 /// segment and an idle one returns its memory.
 pub struct ChunkPool {
-    free: Mutex<Vec<Box<[u8]>>>,
+    free: Mutex<Vec<Arc<[u8]>>>,
     limit: usize,
 }
 
@@ -62,14 +62,14 @@ impl ChunkPool {
         }
     }
 
-    fn take(&self) -> Box<[u8]> {
+    fn take(&self) -> Arc<[u8]> {
         lock(&self.free)
             .pop()
-            .unwrap_or_else(|| vec![0u8; CHUNK].into_boxed_slice())
+            .unwrap_or_else(|| Arc::from(vec![0u8; CHUNK]))
     }
 
-    fn give(&self, chunk: Box<[u8]>) {
-        if under_memory_pressure() {
+    fn give(&self, chunk: Arc<[u8]>) {
+        if under_memory_pressure() || Arc::strong_count(&chunk) != 1 {
             return;
         }
         let mut free = lock(&self.free);
@@ -100,10 +100,18 @@ impl ChunkPool {
 /// the front.
 #[derive(Default)]
 pub(crate) struct ByteQueue {
-    chunks: VecDeque<Box<[u8]>>,
-    spare: Vec<Box<[u8]>>,
+    chunks: VecDeque<Arc<[u8]>>,
+    spare: Vec<Arc<[u8]>>,
     head: usize,
     len: usize,
+}
+
+/// An owned slice into a shared [`ChunkPool`] buffer for lock-free transmit.
+#[derive(Default)]
+pub(crate) struct ChunkSlice {
+    pub chunk: Option<Arc<[u8]>>,
+    pub start: usize,
+    pub end: usize,
 }
 
 impl ByteQueue {
@@ -116,7 +124,7 @@ impl ByteQueue {
     }
 
     #[inline]
-    fn take_chunk(&mut self, pool: &ChunkPool) -> Box<[u8]> {
+    fn take_chunk(&mut self, pool: &ChunkPool) -> Arc<[u8]> {
         self.spare.pop().unwrap_or_else(|| pool.take())
     }
 
@@ -133,7 +141,7 @@ impl ByteQueue {
             let Some(dst) = self
                 .chunks
                 .get_mut(index)
-                .and_then(|chunk| chunk.get_mut(within..within + take))
+                .and_then(|chunk| Arc::make_mut(chunk).get_mut(within..within + take))
             else {
                 return;
             };
@@ -194,6 +202,30 @@ impl ByteQueue {
         Some(count)
     }
 
+    /// None when the range spans more chunks than `out` holds.
+    pub fn snapshot_at(&self, offset: usize, len: usize, out: &mut [ChunkSlice]) -> Option<usize> {
+        if offset + len > self.len {
+            return None;
+        }
+        let mut pos = self.head + offset;
+        let end = pos + len;
+        let mut count = 0;
+        while pos < end {
+            let (index, within) = (pos / CHUNK, pos % CHUNK);
+            let take = (CHUNK - within).min(end - pos);
+            let chunk = self.chunks.get(index)?;
+            let slot = out.get_mut(count)?;
+            *slot = ChunkSlice {
+                chunk: Some(Arc::clone(chunk)),
+                start: within,
+                end: within + take,
+            };
+            count += 1;
+            pos += take;
+        }
+        Some(count)
+    }
+
     pub fn consume(&mut self, pool: &ChunkPool, n: usize) {
         let n = n.min(self.len);
         self.head += n;
@@ -212,7 +244,7 @@ impl ByteQueue {
             let Some(chunk) = self.chunks.pop_front() else {
                 break;
             };
-            if self.spare.len() < LOCAL_SPARE_MAX {
+            if self.spare.len() < LOCAL_SPARE_MAX && Arc::strong_count(&chunk) == 1 {
                 self.spare.push(chunk);
             } else {
                 pool.give(chunk);
@@ -265,7 +297,7 @@ impl ByteQueue {
         for (slot, chunk) in out.iter_mut().zip(self.chunks.range_mut(tail / CHUNK..)) {
             let within = pos % CHUNK;
             let take = (CHUNK - within).min(end - pos);
-            let Some(bytes) = chunk
+            let Some(bytes) = Arc::make_mut(chunk)
                 .get_mut(within..within + take)
                 .filter(|bytes| !bytes.is_empty())
             else {
