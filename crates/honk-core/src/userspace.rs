@@ -25,10 +25,13 @@ use honk_group::group::{
 };
 use honk_inbound::{InboundMeta, InboundRouter, TargetAddr};
 use honk_outbound::proxy::{
-    AsyncReadWrite, DialRef, PacketTransport, ProxyRegistry, UdpSocketTransport,
+    AsyncReadWrite, DialFailureScope, DialRef, PacketTransport, ProxyRegistry, ProxyStream,
+    UdpSocketTransport, dial_failure_scope,
 };
 use honk_outbound::runtime::OutboundRuntimeRegistry;
 use honk_router::{CompiledPredicate, ConnectionInfo, Router, SharedMatchers};
+#[cfg(not(target_os = "windows"))]
+use tokio::net::TcpStream;
 use tokio::net::UdpSocket;
 
 use crate::connection_tracker::ConnectionTracker;
@@ -53,6 +56,44 @@ pub enum RouteDecision {
     Block,
     Node(Box<OwnedTarget>),
     Endpoint(Arc<dyn Endpoint>),
+}
+
+/// The groups among the names a selection went through.
+fn groups_on_path(groups: &GroupManager, chain: &[String]) -> Vec<String> {
+    chain
+        .iter()
+        .filter(|name| groups.get_group_policy(name).is_some())
+        .cloned()
+        .collect()
+}
+
+/// Keeps the kind of the I/O error that caused a failed dial.
+fn dial_io_error(error: anyhow::Error) -> io::Error {
+    let kind = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<io::Error>())
+        .map_or(io::ErrorKind::Other, io::Error::kind);
+    io::Error::new(kind, error)
+}
+
+/// Tries every address in turn, each with an equal share of the time that is left.
+#[cfg(not(target_os = "windows"))]
+async fn connect_direct_any(addrs: &[SocketAddr], timeout: Duration) -> io::Result<TcpStream> {
+    use std::time::Instant;
+    let deadline = Instant::now() + timeout;
+    let mut last = io::Error::new(io::ErrorKind::AddrNotAvailable, "DNS lookup empty");
+    for (index, addr) in addrs.iter().enumerate() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let share = left / u32::try_from(addrs.len() - index).unwrap_or(u32::MAX);
+        match tokio::time::timeout(share, honk_transport::util::connect_direct(*addr)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(error)) => last = error,
+            Err(_) => {
+                last = io::Error::new(io::ErrorKind::TimedOut, "direct TCP connect timed out");
+            }
+        }
+    }
+    Err(last)
 }
 
 impl std::fmt::Debug for RouteDecision {
@@ -364,10 +405,9 @@ impl UserspaceRouter {
     }
 
     fn is_outbound(&self, state: &UserspaceState, name: &str) -> bool {
-        name.is_empty()
-            || ["direct", "must_direct", "block"]
-                .iter()
-                .any(|builtin| name.eq_ignore_ascii_case(builtin))
+        ["direct", "must_direct", "block"]
+            .iter()
+            .any(|builtin| name.eq_ignore_ascii_case(builtin))
             || state.nodes.contains_key(name)
             || self.endpoints.get(name).is_some()
             || state.groups.get_group_policy(name).is_some()
@@ -687,10 +727,7 @@ impl UserspaceRouter {
         ipver: IpVersion,
     ) -> (RouteDecision, Vec<String>) {
         let trimmed = name.trim();
-        if trimmed.is_empty()
-            || trimmed.eq_ignore_ascii_case("direct")
-            || trimmed.eq_ignore_ascii_case("must_direct")
-        {
+        if trimmed.eq_ignore_ascii_case("direct") || trimmed.eq_ignore_ascii_case("must_direct") {
             return (RouteDecision::Direct, Vec::new());
         }
         if trimmed.eq_ignore_ascii_case("block") {
@@ -713,11 +750,9 @@ impl UserspaceRouter {
             plan.entries.into_iter().next()
         });
         let selected_groups = entry
-            .iter()
-            .flat_map(|entry| &entry.selection_chain)
-            .filter(|name| groups.get_group_policy(name).is_some())
-            .cloned()
-            .collect();
+            .as_ref()
+            .map(|entry| groups_on_path(groups, &entry.selection_chain))
+            .unwrap_or_default();
         let decision = match entry {
             // Direct traffic dials here, not through the registry.
             Some(entry) if entry.node.id == DIRECT_NODE_ID && entry.route.is_none() => {
@@ -749,9 +784,101 @@ impl UserspaceRouter {
     }
 }
 
-#[async_trait]
-impl InboundRouter for UserspaceRouter {
-    async fn open_tcp(
+impl UserspaceRouter {
+    /// Dials one selected node and lets the result count for its health.
+    async fn dial_node(
+        &self,
+        state: &UserspaceState,
+        target: &OwnedTarget,
+        effective_target: &TargetAddr,
+        src_addr: SocketAddr,
+        family: IpVersion,
+    ) -> anyhow::Result<ProxyStream> {
+        let node = &target.node;
+        let (dial_addr, dial_domain): (SocketAddr, Option<&str>) = match effective_target {
+            TargetAddr::Ip(sock) => (*sock, None),
+            TargetAddr::Domain(host, port) => {
+                let addr = if matches!(
+                    node.protocol(),
+                    NodeProtocol::Socks5
+                        | NodeProtocol::Http
+                        | NodeProtocol::VLess
+                        | NodeProtocol::VMess
+                        | NodeProtocol::Trojan
+                        | NodeProtocol::SS
+                        | NodeProtocol::Hysteria2
+                        | NodeProtocol::Tuic
+                        | NodeProtocol::AnyTLS
+                        | NodeProtocol::Snell
+                        | NodeProtocol::Naive
+                        | NodeProtocol::TrustTunnel
+                ) {
+                    SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), *port)
+                } else {
+                    let addrs = Self::resolve_domain_addrs(state, host, *port, src_addr).await?;
+                    addrs.first().copied().ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::AddrNotAvailable, "DNS lookup empty")
+                    })?
+                };
+                (addr, Some(host.as_str()))
+            }
+        };
+        // A handshake can outlast the TCP connect that `connect_timeout` bounds.
+        let limit = state.connect_timeout * 2;
+        let result = tokio::time::timeout(
+            limit,
+            self.registry.dial_ref(
+                Arc::clone(&state.runtimes),
+                target.dial_ref(),
+                dial_addr,
+                dial_domain,
+                state.connect_timeout,
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(io::Error::new(io::ErrorKind::TimedOut, "proxy dial timed out").into())
+        });
+        match &result {
+            Ok(_) if !target.uses_route_evidence() => {
+                self.alive_set()
+                    .report_available_traffic(node.id, ProbeDomain::Tcp, family);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                self.report_dial_failure(state, target, error, ProbeDomain::Tcp, family);
+            }
+        }
+        result
+    }
+
+    /// Counts a failed dial against the node that caused it, as the gateway does.
+    fn report_dial_failure(
+        &self,
+        state: &UserspaceState,
+        target: &OwnedTarget,
+        error: &anyhow::Error,
+        domain: ProbeDomain,
+        family: IpVersion,
+    ) {
+        let scope = dial_failure_scope(error.as_ref());
+        if state.runtimes.is_shutdown()
+            || matches!(
+                scope,
+                DialFailureScope::Target | DialFailureScope::LocalRejection
+            )
+        {
+            return;
+        }
+        if let Some(owner) = target.failure_owner(error) {
+            self.alive_set()
+                .report_unavailable_traffic(owner, domain, family);
+            self.alive_set().record_dial_failure(owner, domain, family);
+            self.alive_set().notify_check_tcp(owner);
+        }
+    }
+
+    async fn connect_tcp(
         &self,
         meta: &InboundMeta,
         target: &TargetAddr,
@@ -776,35 +903,13 @@ impl InboundRouter for UserspaceRouter {
             RouteDecision::Direct => {
                 #[cfg(not(target_os = "windows"))]
                 let stream = {
-                    let stream = match effective_target {
-                        TargetAddr::Ip(addr) => tokio::time::timeout(
-                            state.connect_timeout,
-                            honk_transport::util::connect_direct(*addr),
-                        )
-                        .await
-                        .map_err(|_| {
-                            io::Error::new(io::ErrorKind::TimedOut, "direct TCP connect timed out")
-                        })??,
+                    let addrs = match effective_target {
+                        TargetAddr::Ip(addr) => vec![*addr],
                         TargetAddr::Domain(host, port) => {
-                            let addrs =
-                                Self::resolve_domain_addrs(&state, host, *port, meta.src_addr)
-                                    .await?;
-                            let addr = addrs.first().copied().ok_or_else(|| {
-                                io::Error::new(io::ErrorKind::AddrNotAvailable, "DNS lookup empty")
-                            })?;
-                            tokio::time::timeout(
-                                state.connect_timeout,
-                                honk_transport::util::connect_direct(addr),
-                            )
-                            .await
-                            .map_err(|_| {
-                                io::Error::new(
-                                    io::ErrorKind::TimedOut,
-                                    "direct TCP connect timed out",
-                                )
-                            })??
+                            Self::resolve_domain_addrs(&state, host, *port, meta.src_addr).await?
                         }
                     };
+                    let stream = connect_direct_any(&addrs, state.connect_timeout).await?;
                     let _ = stream.set_nodelay(true);
                     stream
                 };
@@ -872,47 +977,50 @@ impl InboundRouter for UserspaceRouter {
             }
             RouteDecision::Node(n) => *n,
         };
-        let node = &target.node;
-        let (dial_addr, dial_domain): (SocketAddr, Option<&str>) = match effective_target {
-            TargetAddr::Ip(sock) => (*sock, None),
-            TargetAddr::Domain(host, port) => {
-                let addr = if matches!(
-                    node.protocol(),
-                    NodeProtocol::Socks5
-                        | NodeProtocol::Http
-                        | NodeProtocol::VLess
-                        | NodeProtocol::VMess
-                        | NodeProtocol::Trojan
-                        | NodeProtocol::SS
-                        | NodeProtocol::Hysteria2
-                        | NodeProtocol::Tuic
-                        | NodeProtocol::AnyTLS
-                        | NodeProtocol::Snell
-                        | NodeProtocol::Naive
-                        | NodeProtocol::TrustTunnel
-                ) {
-                    SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), *port)
-                } else {
-                    let addrs =
-                        Self::resolve_domain_addrs(&state, host, *port, meta.src_addr).await?;
-                    addrs.first().copied().ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::AddrNotAvailable, "DNS lookup empty")
-                    })?
-                };
-                (addr, Some(host.as_str()))
-            }
+        let family = match dst_ip {
+            Some(IpAddr::V6(_)) => IpVersion::V6,
+            _ => IpVersion::V4,
         };
-        let proxy_stream = self
-            .registry
-            .dial_ref(
-                Arc::clone(&state.runtimes),
-                target.dial_ref(),
-                dial_addr,
-                dial_domain,
-                state.connect_timeout,
+        let first = target.key();
+        let mut result = self
+            .dial_node(&state, &target, effective_target, meta.src_addr, family)
+            .await;
+        let (mut target, mut groups) = (target, groups);
+        if let Err(error) = &result
+            && !matches!(
+                dial_failure_scope(error.as_ref()),
+                DialFailureScope::Target | DialFailureScope::LocalRejection
             )
-            .await
-            .map_err(io::Error::other)?;
+            && let Some(group) = groups.first().cloned()
+        {
+            // No application byte was sent yet, so another member can take the connection.
+            let network = SelectionNetwork::Tcp;
+            let context = ScoreSelectionContext::aggregate(network, ProbeDomain::Tcp, family);
+            let others: Vec<_> = state
+                .groups
+                .urltest_retry_dial_plan(&group, &context, None)
+                .0
+                .entries
+                .into_iter()
+                .filter(|entry| ![DIRECT_NODE_ID, BLOCK_NODE_ID].contains(&entry.node.id))
+                .map(|entry| {
+                    let path = groups_on_path(&state.groups, &entry.selection_chain);
+                    let (node, route) = (entry.node, entry.route);
+                    (state.groups.own_target(Target { node, route }), path)
+                })
+                .filter(|(other, _)| other.key() != first)
+                .collect();
+            for (other, path) in others {
+                result = self
+                    .dial_node(&state, &other, effective_target, meta.src_addr, family)
+                    .await;
+                (target, groups) = (other, path);
+                if result.is_ok() {
+                    break;
+                }
+            }
+        }
+        let proxy_stream = result.map_err(dial_io_error)?;
         Ok(self.track_tcp(
             proxy_stream.stream,
             meta,
@@ -922,6 +1030,21 @@ impl InboundRouter for UserspaceRouter {
             pname,
             groups,
         ))
+    }
+}
+
+#[async_trait]
+impl InboundRouter for UserspaceRouter {
+    async fn open_tcp(
+        &self,
+        meta: &InboundMeta,
+        target: &TargetAddr,
+    ) -> io::Result<Box<dyn AsyncReadWrite>> {
+        // The gateway's budget for one connection, here also covering lookups.
+        let limit = (self.state().connect_timeout * 4).max(Duration::from_secs(10));
+        tokio::time::timeout(limit, self.connect_tcp(meta, target))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connection setup timed out"))?
     }
 
     async fn open_udp(
@@ -991,6 +1114,11 @@ impl InboundRouter for UserspaceRouter {
         };
         let generation = Arc::clone(&state.runtimes);
         let timeout = state.connect_timeout;
+        let family = if resolved.is_ipv6() {
+            IpVersion::V6
+        } else {
+            IpVersion::V4
+        };
         let transport = match target.dial_ref() {
             DialRef::Node(id) => {
                 self.registry
@@ -1003,7 +1131,10 @@ impl InboundRouter for UserspaceRouter {
                     .await
             }
         }
-        .map_err(io::Error::other)?;
+        .map_err(|error| {
+            self.report_dial_failure(&state, &target, &error, ProbeDomain::DataUdp, family);
+            dial_io_error(error)
+        })?;
         Ok(self.tracker.track_packets(
             transport,
             meta.src_addr,
@@ -1314,6 +1445,85 @@ mod tests {
             exit.finish(1).await;
             server.await.unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_member_is_replaced_and_loses_rank() {
+        use crate::test_support::routed_udp::{Peer, front};
+        use tokio::net::TcpListener;
+
+        let closed = {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            listener.local_addr().unwrap()
+        };
+        let echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let destination = echo.local_addr().unwrap();
+        let live = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live_addr = live.local_addr().unwrap();
+        let _live = Peer::start(live, move |stream, _| front(stream, destination, false));
+        let node = |tag: &str, addr: SocketAddr| {
+            serde_json::json!({
+                "tag": tag, "type": "socks", "server": addr.ip(), "server_port": addr.port()
+            })
+        };
+        for (policy, replaced) in [("urltest", true), ("selector", false)] {
+            let router = json_router(serde_json::json!({
+                "outbounds": [
+                    node("dead", closed),
+                    node("live", live_addr),
+                    { "tag": "proxy", "type": policy, "outbounds": ["dead", "live"] }
+                ],
+                "route": { "final": "proxy" }
+            }))
+            .unwrap();
+            let (dead, live) = (router.nodes()["dead"].id, router.nodes()["live"].id);
+            // The dead member measures best, so it is the one selected.
+            for (id, millis) in [(dead, 1), (live, 900)] {
+                router.alive_set().report_dial_latency(
+                    id,
+                    ProbeDomain::Tcp,
+                    IpVersion::V4,
+                    Duration::from_millis(millis),
+                );
+            }
+            let meta = InboundMeta {
+                inbound_name: "tun".into(),
+                inbound_type: "tun",
+                protocol: "tun",
+                auth_user: None,
+                src_addr: local_src(),
+            };
+            let target = TargetAddr::Ip(destination);
+            for _ in 0..10 {
+                let opened = router.open_tcp(&meta, &target).await;
+                assert_eq!(opened.is_ok(), replaced, "{policy}");
+                if let Err(error) = opened {
+                    assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+                }
+                if replaced {
+                    break;
+                }
+            }
+            if !replaced {
+                // A new node cannot be marked dead yet, but its rank drops at once.
+                let alive = router.alive_set();
+                assert!(alive.is_failure_demoted(dead, ProbeDomain::Tcp, IpVersion::V4));
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    async fn direct_tries_the_next_address() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let open = listener.local_addr().unwrap();
+        // Nothing listens on this loopback address.
+        let closed = SocketAddr::new("127.0.0.2".parse().unwrap(), open.port());
+        let stream = super::connect_direct_any(&[closed, open], Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), open);
     }
 
     #[test]
