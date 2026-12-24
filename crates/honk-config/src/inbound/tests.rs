@@ -264,6 +264,8 @@ fn tun_redirect_tproxy_direct_roundtrip_and_validation() {
     let mut bad_cc = cfg.inbounds[0].clone();
     bad_cc.as_tun_mut().unwrap().congestion = Some("vegas".into());
     assert!(bad_cc.validate().is_err());
+    bad_cc.as_tun_mut().unwrap().congestion = Some("bbr3".into());
+    assert!(bad_cc.validate().is_ok());
 
     // Legacy sing-box inet4/6_route_* fields normalize into route_address / route_exclude_address.
     let legacy_json = r#"{
