@@ -1836,12 +1836,45 @@ jobs:
       - features-boundaries
       - windows-lint
       - android-lint
-    if: ${{ always() && needs.changes.result != 'skipped' }}
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      checks: read
     steps:
+      - name: Preserve prior ci-ok result on non-ci label event
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && !startsWith(github.event.label.name, 'ci:') }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const headSha = context.payload.pull_request?.head?.sha;
+            if (!headSha) {
+              core.setFailed("ci-ok: missing pull_request.head.sha on non-ci labeled event");
+              return;
+            }
+            const runs = await github.paginate(github.rest.checks.listForRef, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: headSha,
+              check_name: "ci-ok",
+              status: "completed",
+              per_page: 100,
+            });
+            const prior = runs
+              .filter(r => !(r.details_url || "").includes(`/actions/runs/${context.runId}/`))
+              .sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
+            const latest = prior[0];
+            if (!latest) {
+              core.setFailed(`ci-ok: non-ci label '${context.payload.label?.name ?? ""}' cannot pass without a prior completed ci-ok on ${headSha}`);
+              return;
+            }
+            if (latest.conclusion !== "success") {
+              core.setFailed(`ci-ok: preserving prior ci-ok conclusion '${latest.conclusion}' (check_run ${latest.id}) on ${headSha}`);
+              return;
+            }
+            core.info(`ci-ok: preserved prior passing ci-ok (check_run ${latest.id}) on ${headSha} for non-ci label '${context.payload.label?.name ?? ""}'`);
       - name: Require every selected lane to pass
+        if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'labeled' && !startsWith(github.event.label.name, 'ci:')) }}
         env:
           NEEDS: ${{ toJSON(needs) }}
           INTENDED_LANES: ${{ needs.changes.outputs.intended_lanes }}
