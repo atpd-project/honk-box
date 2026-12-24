@@ -1,6 +1,6 @@
 //! Succinct LOUDS Trie (bit-exact with `github.com/sagernet/sing/common/domain`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use anyhow::{Result, bail};
 
@@ -403,14 +403,14 @@ impl AdGuardDomainMatcher {
     pub fn matches(&self, domain: &str) -> bool {
         let rev = reverse_domain(domain);
         let mut key = rev.as_str();
-        if self.has(key.as_bytes(), 0, 0, 0) {
+        if self.has(key.as_bytes(), 0, 0, 0, &mut HashSet::new()) {
             return true;
         }
         loop {
             let mut probe = Vec::with_capacity(key.len() + 1);
             probe.push(SUFFIX_LABEL);
             probe.extend_from_slice(key.as_bytes());
-            if self.has(&probe, 0, 0, 0) {
+            if self.has(&probe, 0, 0, 0, &mut HashSet::new()) {
                 return true;
             }
             let Some(idx) = key.find('.') else {
@@ -420,7 +420,16 @@ impl AdGuardDomainMatcher {
         }
     }
 
-    fn has(&self, key: &[u8], mut node_id: usize, mut bm_idx: usize, depth: usize) -> bool {
+    /// `tried` holds the (node, remaining key length) pairs already searched after a `*`.
+    /// Without it, a pattern with many `*` takes exponential time on a near miss.
+    fn has(
+        &self,
+        key: &[u8],
+        mut node_id: usize,
+        mut bm_idx: usize,
+        depth: usize,
+        tried: &mut HashSet<(usize, usize)>,
+    ) -> bool {
         if depth > MAX_ADGUARD_DEPTH {
             return false;
         }
@@ -443,7 +452,9 @@ impl AdGuardDomainMatcher {
                     let next_node_id = self.set.count_zeros(bm_idx + 1);
                     let next_bm_idx = self.set.select_ith_one(next_node_id - 1) + 1;
                     for skip in i..=key.len() {
-                        if self.has(&key[skip..], next_node_id, next_bm_idx, depth + 1) {
+                        if tried.insert((next_node_id, key.len() - skip))
+                            && self.has(&key[skip..], next_node_id, next_bm_idx, depth + 1, tried)
+                        {
                             return true;
                         }
                     }
@@ -470,7 +481,7 @@ impl AdGuardDomainMatcher {
             if next_label == ANY_LABEL {
                 let next_node_id = self.set.count_zeros(bm_idx + 1);
                 let next_bm_idx = self.set.select_ith_one(next_node_id - 1) + 1;
-                if self.has(&[], next_node_id, next_bm_idx, depth + 1) {
+                if self.has(&[], next_node_id, next_bm_idx, depth + 1, tried) {
                     return true;
                 }
             }
@@ -529,4 +540,19 @@ fn build_select_rank(words: &[u64]) -> (Vec<u32>, Vec<u32>) {
     }
     ranks.push(total_ones);
     (selects, ranks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_adguard_wildcards_do_not_take_exponential_time() {
+        let pattern = format!("x{}", "*a".repeat(30));
+        let matcher = AdGuardDomainMatcher::from_succinct_set(SuccinctSet::from_sorted_keys(&[
+            reverse_domain(&pattern),
+        ]));
+        assert!(matcher.matches(&format!("x{}", "a".repeat(60))));
+        assert!(!matcher.matches(&format!("y{}", "a".repeat(60))));
+    }
 }

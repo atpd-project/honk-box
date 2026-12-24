@@ -978,6 +978,24 @@ fn domain_matcher_matches_literal_and_glob_domains_without_regex_for_literals() 
 }
 
 #[test]
+fn a_trailing_dot_does_not_change_which_domain_rules_match() {
+    let list = |value: &str| vec![value.to_owned()];
+    let matches = |domains: &[String], suffixes: &[String], regexes: &[String], name: &str| {
+        DomainMatcher::new(domains, suffixes, &[], regexes)
+            .unwrap()
+            .1
+            .matches(name)
+    };
+    for name in ["www.example.com", "www.example.com."] {
+        assert!(matches(&list("www.example.com"), &[], &[], name));
+        assert!(matches(&list("www.example.com."), &[], &[], name));
+        assert!(matches(&[], &list("example.com"), &[], name));
+        assert!(matches(&[], &list(".example.com."), &[], name));
+        assert!(matches(&[], &[], &list("example\\.com$"), name));
+    }
+}
+
+#[test]
 fn compact_domain_set_handles_duplicates_ordering_and_boundaries() {
     let set =
         CompactDomainSet::from_vec(vec!["z.example", "a.example", "a.example", "sub.example"]);

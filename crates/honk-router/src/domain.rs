@@ -133,6 +133,11 @@ impl CompiledRegexSet {
     }
 }
 
+/// `example.com.` names the same host as `example.com`.
+fn without_root_dot(domain: &str) -> &str {
+    domain.strip_suffix('.').unwrap_or(domain)
+}
+
 pub(super) type DomainMatcherKey = Vec<(u8, String)>;
 
 /// One `domain(...)` call. Every entry is an alternative.
@@ -165,14 +170,18 @@ impl DomainMatcher {
                 pattern_strings.push(format!("(?i){re_str}"));
             } else {
                 // Keep exact fingerprint key compatibility while avoiding a Regex DFA per literal.
-                exact.push(wildcard.to_ascii_lowercase());
+                exact.push(without_root_dot(wildcard).to_ascii_lowercase());
             }
             pattern_keys.push((0, re_str));
         }
         let patterns = CompiledRegexSet::build(pattern_strings.iter().map(String::as_str))?;
         let normalized_suffixes: Vec<String> = suffixes
             .iter()
-            .map(|s| s.trim_start_matches('.').to_ascii_lowercase())
+            .map(|s| {
+                without_root_dot(s)
+                    .trim_start_matches('.')
+                    .to_ascii_lowercase()
+            })
             .filter(|s| !s.is_empty())
             .collect();
         let normalized_keywords: Box<[Box<str>]> = keywords
@@ -210,6 +219,7 @@ impl DomainMatcher {
         domain: &str,
         deadline: Option<std::time::Instant>,
     ) -> bool {
+        let domain = without_root_dot(domain);
         let lower_owned;
         let domain_lower = if domain.bytes().any(|b| b.is_ascii_uppercase()) {
             lower_owned = domain.to_ascii_lowercase();
