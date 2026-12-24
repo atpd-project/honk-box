@@ -1080,6 +1080,9 @@ pub struct RuleSetConfig {
     pub url: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub download_detour: String,
+    /// Named `http_clients[].tag` used for remote rule-set fetches (`sing-box` `rule_set.http_client`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub http_client: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub update_interval: String,
     /// Inline headless rules when `type == "inline"`.
@@ -1152,6 +1155,10 @@ pub struct RoutingConfig {
     pub default_mark: u32,
     /// Enable process discovery for `process_name` / `process_path` rules (`sing-box` `route.find_process`).
     pub find_process: bool,
+    /// Enable neighbor discovery for MAC/hostname rules (`sing-box` `route.find_neighbor`).
+    pub find_neighbor: bool,
+    /// DHCP lease file paths for neighbor discovery (`sing-box` `route.dhcp_lease_files`).
+    pub dhcp_lease_files: Vec<String>,
     /// Automatically bind to the default outbound interface (`sing-box` `route.auto_detect_interface`).
     pub auto_detect_interface: bool,
     /// Accept Android VPN traffic (`sing-box` `route.override_android_vpn`).
@@ -1196,6 +1203,14 @@ struct WireRouting {
     #[serde(skip_serializing_if = "is_false")]
     find_process: bool,
     #[serde(skip_serializing_if = "is_false")]
+    find_neighbor: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
+    dhcp_lease_files: Vec<String>,
+    #[serde(skip_serializing_if = "is_false")]
     auto_detect_interface: bool,
     #[serde(skip_serializing_if = "is_false")]
     override_android_vpn: bool,
@@ -1234,6 +1249,8 @@ impl Serialize for RoutingConfig {
             default_must: self.default_must,
             default_mark: self.default_mark,
             find_process: self.find_process,
+            find_neighbor: self.find_neighbor,
+            dhcp_lease_files: self.dhcp_lease_files.clone(),
             auto_detect_interface: self.auto_detect_interface,
             override_android_vpn: self.override_android_vpn,
             default_interface: self.default_interface.clone(),
@@ -1277,6 +1294,8 @@ impl<'de> Deserialize<'de> for RoutingConfig {
             default_must: wire.default_must,
             default_mark: wire.default_mark,
             find_process: wire.find_process,
+            find_neighbor: wire.find_neighbor,
+            dhcp_lease_files: wire.dhcp_lease_files,
             auto_detect_interface: wire.auto_detect_interface,
             override_android_vpn: wire.override_android_vpn,
             default_interface: wire.default_interface,
@@ -1306,6 +1325,8 @@ impl Default for RoutingConfig {
             default_must: false,
             default_mark: 0,
             find_process: false,
+            find_neighbor: false,
+            dhcp_lease_files: vec![],
             auto_detect_interface: false,
             override_android_vpn: false,
             default_interface: None,

@@ -1904,4 +1904,48 @@ mod builtin_nodes_tests {
         .unwrap();
         assert!(missing_key.validate_detailed().is_err());
     }
+
+    #[test]
+    fn route_neighbor_options_and_rule_set_http_client_validate_and_roundtrip() {
+        let raw = r#"{
+            "http_clients": [{ "tag": "hc-rs", "detour": "direct" }],
+            "route": {
+                "find_neighbor": true,
+                "dhcp_lease_files": ["/var/lib/misc/dnsmasq.leases"],
+                "rule_set": [
+                    {
+                        "tag": "geo-cn",
+                        "type": "remote",
+                        "format": "binary",
+                        "url": "https://example.com/geo-cn.srs",
+                        "http_client": "hc-rs"
+                    }
+                ]
+            }
+        }"#;
+        let cfg = Config::check_sing_box_strict(raw).expect("strict parse should succeed");
+        assert!(cfg.routing.find_neighbor);
+        assert_eq!(
+            cfg.routing.dhcp_lease_files,
+            vec!["/var/lib/misc/dnsmasq.leases"]
+        );
+        assert_eq!(cfg.routing.rule_set[0].http_client, "hc-rs");
+
+        let bad = Config::from_json_str(
+            r#"{
+                "route": {
+                    "rule_set": [
+                        {
+                            "tag": "geo-cn",
+                            "type": "remote",
+                            "url": "https://example.com/geo-cn.srs",
+                            "http_client": "missing-client"
+                        }
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+        assert!(bad.validate_detailed().is_err());
+    }
 }

@@ -106,6 +106,8 @@ const ROUTE: &[&str] = &[
     "rule_set",
     "final",
     "find_process",
+    "find_neighbor",
+    "dhcp_lease_files",
     "auto_detect_interface",
     "override_android_vpn",
     "default_interface",
