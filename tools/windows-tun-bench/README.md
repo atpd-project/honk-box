@@ -141,3 +141,67 @@ Intel Core i5-10400, Windows client to a WSL2 Linux server, 5 shuffled rounds. R
 ### Also tried on 4-core CI
 
 Waiting 200-1000 µs after a bulk read before reading the socket again ([run 50940346595](https://github.com/atpd-project/honk-box/actions/runs/50940346595)) cut client CPU, but at 200 µs one proxy stream already fell from 507 to 191 MB/s.
+
+---
+
+## Bare-Metal Direct TUN Benchmark (`ci/windows-tun-e2e.py`, 2 × 12 Rounds, Zero Local Build Tools)
+
+Compares two `honk-box.exe` builds (`before` vs `after`) against `sing-box` (both `Go stack` and `gVisor`) over a local Wintun adapter (`10.77.0.0/24`, MTU 9000, pure loopback/TUN traffic) using `ci/windows-tun-e2e.py` from the main repo. Designed for bare-metal Windows PCs (6+ physical cores / 12+ logical threads) without installing Visual Studio Build Tools, Rust, CMake, or LLVM locally, and without breaking the user's live VPN/AI connection during preparation.
+
+### Three-Phase Online / Offline Workflow
+
+#### Phase 1 — Online Preparation (keep local `sing-box` / VPN untouched)
+
+1. **Build `before` and `after` `honk-box.exe` via GitHub Actions `build.yml`** (no local VS/Rust needed):
+   - Dispatch `build.yml` (`release-perf --no-default-features`, automatically runs `ci/check-windows-boringssl.py`):
+     ```bash
+     gh workflow run build.yml -R atpd-project/honk-box --ref <before-branch>
+     gh workflow run build.yml -R atpd-project/honk-box --ref <after-branch>
+     ```
+   - Once the `build-windows` job finishes in each run, download `honk-box-windows-x86_64` into `C:\honk-test\before\honk-box.exe` and `C:\honk-test\after\honk-box.exe` (and delete any temporary branch created for `<before-branch>`).
+2. **Stage zero-pollution portable Python 3.12** (`ci/windows-tun-e2e.py` uses Python stdlib only):
+   - Download official `python-3.12.10-embed-amd64.zip` (~11 MB) from `https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip` and extract into `C:\honk-test\python\`.
+   - Copy `ci/windows-tun-e2e.py` and `ci/check-windows-boringssl.py` from the `<after>` commit into `C:\honk-test\ci\`.
+3. **Download & verify Wintun and pinned `sing-box`**:
+   - Wintun `0.14.1` (`https://www.wintun.net/builds/wintun-0.14.1.zip`, expected SHA256 `07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51`): copy `wintun\bin\amd64\wintun.dll` into both `C:\honk-test\before\` and `C:\honk-test\after\`.
+   - `sing-box` (`v1.15.0-beta.2-reF1nd`, `sing-box-1.15.0-beta.2-reF1nd-windows-amd64.zip`): extract into `C:\honk-test\sing-box\`.
+4. **Pre-flight checks (must all pass before going offline)**:
+   - `C:\honk-test\python\python.exe C:\honk-test\ci\check-windows-boringssl.py` exits `0` on both `before\honk-box.exe` and `after\honk-box.exe`.
+   - `SHA256` hashes of `before\honk-box.exe` and `after\honk-box.exe` differ.
+   - Copy [`run-direct-tun.ps1`](run-direct-tun.ps1) to `C:\honk-test\run-bench.ps1`.
+
+#### Phase 2 — Offline Bare-Metal Benchmark (~5–10 min, Administrator PowerShell)
+
+1. Stop any running `sing-box`, Clash, `honk-box`, VPN, browsers, games, and downloads (the test uses only local `10.77.0.0/24` traffic and needs no internet). Never stop the user's VPN automatically without asking first.
+2. In an **Administrator PowerShell**, run the full **2 × 12 rounds** (do not shorten round count):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File C:\honk-test\run-bench.ps1
+   ```
+   This executes `ci/windows-tun-e2e.py` twice with `--baseline-exe`, `--sing-box`, `--bench`, `--tun-ip 10.77.0.1 --peer-ip 10.77.0.2`, saving `result1.{md,json}`, `result2.{md,json}`, and `run1.log` / `run2.log`.
+
+#### Phase 3 — Online Collection, Sanitization & Cleanup
+
+1. Restart the user's local VPN / `sing-box`.
+2. Verify `0` `[WARN]` / `[FAIL]` lines in `run1.log` and `run2.log`.
+3. Before posting publicly (PR / issue), strip any usernames, home paths, public IPs, and server details; include both `.md` tables, both full `.json` files, CPU model, core count, Windows version, power mode, and what stayed running (e.g. Windows Defender).
+4. Delete `C:\honk-test` completely when done (zero system residue).
+
+### Recorded Result: 2026-12-24 Bare-Metal Desktop (`i5-10400`, 6C/12T, 2 × 12 Rounds)
+
+- **Machine**: `Intel(R) Core(TM) i5-10400 CPU @ 2.90GHz` (6 physical cores / 12 logical threads, desktop), Windows 11 Pro `26H2` (`Build 26300.10251`), Power mode `Balanced`, Windows Defender active, `sing-box-cli` stopped.
+- **Builds**: `before` = `5c88e22e5`, `after` = `eebf403ec` (PR #145), `wintun.dll` `0.14.1`, `sing-box` `v1.15.0-beta.2-reF1nd`. Full raw JSON archived in [PR #145 comment](https://github.com/atpd-project/honk-box/pull/145#issuecomment-8018730097).
+
+| Run | Engine | 1-Stream DL (MB/s) | 4-Stream DL (MB/s) | 1-Stream UL (MB/s) | RTT p50 / p99 (ms) | Peak Working Set (MiB) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Run 1 | **honk-box (`after`, `eebf403ec`)** | 815.48 | 761.79 | 2058.96 | 0.109 / 0.253 | 40.75 |
+| Run 1 | baseline honk-box (`before`, `5c88e22e5`) | 805.10 | 787.20 | 2091.36 | 0.108 / 0.218 | 69.89 |
+| Run 1 | sing-box (Go stack) | 541.05 | 759.17 | 1665.39 | 0.102 / 0.187 | 76.78 |
+| Run 1 | sing-box (gVisor) | 529.47 | 741.92 | 1713.03 | 0.103 / 0.199 | 76.73 |
+| Run 2 | **honk-box (`after`, `eebf403ec`)** | 791.08 | 753.48 | 1845.14 | 0.109 / 0.195 | 41.34 |
+| Run 2 | baseline honk-box (`before`, `5c88e22e5`) | 780.35 | 774.67 | 1932.52 | 0.109 / 0.240 | 56.32 |
+| Run 2 | sing-box (Go stack) | 535.63 | 725.26 | 1514.76 | 0.103 / 0.165 | 76.79 |
+| Run 2 | sing-box (gVisor) | 532.56 | 743.43 | 1636.58 | 0.102 / 0.156 | 76.86 |
+
+- Paired median vs `sing-box (Go stack)`: 1s DL **+49.3% / +48.2%**, 4s DL **+0.8% / +5.1%**, 1s UL **+19.4% / +30.7%**, Peak Working Set **-46.9% / -46.2%**.
+- Paired median vs `before` (`5c88e22e5`): 1s DL **+1.3% / +2.7%**, 4s DL **-2.3% / -2.3%**, 1s UL **+1.3% / +0.0%**, Peak Working Set **69.89 → 40.75 MiB** / **56.32 → 41.34 MiB**.
+- Confirms that the 4-vCPU CI runner's apparent 4-stream download deficit against `sing-box` was runner noise rather than a real bare-metal bottleneck.

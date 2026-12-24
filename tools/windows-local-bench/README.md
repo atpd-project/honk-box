@@ -117,7 +117,7 @@ Both clients incur identical server CPU cost (`~8.4–8.8 ms/MB`), proving the 4
 
 ## Archiving Results
 
-For Windows TUN (`Wintun`) A/B benchmarks, see [`../windows-tun-bench/README.md`](../windows-tun-bench/README.md).
+For Windows TUN (`Wintun`) A/B benchmarks — both AnyTLS client-vs-Linux-server and the zero-build-tools bare-metal direct-TUN (`ci/windows-tun-e2e.py`, 2 × 12 rounds) workflow — see [`../windows-tun-bench/README.md`](../windows-tun-bench/README.md).
 To archive a completed report onto `bench`, save `summary.md` and `report.json` under `runs/windows-local-<YYYYMMDD>/` and run:
 
 ```bash
