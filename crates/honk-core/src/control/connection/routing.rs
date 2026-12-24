@@ -493,7 +493,8 @@ mod native_tests {
     async fn native_final_handoff_does_not_wait_for_router_evidence() {
         let mut config = Config::default();
         config.ensure_builtin_nodes();
-        let handle = control_plane_handle_with_router(config).await;
+        let plane = crate::control::tests::support::control_plane(config);
+        let handle = plane.spawn_handle();
         handle.connection_tracker.disable_api();
         handle.connection_tracker.enable_native();
         let handoff = HandoffResult::from(RoutingHandoffEntry {
