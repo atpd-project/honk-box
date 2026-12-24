@@ -296,7 +296,7 @@ impl ControlPlaneHandle {
                 let sniff_plan = if skip_sniff {
                     None
                 } else {
-                    self.sniff_plan(&conn_info, handoff.as_ref(), None).await
+                    self.sniff_plan(&conn_info).await
                 };
                 let sniff_result = match &sniff_plan {
                     Some(plan) => sniffing::sniff_tcp(flow.stream_mut(), plan).await,

@@ -4,3 +4,4 @@ Changed
 - `protocol` in route rules accepts `tls`, `http`, `ssh` and `rdp`, and matches the sniffed protocol of TCP flows.
 - An unsupported key on a sniff rule, including `override_destination`, fails loading.
 - A fragmented QUIC ClientHello may now span 16 packets and 300 ms, up from 8 packets and 250 ms.
+- On the eBPF gateway, `protocol` rules, logical rules and rule sets with names are no longer skipped in the kernel. Before, a later rule or `final` could send such traffic `direct`. Rule sets of names alone are matched in the kernel; the others hand the flow to userspace.

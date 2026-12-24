@@ -102,8 +102,8 @@ pub struct SniffPlan {
     pub timeout: Option<std::time::Duration>,
     /// A `sniff` rule asked for it, so rules above that rule must not see the result.
     pub by_rule: bool,
-    /// A domain condition sits above the sniff rule. The kernel may have matched
-    /// it from DNS facts, which the sniffed name must neither replace nor feed.
+    /// A domain condition sits above the sniff rule, so the sniffed name must
+    /// not become a fact the kernel applies to every rule.
     pub after_domain_rules: bool,
 }
 
@@ -539,23 +539,32 @@ impl Router {
             .any(|condition| predicate_uses_process_name(&condition.predicate))
     }
 
+    pub fn has_sniff_rules(&self) -> bool {
+        !self.sniffs.is_empty()
+    }
+
     /// What to sniff `conn` for, given that nothing is sniffed yet. `None` when
     /// the policy has `sniff` rules and `conn` is routed before reaching one.
-    pub fn sniff_plan(&self, conn: &ConnectionInfo) -> Option<SniffPlan> {
+    /// `domain_facts` is what the kernel knows of the destination from DNS.
+    pub fn sniff_plan(
+        &self,
+        conn: &ConnectionInfo,
+        domain_facts: Option<&DomainRouting>,
+    ) -> Option<SniffPlan> {
         if self.sniffs.is_empty() {
             return Some(SniffPlan::ALL);
         }
         let routed_at = self
             .routes
             .iter()
-            .position(|route| self.matches_route(route, conn, None, |_, _| {}))
+            .position(|route| self.matches_route(route, conn, domain_facts, |_, _| {}))
             .unwrap_or(usize::MAX);
         let mut plan: Option<SniffPlan> = None;
         for sniff in self
             .sniffs
             .iter()
             .take_while(|sniff| sniff.position <= routed_at)
-            .filter(|sniff| self.reaches_sniff(sniff, conn))
+            .filter(|sniff| self.reaches_sniff(sniff, conn, domain_facts))
         {
             let plan = plan.get_or_insert(SniffPlan {
                 protocols: 0,
@@ -576,9 +585,20 @@ impl Router {
         plan
     }
 
-    fn reaches_sniff(&self, sniff: &CompiledSniff, conn: &ConnectionInfo) -> bool {
+    fn reaches_sniff(
+        &self,
+        sniff: &CompiledSniff,
+        conn: &ConnectionInfo,
+        domain_facts: Option<&DomainRouting>,
+    ) -> bool {
         sniff.conditions.is_empty()
-            || self.matches_conditions(&sniff.conditions, sniff.invert, conn, None, |_, _| {})
+            || self.matches_conditions(
+                &sniff.conditions,
+                sniff.invert,
+                conn,
+                domain_facts,
+                |_, _| {},
+            )
     }
 
     pub fn policy_fingerprint(&self) -> [u8; 32] {
@@ -656,14 +676,17 @@ impl Router {
                 .and_then(sniffed_protocol_bit)
                 .and_then(|bit| {
                     self.sniffs.iter().find(|sniff| {
-                        sniff.protocols & bit != 0 && self.reaches_sniff(sniff, unsniffed)
+                        sniff.protocols & bit != 0
+                            && self.reaches_sniff(sniff, unsniffed, domain_bitmap)
                     })
                 })
                 .map_or(usize::MAX, |sniff| sniff.position)
         });
         self.routes.iter().enumerate().find_map(|(index, route)| {
             let (conn, domain_bitmap) = match &unsniffed {
-                Some(unsniffed) if index < sniffed_from => (unsniffed, None),
+                Some(unsniffed) if index < sniffed_from => (unsniffed, domain_bitmap),
+                // The sniffed name replaces what DNS said about the address.
+                Some(_) if conn.domain.is_some() => (conn, None),
                 _ => (conn, domain_bitmap),
             };
             let matched = self.matches_route(route, conn, domain_bitmap, |condition, matched| {
@@ -761,10 +784,7 @@ impl Router {
     ) -> Option<bool> {
         match predicate {
             CompiledPredicate::Domain(id) => domain_bitmap
-                .map(|bitmap| {
-                    let id = *id as usize;
-                    id < ROUTING_FACT_CAPACITY && bitmap.bitmap[id / 32] & (1 << (id % 32)) != 0
-                })
+                .map(|bitmap| domain_bit(bitmap, *id))
                 .or_else(|| {
                     input.domain.map(|domain| {
                         self.domain_matchers
@@ -847,8 +867,13 @@ impl Router {
                 })
             }),
             CompiledPredicate::RuleSet {
+                domain_id: Some(id),
+                ..
+            } if domain_bitmap.is_some() => domain_bitmap.map(|bitmap| domain_bit(bitmap, *id)),
+            CompiledPredicate::RuleSet {
                 sets,
                 ip_cidr_match_source,
+                ..
             } => {
                 let network = match protocol_value(input.protocol) {
                     1 => Some("tcp"),
@@ -1312,11 +1337,17 @@ fn append_conditions(
                 },
             });
         } else {
+            let domain_id = resolved
+                .iter()
+                .all(|(_, set)| set.is_pure_domain())
+                .then(|| registry.intern(DomainMatcher::from_rule_sets(&resolved)))
+                .transpose()?;
             conditions.push(CompiledCondition {
                 not,
                 predicate: CompiledPredicate::RuleSet {
                     sets: resolved,
                     ip_cidr_match_source,
+                    domain_id,
                 },
             });
         }
@@ -1411,6 +1442,26 @@ fn append_conditions(
         });
     }
     Ok(())
+}
+
+fn domain_bit(bitmap: &DomainRouting, id: u32) -> bool {
+    let id = id as usize;
+    id < ROUTING_FACT_CAPACITY && bitmap.bitmap[id / 32] & (1 << (id % 32)) != 0
+}
+
+/// L4 protocols (TCP=1, UDP=2) that can carry one of the sniffed protocols in `mask`.
+pub fn sniffed_protocol_l4(mask: u16) -> u8 {
+    SNIFFED_PROTOCOLS
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| mask & (1 << index) != 0)
+        .fold(0, |l4, (_, name)| {
+            l4 | match *name {
+                "tls" | "http" | "ssh" | "rdp" => 1,
+                "bittorrent" => 3,
+                _ => 2,
+            }
+        })
 }
 
 fn sniffed_protocol_bit(protocol: &str) -> Option<u16> {

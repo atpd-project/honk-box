@@ -113,6 +113,16 @@ shared address. Dial-mode reality checks and permitted sniff rerouting remain
 userspace responsibilities. The migration does not introduce blanket
 unknown-to-punt behavior or silently change the four dial modes.
 
+A rule set that holds only names is one domain predicate. A condition the kernel
+cannot evaluate at all (any other rule set that is not purely destination
+addresses, a logical rule, or a sniffed protocol when `dial_mode` allows
+sniffing) hands the flow to userspace with `ControlPlaneRouting` if the rule's
+other conditions match, whether or not it is negated. A positive protocol
+condition does so only for the transports that can carry it. Port 53 skips such
+a rule, because the kernel result decides who owns DNS. Userspace then
+evaluates the whole policy with the kernel's domain bitmap for that address,
+unless a sniffed name replaces it.
+
 ## Generated function ABI
 
 The fixed-layout ABI lives in `honk-ebpf-common`. All fields use fixed-width

@@ -184,34 +184,34 @@ impl ControlPlaneHandle {
     }
 
     /// What to sniff an unsniffed flow for; `None` leaves it unsniffed.
-    pub(super) async fn sniff_plan(
-        &self,
-        conn_info: &ConnectionInfo,
-        handoff: Option<&HandoffResult>,
-        handoff_group: Option<&str>,
-    ) -> Option<SniffPlan> {
-        let (plan, unsniffed) = {
-            let router = self.router.read().await;
-            let plan = router.sniff_plan(conn_info)?;
-            let unsniffed = plan
-                .after_domain_rules
-                .then(|| router.route_action(conn_info).0.outbound.clone());
-            (plan, unsniffed)
+    pub(super) async fn sniff_plan(&self, conn_info: &ConnectionInfo) -> Option<SniffPlan> {
+        let router = self.router.read().await;
+        let facts = if router.has_sniff_rules() {
+            self.domain_facts(&router, conn_info.dst_ip).await
+        } else {
+            None
         };
-        if let (Some(handoff), Some(unsniffed)) = (handoff, unsniffed)
-            && handoff.outbound != OutboundIndex::ControlPlaneRouting as u8
-        {
-            let decided = match handoff_group {
-                Some(name) => name.to_owned(),
-                None => self.outbound_index_to_name(handoff.outbound).await,
-            };
-            // The kernel matched a domain rule above the sniff rule from DNS
-            // facts that userspace lacks, so the flow never reaches the sniff.
-            if decided != unsniffed {
-                return None;
+        router.sniff_plan(conn_info, facts.as_ref())
+    }
+
+    /// What the kernel knows from DNS about the names behind `dst_ip`. The
+    /// caller holds `router`, whose predicate ids the facts refer to.
+    async fn domain_facts(
+        &self,
+        router: &Router,
+        dst_ip: std::net::IpAddr,
+    ) -> Option<honk_router::DomainRouting> {
+        if router.domain_predicate_count() == 0 {
+            return None;
+        }
+        let key = honk_ebpf_runtime::ebpf::maps::ip_addr_to_lpm_key(dst_ip);
+        match self.ebpf.read().await.domain_ip_bitmap(&key) {
+            Ok(facts) => facts,
+            Err(error) => {
+                debug!(%error, %dst_ip, "failed to read domain facts");
+                None
             }
         }
-        Some(plan)
     }
 
     /// Whether a sniffed domain should participate in userspace routing.
@@ -320,6 +320,13 @@ impl ControlPlaneHandle {
         .then(super::observation::RouteObservation::kernel);
         let (userspace_outbound, userspace_must, userspace_mark, matched_rule) = {
             let router = self.router.read().await;
+            // A rule the kernel left to userspace may be followed by rules it
+            // would have matched from DNS.
+            let facts = if routing_conn_info.domain.is_none() || routing_conn_info.sniffed_by_rule {
+                self.domain_facts(&router, routing_conn_info.dst_ip).await
+            } else {
+                None
+            };
             #[cfg(feature = "native_api")]
             let matched = if record_route
                 && native_route.is_none()
@@ -329,7 +336,7 @@ impl ControlPlaneHandle {
                 let generation = self.diagnostics.read().generation;
                 let observed = router.route_full_observed(
                     &routing_conn_info,
-                    None,
+                    facts.as_ref(),
                     crate::observe::flows::MAX_RULE_VALUES,
                 );
                 let rules = crate::observe::rules::observed_rule_evaluations(
@@ -349,10 +356,10 @@ impl ControlPlaneHandle {
                 ));
                 observed.matched
             } else {
-                router.route_full(&routing_conn_info)
+                router.route_full_with_domain_bitmap(&routing_conn_info, facts.as_ref())
             };
             #[cfg(not(feature = "native_api"))]
-            let matched = router.route_full(&routing_conn_info);
+            let matched = router.route_full_with_domain_bitmap(&routing_conn_info, facts.as_ref());
             // First matching rule's action, else the configured fallback action.
             let action = matched.as_ref().map_or(router.fallback(), |hit| hit.action);
             (

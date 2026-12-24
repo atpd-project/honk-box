@@ -1508,7 +1508,7 @@ async fn a_sniff_rule_limits_udp_protocols_and_the_wait() {
             .unwrap();
         Router::from_config(&routing)
             .unwrap()
-            .sniff_plan(&Default::default())
+            .sniff_plan(&Default::default(), None)
             .unwrap()
     };
     let (_, waited) = sniff_queued(&initial_tail(1), &[], plan("quic")).await;

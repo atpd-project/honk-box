@@ -399,6 +399,8 @@ pub trait EbpfBackend: Send + Sync {
     fn active_routing_slot(&self) -> anyhow::Result<u32> {
         Ok(0)
     }
+    /// Domain facts of the active generation for one address; `None` when unknown.
+    fn domain_ip_bitmap(&self, ip_key: &LpmKey) -> anyhow::Result<Option<DomainRouting>>;
     /// OR a learned domain bitmap into the active generation-owned map.
     fn add_domain_ip_bitmap(
         &mut self,

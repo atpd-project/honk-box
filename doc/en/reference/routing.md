@@ -308,6 +308,14 @@ Populate tables `100` and `200` with the family-specific connected and default r
 
 `"ip_is_private": true` needs no rule set. It covers `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `::1/128`, `fc00::/7` and `fe80::/10`.
 
+On the eBPF gateway, the contents of the rule sets in a rule decide where the rule is evaluated:
+
+- Only destination addresses: in the kernel.
+- Only names (`domain`, `domain_suffix`, `domain_keyword`, `domain_regex` or AdGuard rules): in the kernel, for addresses whose name honk knows from DNS or sniffing, like a `domain` condition.
+- Anything else, including names and addresses together: in userspace. So are `protocol` and logical rules.
+
+A flow that reaches a userspace rule leaves the kernel path, even if the result is `direct`, unless another condition of the rule already excludes it. To keep `direct` traffic in the kernel, put name lists and address lists in separate rules, and place userspace rules late or narrow them with `network`, `port` or `ip_cidr`. Port 53 skips userspace rules; use `port`, `ip_cidr` or name conditions to route DNS.
+
 ## Explicit local rules
 
 honk does not inject interface-address `direct` rules with `"must": true` at startup, SIGHUP/reload, or network events. There is no hidden kernel replacement allowlist: `route.rules` order stays user-authored. honk still observes local interface addresses for topology, ECS, and health events, but never synthesizes routing rules from them. If gateway management should stay native independently of proxy health, add an explicit rule at the intended position in `route.rules`, for example:

@@ -988,6 +988,17 @@ impl EbpfBackend for RealEbpfBackend {
         Ok(self.routing_slot)
     }
 
+    fn domain_ip_bitmap(&self, ip_key: &LpmKey) -> anyhow::Result<Option<DomainRouting>> {
+        let Some(generation) = &self.routing_generation else {
+            return Ok(None);
+        };
+        match generation.domain.get(&ip_key.data, 0) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if Self::map_error_is_missing(&error) => Ok(None),
+            Err(error) => Err(anyhow::anyhow!("active domain map lookup: {error}")),
+        }
+    }
+
     fn add_domain_ip_bitmap(
         &mut self,
         ip_key: &LpmKey,

@@ -335,6 +335,13 @@ pub fn emit_routing_program(
         for (rank, (_, condition)) in rule.runtime_conditions().enumerate() {
             domain_prefix |= matches!(condition.predicate, KernelPredicate::Domain(_));
             let pass = asm.label();
+            if let KernelPredicate::Undecided { l4 } = condition.predicate {
+                // Its trace value stays "skipped": the kernel did not evaluate it.
+                emit_undecided(&mut asm, l4, pass, fail)?;
+                conditional = true;
+                asm.bind(pass);
+                continue;
+            }
             if plan.trace_enabled {
                 let missed = asm.label();
                 emit_condition(&mut asm, condition, pass, missed, &fds)?;
@@ -486,6 +493,12 @@ fn validate_plan(plan: &RoutingPushPlan) -> anyhow::Result<()> {
                     "emitted Clash mode id exceeds the mode field"
                 ),
                 KernelPredicate::UserspaceOnly => {}
+                KernelPredicate::Undecided { l4 } => {
+                    ensure!(
+                        (1..=3).contains(l4),
+                        "invalid undecided protocol mask {l4:#x}"
+                    )
+                }
             }
         }
     }
@@ -534,6 +547,18 @@ fn emit_condition(
     let on_true = if condition.not { fail } else { pass };
     let on_false = if condition.not { pass } else { fail };
     emit_predicate(asm, &condition.predicate, on_true, on_false, fds)
+}
+
+/// Passes when only userspace can tell, whether or not the condition is
+/// negated. Port 53 never passes: the kernel alone decides who owns DNS, and
+/// userspace DNS handling does not consult these rules.
+fn emit_undecided(asm: &mut Assembler, l4: u8, pass: Label, fail: Label) -> anyhow::Result<()> {
+    asm.ldx_w(R0, R6, INPUT_DST_PORT)?;
+    asm.jump(BPF_JEQ, R0, 53, fail)?;
+    if l4 == 0b11 {
+        return asm.ja(pass);
+    }
+    emit_mask_scalar(asm, INPUT_PROTO, i32::from(l4), pass, fail)
 }
 
 fn emit_trace_init(asm: &mut Assembler) -> anyhow::Result<()> {
@@ -685,8 +710,8 @@ fn emit_predicate(
             }
             asm.ja(on_false)?;
         }
-        KernelPredicate::UserspaceOnly => {
-            asm.ja(on_false)?;
+        KernelPredicate::UserspaceOnly | KernelPredicate::Undecided { .. } => {
+            anyhow::bail!("a condition without a kernel value reached code generation");
         }
     }
     Ok(())

@@ -45,8 +45,14 @@ pub enum KernelPredicate {
     ProcessName(Vec<Vec<u8>>),
     /// Active Clash mode ids, compared with `RoutingInput.flags` mode bits.
     ClashMode(Vec<u8>),
-    /// Userspace-only inbound predicate; never matches in kernel datapath.
+    /// Holds a fact no gateway flow has, in userspace either: never true.
     UserspaceOnly,
+    /// Only userspace can evaluate it. A rule whose other conditions match
+    /// hands the flow to userspace. `l4` is the TCP=1/UDP=2 union that can
+    /// satisfy it; for other flows the rule cannot match.
+    Undecided {
+        l4: u8,
+    },
 }
 
 impl KernelPredicate {
@@ -61,7 +67,8 @@ impl KernelPredicate {
             | Self::DestinationIp(_)
             | Self::SourceIp(_)
             | Self::Mac(_)
-            | Self::UserspaceOnly => false,
+            | Self::Undecided { .. } => false,
+            Self::UserspaceOnly => true,
         }
     }
 
@@ -89,6 +96,18 @@ impl KernelAction {
             .get(&action.outbound)
             .copied()
             .ok_or_else(|| anyhow::anyhow!("unknown outbound '{}'", action.outbound))?;
+        // `must` decides who owns DNS; userspace restores it for everything else.
+        if conditions
+            .iter()
+            .any(|condition| matches!(condition.predicate, KernelPredicate::Undecided { .. }))
+        {
+            return Ok(Self {
+                outbound: OutboundIndex::ControlPlaneRouting as u8,
+                must: false,
+                mark: 0,
+                direct_mark_index: None,
+            });
+        }
         let punt = !action.must
             && dial_mode == DialMode::DomainPlusPlus
             && is_generic_port_rule(conditions)
@@ -567,6 +586,24 @@ impl RoutingPushPlan {
                         );
                         KernelPredicate::ClashMode(ids.clone())
                     }
+                    CompiledPredicate::RuleSet {
+                        domain_id: Some(id),
+                        ..
+                    } => KernelPredicate::Domain(*id),
+                    CompiledPredicate::RuleSet { .. } | CompiledPredicate::Logical { .. } => {
+                        KernelPredicate::Undecided { l4: 0b11 }
+                    }
+                    CompiledPredicate::SniffedProtocol(mask) if dial_mode != DialMode::Ip => {
+                        KernelPredicate::Undecided {
+                            l4: match condition.not {
+                                true => 0b11,
+                                false => honk_router::sniffed_protocol_l4(*mask),
+                            },
+                        }
+                    }
+                    CompiledPredicate::DomainIsEch if dial_mode != DialMode::Ip => {
+                        KernelPredicate::Undecided { l4: 0b11 }
+                    }
                     CompiledPredicate::SniffedProtocol(_)
                     | CompiledPredicate::Inbound(_)
                     | CompiledPredicate::InboundType(_)
@@ -580,9 +617,7 @@ impl RoutingPushPlan {
                     | CompiledPredicate::DomainIsEch
                     | CompiledPredicate::InterfaceName(_)
                     | CompiledPredicate::User(_)
-                    | CompiledPredicate::Client(_)
-                    | CompiledPredicate::RuleSet { .. }
-                    | CompiledPredicate::Logical { .. } => KernelPredicate::UserspaceOnly,
+                    | CompiledPredicate::Client(_) => KernelPredicate::UserspaceOnly,
                 };
                 conditions.push(KernelCondition {
                     not: condition.not,
@@ -623,7 +658,7 @@ impl RoutingPushPlan {
         }
 
         let mut hash = Sha256::new();
-        hash.update(b"honk.routing.plan.v2\0");
+        hash.update(b"honk.routing.plan.v3\0");
         hash.update(router.policy_fingerprint());
         hash.update([dial_mode as u8]);
         hash.update([fallback.outbound]);
@@ -1013,5 +1048,93 @@ mod fact_sharing_tests {
         assert_eq!(bits, [(8, 0b101), (16, 0b111)]);
         assert_eq!(plan.facts.source_v4.len(), 1);
         assert_eq!(plan.facts.source_v4[0].1.bitmap[0], 1);
+    }
+}
+
+#[cfg(test)]
+mod undecided_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn compile(rule: serde_json::Value, dial_mode: DialMode) -> KernelRule {
+        let mut rule = rule;
+        rule["outbound"] = json!("direct");
+        rule["mark"] = json!(7);
+        let routing = serde_json::from_value(json!({
+            "rule_set": [
+                { "tag": "names", "type": "inline", "rules": [{ "domain_suffix": ["a.test"] }] },
+                { "tag": "mixed", "type": "inline",
+                  "rules": [{ "domain_suffix": ["a.test"] }, { "ip_cidr": ["192.0.2.0/24"] }] }
+            ],
+            "rules": [rule],
+            "final": "direct"
+        }))
+        .unwrap();
+        let router = Router::from_config(&routing).unwrap();
+        let ids = HashMap::from([("direct".to_string(), 0u8)]);
+        RoutingPushPlan::compile(&router, &ids, dial_mode)
+            .unwrap()
+            .rules
+            .remove(0)
+    }
+
+    #[test]
+    fn rules_only_userspace_can_evaluate_go_to_the_control_plane() {
+        let logical = json!({ "type": "logical", "mode": "or",
+            "rules": [{ "port": 1 }, { "port": 2 }] });
+        for (rule, l4) in [
+            (json!({ "rule_set": "mixed" }), 0b11),
+            (json!({ "not": { "rule_set": "mixed" } }), 0b11),
+            (logical, 0b11),
+            (json!({ "protocol": "quic" }), 0b10),
+            (json!({ "protocol": ["tls", "ssh"] }), 0b01),
+            (json!({ "protocol": ["tls", "quic"] }), 0b11),
+            (json!({ "protocol": "bittorrent" }), 0b11),
+            (json!({ "not": { "protocol": "quic" } }), 0b11),
+        ] {
+            let compiled = compile(rule.clone(), DialMode::Domain);
+            assert_eq!(
+                compiled.conditions[0].predicate,
+                KernelPredicate::Undecided { l4 },
+                "{rule}"
+            );
+            assert_eq!(
+                compiled.action,
+                KernelAction {
+                    outbound: OutboundIndex::ControlPlaneRouting as u8,
+                    must: false,
+                    mark: 0,
+                    direct_mark_index: None,
+                },
+                "{rule}"
+            );
+        }
+    }
+
+    #[test]
+    fn decidable_rules_keep_their_action() {
+        for (rule, mode, predicate) in [
+            (
+                json!({ "rule_set": "names" }),
+                DialMode::Domain,
+                KernelPredicate::Domain(0),
+            ),
+            // Nothing is sniffed in this mode.
+            (
+                json!({ "protocol": "quic" }),
+                DialMode::Ip,
+                KernelPredicate::UserspaceOnly,
+            ),
+            (
+                json!({ "auth_user": "alice" }),
+                DialMode::Domain,
+                KernelPredicate::UserspaceOnly,
+            ),
+        ] {
+            let compiled = compile(rule.clone(), mode);
+            assert_eq!(compiled.conditions[0].predicate, predicate, "{rule}");
+            assert_eq!(compiled.action.outbound, 0, "{rule}");
+            assert_eq!(compiled.action.mark, 7, "{rule}");
+        }
     }
 }

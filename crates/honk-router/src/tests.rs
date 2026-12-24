@@ -2068,7 +2068,9 @@ fn sniffed_tcp_protocols_match_protocol_rules() {
 #[test]
 fn without_sniff_rules_every_flow_is_sniffed_for_everything() {
     let router = sniff_router(serde_json::json!([{ "port": 443, "outbound": "a" }]));
-    let plan = router.sniff_plan(&unsniffed("192.0.2.1", 443)).unwrap();
+    let plan = router
+        .sniff_plan(&unsniffed("192.0.2.1", 443), None)
+        .unwrap();
     assert_eq!(plan, SniffPlan::ALL);
     assert!(plan.wants_all() && plan.wants("tls") && !plan.wants("smtp"));
 }
@@ -2081,9 +2083,11 @@ fn a_flow_routed_above_the_sniff_rule_is_never_sniffed() {
         { "action": "sniff", "sniffer": ["tls", "http"], "timeout": "50ms" },
         { "domain": "a.example", "outbound": "late" }
     ]));
-    assert_eq!(router.sniff_plan(&unsniffed("10.1.1.1", 443)), None);
+    assert_eq!(router.sniff_plan(&unsniffed("10.1.1.1", 443), None), None);
 
-    let plan = router.sniff_plan(&unsniffed("192.0.2.1", 443)).unwrap();
+    let plan = router
+        .sniff_plan(&unsniffed("192.0.2.1", 443), None)
+        .unwrap();
     assert_eq!(plan.timeout, Some(std::time::Duration::from_millis(50)));
     assert!(plan.wants("tls") && plan.wants("http") && !plan.wants("quic"));
     assert!(plan.by_rule && plan.after_domain_rules && !plan.wants_all());
@@ -2103,14 +2107,18 @@ fn sniff_rule_conditions_decide_which_flows_are_sniffed() {
         { "action": "sniff", "network": "tcp", "sniffer": "http", "timeout": "80ms" },
         { "domain": "a.example", "outbound": "second" }
     ]));
-    let both = router.sniff_plan(&unsniffed("192.0.2.1", 443)).unwrap();
+    let both = router
+        .sniff_plan(&unsniffed("192.0.2.1", 443), None)
+        .unwrap();
     assert_eq!(both.timeout, Some(std::time::Duration::from_millis(80)));
     assert!(both.wants("tls") && both.wants("http"));
-    let one = router.sniff_plan(&unsniffed("192.0.2.1", 80)).unwrap();
+    let one = router
+        .sniff_plan(&unsniffed("192.0.2.1", 80), None)
+        .unwrap();
     assert!(one.wants("http") && !one.wants("tls"));
     let mut udp = unsniffed("192.0.2.1", 80);
     udp.protocol = "udp";
-    assert_eq!(router.sniff_plan(&udp), None);
+    assert_eq!(router.sniff_plan(&udp, None), None);
 
     // A fact is visible from the rule that looked for its protocol.
     let tls = sniffed_flow("192.0.2.1", 443, "tls", "a.example");
@@ -2126,8 +2134,12 @@ fn sniff_rules_follow_rule_priority() {
         { "ip_cidr": "10.0.0.0/8", "outbound": "late", "priority": 9 },
         { "ip_cidr": "10.0.0.0/16", "outbound": "early", "priority": 1 }
     ]));
-    assert_eq!(router.sniff_plan(&unsniffed("10.0.1.1", 443)), None);
-    assert!(router.sniff_plan(&unsniffed("10.9.1.1", 443)).is_some());
+    assert_eq!(router.sniff_plan(&unsniffed("10.0.1.1", 443), None), None);
+    assert!(
+        router
+            .sniff_plan(&unsniffed("10.9.1.1", 443), None)
+            .is_some()
+    );
 }
 
 #[test]
@@ -2153,4 +2165,55 @@ fn process_name_in_a_sniff_rule_needs_process_lookup() {
         { "action": "sniff", "process_name": "curl" }
     ]));
     assert!(router.uses_process_name());
+}
+
+#[test]
+fn a_rule_set_of_names_is_a_domain_fact() {
+    let router = Router::from_config(
+        &serde_json::from_value(serde_json::json!({
+            "rule_set": [
+                { "tag": "names", "type": "inline",
+                  "rules": [{ "domain_suffix": ["a.test"] }, { "domain_keyword": ["ads"] }] },
+                { "tag": "more", "type": "inline", "rules": [{ "domain_regex": ["^b\\."] }] },
+                { "tag": "mixed", "type": "inline",
+                  "rules": [{ "domain_suffix": ["a.test"], "ip_cidr": ["192.0.2.0/24"] }] },
+                { "tag": "ports", "type": "inline",
+                  "rules": [{ "domain_suffix": ["a.test"], "port": [443] }] },
+                { "tag": "inverted", "type": "inline",
+                  "rules": [{ "domain_suffix": ["a.test"], "invert": true }] }
+            ],
+            "rules": [
+                { "rule_set": ["names", "more"], "outbound": "names" },
+                { "rule_set": ["more", "names"], "port": 80, "outbound": "same" },
+                { "rule_set": "mixed", "outbound": "mixed" },
+                { "rule_set": "ports", "outbound": "ports" },
+                { "rule_set": "inverted", "outbound": "inverted" }
+            ],
+            "final": "final"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let ids: Vec<_> = router
+        .compiled_routes()
+        .iter()
+        .map(|route| match &route.conditions[0].predicate {
+            CompiledPredicate::RuleSet { domain_id, .. } => *domain_id,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids[0], Some(0));
+    assert_eq!(ids[2..], [None, None, None]);
+    assert_eq!(router.domain_predicate_count(), 1);
+
+    let address = ConnectionInfo::default();
+    for (domain, hit) in [("x.a.test", true), ("b.test", true), ("c.test", false)] {
+        let facts = router.domain_bitmap(domain).unwrap();
+        let matched = router.route_full_with_domain_bitmap(&address, Some(&facts));
+        assert_eq!(
+            matched.is_some_and(|hit| hit.action.outbound == "names"),
+            hit,
+            "{domain}"
+        );
+    }
 }
