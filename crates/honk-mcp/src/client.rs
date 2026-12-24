@@ -169,5 +169,6 @@ experimental {
         let encoded = encode_path_segment("香港 节点/01");
         assert!(!encoded.contains(' '));
         assert!(!encoded.contains('/'));
+        assert_eq!(encode_path_segment("1&a=b+c"), "1%26a%3Db%2Bc");
     }
 }
