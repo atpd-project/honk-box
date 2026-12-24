@@ -796,4 +796,63 @@ mod udp_sniff_routing_tests {
         assert_eq!(stun_res.domain, None);
         assert_eq!(stun_res.protocol, Some(UdpSniffProtocol::Stun));
     }
+
+    #[tokio::test]
+    async fn a_quic_hello_with_ech_routes_by_domain_is_ech() {
+        use crate::control::udp_endpoint::EndpointReservation;
+
+        let mut config = make_udp_sniff_config(vec![
+            RoutingRule {
+                name: "outer-name".into(),
+                condition: RoutingCondition {
+                    domain: vec!["outer.example".into()],
+                    ..Default::default()
+                },
+                outbound: RoutingOutbound::Simple("outer-out".into()),
+                priority: 0,
+                must: false,
+                mark: 0,
+            },
+            RoutingRule {
+                name: "ech".into(),
+                condition: RoutingCondition {
+                    domain_is_ech: true,
+                    ..Default::default()
+                },
+                outbound: RoutingOutbound::Simple("ech-out".into()),
+                priority: 0,
+                must: false,
+                mark: 0,
+            },
+        ]);
+        config.routing.default_outbound = "block".into();
+        let handle = control_plane_handle_with_router(config).await;
+        let ech = [0xfe, 0x0d, 0x00, 0x04, 0x00, 0x01, 0x02, 0x03];
+        let hello = quic_test_utils::build_client_hello_with(Some("outer.example"), &ech);
+        let packet = quic_test_utils::protect_initial_packet(
+            b"dcid1234",
+            b"",
+            1,
+            0,
+            1,
+            &quic_test_utils::wrap_crypto_frame(0, &hello),
+        );
+        let permit = Arc::new(tokio::sync::Semaphore::new(1))
+            .try_acquire_owned()
+            .unwrap();
+        let EndpointReservation::Initializing(lease) = handle.udp_pool.reserve_or_enqueue(
+            "10.0.0.9:12345".parse().unwrap(),
+            "192.0.2.1:443".parse().unwrap(),
+            &packet,
+            permit,
+            &handle.stats,
+        ) else {
+            panic!("fresh lease");
+        };
+        // The group has no members, so the flow ends once it is charged to it.
+        handle.serve_udp_connection(lease).await.unwrap();
+        let stats = handle.stats.snapshot();
+        assert_eq!(stats.get("ech-out").map(|out| out.total_conns), Some(1));
+        assert!(!stats.contains_key("outer-out"));
+    }
 }

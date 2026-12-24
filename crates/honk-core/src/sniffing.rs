@@ -302,9 +302,9 @@ fn is_http_request_prefix(data: &[u8]) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct TlsHelloSniff {
-    domain: Option<String>,
-    has_ech: bool,
+pub(crate) struct TlsHelloSniff {
+    pub(crate) domain: Option<String>,
+    pub(crate) has_ech: bool,
 }
 
 /// Parse TLS ClientHello and return protocol detection, optional SNI, and ECH flag.
@@ -397,19 +397,11 @@ fn parse_tls_sni(data: &[u8]) -> Option<String> {
 }
 
 /// Parse a TLS ClientHello handshake message body (the bytes after the
-/// 4-byte handshake type + length header) and extract the SNI hostname.
+/// 4-byte handshake type + length header) and extract SNI and ECH presence.
 ///
 /// Shared with the QUIC sniffer: QUIC carries TLS handshake messages
 /// directly in CRYPTO frames without a TLS record header (RFC 9001 §4.1.3).
-///
-/// Returns `Some(hostname)` if SNI was found and the ClientHello does not carry
-/// the ECH extension (`0xfe0d`), `None` otherwise.
-pub(crate) fn parse_client_hello_body(data: &[u8]) -> Option<String> {
-    let hello = parse_client_hello_details(data)?;
-    if hello.has_ech { None } else { hello.domain }
-}
-
-fn parse_client_hello_details(data: &[u8]) -> Option<TlsHelloSniff> {
+pub(crate) fn parse_client_hello_details(data: &[u8]) -> Option<TlsHelloSniff> {
     let mut pos = 0;
     let handshake_end = data.len();
 

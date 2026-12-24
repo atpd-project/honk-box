@@ -267,6 +267,7 @@ impl ControlPlaneHandle {
         };
         let UdpSniffResult {
             domain: quic_domain,
+            has_ech: quic_has_ech,
             protocol: sniffed_protocol,
             follower_rx,
             followers: sniffed_followers,
@@ -307,6 +308,7 @@ impl ControlPlaneHandle {
             }
         } else {
             conn_info.domain = quic_domain.clone();
+            conn_info.domain_is_ech = quic_has_ech;
             conn_info.sniffed_protocol =
                 sniffed_protocol.map(crate::control::packet_sniffer::UdpSniffProtocol::as_str);
             conn_info.sniffed_by_rule = sniff_plan.is_some_and(|plan| plan.by_rule);
@@ -1015,12 +1017,21 @@ impl ControlPlaneHandle {
         match outcome {
             QuicSniffOutcome::Domain(domain) => UdpSniffResult {
                 domain: Some(domain),
+                has_ech: false,
+                protocol: Some(UdpSniffProtocol::Quic),
+                follower_rx,
+                followers,
+            },
+            QuicSniffOutcome::CompleteEch => UdpSniffResult {
+                domain: None,
+                has_ech: true,
                 protocol: Some(UdpSniffProtocol::Quic),
                 follower_rx,
                 followers,
             },
             QuicSniffOutcome::CompleteNoDomain => UdpSniffResult {
                 domain: None,
+                has_ech: false,
                 protocol: Some(UdpSniffProtocol::Quic),
                 follower_rx,
                 followers,
@@ -1040,6 +1051,7 @@ impl ControlPlaneHandle {
                 };
                 UdpSniffResult {
                     domain: cached,
+                    has_ech: false,
                     protocol,
                     follower_rx,
                     followers,
@@ -1056,6 +1068,7 @@ impl ControlPlaneHandle {
                 };
                 UdpSniffResult {
                     domain: cached,
+                    has_ech: false,
                     protocol,
                     follower_rx,
                     followers,
@@ -1109,6 +1122,7 @@ const MAX_UDP_SNIFF_TIMEOUT: Duration = Duration::from_secs(1);
 #[derive(Default)]
 pub(super) struct UdpSniffResult {
     pub(super) domain: Option<String>,
+    pub(super) has_ech: bool,
     pub(super) protocol: Option<crate::control::packet_sniffer::UdpSniffProtocol>,
     pub(super) follower_rx:
         Option<tokio::sync::mpsc::Receiver<crate::control::udp_endpoint::QueuedDatagram>>,
