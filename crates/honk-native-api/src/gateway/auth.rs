@@ -300,6 +300,8 @@ fn seconds_until(deadline: Instant, now: Instant) -> u32 {
 pub(crate) struct Auth {
     pub(crate) store: CredentialStore,
     pub(crate) sessions: Sessions,
+    /// Printed in the log while no administrator exists; proves that a remote peer can read it.
+    setup_token: String,
     rate: AuthRate,
     work: Mutex<Work>,
 }
@@ -314,12 +316,27 @@ struct Work {
 
 impl Auth {
     pub(crate) fn open(db: Arc<StateDb>) -> Result<Self, StoreError> {
+        let mut token = [0u8; 16];
+        rand::rng().fill_bytes(&mut token);
         Ok(Self {
             store: CredentialStore::open(db)?,
             sessions: Sessions::default(),
+            setup_token: BASE64.encode(token),
             rate: AuthRate::default(),
             work: Mutex::new(Work::default()),
         })
+    }
+
+    /// The token a remote first setup must present, while no administrator exists.
+    pub(crate) fn pending_setup_token(&self) -> Option<&str> {
+        self.store
+            .setup_required()
+            .then_some(self.setup_token.as_str())
+    }
+
+    fn may_claim(&self, peer: Peer, given: Option<&[u8]>) -> bool {
+        peer.0.is_loopback()
+            || given.is_some_and(|given| bool::from(given.ct_eq(self.setup_token.as_bytes())))
     }
 
     async fn run(

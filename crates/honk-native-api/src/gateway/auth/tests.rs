@@ -586,3 +586,48 @@ async fn an_unconfirmed_setup_write_is_not_retryable() {
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(response.headers().get("retry-after").is_none());
 }
+
+#[tokio::test]
+async fn setup_from_another_device_needs_the_token_from_the_log() {
+    use crate::gateway::router;
+    use axum::body::Body;
+    use tower::ServiceExt as _;
+
+    let data = temp_data_dir();
+    let db = Arc::new(StateDb::open(data.path()).unwrap());
+    let auth = Arc::new(Auth::open(db).unwrap());
+    let token = auth.pending_setup_token().unwrap().to_owned();
+    let mut state = crate::gateway::tests::state().await;
+    Arc::get_mut(&mut state).unwrap().auth = Some(Arc::clone(&auth));
+    let app = router(state).layer(axum::Extension(Peer("192.168.1.20".parse().unwrap())));
+    let wrong = "A".repeat(token.len());
+    for (given, status) in [
+        (None, StatusCode::FORBIDDEN),
+        (Some(wrong.as_str()), StatusCode::FORBIDDEN),
+        (Some(token.as_str()), StatusCode::CREATED),
+        // The account exists now, so the token opens nothing more.
+        (Some(token.as_str()), StatusCode::CONFLICT),
+    ] {
+        let mut request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/v1/auth/setup")
+            .header("host", "127.0.0.1:9080")
+            .header("content-type", "application/json");
+        if let Some(given) = given {
+            request = request.header("x-honk-setup-token", given);
+        }
+        let response = app
+            .clone()
+            .oneshot(
+                request
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"correct horse battery"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{given:?}");
+    }
+    assert_eq!(auth.pending_setup_token(), None);
+}
