@@ -152,7 +152,8 @@ A rule is one object in `route.rules[]`: matcher fields, an `outbound` target, a
 - When traffic lacks domain, process-name, MAC or DSCP metadata, the field does not hit and its negated form matches. An unsniffed domain therefore satisfies a negated domain condition, and traffic without a process name satisfies a negated `process_name`.
 - Unknown matcher fields and unsupported conditions reject the configuration with a located diagnostic; honk never drops an unsupported condition from a rule. (The exact JSON spelling of the unverified fields named at the top of this page is still to be confirmed against the schema.)
 - A rule with no matcher fields never matches, so use `route.final` for a catch-all.
-- honk drops invalid addresses in `ip` and `source_ip_cidr`, invalid MAC or DSCP values, and unsupported `network` or `ip_version` values without an error. A field left with no valid value matches nothing, so its negated form matches all traffic the rule's other conditions allow.
+- An invalid address in `ip_cidr` or `source_ip_cidr`, an invalid MAC or DSCP value, and an unsupported `network` or `ip_version` value reject the configuration. So does `invert` on a rule or logical child without conditions.
+- A rule set in `source` format is rejected if a rule contains a field honk does not support. honk does not observe Wi-Fi or network state, so a rule with `wifi_ssid`, `wifi_bssid`, `network_type`, `network_is_expensive` or `network_is_constrained` never hits, and its inverted form always does.
 - A malformed port fails with `Invalid port`. The kernel routing policy compiler rejects a reversed range such as `\"443-80\"`.
 
 ```json

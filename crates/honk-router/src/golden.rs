@@ -1,6 +1,6 @@
 pub mod parsed;
 
-use super::{ConnectionInfo, Router};
+use super::{CompiledPredicate, ConnectionInfo, Router};
 use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
 use honk_ebpf_common::RoutingDecision;
 use serde_json::{Value, json};
@@ -26,6 +26,20 @@ pub fn connection() -> ConnectionInfo {
         dscp: Some(0),
         clash_mode: 0,
         ..Default::default()
+    }
+}
+
+/// Empties every IP version and DSCP condition, so that it matches nothing. The loader
+/// refuses such rules; the kernel compiler still has to fold them.
+pub fn empty_scalar_predicates(router: &mut Router) {
+    for route in std::sync::Arc::make_mut(&mut router.routes) {
+        for condition in &mut route.conditions {
+            match &mut condition.predicate {
+                CompiledPredicate::IpVersion(mask) => *mask = 0,
+                CompiledPredicate::Dscp(values) => values.clear(),
+                _ => {}
+            }
+        }
     }
 }
 

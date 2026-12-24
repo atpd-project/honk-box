@@ -12,7 +12,8 @@ use honk_router::{Router, golden};
 
 fn compile(source: &str) -> (Router, RoutingPushPlan) {
     let config = honk_config::Config::from_json_str(source).unwrap();
-    let router = Router::from_config(&config.routing).unwrap();
+    let mut router = Router::from_config(&config.routing).unwrap();
+    golden::empty_scalar_predicates(&mut router);
     let mut plan = RoutingPushPlan::compile(&router, &outbound_ids(), DialMode::Domain).unwrap();
     plan.enable_trace(true);
     (router, plan)
@@ -146,10 +147,10 @@ fn folded_and_unreachable_conditions_have_no_invented_runtime_outcomes() {
         r#"{
             "route": {
                 "rules": [
-                    { "name": "r1", "ip_version": ["9"], "outbound": "block" },
-                    { "name": "r2", "not": { "ip_version": ["9"] }, "port": ["8443"], "outbound": "proxy", "must": true },
+                    { "name": "r1", "ip_version": ["6"], "outbound": "block" },
+                    { "name": "r2", "not": { "ip_version": ["6"] }, "port": ["8443"], "outbound": "proxy", "must": true },
                     { "name": "r3", "port": ["443"], "outbound": "block" },
-                    { "name": "r4", "not": { "dscp": ["invalid"] }, "outbound": "direct", "must": true },
+                    { "name": "r4", "not": { "dscp": ["1"] }, "outbound": "direct", "must": true },
                     { "name": "r5", "port": ["80"], "outbound": "block" }
                 ],
                 "final": "block"

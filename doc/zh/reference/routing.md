@@ -152,7 +152,8 @@ eBPF 数据路径和用户态判断的是同一个模式：通过 Clash API 切�
 - 流量缺少域名、进程名、MAC 或 DSCP 元数据时，对应字段算作未命中，取反形式反而会命中：尚未嗅探出域名的流量满足取反的域名 条件，没有进程名的流量满足取反的 `process_name`。
 - 未知的 matcher 字段和不支持的条件均使配置校验失败，并产生带位置的诊断；合取中不支持的条件不会被单独丢弃。（本文开头所列未核实字段的确切 JSON 拼写仍待对照 schema 确认。）
 - 没有 matcher 字段的规则永不匹配；兜底请用 `route.final`。
-- `ip` 和 `source_ip_cidr` 中的无效地址、无效的 MAC 或 DSCP 值，以及不支持的 `network` 或 `ip_version` 值，都会被直接丢弃，不报错。没有剩下有效值的字段不匹配任何流量，其取反形式则匹配满足规则其余条件的全部流量。
+- `ip_cidr` 或 `source_ip_cidr` 中的无效地址、无效的 MAC 或 DSCP 值，以及不支持的 `network` 或 `ip_version` 值，都会使配置被拒绝。规则或逻辑子规则没有任何条件却设置了 `invert` 时，同样会被拒绝。
+- `source` 格式的规则集中，如果规则含有 honk 不支持的字段，整个规则集会被拒绝。honk 不观测 Wi-Fi 或网络状态，所以带有 `wifi_ssid`、`wifi_bssid`、`network_type`、`network_is_expensive` 或 `network_is_constrained` 的规则从不命中，其取反形式总是命中。
 - 格式错误的端口以 `Invalid port` 失败。内核路由策略编译器会拒绝 `\"443-80\"` 这样的反向区间。
 
 ```json

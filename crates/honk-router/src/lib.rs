@@ -290,6 +290,12 @@ impl Router {
                 0,
             )?;
 
+            anyhow::ensure!(
+                !conditions.is_empty() || !rule.condition.invert,
+                "route rule {} has \"invert\" but no conditions; use route.final for a catch-all",
+                source_index + 1
+            );
+
             let outbound = rule.outbound.as_str().to_owned();
             let (rule_type, rule_payload) = rule
                 .condition
@@ -891,6 +897,10 @@ fn compile_condition_into(
                 shared,
                 depth + 1,
             )?;
+            anyhow::ensure!(
+                !child_conditions.is_empty() || !child.invert,
+                "logical route rule has an \"invert\" entry without conditions"
+            );
             children.push(CompiledLogicalChild {
                 conditions: child_conditions,
                 invert: child.invert,
@@ -1158,20 +1168,14 @@ fn append_conditions(
         });
     }
     if !ips.is_empty() {
-        let nets: Vec<_> = ips
-            .iter()
-            .filter_map(|value| parse_ip_net_str(value))
-            .collect();
+        let nets = parse_values("ip_cidr", ips, parse_ip_net_str)?;
         conditions.push(CompiledCondition {
             not,
             predicate: CompiledPredicate::DestinationIp(shared.ip(nets)),
         });
     }
     if !source_ips.is_empty() {
-        let nets = source_ips
-            .iter()
-            .filter_map(|value| parse_ip_net_str(value))
-            .collect();
+        let nets = parse_values("source_ip_cidr", source_ips, parse_ip_net_str)?;
         conditions.push(CompiledCondition {
             not,
             predicate: CompiledPredicate::SourceIp(shared.ip(nets)),
@@ -1218,17 +1222,12 @@ fn append_conditions(
     if !macs.is_empty() {
         conditions.push(CompiledCondition {
             not,
-            predicate: CompiledPredicate::Mac(
-                macs.iter()
-                    .filter_map(|mac| normalize_mac_bytes(mac))
-                    .collect(),
-            ),
+            predicate: CompiledPredicate::Mac(parse_values("mac", macs, normalize_mac_bytes)?),
         });
     }
     if !ip_versions.is_empty() {
-        let mask = ip_versions
-            .iter()
-            .filter_map(|value| parse_ip_version(value))
+        let mask = parse_values("ip_version", ip_versions, parse_ip_version)?
+            .into_iter()
             .fold(0, |mask, version| mask | if version == 4 { 1 } else { 2 });
         conditions.push(CompiledCondition {
             not,
@@ -1238,19 +1237,7 @@ fn append_conditions(
     if !dscps.is_empty() {
         conditions.push(CompiledCondition {
             not,
-            predicate: CompiledPredicate::Dscp(
-                dscps
-                    .iter()
-                    .filter_map(|value| {
-                        let value = value.trim();
-                        value
-                            .strip_prefix("0x")
-                            .or_else(|| value.strip_prefix("0X"))
-                            .map_or_else(|| value.parse(), |hex| u8::from_str_radix(hex, 16))
-                            .ok()
-                    })
-                    .collect(),
-            ),
+            predicate: CompiledPredicate::Dscp(parse_values("dscp", dscps, parse_dscp)?),
         });
     }
     Ok(())
@@ -1309,7 +1296,7 @@ fn normalize_mac(s: &str) -> Option<String> {
         .chars()
         .filter(|&c| c != ':' && c != '-' && c != '.')
         .collect();
-    if stripped.len() != 12 {
+    if stripped.len() != 12 || !stripped.is_ascii() {
         return None;
     }
     let bytes: Vec<u8> = (0..12)
@@ -1332,6 +1319,29 @@ fn normalize_mac_bytes(s: &str) -> Option<[u8; 6]> {
         bytes[index] = u8::from_str_radix(value, 16).ok()?;
     }
     Some(bytes)
+}
+
+/// A skipped value would widen an inverted rule to all traffic, so any bad value is an error.
+fn parse_values<T>(
+    field: &str,
+    values: &[String],
+    parse: impl Fn(&str) -> Option<T>,
+) -> anyhow::Result<Vec<T>> {
+    values
+        .iter()
+        .map(|value| {
+            parse(value).ok_or_else(|| anyhow::anyhow!("invalid route rule {field} '{value}'"))
+        })
+        .collect()
+}
+
+fn parse_dscp(s: &str) -> Option<u8> {
+    let value = s.trim();
+    value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+        .map_or_else(|| value.parse(), |hex| u8::from_str_radix(hex, 16))
+        .ok()
 }
 
 fn parse_ip_version(s: &str) -> Option<u8> {

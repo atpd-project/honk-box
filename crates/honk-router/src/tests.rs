@@ -118,6 +118,63 @@ fn invalid_inline_regex_names_the_pattern() {
 }
 
 #[test]
+fn invalid_values_are_rejected_instead_of_widening_an_inverted_rule() {
+    let build = |condition: serde_json::Value| {
+        let mut rule = condition;
+        rule["outbound"] = "block".into();
+        let routing: honk_config::routing::RoutingConfig =
+            serde_json::from_value(serde_json::json!({ "rules": [rule], "final": "direct" }))
+                .unwrap();
+        Router::from_config(&routing)
+    };
+    for (field, bad) in [
+        ("ip_cidr", "10.0.0.0/33"),
+        ("source_ip_cidr", "10.0.0"),
+        ("mac", "02:00:00:00:00"),
+        ("mac", "aaaaaaaaa\u{20ac}"),
+        ("ip_version", "5"),
+        ("dscp", "300"),
+    ] {
+        for invert in [false, true] {
+            let error = build(serde_json::json!({ field: [bad], "invert": invert }))
+                .expect_err(field)
+                .to_string();
+            assert!(error.contains(bad), "{error}");
+        }
+    }
+    let router = build(serde_json::json!({ "ip_cidr": ["10.0.0.0/8"], "invert": true })).unwrap();
+    let to = |ip: &str| ConnectionInfo {
+        dst_ip: ip.parse().unwrap(),
+        ..make_conn(None, None)
+    };
+    assert_eq!(router.route(&to("10.1.1.1")), "direct");
+    assert_eq!(router.route(&to("192.0.2.1")), "block");
+}
+
+#[test]
+fn invert_without_conditions_is_rejected() {
+    let rule = |condition| RoutingRule {
+        name: "empty".into(),
+        condition,
+        outbound: RoutingOutbound::Simple("block".into()),
+        priority: 0,
+        must: false,
+        mark: 0,
+    };
+    let empty = RoutingCondition {
+        invert: true,
+        ..Default::default()
+    };
+    let logical = RoutingCondition {
+        logical_mode: Some(honk_config::routing::LogicalMode::Or),
+        logical_rules: vec![empty.clone()],
+        ..Default::default()
+    };
+    assert!(Router::new(&[rule(empty)], "direct").is_err());
+    assert!(Router::new(&[rule(logical)], "direct").is_err());
+}
+
+#[test]
 fn test_domain_suffix_route() {
     let rules = vec![RoutingRule {
         name: "google-proxy".into(),

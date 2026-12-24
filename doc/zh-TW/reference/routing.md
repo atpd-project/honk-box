@@ -152,7 +152,8 @@ eBPF 資料路徑和使用者空間判斷的是同一個模式：透過 Clash AP
 - 流量缺少網域、行程名、MAC 或 DSCP 中繼資料時，對應欄位算作未命中，取反形式反而會命中：尚未嗅探出網域的流量滿足取反的網域 條件，沒有行程名的流量滿足取反的 `process_name`。
 - 未知的 matcher 欄位和不支援的條件均使設定驗證失敗，並產生帶位置的診斷；合取中不支援的條件不會被單獨丟棄。（本文開頭所列未核實欄位的確切 JSON 拼寫仍待對照 schema 確認。）
 - 沒有 matcher 欄位的規則永不匹配；保底請用 `route.final`。
-- `ip` 和 `source_ip_cidr` 中的無效位址、無效的 MAC 或 DSCP 值，以及不支援的 `network` 或 `ip_version` 值，都會被直接丟棄，不報錯。沒有剩下有效值的欄位不匹配任何流量，其取反形式則匹配滿足規則其餘條件的全部流量。
+- `ip_cidr` 或 `source_ip_cidr` 中的無效位址、無效的 MAC 或 DSCP 值，以及不支援的 `network` 或 `ip_version` 值，都會使設定被拒絕。規則或邏輯子規則沒有任何條件卻設定了 `invert` 時，同樣會被拒絕。
+- `source` 格式的規則集中，如果規則含有 honk 不支援的欄位，整個規則集會被拒絕。honk 不觀測 Wi-Fi 或網路狀態，所以帶有 `wifi_ssid`、`wifi_bssid`、`network_type`、`network_is_expensive` 或 `network_is_constrained` 的規則從不命中，其取反形式一律命中。
 - 格式錯誤的埠以 `Invalid port` 失敗。核心路由策略編譯器會拒絕 `\"443-80\"` 這樣的反向區間。
 
 ```json

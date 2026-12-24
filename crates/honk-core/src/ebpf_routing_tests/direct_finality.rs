@@ -11,7 +11,7 @@ fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
     let independent = r#"{
         "route": {
             "rules": [
-                { "name": "r1", "domain": ["folded.test"], "ip_version": ["9"], "outbound": "block" },
+                { "name": "r1", "domain": ["folded.test"], "ip_version": ["6"], "outbound": "block" },
                 { "name": "r2", "ip_cidr": ["203.0.113.0/24"], "outbound": "block" },
                 { "name": "r3", "ip_cidr": ["192.0.2.0/24"], "outbound": "direct", "mark": 641 },
                 { "name": "r4", "domain": ["late.test"], "outbound": "proxy" }
@@ -70,7 +70,7 @@ fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
             r#"{
                 "route": {
                     "rules": [
-                        { "name": "r1", "domain": ["late.test"], "ip_version": ["9"], "outbound": "block" }
+                        { "name": "r1", "domain": ["late.test"], "ip_version": ["6"], "outbound": "block" }
                     ],
                     "final": "direct",
                     "default_mark": 655
@@ -93,7 +93,8 @@ fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
     for (mode, trace) in [(DialMode::Domain, false), (DialMode::DomainPlusPlus, true)] {
         for (source, rule_mode, known_empty, port, expected) in cases {
             let config = honk_config::Config::from_json_str(source).unwrap();
-            let router = Router::from_config(&config.routing).unwrap();
+            let mut router = Router::from_config(&config.routing).unwrap();
+            golden::empty_scalar_predicates(&mut router);
             let mut plan = RoutingPushPlan::compile(&router, &outbound_ids(), mode).unwrap();
             plan.enable_trace(trace);
             backend.publish_routing_plan(&plan, &[]).unwrap();

@@ -659,10 +659,10 @@ fn empty_scalar_predicates_preserve_rule_reachability() {
         r#"{
             "route": {
                 "rules": [
-                    { "name": "r1", "ip_version": ["9"], "outbound": "block" },
-                    { "name": "r2", "not": { "ip_version": ["9"] }, "port": ["8443"], "outbound": "proxy", "must": true },
+                    { "name": "r1", "ip_version": ["6"], "outbound": "block" },
+                    { "name": "r2", "not": { "ip_version": ["6"] }, "port": ["8443"], "outbound": "proxy", "must": true },
                     { "name": "r3", "port": ["443"], "outbound": "block" },
-                    { "name": "r4", "not": { "dscp": ["invalid"] }, "outbound": "direct", "must": true },
+                    { "name": "r4", "not": { "dscp": ["1"] }, "outbound": "direct", "must": true },
                     { "name": "r5", "port": ["80"], "outbound": "block" }
                 ],
                 "final": "block"
@@ -670,7 +670,8 @@ fn empty_scalar_predicates_preserve_rule_reachability() {
         }"#,
     )
     .unwrap();
-    let router = Router::new(&config.routing.rules, "block").unwrap();
+    let mut router = Router::new(&config.routing.rules, "block").unwrap();
+    golden::empty_scalar_predicates(&mut router);
     let ids = HashMap::from([
         ("direct".into(), 0),
         ("block".into(), 1),

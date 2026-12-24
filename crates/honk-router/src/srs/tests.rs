@@ -382,3 +382,33 @@ fn decodes_official_sing_box_compiled_srs_fixtures_and_match_source() {
         "direct"
     );
 }
+
+#[test]
+fn source_rules_never_widen_on_conditions_honk_cannot_evaluate() {
+    let parse = |rule: serde_json::Value| {
+        SrsRuleSet::from_source_json(
+            &serde_json::json!({ "version": 3, "rules": [rule] }).to_string(),
+        )
+    };
+    let input = SrsMatchInput {
+        domain: Some("example.com"),
+        ..Default::default()
+    };
+    for (field, value) in [
+        ("wifi_ssid", serde_json::json!(["home"])),
+        ("network_type", serde_json::json!(["cellular"])),
+        ("network_is_expensive", serde_json::json!(true)),
+    ] {
+        let set = parse(serde_json::json!({ "domain": ["example.com"], field: value })).unwrap();
+        assert!(!set.matches(&input), "{field}");
+        let binary = SrsRuleSet::from_bytes(&set.to_bytes().unwrap()).unwrap();
+        assert!(!binary.matches(&input), "{field}");
+    }
+    for bad in [
+        serde_json::json!({ "domain": ["example.com"], "client": ["chrome"] }),
+        serde_json::json!({ "domain": ["example.com"], "invert": "yes" }),
+        serde_json::json!({ "type": "logical", "mode": "or", "rules": [], "domain": ["a"] }),
+    ] {
+        assert!(parse(bad.clone()).is_err(), "{bad}");
+    }
+}
