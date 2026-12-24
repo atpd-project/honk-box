@@ -78,7 +78,9 @@ Point an HTTP-capable MCP client at `http://<host>:9080/mcp` with header `Author
 
 The MCP `secret` opens only the MCP path; the rest of the Native API refuses it. The Native API credential (its `secret`, or a password-login session) opens the MCP path too. Without an MCP `secret`, only that credential does. Without either, the endpoint follows the anonymous settings of [`native_api`](./experimental.md#native_api).
 
-Set `listen` (for example `"127.0.0.1:9081"`) to serve MCP on its own address, with the same credentials. The `deny_public` and `allow_tailscale` settings of the MCP service apply only to that address; on the shared listener those of `native_api` apply. On Windows and in the userspace engine, `listen` is used only when `native_api` is disabled, and that listener then serves nothing but MCP.
+Set `listen` (for example `"127.0.0.1:9081"`) to serve MCP on its own address, with the same credentials. The `deny_public` and `allow_tailscale` settings of the MCP service apply only to that address; on the shared listener those of `native_api` apply. That address serves nothing but MCP. On Windows and in the userspace engine it admits callers without any credential only on a loopback address.
+
+MCP results show a pending Tailscale login URL as `<redacted>`. Anonymous callers cannot use `query_dns`, or `run_diagnostics` with `probe_domain`, because those send DNS queries. A tool result larger than 16 MiB is an error; narrow it with `limit`, `filter` or `detail`.
 
 ## Tool Overview (43 Shared Tools + 1 Stdio-Only)
 
