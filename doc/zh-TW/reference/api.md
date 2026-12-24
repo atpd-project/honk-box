@@ -823,7 +823,7 @@ JSON 轉義會讓修訂比原始檔本身更大。單一修訂的 JSON 超過 16
 | `advertise_routes` | string 陣列 | 透過 `Hostinfo.RoutableIPs` 通告給對端的子網路 CIDR 清單。 |
 | `advertise_tags` | string 陣列 | 透過 `Hostinfo.RequestTags` 請求的 ACL 標籤（`tag:...`）清單。 |
 | `ready` | bool | 當 `SelfNode` 與初始 `MapSnapshot` 對端已安裝就緒時為 `true`。 |
-| `auth_url` | string 或 null | 驗證尚未完成時的待互動登入 URL。 |
+| `auth_url` | string 或 null | 驗證尚未完成時的待互動登入 URL。匿名呼叫者在此得到 `<redacted>`，且 `observed_endpoints` 與 `peers` 為空。 |
 | `self_ips` | string 陣列 | 分配給本節點的尾網 IPv4/IPv6 位址。 |
 | `observed_endpoints` | string 陣列 | STUN 觀測並上報至控制面的公網 `IP:port` 端點清單。 |
 | `peers` | object 陣列 | 已知對端清單（含 `id`、`name`、`online`、`addresses`、`allowed_ips`、`route`、`direct_rtt_ms`）。 |

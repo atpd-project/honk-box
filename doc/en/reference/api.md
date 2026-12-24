@@ -879,7 +879,7 @@ In file mode, import and the revision routes return `404 capability_not_supporte
 | `advertise_routes` | array of strings | Configured subnet CIDRs advertised via `Hostinfo.RoutableIPs`. |
 | `advertise_tags` | array of strings | Configured ACL tags (`tag:...`) requested via `Hostinfo.RequestTags`. |
 | `ready` | bool | `true` once `SelfNode` and initial `MapSnapshot` peers are installed. |
-| `auth_url` | string or null | Pending interactive login URL while authentication is incomplete. |
+| `auth_url` | string or null | Pending interactive login URL while authentication is incomplete. Anonymous callers get `<redacted>` here, and empty `observed_endpoints` and `peers`. |
 | `self_ips` | array of strings | Assigned tailnet IPv4/IPv6 addresses. |
 | `observed_endpoints` | array of strings | STUN-observed public IP:port endpoints published to control. |
 | `peers` | array of objects | Known peers (`id`, `name`, `online`, `addresses`, `allowed_ips`, `route`, `direct_rtt_ms`). |

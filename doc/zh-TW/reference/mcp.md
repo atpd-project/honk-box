@@ -78,7 +78,9 @@
 
 MCP 的 `secret` 只能存取 MCP 路徑，Native API 的其餘部分會拒絕它。Native API 的憑證（其 `secret` 或密碼登入工作階段）也能存取 MCP 路徑。未設定 MCP `secret` 時，只接受該憑證。兩者都未設定時，端點遵循 [`native_api`](./experimental.md#native_api) 的匿名存取設定。
 
-設定 `listen`（例如 `"127.0.0.1:9081"`）可讓 MCP 使用獨立位址，憑證規則相同。MCP 服務的 `deny_public` 與 `allow_tailscale` 只對該位址生效；共用監聽位址時，以 `native_api` 的設定為準。在 Windows 與使用者態引擎中，只有停用 `native_api` 時才使用 `listen`，且該監聽位址只提供 MCP。
+設定 `listen`（例如 `"127.0.0.1:9081"`）可讓 MCP 使用獨立位址，憑證規則相同。MCP 服務的 `deny_public` 與 `allow_tailscale` 只對該位址生效；共用監聽位址時，以 `native_api` 的設定為準。該位址只提供 MCP。在 Windows 與使用者態引擎中，只有當它是 loopback 位址時，才允許不帶任何憑證的存取。
+
+MCP 結果中，待完成的 Tailscale 登入 URL 顯示為 `<redacted>`。匿名呼叫者不能使用 `query_dns`，也不能在 `run_diagnostics` 中使用 `probe_domain`，因為它們會送出 DNS 查詢。超過 16 MiB 的工具結果會回報錯誤；請用 `limit`、`filter` 或 `detail` 縮小範圍。
 
 ## 工具總覽（43 個共享 + 1 個 stdio 獨有）
 
