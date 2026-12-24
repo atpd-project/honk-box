@@ -99,7 +99,7 @@ LAN TCP 与非 DNS UDP 在 bond 上被拦截时，`REDIRECT_TRACK` 记下 master
 | `lan_ingress_l2`, `lan_ingress_l3` | LAN TC ingress | 检查 admission，绕过特殊/控制面及非 DNS 本地流量，执行单源新流限制与包含端口 53 的有序路由策略、DNS 接管判断、连接状态、direct 卸载、代理重定向、TX 计数、分片 verdict 记录，以及可选的歧义 UDP 暂存。 |
 | `wan_ingress_l2`, `wan_ingress_l3` | WAN TC ingress | 刷新反向连接状态；LAN/WAN 共用接口上不挂接。 |
 | `lan_egress_l2`, `lan_egress_l3` | LAN TC egress | 刷新反向连接状态，不从 `dae0` 的 UDP 包创建新条目；抑制本机生成的 ICMPv6 Redirect。LAN/WAN 共用接口上跳过。 |
-| `wan_egress_l2`, `wan_egress_l3` | WAN TC egress | 路由主机发起的 TCP/UDP，使用进程名与控制面旁路数据，检查出站连通性，缓存决策并重定向代理流量；抑制本机生成的 ICMPv6 Redirect（LAN/WAN 共用接口的 LAN-egress hook 被跳过）。在路由之后应用 VPN 服务端门控：当 `DATAPATH_FLAG_VPN_GATE` 和 `DATAPATH_FLAG_VPN_READY` 均置位且目的地址匹配 `VPN_SERVER_IP`/`VPN_SERVER_PORT` 时，新流无标记直连，除非路由决策为 `must` 或 `block`。 |
+| `wan_egress_l2`, `wan_egress_l3` | WAN TC egress | 路由主机发起的 TCP/UDP，使用进程名与控制面旁路数据，检查出站连通性，缓存决策并重定向代理流量；抑制本机生成的 ICMPv6 Redirect（LAN/WAN 共用接口的 LAN-egress hook 被跳过）。在路由之后应用 VPN 服务端门控：当 `DATAPATH_FLAG_VPN_GATE` 和 `DATAPATH_FLAG_VPN_READY` 均置位且目的地址匹配 `VPN_SERVER_IP`/`VPN_SERVER_PORT` 时，新流无标记直连，除非内核的路由决策为 `must` 或 `block`；留给用户态判断的规则不会阻止该门控。 |
 | `dae0_ingress` | 主机 `dae0` 的 TC ingress | 从 `REDIRECT_TRACK` 恢复回复帧信息与 RX 归属，或使用不计数的客户端回退；[续期符合条件的 UDP owner](#udp-生存期续期)。 |
 | `dae0peer_ingress` | `daens` `dae0peer` 的 TC ingress | 在链路 scrub 后恢复 UDP53 provenance 与 SYN incarnation；分配 UDP listener。TCP 保留原生 established/TIME_WAIT 查找。 |
 | `tproxy_sk_lookup` | `daens` 中的 `sk_lookup` | 用 `LISTEN_SOCKET_MAP` 中的透明 listener 覆盖普通 socket 查找。 |
@@ -295,7 +295,7 @@ TCP 健康检查只作用于新 SYN 的发布；已建立的连接和缓存命�
 | 有效模式 | 路由时策略 |
 | --- | --- |
 | `Rule`（也包括没有 Clash 模式覆盖） | 只有 SNI 不可能改变结果时才卸载非 `must` 的 `direct` 结果。满足任意一条即可：不存在域名类重新求值；DNS 学习已经提供该流的域名 bitmap；或者从首条 live 规则到当前 direct 规则，包含当前这条，前缀里没有域名谓词。后置的域名规则不再阻止卸载；前置或当前规则里尚未确定的域名谓词仍按保守处理。 |
-| `Direct` | LAN ingress、WAN TCP 和 WAN UDP 都把每个非 `must`、非 `block` 流当成 `direct` 卸载，不经过代理健康门控。只有规则本身路由到 `direct` 时才保留规则 mark。这里不参考 SNI，和用户态的模式覆盖不同，所以只靠 sniff 域名命中的 `block` 或 `must` 规则不会生效。 |
+| `Direct` | LAN ingress、WAN TCP 和 WAN UDP 都把每个非 `must`、非 `block` 流当成 `direct` 卸载，不经过代理健康门控。留给用户态判断的流（`ControlPlaneRouting`）仍会交给用户态，因为命中的规则可能是 `block` 或 `must`。只有规则本身路由到 `direct` 时才保留规则 mark。这里不参考 SNI，和用户态的模式覆盖不同，所以只靠 sniff 域名命中的 `block` 或 `must` 规则不会生效。 |
 | `Global` | 全局选择正好是 `direct` 时，用同一套全 direct 策略。其他全局选择让非 final 流留在用户态，以便应用选出的出站。 |
 
 `direct(must)` 始终保持 direct，不需要 bit 57 标志。普通非 DNS 的 `block` 与 `block(must)` 保持 final；普通非 `must` DNS `block` 仍交给 DNS 控制器。完整规则求值与模式语义见[路由设计](./routing.md)。

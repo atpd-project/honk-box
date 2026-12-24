@@ -3172,6 +3172,45 @@ async fn normalized_routing_reload_preserves_sniff_only_facts() {
 }
 
 #[tokio::test]
+async fn changed_inline_rule_set_republishes_and_drops_sniff_only_facts() {
+    let cp = test_cp().await;
+    let mut config = changed_routing_config();
+    let set_names = |config: &mut Config, suffix: &str| {
+        config.routing.rule_set = serde_json::from_value(serde_json::json!([
+            { "tag": "names", "type": "inline", "rules": [{ "domain_suffix": [suffix] }] }
+        ]))
+        .unwrap();
+    };
+    set_names(&mut config, "a.example");
+    config.routing.rules[0].condition = honk_config::routing::RoutingCondition {
+        rule_set: vec!["names".into()],
+        ..Default::default()
+    };
+    assert!(
+        cp.apply_runtime_config(config.clone(), Default::default(), &DrainTracker::new())
+            .await
+            .accepted()
+    );
+    let key = honk_ebpf_runtime::ebpf::maps::ip_addr_to_lpm_key("192.0.2.31".parse().unwrap());
+    let bitmap = cp.router.read().await.domain_bitmap("a.example").unwrap();
+    let active_slot = {
+        let mut backend = cp.ebpf.write().await;
+        backend.add_domain_ip_bitmap(&key, &bitmap).unwrap();
+        backend.active_routing_slot().unwrap()
+    };
+
+    set_names(&mut config, "b.example");
+    assert!(
+        cp.apply_runtime_config(config, Default::default(), &DrainTracker::new())
+            .await
+            .accepted()
+    );
+    let backend = cp.ebpf.read().await;
+    assert_ne!(backend.active_routing_slot().unwrap(), active_slot);
+    assert!(backend.projection_map_snapshot().is_empty());
+}
+
+#[tokio::test]
 async fn identical_subscription_merge_skips_runtime_generation() {
     let subscription_id = uuid::Uuid::new_v4();
     let mut node = Node {

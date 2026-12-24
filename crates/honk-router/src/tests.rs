@@ -1549,7 +1549,7 @@ fn inbound_inbound_type_and_auth_user_routing() {
 
 #[test]
 fn unsupported_protocol_matcher_fails_closed() {
-    for proto in ["tls", "http"] {
+    for proto in ["smtp", "gopher"] {
         let rules = vec![RoutingRule {
             name: format!("bad-{proto}"),
             condition: RoutingCondition {
@@ -1562,7 +1562,7 @@ fn unsupported_protocol_matcher_fails_closed() {
             mark: 0,
         }];
         let err = Router::new(&rules, "direct")
-            .expect_err("L7 protocol matcher must not silently compile to mask 0");
+            .expect_err("an unknown protocol must not silently compile to mask 0");
         assert!(
             err.to_string().contains(proto),
             "error should name unsupported protocol {proto:?}: {err}"
@@ -1571,10 +1571,10 @@ fn unsupported_protocol_matcher_fails_closed() {
 
     // Negated unsupported protocol must also fail closed (otherwise !false matches all traffic).
     let negated = vec![RoutingRule {
-        name: "bad-negated-tls".into(),
+        name: "bad-negated-smtp".into(),
         condition: RoutingCondition {
             not: honk_config::routing::RoutingNotCondition {
-                protocol: vec!["tls".into()],
+                protocol: vec!["smtp".into()],
                 ..Default::default()
             },
             ..Default::default()
@@ -2216,4 +2216,97 @@ fn a_rule_set_of_names_is_a_domain_fact() {
             "{domain}"
         );
     }
+}
+
+#[test]
+fn names_in_a_mixed_rule_set_match_from_dns_facts() {
+    let router = Router::from_config(
+        &serde_json::from_value(serde_json::json!({
+            "rule_set": [{ "tag": "mixed", "type": "inline", "rules": [
+                { "domain_suffix": ["a.test"] },
+                { "ip_cidr": ["192.0.2.0/24"] },
+                { "domain_suffix": ["b.test"], "port": [443] },
+                { "domain_suffix": ["c.test"], "invert": true, "port": [1] }
+            ] }],
+            "rules": [
+                { "type": "logical", "mode": "and", "outbound": "logical",
+                  "rules": [{ "rule_set": "mixed" }, { "port": 80 }] },
+                { "rule_set": "mixed", "port": 81, "outbound": "plain" }
+            ],
+            "final": "final"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(router.domain_predicate_count(), 1);
+    let facts = |domain| router.domain_bitmap(domain).unwrap();
+    assert_eq!(facts("x.a.test").bitmap[0], 1);
+    assert_eq!(facts("b.test").bitmap[0], 0, "needs the port too");
+    assert_eq!(
+        facts("other.test").bitmap[0],
+        0,
+        "inverted rules are no fact"
+    );
+    for (port, outbound) in [(80, "logical"), (81, "plain")] {
+        let flow = ConnectionInfo {
+            dst_ip: "198.51.100.1".parse().unwrap(),
+            dst_port: port,
+            ..Default::default()
+        };
+        let route = |domain| {
+            router
+                .route_full_with_domain_bitmap(&flow, Some(&facts(domain)))
+                .map(|hit| hit.action.outbound.clone())
+        };
+        assert_eq!(route("x.a.test").as_deref(), Some(outbound));
+    }
+}
+
+#[test]
+fn rule_sets_take_only_the_domain_predicates_left_over() {
+    let sets: Vec<_> = (0..200)
+        .map(|n| {
+            serde_json::json!({ "tag": format!("s{n}"), "type": "inline",
+                "rules": [{ "domain": [format!("s{n}.test")] }] })
+        })
+        .collect();
+    let rules: Vec<_> = (0..200)
+        .map(|n| serde_json::json!({ "rule_set": format!("s{n}"), "outbound": format!("s{n}") }))
+        .chain((0..100).map(
+            |n| serde_json::json!({ "domain": format!("d{n}.test"), "outbound": format!("d{n}") }),
+        ))
+        .collect();
+    let router = Router::from_config(
+        &serde_json::from_value(
+            serde_json::json!({ "rule_set": sets, "rules": rules, "final": "final" }),
+        )
+        .unwrap(),
+    )
+    .expect("rule sets never exhaust the domain predicates");
+    assert_eq!(router.domain_predicate_count(), 256);
+    for name in ["s0", "s199", "d99"] {
+        let conn = ConnectionInfo {
+            domain: Some(format!("{name}.test")),
+            ..Default::default()
+        };
+        assert_eq!(router.route(&conn), name);
+    }
+}
+
+#[test]
+fn inline_rule_set_contents_change_the_policy_fingerprint() {
+    let fingerprint = |suffix: &str| {
+        Router::from_config(
+            &serde_json::from_value(serde_json::json!({
+                "rule_set": [{ "tag": "s", "type": "inline",
+                               "rules": [{ "domain_suffix": [suffix] }] }],
+                "rules": [{ "rule_set": "s", "outbound": "a" }]
+            }))
+            .unwrap(),
+        )
+        .unwrap()
+        .policy_fingerprint()
+    };
+    assert_eq!(fingerprint("a.test"), fingerprint("a.test"));
+    assert_ne!(fingerprint("a.test"), fingerprint("b.test"));
 }

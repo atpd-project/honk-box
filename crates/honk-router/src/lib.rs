@@ -1,7 +1,7 @@
 //! Routing engine: compiles rules and determines outbound for connections.
 
 use honk_adapter::DirectMark;
-use honk_config::routing::{RoutingConfig, RoutingRule, SNIFFED_PROTOCOLS, SniffRule};
+use honk_config::routing::{RoutingConfig, RoutingRule, SniffRule};
 pub use honk_ebpf_common::DomainRouting;
 use honk_ebpf_common::ROUTING_FACT_CAPACITY;
 use std::{net::IpAddr, sync::Arc};
@@ -16,6 +16,7 @@ mod lpm;
 #[cfg(feature = "native_api")]
 pub mod native;
 pub mod rule_set_handle;
+mod sniff;
 pub mod srs;
 pub mod srs_mmap;
 pub use domain::{CompactDomainSet, CompiledRegexSet};
@@ -24,6 +25,8 @@ pub use ir::SharedMatchers;
 pub use ir::{CompiledCondition, CompiledLogicalChild, CompiledPredicate, IpMatcher, PortRange};
 pub use lpm::BinaryLpmTrie;
 pub use rule_set_handle::{RuleSetFormat, RuleSetHandle, RuleSetKind, RuleSetUpdateCallback};
+use sniff::{CompiledSniff, protocol_masks, sniffed_protocol_bit};
+pub use sniff::{SniffPlan, sniffed_protocol_l4};
 pub use srs::RuleSetMetadata;
 pub use srs_mmap::{MmapRuleSet, write_srsm};
 const KERNEL_COMM_VISIBLE_LEN: usize = honk_ebpf_common::TASK_COMM_LEN - 1;
@@ -92,47 +95,6 @@ impl CompiledRoute {
             .iter()
             .any(|condition| predicate_has_domain(&condition.predicate))
     }
-}
-
-/// What a gateway flow has to be sniffed for before it can be routed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SniffPlan {
-    protocols: u16,
-    /// `None` leaves the wait to the sniffer's default.
-    pub timeout: Option<std::time::Duration>,
-    /// A `sniff` rule asked for it, so rules above that rule must not see the result.
-    pub by_rule: bool,
-    /// A domain condition sits above the sniff rule, so the sniffed name must
-    /// not become a fact the kernel applies to every rule.
-    pub after_domain_rules: bool,
-}
-
-impl SniffPlan {
-    /// Every protocol, not tied to a rule: what `dial_mode` alone asks for.
-    pub const ALL: Self = Self {
-        protocols: u16::MAX,
-        timeout: None,
-        by_rule: false,
-        after_domain_rules: false,
-    };
-
-    pub fn wants(&self, protocol: &str) -> bool {
-        sniffed_protocol_bit(protocol).is_some_and(|bit| bit & self.protocols != 0)
-    }
-
-    pub fn wants_all(&self) -> bool {
-        self.protocols == u16::MAX
-    }
-}
-
-#[derive(Debug, Clone)]
-struct CompiledSniff {
-    /// Index of the first compiled route evaluated after it.
-    position: usize,
-    conditions: Vec<CompiledCondition>,
-    invert: bool,
-    protocols: u16,
-    timeout: Option<std::time::Duration>,
 }
 
 // The untimed production specialization has no clock reads or per-alternative budget branch.
@@ -442,6 +404,13 @@ impl Router {
                 },
             ));
         }
+        for conditions in compiled
+            .iter_mut()
+            .map(|route| &mut route.conditions)
+            .chain(sniffs.iter_mut().map(|(_, sniff)| &mut sniff.conditions))
+        {
+            registry.intern_rule_sets(conditions)?;
+        }
         sniffs.sort_by_key(|(priority, _)| *priority);
         let sniffs: Vec<_> = sniffs.into_iter().map(|(_, sniff)| sniff).collect();
 
@@ -541,64 +510,6 @@ impl Router {
 
     pub fn has_sniff_rules(&self) -> bool {
         !self.sniffs.is_empty()
-    }
-
-    /// What to sniff `conn` for, given that nothing is sniffed yet. `None` when
-    /// the policy has `sniff` rules and `conn` is routed before reaching one.
-    /// `domain_facts` is what the kernel knows of the destination from DNS.
-    pub fn sniff_plan(
-        &self,
-        conn: &ConnectionInfo,
-        domain_facts: Option<&DomainRouting>,
-    ) -> Option<SniffPlan> {
-        if self.sniffs.is_empty() {
-            return Some(SniffPlan::ALL);
-        }
-        let routed_at = self
-            .routes
-            .iter()
-            .position(|route| self.matches_route(route, conn, domain_facts, |_, _| {}))
-            .unwrap_or(usize::MAX);
-        let mut plan: Option<SniffPlan> = None;
-        for sniff in self
-            .sniffs
-            .iter()
-            .take_while(|sniff| sniff.position <= routed_at)
-            .filter(|sniff| self.reaches_sniff(sniff, conn, domain_facts))
-        {
-            let plan = plan.get_or_insert(SniffPlan {
-                protocols: 0,
-                timeout: sniff.timeout,
-                by_rule: true,
-                after_domain_rules: false,
-            });
-            // One read serves every sniff rule on the way, so it waits for the longest.
-            plan.protocols |= sniff.protocols;
-            plan.timeout = match (plan.timeout, sniff.timeout) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                _ => None,
-            };
-            plan.after_domain_rules = self.routes[..sniff.position]
-                .iter()
-                .any(CompiledRoute::has_domain_conditions);
-        }
-        plan
-    }
-
-    fn reaches_sniff(
-        &self,
-        sniff: &CompiledSniff,
-        conn: &ConnectionInfo,
-        domain_facts: Option<&DomainRouting>,
-    ) -> bool {
-        sniff.conditions.is_empty()
-            || self.matches_conditions(
-                &sniff.conditions,
-                sniff.invert,
-                conn,
-                domain_facts,
-                |_, _| {},
-            )
     }
 
     pub fn policy_fingerprint(&self) -> [u8; 32] {
@@ -867,14 +778,16 @@ impl Router {
                 })
             }),
             CompiledPredicate::RuleSet {
-                domain_id: Some(id),
-                ..
-            } if domain_bitmap.is_some() => domain_bitmap.map(|bitmap| domain_bit(bitmap, *id)),
-            CompiledPredicate::RuleSet {
                 sets,
                 ip_cidr_match_source,
-                ..
+                domain_id,
+                names_only,
             } => {
+                let known = domain_bitmap.zip(*domain_id);
+                let named = known.is_some_and(|(bitmap, id)| domain_bit(bitmap, id));
+                if named || known.is_some() && *names_only {
+                    return Some(named);
+                }
                 let network = match protocol_value(input.protocol) {
                     1 => Some("tcp"),
                     2 => Some("udp"),
@@ -959,8 +872,8 @@ pub fn builtin_clash_modes() -> Vec<String> {
     honk_config::experimental::ClashApiConfig::default().effective_modes()
 }
 
-/// Fast metadata fingerprint (`tag`, `path`, file length, mtime) for all
-/// file-backed `route.rule_set` entries so reloads detect on-disk updates.
+/// Fast fingerprint of all `route.rule_set` entries so reloads detect changed
+/// contents: metadata (`path`, length, mtime) of files, the rules of inline sets.
 pub fn rule_set_files_fingerprint(configs: &[honk_config::routing::RuleSetConfig]) -> [u8; 32] {
     if configs.is_empty() {
         return [0u8; 32];
@@ -973,6 +886,12 @@ pub fn rule_set_files_fingerprint(configs: &[honk_config::routing::RuleSetConfig
         hasher.update([0]);
         hasher.update(cfg.kind.as_bytes());
         hasher.update([0]);
+        hasher.update(cfg.format.as_bytes());
+        hasher.update([0]);
+        for rule in &cfg.rules {
+            hasher.update(rule.to_string().as_bytes());
+            hasher.update([0]);
+        }
         let raw_path = if !cfg.path.trim().is_empty() {
             cfg.path.trim()
         } else {
@@ -1337,17 +1256,14 @@ fn append_conditions(
                 },
             });
         } else {
-            let domain_id = resolved
-                .iter()
-                .all(|(_, set)| set.is_pure_domain())
-                .then(|| registry.intern(DomainMatcher::from_rule_sets(&resolved)))
-                .transpose()?;
+            let names_only = resolved.iter().all(|(_, set)| set.is_pure_domain());
             conditions.push(CompiledCondition {
                 not,
                 predicate: CompiledPredicate::RuleSet {
                     sets: resolved,
                     ip_cidr_match_source,
-                    domain_id,
+                    domain_id: None,
+                    names_only,
                 },
             });
         }
@@ -1447,46 +1363,6 @@ fn append_conditions(
 fn domain_bit(bitmap: &DomainRouting, id: u32) -> bool {
     let id = id as usize;
     id < ROUTING_FACT_CAPACITY && bitmap.bitmap[id / 32] & (1 << (id % 32)) != 0
-}
-
-/// L4 protocols (TCP=1, UDP=2) that can carry one of the sniffed protocols in `mask`.
-pub fn sniffed_protocol_l4(mask: u16) -> u8 {
-    SNIFFED_PROTOCOLS
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| mask & (1 << index) != 0)
-        .fold(0, |l4, (_, name)| {
-            l4 | match *name {
-                "tls" | "http" | "ssh" | "rdp" => 1,
-                "bittorrent" => 3,
-                _ => 2,
-            }
-        })
-}
-
-fn sniffed_protocol_bit(protocol: &str) -> Option<u16> {
-    SNIFFED_PROTOCOLS
-        .iter()
-        .position(|known| protocol.eq_ignore_ascii_case(known))
-        .map(|index| 1 << index)
-}
-
-fn protocol_masks(protocols: &[String]) -> anyhow::Result<(u8, u16)> {
-    protocols
-        .iter()
-        .try_fold((0u8, 0u16), |(l4_mask, l7_mask), protocol| {
-            if protocol.eq_ignore_ascii_case("tcp") {
-                Ok((l4_mask | 1, l7_mask))
-            } else if protocol.eq_ignore_ascii_case("udp") {
-                Ok((l4_mask | 2, l7_mask))
-            } else if let Some(bit) = sniffed_protocol_bit(protocol) {
-                Ok((l4_mask, l7_mask | bit))
-            } else {
-                anyhow::bail!(
-                    "unsupported routing protocol/network matcher {protocol:?}: supported values are L4 \"tcp\"/\"udp\" and sniffed L7 \"quic\"/\"dns\"/\"stun\"/\"dtls\"/\"ntp\"/\"bittorrent\"/\"tls\"/\"http\"/\"ssh\"/\"rdp\""
-                )
-            }
-        })
 }
 
 fn protocol_value(protocol: &str) -> u8 {

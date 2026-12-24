@@ -291,7 +291,7 @@ mod tests {
             mark: None,
             direct_mark_index: None,
         };
-        policy(routes, keys, &fallback, [0; 32])
+        policy(routes, &[], keys, &fallback, [0; 32])
     }
 
     #[test]
@@ -391,13 +391,13 @@ mod tests {
             },
         ] {
             assert_ne!(
-                policy(routes, &[], &plain, [0; 32]),
-                policy(routes, &[], &fallback, [0; 32])
+                policy(routes, &[], &[], &plain, [0; 32]),
+                policy(routes, &[], &[], &fallback, [0; 32])
             );
         }
         assert_ne!(
-            policy(routes, &[], &plain, [0; 32]),
-            policy(routes, &[], &plain, [1; 32])
+            policy(routes, &[], &[], &plain, [0; 32]),
+            policy(routes, &[], &[], &plain, [1; 32])
         );
     }
 

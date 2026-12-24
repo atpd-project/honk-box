@@ -192,3 +192,49 @@ fn rule_direct_prefix_offload_preserves_global_handoffs() {
         }
     });
 }
+
+/// A rule only userspace can evaluate may be a `block`, so all-direct mode must
+/// not turn the flow into `direct` before userspace has seen it.
+#[test]
+#[ignore = "requires root, Linux 6.12+, and HONK_ROUTING_TEST_OBJECT"]
+fn direct_mode_leaves_undecided_flows_to_userspace() {
+    isolated(|| {
+        let routing: honk_config::routing::RoutingConfig =
+            serde_json::from_value(serde_json::json!({ "rules": [{
+                "type": "logical", "mode": "or",
+                "rules": [{ "port": 443 }, { "port": 8443 }],
+                "outbound": "block"
+            }] }))
+            .unwrap();
+        let (mut backend, _, _listeners) = publish(&routing.rules);
+        backend
+            .set_datapath_flags(DATAPATH_FLAG_OFFLOAD_ALL)
+            .unwrap();
+        let destination = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 80));
+        for (wan, side) in [(false, "lan_ingress_l2"), (true, "wan_egress_l2")] {
+            let source = IpAddr::V4(Ipv4Addr::new(10 + wan as u8, 0, 0, 2));
+            for protocol in [IPPROTO_TCP, IPPROTO_UDP] {
+                let source_port = 44000 + protocol as u16;
+                let tcp_flags = if protocol == IPPROTO_TCP { 0x02 } else { 0 };
+                let packet = packet(
+                    source,
+                    destination,
+                    protocol,
+                    source_port,
+                    443,
+                    0,
+                    tcp_flags,
+                );
+                let result = run(&backend, side, &packet, SkbInput::default());
+                let context = format!("{side} protocol={protocol}");
+                assert_eq!(result.verdict, TC_ACT_REDIRECT, "{context}");
+                let key = tuple(source, destination, source_port, 443, protocol);
+                assert_eq!(
+                    handoff(&backend, &key).result.outbound,
+                    OutboundIndex::ControlPlaneRouting as u8,
+                    "{context}"
+                );
+            }
+        }
+    });
+}

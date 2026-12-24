@@ -108,14 +108,16 @@ impl RoutingDecision {
         }
     }
 
-    /// The VPN server gate may replace any decision except a final `must` or `block`.
+    /// The VPN server gate may replace any decision except a final `must` or
+    /// `block`. It also wins over a rule left to userspace, which has no gate.
     #[inline(always)]
     pub fn vpn_gate_may_override(&self) -> bool {
         self.must == 0 && self.outbound != crate::OutboundIndex::Block as u32
     }
 
     /// Clash all-direct mode (`DATAPATH_FLAG_OFFLOAD_ALL`): DNS, `must` and
-    /// `block` stay as routed; every other flow becomes a final `direct`,
+    /// `block` stay as routed, and so does a flow left to userspace, whose rule
+    /// may be one of those; every other flow becomes a final `direct`,
     /// keeping the rule mark only when the rule itself routed `direct`. Unlike
     /// userspace, this skips sniffed-domain rerouting, so a `block` or `must`
     /// rule reachable only through SNI does not apply.
@@ -125,6 +127,7 @@ impl RoutingDecision {
             || dst_port == 53
             || self.must != 0
             || self.outbound == crate::OutboundIndex::Block as u32
+            || self.outbound == crate::OutboundIndex::ControlPlaneRouting as u32
         {
             return;
         }
@@ -198,7 +201,7 @@ pub struct KernelRouteWitness {
 #[cfg(test)]
 #[test]
 fn all_direct_mode_matches_userspace_override() {
-    use crate::OutboundIndex::{Block, Direct, UserBase};
+    use crate::OutboundIndex::{Block, ControlPlaneRouting as Undecided, Direct, UserBase};
     use crate::{DATAPATH_FLAG_OFFLOAD_ALL as ALL, DATAPATH_FLAG_OFFLOAD_RULE_DIRECT as RULE};
     // (flags, dport, routed outbound, mark, must) -> (outbound, mark, handoff)
     for (flags, dport, outbound, mark, must, expected) in [
@@ -206,6 +209,7 @@ fn all_direct_mode_matches_userspace_override() {
         (ALL, 443, Direct, 0x10, 0, (Direct, 0x10, Direct)),
         (ALL, 443, UserBase, 0x400, 1, (UserBase, 0x400, UserBase)),
         (ALL, 443, Block, 0x400, 0, (Block, 0x400, Block)),
+        (ALL, 443, Undecided, 0, 0, (Undecided, 0, Undecided)),
         (ALL, 53, UserBase, 0x400, 0, (UserBase, 0x400, UserBase)),
         (RULE, 443, UserBase, 0x400, 0, (UserBase, 0x400, UserBase)),
     ] {
@@ -602,8 +606,9 @@ mod normalization_tests {
 #[cfg(test)]
 #[test]
 fn vpn_gate_never_overrides_must_or_block() {
-    use crate::OutboundIndex::{Block, Direct, UserBase};
+    use crate::OutboundIndex::{Block, ControlPlaneRouting, Direct, UserBase};
     for (outbound, must, expected) in [
+        (ControlPlaneRouting, 0, true),
         (UserBase, 0, true),
         (Direct, 0, true),
         (UserBase, 1, false),

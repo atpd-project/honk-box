@@ -1,10 +1,15 @@
 mod action_reasons;
+mod clash_display;
+mod sniff;
 
 pub(crate) use action_reasons::{
     ROUTE_ACTION_REQUIRES_OUTBOUND, ROUTE_RULE_REQUIRES_OUTBOUND_OR_ACTION, SNIFF_MUST_OR_MARK,
     SNIFF_OVERRIDE_DESTINATION, SNIFF_TIMEOUT, SNIFF_UNKNOWN_SNIFFER, UNSUPPORTED_ROUTE_ACTION,
     action_option_reason, action_outbound_conflict_reason, action_rule_reason,
 };
+pub use clash_display::ClashRuleDisplay;
+use clash_display::clash_api_rule_type;
+pub use sniff::{SNIFFED_PROTOCOLS, SniffRule};
 
 use std::collections::BTreeMap;
 
@@ -59,41 +64,6 @@ pub struct RoutingRule {
     /// fwmark to set on matched connections (0 = no mark).
     pub mark: u32,
 }
-
-/// A sing-box `"action": "sniff"` rule. It selects no outbound: a flow that
-/// reaches it is sniffed, and only later rules see the result.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SniffRule {
-    pub name: String,
-    pub condition: RoutingCondition,
-    pub priority: u32,
-    /// How many [`RoutingConfig::rules`] entries are configured before it.
-    pub position: usize,
-    /// Protocols to look for; empty means every supported one.
-    pub sniffer: Vec<String>,
-    pub timeout_ms: Option<u64>,
-}
-
-/// The first payload is held back while honk sniffs, so the wait stays bounded.
-const MAX_SNIFF_TIMEOUT_MS: u64 = 10_000;
-
-/// sing-box's inbound and rule spellings of a per-flow destination override.
-const SNIFF_OVERRIDE_KEYS: &[&str] = &["sniff_override_destination", "override_destination"];
-
-/// `sniffer` names, as in sing-box. The position is the protocol's bit in
-/// compiled `protocol` matchers.
-pub const SNIFFED_PROTOCOLS: &[&str] = &[
-    "quic",
-    "dns",
-    "stun",
-    "dtls",
-    "ntp",
-    "bittorrent",
-    "tls",
-    "http",
-    "ssh",
-    "rdp",
-];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -780,83 +750,6 @@ impl WireRule {
         }
     }
 
-    fn from_sniff_rule(rule: &SniffRule) -> Self {
-        let WireLogicalSubRule {
-            rule_type,
-            mode,
-            rules,
-            cond,
-            not,
-            invert,
-        } = WireLogicalSubRule::from_condition(&rule.condition);
-        Self {
-            name: rule.name.clone(),
-            rule_type,
-            mode,
-            rules,
-            cond,
-            not,
-            invert,
-            outbound: None,
-            action: Some("sniff".to_owned()),
-            sniffer: rule.sniffer.clone(),
-            timeout: rule.timeout_ms.map(|ms| format!("{ms}ms")),
-            priority: rule.priority,
-            must: false,
-            mark: 0,
-        }
-    }
-
-    fn has_sniff_options(&self) -> bool {
-        !self.sniffer.is_empty() || self.timeout.is_some()
-    }
-
-    fn into_sniff_rule(self) -> Result<SniffRule, String> {
-        if SNIFF_OVERRIDE_KEYS
-            .iter()
-            .any(|key| self.cond.unknown.contains_key(*key))
-        {
-            return Err(SNIFF_OVERRIDE_DESTINATION.to_owned());
-        }
-        if self.must || self.mark != 0 {
-            return Err(SNIFF_MUST_OR_MARK.to_owned());
-        }
-        if self
-            .sniffer
-            .iter()
-            .any(|name| !SNIFFED_PROTOCOLS.contains(&name.as_str()))
-        {
-            return Err(SNIFF_UNKNOWN_SNIFFER.to_owned());
-        }
-        let timeout_ms = self
-            .timeout
-            .as_deref()
-            .map(|raw| {
-                crate::types::parse_duration_ms(raw)
-                    .filter(|ms| (1..=MAX_SNIFF_TIMEOUT_MS).contains(ms))
-                    .ok_or_else(|| SNIFF_TIMEOUT.to_owned())
-            })
-            .transpose()?;
-        let condition = WireLogicalSubRule {
-            rule_type: self.rule_type,
-            mode: self.mode,
-            rules: self.rules,
-            cond: self.cond,
-            not: self.not,
-            invert: self.invert,
-        }
-        .into_condition(0)
-        .map_err(str::to_owned)?;
-        Ok(SniffRule {
-            name: self.name,
-            condition,
-            priority: self.priority,
-            position: 0,
-            sniffer: self.sniffer,
-            timeout_ms,
-        })
-    }
-
     fn dropped_action(&self) -> Option<&'static str> {
         let action = self.action.as_deref()?;
         ["resolve", "hijack-dns", "route-options"]
@@ -1219,58 +1112,6 @@ impl RoutingCondition {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum ClashRuleDisplay {
-    Simple {
-        rule_type: &'static str,
-        payload: String,
-    },
-    Match,
-}
-
-impl ClashRuleDisplay {
-    pub fn rule_type(&self) -> &'static str {
-        match self {
-            Self::Simple { rule_type, .. } => rule_type,
-            Self::Match => "match",
-        }
-    }
-
-    pub fn payload(&self) -> &str {
-        match self {
-            Self::Simple { payload, .. } => payload,
-            Self::Match => "",
-        }
-    }
-}
-
-fn clash_api_rule_type(kind: &'static str) -> &'static str {
-    match kind {
-        "suffix" => "domain-suffix",
-        "keyword" => "domain-keyword",
-        "regex" => "domain-regex",
-        "dip" => "ip-cidr",
-        "src_ip" => "src-ip-cidr",
-        "dport" => "dst-port",
-        "sport" => "src-port",
-        "process" => "process-name",
-        "smac" => "src-mac",
-        "ip_version" => "ip-version",
-        "clash_mode" => "clash-mode",
-        "inbound_type" => "inbound-type",
-        "auth_user" => "auth-user",
-        "user_id" => "user-id",
-        "android_user" => "android-user",
-        "package_name" => "package-name",
-        "process_path" => "process-path",
-        "process_path_regex" => "process-path-regex",
-        "package_name_regex" => "package-name-regex",
-        "interface_name" => "interface-name",
-        "rule_set" => "rule-set",
-        other => other,
-    }
-}
-
 /// A routing target: one group tag or the built-in `direct`/`block`.
 /// `Config::validate` rejects bare node names (they have no eBPF outbound id);
 /// partially wired chain/balancer variants were removed.
@@ -1579,19 +1420,23 @@ impl Default for RoutingConfig {
 }
 
 impl RoutingConfig {
-    /// Conditions of every rule with its one-based position in the
-    /// serialized `rules` list.
-    pub(crate) fn numbered_conditions(&self) -> impl Iterator<Item = (usize, &RoutingCondition)> {
-        let shift = |index: usize| {
-            self.sniff_rules
+    /// Every routing rule with its one-based position in the serialized `rules`
+    /// list, where sniff rules count too.
+    pub(crate) fn numbered_rules(&self) -> impl Iterator<Item = (usize, &RoutingRule)> {
+        self.rules.iter().enumerate().map(move |(index, rule)| {
+            let sniffs = self
+                .sniff_rules
                 .iter()
-                .filter(|rule| rule.position <= index)
-                .count()
-        };
-        self.rules
-            .iter()
-            .enumerate()
-            .map(move |(index, rule)| (index + shift(index) + 1, &rule.condition))
+                .filter(|sniff| sniff.position <= index)
+                .count();
+            (index + sniffs + 1, rule)
+        })
+    }
+
+    /// Conditions of every rule, sniff rules included, numbered the same way.
+    pub(crate) fn numbered_conditions(&self) -> impl Iterator<Item = (usize, &RoutingCondition)> {
+        self.numbered_rules()
+            .map(|(number, rule)| (number, &rule.condition))
             .chain(self.sniff_rules.iter().enumerate().map(|(nth, rule)| {
                 let before = rule.position.min(self.rules.len());
                 (before + nth + 1, &rule.condition)

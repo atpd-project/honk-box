@@ -68,8 +68,10 @@ pub enum CompiledPredicate {
     RuleSet {
         sets: Vec<(String, Arc<crate::srs::SrsRuleSet>)>,
         ip_cidr_match_source: bool,
-        /// Domain predicate id when every set matches on the domain alone.
+        /// Domain predicate id of the rules that match on the domain alone.
         domain_id: Option<u32>,
+        /// Every rule matches on the domain alone, so `domain_id` decides the condition.
+        names_only: bool,
     },
     /// Top-level `sing-box` `"type": "logical"` combinator (`mode: "and"|"or"`).
     Logical {

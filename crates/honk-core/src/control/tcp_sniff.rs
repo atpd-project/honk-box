@@ -13,11 +13,17 @@
 //!
 //! Go ref: `tcp_sniff_policy.go` (311L)
 
-use crate::sniffing::TrafficType;
+use crate::sniffing::{SniffResult, TrafficType};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+/// Whether an unknown result says something about the flow. A protocol the sniff
+/// rule did not ask for looks unknown too, but silence fails every sniffer.
+pub fn is_conclusive(plan: &honk_router::SniffPlan, result: &SniffResult) -> bool {
+    plan.wants_all() || result.buffered.is_empty()
+}
 
 /// Number of consecutive sniff failures before we temporarily skip sniffing
 /// on the same flow signature.
@@ -73,7 +79,7 @@ impl Default for TcpSniffNegCache {
 }
 
 impl TcpSniffNegCache {
-    /// Learn from one sniff that looked for every protocol. Only traffic honk
+    /// Learn from one conclusive sniff ([`is_conclusive`]). Only traffic honk
     /// cannot identify counts as a failure: a TLS or HTTP flow without a name
     /// says nothing about the next flow to the same address.
     pub fn record(&self, key: SniffNegKey, found: TrafficType, named: bool, now: Instant) {
@@ -365,5 +371,25 @@ mod tests {
             small.is_empty() && pruned_cap > 0 && pruned_cap <= small_cap,
             "expected backing capacity to stay allocated in (0, {small_cap}], got {pruned_cap}"
         );
+    }
+
+    #[test]
+    fn a_limited_sniff_learns_only_from_silence() {
+        let routing = serde_json::from_value(serde_json::json!({
+            "rules": [{ "action": "sniff", "sniffer": "tls" }]
+        }))
+        .unwrap();
+        let limited = honk_router::Router::from_config(&routing)
+            .unwrap()
+            .sniff_plan(&Default::default(), None)
+            .unwrap();
+        let silent = SniffResult::unknown();
+        let other = SniffResult {
+            buffered: b"SSH-2.0-x".to_vec(),
+            ..SniffResult::unknown()
+        };
+        assert!(is_conclusive(&limited, &silent));
+        assert!(!is_conclusive(&limited, &other));
+        assert!(is_conclusive(&honk_router::SniffPlan::ALL, &other));
     }
 }

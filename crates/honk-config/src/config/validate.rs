@@ -150,13 +150,13 @@ impl Config {
                 "routing_mark overlaps datapath-reserved or TPROXY mark bits",
             ));
         }
-        for (index, rule) in self.routing.rules.iter().enumerate() {
+        for (number, rule) in self.routing.numbered_rules() {
             if rule.mark & reserved != 0 {
                 return Err(config_validation_error(
                     source,
                     SettingPath::new("routing")
                         .field("rules")
-                        .index(index + 1)
+                        .index(number)
                         .field("mark"),
                     "invalid-config-value",
                     "routing mark overlaps datapath-reserved mark bits",
@@ -480,7 +480,7 @@ impl Config {
                 ) && node.name == name
             })
         };
-        let check_outbound = |target: &str, index: Option<usize>| {
+        let check_outbound = |target: &str, number: Option<usize>| {
             if matches!(target, Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE)
                 || self.groups().any(|group| group.name == target)
                 || self.tailscales().any(|ts| ts.name == target)
@@ -492,10 +492,10 @@ impl Config {
             } else {
                 "routing target is not a declared group or builtin"
             };
-            let setting = match index {
-                Some(index) => SettingPath::new("routing")
+            let setting = match number {
+                Some(number) => SettingPath::new("routing")
                     .field("rules")
-                    .index(index + 1)
+                    .index(number)
                     .field("outbound"),
                 None => SettingPath::new("routing").field("fallback"),
             };
@@ -506,8 +506,8 @@ impl Config {
                 message,
             ))
         };
-        for (index, rule) in self.routing.rules.iter().enumerate() {
-            check_outbound(rule.outbound.as_str(), Some(index))?;
+        for (number, rule) in self.routing.numbered_rules() {
+            check_outbound(rule.outbound.as_str(), Some(number))?;
         }
         check_outbound(&self.routing.default_outbound, None)?;
         for (index, subscription) in self.subscriptions.iter().enumerate() {

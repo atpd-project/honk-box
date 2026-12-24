@@ -1080,8 +1080,8 @@ impl ControlPlaneHandle {
         Vec<crate::control::udp_endpoint::QueuedDatagram>,
     ) {
         use crate::control::packet_sniffer::{MAX_INITIAL_SNIFF_PACKETS, QuicSniffOutcome};
-        let deadline =
-            tokio::time::Instant::now() + timeout.unwrap_or(crate::sniffing::DEFAULT_SNIFF_TIMEOUT);
+        let wait = timeout.unwrap_or(crate::sniffing::DEFAULT_SNIFF_TIMEOUT);
+        let deadline = tokio::time::Instant::now() + wait.min(MAX_UDP_SNIFF_TIMEOUT);
         let mut outcome = QuicSniffOutcome::Incomplete;
         let mut collected = Vec::new();
         for _ in 0..MAX_INITIAL_SNIFF_PACKETS {
@@ -1101,6 +1101,10 @@ impl ControlPlaneHandle {
         (outcome, collected)
     }
 }
+
+/// NFQUEUE drops a held packet after its 3 s hard limit, and the route still has
+/// to be prepared once sniffing gives up.
+const MAX_UDP_SNIFF_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(super) struct UdpSniffResult {
