@@ -23,6 +23,7 @@ impl Router {
                             Some(mask & if address.is_ipv4() { 1 } else { 2 } != 0)
                         }
                         CompiledPredicate::Domain(_)
+                        | CompiledPredicate::SniffedProtocol(_)
                         | CompiledPredicate::SourceIp(_)
                         | CompiledPredicate::SourcePort(_)
                         | CompiledPredicate::Dscp(_)

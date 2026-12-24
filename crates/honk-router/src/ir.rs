@@ -29,6 +29,8 @@ pub enum CompiledPredicate {
     DestinationPort(Vec<PortRange>),
     SourcePort(Vec<PortRange>),
     Protocol(u8),
+    /// Sniffed L7 protocol bitmask (userspace-only; non-eBPF-offloadable).
+    SniffedProtocol(u8),
     IpVersion(u8),
     Dscp(Vec<u8>),
     ProcessName(Vec<String>),

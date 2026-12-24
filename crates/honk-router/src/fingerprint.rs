@@ -117,6 +117,10 @@ fn encode_condition(encoder: &mut Encoder<'_>, condition: &CompiledCondition) {
             encoder.tag(5);
             encoder.u8(*mask);
         }
+        CompiledPredicate::SniffedProtocol(mask) => {
+            encoder.tag(26);
+            encoder.u8(*mask);
+        }
         CompiledPredicate::IpVersion(mask) => {
             encoder.tag(6);
             encoder.u8(*mask);
