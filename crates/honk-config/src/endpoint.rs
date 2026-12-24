@@ -1,7 +1,7 @@
 //! Bidirectional L3 Endpoint configuration (`"endpoints"` section).
 
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use serde::{Deserialize, Serialize};
 
@@ -430,16 +430,50 @@ impl MasqueEndpointConfig {
             }
             server_nets.push(net);
         }
+        let mut advertises_default_route = self.advertise_routes.is_empty();
         for route in &self.advertise_routes {
-            if route.parse::<ipnet::IpNet>().is_err() {
-                return Err(format!(
+            let net = route.parse::<ipnet::IpNet>().map_err(|_| {
+                format!(
                     "endpoint '{}': invalid advertise_routes prefix '{route}'",
+                    self.tag
+                )
+            })?;
+            if net.prefix_len() == 0 {
+                advertises_default_route = true;
+            }
+        }
+        let has_top_level_auth = self.username.is_some() || self.password.is_some();
+        if has_top_level_auth {
+            let u = self.username.as_deref().unwrap_or("");
+            let p = self.password.as_deref().unwrap_or("");
+            if u.trim().is_empty() {
+                return Err(format!(
+                    "endpoint '{}': masque username must not be empty",
+                    self.tag
+                ));
+            }
+            if u.contains(':') {
+                return Err(format!(
+                    "endpoint '{}': masque username '{}' must not contain ':'",
+                    self.tag, u
+                ));
+            }
+            if p.is_empty() {
+                return Err(format!(
+                    "endpoint '{}': masque password must not be empty",
                     self.tag
                 ));
             }
         }
+        let has_auth = !self.users.is_empty() || has_top_level_auth;
+        if !has_auth && advertises_default_route {
+            return Err(format!(
+                "endpoint '{}': anonymous masque server cannot advertise default/full routes (0.0.0.0/0 or ::/0); configure users/credentials or restrict advertise_routes to specific prefixes",
+                self.tag
+            ));
+        }
         let mut seen_users = std::collections::HashSet::with_capacity(self.users.len());
-        let mut seen_user_nets = std::collections::HashSet::new();
+        let mut pinned_nets: Vec<(&str, ipnet::IpNet)> = Vec::new();
         let mut authorized_routes: Vec<(&str, ipnet::IpNet)> = Vec::new();
         for user in &self.users {
             if user.username.trim().is_empty() {
@@ -451,6 +485,12 @@ impl MasqueEndpointConfig {
             if user.username.contains(':') {
                 return Err(format!(
                     "endpoint '{}': masque user '{}' must not contain ':'",
+                    self.tag, user.username
+                ));
+            }
+            if user.password.is_empty() {
+                return Err(format!(
+                    "endpoint '{}': masque user '{}' password must not be empty",
                     self.tag, user.username
                 ));
             }
@@ -467,7 +507,7 @@ impl MasqueEndpointConfig {
                         self.tag, user.username
                     )
                 })?;
-                if !server_nets.iter().any(|pool| {
+                let Some(pool) = server_nets.iter().copied().find(|pool| {
                     matches!(
                         (pool, &net),
                         (ipnet::IpNet::V4(p), ipnet::IpNet::V4(n))
@@ -477,18 +517,50 @@ impl MasqueEndpointConfig {
                         (ipnet::IpNet::V6(p), ipnet::IpNet::V6(n))
                             if p.contains(&n.addr()) && n.prefix_len() >= p.prefix_len()
                     )
-                }) {
+                }) else {
                     return Err(format!(
                         "endpoint '{}': masque user '{}' address '{raw}' is outside server address pool",
                         self.tag, user.username
                     ));
-                }
-                if !seen_user_nets.insert(net) {
+                };
+                let claimed = if net.prefix_len() == pool.prefix_len() {
+                    match net.addr() {
+                        IpAddr::V4(ip) => {
+                            ipnet::IpNet::V4(ipnet::Ipv4Net::new(ip, 32).expect("valid /32"))
+                        }
+                        IpAddr::V6(ip) => {
+                            ipnet::IpNet::V6(ipnet::Ipv6Net::new(ip, 128).expect("valid /128"))
+                        }
+                    }
+                } else {
+                    net.trunc()
+                };
+                let srv_ip = server_pool_host_ip(pool);
+                if claimed.contains(&srv_ip) {
                     return Err(format!(
-                        "endpoint '{}': duplicate masque user address '{raw}'",
-                        self.tag
+                        "endpoint '{}': masque user '{}' address '{raw}' conflicts with server IP {srv_ip}",
+                        self.tag, user.username
                     ));
                 }
+                let (pool_net, pool_bcast) = match pool {
+                    ipnet::IpNet::V4(p) => (IpAddr::V4(p.network()), IpAddr::V4(p.broadcast())),
+                    ipnet::IpNet::V6(p) => (IpAddr::V6(p.network()), IpAddr::V6(p.broadcast())),
+                };
+                if claimed.contains(&pool_net) || claimed.contains(&pool_bcast) {
+                    return Err(format!(
+                        "endpoint '{}': masque user '{}' address '{raw}' conflicts with pool network or broadcast address",
+                        self.tag, user.username
+                    ));
+                }
+                for &(other_user, other_claimed) in &pinned_nets {
+                    if ipnets_overlap(claimed, other_claimed) {
+                        return Err(format!(
+                            "endpoint '{}': masque user '{}' address '{raw}' overlaps with user '{}' address '{other_claimed}'",
+                            self.tag, user.username, other_user
+                        ));
+                    }
+                }
+                pinned_nets.push((user.username.as_str(), claimed));
             }
             for raw in &user.allowed_routes {
                 let net = raw.parse::<ipnet::IpNet>().map_err(|_| {
@@ -509,6 +581,25 @@ impl MasqueEndpointConfig {
             }
         }
         Ok(())
+    }
+}
+
+fn server_pool_host_ip(net: ipnet::IpNet) -> IpAddr {
+    match net {
+        ipnet::IpNet::V4(v4) => {
+            if v4.addr() != v4.network() {
+                IpAddr::V4(v4.addr())
+            } else {
+                IpAddr::V4(Ipv4Addr::from(u32::from(v4.network()) + 1))
+            }
+        }
+        ipnet::IpNet::V6(v6) => {
+            if v6.addr() != v6.network() {
+                IpAddr::V6(v6.addr())
+            } else {
+                IpAddr::V6(Ipv6Addr::from(u128::from(v6.network()) + 1))
+            }
+        }
     }
 }
 
@@ -805,6 +896,171 @@ mod tests {
                 ep.validate().is_err(),
                 "expected validation error for {raw}"
             );
+        }
+    }
+
+    #[test]
+    fn masque_anonymous_fail_closed_matrix() {
+        let rejected = [
+            // Default advertise_routes (empty -> 0.0.0.0/0, ::/0) with no auth.
+            r#"{"tag":"mq_anon","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
+            // Explicit IPv4 full route with no auth.
+            r#"{"tag":"mq_anon","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"advertise_routes":["0.0.0.0/0"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
+            // Explicit IPv6 full route with no auth.
+            r#"{"tag":"mq_anon","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"advertise_routes":["::/0"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
+            // Mixed specific + default route with no auth.
+            r#"{"tag":"mq_anon","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"advertise_routes":["10.0.0.0/8","0.0.0.0/0"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
+        ];
+        for raw in rejected {
+            let ep: EndpointConfig = serde_json::from_str(raw).expect("deserialize");
+            let err = ep
+                .validate()
+                .expect_err(&format!("expected anonymous fail-closed error for {raw}"));
+            assert!(
+                err.contains("mq_anon") && err.contains("anonymous"),
+                "error should name endpoint and reason: {err}"
+            );
+        }
+
+        let accepted = [
+            // Anonymous with restricted advertise_routes.
+            r#"{"tag":"mq_lan","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"advertise_routes":["10.0.0.0/8","fd00::/8"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
+            // Authenticated via users with default advertise_routes.
+            r#"{"tag":"mq_users","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","password":"p1"}]}"#,
+            // Authenticated via top-level username/password with explicit full routes.
+            r#"{"tag":"mq_top","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"advertise_routes":["0.0.0.0/0","::/0"],"tls":{"certificate_path":"c","key_path":"k"},"username":"u1","password":"p1"}"#,
+        ];
+        for raw in accepted {
+            let ep: EndpointConfig = serde_json::from_str(raw).expect("deserialize");
+            ep.validate()
+                .unwrap_or_else(|e| panic!("expected valid config for {raw}, got: {e}"));
+        }
+    }
+
+    #[test]
+    fn masque_config_validation_matrix() {
+        let rejected: &[(&str, &str)] = &[
+            // Pool prefix boundaries: IPv4 /0, /31, /32; IPv6 /0, /127, /128.
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["0.0.0.0/0"],"tls":{"certificate_path":"c","key_path":"k"},"username":"u","password":"p"}"#,
+                "must be between /1 and /30",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/31"],"tls":{"certificate_path":"c","key_path":"k"},"username":"u","password":"p"}"#,
+                "must be between /1 and /30",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/32"],"tls":{"certificate_path":"c","key_path":"k"},"username":"u","password":"p"}"#,
+                "must be between /1 and /30",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["::/0"],"tls":{"certificate_path":"c","key_path":"k"},"username":"u","password":"p"}"#,
+                "must be between /1 and /126",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["fd00::1/127"],"tls":{"certificate_path":"c","key_path":"k"},"username":"u","password":"p"}"#,
+                "must be between /1 and /126",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["fd00::1/128"],"tls":{"certificate_path":"c","key_path":"k"},"username":"u","password":"p"}"#,
+                "must be between /1 and /126",
+            ),
+            // Pinned == server IP (explicit host, implicit first host, IPv6).
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","password":"p1","address":["172.16.0.1/32"]}]}"#,
+                "conflicts with server IP",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.0/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","password":"p1","address":["172.16.0.1/32"]}]}"#,
+                "conflicts with server IP",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["fd00::1/64"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","password":"p1","address":["fd00::1/128"]}]}"#,
+                "conflicts with server IP",
+            ),
+            // Pinned == pool network or broadcast (and subnet covering broadcast).
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","password":"p1","address":["172.16.0.0/32"]}]}"#,
+                "network or broadcast",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","password":"p1","address":["172.16.0.255/32"]}]}"#,
+                "network or broadcast",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","password":"p1","address":["172.16.0.252/30"]}]}"#,
+                "network or broadcast",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["fd00::1/64"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","password":"p1","address":["fd00::/128"]}]}"#,
+                "network or broadcast",
+            ),
+            // Overlapping pinned addresses (not just exact duplicates).
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","password":"p1","address":["172.16.0.4/30"]},{"username":"u2","password":"p2","address":["172.16.0.5/32"]}]}"#,
+                "overlaps",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","password":"p1","address":["172.16.0.4/30"]},{"username":"u2","password":"p2","address":["172.16.0.6/31"]}]}"#,
+                "overlaps",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","password":"p1","address":["172.16.0.2/24"]},{"username":"u2","password":"p2","address":["172.16.0.2/32"]}]}"#,
+                "overlaps",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["fd00::1/64"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","password":"p1","address":["fd00::10/124"]},{"username":"u2","password":"p2","address":["fd00::15/128"]}]}"#,
+                "overlaps",
+            ),
+            // Empty username/password and ':' in username (both users[] and top-level).
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"   ","password":"p1"}]}"#,
+                "username must not be empty",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","password":""}]}"#,
+                "password must not be empty",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u:1","password":"p1"}]}"#,
+                "must not contain ':'",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"username":"u:1","password":"p1"}"#,
+                "must not contain ':'",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"username":"u1"}"#,
+                "password must not be empty",
+            ),
+            (
+                r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"password":"p1"}"#,
+                "username must not be empty",
+            ),
+        ];
+        for &(raw, expected) in rejected {
+            let ep: EndpointConfig = serde_json::from_str(raw).expect("deserialize");
+            let err = ep
+                .validate()
+                .expect_err(&format!("expected error '{expected}' for {raw}"));
+            assert!(
+                err.contains(expected),
+                "for {raw}: expected '{expected}' in '{err}'"
+            );
+        }
+
+        let accepted = [
+            // Valid boundary pools: IPv4 /30, /1; IPv6 /126, /1.
+            r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/30","fd00::1/126"],"tls":{"certificate_path":"c","key_path":"k"},"username":"u","password":"p"}"#,
+            r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["10.0.0.1/1","2000::1/1"],"tls":{"certificate_path":"c","key_path":"k"},"username":"u","password":"p"}"#,
+            // Non-overlapping pinned subnets and host-with-pool-mask entries.
+            r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","password":"p1","address":["172.16.0.4/30"]},{"username":"u2","password":"p2","address":["172.16.0.8/30"]}]}"#,
+            r#"{"tag":"m","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.5/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","password":"p1","address":["172.16.0.2/24"]},{"username":"u2","password":"p2","address":["172.16.0.3/24"]}]}"#,
+        ];
+        for raw in accepted {
+            let ep: EndpointConfig = serde_json::from_str(raw).expect("deserialize");
+            ep.validate()
+                .unwrap_or_else(|e| panic!("expected valid config for {raw}, got: {e}"));
         }
     }
 }

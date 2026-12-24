@@ -534,6 +534,7 @@ mod tests {
             listen: Some("127.0.0.1".to_owned()),
             listen_port: Some(8443),
             address: vec!["172.16.0.1/30".to_owned()],
+            advertise_routes: vec!["10.0.0.0/8".to_owned()],
             tls: Some(EndpointTlsConfig {
                 certificate_path: Some("/tmp/c.pem".to_owned()),
                 key_path: Some("/tmp/k.pem".to_owned()),
@@ -684,6 +685,111 @@ mod tests {
             let ip = dyn_lease.addresses()[0].0;
             assert_ne!(ip, IpAddr::V4(Ipv4Addr::new(172, 16, 0, 5)));
             assert_ne!(ip, IpAddr::V4(Ipv4Addr::new(172, 16, 0, 2)));
+        }
+    }
+
+    #[test]
+    fn anonymous_default_full_route_rejected_by_pool() {
+        for routes in [
+            vec![],
+            vec!["0.0.0.0/0".to_owned()],
+            vec!["::/0".to_owned()],
+        ] {
+            let mut cfg = base_cfg();
+            cfg.advertise_routes = routes;
+            let err = MasqueServerPool::from_config(&cfg)
+                .expect_err("anonymous default/full route must fail closed");
+            assert!(
+                err.contains("mq_test") && err.contains("anonymous"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn pool_boundary_matrix() {
+        // IPv4 /30 given as network address: server takes .1, single client takes .2.
+        let mut cfg = base_cfg();
+        cfg.address = vec!["172.16.0.0/30".to_owned()];
+        let pool = MasqueServerPool::from_config(&cfg).unwrap();
+        assert_eq!(
+            pool.server_ips(),
+            &[IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1))]
+        );
+        let l1 = pool.allocate(None).expect("client .2");
+        assert_eq!(
+            l1.addresses(),
+            &[(IpAddr::V4(Ipv4Addr::new(172, 16, 0, 2)), 32)]
+        );
+        assert!(pool.allocate(None).is_err());
+        drop(l1);
+
+        // IPv4 /29 with custom server host .6: 5 usable client slots (.1..=.5), never .0/.6/.7.
+        cfg.address = vec!["172.16.0.6/29".to_owned()];
+        let pool = MasqueServerPool::from_config(&cfg).unwrap();
+        assert_eq!(
+            pool.server_ips(),
+            &[IpAddr::V4(Ipv4Addr::new(172, 16, 0, 6))]
+        );
+        let mut leases = Vec::new();
+        let mut seen = HashSet::new();
+        for _ in 0..5 {
+            let lease = pool.allocate(None).expect("usable /29 client");
+            let ip = lease.addresses()[0].0;
+            assert_ne!(ip, IpAddr::V4(Ipv4Addr::new(172, 16, 0, 0)));
+            assert_ne!(ip, IpAddr::V4(Ipv4Addr::new(172, 16, 0, 6)));
+            assert_ne!(ip, IpAddr::V4(Ipv4Addr::new(172, 16, 0, 7)));
+            assert!(seen.insert(ip));
+            leases.push(lease);
+        }
+        assert!(pool.allocate(None).is_err());
+        drop(leases);
+
+        // IPv6 /126: 1 client slot (::2), reusable after drop.
+        cfg.address = vec!["fd00::1/126".to_owned()];
+        let pool = MasqueServerPool::from_config(&cfg).unwrap();
+        let v6_lease = pool.allocate(None).expect("v6 /126 client");
+        assert_eq!(
+            v6_lease.addresses(),
+            &[(IpAddr::V6("fd00::2".parse().unwrap()), 128)]
+        );
+        assert!(pool.allocate(None).is_err());
+        drop(v6_lease);
+        assert!(pool.allocate(None).is_ok());
+
+        // IPv6 /125 given as network address: server takes ::1, 5 clients take ::2..=::6.
+        cfg.address = vec!["fd00::/125".to_owned()];
+        let pool = MasqueServerPool::from_config(&cfg).unwrap();
+        assert_eq!(pool.server_ips(), &[IpAddr::V6("fd00::1".parse().unwrap())]);
+        let mut v6_leases = Vec::new();
+        let mut v6_seen = HashSet::new();
+        for _ in 0..5 {
+            let lease = pool.allocate(None).expect("usable /125 client");
+            let ip = lease.addresses()[0].0;
+            assert_ne!(ip, IpAddr::V6("fd00::".parse().unwrap()));
+            assert_ne!(ip, IpAddr::V6("fd00::1".parse().unwrap()));
+            assert_ne!(ip, IpAddr::V6("fd00::7".parse().unwrap()));
+            assert!(v6_seen.insert(ip));
+            v6_leases.push(lease);
+        }
+        assert!(pool.allocate(None).is_err());
+        drop(v6_leases);
+
+        // Unusable pool prefixes rejected.
+        for bad in [
+            "0.0.0.0/0",
+            "172.16.0.1/31",
+            "172.16.0.1/32",
+            "::/0",
+            "fd00::1/127",
+            "fd00::1/128",
+        ] {
+            let mut bad_cfg = base_cfg();
+            bad_cfg.address = vec![bad.to_owned()];
+            assert!(
+                MasqueServerPool::from_config(&bad_cfg).is_err(),
+                "expected pool prefix {bad} to be rejected"
+            );
         }
     }
 }
