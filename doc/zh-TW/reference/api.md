@@ -207,7 +207,7 @@ HEAD 沿用 GET 的狀態碼與回應 header，但不回傳內容。API 回應�
 
 `kind` 的取值為 `invalid_json`、`missing`、`wrong_type`、`unknown_field`、`duplicate`、`invalid_value` 或 `too_large`。422 的 `unsupported_value` 會給出被拒絕的 `field` 或 `fields`，並視情況附帶受管項目的 `resource` 路徑、`allowed` 可選值或路徑、未通過的 `check`，或能放行該請求的 `settings`。
 
-原生伺服器最多同時接受 64 條 HTTP/1.1 連線，同一個正規化 socket 對端 IP 最多 16 條。達到全域上限時暫停 accept。超過單一對端上限的連線在 accept 後立刻關閉，不回傳 HTTP 回應，並記錄一條 DEBUG 日誌。
+原生伺服器最多同時接受 64 條 HTTP/1.1 連線，同一個正規化 socket 對端 IP 最多 16 條。達到全域上限時暫停 accept。超過單一對端上限的連線在 accept 後立刻關閉，不回傳 HTTP 回應，並記錄一條 DEBUG 日誌。同一對端在一分鐘內提交 20 個不同的錯誤 `secret` 後，這一分鐘剩餘時間內都會收到帶 `Retry-After` 的 `429 rate_limited`，提交正確的值也一樣。重複提交同一個過期值只算一次，同一個 IPv6 /64 算一個對端，密碼工作階段不受影響。
 
 Forwarded header 不改變對端位址，因此同一個反向代理後方的用戶端共用該代理的額度。header 讀取的 deadline 是五秒。關閉時所有連線共用五秒的 graceful drain，然後 abort，並逐一等待結束。
 
@@ -538,7 +538,7 @@ Accept: text/event-stream
 Last-Event-ID: <previous-opaque-cursor>
 ```
 
-最多保留 512 個事件、60 秒；同時支援 16 個用戶端，每個用戶端的即時佇列最多 64 條。佇列滿時直接斷開串流，不會悄悄跳過事件。16 個名額用滿後，新連線回傳 `503 temporarily_unavailable`，帶 `Retry-After`。
+最多保留 512 個事件、60 秒；同時支援 16 個用戶端，每個用戶端的即時佇列最多 64 條。佇列滿時直接斷開串流，不會悄悄跳過事件。16 個名額用滿後，新連線回傳 `503 temporarily_unavailable`，帶 `Retry-After`。匿名呼叫者在事件、日誌與連線三類串流上合計最多 8 條；再多會回傳 `429 rate_limited`。
 
 每 15 秒送一次 heartbeat。每個連線都先送 ready。有效續傳的順序是 ready、重放、即時：ready 保留請求中的游標，之後由重放推進，原子掛接，不留空檔。
 
@@ -994,7 +994,7 @@ DNS 查詢、快取與日誌的完整 JSON 回應上限都是 262144 位元組�
 
 ### 路由模擬與規則位置
 
-已放行的匿名 loopback 請求與 Bearer 認證請求，在讀取規則與路由模擬上的權限相同。`POST /routing/trace` 接受 `{"input":{"network":"tcp","domain":"example.com","dst_port":443},"resolve":"none"}`。`input` 要求 TCP 或 UDP、非零目標連接埠，以及至少一個 `domain` 或 `dst_ip`。
+已放行的匿名 loopback 請求與 Bearer 認證請求讀取相同的規則；路由模擬是 POST 請求，需要憑證。`POST /routing/trace` 接受 `{"input":{"network":"tcp","domain":"example.com","dst_port":443},"resolve":"none"}`。`input` 要求 TCP 或 UDP、非零目標連接埠，以及至少一個 `domain` 或 `dst_ip`。
 
 其他輸入欄位都可選：`dst_ip`、`src_ip`、`src_port`（1–65535）、`pname`、`dscp`（0–63）與 `mark`（32 位元，接受但不參與求值）。未知欄位回傳 400。`resolve` 預設為 `none`，回傳固定 `instance_id` 與 `generation_id` 的 `simulation` 結果。`live` 要求帶 `domain` 且不能帶 `dst_ip`，違反這個結構回傳 400。
 

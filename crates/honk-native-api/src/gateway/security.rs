@@ -22,9 +22,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use super::NativeState;
 use super::auth::SessionLease;
 use super::types::{Admitted, ApiError, ErrorCode, RequestId, WriteRefusal};
+use super::{NativeState, Peer};
+use crate::limits::SecretGuesses;
 
 pub(super) const MAX_TARGET_BYTES: usize = 4096;
 pub(super) const MAX_HEADER_BYTES: usize = 16384;
@@ -63,7 +64,20 @@ impl RequestRate {
     }
 }
 
+/// WARN at most every 10 seconds for each place, DEBUG in between: any peer can cause these.
+macro_rules! warn_throttled {
+    ($($arg:tt)+) => {{
+        static LAST: parking_lot::Mutex<Option<Instant>> = parking_lot::Mutex::new(None);
+        if honk_core::logging::warn_due(&LAST) {
+            tracing::warn!($($arg)+);
+        } else {
+            tracing::debug!($($arg)+);
+        }
+    }};
+}
+
 pub(super) struct Security {
+    guesses: SecretGuesses,
     expected: Option<[u8; 32]>,
     anonymous_loopback: bool,
     anonymous: bool,
@@ -122,6 +136,7 @@ impl Security {
             && !config.password_auth
             && (config.allow_anonymous || anonymous_loopback || config.deny_public);
         Self {
+            guesses: SecretGuesses::default(),
             expected: (!config.secret.is_empty())
                 .then(|| Sha256::digest(config.secret.as_bytes()).into()),
             anonymous_loopback,
@@ -231,7 +246,7 @@ impl Security {
                     .get("host")
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("");
-                tracing::warn!(
+                warn_throttled!(
                     status = 403u64,
                     domain = raw_host,
                     message = "native_api: rejected disallowed Host header"
@@ -247,7 +262,7 @@ impl Security {
                 .is_some_and(|origin| self.origin_allowed(&origin, &authority));
             if !allowed {
                 let raw_origin = origin.to_str().unwrap_or("");
-                tracing::warn!(
+                warn_throttled!(
                     status = 403u64,
                     domain = raw_origin,
                     message = "native_api: rejected Origin not in allow_origins"
@@ -261,7 +276,7 @@ impl Security {
             if let Some(site) = site {
                 let site = site.to_str().map_err(|_| forbidden(request_id))?;
                 if site.eq_ignore_ascii_case("cross-site") {
-                    tracing::warn!(
+                    warn_throttled!(
                         status = 403u64,
                         domain = authority.0.as_str(),
                         message = "native_api: rejected cross-site request without allowed Origin"
@@ -274,6 +289,42 @@ impl Security {
     }
 
     fn authenticate(
+        &self,
+        request: &Request,
+        sessions: Option<&super::auth::Sessions>,
+        request_id: &str,
+    ) -> Result<Option<SessionLease>, ApiError> {
+        // Session tokens are too long to guess, and an expired one is no attempt.
+        let guessable = sessions.is_none()
+            || self
+                .mcp_access(request.uri().path())
+                .is_some_and(|mcp| mcp.expected.is_some());
+        let guess = request
+            .extensions()
+            .get::<Peer>()
+            .zip(self.bearer(request))
+            .filter(|_| guessable);
+        if let Some((peer, _)) = guess
+            && let Some(after) = self.guesses.blocked(peer.0)
+        {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                ErrorCode::RateLimited,
+                "Too many wrong credentials",
+                Some(request_id.to_owned()),
+            )
+            .with_retry_after(after));
+        }
+        let result = self.check_credentials(request, sessions, request_id);
+        if result.is_err()
+            && let Some((peer, token)) = guess
+        {
+            self.guesses.failed(peer.0, token);
+        }
+        result
+    }
+
+    fn check_credentials(
         &self,
         request: &Request,
         sessions: Option<&super::auth::Sessions>,
@@ -400,6 +451,7 @@ pub(super) async fn boundary(
         .insert(RequestId(request_id.clone()));
     let mut origin = None;
     let mut lease = None;
+    let mut anonymous = false;
     let result: Result<Response, ApiError> = async {
         let header_bytes = check_bounds(&request, &request_id)?;
         origin = security.check_origin(request.headers(), &request_id)?;
@@ -430,11 +482,12 @@ pub(super) async fn boundary(
                         && !mcp_has_secret;
                     // Anonymous native callers are read-only, including MCP tool calls.
                     if is_anonymous {
+                        anonymous = true;
                         request.extensions_mut().insert(AnonymousCaller);
                         if !on_mcp
                             && !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS)
                         {
-                            tracing::warn!(
+                            warn_throttled!(
                                 status = 403u64,
                                 domain = request.uri().path(),
                                 message = "native_api: rejected anonymous write request"
@@ -445,7 +498,7 @@ pub(super) async fn boundary(
                     request.extensions_mut().insert(Admitted);
                 }
                 Err(error) if !public || carries_credential(&request) => {
-                    tracing::warn!(
+                    warn_throttled!(
                         status = 401u64,
                         domain = request.uri().path(),
                         message = "native_api: authentication failed"
@@ -471,6 +524,19 @@ pub(super) async fn boundary(
     let mut response = match (result, lease) {
         (Ok(response), Some(lease)) if is_event_stream(&response) => {
             end_with_session(response, lease)
+        }
+        (Ok(response), None) if anonymous && is_event_stream(&response) => {
+            match Arc::clone(&state.anonymous_streams).try_acquire_owned() {
+                Ok(slot) => hold_while_streaming(response, slot),
+                Err(_) => ApiError::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    ErrorCode::RateLimited,
+                    "Too many anonymous streams",
+                    Some(request_id.clone()),
+                )
+                .with_retry_after(10)
+                .into_response(),
+            }
         }
         (Ok(response), _) => response,
         (Err(error), _) => error.into_response(),
@@ -596,6 +662,18 @@ fn is_event_stream(response: &Response) -> bool {
 fn end_with_session(response: Response, lease: SessionLease) -> Response {
     let (parts, body) = response.into_parts();
     let stream = body.into_data_stream().take_until(Box::pin(lease.ended()));
+    Response::from_parts(parts, Body::from_stream(stream))
+}
+
+/// Streams all anonymous callers may hold together, half of what one kind admits, so that they
+/// cannot shut out a caller with a credential.
+pub(super) const ANONYMOUS_STREAMS: usize = 8;
+
+fn hold_while_streaming(response: Response, slot: tokio::sync::OwnedSemaphorePermit) -> Response {
+    let (parts, body) = response.into_parts();
+    let stream = body.into_data_stream().inspect(move |_| {
+        let _held = &slot;
+    });
     Response::from_parts(parts, Body::from_stream(stream))
 }
 

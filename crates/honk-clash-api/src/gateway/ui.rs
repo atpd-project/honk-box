@@ -277,7 +277,7 @@ async fn fetch_routed(
                 if let Some(original) = original_attempt {
                     original_business = Some(original.continuation()?);
                 }
-                url = parsed.join(&location)?.to_string();
+                url = redirect_target(&parsed, &location)?.to_string();
                 debug!(url = %url, "external UI download following redirect");
             }
         }
@@ -554,6 +554,18 @@ fn named_then_unlinked(
     Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
+/// The archive carries no signature, so a redirect must not take it off an encrypted connection.
+fn redirect_target(from: &url::Url, location: &str) -> anyhow::Result<url::Url> {
+    let to = from.join(location)?;
+    if from.scheme() == "https" && to.scheme() != "https" {
+        anyhow::bail!(
+            "external UI download: refusing a redirect from https to {}",
+            to.scheme()
+        );
+    }
+    Ok(to)
+}
+
 /// Parse a download URL with its host and port; the scheme is required and
 /// must be http or https.
 fn parse_download_url(url: &str) -> anyhow::Result<(url::Url, String, u16)> {
@@ -679,6 +691,18 @@ fn remove_all_in_directory(directory: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_redirect_does_not_leave_https() {
+        let from = url::Url::parse("https://ui.example/a").unwrap();
+        assert_eq!(
+            super::redirect_target(&from, "/b").unwrap().as_str(),
+            "https://ui.example/b"
+        );
+        assert!(super::redirect_target(&from, "http://ui.example/b").is_err());
+        let plain = url::Url::parse("http://ui.example/a").unwrap();
+        assert!(super::redirect_target(&plain, "http://ui.example/b").is_ok());
+    }
+
     mod socks5_test_support {
         pub struct Socks5Relay {
             pub addr: std::net::SocketAddr,

@@ -7,6 +7,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -24,14 +25,18 @@ use honk_config::experimental::{
     parse_native_origin,
 };
 use honk_group::group::{SelectionNetwork, SelectorNetworks};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
+use crate::limits::{CONNECTIONS, PeerSlots, SecretGuesses};
 use honk_core::connection_tracker::CloseOutcome;
 use honk_core::userspace::UserspaceRouter;
 
 struct NativeApiState {
+    guesses: SecretGuesses,
     userspace: Arc<UserspaceRouter>,
     config_path: PathBuf,
     native: NativeApiConfig,
@@ -135,6 +140,7 @@ impl NativeApiState {
             })
             .unwrap_or_else(|| "/mcp".to_owned());
         Self {
+            guesses: SecretGuesses::default(),
             userspace: Arc::clone(userspace),
             config_path: config_path.to_path_buf(),
             native,
@@ -183,14 +189,7 @@ impl Lifecycle for UserspaceNativeApiComponent {
                     mcp_path = %mcp_path,
                     "cross-platform Native API listening"
                 );
-                if let Err(err) = axum::serve(
-                    listener,
-                    app.into_make_service_with_connect_info::<SocketAddr>(),
-                )
-                .await
-                {
-                    tracing::warn!(%listen, error = %err, "cross-platform Native API exited");
-                }
+                serve(listener, app).await;
             });
             self.tasks.lock().push(handle);
         }
@@ -203,6 +202,41 @@ impl Lifecycle for UserspaceNativeApiComponent {
             state.userspace.connection_tracker().disable_api();
         }
         Ok(())
+    }
+}
+
+/// Serves until cancelled, which closes the connections as well.
+async fn serve(listener: tokio::net::TcpListener, app: Router) {
+    let slots = PeerSlots::default();
+    let mut connections = tokio::task::JoinSet::new();
+    loop {
+        let accepted = tokio::select! {
+            accepted = listener.accept(), if connections.len() < CONNECTIONS => accepted,
+            Some(_) = connections.join_next(), if !connections.is_empty() => continue,
+        };
+        let (stream, peer) = match accepted {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                tracing::debug!(%error, "Native API accept failed");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let Some(slot) = slots.acquire(peer.ip().to_canonical()) else {
+            tracing::debug!(%peer, "Native API peer connection limit reached");
+            continue;
+        };
+        let _ = stream.set_nodelay(true);
+        let service = TowerToHyperService::new(app.clone().layer(Extension(ConnectInfo(peer))));
+        connections.spawn(async move {
+            let _slot = slot;
+            // Also ends a connection that stays idle between two requests.
+            let _ = hyper::server::conn::http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(Duration::from_secs(30))
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        });
     }
 }
 
@@ -275,11 +309,32 @@ async fn auth_middleware(
     if req.method() == axum::http::Method::OPTIONS {
         return next.run(req).await;
     }
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|peer| peer.0.ip());
+    let credential = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok());
+    let guess = peer.zip(credential);
+    if let Some((peer, _)) = guess
+        && let Some(after) = state.guesses.blocked(peer)
+    {
+        return (
+            [(header::RETRY_AFTER, after.to_string())],
+            refuse(StatusCode::TOO_MANY_REQUESTS, "too many wrong credentials"),
+        )
+            .into_response();
+    }
     let mcp = state.mcp_enabled && req.uri().path() == state.mcp_path;
     if bearer_matches(&req, &state.native.secret)
         || (mcp && bearer_matches(&req, &state.mcp_secret))
     {
         return next.run(req).await;
+    }
+    if let Some((peer, credential)) = guess {
+        state.guesses.failed(peer, credential);
     }
     // Anonymous access never accepts a wrong credential.
     if !state.anonymous
@@ -1162,5 +1217,57 @@ mod tests {
             let response = app.clone().oneshot(request).await.unwrap();
             assert_eq!(response.status(), expected, "{peer}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_peer_is_limited_in_connections_and_guesses() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let cfg = Config::from_json_str(
+            r#"{
+                "outbounds": [{ "tag": "direct", "type": "direct" }],
+                "route": { "final": "direct" },
+                "experimental": {
+                    "native_api": { "enabled": true, "secret": "long-enough-secret" }
+                }
+            }"#,
+        )
+        .expect("parse config");
+        let [app]: [Router; 1] = apps(&cfg).try_into().expect("one listener");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(serve(listener, app));
+        let get = async |secret: String| {
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let request = format!(
+                "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nAuthorization: Bearer {secret}\r\n\r\n"
+            );
+            let _ = stream.write_all(request.as_bytes()).await;
+            let mut reply = String::new();
+            let _ = stream.read_to_string(&mut reply).await;
+            reply.get(9..12).unwrap_or_default().to_owned()
+        };
+
+        let mut held = Vec::new();
+        for _ in 0..crate::limits::PEER_CONNECTIONS {
+            held.push(tokio::net::TcpStream::connect(addr).await.unwrap());
+        }
+        let mut refused = tokio::net::TcpStream::connect(addr).await.unwrap();
+        assert!(!matches!(refused.read(&mut [0; 1]).await, Ok(1..)));
+        drop(held);
+
+        // The slots are free once the server has seen the closes.
+        let answered = async {
+            while get("long-enough-secret".into()).await != "200" {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), answered)
+            .await
+            .expect("a free slot");
+        for attempt in 0..20 {
+            assert_eq!(get(format!("guess-{attempt}")).await, "401");
+        }
+        assert_eq!(get("long-enough-secret".into()).await, "429");
+        server.abort();
     }
 }

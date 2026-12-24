@@ -211,7 +211,7 @@ Error `details` name what was rejected and never echo a submitted or configured 
 
 `kind` is `invalid_json`, `missing`, `wrong_type`, `unknown_field`, `duplicate`, `invalid_value` or `too_large`. A 422 `unsupported_value` names the rejected `field` or `fields`. Where relevant, it also names the managed `resource` path, the `allowed` values or paths, the failed `check`, or the `settings` that can permit the value.
 
-The native server holds at most 64 HTTP/1.1 connections in total and 16 per canonical socket peer IP. At the global capacity it pauses acceptance. Immediately after accept, it closes a connection that exceeds its peer's limit without an HTTP response and logs the close at DEBUG.
+The native server holds at most 64 HTTP/1.1 connections in total and 16 per canonical socket peer IP. At the global capacity it pauses acceptance. Immediately after accept, it closes a connection that exceeds its peer's limit without an HTTP response and logs the close at DEBUG. A peer that presents 20 different wrong `secret` values within a minute gets `429 rate_limited` with `Retry-After` for the rest of that minute, even for the right one. Repeating one outdated value counts once, an IPv6 /64 counts as one peer, and password sessions are not affected.
 
 Forwarded headers do not change the peer, so clients behind one reverse proxy share its allowance.
 
@@ -566,7 +566,7 @@ Accept: text/event-stream
 Last-Event-ID: <previous-opaque-cursor>
 ```
 
-The store retains 512 events for at most 60 seconds, with 16 clients and 64 queued live events per client. A full client queue disconnects rather than silently skipping. A new stream while all 16 client slots are taken returns `503 temporarily_unavailable` with `Retry-After`.
+The store retains 512 events for at most 60 seconds, with 16 clients and 64 queued live events per client. A full client queue disconnects rather than silently skipping. A new stream while all 16 client slots are taken returns `503 temporarily_unavailable` with `Retry-After`. Anonymous callers share 8 streams across events, logs and connections; one more returns `429 rate_limited`.
 
 Heartbeat comments arrive every 15 seconds. Every stream sends ready first. On a valid resume, ready keeps the supplied cursor, retained replay then advances it, and live events follow without an attachment gap.
 
@@ -1064,7 +1064,7 @@ A query response over the cap returns 503 with `Retry-After`, never a silently c
 
 ### Routing simulation and rule locations
 
-The routing trace simulates routing for one input against the running generation. Admitted anonymous loopback requests have the same rule reads and routing simulation as bearer-authenticated requests. `POST /routing/trace` takes `{"input":{"network":"tcp","domain":"example.com","dst_port":443},"resolve":"none"}`. Input requires TCP or UDP, a nonzero destination port and at least one of `domain` or `dst_ip`.
+The routing trace simulates routing for one input against the running generation. Admitted anonymous loopback requests read the same rules as bearer-authenticated requests, but the simulation is a POST and needs a credential. `POST /routing/trace` takes `{"input":{"network":"tcp","domain":"example.com","dst_port":443},"resolve":"none"}`. Input requires TCP or UDP, a nonzero destination port and at least one of `domain` or `dst_ip`.
 
 Other input fields are optional: `dst_ip`, `src_ip`, `src_port` (1–65535), `pname`, `dscp` (0–63) and `mark` (32-bit, accepted but not evaluated). Unknown fields return 400. Missing evidence remains unknown.
 

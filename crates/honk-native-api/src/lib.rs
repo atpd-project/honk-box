@@ -5,5 +5,6 @@
 
 #[cfg(all(unix, feature = "gateway"))]
 pub mod gateway;
+mod limits;
 pub mod userspace;
 pub use userspace::UserspaceNativeApiComponent;

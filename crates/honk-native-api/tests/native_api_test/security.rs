@@ -673,7 +673,7 @@ async fn a_dedicated_mcp_listener_serves_only_mcp_beside_the_native_one() {
 }
 
 #[tokio::test]
-async fn anonymous_mcp_callers_cannot_send_dns_queries() {
+async fn anonymous_mcp_callers_cannot_send_dns_queries_or_use_shared_quotas() {
     let app = TestApp::new(|config| {
         config.experimental.native_api.secret = String::new();
         config.experimental.native_api.allow_anonymous_loopback = true;
@@ -695,6 +695,7 @@ async fn anonymous_mcp_callers_cannot_send_dns_queries() {
     for (tool, arguments, refused) in [
         ("query_dns", json!({"domain":"a.example"}), true),
         ("run_diagnostics", json!({"probe_domain":"a.example"}), true),
+        ("trace_route", json!({"domain":"a.example"}), true),
         ("run_diagnostics", json!({}), false),
         ("get_status", json!({}), false),
     ] {
@@ -709,6 +710,7 @@ async fn anonymous_mcp_callers_cannot_send_dns_queries() {
     }
     let tools = rpc("tools/list", json!({})).await.to_string();
     assert!(!tools.contains("\"query_dns\""));
+    assert!(!tools.contains("\"trace_route\""));
     assert!(tools.contains("\"run_diagnostics\""));
     app.shutdown().await;
 }
