@@ -235,3 +235,84 @@ fn disable_expire_is_implemented_and_does_not_warn_as_ignored() {
         "stale ignored-field warning must stay deleted: {diagnostics:?}"
     );
 }
+
+#[test]
+fn action_only_rules_warn_bare_but_fail_closed_with_options_or_outbound() {
+    // Bare action-only rules warn with the concrete consequence; the rest of
+    // the config still loads.
+    let mut diagnostics = Vec::new();
+    let config = Config::from_json_str_with_detailed_diagnostics(
+        r#"{"route":{"rules":[
+            {"action":"sniff"},
+            {"action":"resolve"},
+            {"port":53,"action":"hijack-dns"},
+            {"action":"route-options"},
+            {"action":"route","outbound":"direct"}
+        ],"final":"direct"}}"#,
+        &mut diagnostics,
+    )
+    .expect("bare action-only rules still parse");
+    assert_eq!(config.routing.rules.len(), 1);
+    let messages: Vec<&str> = diagnostics
+        .iter()
+        .filter(|d| d.code == "ignored-action-only-rule")
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(messages.len(), 4, "{diagnostics:?}");
+    assert!(messages[0].contains("sniffs TCP TLS/HTTP by default"));
+    assert!(messages[1].contains("does not resolve the destination domain"));
+    assert!(messages[2].contains("gateway/TUN DNS settings"));
+    assert!(messages[3].contains("no per-rule route options"));
+
+    // Action options and action/outbound combinations change behaviour
+    // beyond a bare no-op, so they fail closed naming the field.
+    for (rule, message) in [
+        (
+            r#"{"action":"sniff","timeout":"300ms"}"#,
+            "action 'sniff' option 'timeout' is not supported",
+        ),
+        (
+            r#"{"action":"resolve","strategy":"ipv4_only"}"#,
+            "action 'resolve' option 'strategy' is not supported",
+        ),
+        (
+            r#"{"action":"route-options","override_port":8443}"#,
+            "action 'route-options' option 'override_port' is not supported",
+        ),
+        (
+            r#"{"action":"route","outbound":"direct","udp_connect":true}"#,
+            "action 'route' option 'udp_connect' is not supported",
+        ),
+        (
+            r#"{"action":"reject","method":"drop"}"#,
+            "action 'reject' option 'method' is not supported",
+        ),
+        (
+            r#"{"action":"sniff","outbound":"direct"}"#,
+            "action 'sniff' cannot be combined with outbound",
+        ),
+        (
+            r#"{"action":"hijack-dns","outbound":"direct"}"#,
+            "action 'hijack-dns' cannot be combined with outbound",
+        ),
+        (
+            r#"{"action":"reject","outbound":"direct"}"#,
+            "action 'reject' cannot be combined with outbound",
+        ),
+        (r#"{"action":"route"}"#, "action 'route' requires outbound"),
+        (
+            r#"{"action":"frobnicate"}"#,
+            "unsupported route rule action",
+        ),
+        (
+            r#"{"action":"frobnicate","outbound":"direct"}"#,
+            "unsupported route rule action",
+        ),
+    ] {
+        let input = format!(r#"{{"route":{{"rules":[{rule}],"final":"direct"}}}}"#);
+        let error = Config::from_json_str(&input)
+            .expect_err("action rule must fail closed")
+            .to_string();
+        assert!(error.contains(message), "{rule}: {error}");
+    }
+}
