@@ -3,9 +3,12 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use tokio::time::Instant;
+
 use crate::buffer::ChunkSlice;
+use crate::engine::micros_since;
 use crate::seq::Seq;
-use crate::stream::Shared;
+use crate::stream::{DirectSent, Shared};
 use crate::wire::{
     FLAG_ACK, FLAG_PSH, IPV6_HEADER, L4Checksum, TCP_HEADER, TcpHeader, TcpOptions,
     copy_and_sum_slices, emit_tcp_head_with_checksum, finish, sum_bytes,
@@ -40,6 +43,8 @@ pub(crate) struct DirectTx {
     sink: Arc<dyn DirectTxSink>,
     local: SocketAddr,
     remote: SocketAddr,
+    /// Start of the stack's clock.
+    start: Instant,
     tx_active: CachePaddedBool,
     ready: AtomicBool,
     blocked: AtomicBool,
@@ -75,11 +80,17 @@ pub(crate) struct DirectTxParams {
 }
 
 impl DirectTx {
-    pub(crate) fn new(sink: Arc<dyn DirectTxSink>, local: SocketAddr, remote: SocketAddr) -> Self {
+    pub(crate) fn new(
+        sink: Arc<dyn DirectTxSink>,
+        local: SocketAddr,
+        remote: SocketAddr,
+        start: Instant,
+    ) -> Self {
         DirectTx {
             sink,
             local,
             remote,
+            start,
             tx_active: CachePaddedBool(AtomicBool::new(false)),
             ready: AtomicBool::new(false),
             blocked: AtomicBool::new(false),
@@ -251,7 +262,12 @@ pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) -> bool {
         if batch_count == 0 {
             break;
         }
-        state.direct_writing = Some(base + offset as u32);
+        // Read before the write: an ACK can come back before the last segment is in the ring.
+        let at = micros_since(direct.start);
+        state.direct_writing = Some(DirectSent {
+            end: base + offset as u32,
+            at,
+        });
         drop(state);
 
         let mut sent_in_batch = 0usize;
@@ -361,7 +377,7 @@ pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) -> bool {
             if sent > state.transmitted {
                 timers_idle |= state.transmitted == 0;
                 state.transmitted = sent;
-                state.direct_pending = true;
+                state.direct_sent.push(DirectSent { end, at });
             }
         }
         if failed {

@@ -57,6 +57,13 @@ impl Notifier {
     }
 }
 
+/// Bytes up to `end` that a caller sent to the device itself, at `at` on the stack's clock.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DirectSent {
+    pub end: Seq,
+    pub at: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct SharedState {
     /// Bytes from `snd_una` on: sent and unacknowledged, then not yet sent.
@@ -66,11 +73,11 @@ pub(crate) struct SharedState {
     pub transmitted: usize,
     /// Sequence number corresponding to byte offset 0 of `send`.
     pub send_base: u32,
-    /// Set by caller-side direct TX when it advances `transmitted` ahead of `Tcb::snd_nxt`.
-    pub direct_pending: bool,
-    /// End of the bytes a caller is writing to the device right now. They count as sent once
-    /// written, or once the peer acknowledges them.
-    pub direct_writing: Option<Seq>,
+    /// What caller-side direct TX sent since the driver last looked, in order.
+    pub direct_sent: Vec<DirectSent>,
+    /// What a caller is writing to the device right now. It counts as sent once written, or
+    /// once the peer acknowledges it.
+    pub direct_writing: Option<DirectSent>,
     pub write_closed: bool,
     /// In-order bytes the application has not read.
     pub recv: ByteQueue,

@@ -306,3 +306,18 @@ async fn a_fin_during_a_direct_burst_is_still_acknowledged() {
     };
     assert_eq!(parse_tcp(view.l4).unwrap().ack, 1001);
 }
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_direct_send_is_recorded_at_the_time_the_caller_sent_it() {
+    let ring = Arc::new(DirectRing::default());
+    let (stack, mut stream) = established_with(&ring);
+    tokio::time::advance(Duration::from_millis(3)).await;
+    let sent_at = stack.now();
+    stream.write_all(&[7; 100]).await.unwrap();
+    tokio::time::advance(Duration::from_millis(5)).await;
+
+    let conn = stack.slots[0].conn.as_ref().unwrap();
+    let state = conn.shared.lock();
+    assert_eq!(state.direct_sent.len(), 1);
+    assert_eq!(state.direct_sent[0].at, sent_at);
+}

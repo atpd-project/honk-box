@@ -2,7 +2,7 @@ use std::io::IoSlice;
 
 use crate::buffer::CHUNK;
 use crate::seq::Seq;
-use crate::stream::SharedState;
+use crate::stream::{DirectSent, SharedState};
 use crate::wire::{
     FLAG_ACK, FLAG_FIN, FLAG_PSH, FLAG_SYN, IPV4_HEADER, IPV6_HEADER, L4Checksum, TCP_HEADER,
     TcpHeader, TcpOptions, TcpSegment, emit_tcp, emit_tcp_head_with_checksum, options_len,
@@ -237,10 +237,10 @@ impl Tcb {
         seg: Option<&TcpSegment<'_>>,
         now: u64,
     ) {
-        if std::mem::take(&mut state.direct_pending) && state.send_base == self.send_base.0 {
-            self.record_direct(self.send_base + state.transmitted as u32, now);
+        for sent in state.direct_sent.drain(..) {
+            self.record_direct(sent, now);
         }
-        if let (Some(seg), Some(end)) = (seg, state.direct_writing)
+        if let (Some(seg), Some(DirectSent { end, at })) = (seg, state.direct_writing)
             && Seq(seg.ack).le(end)
         {
             // Bytes are written in order, so everything below a received one is out.
@@ -251,19 +251,23 @@ impl Tcb {
                 .map(|&(_, right)| Seq(right))
                 .filter(|right| right.le(end))
                 .fold(Seq(seg.ack), Seq::max);
-            self.record_direct(seen, now);
+            self.record_direct(DirectSent { end: seen, at }, now);
         }
     }
 
-    fn record_direct(&mut self, direct_end: Seq, now: u64) {
+    fn record_direct(&mut self, sent: DirectSent, now: u64) {
+        let DirectSent {
+            end: direct_end,
+            at,
+        } = sent;
         if !direct_end.gt(self.snd_nxt) {
             return;
         }
         let room = self.payload_room(0);
         if self.snd_una == self.snd_nxt {
-            self.tx_start(now);
+            self.tx_start(at);
         }
-        let stamp = self.stamp(now);
+        let stamp = self.stamp(at);
         let mut from = self.snd_nxt;
         while direct_end.gt(from) {
             let chunk = direct_end.since(from).min(room);
@@ -272,7 +276,7 @@ impl Tcb {
                 start: from,
                 end: to,
                 fin: false,
-                sent_at: now,
+                sent_at: at,
                 sacked: false,
                 lost: false,
                 retrans: false,
@@ -289,7 +293,7 @@ impl Tcb {
         self.rto_at.get_or_insert(now + self.rto());
         // An owed ACK stays owed: what it answers may have arrived after the caller read
         // `rcv_nxt`, and direct segments carry no SACK.
-        self.last_send = now;
+        self.last_send = at;
     }
 
     /// Builds the lock-free snapshot used by caller-side direct TCP transmission.
@@ -698,7 +702,8 @@ mod tests {
         // Simulate caller-side DirectTx sending 2920 bytes before Tcb::output runs.
         state.send.push(&pool, &[0xAB; 2920]);
         state.transmitted = 2920;
-        state.direct_pending = true;
+        let end = tcb.send_base + 2920;
+        state.direct_sent.push(DirectSent { end, at: 4_000 });
 
         // Peer ACKs the first 1460 bytes before the driver invokes Tcb::output.
         let ack_seg = TcpSegment {
@@ -723,7 +728,8 @@ mod tests {
             &mut gather,
         );
 
-        assert!(!state.direct_pending);
+        assert!(state.direct_sent.is_empty());
+        assert_eq!(tcb.rtt.min_rtt, 6_000);
         assert_eq!(tcb.snd_nxt, Seq(501) + 2920);
         assert_eq!(tcb.snd_una, Seq(501) + 1460);
         assert_eq!(tcb.send_base, Seq(501) + 1460);
@@ -732,7 +738,10 @@ mod tests {
 
         // A SACK above bytes still being written proves they are out too.
         let next = tcb.snd_nxt;
-        state.direct_writing = Some(next + 4380);
+        state.direct_writing = Some(DirectSent {
+            end: next + 4380,
+            at: 10_500,
+        });
         let mut sack = ack_seg;
         sack.options.sack[0] = ((next + 1460).0, (next + 2920).0);
         sack.options.sack_len = 1;
