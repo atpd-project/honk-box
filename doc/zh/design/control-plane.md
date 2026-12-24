@@ -83,9 +83,11 @@ UDP receive-priority 的辅助元数据不可用时，真实 backend 会保留 r
 
 嗅探器向规范初始化器提供信息，能帮它解决暂存的决策，但嗅探器不持有 verdict，也没有自己的卸载路径。
 
-TCP 嗅探最多读 4096 字节，从中提取 TLS SNI 或 HTTP `Host`。返回的缓冲区属于流状态，会在中继开始前写进已选出的出站，所以嗅探不会消费应用数据。`dial_mode: ip`、最终的 direct/block 或 `must` handoff、命中 TCP negative cache，这几种情况都跳过 TCP 嗅探。连续三次失败后，同一目的地址和出站签名会被抑制十分钟；嗅探成功则移除 negative 条目。
+TCP 嗅探最多读 16 KiB，从中提取 TLS SNI 或 HTTP `Host`。返回的缓冲区属于流状态，会在中继开始前写进已选出的出站，所以嗅探不会消费应用数据。`dial_mode: ip`、服务器先发数据的邮件端口、最终的 direct/block 或 `must` handoff、命中 TCP negative cache，这几种情况都跳过 TCP 嗅探。连续三次无法识别协议后，同一客户端、目的地址和出站签名会被抑制十分钟；嗅探到名称则移除 negative 条目。
 
-UDP 域名发现会解密 QUIC v1/v2 的 Initial packet，重组 CRYPTO fragment，再解析 TLS ClientHello 的 SNI。每流 session 五秒过期，最多检查八个 Initial packet，CRYPTO stream 限制在 64 KiB。遇到第一个 ClientHello 分片时，initializer 最多保留八个 FIFO follower，最多等 250 ms。failed-DCID cache 用来限制非 QUIC 或不可解密流量上的重复工作。
+存在 `sniff` 规则时，`Router::sniff_plan` 在没有嗅探信息的前提下匹配流量，返回首次命中之前到达的嗅探规则所要求的协议和等待时间；没有到达则不嗅探。最终匹配时，只有位于要求该协议的嗅探规则之后的规则才能看到嗅探信息。如果内核已通过嗅探规则之前的域名规则选了别的出站，则保留内核的决策。内核规则计划不包含嗅探规则。
+
+UDP 域名发现会解密 QUIC v1/v2 的 Initial packet，重组 CRYPTO fragment，再解析 TLS ClientHello 的 SNI。每流 session 五秒过期，最多检查 16 个 Initial packet，CRYPTO stream 限制在 64 KiB。遇到第一个 ClientHello 分片时，initializer 最多保留 16 个 FIFO follower，最多等 300 ms 或嗅探规则的 `timeout`，无论结果如何都会转发。failed-DCID cache 用来限制非 QUIC 或不可解密流量上的重复工作。
 
 `dial_mode: domain` 会对嗅探到的 TCP 或 QUIC 名称做一次 DNS reality check。目的地址的同族答案精确匹配时接受；只有另一地址族的答案时，为兼容双栈仍然保留这个名称。同族不匹配、查询失败或超时，就丢弃嗅探到的名称，按 IP 继续。
 
@@ -95,7 +97,7 @@ UDP 域名发现会解密 QUIC v1/v2 的 Initial packet，重组 CRYPTO fragment
 
 权威 URLTest 建立失败时，保留按延迟排序的前三候选重赛一轮。Score 所属的建立失败可以按顺序尝试一个不同的合格叶节点，在排名之前就排除失败的身份，即使普通评分还把它排在第一。Score 的两次尝试共享一个绝对 deadline，并保留固定的 generation、Selector 选择，以及首选真正走过的 final 边。类型化拒绝、本地拨号容量耗尽、取消和关闭都是终态，排空 race 里发现的已完成拒绝也一样；应用数据写入之后，以及已经建立的 relay，从不重放。
 
-- `src/sniffing.rs` — 只处理 TCP，提取 TLS SNI 和 HTTP Host，最多 4096 字节，并返回缓冲字节供转发。`parse_client_hello_body` 与 `control/quic.rs` 里的 QUIC sniffer 共用。
+- `src/sniffing.rs` — 只处理 TCP，提取 TLS SNI、HTTP Host 和协议名，最多 16 KiB，并返回缓冲字节供转发。`parse_client_hello_body` 与 `control/quic.rs` 里的 QUIC sniffer 共用。
 
 ## UDP endpoint 流水线
 

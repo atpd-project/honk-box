@@ -51,6 +51,7 @@ A key honk does not support in a rule, or inside its `not` object, fails loading
 | `port` | Match a destination port or an inclusive `\"start-end\"` range from `0` to `65535`, with `start <= end`. Values are strings in the example configuration. | `port` |
 | `source_port` | Match a source port or an inclusive `\"start-end\"` range from `0` to `65535`, with `start <= end`. | `source_port` |
 | `network` | Match `\"tcp\"` or `\"udp\"`. | `protocol` |
+| `protocol` | Match the [sniffed](#sniffing) protocol: `tls`, `http`, `ssh`, `rdp` or `bittorrent` on TCP; `quic`, `dns`, `stun`, `dtls`, `ntp` or `bittorrent` on UDP. | `protocol` |
 | [`process_name`](#process_name) | Match the executable basename from `argv[0]` against substring patterns normalized to 15 bytes. | `process_name` |
 | `mac` | Match the source MAC address as `aa:bb:cc:dd:ee:ff`, `aa-bb-cc-dd-ee-ff`, `aabb.ccdd.eeff` or `aabbccddeeff`, in any case. | `mac` |
 | `ip_version` | Match `4` or `6`. | `ip_version` |
@@ -209,17 +210,51 @@ Admission and policy-size limits: [LAN per-source new-flow budget](../design/dat
 
 honk sniffs only flows that the datapath hands to the control plane. Flows that the TC hooks keep on the native Linux path are never sniffed.
 
-- TCP: honk reads at most 4096 bytes and extracts the TLS SNI or HTTP `Host`. It writes those bytes to the selected outbound before relaying, so sniffing consumes no application data.
-- UDP: honk decrypts QUIC v1/v2 Initial packets and extracts the TLS ClientHello SNI.
+- TCP: honk reads at most 16 KiB and recognizes TLS, HTTP, SSH, RDP and BitTorrent. It extracts the TLS SNI or HTTP `Host`; an IP address there is not a name. It writes those bytes to the selected outbound before relaying, so sniffing consumes no application data.
+- UDP: honk decrypts QUIC v1/v2 Initial packets and extracts the TLS ClientHello SNI. It also recognizes DNS, STUN, DTLS, NTP and BitTorrent. Packets held back while honk waits for the rest of a ClientHello are always forwarded.
 
 honk skips sniffing in these cases:
 
 - `dial_mode` is `ip`.
 - The datapath handoff is already a final `direct` or `block`.
 - The matched rule sets `"must": true`.
-- TCP only: three consecutive failures put the destination/outbound signature in a negative cache for ten minutes.
+- The rules contain [`sniff` actions](#sniff-rules) and the flow does not reach one.
+- TCP only: the destination port is a mail port where the server speaks first: 25, 110, 143, 465, 587, 993 or 995.
+- TCP only: three consecutive flows of an unrecognized protocol from one client to the same destination and outbound stop sniffing for them for ten minutes. TLS or HTTP without a name does not count.
 
 `dial_mode` decides what honk does with a sniffed name; see [Dial modes](./global.md#dial-modes). In `domain` mode the name must first pass a DNS reality check. `sniffing_timeout` is a compatibility key that the control plane does not read. Limits and timeouts are in [Sniffing and flow initialization](../design/control-plane.md#sniffing-and-flow-initialization).
+
+### Sniff rules
+
+A rule with `"action": "sniff"` selects no outbound. A flow that reaches it is sniffed there, and evaluation continues with the next rule. Without any such rule, honk sniffs every eligible flow before routing it.
+
+```json
+{
+  "route": {
+    "rules": [
+      { "ip_cidr": ["10.0.0.0/8"], "outbound": "direct" },
+      { "action": "sniff", "network": "tcp", "sniffer": ["tls", "http"], "timeout": "200ms" },
+      { "domain_suffix": ["example.com"], "outbound": "proxy" }
+    ],
+    "final": "direct"
+  }
+}
+```
+
+Here honk routes private addresses without sniffing or a DNS reality check, and sniffs only the other TCP flows.
+
+| Field | Meaning |
+| --- | --- |
+| match fields | The same as in other rules. None means every flow. |
+| `sniffer` | Protocols to look for, by the names of the `protocol` field. Omitted means all. |
+| `timeout` | How long to wait for the first data, from `1ms` to `10s`; default `300ms`. |
+
+- Rules above the sniff rule do not see its result, so a domain rule there matches only a name the kernel already knows from DNS.
+- When a domain rule sits above the sniff rule, honk does not publish sniffed names to the kernel. Each new flow is then sniffed again.
+- If a flow reaches several sniff rules before a match, honk sniffs once for all their protocols and waits for the longest `timeout`.
+- `dial_mode` still decides what the name is used for. `dial_mode: ip` turns sniffing off, with a warning if sniff rules are present.
+- Sniff rules act only on traffic an `ebpf` inbound intercepts. Other inbounds and TUN do not sniff; honk warns when the configuration has no `ebpf` inbound.
+- honk does not implement sing-box's per-rule destination override. `override_destination` or `sniff_override_destination` on a sniff rule fails loading; use `dial_mode`.
 
 ## Policy-routing marks
 

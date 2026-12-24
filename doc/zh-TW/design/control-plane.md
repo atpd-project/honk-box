@@ -83,9 +83,11 @@ UDP receive-priority 的輔助後設資料不可用時，真實 backend 會保�
 
 嗅探器向標準初始化器提供資訊，能幫它解決暫存的決策，但嗅探器不持有 verdict，也沒有自己的卸載路徑。
 
-TCP 嗅探最多讀 4096 位元組，從中提取 TLS SNI 或 HTTP `Host`。傳回的緩衝區屬於流狀態，會在中繼開始前寫進已選出的出站，所以嗅探不會消費應用資料。`dial_mode: ip`、最終的 direct/block 或 `must` handoff、命中 TCP negative cache，這幾種情況都跳過 TCP 嗅探。連續三次失敗後，同一目的位址和出站簽名會被抑制十分鐘；嗅探成功則移除 negative 條目。
+TCP 嗅探最多讀 16 KiB，從中提取 TLS SNI 或 HTTP `Host`。傳回的緩衝區屬於流狀態，會在中繼開始前寫進已選出的出站，所以嗅探不會消費應用資料。`dial_mode: ip`、伺服器先送資料的郵件埠、最終的 direct/block 或 `must` handoff、命中 TCP negative cache，這幾種情況都跳過 TCP 嗅探。連續三次無法識別協定後，同一用戶端、目的位址和出站簽名會被抑制十分鐘；嗅探到名稱則移除 negative 條目。
 
-UDP 網域探索會解密 QUIC v1/v2 的 Initial packet，重組 CRYPTO fragment，再解析 TLS ClientHello 的 SNI。每流 session 五秒過期，最多檢查八個 Initial packet，CRYPTO stream 限制在 64 KiB。遇到第一個 ClientHello 分片時，initializer 最多保留八個 FIFO follower，最多等 250 ms。failed-DCID cache 用來限制非 QUIC 或不可解密流量上的重複工作。
+存在 `sniff` 規則時，`Router::sniff_plan` 在沒有嗅探資訊的前提下匹配流量，傳回首次命中之前到達的嗅探規則所要求的協定和等待時間；沒有到達則不嗅探。最終匹配時，只有位於要求該協定的嗅探規則之後的規則才能看到嗅探資訊。如果核心已透過嗅探規則之前的網域規則選了別的出站，則保留核心的決策。核心規則計畫不包含嗅探規則。
+
+UDP 網域探索會解密 QUIC v1/v2 的 Initial packet，重組 CRYPTO fragment，再解析 TLS ClientHello 的 SNI。每流 session 五秒過期，最多檢查 16 個 Initial packet，CRYPTO stream 限制在 64 KiB。遇到第一個 ClientHello 分片時，initializer 最多保留 16 個 FIFO follower，最多等 300 ms 或嗅探規則的 `timeout`，無論結果如何都會轉送。failed-DCID cache 用來限制非 QUIC 或不可解密流量上的重複工作。
 
 `dial_mode: domain` 會對嗅探到的 TCP 或 QUIC 名稱做一次 DNS reality check。目的位址的同族答案精確匹配時接受；只有另一位址族的答案時，為相容雙棧仍然保留這個名稱。同族不匹配、查詢失敗或逾時，就丟棄嗅探到的名稱，改依 IP 繼續。
 
@@ -95,7 +97,7 @@ UDP 網域探索會解密 QUIC v1/v2 的 Initial packet，重組 CRYPTO fragment
 
 權威 URLTest 建立失敗時，仍會對延遲排序的前三名候選重試一輪。由 Score 負責的建立失敗，可以依序嘗試另一個合格葉節點，並在排名前先排除失敗的身份，即使一般評分仍把它排在第一。Score 的兩次嘗試共用同一個絕對 deadline，並保留固定的 generation、Selector 選擇，以及首選實際走過的 final 邊。型別化拒絕、本地撥號容量耗盡、取消和關閉都是終態，排空 race 時發現的已完成拒絕也一樣；一旦寫入應用資料，或 relay 已經建立，就不再重放。
 
-- `src/sniffing.rs` — 只處理 TCP，提取 TLS SNI 和 HTTP Host，最多 4096 位元組，並傳回緩衝位元組供轉發。`parse_client_hello_body` 與 `control/quic.rs` 裡的 QUIC sniffer 共用。
+- `src/sniffing.rs` — 只處理 TCP，提取 TLS SNI、HTTP Host 和協定名，最多 16 KiB，並傳回緩衝位元組供轉發。`parse_client_hello_body` 與 `control/quic.rs` 裡的 QUIC sniffer 共用。
 
 ## UDP endpoint 管線
 
