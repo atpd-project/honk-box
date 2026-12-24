@@ -15,7 +15,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use honk_config::Config;
 use honk_config::config::{BLOCK_NODE_ID, DIRECT_NODE_ID};
-use honk_config::dns::DnsRequestAction;
+use honk_config::dns::{DnsRequestAction, DnsServer};
 use honk_config::node::Node;
 use honk_config::types::{DnsProtocol, NodeProtocol};
 use honk_endpoint::{Endpoint, EndpointManager};
@@ -64,6 +64,14 @@ impl std::fmt::Debug for RouteDecision {
             Self::Endpoint(ep) => f.debug_tuple("Endpoint").field(&ep.tag()).finish(),
         }
     }
+}
+
+fn lists_nameserver(resolv_conf: &str, ip: IpAddr) -> bool {
+    resolv_conf.lines().any(|line| {
+        let mut fields = line.split_ascii_whitespace();
+        fields.next() == Some("nameserver")
+            && fields.next().and_then(|server| server.parse().ok()) == Some(ip)
+    })
 }
 
 /// Atomically reloadable snapshot of routing, group, outbound runtime, and DNS state.
@@ -271,6 +279,7 @@ pub struct UserspaceRouter {
     alive: Arc<AliveDialerSet>,
     endpoints: Arc<EndpointManager>,
     outbound_override: Option<String>,
+    os_resolver: Option<IpAddr>,
     process_lookup: Option<ProcessLookupFn>,
     registry: Arc<ProxyRegistry>,
     state_db: Option<Arc<StateDb>>,
@@ -311,6 +320,7 @@ impl UserspaceRouter {
             alive,
             endpoints,
             outbound_override: outbound_override.map(str::to_owned),
+            os_resolver: None,
             process_lookup,
             registry,
             state_db,
@@ -365,6 +375,34 @@ impl UserspaceRouter {
 
     fn state(&self) -> Arc<UserspaceState> {
         Arc::clone(&self.state.read())
+    }
+
+    /// Names the DNS server this process gives the operating system, such as the TUN adapter's.
+    pub fn with_os_resolver(mut self, server: Option<IpAddr>) -> Self {
+        self.os_resolver = server;
+        self
+    }
+
+    /// Whether the operating system or honk itself may be asking `ip` for the proxies' addresses.
+    fn is_known_resolver(&self, config: &Config, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        if honk_config::experimental::is_non_public_ip(ip)
+            || self.os_resolver == Some(ip)
+            || honk_transport::bootstrap::global_server()
+                .is_some_and(|server| server.ip().to_canonical() == ip)
+        {
+            return true;
+        }
+        let configured = config.dns.servers.iter().any(|server| match server {
+            DnsServer::Udp(plain) | DnsServer::Tcp(plain) => plain.server.parse().ok() == Some(ip),
+            _ => false,
+        });
+        // The first file lists what systemd-resolved asks behind its local stub.
+        configured
+            || ["/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"]
+                .iter()
+                .filter_map(|path| std::fs::read_to_string(path).ok())
+                .any(|text| lists_nameserver(&text, ip))
     }
 
     /// Lets a selection change end the flows a group with `interrupt_connections` carries.
@@ -609,7 +647,7 @@ impl UserspaceRouter {
             _ => IpVersion::V4,
         };
         let (decision, groups) =
-            self.resolve_outbound_name(&state, &target, dst_port, probe_domain, ipver);
+            self.resolve_outbound_name(&state, &target, (dst_ip, dst_port), probe_domain, ipver);
         (decision, rule_desc, groups)
     }
 
@@ -644,7 +682,7 @@ impl UserspaceRouter {
         &self,
         state: &UserspaceState,
         name: &str,
-        dst_port: u16,
+        (dst_ip, dst_port): (Option<IpAddr>, u16),
         domain: ProbeDomain,
         ipver: IpVersion,
     ) -> (RouteDecision, Vec<String>) {
@@ -692,7 +730,11 @@ impl UserspaceRouter {
             }))),
             // In TUN mode the OS resolves proxy hostnames through this router, so
             // refusing DNS could keep the group down for good.
-            None if dst_port == 53 => RouteDecision::Direct,
+            None if dst_port == 53
+                && dst_ip.is_some_and(|ip| self.is_known_resolver(&state.config, ip)) =>
+            {
+                RouteDecision::Direct
+            }
             // Going direct would silently bypass the proxy the rules chose.
             None => {
                 tracing::debug!(
@@ -1050,9 +1092,41 @@ mod tests {
                 };
                 assert!(expected, "final {last:?}, {protocol}: {decision:?}");
             }
-            // The OS may be looking up the proxies themselves.
-            if last.is_none() {
-                assert!(matches!(decide(53, "udp"), RouteDecision::Direct));
+        }
+    }
+
+    #[test]
+    fn dns_passes_a_dead_group_only_to_known_resolvers() {
+        assert!(super::lists_nameserver(
+            "# nameserver 192.0.2.1\nnameserver 192.0.2.2\n",
+            "192.0.2.2".parse().unwrap()
+        ));
+        let router = hysteria2_pair(None).with_os_resolver(Some("192.0.2.54".parse().unwrap()));
+        let mut config = (*router.state().config).clone();
+        config.dns.servers = serde_json::from_value(serde_json::json!([
+            { "type": "udp", "tag": "plain", "server": "192.0.2.53" }
+        ]))
+        .unwrap();
+        router.reload(&config).unwrap();
+        kill_all(&router);
+        for (ip, port, direct) in [
+            (Some("192.0.2.53"), 53, true),
+            (Some("192.0.2.54"), 53, true),
+            (Some("192.168.1.1"), 53, true),
+            (Some("192.168.1.1"), 443, false),
+            (Some("192.0.2.1"), 53, false),
+            (Some("2001:db8::1"), 53, false),
+            (None, 53, false),
+        ] {
+            let ip: Option<IpAddr> = ip.map(|ip| ip.parse().unwrap());
+            for protocol in ["tcp", "udp"] {
+                let decision = router.decide(None, ip, port, local_src(), protocol, None);
+                let expected = if direct {
+                    matches!(decision, RouteDecision::Direct)
+                } else {
+                    matches!(decision, RouteDecision::Block)
+                };
+                assert!(expected, "{ip:?}:{port}/{protocol}: {decision:?}");
             }
         }
     }
@@ -1105,8 +1179,7 @@ mod tests {
         let decide = |port, protocol| router.decide(None, Some(ip), port, src, protocol, None);
         assert!(matches!(decide(443, "tcp"), RouteDecision::Node(_)));
         assert!(matches!(decide(443, "udp"), RouteDecision::Block));
-        // The OS may be looking up the proxies themselves.
-        assert!(matches!(decide(53, "udp"), RouteDecision::Direct));
+        assert!(matches!(decide(53, "udp"), RouteDecision::Block));
     }
 
     #[test]
@@ -1604,7 +1677,14 @@ mod tests {
         }
         // The OS may be looking up the subscription that defines it.
         assert!(matches!(
-            router.decide(None, None, 53, local_src(), "udp", None),
+            router.decide(
+                None,
+                Some([192, 168, 1, 1].into()),
+                53,
+                local_src(),
+                "udp",
+                None
+            ),
             RouteDecision::Direct
         ));
     }

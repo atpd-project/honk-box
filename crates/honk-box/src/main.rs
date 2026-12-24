@@ -200,12 +200,15 @@ mod userspace_entry {
             None
         };
 
-        let userspace = Arc::new(UserspaceRouter::from_config(
-            &cfg,
-            cli.outbound.as_deref(),
-            // Only Windows has a lookup; elsewhere it always returns nothing.
-            cfg!(windows).then(|| Arc::new(lookup_process_name) as ProcessLookupFn),
-        )?);
+        let userspace = Arc::new(
+            UserspaceRouter::from_config(
+                &cfg,
+                cli.outbound.as_deref(),
+                // Only Windows has a lookup; elsewhere it always returns nothing.
+                cfg!(windows).then(|| Arc::new(lookup_process_name) as ProcessLookupFn),
+            )?
+            .with_os_resolver(cli.tun.then_some(cli.tun_dns.into())),
+        );
         let domain_rules = userspace.domain_rule_count();
         if has_tun && domain_rules > 0 {
             tracing::warn!(
