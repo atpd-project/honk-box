@@ -33,6 +33,8 @@ const NO_SNI_BYPASS_TTL: Duration = Duration::from_secs(1);
 const MAX_INITIAL_SNIFF_PACKETS: u32 = 8;
 /// Keep unrelated Initial decryptions off one pool mutex.
 const SNIFFER_SHARDS: usize = 32;
+/// Hard per-shard cap on positive QUIC domain cache entries (32 * 512 = 16,384 max).
+const MAX_POSITIVE_DOMAINS_PER_SHARD: usize = 512;
 
 /// Coarse UDP application protocol detected from a single datagram
 /// (sing-box packet sniffer parity: DNS, STUN, DTLS, NTP, BitTorrent, QUIC).
@@ -72,31 +74,33 @@ pub fn detect_udp_protocol(data: &[u8]) -> Option<UdpSniffProtocol> {
     {
         return Some(UdpSniffProtocol::Stun);
     }
-    // DTLS (RFC 6347 / 9147): content type 20..=23, version 0xFEFF (1.0) or 0xFEFD (1.2).
+    // DTLSPlaintext (RFC 6347 / RFC 9147 §4.1): content type 20..=23,
+    // record version 0xFEFF (DTLS 1.0), 0xFEFD (DTLS 1.2 and DTLS 1.3
+    // legacy_record_version on ClientHello/plaintext records), or 0xFEFC
+    // (DTLS 1.3 draft/legacy version), with non-empty in-bounds fragment.
+    // DTLS 1.3 unified DTLSCiphertext headers carry no magic bytes and are
+    // intentionally not matched to avoid false positives on random UDP.
     if data.len() >= 13
         && (20..=23).contains(&data[0])
         && data[1] == 0xfe
-        && matches!(data[2], 0xff | 0xfd)
+        && matches!(data[2], 0xff | 0xfd | 0xfc)
     {
         let frag_len = usize::from(u16::from_be_bytes([data[11], data[12]]));
-        if 13 + frag_len <= data.len() {
+        if frag_len > 0 && 13 + frag_len <= data.len() {
             return Some(UdpSniffProtocol::Dtls);
         }
     }
     // BitTorrent UDP tracker connect request (BEP 15: magic 0x41727101980, action 0, 16 bytes)
-    // or uTP (BEP 29: version 1, type 0..=4, >= 20 bytes).
+    // or uTP ST_SYN (BEP 29: type=4, version=1, timestamp_diff=0, wnd>0, ack_nr=0,
+    // valid extension chain ending at packet end).
     if data.len() == 16
         && data[0..8] == 0x0000_0417_2710_1980u64.to_be_bytes()
         && data[8..12] == [0, 0, 0, 0]
     {
         return Some(UdpSniffProtocol::BitTorrent);
     }
-    if data.len() >= 20 && (data[0] & 0x0f) == 1 && (data[0] >> 4) <= 4 && data[1] <= 3 {
-        // uTP extension field 0..=3, non-zero window or SYN (type 4).
-        let pkt_type = data[0] >> 4;
-        if pkt_type == 4 && data[12..16] != [0, 0, 0, 0] {
-            return Some(UdpSniffProtocol::BitTorrent);
-        }
+    if is_utp_syn(data) {
+        return Some(UdpSniffProtocol::BitTorrent);
     }
     // NTP (RFC 5905): 48 bytes, version 3 or 4, mode 3 (client) or 4 (server).
     if data.len() == 48 {
@@ -106,24 +110,107 @@ pub fn detect_udp_protocol(data: &[u8]) -> Option<UdpSniffProtocol> {
             return Some(UdpSniffProtocol::Ntp);
         }
     }
-    // QUIC long header (RFC 9000/9369: fixed bit 0x40 + long form 0x80, known version)
-    // or QUIC short header heuristic (0x40 set, 0x80 clear, >= 21 bytes).
+    // QUIC long header (RFC 9000/9369: fixed bit 0x40 + long form 0x80, known version).
     if data.len() >= 7 && (data[0] & 0xc0) == 0xc0 {
         let ver = u32::from_be_bytes([data[1], data[2], data[3], data[4]]);
         if matches!(ver, 0x0000_0001 | 0x6b33_43cf | 0xff00_001d) {
             return Some(UdpSniffProtocol::Quic);
         }
     }
-    // DNS query (RFC 1035): >= 12 bytes, QR=0, OPCODE=0, QDCOUNT >= 1, AN/NS == 0.
-    if data.len() >= 12
-        && (data[2] & 0xf8) == 0
-        && u16::from_be_bytes([data[4], data[5]]) >= 1
-        && u16::from_be_bytes([data[6], data[7]]) == 0
-        && u16::from_be_bytes([data[8], data[9]]) == 0
-    {
+    // DNS standard query (RFC 1035): validated header + QNAME/QTYPE/QCLASS wire structure.
+    if is_dns_query(data) {
         return Some(UdpSniffProtocol::Dns);
     }
     None
+}
+
+fn is_utp_syn(data: &[u8]) -> bool {
+    if data.len() < 20
+        || data[0] != 0x41
+        || data[8..12] != [0, 0, 0, 0]
+        || data[12..16] == [0, 0, 0, 0]
+        || data[18..20] != [0, 0]
+    {
+        return false;
+    }
+    let mut ext = data[1];
+    let mut pos = 20usize;
+    while ext != 0 {
+        if !matches!(ext, 1 | 2) || pos + 2 > data.len() {
+            return false;
+        }
+        let next_ext = data[pos];
+        let ext_len = usize::from(data[pos + 1]);
+        pos += 2;
+        if pos + ext_len > data.len() {
+            return false;
+        }
+        pos += ext_len;
+        ext = next_ext;
+    }
+    pos == data.len()
+}
+
+fn is_dns_query(data: &[u8]) -> bool {
+    // 12-byte header + at least root label (1) + QTYPE (2) + QCLASS (2).
+    if data.len() < 17 {
+        return false;
+    }
+    // Standard query flags: QR=0, OPCODE=0, AA=0, TC=0 (only RD bit 0 may be set);
+    // RA=0, Z=0, RCODE=0 (AD/CD bits 5..4 may be set).
+    if (data[2] & 0xfe) != 0 || (data[3] & 0xcf) != 0 {
+        return false;
+    }
+    let qdcount = u16::from_be_bytes([data[4], data[5]]);
+    let ancount = u16::from_be_bytes([data[6], data[7]]);
+    let nscount = u16::from_be_bytes([data[8], data[9]]);
+    let arcount = u16::from_be_bytes([data[10], data[11]]);
+    if !(1..=16).contains(&qdcount) || ancount != 0 || nscount != 0 || arcount > 4 {
+        return false;
+    }
+    let mut pos = 12usize;
+    for _ in 0..qdcount {
+        let mut name_len = 0usize;
+        loop {
+            if pos >= data.len() {
+                return false;
+            }
+            let len = usize::from(data[pos]);
+            pos += 1;
+            if len == 0 {
+                break;
+            }
+            if len > 63 {
+                return false;
+            }
+            name_len += 1 + len;
+            if name_len > 255 || pos + len > data.len() {
+                return false;
+            }
+            if !data[pos..pos + len]
+                .iter()
+                .all(|&b| (0x21..=0x7e).contains(&b))
+            {
+                return false;
+            }
+            pos += len;
+        }
+        if pos + 4 > data.len() {
+            return false;
+        }
+        let qtype = u16::from_be_bytes([data[pos], data[pos + 1]]);
+        let qclass = u16::from_be_bytes([data[pos + 2], data[pos + 3]]);
+        if qtype == 0 || !matches!(qclass, 1..=4 | 255) {
+            return false;
+        }
+        pos += 4;
+    }
+    if arcount == 0 {
+        pos == data.len()
+    } else {
+        // Additional section must have room for at least one RR/EDNS0 OPT header (11 bytes).
+        pos + 11 <= data.len()
+    }
 }
 
 /// Outcome of feeding one datagram to the QUIC Initial sniffer.
@@ -316,10 +403,18 @@ impl PacketSnifferPool {
         let shard = Self::positive_shard_index(&pkey);
         let now = Instant::now();
         let mut cache = self.positive_domains[shard].lock();
-        cache.insert(pkey, (domain.to_owned(), now + POSITIVE_DOMAIN_TTL));
-        if cache.len() > 512 {
+        if !cache.contains_key(&pkey) && cache.len() >= MAX_POSITIVE_DOMAINS_PER_SHARD {
             cache.retain(|_, (_, expires_at)| *expires_at > now);
+            if cache.len() >= MAX_POSITIVE_DOMAINS_PER_SHARD
+                && let Some(oldest_key) = cache
+                    .iter()
+                    .min_by_key(|(_, (_, expires_at))| *expires_at)
+                    .map(|(k, _)| *k)
+            {
+                cache.remove(&oldest_key);
+            }
         }
+        cache.insert(pkey, (domain.to_owned(), now + POSITIVE_DOMAIN_TTL));
     }
 
     fn shard_index(key: &PacketSnifferKey) -> usize {
@@ -745,9 +840,167 @@ mod tests {
         let quic_pkt = test_utils::rfc9001_client_initial();
         assert_eq!(detect_udp_protocol(&quic_pkt), Some(UdpSniffProtocol::Quic));
 
-        // DNS standard query
-        let mut dns = vec![0u8; 16];
-        dns[5] = 1; // QDCOUNT = 1
+        // DNS standard query for example.com (QTYPE=A, QCLASS=IN)
+        let mut dns = vec![
+            0x12, 0x34, // ID
+            0x01, 0x00, // RD=1
+            0x00, 0x01, // QDCOUNT=1
+            0x00, 0x00, // ANCOUNT=0
+            0x00, 0x00, // NSCOUNT=0
+            0x00, 0x00, // ARCOUNT=0
+        ];
+        dns.extend_from_slice(&[
+            7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0,
+        ]);
+        dns.extend_from_slice(&[0x00, 0x01, 0x00, 0x01]); // QTYPE=A, QCLASS=IN
         assert_eq!(detect_udp_protocol(&dns), Some(UdpSniffProtocol::Dns));
+    }
+
+    #[test]
+    fn test_detect_udp_protocol_rejects_short_random_and_malformed_dns() {
+        assert_eq!(detect_udp_protocol(&[]), None);
+        assert_eq!(detect_udp_protocol(&[0x00]), None);
+
+        // 12-byte and 16-byte all-zero payloads with QDCOUNT=1 must NOT match DNS.
+        let mut short12 = vec![0u8; 12];
+        short12[5] = 1;
+        assert_eq!(detect_udp_protocol(&short12), None);
+
+        let mut short16 = vec![0u8; 16];
+        short16[5] = 1;
+        assert_eq!(detect_udp_protocol(&short16), None);
+
+        // Malformed DNS: valid header + root label, but invalid QCLASS=0.
+        let mut bad_qclass = vec![0u8; 17];
+        bad_qclass[5] = 1;
+        bad_qclass[14] = 1; // QTYPE=A, QCLASS=0
+        assert_eq!(detect_udp_protocol(&bad_qclass), None);
+
+        // Malformed DNS: valid question + trailing garbage when ARCOUNT=0.
+        let mut trailing = vec![
+            0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 1, b'a', 0,
+            0x00, 0x01, 0x00, 0x01, 0xde, 0xad,
+        ];
+        assert_eq!(detect_udp_protocol(&trailing), None);
+        trailing.truncate(trailing.len() - 2);
+        assert_eq!(detect_udp_protocol(&trailing), Some(UdpSniffProtocol::Dns));
+
+        // Deterministic pseudo-random payloads must not false-positive as DNS.
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for len in [12usize, 16, 20, 32, 64, 128] {
+            let mut buf = vec![0u8; len];
+            for b in &mut buf {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                *b = (state >> 56) as u8;
+            }
+            assert_ne!(
+                detect_udp_protocol(&buf),
+                Some(UdpSniffProtocol::Dns),
+                "pseudo-random {len}-byte payload must not match DNS"
+            );
+        }
+    }
+
+    #[test]
+    fn test_detect_udp_protocol_dtls_1_3_plaintext_and_ciphertext() {
+        // DTLS 1.3 ClientHello uses DTLSPlaintext with legacy_record_version 0xFEFD (RFC 9147 §4.1).
+        let mut dtls13_rfc = vec![0u8; 24];
+        dtls13_rfc[0] = 22;
+        dtls13_rfc[1] = 0xfe;
+        dtls13_rfc[2] = 0xfd;
+        dtls13_rfc[11..13].copy_from_slice(&11u16.to_be_bytes());
+        assert_eq!(
+            detect_udp_protocol(&dtls13_rfc),
+            Some(UdpSniffProtocol::Dtls)
+        );
+
+        // DTLS 1.3 draft/legacy record version 0xFEFC.
+        let mut dtls13_draft = dtls13_rfc.clone();
+        dtls13_draft[2] = 0xfc;
+        assert_eq!(
+            detect_udp_protocol(&dtls13_draft),
+            Some(UdpSniffProtocol::Dtls)
+        );
+
+        // Empty fragment length (0) must be rejected.
+        let mut dtls_empty = dtls13_rfc.clone();
+        dtls_empty[11..13].copy_from_slice(&0u16.to_be_bytes());
+        assert_eq!(detect_udp_protocol(&dtls_empty), None);
+
+        // DTLS 1.3 unified DTLSCiphertext header (0b001C_S_L_E_E) has no magic bytes
+        // and is intentionally not matched.
+        let mut dtls13_cipher = vec![0u8; 32];
+        dtls13_cipher[0] = 0x2c;
+        assert_eq!(detect_udp_protocol(&dtls13_cipher), None);
+    }
+
+    #[test]
+    fn test_detect_udp_protocol_utp_syn_strict_checks() {
+        // Valid BEP 29 ST_SYN without extensions (20 bytes).
+        let mut syn = vec![0u8; 20];
+        syn[0] = 0x41; // ST_SYN (4), version 1
+        syn[1] = 0; // no extensions
+        syn[12..16].copy_from_slice(&65536u32.to_be_bytes()); // non-zero window
+        assert_eq!(
+            detect_udp_protocol(&syn),
+            Some(UdpSniffProtocol::BitTorrent)
+        );
+
+        // Valid BEP 29 ST_SYN with extension bits (ext=2, next=0, len=8).
+        let mut syn_ext = syn.clone();
+        syn_ext[1] = 2;
+        syn_ext.extend_from_slice(&[0, 8, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            detect_udp_protocol(&syn_ext),
+            Some(UdpSniffProtocol::BitTorrent)
+        );
+
+        // Non-zero timestamp_difference_microseconds is invalid for ST_SYN.
+        let mut bad_ts_diff = syn.clone();
+        bad_ts_diff[8..12].copy_from_slice(&42u32.to_be_bytes());
+        assert_eq!(detect_udp_protocol(&bad_ts_diff), None);
+
+        // Non-zero ack_nr is invalid for ST_SYN.
+        let mut bad_ack = syn.clone();
+        bad_ack[18..20].copy_from_slice(&1u16.to_be_bytes());
+        assert_eq!(detect_udp_protocol(&bad_ack), None);
+
+        // Trailing bytes when ext=0 must be rejected.
+        let mut trailing = syn.clone();
+        trailing.extend_from_slice(&[1, 2, 3, 4]);
+        assert_eq!(detect_udp_protocol(&trailing), None);
+    }
+
+    #[test]
+    fn test_positive_domain_cache_is_bounded_when_all_entries_are_fresh() {
+        let pool = PacketSnifferPool::new();
+        let src: SocketAddr = "10.0.0.1:12345".parse().unwrap();
+        // Force > MAX_POSITIVE_DOMAINS_PER_SHARD fresh entries into shard 0.
+        let mut inserted_in_shard0 = 0usize;
+        let mut last_dst = None;
+        for port in 1u16..=u16::MAX {
+            let dst = SocketAddr::new("8.8.8.8".parse().unwrap(), port);
+            let key = PacketSnifferKey::new(src, dst);
+            let pkey = PositiveDomainKey::from_flow(&key);
+            if PacketSnifferPool::positive_shard_index(&pkey) == 0 {
+                pool.record_positive_domain(&key, &format!("d{port}.example.com"));
+                inserted_in_shard0 += 1;
+                last_dst = Some((dst, format!("d{port}.example.com")));
+                if inserted_in_shard0 >= MAX_POSITIVE_DOMAINS_PER_SHARD + 100 {
+                    break;
+                }
+            }
+        }
+        assert!(inserted_in_shard0 > MAX_POSITIVE_DOMAINS_PER_SHARD);
+        assert_eq!(
+            pool.positive_domains[0].lock().len(),
+            MAX_POSITIVE_DOMAINS_PER_SHARD
+        );
+        let (last_dst, last_domain) = last_dst.unwrap();
+        assert_eq!(
+            pool.lookup_positive_domain("10.0.0.1:54321".parse().unwrap(), last_dst)
+                .as_deref(),
+            Some(last_domain.as_str())
+        );
     }
 }

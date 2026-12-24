@@ -1868,3 +1868,79 @@ fn top_level_interface_name_user_and_client_rules_match() {
     );
     assert_eq!(router.route(&ConnectionInfo::default()), "fallback");
 }
+
+#[test]
+fn sniffed_protocol_rules_match_all_six_udp_l7_protocols() {
+    let config: honk_config::routing::RoutingConfig = serde_json::from_value(serde_json::json!({
+        "rules": [
+            { "network": "udp", "protocol": "quic", "outbound": "quic_out" },
+            { "protocol": ["stun"], "outbound": "stun_out" },
+            { "protocol": ["dtls"], "outbound": "dtls_out" },
+            { "protocol": ["ntp"], "outbound": "ntp_out" },
+            { "protocol": ["bittorrent"], "outbound": "bt_out" },
+            { "protocol": ["dns"], "outbound": "dns_out" }
+        ],
+        "final": "fallback"
+    }))
+    .unwrap();
+    let router = Router::from_config(&config).unwrap();
+
+    for (proto, expected) in [
+        ("quic", "quic_out"),
+        ("stun", "stun_out"),
+        ("dtls", "dtls_out"),
+        ("ntp", "ntp_out"),
+        ("bittorrent", "bt_out"),
+        ("dns", "dns_out"),
+    ] {
+        assert_eq!(
+            router.route(&ConnectionInfo {
+                protocol: "udp",
+                sniffed_protocol: Some(proto),
+                ..Default::default()
+            }),
+            expected,
+            "sniffed_protocol={proto}"
+        );
+    }
+
+    // L4+L7 conjunction (`network: udp` + `protocol: quic`) must NOT match TCP.
+    assert_eq!(
+        router.route(&ConnectionInfo {
+            protocol: "tcp",
+            sniffed_protocol: Some("quic"),
+            ..Default::default()
+        }),
+        "fallback"
+    );
+    // Absent sniffed_protocol falls through to fallback.
+    assert_eq!(
+        router.route(&ConnectionInfo {
+            protocol: "udp",
+            sniffed_protocol: None,
+            ..Default::default()
+        }),
+        "fallback"
+    );
+}
+
+#[test]
+fn unmatchable_protocol_errors_at_router_load() {
+    for unsupported in ["tls", "http", "ssh", "bogus"] {
+        let config: honk_config::routing::RoutingConfig =
+            serde_json::from_value(serde_json::json!({
+                "rules": [
+                    { "protocol": [unsupported], "outbound": "proxy" }
+                ],
+                "final": "direct"
+            }))
+            .unwrap();
+        let err = Router::from_config(&config).expect_err(&format!(
+            "protocol {unsupported:?} must fail closed at load"
+        ));
+        assert!(
+            err.to_string().contains("unsupported routing protocol"),
+            "unexpected error for {unsupported:?}: {err:#}"
+        );
+    }
+}
