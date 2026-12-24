@@ -364,6 +364,17 @@ fn default_dns_servers() -> Vec<DnsServer> {
     })]
 }
 
+impl DnsConfig {
+    /// Parse `dns.timeout` (sing-box duration string such as `"10s"` or `"500ms"`).
+    pub fn query_timeout(&self) -> Option<std::time::Duration> {
+        self.timeout
+            .as_deref()
+            .and_then(crate::types::parse_duration_ms)
+            .filter(|&ms| ms > 0)
+            .map(std::time::Duration::from_millis)
+    }
+}
+
 impl Default for DnsConfig {
     fn default() -> Self {
         Self {

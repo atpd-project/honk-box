@@ -117,19 +117,23 @@ pub(super) fn shared_connector(
     build: impl FnOnce() -> anyhow::Result<SslConnector>,
 ) -> anyhow::Result<(SslConnector, u64)> {
     static NEXT_CTX_ID: AtomicU64 = AtomicU64::new(1);
-    static CACHE: LazyLock<
-        parking_lot::Mutex<std::collections::HashMap<ConnectorKey, CachedConnector>>,
-    > = LazyLock::new(Default::default);
+    static CACHE: LazyLock<parking_lot::Mutex<lru::LruCache<ConnectorKey, CachedConnector>>> =
+        LazyLock::new(|| {
+            parking_lot::Mutex::new(lru::LruCache::new(
+                std::num::NonZeroUsize::new(MAX_SHARED_CONNECTORS).expect("non-zero capacity"),
+            ))
+        });
+    if let Some(entry) = CACHE.lock().get(&key) {
+        return Ok((entry.connector.clone(), entry.ctx_id));
+    }
+    // Build outside the global lock so CA PEM parsing does not stall other TLS dials (#78 #6).
+    let connector = build()?;
     let mut cache = CACHE.lock();
     if let Some(entry) = cache.get(&key) {
         return Ok((entry.connector.clone(), entry.ctx_id));
     }
-    let connector = build()?;
     let ctx_id = NEXT_CTX_ID.fetch_add(1, Ordering::Relaxed);
-    if cache.len() >= MAX_SHARED_CONNECTORS {
-        cache.clear();
-    }
-    cache.insert(
+    cache.put(
         key,
         CachedConnector {
             connector: connector.clone(),

@@ -86,14 +86,16 @@ fn build_forwarder(
     pool: Arc<UpstreamPool>,
 ) -> anyhow::Result<Arc<DnsForwarder>> {
     let dns_cache = Arc::new(Mutex::new(DnsCache::new(config.cache.max_size)));
-    Ok(Arc::new(
-        DnsForwarder::new(pool, dns_cache, router)
-            .with_strategy(config.strategy)
-            .with_cache_enabled(config.cache.enabled)
-            .with_cache_ttl(config.cache.ttl.min(u64::from(u32::MAX)) as u32)
-            .with_stale_reply_ttl(config.cache.stale_reply_ttl)
-            .with_policy_from_config(config)?,
-    ))
+    let mut forwarder = DnsForwarder::new(pool, dns_cache, router)
+        .with_strategy(config.strategy)
+        .with_cache_enabled(config.cache.enabled)
+        .with_cache_ttl(config.cache.ttl.min(u64::from(u32::MAX)) as u32)
+        .with_stale_reply_ttl(config.cache.stale_reply_ttl)
+        .with_policy_from_config(config)?;
+    if let Some(timeout) = config.query_timeout() {
+        forwarder = forwarder.with_timeouts(timeout, std::time::Duration::from_secs(10));
+    }
+    Ok(Arc::new(forwarder))
 }
 
 #[cfg(all(unix, test))]
