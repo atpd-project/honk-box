@@ -122,7 +122,7 @@ Use an unpredictable token of at least 16 bytes. In token mode, an enabled non-l
 
 ### `native_api.password_auth`
 
-`true` selects administrator password login instead of a token. It takes effect only when `secret` is empty. It cannot be combined with `allow_anonymous_loopback`. The default is `false`.
+`true` selects administrator password login instead of a token. It takes effect only when `secret` is empty. It cannot be combined with `allow_anonymous_loopback`. The default is `false`. Creating the administrator from another device needs a [one-time token from the log](./api.md#authentication-discovery-and-password-sessions).
 
 ### `native_api.allow_anonymous_loopback`
 
@@ -315,7 +315,7 @@ With a non-empty `secret`, API requests use `Authorization: Bearer <secret>`. We
 
 The built-in listener serves plain HTTP and provides no TLS. Bind it to a loopback address such as `127.0.0.1`, or put an authenticated TLS reverse proxy in front of it, and do not expose it directly on an untrusted network. See the [Clash API reference](./api.md) for the endpoint inventory.
 
-A non-loopback bind that is explicitly enabled with an empty secret emits `unsafe-api-bind` at `experimental.clash_api.external_controller`; structured input is no exception. The diagnostic contains neither the endpoint nor the secret. Sample configurations that bind loopback do not warn. This warning does not change bind, authentication or CORS policy.
+A non-loopback bind that is explicitly enabled with an empty secret emits `unsafe-api-bind` at `experimental.clash_api.external_controller`; structured input is no exception. The diagnostic contains neither the endpoint nor the secret. Validation then fails with the same code at `experimental.clash_api.secret`, so honk refuses to start or reload. Set a `secret`, or bind a loopback address.
 
 ### `clash_api.external_ui`
 
