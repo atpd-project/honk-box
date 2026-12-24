@@ -566,7 +566,8 @@ pub fn followed_redirect(status: http::StatusCode) -> bool {
 }
 
 /// A hostname that resolves to a private address is not detected here; this
-/// only refuses a destination the redirect states outright.
+/// only refuses a destination the redirect states outright (`localhost`,
+/// `*.localhost`, or private/loopback/link-local/CGNAT literal IPs).
 pub(crate) fn has_private_literal_host(url: &url::Url) -> bool {
     let Some(host) = url.host_str() else {
         return false;
@@ -575,14 +576,25 @@ pub(crate) fn has_private_literal_host(url: &url::Url) -> bool {
         .strip_prefix('[')
         .and_then(|host| host.strip_suffix(']'))
         .unwrap_or(host);
+    let host_no_dot = host.strip_suffix('.').unwrap_or(host);
+    if host_no_dot.eq_ignore_ascii_case("localhost")
+        || host_no_dot
+            .rsplit_once('.')
+            .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("localhost"))
+    {
+        return true;
+    }
     // Canonicalized first: an IPv4-mapped literal such as `::ffff:127.0.0.1`
     // otherwise takes the IPv6 branch, where it is neither loopback nor local.
     match host.parse::<std::net::IpAddr>().map(|ip| ip.to_canonical()) {
         Ok(std::net::IpAddr::V4(address)) => {
+            let octets = address.octets();
+            let is_cgnat = octets[0] == 100 && (octets[1] & 0xc0) == 64;
             address.is_loopback()
                 || address.is_private()
                 || address.is_link_local()
                 || address.is_unspecified()
+                || is_cgnat
         }
         Ok(std::net::IpAddr::V6(address)) => {
             address.is_loopback()
