@@ -2296,18 +2296,28 @@ async fn udp_endpoint_worker_keeps_first_packet_rejection_health_neutral() {
 }
 
 #[tokio::test]
-async fn udp_endpoint_worker_keeps_steady_packet_rejection_health_neutral() {
+async fn an_oversized_steady_packet_is_lost_without_its_flow() {
     let pool = Arc::new(UdpEndpointPool::new());
     let stats = Arc::new(StatsManager::new());
     let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
     let client = make_addr("10.0.0.1", 12345);
     let dst = make_addr("8.8.8.8", 53);
     let relay = make_addr("192.168.1.1", 1080);
-    let (first, queue_rx) =
-        reserve_driver_packets(&pool, &stats, client, dst, b"first", &[b"steady"]);
+    let (first, queue_rx) = reserve_driver_packets(
+        &pool,
+        &stats,
+        client,
+        dst,
+        b"first",
+        &[b"oversized", b"after"],
+    );
     let transport = Arc::new(ScriptedPacketTransport::new(
         relay,
-        [DriverSendAction::Ok, DriverSendAction::Rejected],
+        [
+            DriverSendAction::Ok,
+            DriverSendAction::Rejected,
+            DriverSendAction::Ok,
+        ],
     ));
     let endpoint = driver_test_endpoint(Arc::clone(&transport), relay);
     let (first_ack_tx, first_ack_rx) = oneshot::channel();
@@ -2325,12 +2335,11 @@ async fn udp_endpoint_worker_keeps_steady_packet_rejection_health_neutral() {
     ));
 
     first_ack_rx.await.unwrap().unwrap();
-    transport.wait_for_send_count(2).await;
+    transport.wait_for_send_count(3).await;
+    assert_eq!(transport.sent_packets()[2], b"after");
+    // The fixture closed the queue, which is what ends the driver here.
     let error = worker.await.unwrap().unwrap_err();
-    assert_eq!(
-        honk_outbound::proxy::packet_error_class(&error),
-        honk_outbound::proxy::PacketErrorClass::Rejected
-    );
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     assert!(
         alive
             .get_probe_history(
@@ -2496,6 +2505,70 @@ async fn udp_endpoint_node_death_stops_after_blocked_steady_send() {
         transport.sent_packets(),
         vec![b"first".to_vec(), b"steady".to_vec()]
     );
+}
+
+/// Receives one packet from `source` every 30 seconds.
+#[derive(Debug)]
+struct SteadyReplies {
+    relay: SocketAddr,
+    source: SocketAddr,
+}
+
+#[async_trait::async_trait]
+impl honk_outbound::proxy::PacketTransport for SteadyReplies {
+    fn relay_addr(&self) -> SocketAddr {
+        self.relay
+    }
+
+    async fn send_packet(&self, _data: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+
+    async fn recv_packet(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        buf[0] = 1;
+        Ok((1, self.source))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_replies_the_client_receives_extend_a_flow() {
+    let client_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let client = client_socket.local_addr().unwrap();
+    let relay = make_addr("192.0.2.1", 53);
+    for (source, survives) in [(relay, true), (make_addr("192.0.2.2", 53), false)] {
+        let pool = Arc::new(UdpEndpointPool::new());
+        let stats = Arc::new(StatsManager::new());
+        let slow_permit = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
+        let mut lease = match pool.reserve_or_enqueue(client, relay, b"first", slow_permit, &stats)
+        {
+            EndpointReservation::Initializing(lease) => lease,
+            _ => panic!("fixture must initialize"),
+        };
+        let queue_rx = lease.take_queue_receiver().unwrap();
+        let first = lease.take_first().unwrap();
+        let endpoint = Arc::new(UdpEndpoint::new(
+            Arc::new(SteadyReplies { relay, source }),
+            relay,
+            TEST_NODE_ID,
+        ));
+        assert!(lease.commit_ready(Arc::clone(&endpoint)));
+        let (first_ack, _first_acked) = oneshot::channel();
+        let driver = run_endpoint_driver(
+            endpoint,
+            queue_rx,
+            test_reply_socket().await,
+            client,
+            relay,
+            Arc::new(honk_group::alive::AliveDialerSet::new()),
+            stats,
+            "test-node".to_owned(),
+            first,
+            first_ack,
+        );
+        let ended = tokio::time::timeout(REPLY_IDLE_TIMEOUT * 3, driver).await;
+        assert_eq!(ended.is_err(), survives, "replies from {source}: {ended:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

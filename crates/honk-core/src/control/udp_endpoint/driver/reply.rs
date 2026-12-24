@@ -31,14 +31,22 @@ pub(super) async fn receive_loop(
         .expect("ordinary UDP receive loop requires a PacketTransport");
     // Heap, not inline: an inline array adds 64 KiB to every endpoint task.
     let mut buf = vec![0u8; 65536];
-    let mut last_timer_reset = tokio::time::Instant::now();
+    // Only a reply the client received extends the flow: a spoofed or undeliverable
+    // one must not keep it, nor starve the timer behind the biased receive.
+    let mut last_delivery = tokio::time::Instant::now();
+    let mut last_timer_reset = last_delivery;
     let reply_idle_timeout = tokio::time::sleep_until(last_timer_reset + REPLY_IDLE_TIMEOUT);
     tokio::pin!(reply_idle_timeout);
     loop {
         let now = tokio::time::Instant::now();
-        if now.saturating_duration_since(last_timer_reset) >= Duration::from_secs(1) {
-            last_timer_reset = now;
-            reply_idle_timeout.as_mut().reset(now + REPLY_IDLE_TIMEOUT);
+        if now.saturating_duration_since(last_delivery) >= REPLY_IDLE_TIMEOUT {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, ReplyIdleTimeout));
+        }
+        if last_delivery.saturating_duration_since(last_timer_reset) >= Duration::from_secs(1) {
+            last_timer_reset = last_delivery;
+            reply_idle_timeout
+                .as_mut()
+                .reset(last_delivery + REPLY_IDLE_TIMEOUT);
         }
         let received = tokio::select! {
             biased;
@@ -110,9 +118,12 @@ pub(super) async fn receive_loop(
         };
         let delivered = match reply_socket.try_send_to(&buf[..n], client_addr) {
             Ok(sent) => Ok(sent),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                reply_socket.send_to(&buf[..n], client_addr).await
-            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => tokio::time::timeout(
+                TRANSPORT_SEND_TIMEOUT,
+                reply_socket.send_to(&buf[..n], client_addr),
+            )
+            .await
+            .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())),
             Err(error) => Err(error),
         };
         if delivered.is_err() {
@@ -122,6 +133,7 @@ pub(super) async fn receive_loop(
             endpoint.native.finish(UdpTerminal::ClientDeliveryFailed);
         }
         delivered.map_err(local_reply_error)?;
+        last_delivery = tokio::time::Instant::now();
         endpoint.mark_reply();
         if let Some(elapsed) = endpoint.take_first_reply_metric() {
             stats.record_udp_first_reply_latency(elapsed);
