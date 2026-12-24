@@ -298,7 +298,8 @@ async fn prepare_control_plane_inputs(
         );
 
         let dns_cache = std::sync::Arc::new(tokio::sync::Mutex::new(
-            honk_dns::cache::DnsCache::new(config.dns.cache.max_size),
+            honk_dns::cache::DnsCache::new(config.dns.cache.max_size)
+                .with_disable_expire(config.dns.disable_expire),
         ));
         let dns_router = std::sync::Arc::new(honk_dns::routing::DnsRouter::new_sharing(
             &config.dns,
