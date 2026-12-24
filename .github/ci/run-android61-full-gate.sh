@@ -29,6 +29,8 @@ dpkg-deb --extract "$kernel_dir/$KERNEL_ANDROID61_MAP_MODULES" "$kernel_dir/root
 kvm_args=()
 if test "${HONK_CI_VNG_DISABLE_KVM:-0}" = 1; then
   kvm_args+=(--disable-kvm)
+  # Software emulation is several times slower than KVM.
+  : "${HONK_CI_VM_SUITE_TIMEOUT:=1200}"
 fi
 : > "$log_dir/summary.md"
 status=0
@@ -46,6 +48,7 @@ vng -r "$kernel_dir/root/boot/vmlinuz-$KERNEL_ANDROID61_MAP_RELEASE" \
     GITHUB_STEP_SUMMARY="$log_dir/summary.md" \
     CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
     RUST_BACKTRACE=1 \
+    HONK_CI_VM_SUITE_TIMEOUT="${HONK_CI_VM_SUITE_TIMEOUT:-360}" \
     HONK_CI_VM_LANE=android61-full \
     HONK_CI_EXPECTED_KERNEL="$KERNEL_ANDROID61_MAP_RELEASE" \
     HONK_ROUTING_TEST_OBJECT="$GITHUB_WORKSPACE/target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf" \
