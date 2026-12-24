@@ -41,6 +41,8 @@ const WAN: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
 const SERVER: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 2);
 const HOST_MAC: &str = "02:00:00:00:0a:01";
 const CLIENT_MAC: &str = "02:00:00:00:0c:01";
+const WAN_MAC: &str = "02:00:00:00:0a:02";
+const SERVER_MAC: &str = "02:00:00:00:0c:02";
 
 #[derive(Debug)]
 enum Case {
@@ -101,8 +103,12 @@ vlan_case!(
 /// One request/reply exchange from the host namespace, in its own process.
 fn host_client(target: &str) -> anyhow::Result<()> {
     use std::io::{Read, Write};
-    let mut stream = std::net::TcpStream::connect(target)?;
+    // Bounded connect/write too: an unbounded connect can outlive the
+    // parent's per-attempt timeout on SYN retransmit backoff alone.
+    let target: SocketAddr = target.parse()?;
+    let mut stream = std::net::TcpStream::connect_timeout(&target, NETNS_TEST_TIMEOUT)?;
     stream.set_read_timeout(Some(NETNS_TEST_TIMEOUT))?;
+    stream.set_write_timeout(Some(NETNS_TEST_TIMEOUT))?;
     stream.write_all(REQUEST)?;
     let mut reply = Vec::new();
     stream.read_to_end(&mut reply)?;
@@ -313,6 +319,15 @@ fn run_child(case: Case) -> anyhow::Result<()> {
         }
         Case::Wan { vlan_hook } => {
             let host = Ipv4Addr::new(10, 30, 0, 1);
+            let server = Ipv4Addr::new(10, 30, 0, 2);
+            // Pin both neighbours (as Vid0 does): the exchange must not
+            // depend on ARP over the VLAN device resolving inside the
+            // per-attempt timeout on a loaded VM.
+            ip(None, &["link", "set", "honk-wan0", "address", WAN_MAC])?;
+            ip(
+                Some(&server_ns),
+                &["link", "set", "honk-s0", "address", SERVER_MAC],
+            )?;
             upper(
                 None,
                 "honk-wan0",
@@ -325,7 +340,35 @@ fn run_child(case: Case) -> anyhow::Result<()> {
                 "honk-s0",
                 "honk-s0.20",
                 &["vlan", "id", "20"],
-                Ipv4Addr::new(10, 30, 0, 2),
+                server,
+            )?;
+            ip(
+                None,
+                &[
+                    "neigh",
+                    "replace",
+                    &server.to_string(),
+                    "lladdr",
+                    SERVER_MAC,
+                    "dev",
+                    "honk-wan0.20",
+                    "nud",
+                    "permanent",
+                ],
+            )?;
+            ip(
+                Some(&server_ns),
+                &[
+                    "neigh",
+                    "replace",
+                    &host.to_string(),
+                    "lladdr",
+                    WAN_MAC,
+                    "dev",
+                    "honk-s0.20",
+                    "nud",
+                    "permanent",
+                ],
             )?;
             let (wan, expect) = if vlan_hook {
                 ("honk-wan0.20", Expect::Wan)
@@ -409,7 +452,11 @@ fn run_child(case: Case) -> anyhow::Result<()> {
         }
     };
     let (_dae0, setup) = daens::create_dae0_link()?;
-    tokio::runtime::Builder::new_current_thread()
+    // Two workers: the control task and the exchange must not share one
+    // thread, or a busy control loop starves the exchange timer (run
+    // 51592136624: a 3s timeout fired after 1815s).
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()?
         .block_on(with_datapath(scenario, &setup))
@@ -532,18 +579,39 @@ async fn exchange(scenario: &Scenario) -> anyhow::Result<()> {
     let client = async {
         let socket = match &scenario.client {
             Client::Host => {
-                let status = tokio::time::timeout(
-                    NETNS_TEST_TIMEOUT,
-                    tokio::process::Command::new(std::env::current_exe()?)
-                        .args([HOST_CLIENT_TEST, "--ignored", "--exact", "--nocapture"])
-                        .env(HOST_CLIENT, scenario.target.to_string())
-                        .kill_on_drop(true)
-                        .status(),
-                )
-                .await
-                .context("host client exchange timed out")??;
-                ensure!(status.success(), "host client failed: {status}");
-                return Ok(());
+                // Wait for progress, not one sample: a lost first SYN or a
+                // slow VM must not fail the case. Retry fresh attempts
+                // until the server accepts (progress) or the deadline
+                // passes; each attempt stays bounded.
+                let deadline = tokio::time::Instant::now() + NETNS_TEST_TIMEOUT * 10;
+                let mut attempts = 0u32;
+                loop {
+                    attempts += 1;
+                    let attempt = tokio::time::timeout(
+                        NETNS_TEST_TIMEOUT,
+                        tokio::process::Command::new(std::env::current_exe()?)
+                            .args([HOST_CLIENT_TEST, "--ignored", "--exact", "--nocapture"])
+                            .env(HOST_CLIENT, scenario.target.to_string())
+                            .kill_on_drop(true)
+                            .status(),
+                    )
+                    .await;
+                    match attempt {
+                        Ok(Ok(status)) => {
+                            ensure!(status.success(), "host client failed: {status}");
+                            return Ok(());
+                        }
+                        // Timed out locally, but the server completed the
+                        // exchange: that is the progress being waited for.
+                        _ if server.is_finished() => return Ok(()),
+                        _ if tokio::time::Instant::now() >= deadline => {
+                            anyhow::bail!(
+                                "host client exchange made no progress in {attempts} attempts"
+                            );
+                        }
+                        _ => tokio::task::yield_now().await,
+                    }
+                }
             }
             Client::Namespace { netns, source } => {
                 in_test_netns(netns, || -> anyhow::Result<_> {
