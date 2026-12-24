@@ -303,7 +303,9 @@ async fn prepare_control_plane_inputs(
             .with_socket_budget(dns_socket_budget.clone())
             .with_client_subnet(dns_client_subnet)
             .with_timeouts(
-                std::time::Duration::from_millis(config.runtime().dns_resolve_timeout_ms),
+                config.dns.query_timeout().unwrap_or_else(|| {
+                    std::time::Duration::from_millis(config.runtime().dns_resolve_timeout_ms)
+                }),
                 std::time::Duration::from_millis(config.runtime().connect_timeout_ms),
             ),
         );
@@ -329,7 +331,9 @@ async fn prepare_control_plane_inputs(
             .with_socket_budget(dns_socket_budget)
             .with_configured_upstreams(&config.dns)
             .with_timeouts(
-                std::time::Duration::from_millis(config.runtime().dns_resolve_timeout_ms),
+                config.dns.query_timeout().unwrap_or_else(|| {
+                    std::time::Duration::from_millis(config.runtime().dns_resolve_timeout_ms)
+                }),
                 std::time::Duration::from_millis(config.runtime().connect_timeout_ms),
             )
             .with_strategy(config.dns.strategy)

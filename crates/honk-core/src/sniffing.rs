@@ -38,8 +38,9 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tracing::debug;
 
 /// Maximum bytes buffered while sniffing TLS ClientHello or HTTP headers.
-/// This is a hard bound: untrusted length fields never grow the buffer.
-const MAX_CLIENT_HELLO_SIZE: usize = 4096;
+/// Sized to hold post-quantum ClientHellos (e.g. X25519MLKEM768) and split
+/// records while keeping untrusted length fields strictly bounded (#64 P1-7).
+const MAX_CLIENT_HELLO_SIZE: usize = 16 * 1024;
 
 /// Supported traffic types detected by sniffing; the domain lives in
 /// [`SniffResult::domain`].
@@ -106,7 +107,7 @@ impl SniffResult {
 /// A `SniffResult` containing the extracted domain (if any) and
 /// the buffered initial bytes that must be forwarded.
 pub async fn sniff_tcp(stream: &mut (impl AsyncRead + Unpin)) -> SniffResult {
-    const SNIFF_DEADLINE: std::time::Duration = std::time::Duration::from_millis(100);
+    const SNIFF_DEADLINE: std::time::Duration = std::time::Duration::from_millis(300);
     let deadline = tokio::time::Instant::now() + SNIFF_DEADLINE;
     let mut buf = BytesMut::with_capacity(MAX_CLIENT_HELLO_SIZE);
 
@@ -180,8 +181,31 @@ fn sniff_required_len(data: &[u8]) -> usize {
         if data[5] != 0x01 {
             return record_end;
         }
-        let hello_end = 9 + u24_from_be(&data[6..9]) as usize;
-        return record_end.max(hello_end).min(MAX_CLIENT_HELLO_SIZE);
+        let handshake_len = u24_from_be(&data[6..9]) as usize;
+        let hello_end = 9 + handshake_len;
+        if hello_end <= record_end {
+            return record_end.min(MAX_CLIENT_HELLO_SIZE);
+        }
+        // ClientHello spans multiple TLS handshake records; walk available
+        // record headers so we read enough bytes to reassemble it.
+        let mut cursor = record_end;
+        let mut collected = record_end.saturating_sub(5);
+        let needed = 4 + handshake_len;
+        while collected < needed {
+            if cursor + 5 > data.len() {
+                return (cursor + 5).min(MAX_CLIENT_HELLO_SIZE);
+            }
+            if data[cursor] != 0x16 {
+                return cursor;
+            }
+            let next_len = u16::from_be_bytes([data[cursor + 3], data[cursor + 4]]) as usize;
+            cursor += 5 + next_len;
+            collected += next_len;
+            if cursor >= MAX_CLIENT_HELLO_SIZE {
+                return MAX_CLIENT_HELLO_SIZE;
+            }
+        }
+        return cursor.min(MAX_CLIENT_HELLO_SIZE);
     }
     if is_http_request_prefix(data) {
         return if data.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -268,8 +292,36 @@ fn parse_tls_client_hello(data: &[u8]) -> Option<TlsHelloSniff> {
     let handshake_len = u24_from_be(&data[pos..pos + 3]) as usize;
     pos += 3;
 
-    let body_end = pos + handshake_len.min(available - pos);
-    parse_client_hello_details(&data[pos..body_end])
+    let first_record_body = available - pos;
+    if handshake_len <= first_record_body || available < 5 + record_len {
+        let body_end = pos + handshake_len.min(first_record_body);
+        return parse_client_hello_details(&data[pos..body_end]);
+    }
+
+    // Reassemble ClientHello body split across consecutive TLS Handshake (0x16) records (#64 P1-7).
+    let target = handshake_len.min(MAX_CLIENT_HELLO_SIZE);
+    let mut reassembled = Vec::with_capacity(target);
+    reassembled.extend_from_slice(&data[pos..available]);
+    let mut cursor = 5 + record_len;
+    while reassembled.len() < target && cursor + 5 <= data.len() {
+        if data[cursor] != 0x16 {
+            break;
+        }
+        let rec_ver = u16::from_be_bytes([data[cursor + 1], data[cursor + 2]]);
+        if !(0x0301..=0x0304).contains(&rec_ver) {
+            break;
+        }
+        let rec_len = u16::from_be_bytes([data[cursor + 3], data[cursor + 4]]) as usize;
+        let rec_start = cursor + 5;
+        let rec_end = (rec_start + rec_len).min(data.len());
+        let take = (target - reassembled.len()).min(rec_end - rec_start);
+        reassembled.extend_from_slice(&data[rec_start..rec_start + take]);
+        if rec_end < rec_start + rec_len {
+            break;
+        }
+        cursor = rec_end;
+    }
+    parse_client_hello_details(&reassembled)
 }
 
 /// Parse TLS ClientHello and extract the SNI hostname (excluding ECH outer SNI).
@@ -802,5 +854,26 @@ mod tests {
             parse_http_request(b"GET http://1.2.3.4:8080/path HTTP/1.1\r\n\r\n"),
             Some(None)
         );
+    }
+
+    #[test]
+    fn parse_tls_client_hello_reassembles_split_records() {
+        let single = build_tls_client_hello("split.example.org");
+        // Extract handshake message (after the 5-byte TLS record header) and split
+        // it across two TLS 0x16 records so the SNI extension lands in record #2.
+        let handshake = &single[5..];
+        let split_at = 40;
+        let mut two_records = Vec::new();
+        for chunk in [&handshake[..split_at], &handshake[split_at..]] {
+            two_records.push(0x16);
+            two_records.extend_from_slice(&[0x03, 0x01]);
+            two_records.extend_from_slice(&(chunk.len() as u16).to_be_bytes());
+            two_records.extend_from_slice(chunk);
+        }
+        assert_eq!(
+            parse_tls_sni(&two_records),
+            Some("split.example.org".to_string())
+        );
+        assert_eq!(sniff_required_len(&two_records), two_records.len());
     }
 }
