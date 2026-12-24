@@ -1597,7 +1597,13 @@ fn dialer_options_wire_validation_identity_and_detour_binding() {
             "connect_timeout": "3s",
             "tcp_fast_open": true,
             "tcp_multi_path": true,
-            "udp_fragment": false
+            "udp_fragment": false,
+            "domain_resolver": "local",
+            "reuse_addr": true,
+            "disable_tcp_keep_alive": true,
+            "tcp_keep_alive": "5m",
+            "tcp_keep_alive_interval": "75s",
+            "network_strategy": "default"
         }"#,
     )
     .unwrap();
@@ -1613,6 +1619,19 @@ fn dialer_options_wire_validation_identity_and_detour_binding() {
     assert!(entry.dialer.tcp_fast_open);
     assert!(entry.dialer.tcp_multi_path);
     assert_eq!(entry.dialer.udp_fragment, Some(false));
+    assert_eq!(
+        entry
+            .dialer
+            .domain_resolver
+            .as_ref()
+            .map(crate::routing::DomainResolverConfig::server),
+        Some("local")
+    );
+    assert!(entry.dialer.reuse_addr);
+    assert!(entry.dialer.disable_tcp_keep_alive);
+    assert_eq!(entry.dialer.tcp_keep_alive.as_deref(), Some("5m"));
+    assert_eq!(entry.dialer.tcp_keep_alive_interval.as_deref(), Some("75s"));
+    assert_eq!(entry.dialer.network_strategy.as_deref(), Some("default"));
 
     let wire = serde_json::to_string(&entry).unwrap();
     let round: Node = serde_json::from_str(&wire).unwrap();

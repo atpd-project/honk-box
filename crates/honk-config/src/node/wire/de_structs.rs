@@ -66,6 +66,15 @@ pub(super) struct NodeMeta {
     pub(super) tcp_fast_open: bool,
     pub(super) tcp_multi_path: bool,
     pub(super) udp_fragment: Option<bool>,
+    pub(super) domain_resolver: Option<crate::routing::DomainResolverConfig>,
+    pub(super) reuse_addr: bool,
+    pub(super) disable_tcp_keep_alive: bool,
+    pub(super) tcp_keep_alive: Option<String>,
+    pub(super) tcp_keep_alive_interval: Option<String>,
+    pub(super) network_strategy: Option<String>,
+    pub(super) network_type: Vec<String>,
+    pub(super) fallback_network_type: Vec<String>,
+    pub(super) fallback_delay: Option<String>,
     pub(super) tags: Vec<String>,
     pub(super) subscription_id: Option<uuid::Uuid>,
     pub(super) group_id: Option<uuid::Uuid>,
@@ -117,6 +126,24 @@ macro_rules! outbound_de_struct {
             #[serde(default)]
             udp_fragment: Option<bool>,
             #[serde(default)]
+            domain_resolver: Option<crate::routing::DomainResolverConfig>,
+            #[serde(default)]
+            reuse_addr: bool,
+            #[serde(default)]
+            disable_tcp_keep_alive: bool,
+            #[serde(default)]
+            tcp_keep_alive: Option<String>,
+            #[serde(default)]
+            tcp_keep_alive_interval: Option<String>,
+            #[serde(default)]
+            network_strategy: Option<String>,
+            #[serde(default)]
+            network_type: Vec<String>,
+            #[serde(default)]
+            fallback_network_type: Vec<String>,
+            #[serde(default)]
+            fallback_delay: Option<String>,
+            #[serde(default)]
             tags: Vec<String>,
             #[serde(default)]
             subscription_id: Option<uuid::Uuid>,
@@ -145,6 +172,15 @@ macro_rules! outbound_de_struct {
                     tcp_fast_open: self.tcp_fast_open,
                     tcp_multi_path: self.tcp_multi_path,
                     udp_fragment: self.udp_fragment.take(),
+                    domain_resolver: self.domain_resolver.take(),
+                    reuse_addr: self.reuse_addr,
+                    disable_tcp_keep_alive: self.disable_tcp_keep_alive,
+                    tcp_keep_alive: self.tcp_keep_alive.take(),
+                    tcp_keep_alive_interval: self.tcp_keep_alive_interval.take(),
+                    network_strategy: self.network_strategy.take(),
+                    network_type: std::mem::take(&mut self.network_type),
+                    fallback_network_type: std::mem::take(&mut self.fallback_network_type),
+                    fallback_delay: self.fallback_delay.take(),
                     tags: std::mem::take(&mut self.tags),
                     subscription_id: self.subscription_id.take(),
                     group_id: self.group_id.take(),
