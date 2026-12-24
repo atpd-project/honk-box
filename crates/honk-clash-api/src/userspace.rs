@@ -81,6 +81,11 @@ impl Lifecycle for UserspaceClashApiComponent {
                 self.listen
             )
         })?;
+        // This start path does not run configuration validation.
+        anyhow::ensure!(
+            !self.secret.is_empty() || addr.ip().is_loopback(),
+            "the Clash API on a non-loopback address requires a secret; set experimental.clash_api.secret, or bind external_controller to 127.0.0.1"
+        );
         let listener = tokio::net::TcpListener::bind(addr).await?;
         self.userspace.connection_tracker().enable();
         let state = Arc::new(ApiState {
@@ -674,6 +679,22 @@ mod tests {
         );
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_open_listener_requires_a_secret() {
+        for (listen, secret, starts) in [
+            ("0.0.0.0:0", "", false),
+            ("0.0.0.0:0", "top-secret", true),
+            ("127.0.0.1:0", "", true),
+        ] {
+            let userspace =
+                Arc::new(UserspaceRouter::from_config(&Config::default(), None, None).unwrap());
+            let api = UserspaceClashApiComponent::new(listen.into(), secret.into(), userspace);
+            let started = api.start(StartStage::PostStart).await;
+            assert_eq!(started.is_ok(), starts, "{listen} {secret:?}: {started:?}");
+            api.close().await.unwrap();
+        }
     }
 
     #[test]

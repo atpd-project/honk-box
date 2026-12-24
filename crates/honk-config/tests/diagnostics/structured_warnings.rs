@@ -24,6 +24,12 @@ fn api_exposure_warning_covers_custom_binds_without_values() {
         }
         .deserialize(&mut serde_json::Deserializer::from_str(&body))
         .unwrap();
+        // The warning describes the listener; validation refuses to start with it.
+        let refused = Config::from_json_str(&body)
+            .unwrap()
+            .validate_detailed()
+            .is_err_and(|error| error.diagnostic.code == "unsafe-api-bind");
+        assert_eq!(refused, expected, "{bind}");
         assert_eq!(
             diagnostics
                 .iter()

@@ -6,6 +6,16 @@ impl Config {
         source: &SourceRef,
     ) -> Result<(), DetailedConfigError> {
         self.experimental.native_api.validate_detailed(source)?;
+        if self.experimental.clash_api.is_exposed() {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("experimental")
+                    .field("clash_api")
+                    .field("secret"),
+                "unsafe-api-bind",
+                "the Clash API on a non-loopback address requires a secret; set experimental.clash_api.secret, or bind external_controller to 127.0.0.1",
+            ));
+        }
         self.validate_clash_modes_detailed(source)?;
         let ebpf = self.ebpf_inbound();
         let runtime = self.runtime();
