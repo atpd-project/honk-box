@@ -35,10 +35,11 @@ impl DnsCacheService {
         let now = Instant::now();
         let mut shard = lock(&self.shards[index]);
 
+        let disable_expire = self.disable_expire();
         let (negative, clear_negative, positive) = match shard.get(&key) {
             Some(value) => {
                 let (negative, clear_negative) = match value.negative.as_ref() {
-                    Some(negative) if now <= negative.expires_at => (
+                    Some(negative) if disable_expire || now <= negative.expires_at => (
                         Some((negative.rcode, negative.expires_at, value.revision)),
                         false,
                     ),
@@ -47,9 +48,11 @@ impl DnsCacheService {
                 };
                 let positive = if negative.is_none() {
                     match value.positive.as_ref() {
-                        Some(entry) if entry.is_stale_retention_exceeded() => (None, true),
+                        Some(entry) if !disable_expire && entry.is_stale_retention_exceeded() => {
+                            (None, true)
+                        }
                         Some(entry) if require_strict && !entry.strict_reusable => (None, false),
-                        Some(entry) if !entry.is_expired() => (
+                        Some(entry) if disable_expire || !entry.is_expired() => (
                             Some(ExactLookup::Positive {
                                 entry: entry.clone(),
                                 revision: value.revision,
