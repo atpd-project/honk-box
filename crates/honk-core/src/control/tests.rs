@@ -1279,10 +1279,11 @@ fn subscription_merge_replaces_only_that_subscription() {
     ]);
     current.set_groups(vec![honk_config::node::Group {
         name: "proxy".into(),
+        filter: Some(".*".into()),
         ..Default::default()
     }]);
-    // Resolve initial membership exactly like startup does; the
-    // filter-less group swallows every node.
+    // Resolve initial membership exactly like startup does; the wildcard
+    // filter selects every non-builtin node.
     let mut current_groups = current.groups_vec();
     let current_nodes = current.nodes_vec();
     honk_config::resolve_group_filters(&mut current_groups, &current_nodes, &current.subscriptions);

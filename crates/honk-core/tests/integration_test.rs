@@ -452,10 +452,10 @@ async fn test_merge_subscription_nodes_full_pipeline() {
     config.push_group(Group {
         name: "proxy".into(),
         policy: GroupPolicy::Selector,
+        filter: Some(".*".into()),
         ..Default::default()
     });
-    // Startup resolves filter-based membership (filter-less group → all
-    // nodes), exactly like run() does before ControlPlane::new.
+    // Startup resolves filter-based membership, exactly like run() does before ControlPlane::new.
     let nodes = config.nodes_vec();
     let mut groups = config.groups_vec();
     honk_config::resolve_group_filters(&mut groups, &nodes, &config.subscriptions);

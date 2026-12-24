@@ -193,4 +193,25 @@ fn empty_group_and_dangling_member_fail_closed() {
         .is_err(),
         "group referencing non-existent outbound must be rejected"
     );
+
+    let assembled = Config::from_json_str(
+        r#"{
+            "outbounds": [
+                { "type": "selector", "tag": "omitted-outbounds" },
+                { "type": "fallback", "tag": "quarantine", "final": "block" },
+                { "type": "socks", "tag": "n1", "server": "127.0.0.1", "server_port": 1080 }
+            ],
+            "route": { "final": "direct" }
+        }"#,
+    )
+    .unwrap()
+    .assemble(honk_config::resolve_group_filters)
+    .unwrap();
+    for tag in ["omitted-outbounds", "quarantine"] {
+        let group = assembled.groups().find(|g| g.name == tag).unwrap();
+        assert!(
+            group.nodes.is_empty(),
+            "empty explicit group '{tag}' must resolve to zero members, never all-nodes"
+        );
+    }
 }

@@ -104,7 +104,7 @@ async fn node_management_commits_disk_catalog_and_generation_before_success() {
     std::fs::write(
         fixture.path("editable.json"),
         serde_json::to_string_pretty(&json!({
-            "outbounds": [{"tag": "managed", "type": "selector", "filters": ["name(keyword:managed)"]}]
+            "outbounds": [{"tag": "managed", "type": "selector", "filter": "managed"}]
         }))
         .unwrap(),
     )
@@ -225,7 +225,7 @@ async fn deleting_a_bound_chain_keeps_the_managed_source_unchanged() {
             {"tag": "via", "type": "chain", "hops": ["front", "land"]},
             front,
             land,
-            {"tag": "pool", "type": "selector", "filters": ["name(via)"]}
+            {"tag": "pool", "type": "selector", "outbounds": ["via"]}
         ]);
         *main = serde_json::to_string_pretty(&parsed).unwrap();
     })
@@ -275,7 +275,7 @@ async fn queued_delete_cannot_change_committed_creation_response() {
         originals.insert(
             "editable.json",
             serde_json::to_string_pretty(&json!({
-                "outbounds": [{"tag": "managed", "type": "selector", "filters": ["name(keyword:managed)"]}]
+                "outbounds": [{"tag": "managed", "type": "selector", "filter": "managed"}]
             }))
             .unwrap(),
         );
