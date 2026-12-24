@@ -236,8 +236,9 @@ pub struct InboundServer {
     shutdown_tx: watch::Sender<bool>,
 }
 
-/// How long closing waits for a TUN to give its device and routes back.
-const TUN_CLOSE_LIMIT: Duration = Duration::from_secs(10);
+/// How long closing waits for the TUNs to give their devices and routes back; less than the 10 s
+/// the runtime allows for closing the inbounds, so that this says what hung.
+const TUN_CLOSE_LIMIT: Duration = Duration::from_secs(8);
 
 impl InboundServer {
     pub async fn start(
@@ -408,12 +409,10 @@ impl InboundServer {
             task.abort();
             let _ = task.await;
         }
+        let deadline = tokio::time::Instant::now() + TUN_CLOSE_LIMIT;
         for tun in self.tuns.drain(..) {
             tun.close();
-            if tokio::time::timeout(TUN_CLOSE_LIMIT, tun.wait())
-                .await
-                .is_err()
-            {
+            if tokio::time::timeout_at(deadline, tun.wait()).await.is_err() {
                 warn!("a TUN inbound did not give its device and routes back in time");
             }
         }
@@ -635,16 +634,19 @@ mod lifecycle_tests {
         server.close().await;
         assert!(teardown.is_finished());
 
-        let stuck = TaskTracker::new();
-        stuck.spawn(std::future::pending::<()>());
+        let stuck = || {
+            let tun = TaskTracker::new();
+            tun.spawn(std::future::pending::<()>());
+            tun
+        };
         let server = InboundServer {
             tasks: Vec::new(),
-            tuns: vec![stuck],
+            tuns: vec![stuck(), stuck()],
             shutdown_tx: InboundShutdown::new_pair().0,
         };
-        tokio::time::timeout(TUN_CLOSE_LIMIT * 2, server.close())
+        tokio::time::timeout(Duration::from_secs(9), server.close())
             .await
-            .expect("a stuck TUN must not hold up the exit");
+            .expect("stuck TUNs must not hold up the exit");
     }
 
     #[tokio::test]

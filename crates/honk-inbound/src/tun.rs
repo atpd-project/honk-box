@@ -24,7 +24,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
@@ -685,10 +685,15 @@ async fn keep_running<R, E, S>(
     E: Future<Output = ()>,
     S: Future<Output = anyhow::Result<R>>,
 {
+    let mut delay = RESTART_DELAY_MIN;
     loop {
+        let started = Instant::now();
         ended(running).await;
-        error!(inbound = tag, "TUN stopped on its own, starting it again");
-        let mut delay = RESTART_DELAY_MIN;
+        warn!(inbound = tag, "TUN stopped on its own, starting it again");
+        // One that ends soon after each start keeps the longer delay.
+        if started.elapsed() >= RESTART_DELAY_MAX {
+            delay = RESTART_DELAY_MIN;
+        }
         running = loop {
             tokio::time::sleep(delay).await;
             delay = (delay * 2).min(RESTART_DELAY_MAX);
@@ -763,66 +768,13 @@ async fn start(
     }
     let runner = TunRunner::start(&opts, source, deps).wait().await?;
     let auto_redirect = if tun.auto_redirect {
-        let (redirect_shutdown_tx, redirect_shutdown) = crate::InboundShutdown::new_pair();
-        let (redirect_addr, redirect_task) = crate::redirect::spawn_ephemeral(
-            format!("{}-redirect", tun.tag),
-            Arc::clone(router),
-            redirect_shutdown,
-        )
-        .await?;
-        let dns_redirect = if router.supports_udp_dns() {
-            let sock = Arc::new(tokio::net::UdpSocket::bind("0.0.0.0:0").await?);
-            let dns_port = sock.local_addr()?.port();
-            let dns_router = Arc::clone(router);
-            let dns_task = tokio::spawn(async move {
-                let mut buf = vec![0u8; 4096];
-                loop {
-                    let Ok((n, src)) = sock.recv_from(&mut buf).await else {
-                        break;
-                    };
-                    let query = buf[..n].to_vec();
-                    let r = Arc::clone(&dns_router);
-                    let s = Arc::clone(&sock);
-                    tokio::spawn(async move {
-                        if let Some(resp) = r.handle_udp_dns(&query, src).await {
-                            let _ = s.send_to(&resp, src).await;
-                        }
-                    });
-                }
-            });
-            Some((dns_port, dns_task))
-        } else {
-            None
-        };
-        let dns_port = dns_redirect.as_ref().map(|(p, _)| *p);
-        match crate::auto_redirect::AutoRedirectGuard::install(
-            runner.device_name(),
-            &opts,
-            redirect_addr.port(),
-            dns_port,
-        ) {
-            Ok(guard) => {
-                info!(
-                    inbound = %tun.tag,
-                    device = %runner.device_name(),
-                    redirect_port = redirect_addr.port(),
-                    dns_redirect_port = ?dns_port,
-                    "TUN auto_redirect enabled"
-                );
-                Some(AutoRedirect {
-                    _guard: guard,
-                    shutdown: redirect_shutdown_tx,
-                    redirect: redirect_task,
-                    dns: dns_redirect.map(|(_, task)| task),
-                })
-            }
-            Err(err) => {
-                let _ = redirect_shutdown_tx.send(true);
-                redirect_task.abort();
-                if let Some((_, dns_task)) = dns_redirect {
-                    dns_task.abort();
-                }
-                return Err(err);
+        let redirect = start_auto_redirect(tun, router, &opts, runner.device_name()).await;
+        match redirect {
+            Ok(redirect) => Some(redirect),
+            Err(error) => {
+                // The next attempt must not meet the routes and rules of this one.
+                runner.stop().await;
+                return Err(error);
             }
         }
     } else {
@@ -841,6 +793,76 @@ async fn start(
         auto_redirect,
         runner,
     })
+}
+
+async fn start_auto_redirect(
+    tun: &TunInboundConfig,
+    router: &Arc<dyn InboundRouter>,
+    opts: &TunOptions,
+    device: &str,
+) -> anyhow::Result<AutoRedirect> {
+    let (redirect_shutdown_tx, redirect_shutdown) = crate::InboundShutdown::new_pair();
+    let (redirect_addr, redirect_task) = crate::redirect::spawn_ephemeral(
+        format!("{}-redirect", tun.tag),
+        Arc::clone(router),
+        redirect_shutdown,
+    )
+    .await?;
+    let dns_redirect = if router.supports_udp_dns() {
+        let sock = Arc::new(tokio::net::UdpSocket::bind("0.0.0.0:0").await?);
+        let dns_port = sock.local_addr()?.port();
+        let dns_router = Arc::clone(router);
+        let dns_task = tokio::spawn(async move {
+            let mut buf = vec![0u8; 4096];
+            loop {
+                let Ok((n, src)) = sock.recv_from(&mut buf).await else {
+                    break;
+                };
+                let query = buf[..n].to_vec();
+                let r = Arc::clone(&dns_router);
+                let s = Arc::clone(&sock);
+                tokio::spawn(async move {
+                    if let Some(resp) = r.handle_udp_dns(&query, src).await {
+                        let _ = s.send_to(&resp, src).await;
+                    }
+                });
+            }
+        });
+        Some((dns_port, dns_task))
+    } else {
+        None
+    };
+    let dns_port = dns_redirect.as_ref().map(|(p, _)| *p);
+    match crate::auto_redirect::AutoRedirectGuard::install(
+        device,
+        opts,
+        redirect_addr.port(),
+        dns_port,
+    ) {
+        Ok(guard) => {
+            info!(
+                inbound = %tun.tag,
+                device = %device,
+                redirect_port = redirect_addr.port(),
+                dns_redirect_port = ?dns_port,
+                "TUN auto_redirect enabled"
+            );
+            Ok(AutoRedirect {
+                _guard: guard,
+                shutdown: redirect_shutdown_tx,
+                redirect: redirect_task,
+                dns: dns_redirect.map(|(_, task)| task),
+            })
+        }
+        Err(err) => {
+            let _ = redirect_shutdown_tx.send(true);
+            redirect_task.abort();
+            if let Some((_, dns_task)) = dns_redirect {
+                dns_task.abort();
+            }
+            Err(err)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -940,6 +962,33 @@ mod tests {
             .expect_err("it runs until the inbound closes");
         assert_eq!(*starts.lock(), [1, 3, 7, 15, 31, 61, 91, 121]);
         assert_eq!(ended.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tun_that_keeps_ending_is_started_less_often_until_it_lasts() {
+        let begin = Instant::now();
+        let starts = Mutex::new(Vec::new());
+        let running = keep_running(
+            "tun-in",
+            0,
+            |generation| async move {
+                match generation {
+                    0..=3 => {}
+                    4 => tokio::time::sleep(RESTART_DELAY_MAX).await,
+                    _ => std::future::pending().await,
+                }
+            },
+            || {
+                let mut starts = starts.lock();
+                starts.push(begin.elapsed().as_secs());
+                let generation = starts.len();
+                async move { Ok::<_, anyhow::Error>(generation) }
+            },
+        );
+        tokio::time::timeout(Duration::from_secs(600), running)
+            .await
+            .expect_err("it runs until the inbound closes");
+        assert_eq!(*starts.lock(), [1, 3, 7, 15, 46]);
     }
 
     #[derive(Debug)]
