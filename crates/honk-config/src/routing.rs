@@ -191,6 +191,24 @@ struct WireCondition {
         skip_serializing_if = "Vec::is_empty",
         deserialize_with = "deser_string_or_list"
     )]
+    interface_name: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
+    user: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
+    client: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
     rule_set: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     rule_set_ip_cidr_match_source: bool,
@@ -298,6 +316,9 @@ impl WireCondition {
             process_path_regex: c.process_path_regex.clone(),
             package_name_regex: c.package_name_regex.clone(),
             domain_is_ech: c.domain_is_ech,
+            interface_name: c.interface_name.clone(),
+            user: c.user.clone(),
+            client: c.client.clone(),
             rule_set: c.rule_set.clone(),
             rule_set_ip_cidr_match_source: c.rule_set_ip_cidr_match_source,
             ip_is_private: false,
@@ -336,6 +357,9 @@ impl WireCondition {
             process_path_regex: c.process_path_regex.clone(),
             package_name_regex: c.package_name_regex.clone(),
             domain_is_ech: c.domain_is_ech,
+            interface_name: c.interface_name.clone(),
+            user: c.user.clone(),
+            client: c.client.clone(),
             rule_set: c.rule_set.clone(),
             rule_set_ip_cidr_match_source: c.rule_set_ip_cidr_match_source,
             ip_is_private: false,
@@ -373,6 +397,9 @@ impl WireCondition {
             && self.process_path_regex.is_empty()
             && self.package_name_regex.is_empty()
             && !self.domain_is_ech
+            && self.interface_name.is_empty()
+            && self.user.is_empty()
+            && self.client.is_empty()
             && self.rule_set.is_empty()
             && !self.ip_is_private
             && !self.source_ip_is_private
@@ -428,6 +455,9 @@ impl WireCondition {
             process_path_regex: self.process_path_regex,
             package_name_regex: self.package_name_regex,
             domain_is_ech: self.domain_is_ech,
+            interface_name: self.interface_name,
+            user: self.user,
+            client: self.client,
             rule_set: self.rule_set,
             rule_set_ip_cidr_match_source: self.rule_set_ip_cidr_match_source,
             invert: false,
@@ -464,6 +494,9 @@ impl WireCondition {
             process_path_regex: self.process_path_regex,
             package_name_regex: self.package_name_regex,
             domain_is_ech: self.domain_is_ech,
+            interface_name: self.interface_name,
+            user: self.user,
+            client: self.client,
             rule_set: self.rule_set,
             rule_set_ip_cidr_match_source: self.rule_set_ip_cidr_match_source,
         }
@@ -811,6 +844,15 @@ pub struct RoutingCondition {
     /// Match TLS connections carrying an ECH extension (`domain_is_ech`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub domain_is_ech: bool,
+    /// Network interface names (`interface_name`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interface_name: Vec<String>,
+    /// OS process user names (`user`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user: Vec<String>,
+    /// Sniffed protocol client identifiers (`client`, e.g. `chromium`/`quic-go`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub client: Vec<String>,
     /// `sing-box` rule-set tags (`rule_set: ["geosite-cn", ...]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_set: Vec<String>,
@@ -887,6 +929,12 @@ pub struct RoutingNotCondition {
     #[serde(default, skip_serializing_if = "is_false")]
     pub domain_is_ech: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interface_name: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub client: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_set: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub rule_set_ip_cidr_match_source: bool,
@@ -918,6 +966,9 @@ impl RoutingCondition {
             ("process_path", self.process_path.as_slice()),
             ("process_path_regex", self.process_path_regex.as_slice()),
             ("package_name_regex", self.package_name_regex.as_slice()),
+            ("interface_name", self.interface_name.as_slice()),
+            ("user", self.user.as_slice()),
+            ("client", self.client.as_slice()),
             ("rule_set", self.rule_set.as_slice()),
         ]
         .into_iter()
@@ -989,6 +1040,7 @@ fn clash_api_rule_type(kind: &'static str) -> &'static str {
         "process_path" => "process-path",
         "process_path_regex" => "process-path-regex",
         "package_name_regex" => "package-name-regex",
+        "interface_name" => "interface-name",
         "rule_set" => "rule-set",
         other => other,
     }

@@ -330,3 +330,30 @@ fn hosts_server_roundtrip_and_deserialization() {
         serde_json::from_str::<DnsServer>(r#"{"tag":"h","type":"hosts","unknown":true}"#).is_err()
     );
 }
+
+#[test]
+fn dns_optimistic_enables_stale_reply_and_rejects_cache_disable_conflicts() {
+    let cfg = crate::Config::from_json_str(
+        r#"{"dns":{"optimistic":true,"cache":{"stale_reply_ttl":0},"servers":[{"tag":"u","type":"udp","server":"1.1.1.1"}]}}"#,
+    )
+    .expect("optimistic dns config should be valid");
+    assert!(cfg.dns.optimistic);
+    assert_eq!(cfg.dns.cache.stale_reply_ttl, 30);
+
+    assert!(
+        crate::Config::from_json_str(
+            r#"{"dns":{"optimistic":true,"disable_cache":true,"servers":[{"tag":"u","type":"udp","server":"1.1.1.1"}]}}"#,
+        )
+        .unwrap()
+        .validate()
+        .is_err()
+    );
+    assert!(
+        crate::Config::from_json_str(
+            r#"{"dns":{"optimistic":true,"disable_expire":true,"servers":[{"tag":"u","type":"udp","server":"1.1.1.1"}]}}"#,
+        )
+        .unwrap()
+        .validate()
+        .is_err()
+    );
+}

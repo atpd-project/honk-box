@@ -55,6 +55,12 @@ pub enum CompiledPredicate {
     PackageNameRegex(Vec<regex::Regex>),
     /// Whether the TLS ClientHello carried an ECH extension (`domain_is_ech`).
     DomainIsEch,
+    /// Network interface names (`interface_name`).
+    InterfaceName(Vec<String>),
+    /// OS process user names (`user`).
+    User(Vec<String>),
+    /// Sniffed protocol client identifiers (`client`).
+    Client(Vec<String>),
     /// Native `sing-box` binary `.srs` rule-set matchers `(tag, compiled_srs)` plus
     /// `ip_cidr_match_source` modifier.
     RuleSet {

@@ -577,6 +577,9 @@ impl RoutingPushPlan {
                     | CompiledPredicate::ProcessPathRegex(_)
                     | CompiledPredicate::PackageNameRegex(_)
                     | CompiledPredicate::DomainIsEch
+                    | CompiledPredicate::InterfaceName(_)
+                    | CompiledPredicate::User(_)
+                    | CompiledPredicate::Client(_)
                     | CompiledPredicate::RuleSet { .. }
                     | CompiledPredicate::Logical { .. } => KernelPredicate::UserspaceOnly,
                 };

@@ -182,6 +182,11 @@ pub(super) fn condition_display(
                     "domain_is_ech".to_owned()
                 };
             }
+            CompiledPredicate::InterfaceName(_) => {
+                ("interface_name", &[("", field!(interface_name))])
+            }
+            CompiledPredicate::User(_) => ("user", &[("", field!(user))]),
+            CompiledPredicate::Client(_) => ("client", &[("", field!(client))]),
             CompiledPredicate::RuleSet { .. } => ("rule_set", &[("", field!(rule_set))]),
             CompiledPredicate::Logical { mode, .. } => {
                 let mut display = String::new();
@@ -347,6 +352,9 @@ pub fn missing_input(predicate: &CompiledPredicate) -> &'static str {
         }
         CompiledPredicate::PackageNameRegex(_) => "package_name",
         CompiledPredicate::DomainIsEch => "domain_is_ech",
+        CompiledPredicate::InterfaceName(_) => "interface_name",
+        CompiledPredicate::User(_) => "user",
+        CompiledPredicate::Client(_) => "client",
         CompiledPredicate::RuleSet { .. } => "rule_set",
         CompiledPredicate::Logical { .. } => "logical",
     }

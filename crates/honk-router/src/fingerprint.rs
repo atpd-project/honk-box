@@ -176,6 +176,18 @@ fn encode_condition(encoder: &mut Encoder<'_>, condition: &CompiledCondition) {
         CompiledPredicate::DomainIsEch => {
             encoder.tag(22);
         }
+        CompiledPredicate::InterfaceName(names) => {
+            encoder.tag(23);
+            encoder.list(names, |encoder, name| encoder.string(name));
+        }
+        CompiledPredicate::User(users) => {
+            encoder.tag(24);
+            encoder.list(users, |encoder, user| encoder.string(user));
+        }
+        CompiledPredicate::Client(clients) => {
+            encoder.tag(25);
+            encoder.list(clients, |encoder, client| encoder.string(client));
+        }
         CompiledPredicate::RuleSet {
             sets,
             ip_cidr_match_source,

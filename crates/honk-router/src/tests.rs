@@ -1831,3 +1831,40 @@ fn top_level_process_path_package_regex_and_domain_is_ech_rules_match() {
     );
     assert_eq!(router.route(&ConnectionInfo::default()), "fallback");
 }
+
+#[test]
+fn top_level_interface_name_user_and_client_rules_match() {
+    let config: honk_config::routing::RoutingConfig = serde_json::from_value(serde_json::json!({
+        "rules": [
+            { "interface_name": ["eth0"], "outbound": "lan_out" },
+            { "user": ["alice"], "outbound": "alice_out" },
+            { "client": ["chromium"], "outbound": "browser_out" }
+        ],
+        "final": "fallback"
+    }))
+    .unwrap();
+    let router = Router::from_config(&config).unwrap();
+
+    assert_eq!(
+        router.route(&ConnectionInfo {
+            interface_name: Some("eth0".into()),
+            ..Default::default()
+        }),
+        "lan_out"
+    );
+    assert_eq!(
+        router.route(&ConnectionInfo {
+            user: Some("alice".into()),
+            ..Default::default()
+        }),
+        "alice_out"
+    );
+    assert_eq!(
+        router.route(&ConnectionInfo {
+            client: Some("chromium".into()),
+            ..Default::default()
+        }),
+        "browser_out"
+    );
+    assert_eq!(router.route(&ConnectionInfo::default()), "fallback");
+}
