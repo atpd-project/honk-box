@@ -159,7 +159,59 @@ struct BbrProfileController {
     profile: BbrProfile,
 }
 
+// Every callback with a default body is forwarded: BBR builds its model from them.
 impl congestion::Controller for BbrProfileController {
+    fn on_sent(&mut self, now: Instant, bytes: u64, last_packet_number: u64) {
+        self.inner.on_sent(now, bytes, last_packet_number);
+    }
+
+    fn on_end_acks(
+        &mut self,
+        now: Instant,
+        in_flight: u64,
+        app_limited: bool,
+        largest_packet_num_acked: Option<u64>,
+    ) {
+        self.inner
+            .on_end_acks(now, in_flight, app_limited, largest_packet_num_acked);
+    }
+
+    fn on_packet_sent(&mut self, now: Instant, bytes: u16, pn: u64, space: quinn_proto::SpaceId) {
+        self.inner.on_packet_sent(now, bytes, pn, space);
+    }
+
+    fn on_packet_acked(
+        &mut self,
+        now: Instant,
+        sent: Instant,
+        bytes: u16,
+        pn: u64,
+        space: quinn_proto::SpaceId,
+        app_limited: bool,
+        rtt: &quinn_proto::RttEstimator,
+    ) {
+        self.inner
+            .on_packet_acked(now, sent, bytes, pn, space, app_limited, rtt);
+    }
+
+    fn on_packet_lost(&mut self, now: Instant, bytes: u16, pn: u64, space: quinn_proto::SpaceId) {
+        self.inner.on_packet_lost(now, bytes, pn, space);
+    }
+
+    fn on_ecn_congestion(
+        &mut self,
+        now: Instant,
+        sent: Instant,
+        largest_pn: u64,
+        space: quinn_proto::SpaceId,
+    ) {
+        self.inner.on_ecn_congestion(now, sent, largest_pn, space);
+    }
+
+    fn on_cwnd_limited(&mut self) {
+        self.inner.on_cwnd_limited();
+    }
+
     fn on_ack(
         &mut self,
         now: Instant,
@@ -738,6 +790,28 @@ impl QuicClientOptions {
     }
 }
 
+/// Names the session tickets a connection may resume. A resumed session skips certificate checks,
+/// so everything that decides whom the client trusts is part of the name.
+fn ticket_key(node: &honk_config::node::Node, alpn_wire: &[u8], trust: &[&[u8]]) -> String {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    for part in std::iter::once(&alpn_wire).chain(trust) {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part);
+    }
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!(
+        "{}|{}|{}|{digest}",
+        node.host(),
+        node.port,
+        node.tls_server_name()
+    )
+}
+
 /// Assemble a quinn [`ClientConfig`] for a proxy protocol.
 ///
 /// - `alpn`: ALPN protocol list required by the protocol (TUIC: `tuic`,
@@ -836,52 +910,26 @@ pub async fn client_config(
             (cert, key)
         }
     };
-    let has_custom_ctx = ca_pem.is_some()
-        || client_cert_pem.is_some()
-        || client_key_pem.is_some()
-        || ech.is_some()
-        || tls.disable_sni
-        || utls_profile.is_enabled();
-    let base_ticket_key = format!(
-        "{}|{}|{}|{}",
-        node.host(),
-        node.port,
-        node.tls_server_name(),
-        alpn.iter()
-            .map(|p| String::from_utf8_lossy(p).into_owned())
-            .collect::<Vec<_>>()
-            .join(","),
+    let ticket_key = ticket_key(
+        node,
+        &alpn_wire,
+        &[
+            &[
+                u8::from(tls.skip_cert_verify),
+                u8::from(tls.disable_sni),
+                u8::from(utls_profile.is_enabled()),
+            ],
+            pin_sha256.as_ref().map_or(&[][..], |pin| pin.as_slice()),
+            options
+                .pin_spki_sha256
+                .as_ref()
+                .map_or(&[][..], |pin| pin.as_slice()),
+            ca_pem.as_deref().unwrap_or_default(),
+            client_cert_pem.as_deref().unwrap_or_default(),
+            client_key_pem.as_deref().unwrap_or_default(),
+            ech.as_ref().map_or(&[][..], |ech| ech.as_slice()),
+        ],
     );
-    let ticket_key = if has_custom_ctx {
-        use sha2::Digest as _;
-        let mut key_hasher = <sha2::Sha256 as sha2::Digest>::new();
-        key_hasher.update([
-            u8::from(tls.skip_cert_verify),
-            u8::from(tls.disable_sni),
-            u8::from(utls_profile.is_enabled()),
-        ]);
-        if let Some(ref ca) = ca_pem {
-            key_hasher.update(b"ca:");
-            key_hasher.update(ca);
-        }
-        if let Some(ref cert) = client_cert_pem {
-            key_hasher.update(b"cert:");
-            key_hasher.update(cert);
-        }
-        if let Some(ref key) = client_key_pem {
-            key_hasher.update(b"key:");
-            key_hasher.update(key);
-        }
-        if let Some(ref ech_bytes) = ech {
-            key_hasher.update(b"ech:");
-            key_hasher.update(ech_bytes.as_slice());
-        }
-        let ctx_digest = key_hasher.finalize();
-        let ctx_hex: String = ctx_digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-        format!("{base_ticket_key}|ctx={ctx_hex}")
-    } else {
-        base_ticket_key
-    };
     let crypto =
         crate::quic::boring::BoringQuicClientConfig::new(crate::quic::boring::BoringQuicOptions {
             alpn_wire,
@@ -995,8 +1043,7 @@ mod label_tests {
     }
 
     #[test]
-    fn hy2_controller_forwards_all_bbr_callbacks() {
-        use quinn::congestion::Controller as _;
+    fn bbr_wrappers_forward_all_callbacks() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
         use std::time::Instant;
@@ -1093,31 +1140,55 @@ mod label_tests {
             }
         }
 
-        let rec = RecordingController::default();
         let now = Instant::now();
-        let mut hy2 = super::Hy2Controller {
-            rate: Arc::new(AtomicU64::new(0)),
-            brutal: super::Brutal::new(0, 1200, now),
-            bbr: Box::new(rec.clone()),
+        type Wrap = fn(RecordingController, Instant) -> Box<dyn quinn::congestion::Controller>;
+        let hy2: Wrap = |bbr, now| {
+            Box::new(super::Hy2Controller {
+                rate: Arc::new(AtomicU64::new(0)),
+                brutal: super::Brutal::new(0, 1200, now),
+                bbr: Box::new(bbr),
+            })
         };
+        let profile: Wrap = |bbr, _| {
+            Box::new(super::BbrProfileController {
+                inner: Box::new(bbr),
+                profile: super::BbrProfile::Standard,
+            })
+        };
+        for wrap in [hy2, profile] {
+            let rec = RecordingController::default();
+            let mut controller = wrap(rec.clone(), now);
 
-        hy2.on_sent(now, 1200, 1);
-        hy2.on_packet_sent(now, 1200, 1, quinn_proto::SpaceId::Data);
-        hy2.on_end_acks(now, 1200, false, Some(1));
-        hy2.on_packet_lost(now, 1200, 1, quinn_proto::SpaceId::Data);
-        hy2.on_ecn_congestion(now, now, 1, quinn_proto::SpaceId::Data);
-        hy2.on_cwnd_limited();
-        hy2.on_congestion_event(now, now, false, 1200);
-        hy2.on_mtu_update(1452);
+            controller.on_sent(now, 1200, 1);
+            controller.on_packet_sent(now, 1200, 1, quinn_proto::SpaceId::Data);
+            controller.on_end_acks(now, 1200, false, Some(1));
+            controller.on_packet_lost(now, 1200, 1, quinn_proto::SpaceId::Data);
+            controller.on_ecn_congestion(now, now, 1, quinn_proto::SpaceId::Data);
+            controller.on_cwnd_limited();
+            controller.on_congestion_event(now, now, false, 1200);
+            controller.on_mtu_update(1452);
 
-        assert_eq!(rec.sent.load(Ordering::Relaxed), 1);
-        assert_eq!(rec.packet_sent.load(Ordering::Relaxed), 1);
-        assert_eq!(rec.end_acks.load(Ordering::Relaxed), 1);
-        assert_eq!(rec.packet_lost.load(Ordering::Relaxed), 1);
-        assert_eq!(rec.ecn.load(Ordering::Relaxed), 1);
-        assert_eq!(rec.cwnd_limited.load(Ordering::Relaxed), 1);
-        assert_eq!(rec.congestion_events.load(Ordering::Relaxed), 1);
-        assert_eq!(rec.mtu_updates.load(Ordering::Relaxed), 1);
-        assert_eq!(hy2.window(), 99_999);
+            assert_eq!(rec.sent.load(Ordering::Relaxed), 1);
+            assert_eq!(rec.packet_sent.load(Ordering::Relaxed), 1);
+            assert_eq!(rec.end_acks.load(Ordering::Relaxed), 1);
+            assert_eq!(rec.packet_lost.load(Ordering::Relaxed), 1);
+            assert_eq!(rec.ecn.load(Ordering::Relaxed), 1);
+            assert_eq!(rec.cwnd_limited.load(Ordering::Relaxed), 1);
+            assert_eq!(rec.congestion_events.load(Ordering::Relaxed), 1);
+            assert_eq!(rec.mtu_updates.load(Ordering::Relaxed), 1);
+            assert_eq!(controller.window(), 99_999);
+        }
+    }
+
+    #[test]
+    fn a_ticket_is_never_shared_between_different_trust_settings() {
+        let node = honk_config::node::Node::default();
+        let key = |verify: &[u8], pin: &[u8]| super::ticket_key(&node, b"\x02h3", &[verify, pin]);
+        let checked = key(&[0], &[]);
+        assert_eq!(checked, key(&[0], &[]));
+        assert_ne!(checked, key(&[1], &[]));
+        assert_ne!(checked, key(&[0], &[7; 32]));
+        // The parts are delimited, so moving a byte between them changes the name.
+        assert_ne!(key(&[0, 1], &[2]), key(&[0], &[1, 2]));
     }
 }

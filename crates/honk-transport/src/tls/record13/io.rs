@@ -98,6 +98,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Tls13RecordStream<S> {
                 Poll::Ready(Ok(())) => {
                     let n = rb.filled().len();
                     if n == 0 {
+                        if this.rx_off < this.rx_len {
+                            return Poll::Ready(Err(io::Error::new(
+                                io::ErrorKind::UnexpectedEof,
+                                "connection closed inside a TLS 1.3 record",
+                            )));
+                        }
                         this.eof = true;
                         return Poll::Ready(Ok(()));
                     }

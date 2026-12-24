@@ -106,15 +106,49 @@ impl H3Session {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum H3ReadState {
+    /// A frame's type, then its length: `data` is unknown until the type has been read.
     Header {
-        is_type: bool,
+        data: Option<bool>,
         stage: [u8; 8],
         len: usize,
     },
     Data(u64),
     Skip(u64),
+}
+
+impl H3ReadState {
+    const START: Self = Self::header(None);
+
+    const fn header(data: Option<bool>) -> Self {
+        Self::Header {
+            data,
+            stage: [0u8; 8],
+            len: 0,
+        }
+    }
+
+    /// Takes one byte of a frame header, so a header may arrive in any number of pieces.
+    fn header_byte(self, byte: u8) -> Self {
+        let Self::Header {
+            data,
+            mut stage,
+            mut len,
+        } = self
+        else {
+            return self;
+        };
+        stage[len] = byte;
+        len += 1;
+        match (decode_varint_prefix(&stage[..len]), data) {
+            (None, _) => Self::Header { data, stage, len },
+            (Some(frame_type), None) => Self::header(Some(frame_type == 0)),
+            (Some(0), Some(_)) => Self::START,
+            (Some(length), Some(true)) => Self::Data(length),
+            (Some(length), Some(false)) => Self::Skip(length),
+        }
+    }
 }
 
 /// HTTP/3 `CONNECT` bidirectional stream framing payloads as HTTP/3 `DATA` frames (`0x00`).
@@ -143,11 +177,7 @@ impl H3ConnectStream {
         Self {
             send,
             recv,
-            read_state: H3ReadState::Header {
-                is_type: true,
-                stage: [0u8; 8],
-                len: 0,
-            },
+            read_state: H3ReadState::START,
             write_buf: Vec::new(),
             write_off: 0,
             shutting_down: false,
@@ -201,149 +231,15 @@ impl AsyncRead for H3ConnectStream {
         }
         loop {
             match self.read_state {
-                H3ReadState::Header {
-                    is_type,
-                    mut stage,
-                    mut len,
-                } => {
-                    let target_len = if len == 0 {
-                        1
-                    } else {
-                        1usize << (stage[0] >> 6)
-                    };
-                    while len < target_len {
-                        let mut one = [0u8; 1];
-                        let mut rb = ReadBuf::new(&mut one);
-                        ready!(AsyncRead::poll_read(Pin::new(&mut self.recv), cx, &mut rb))
-                            .map_err(quic_carrier_io_error)?;
-                        if rb.filled().is_empty() {
-                            return Poll::Ready(Ok(()));
-                        }
-                        stage[len] = one[0];
-                        len += 1;
+                H3ReadState::Header { .. } => {
+                    let mut one = [0u8; 1];
+                    let mut rb = ReadBuf::new(&mut one);
+                    ready!(AsyncRead::poll_read(Pin::new(&mut self.recv), cx, &mut rb))
+                        .map_err(quic_carrier_io_error)?;
+                    if rb.filled().is_empty() {
+                        return Poll::Ready(Ok(()));
                     }
-                    let Some(val) = decode_varint_prefix(&stage[..len]) else {
-                        self.read_state = H3ReadState::Header {
-                            is_type,
-                            stage,
-                            len,
-                        };
-                        continue;
-                    };
-                    if is_type {
-                        self.read_state = H3ReadState::Header {
-                            is_type: false,
-                            stage: [0u8; 8],
-                            len: 0,
-                        };
-                        // Track frame type inside `Skip` vs `Data` via temporary zero? Store frame_type cleanly:
-                        if val == 0x00 {
-                            // DATA frame: read length next and transition to Data(frame_len).
-                            // Use Header with `stage[0]` sentinel or decode inline!
-                            let mut lstage = [0u8; 8];
-                            let mut llen = 0usize;
-                            loop {
-                                let ltarget = if llen == 0 {
-                                    1
-                                } else {
-                                    1usize << (lstage[0] >> 6)
-                                };
-                                if llen >= ltarget {
-                                    break;
-                                }
-                                let mut one = [0u8; 1];
-                                let mut rb = ReadBuf::new(&mut one);
-                                match AsyncRead::poll_read(Pin::new(&mut self.recv), cx, &mut rb) {
-                                    Poll::Pending => {
-                                        self.read_state = H3ReadState::Header {
-                                            is_type: false,
-                                            stage: lstage,
-                                            len: llen,
-                                        };
-                                        return Poll::Pending;
-                                    }
-                                    Poll::Ready(Err(e)) => {
-                                        return Poll::Ready(Err(quic_carrier_io_error(e)));
-                                    }
-                                    Poll::Ready(Ok(())) if rb.filled().is_empty() => {
-                                        return Poll::Ready(Ok(()));
-                                    }
-                                    Poll::Ready(Ok(())) => {
-                                        lstage[llen] = one[0];
-                                        llen += 1;
-                                    }
-                                }
-                            }
-                            let flen = decode_varint_prefix(&lstage[..llen]).unwrap_or(0);
-                            self.read_state = if flen == 0 {
-                                H3ReadState::Header {
-                                    is_type: true,
-                                    stage: [0u8; 8],
-                                    len: 0,
-                                }
-                            } else {
-                                H3ReadState::Data(flen)
-                            };
-                        } else {
-                            self.read_state = H3ReadState::Header {
-                                is_type: false,
-                                stage: [0u8; 8],
-                                len: 0,
-                            };
-                            let mut lstage = [0u8; 8];
-                            let mut llen = 0usize;
-                            loop {
-                                let ltarget = if llen == 0 {
-                                    1
-                                } else {
-                                    1usize << (lstage[0] >> 6)
-                                };
-                                if llen >= ltarget {
-                                    break;
-                                }
-                                let mut one = [0u8; 1];
-                                let mut rb = ReadBuf::new(&mut one);
-                                match AsyncRead::poll_read(Pin::new(&mut self.recv), cx, &mut rb) {
-                                    Poll::Pending => {
-                                        // Unknown non-DATA frame partial length; fall back safely.
-                                        self.read_state = H3ReadState::Skip(0);
-                                        return Poll::Pending;
-                                    }
-                                    Poll::Ready(Err(e)) => {
-                                        return Poll::Ready(Err(quic_carrier_io_error(e)));
-                                    }
-                                    Poll::Ready(Ok(())) if rb.filled().is_empty() => {
-                                        return Poll::Ready(Ok(()));
-                                    }
-                                    Poll::Ready(Ok(())) => {
-                                        lstage[llen] = one[0];
-                                        llen += 1;
-                                    }
-                                }
-                            }
-                            let flen = decode_varint_prefix(&lstage[..llen]).unwrap_or(0);
-                            self.read_state = if flen == 0 {
-                                H3ReadState::Header {
-                                    is_type: true,
-                                    stage: [0u8; 8],
-                                    len: 0,
-                                }
-                            } else {
-                                H3ReadState::Skip(flen)
-                            };
-                        }
-                    } else {
-                        // Resumed DATA length reading.
-                        self.read_state = if val == 0 {
-                            H3ReadState::Header {
-                                is_type: true,
-                                stage: [0u8; 8],
-                                len: 0,
-                            }
-                        } else {
-                            H3ReadState::Data(val)
-                        };
-                    }
+                    self.read_state = self.read_state.header_byte(one[0]);
                 }
                 H3ReadState::Data(rem) => {
                     let max_take = usize::try_from(rem)
@@ -367,11 +263,7 @@ impl AsyncRead for H3ConnectStream {
                     }
                     let left = rem - got as u64;
                     self.read_state = if left == 0 {
-                        H3ReadState::Header {
-                            is_type: true,
-                            stage: [0u8; 8],
-                            len: 0,
-                        }
+                        H3ReadState::START
                     } else {
                         H3ReadState::Data(left)
                     };
@@ -391,11 +283,7 @@ impl AsyncRead for H3ConnectStream {
                     }
                     let left = rem - got as u64;
                     self.read_state = if left == 0 {
-                        H3ReadState::Header {
-                            is_type: true,
-                            stage: [0u8; 8],
-                            len: 0,
-                        }
+                        H3ReadState::START
                     } else {
                         H3ReadState::Skip(left)
                     };

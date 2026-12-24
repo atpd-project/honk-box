@@ -16,6 +16,8 @@ use std::task::{Context, Poll, ready};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 const MAX_HEADERS: u32 = 64 * 1024;
+/// The default receive limit of gRPC implementations; a message is buffered whole.
+const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 const MAX_WRITE: usize = 16 * 1024;
 const RECEIVE_WINDOW: u32 = 0x7fff_ffff;
 const MIN_ENVELOPE: usize = 7;
@@ -396,18 +398,11 @@ impl GrpcStream {
             .map_err(|error| self.fail(self.io_error(error)))
     }
 
-    fn decode_message(&mut self) -> bool {
-        if self.messages.len() < 5 {
-            return false;
-        }
-        let compressed = self.messages[0];
-        let len = u32::from_be_bytes(self.messages[1..5].try_into().unwrap()) as usize;
-        let Some(total) = len
-            .checked_add(5)
-            .filter(|total| *total <= self.messages.len())
-        else {
-            return false;
+    fn decode_message(&mut self) -> io::Result<bool> {
+        let Some(total) = message_size(&self.messages)? else {
+            return Ok(false);
         };
+        let compressed = self.messages[0];
         let mut message = self.messages.split_to(total).freeze();
         message.advance(5);
         if compressed == 0
@@ -418,7 +413,7 @@ impl GrpcStream {
             message.advance(1 + used);
         }
         self.payload = message;
-        true
+        Ok(true)
     }
 
     fn poll_read_inner(
@@ -433,7 +428,7 @@ impl GrpcStream {
                 self.payload.advance(len);
                 return Poll::Ready(Ok(()));
             }
-            if self.decode_message() {
+            if self.decode_message().map_err(|error| self.fail(error))? {
                 continue;
             }
             if let Some(result) = &self.read_result {
@@ -603,6 +598,21 @@ impl AsyncWrite for GrpcStream {
     }
 }
 
+/// Size of the message at the start of `bytes` with its header, once it is complete.
+fn message_size(bytes: &[u8]) -> io::Result<Option<usize>> {
+    let Some((header, body)) = bytes.split_first_chunk::<5>() else {
+        return Ok(None);
+    };
+    let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+    if len > MAX_MESSAGE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("grpc: message of {len} bytes exceeds the {MAX_MESSAGE} byte limit"),
+        ));
+    }
+    Ok((len <= body.len()).then_some(header.len() + len))
+}
+
 fn grpc_status(headers: &http::HeaderMap) -> io::Result<Option<u32>> {
     headers
         .get("grpc-status")
@@ -664,4 +674,24 @@ fn varint_len(mut value: usize) -> usize {
         len += 1;
     }
     len
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_oversized_message_is_refused_from_its_header() {
+        let header = |len: usize| {
+            let mut bytes = vec![0];
+            bytes.extend_from_slice(&(len as u32).to_be_bytes());
+            bytes
+        };
+        assert_eq!(message_size(&header(3)[..4]).unwrap(), None);
+        assert_eq!(message_size(&header(MAX_MESSAGE)).unwrap(), None);
+        assert!(message_size(&header(MAX_MESSAGE + 1)).is_err());
+        let mut whole = header(3);
+        whole.extend_from_slice(b"abcd");
+        assert_eq!(message_size(&whole).unwrap(), Some(8));
+    }
 }

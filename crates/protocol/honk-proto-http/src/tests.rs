@@ -537,3 +537,19 @@ async fn http3_connect_roundtrip_and_disable_version_fallback() {
     assert_eq!(&fb, b"h1-fallback");
     tcp_server.await.unwrap();
 }
+
+#[test]
+fn h3_frame_headers_survive_any_split() {
+    let feed = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .fold(H3ReadState::START, |state, byte| state.header_byte(*byte))
+    };
+    // Two-byte lengths, whose first byte alone used to be forgotten for frames other than DATA.
+    assert_eq!(feed(&[0x00, 0x41, 0x02]), H3ReadState::Data(0x102));
+    assert_eq!(feed(&[0x21, 0x41, 0x02]), H3ReadState::Skip(0x102));
+    assert!(matches!(feed(&[0x21, 0x41]), H3ReadState::Header { .. }));
+    // A two-byte frame type, then a frame without a payload.
+    assert_eq!(feed(&[0x40, 0x21, 0x05]), H3ReadState::Skip(5));
+    assert_eq!(feed(&[0x21, 0x00]), H3ReadState::START);
+}
