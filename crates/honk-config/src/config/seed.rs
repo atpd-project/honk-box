@@ -401,16 +401,23 @@ fn record_dropped_action_only_rules(
     for (index, action) in &routing.dropped_action_only_rules {
         let message = match *action {
             "sniff" => {
-                "route rule action 'sniff' is not implemented by honk-box; the rule is ignored"
+                "route rule action 'sniff' is ignored: honk-box sniffs TCP TLS/HTTP by \
+                 default before domain routing, so a bare sniff rule has no separate \
+                 effect and its match conditions do not gate sniffing"
             }
             "resolve" => {
-                "route rule action 'resolve' is not implemented by honk-box; the rule is ignored"
+                "route rule action 'resolve' is ignored: honk-box does not resolve the \
+                 destination domain before later rules, so IP rules after it match the \
+                 original destination address only"
             }
             "hijack-dns" => {
-                "route rule action 'hijack-dns' is not implemented by honk-box; the rule is ignored"
+                "route rule action 'hijack-dns' is ignored: DNS interception is controlled \
+                 by the gateway/TUN DNS settings, not route rules; DNS traffic this rule \
+                 would have hijacked follows normal routing unless intercepted there"
             }
             _ => {
-                "route rule action 'route-options' is not implemented by honk-box; the rule is ignored"
+                "route rule action 'route-options' is ignored: honk-box has no per-rule \
+                 route options, and option fields on the rule are rejected at load"
             }
         };
         diagnostics.push(DetailedDiagnostic::warning(

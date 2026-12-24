@@ -647,8 +647,41 @@ enum ParsedWireRule {
     Rule(Box<RoutingRule>),
     /// sing-box action with no honk-box routing equivalent; carries the
     /// action name so the drop can be reported instead of silent.
+    ///
+    /// Bare `sniff`/`resolve`/`hijack-dns`/`route-options` rules stay a
+    /// warning, not an error: they appear in nearly every sing-box template,
+    /// and honk already sniffs TCP by default and intercepts DNS at the
+    /// gateway/TUN layer, so the bare forms are close to no-ops. Anything
+    /// that would change behaviour beyond that — action option fields, or
+    /// an action combined with `outbound` — fails closed in `into_parsed`.
     ActionOnly(&'static str),
 }
+
+/// sing-box route-rule action option fields. None has a honk equivalent, so
+/// carrying one must fail closed instead of dropping with the rule.
+const ACTION_OPTION_KEYS: &[&str] = &[
+    // sniff
+    "sniffer",
+    "timeout",
+    // resolve
+    "strategy",
+    "disable_cache",
+    "disable_expire",
+    "rewrite_ttl",
+    "client_subnet",
+    // route / route-options
+    "override_address",
+    "override_port",
+    "network_strategy",
+    "network_type",
+    "fallback_network_type",
+    "fallback_delay",
+    "udp_connect",
+    "udp_timeout",
+    // reject
+    "method",
+    "no_drop",
+];
 
 impl WireRule {
     fn from_rule(rule: &RoutingRule) -> Self {
@@ -720,19 +753,46 @@ impl WireRule {
         out
     }
 
-    fn into_parsed(self) -> Result<ParsedWireRule, &'static str> {
-        if let Some(action) = self.dropped_action() {
-            return Ok(ParsedWireRule::ActionOnly(action));
+    fn into_parsed(self) -> Result<ParsedWireRule, String> {
+        if let Some(action) = self.action.as_deref() {
+            if let Some(option) = ACTION_OPTION_KEYS
+                .iter()
+                .copied()
+                .find(|option| self.cond.unknown.contains_key(*option))
+            {
+                return Err(format!(
+                    "route rule action '{action}' option '{option}' is not supported by \
+                     honk-box; remove the option or the rule"
+                ));
+            }
+            match (action, self.outbound.is_some()) {
+                ("route", true) | ("reject" | "direct", false) => {}
+                ("route", false) => {
+                    return Err("route rule action 'route' requires outbound".to_owned());
+                }
+                ("sniff" | "resolve" | "hijack-dns" | "route-options", false) => {
+                    let action = self.dropped_action().expect("known action-only rule");
+                    return Ok(ParsedWireRule::ActionOnly(action));
+                }
+                (
+                    "sniff" | "resolve" | "hijack-dns" | "route-options" | "reject" | "direct",
+                    true,
+                ) => {
+                    return Err(format!(
+                        "route rule action '{action}' cannot be combined with outbound"
+                    ));
+                }
+                _ => return Err("unsupported route rule action".to_owned()),
+            }
         }
         if !self.unknown_keys().is_empty() {
-            return Err(UNKNOWN_ROUTE_RULE_KEY);
+            return Err(UNKNOWN_ROUTE_RULE_KEY.to_owned());
         }
         let outbound = match (self.outbound, self.action.as_deref()) {
             (Some(out), _) => out,
             (None, Some("reject")) => RoutingOutbound::Simple("block".to_owned()),
             (None, Some("direct")) => RoutingOutbound::Simple("direct".to_owned()),
-            (None, Some(_)) => return Err("unsupported route rule action"),
-            (None, None) => return Err("route rule requires outbound or action"),
+            (None, _) => return Err("route rule requires outbound or action".to_owned()),
         };
         let condition = WireLogicalSubRule {
             rule_type: self.rule_type,
@@ -742,7 +802,8 @@ impl WireRule {
             not: self.not,
             invert: self.invert,
         }
-        .into_condition(0)?;
+        .into_condition(0)
+        .map_err(str::to_owned)?;
         Ok(ParsedWireRule::Rule(Box::new(RoutingRule {
             name: self.name,
             condition,
