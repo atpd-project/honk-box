@@ -222,6 +222,7 @@ jobs:
             if (android) lanes.push("android-lint");
             if (runEbpfObject) lanes.push("build-ebpf");
             if (floor) lanes.push("ebpf-build", "ebpf");
+            if (ebpfRecent) lanes.push("ebpf-recent");
             if (heavy || floor) lanes.push("features-check");
             if (heavy) lanes.push("smoke", "aarch64", "features-native", "features-boundaries");
             if (docs) lanes.push("docs");
@@ -1630,7 +1631,8 @@ jobs:
                 else
                   ($intended | map(
                     . as $lane
-                    | ($needs[$lane].result // "missing") as $res
+                    # Both kernels are legs of the job `ebpf`.
+                    | ($needs[if $lane == "ebpf-recent" then "ebpf" else $lane end].result // "missing") as $res
                     | select($res != "success")
                     | "\($lane)=\($res)(intended)"
                   ))
