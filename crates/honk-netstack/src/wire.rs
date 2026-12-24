@@ -382,6 +382,16 @@ pub enum Parsed<'a> {
     Fragment(FragmentView<'a>),
 }
 
+/// Whether no flow may come from `src` or go to `dst`.
+#[cfg(feature = "sharded")]
+pub(crate) fn martian(src: IpAddr, dst: IpAddr) -> bool {
+    match (src, dst) {
+        (IpAddr::V4(src), IpAddr::V4(dst)) => martian_v4(src, dst),
+        (IpAddr::V6(src), IpAddr::V6(dst)) => martian_v6(src, dst),
+        _ => true,
+    }
+}
+
 fn martian_v4(src: Ipv4Addr, dst: Ipv4Addr) -> bool {
     src.is_unspecified()
         || src.is_multicast()

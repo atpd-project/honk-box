@@ -863,6 +863,28 @@ async fn udp_socket_only_accepts_its_connected_peer() {
     assert_eq!(fallback.src, intruder);
 }
 
+#[tokio::test]
+async fn udp_to_the_host_itself_is_not_forwarded() {
+    let (tcp_tx, _tcp_rx) = mpsc::channel(1);
+    let (udp_tx, mut udp_rx) = mpsc::channel(4);
+    let sink = Arc::new(CaptureSink::default());
+    let ns = ShardedNetstack::new_with_inbound(1280, 1, sink, tcp_tx, udp_tx);
+    for (src, dst) in [
+        ("10.0.0.2", "127.0.0.1:53"),
+        ("10.0.0.2", "169.254.1.1:53"),
+        ("fd00::2", "[::1]:53"),
+        ("10.0.0.2", "8.8.8.8:53"),
+    ] {
+        let dst: SocketAddr = dst.parse().unwrap();
+        let packet = UdpFrameCodec::encode(src.parse().unwrap(), 5000, dst, 1280, b"x").unwrap();
+        ns.deliver_inbound(&packet);
+    }
+    let forwarded = udp_rx.try_recv().unwrap();
+    assert_eq!(forwarded.dst, "8.8.8.8:53".parse().unwrap());
+    assert!(udp_rx.try_recv().is_err());
+    ns.shutdown().await;
+}
+
 #[test]
 fn ipv4_fragments_are_not_parsed() {
     let dst = SocketAddr::new(H_CLIENT, 9);
