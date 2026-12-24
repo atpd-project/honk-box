@@ -188,6 +188,66 @@ impl ResponseTemplate {
     }
 }
 
+/// Drops Additional records an upstream volunteered for names outside the
+/// question. OPT stays, and so do A/AAAA at or below a queried name. A response
+/// that does not parse loses the whole section once a foreign record was seen,
+/// but keeps its count, so the caller's checks still find it malformed.
+pub(super) fn strip_foreign_additional(query: &QueryContext, wire: Vec<u8>) -> Vec<u8> {
+    if read_u16(&wire, 10).unwrap_or(0) == 0 {
+        return wire;
+    }
+    let mut additional_start = None;
+    let mut kept: Vec<u8> = Vec::new();
+    let mut kept_count = 0u16;
+    let mut foreign = false;
+    let parsed = visit_message(None, &wire, |record, fields, _| {
+        if record.section != Section::Additional {
+            return;
+        }
+        additional_start.get_or_insert(record.wire.start);
+        let mut name = [0; 255];
+        let Ok((length, _)) = parse_name_into(&wire, record.wire.start, &mut name) else {
+            return;
+        };
+        let owner = &name[..length];
+        let keep = match read_u16(&wire, fields) {
+            Ok(41) => true,
+            Ok(1 | 28) => query
+                .questions()
+                .any(|(queried, _, _)| at_or_below(owner, queried.as_wire())),
+            _ => false,
+        };
+        if keep {
+            // Written out in full: a compressed owner may point into a dropped record.
+            kept.extend_from_slice(owner);
+            kept.extend_from_slice(&wire[fields..record.wire.end]);
+            kept_count += 1;
+        } else {
+            foreign = true;
+        }
+    });
+    let (true, Some(start)) = (foreign, additional_start) else {
+        return wire;
+    };
+    let mut stripped = wire;
+    stripped.truncate(start);
+    if parsed.is_err() {
+        return stripped;
+    }
+    stripped.extend_from_slice(&kept);
+    stripped[10..12].copy_from_slice(&kept_count.to_be_bytes());
+    stripped
+}
+
+/// Whether the uncompressed wire name `owner` equals `zone` or lies below it.
+fn at_or_below(owner: &[u8], zone: &[u8]) -> bool {
+    let mut rest = owner;
+    while rest.len() > zone.len() {
+        rest = &rest[1 + usize::from(rest[0])..];
+    }
+    rest.eq_ignore_ascii_case(zone)
+}
+
 fn validate_layout(
     request: &QueryContext,
     response: &[u8],

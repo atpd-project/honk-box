@@ -1,6 +1,6 @@
 use super::{
-    ResponseError, ResponseTemplate, build_dns_error_response, build_dns_refused,
-    build_dns_servfail,
+    HEADER_LEN, ResponseError, ResponseTemplate, build_dns_error_response, build_dns_refused,
+    build_dns_servfail, strip_foreign_additional,
 };
 use crate::query::{IngressProfile, QueryContext};
 
@@ -155,4 +155,89 @@ fn accepts_case_insensitive_question_name_in_response() {
         &request.canonical_wire()[12..25],
         "the reply echoes the caller's question case"
     );
+}
+
+fn record(owner: &[u8], rtype: u16, rdata: &[u8]) -> Vec<u8> {
+    let mut wire = owner.to_vec();
+    wire.extend_from_slice(&rtype.to_be_bytes());
+    wire.extend_from_slice(&[0, 1, 0, 0, 0, 60]);
+    wire.extend_from_slice(&u16::try_from(rdata.len()).unwrap().to_be_bytes());
+    wire.extend_from_slice(rdata);
+    wire
+}
+
+fn with_additional(base: &[u8], records: &[Vec<u8>]) -> Vec<u8> {
+    let mut wire = base.to_vec();
+    wire[10..12].copy_from_slice(&u16::try_from(records.len()).unwrap().to_be_bytes());
+    for record in records {
+        wire.extend_from_slice(record);
+    }
+    wire
+}
+
+#[test]
+fn additional_section_keeps_only_opt_and_addresses_of_queried_names() {
+    let request = query(1, IngressProfile::Internal);
+    let base = answer(&request, 1);
+    let opt = record(&[0], 41, &[]);
+    let same = record(b"\x07eXample\x03com\x00", 1, &[192, 0, 2, 9]);
+    let below = record(b"\x02ns\x07example\x03com\x00", 28, &[0; 16]);
+    let foreign_owner = b"\x04bank\x03com\x00";
+    let foreign = record(foreign_owner, 1, &[203, 0, 113, 66]);
+    // A label ending in the queried name is a different domain.
+    let lookalike = record(b"\x0anotexample\x03com\x00", 1, &[203, 0, 113, 67]);
+    let parent = record(b"\x03com\x00", 1, &[203, 0, 113, 68]);
+    let text = record(b"\x07example\x03com\x00", 16, b"\x01x");
+
+    let stripped = strip_foreign_additional(
+        &request,
+        with_additional(
+            &base,
+            &[
+                foreign,
+                same.clone(),
+                lookalike,
+                parent,
+                text,
+                below.clone(),
+                opt.clone(),
+            ],
+        ),
+    );
+    assert_eq!(stripped, with_additional(&base, &[same, below, opt]));
+    ResponseTemplate::check(&request, &stripped).unwrap();
+}
+
+#[test]
+fn kept_additional_owner_survives_removal_of_the_record_it_points_into() {
+    let request = query(1, IngressProfile::Internal);
+    let base = answer(&request, 1);
+    // `x.example.com` spelled inside a dropped TXT record's data.
+    let host = b"\x01x\x07example\x03com\x00";
+    let foreign = record(b"\x04bank\x03com\x00", 16, host);
+    let target = base.len() + foreign.len() - host.len();
+    let pointer = (0xc000 | u16::try_from(target).unwrap()).to_be_bytes();
+    let stripped = strip_foreign_additional(
+        &request,
+        with_additional(&base, &[foreign, record(&pointer, 1, &[192, 0, 2, 9])]),
+    );
+    assert_eq!(
+        stripped,
+        with_additional(&base, &[record(host, 1, &[192, 0, 2, 9])])
+    );
+}
+
+#[test]
+fn unaffected_responses_pass_through_and_malformed_ones_stay_malformed() {
+    let request = query(1, IngressProfile::Internal);
+    let base = answer(&request, 1);
+    let compressed = with_additional(&base, &[record(&[0xc0, 0x0c], 1, &[192, 0, 2, 9])]);
+    let mut trailing = with_additional(&base, &[record(b"\x04bank\x00", 1, &[203, 0, 113, 66])]);
+    trailing.push(0);
+    let stripped = strip_foreign_additional(&request, trailing);
+    assert_eq!(stripped[HEADER_LEN..], base[HEADER_LEN..]);
+    assert!(ResponseTemplate::check(&request, &stripped).is_err());
+    for wire in [base, compressed, vec![0; 5]] {
+        assert_eq!(strip_foreign_additional(&request, wire.clone()), wire);
+    }
 }

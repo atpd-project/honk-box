@@ -379,12 +379,11 @@ async fn zero_ttl_answer_is_not_cached_when_upstream_ttls_are_kept() {
 }
 
 #[tokio::test]
-async fn zero_ttl_root_null_additional_record_prevents_whole_wire_reuse() {
+async fn zero_ttl_additional_record_prevents_whole_wire_reuse() {
     let query = make_a_query();
     let mut response = make_a_response([192, 0, 2, 1], 300);
     response[10..12].copy_from_slice(&1_u16.to_be_bytes());
-    // A root owner and empty NULL RDATA make this a valid 11-byte RR.
-    response.extend_from_slice(&[0, 0, 10, 0, 1, 0, 0, 0, 0, 0, 0]);
+    response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, 192, 0, 2, 2]);
     let upstream = Arc::new(MockUpstream::new(response.clone()));
     let forwarder = DnsForwarder::new(Arc::clone(&upstream) as _, test_cache(), test_router())
         .with_cache_ttl(0);
@@ -431,4 +430,24 @@ async fn a_rejected_failure_is_not_cached() {
         assert!(!outcome.expiry().is_cacheable());
     }
     assert_eq!(upstream.call_count.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn foreign_additional_records_reach_neither_the_client_nor_the_cache() {
+    let query = make_a_query();
+    let clean = make_a_response([192, 0, 2, 1], 300);
+    let mut response = clean.clone();
+    response[10..12].copy_from_slice(&1_u16.to_be_bytes());
+    response.extend_from_slice(b"\x04bank\x04test\x00");
+    response.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 44, 0, 4, 203, 0, 113, 66]);
+    let upstream = Arc::new(MockUpstream::new(response));
+    let forwarder = DnsForwarder::new(Arc::clone(&upstream) as _, test_cache(), test_router());
+
+    let first = forwarder.resolve_outcome(&query).await.unwrap();
+    let cached = forwarder.resolve_outcome(&query).await.unwrap();
+    assert_eq!(cached.provenance(), Provenance::Cache);
+    for outcome in [first, cached] {
+        assert_eq!(outcome.rendered().len(), clean.len());
+        assert_eq!(outcome.rendered()[10..12], [0, 0]);
+    }
 }
