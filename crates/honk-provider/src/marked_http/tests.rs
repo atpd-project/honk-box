@@ -273,3 +273,24 @@ async fn a_body_may_fill_the_cap_but_not_pass_it() {
 fn client_new_builds_tls_config() {
     assert!(super::Client::new().is_ok());
 }
+
+#[test]
+fn redirect_refusal_blocks_localhost_and_cgnat_literals() {
+    let origin = reqwest::Url::parse("https://lists.example/a.srs").unwrap();
+    for blocked in [
+        "https://localhost/a.srs",
+        "https://LOCALHOST./a.srs",
+        "https://sub.localhost/a.srs",
+        "https://100.64.0.1/a.srs",
+        "https://100.127.255.254/a.srs",
+        "https://[::ffff:100.64.0.1]/a.srs",
+    ] {
+        let next = reqwest::Url::parse(blocked).unwrap();
+        assert!(
+            super::redirect_refusal(&origin, &next).is_some(),
+            "expected redirect to {blocked} to be refused"
+        );
+    }
+    let public = reqwest::Url::parse("https://100.128.0.1/a.srs").unwrap();
+    assert!(super::redirect_refusal(&origin, &public).is_none());
+}
