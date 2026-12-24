@@ -469,4 +469,61 @@ mod tests {
             server.await.unwrap();
         }
     }
+
+    /// A name that resolves nowhere must not slip past the IP rules to `direct`.
+    #[tokio::test]
+    async fn an_unresolved_domain_goes_direct_only_when_no_ip_rule_was_skipped() {
+        // RFC 6761 reserves `.invalid`: no resolver has an address for it.
+        let host = "name.invalid";
+        let ip_rule = serde_json::json!({ "ip_cidr": ["10.0.0.0/8"], "outbound": "block" });
+        let port_rule = serde_json::json!({ "port": [443], "outbound": "direct" });
+        for (rules, direct) in [
+            (serde_json::json!([]), true),
+            (serde_json::json!([ip_rule]), false),
+            (serde_json::json!([ip_rule, port_rule]), false),
+            (serde_json::json!([port_rule, ip_rule]), true),
+        ] {
+            let config = Config::from_json_str(
+                &serde_json::json!({ "route": { "rules": rules, "final": "direct" } }).to_string(),
+            )
+            .unwrap();
+            let outbounds = SharedOutbounds {
+                router: Arc::new(tokio::sync::RwLock::new(
+                    honk_router::Router::from_config(&config.routing).unwrap(),
+                )),
+                group_manager: Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
+                    &[],
+                    &[],
+                )))),
+                runtime_registry: Arc::new(parking_lot::RwLock::new(Arc::new(
+                    OutboundRuntimeRegistry::build(&[]).unwrap(),
+                ))),
+                config: Arc::new(tokio::sync::RwLock::new(Arc::new(config))),
+                proxy_registry: Arc::new(ProxyRegistry::default_resolver().unwrap()),
+            };
+            let decision = outbounds
+                .outbounds()
+                .decide_inbound(
+                    honk_provider::download_route::InboundRoutingContext {
+                        inbound: "in",
+                        inbound_type: "socks",
+                        auth_user: None,
+                        src_addr: "127.0.0.1:50000".parse().unwrap(),
+                        protocol: "tcp",
+                    },
+                    (host, 443),
+                )
+                .await;
+            match decision {
+                Ok(decision) => {
+                    assert!(direct, "{rules}");
+                    assert!(matches!(decision.route, Route::Direct { .. }), "{rules}");
+                }
+                Err(error) => {
+                    assert!(!direct, "{rules}: {error:#}");
+                    assert!(error.to_string().contains("did not resolve"), "{error:#}");
+                }
+            }
+        }
+    }
 }
