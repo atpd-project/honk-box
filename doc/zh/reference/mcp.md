@@ -80,7 +80,7 @@ MCP 的 `secret` 只能访问 MCP 路径，Native API 的其余部分会拒绝�
 
 设置 `listen`（例如 `"127.0.0.1:9081"`）可让 MCP 使用独立地址，凭据规则相同。MCP 服务的 `deny_public` 与 `allow_tailscale` 只对该地址生效；共用监听地址时，以 `native_api` 的设置为准。该地址只提供 MCP。在 Windows 和用户态引擎中，只有当它是 loopback 地址时，才允许不带任何凭据的访问。
 
-MCP 结果中，待完成的 Tailscale 登录 URL 显示为 `<redacted>`。匿名调用者不能使用 `query_dns`，也不能在 `run_diagnostics` 中使用 `probe_domain`，因为它们会发出 DNS 查询；也不能使用 `trace_route`，因为它的请求配额由所有调用者共用。超过 16 MiB 的工具结果，或合计超过 16 MiB 的同一批回复，都会报错；请用 `limit`、`filter` 或 `detail` 缩小范围。
+MCP 结果中，待完成的 Tailscale 登录 URL 显示为 `<redacted>`。匿名调用者不能使用 `query_dns`，也不能在 `run_diagnostics` 中使用 `probe_domain`，因为它们会发出 DNS 查询；也不能使用 `trace_route`，因为它的请求配额由所有调用者共用；也不能使用 `validate_config`，因为它可以读取本地规则集文件。`query_dns` 和 `probe_domain` 既不读取也不写入 DNS 缓存。要查看缓存的应答，请使用 `list_dns_cache`。超过 16 MiB 的工具结果，或合计超过 16 MiB 的同一批回复，都会报错；请用 `limit`、`filter` 或 `detail` 缩小范围。
 
 ## 工具总览（43 个共享 + 1 个 stdio 独有）
 
