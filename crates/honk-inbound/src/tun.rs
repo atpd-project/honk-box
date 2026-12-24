@@ -24,7 +24,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use tracing::{debug, info};
+use tracing::{debug, error, info};
 
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
@@ -648,11 +648,89 @@ fn exclude_off_tun_ranges(opts: &mut TunOptions) {
     );
 }
 
+/// A started TUN with what redirects traffic to it, which goes first.
+struct Running {
+    auto_redirect: Option<AutoRedirect>,
+    runner: TunRunner,
+}
+
+struct AutoRedirect {
+    _guard: crate::auto_redirect::AutoRedirectGuard,
+    shutdown: tokio::sync::watch::Sender<bool>,
+    redirect: JoinHandle<()>,
+    dns: Option<JoinHandle<()>>,
+}
+
+impl Drop for AutoRedirect {
+    fn drop(&mut self) {
+        let _ = self.shutdown.send(true);
+        self.redirect.abort();
+        if let Some(dns) = &self.dns {
+            dns.abort();
+        }
+    }
+}
+
+const RESTART_DELAY_MIN: Duration = Duration::from_secs(1);
+const RESTART_DELAY_MAX: Duration = Duration::from_secs(30);
+
+/// Starts the TUN again whenever its stack ends on its own, as it does when the system takes
+/// the device away. `ended` returns once the old one is undone.
+async fn keep_running<R, E, S>(
+    tag: &str,
+    mut running: R,
+    mut ended: impl FnMut(R) -> E,
+    mut start: impl FnMut() -> S,
+) where
+    E: Future<Output = ()>,
+    S: Future<Output = anyhow::Result<R>>,
+{
+    loop {
+        ended(running).await;
+        error!(inbound = tag, "TUN stopped on its own, starting it again");
+        let mut delay = RESTART_DELAY_MIN;
+        running = loop {
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(RESTART_DELAY_MAX);
+            match start().await {
+                Ok(running) => break running,
+                Err(error) => debug!(inbound = tag, %error, "TUN did not start again"),
+            }
+        };
+    }
+}
+
+/// `tracker` is empty again once every device and route this took has been given back, which
+/// goes on after the returned task is aborted.
 pub(crate) async fn spawn(
     tun: TunInboundConfig,
     router: Arc<dyn InboundRouter>,
+    tracker: TaskTracker,
 ) -> anyhow::Result<JoinHandle<()>> {
-    let (mut opts, congestion) = build_tun_options(&tun.tag, &tun)?;
+    let running = start(&tun, &router, &tracker).await?;
+    let ended = |running: Running| async move {
+        running.runner.ended().await;
+        drop(running.auto_redirect);
+        running.runner.stop().await;
+    };
+    Ok(tokio::spawn(async move {
+        // The descriptor went with the stack, and only its opener can make another.
+        if tun.fd.is_some() {
+            ended(running).await;
+            error!(inbound = %tun.tag, "TUN stopped on its own");
+            return;
+        }
+        let start = || start(&tun, &router, &tracker);
+        keep_running(&tun.tag, running, ended, start).await;
+    }))
+}
+
+async fn start(
+    tun: &TunInboundConfig,
+    router: &Arc<dyn InboundRouter>,
+    tracker: &TaskTracker,
+) -> anyhow::Result<Running> {
+    let (mut opts, congestion) = build_tun_options(&tun.tag, tun)?;
     keep_direct_off_tun(&mut opts);
 
     #[cfg(unix)]
@@ -666,12 +744,10 @@ pub(crate) async fn spawn(
     #[cfg(not(unix))]
     let source = DeviceSource::Create;
 
-    let tracker = TaskTracker::new();
-    let stop = CancellationToken::new();
-    let tasks = Tasks::current(tracker.clone(), stop.clone());
+    let tasks = Tasks::current(tracker.clone(), CancellationToken::new());
     let sink = Arc::new(RouterFlowSink::new(
         tun.tag.clone(),
-        Arc::clone(&router),
+        Arc::clone(router),
         opts.udp_timeout,
     ));
     let deps = TunDeps {
@@ -690,24 +766,19 @@ pub(crate) async fn spawn(
         let (redirect_shutdown_tx, redirect_shutdown) = crate::InboundShutdown::new_pair();
         let (redirect_addr, redirect_task) = crate::redirect::spawn_ephemeral(
             format!("{}-redirect", tun.tag),
-            Arc::clone(&router),
+            Arc::clone(router),
             redirect_shutdown,
         )
         .await?;
         let dns_redirect = if router.supports_udp_dns() {
             let sock = Arc::new(tokio::net::UdpSocket::bind("0.0.0.0:0").await?);
             let dns_port = sock.local_addr()?.port();
-            let dns_router = Arc::clone(&router);
-            let dns_stop = stop.clone();
+            let dns_router = Arc::clone(router);
             let dns_task = tokio::spawn(async move {
                 let mut buf = vec![0u8; 4096];
                 loop {
-                    let (n, src) = tokio::select! {
-                        _ = dns_stop.cancelled() => break,
-                        res = sock.recv_from(&mut buf) => match res {
-                            Ok(pair) => pair,
-                            Err(_) => break,
-                        },
+                    let Ok((n, src)) = sock.recv_from(&mut buf).await else {
+                        break;
                     };
                     let query = buf[..n].to_vec();
                     let r = Arc::clone(&dns_router);
@@ -738,7 +809,12 @@ pub(crate) async fn spawn(
                     dns_redirect_port = ?dns_port,
                     "TUN auto_redirect enabled"
                 );
-                Some((guard, redirect_shutdown_tx, redirect_task, dns_redirect))
+                Some(AutoRedirect {
+                    _guard: guard,
+                    shutdown: redirect_shutdown_tx,
+                    redirect: redirect_task,
+                    dns: dns_redirect.map(|(_, task)| task),
+                })
             }
             Err(err) => {
                 let _ = redirect_shutdown_tx.send(true);
@@ -761,12 +837,10 @@ pub(crate) async fn spawn(
         "TUN inbound started via honk-tun"
     );
 
-    Ok(tokio::spawn(async move {
-        let _runner = runner;
-        let _tracker = tracker;
-        let _auto_redirect = auto_redirect;
-        stop.cancelled().await;
-    }))
+    Ok(Running {
+        auto_redirect,
+        runner,
+    })
 }
 
 #[cfg(test)]
@@ -833,6 +907,39 @@ mod tests {
             ..Default::default()
         };
         assert!(build_tun_options("tun-bad", &tun).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tun_that_ends_on_its_own_is_started_until_it_runs_again() {
+        let started_at = Instant::now();
+        let ended = AtomicUsize::new(0);
+        let starts = Mutex::new(Vec::new());
+        let running = keep_running(
+            "tun-in",
+            0,
+            |generation| {
+                ended.fetch_add(1, Ordering::Relaxed);
+                async move {
+                    if generation != 0 {
+                        std::future::pending::<()>().await;
+                    }
+                }
+            },
+            || {
+                let mut starts = starts.lock();
+                starts.push(started_at.elapsed().as_secs());
+                let attempt = starts.len();
+                async move {
+                    anyhow::ensure!(attempt > 7, "no device yet");
+                    Ok::<_, anyhow::Error>(attempt)
+                }
+            },
+        );
+        tokio::time::timeout(Duration::from_secs(600), running)
+            .await
+            .expect_err("it runs until the inbound closes");
+        assert_eq!(*starts.lock(), [1, 3, 7, 15, 31, 61, 91, 121]);
+        assert_eq!(ended.load(Ordering::Relaxed), 2);
     }
 
     #[derive(Debug)]
