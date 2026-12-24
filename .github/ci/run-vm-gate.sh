@@ -30,6 +30,8 @@ printf 'HONK_CI_VNG_DISABLE_KVM=%s\n' "${HONK_CI_VNG_DISABLE_KVM:-0}" >> "${GITH
 kvm_args=()
 if test "${HONK_CI_VNG_DISABLE_KVM:-0}" = 1; then
   kvm_args+=(--disable-kvm)
+  # Software emulation is several times slower than KVM.
+  : "${HONK_CI_VM_SUITE_TIMEOUT:=1200}"
 fi
 # Only the workspace is writable in the guest; copy its summary back on failure too.
 status=0
@@ -46,6 +48,7 @@ vng -r "$kernel_dir/root/boot/vmlinuz-$release" \
     GITHUB_STEP_SUMMARY="$log_dir/summary.md" \
     CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
     RUST_BACKTRACE=1 \
+    HONK_CI_VM_SUITE_TIMEOUT="${HONK_CI_VM_SUITE_TIMEOUT:-360}" \
     HONK_CI_VM_LANE="$lane" \
     HONK_CI_EXPECTED_KERNEL="$release" \
     HONK_ROUTING_TEST_OBJECT="$GITHUB_WORKSPACE/target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf" \
