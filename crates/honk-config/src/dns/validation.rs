@@ -11,6 +11,15 @@ impl DnsConfig {
         &self,
         source: &SourceRef,
     ) -> Result<(), DetailedConfigError> {
+        if self.optimistic && (self.disable_cache || self.disable_expire) {
+            return Err(DetailedConfigError::new(
+                ErrorCategory::Validation,
+                "invalid-config-value",
+                source.clone(),
+                SettingPath::new("dns").field("optimistic"),
+                "dns.optimistic cannot be combined with dns.disable_cache or dns.disable_expire",
+            ));
+        }
         for (index, server) in self.servers.iter().enumerate() {
             let tag = server.tag().trim();
             if tag.is_empty() {

@@ -127,6 +127,9 @@ pub struct ConnectionInfo {
     pub package_name: Option<String>,
     pub process_path: Option<String>,
     pub domain_is_ech: bool,
+    pub interface_name: Option<String>,
+    pub user: Option<String>,
+    pub client: Option<String>,
 }
 
 impl Default for ConnectionInfo {
@@ -150,6 +153,9 @@ impl Default for ConnectionInfo {
             package_name: None,
             process_path: None,
             domain_is_ech: false,
+            interface_name: None,
+            user: None,
+            client: None,
         }
     }
 }
@@ -174,6 +180,9 @@ pub struct PredicateInput<'a> {
     pub package_name: Option<&'a str>,
     pub process_path: Option<&'a str>,
     pub domain_is_ech: Option<bool>,
+    pub interface_name: Option<&'a str>,
+    pub user: Option<&'a str>,
+    pub client: Option<&'a str>,
 }
 
 /// Human-readable connection identity for routing debug logs.
@@ -537,6 +546,9 @@ impl Router {
             package_name: conn.package_name.as_deref(),
             process_path: conn.process_path.as_deref(),
             domain_is_ech: Some(conn.domain_is_ech),
+            interface_name: conn.interface_name.as_deref(),
+            user: conn.user.as_deref(),
+            client: conn.client.as_deref(),
         };
         let matched = !route.conditions.is_empty()
             && route
@@ -640,6 +652,17 @@ impl Router {
                 .package_name
                 .map(|pkg| bounded_any::<BOUNDED, _>(regexes, deadline, |re| re.is_match(pkg))),
             CompiledPredicate::DomainIsEch => input.domain_is_ech,
+            CompiledPredicate::InterfaceName(names) => input
+                .interface_name
+                .map(|iface| bounded_any::<BOUNDED, _>(names, deadline, |want| want == iface)),
+            CompiledPredicate::User(users) => input
+                .user
+                .map(|user| bounded_any::<BOUNDED, _>(users, deadline, |want| want == user)),
+            CompiledPredicate::Client(clients) => input.client.map(|client| {
+                bounded_any::<BOUNDED, _>(clients, deadline, |want| {
+                    want.eq_ignore_ascii_case(client)
+                })
+            }),
             CompiledPredicate::RuleSet {
                 sets,
                 ip_cidr_match_source,
@@ -921,6 +944,9 @@ fn append_conditions(
     } else {
         cond.domain_is_ech
     };
+    let interface_names = field!(interface_name);
+    let users = field!(user);
+    let clients = field!(client);
     let rule_set_tags = field!(rule_set);
     if !clash_modes.is_empty() {
         let ids = clash_modes
@@ -1040,6 +1066,31 @@ fn append_conditions(
         conditions.push(CompiledCondition {
             not,
             predicate: CompiledPredicate::DomainIsEch,
+        });
+    }
+    if !interface_names.is_empty() {
+        conditions.push(CompiledCondition {
+            not,
+            predicate: CompiledPredicate::InterfaceName(
+                interface_names
+                    .iter()
+                    .map(|s| s.trim().to_owned())
+                    .collect(),
+            ),
+        });
+    }
+    if !users.is_empty() {
+        conditions.push(CompiledCondition {
+            not,
+            predicate: CompiledPredicate::User(users.iter().map(|s| s.trim().to_owned()).collect()),
+        });
+    }
+    if !clients.is_empty() {
+        conditions.push(CompiledCondition {
+            not,
+            predicate: CompiledPredicate::Client(
+                clients.iter().map(|s| s.trim().to_owned()).collect(),
+            ),
         });
     }
     if !rule_set_tags.is_empty() {

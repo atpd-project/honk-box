@@ -182,6 +182,9 @@ pub struct DnsConfig {
     /// Disable DNS cache TTL expiration (`sing-box` `dns.disable_expire`).
     #[serde(skip_serializing_if = "is_false")]
     pub disable_expire: bool,
+    /// Enable optimistic stale-while-revalidate caching (`sing-box` `dns.optimistic`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub optimistic: bool,
     /// Optional DNS cache capacity (`sing-box` `dns.cache_capacity`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_capacity: Option<u32>,
@@ -212,6 +215,13 @@ impl DnsConfig {
         }
         if self.disable_cache {
             self.cache.enabled = false;
+        }
+        if self.optimistic
+            && !self.disable_cache
+            && !self.disable_expire
+            && self.cache.stale_reply_ttl == 0
+        {
+            self.cache.stale_reply_ttl = 30;
         }
         if let Some(cap) = self.cache_capacity
             && cap > 0
@@ -396,6 +406,7 @@ impl Default for DnsConfig {
             reverse_mapping: false,
             disable_cache: false,
             disable_expire: false,
+            optimistic: false,
             cache_capacity: None,
             timeout: None,
         }
