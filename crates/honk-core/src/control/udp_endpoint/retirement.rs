@@ -127,11 +127,8 @@ impl UdpEndpointPool {
         if !tracker.is_enabled() {
             return Ok(None);
         }
-        let tracked = make_entry();
-        let id = tracked.id.clone();
-        endpoint.set_tracker(id.clone());
-        tracker.register_owned(
-            tracked,
+        let id = tracker.register_owned(
+            make_entry(),
             crate::connection_tracker::ConnectionOwner {
                 signal: Arc::clone(&endpoint.retirement.0.close),
                 action: crate::connection_tracker::CloseAction::Udp {
@@ -144,6 +141,7 @@ impl UdpEndpointPool {
                 groups,
             },
         );
+        endpoint.set_tracker(id.clone());
         Ok(Some(id))
     }
     pub(crate) fn close_exact(
