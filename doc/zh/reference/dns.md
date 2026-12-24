@@ -52,22 +52,22 @@ JSON 配置顶层的 `dns` 对象配置 DNS：命名服务器（`dns.servers[]`�
 | `bind` | 省略（`""`） | 可选的独立 DNS listener；空值只关掉这个 listener。见 [`bind`](#独立-listenerbind)。 |
 | `use_host` | 省略（无来源） | hosts 来源：`true` 或路径 `/etc/hosts` 按标准 hosts 语法读取，其他路径按 OxiDNS 兼容的规则文件读取；字符串数组按顺序列出多个来源。见 [`use_host`](#hosts-快照use_host)。 |
 | `client_subnet` | 省略（`""`） | 命名服务器使用的可选 EDNS Client Subnet 预设值，可取 IPv4、IPv4 CIDR、`auto` 或 `auto(IPv4)`。见 [`client_subnet`](#edns-client-subnetclient_subnet)。 |
-| `servers[]` | 省略（一个 tag 为 `default` 的 `udp` 服务器，`223.5.5.5:53`） | 命名 DNS 服务器；显式数组会替换内置条目。见[服务器](#服务器)。 |
+| `servers[]` | 省略（一个 tag 为 `default` 的 [`local`](#local-服务器) 服务器；Android 上为 `udp` 的 `223.5.5.5:53`） | 命名 DNS 服务器；显式数组会替换内置条目。见[服务器](#服务器)。 |
 | `rules[]` | 省略（无规则） | 有序的 request 规则，第一条匹配的规则生效。见 [DNS 路由](#dns-路由)。 |
 | `final` | 省略（`default`，或显式 `servers[]` 的第一个条目） | request 回退：服务器 tag、`reject` 或 `as_is`。见 [Request 动作](#request-动作)。 |
 | `response` | 省略（无规则；回退为 `accept`） | `response.rules[]` 下的有序 response 规则，以及无规则匹配时使用的 `response.fallback`。见 [Response 动作](#response-动作)。 |
 | `default_reject_rcode` | 省略（`REFUSED`） | 自身没有 `rcode` 的 `"action": "reject"` 规则所用的响应码。见 [Request 动作](#request-动作)。 |
 | `strategy` | 省略（`both`） | 地址族偏好：`both`、`prefer_ipv4`、`prefer_ipv6`、`ipv4_only` 或 `ipv6_only`。见 [`strategy`](#strategy)。 |
 | `cache.enabled` | 省略（`true`） | 启用正、负缓存的读取和写入。见 [`cache.enabled`](#cacheenabled)。 |
-| `cache.ttl` | 省略（`600` 秒） | 除 NODATA 和失败响应码外，把所有应答的缓存 TTL 和报文 TTL 设为固定值；写 `0` 用上游应答里的最小 TTL。见 [`cache.ttl`](#cachettl)。 |
-| `cache.stale_reply_ttl` | 省略（`30` 秒） | serve-stale 正应答使用的 TTL；非零值替换每个非 OPT RR 的 TTL，写 `0` 保留缓存里已按策略改写的 wire TTL。见 [`cache.stale_reply_ttl`](#cachestale_reply_ttl)。 |
+| `cache.ttl` | 省略（`0`） | 除 NODATA 和失败响应码外，所有应答的固定缓存 TTL 和报文 TTL（秒）；`0` 使用上游应答里的最小 TTL。见 [`cache.ttl`](#cachettl)。 |
+| `cache.stale_reply_ttl` | 省略（`0`） | 非零时，上游失败期间返回过期应答，并使用该 TTL（秒）；`0` 不返回过期应答。见 [`cache.stale_reply_ttl`](#cachestale_reply_ttl)。 |
 | `cache.max_size` | 省略（`10000`） | 缓存条目数上限，最大 100,000；它也决定分片字节预算。见 [`cache.max_size`](#cachemax_size)。 |
 | `fixed_domain_ttl` | 省略（空对象） | 按域名覆盖正应答和 NODATA 的 TTL，写作 `{domain: seconds}` 对象；写 `0` 时所有响应码的应答都不缓存。见 [`fixed_domain_ttl`](#fixed_domain_ttl)。 |
 | `disable_cache` | 省略（`false`） | `sing-box` 选项，禁用 DNS 缓存。 |
-| `disable_expire` | 省略（`false`） | `sing-box` 选项，禁用 DNS 缓存 TTL 过期。正应答与确定性负应答（NOERROR/NXDOMAIN）超过 TTL 后仍保留；瞬时负应答（SERVFAIL、REFUSED 等）仍正常过期。 |
-| `optimistic` | 省略（`false`） | `sing-box` 选项，启用过期缓存回退（当 `cache.stale_reply_ttl` 为 `0` 时设为 `30`；不可与 `disable_cache` 或 `disable_expire` 同时启用）。 |
+| `disable_expire` | 省略（`false`） | `sing-box` 选项，禁用 DNS 缓存 TTL 过期。缓存的应答（包括 NXDOMAIN）超过 TTL 后仍保留。 |
+| `optimistic` | 省略（`false`） | 上游失败期间返回过期应答；`cache.stale_reply_ttl` 为零时将其设为 `30`。`sing-box` 先返回过期条目，honk 则先查询上游。不可与 `disable_cache` 或 `disable_expire` 同时启用。 |
 | `independent_cache` | 省略（`false`） | `sing-box` 选项，为每个上游服务器维护独立的 DNS 缓存。 |
-| `cache_capacity` | 省略（`None`） | 可选的 `sing-box` DNS 缓存容量（`u32`）。 |
+| `cache_capacity` | 省略（`None`） | `sing-box` DNS 缓存容量。仅在 `cache.max_size` 为默认值时生效；与 `sing-box` 一样，小于 `1024` 的值按 `1024` 处理。 |
 | `reverse_mapping` | 省略（`false`） | `sing-box` 选项，为已应答记录保存反向 IP→域名映射。 |
 | `timeout` | 省略（`None`） | 可选的 `sing-box` 默认 DNS 查询超时时间字符串（如 `"5s"`）。 |
 
@@ -193,7 +193,8 @@ ECS 会把近似的客户端网络告诉上游权威服务器。只有 CDN 本�
 | `h3` | DNS over HTTP/3（DoH3）；`path` 设置请求路径 | `443`，path 为 `/dns-query` |
 | `quic` | DNS over QUIC（DoQ） | `853` |
 | `tailscale` | 内存 Tailscale MagicDNS（A/AAAA/PTR 与搜索后缀）；`server` 写实例名；参见 [Tailscale 参考](./tailscale.md#magicdns) | — |
-| `local` | 操作系统解析器 | — |
+| `local` | 系统的 hosts 文件和 nameserver；见 [`local` 服务器](#local-服务器) | — |
+| `group` | `servers` 中按 tag 列出的其他服务器。`strategy` 为 `parallel`（默认：同时查询全部，采用第一个有效应答）、`fallback`（按顺序）或 `round_robin` | — |
 | `hosts` | hosts 文件和 `predefined` 中的名称，不访问网络；见 [`hosts` 与 `rcode` 服务器](#hosts-与-rcode-服务器) | — |
 | `rcode` | 固定的响应码，不访问网络 | — |
 
@@ -227,6 +228,12 @@ ECS 会把近似的客户端网络告诉上游权威服务器。只有 CDN 本�
 `tls.server_name` 只改 SNI 和证书校验，所以 IP 字面量形式的 DoH 服务器仍必须接受把这个 IP 当作 HTTP authority；HTTP authority 是 endpoint 的主机和端口。
 
 DoH 和 DoH3 默认以 `application/dns-message` 发送 `POST` 请求，同时也支持设置 `"method": "GET"`（按 `?dns=<base64url>` 携带查询）以及自定义 HTTP `headers`（受限于统一 header 数量与字节上限；禁止覆盖 `host`、`content-type`、`content-length`、`accept` 等协议托管/逐跳头）。
+
+### `local` 服务器
+
+`local` 服务器对 A 和 AAAA 查询先读取 `/etc/hosts`，其余查询转发给 `/run/systemd/resolve/resolv.conf` 或 `/etc/resolv.conf` 中的 nameserver，所用 socket 绕过 honk 自身的 53 端口拦截。两个文件都没有可用的服务器时，以及在 Windows 上，由操作系统解析器应答。该解析器只应答 A 和 AAAA 查询，其他类型得到不带记录的成功应答。
+
+如果唯一的 nameserver 运行在本机（例如 dnsmasq），可能形成循环：honk 可能在已绑定的 WAN 接口上拦截该程序自身的查询，`bind` 也可能正是它监听的地址。此时请配置显式服务器，或添加一条 [`must` 规则](./routing.md#出站目标与-must)，把该程序的流量发往 `direct`。
 
 ### `hosts` 与 `rcode` 服务器
 
@@ -401,7 +408,7 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 | `"action": {"upstream": "<tag>"}` | 通过该命名服务器重新查询，然后再次执行 response 路由。 |
 | `dns.response.fallback`：`"accept"`、`"reject"` 或 `{"upstream": "<tag>"}` | 没有 response 规则匹配时使用的判定或命名服务器；默认是 `accept`。 |
 
-`NXDOMAIN` 和 `SERVFAIL` 跳过应答规则和回退动作。对可缓存的查询，如果上游交换失败或返回 `SERVFAIL`，而[过期应答](#缓存与固定-ttl)还在，honk 就改为返回它；本地数据包拒绝不会触发这一行为。
+`NXDOMAIN` 和 `SERVFAIL` 跳过应答规则和回退动作。对可缓存的查询，如果上游交换失败或返回 `SERVFAIL`，而[过期应答](#缓存与固定-ttl)还在且已启用 serve-stale，honk 就改为返回它；本地数据包拒绝不会触发这一行为。
 
 一次 response 遍历最多查三个上游，初始上游也算在内；第四次交换 honk 会拒绝。重新查询形成环路时，honk 同样拒绝。
 
@@ -447,7 +454,7 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 
 ### `cache.ttl`
 
-设置除 NODATA 和失败响应码（如 NXDOMAIN、SERVFAIL、REFUSED）外所有应答的缓存生命周期和回复里的 RR TTL；这几类应答按[负应答](#负应答)处理。默认 `600` 秒。写 `0` 用上游应答里的最小 TTL。该值是 JSON 秒数。
+设置除 NODATA 和失败响应码（如 NXDOMAIN、SERVFAIL、REFUSED）外所有应答的缓存生命周期和回复里的 RR TTL；这几类应答按[负应答](#负应答)处理。默认 `0`，即使用上游应答里的最小 TTL。该值是 JSON 秒数。
 
 ```json
 { "dns": { "cache": { "ttl": 600 } } }
@@ -455,7 +462,7 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 
 ### `cache.stale_reply_ttl`
 
-设置 serve-stale 正应答使用的 TTL。默认 `30` 秒。非零值替换每个非 OPT RR 的 TTL。写 `0` 时保留缓存里已按策略改写的 wire TTL，不用权威 TTL。此时 outcome TTL 从该 wire 的 `extract_min_ttl` 得出，没有正 TTL 时回落到 60 秒。非零时，即使没有正 TTL，outcome TTL 仍是配置值。
+启用 serve-stale，并设置过期应答的 TTL。非零值替换每个非 OPT RR 的 TTL。默认 `0`：不返回过期应答，客户端会看到上游的失败。
 
 ```json
 { "dns": { "cache": { "stale_reply_ttl": 30 } } }
@@ -494,17 +501,17 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 
 Request 路由在缓存查询之前执行。查询除事务 ID 外完全相同，走同一类入口，又选中相同的 DNS 策略和相同的上游或 `as_is` 目的地址时，客户端才共享缓存条目；原始客户端来源不参与缓存 key。
 
-设了 `"cache": {"ttl": 0}`，又没有 `fixed_domain_ttl` 覆盖时，`NOERROR` 正应答取 answer、authority 和 additional 段里所有非 OPT 记录的最小 TTL。缓存这份应答时，honk 把每个非 OPT 记录的 TTL 改写成这个最小值。只要有一条记录的 TTL 为零，honk 就不缓存该应答，并移除精确缓存槽，避免旧地址或更早的负应答再次返回。非零的配置 TTL 或固定 TTL 仍能覆盖零值。
+没有 `cache.ttl` 或 `fixed_domain_ttl` 覆盖时，`NOERROR` 正应答取 answer、authority 和 additional 段里所有非 OPT 记录的最小 TTL。缓存这份应答时，honk 把每个非 OPT 记录的 TTL 改写成这个最小值。只要有一条记录的 TTL 为零，honk 就不缓存该应答，并移除精确缓存槽，避免旧地址或更早的负应答再次返回。非零的配置 TTL 或固定 TTL 仍能覆盖零值。
 
 honk 只在缓存应答时改写回复 TTL；不可缓存的查询，或者 `"cache": {"enabled": false}` 时，保留上游 TTL。失败响应码从不按 `cache.ttl` 处理，见[负应答](#负应答)。
 
-即使响应策略 `reject` 把回复换成合成的 NOERROR，缓存生命周期仍按原始上游应答的分类、响应码和 TTL 决定。所以被拒绝的 REFUSED 保留失败响应码的 TTL 规则；没有配置 TTL 或固定 TTL 覆盖时，被拒绝的 NOERROR 正应答用原始 TTL。
+即使响应策略 `reject` 把回复换成合成的 NOERROR，缓存生命周期仍按原始上游应答的分类、响应码和 TTL 决定。所以被拒绝的 REFUSED 不会缓存；没有配置 TTL 或固定 TTL 覆盖时，被拒绝的 NOERROR 正应答用原始 TTL。
 
-缓存命中时，报文里的记录 TTL 不会递减。这种改写只发生在内存里，已保存的持久化行不会被删。
+缓存命中时，每条记录的 TTL 都是该条目的剩余寿命。`disable_expire` 使条目超过寿命后仍保留时，返回原始 TTL。移除操作只发生在内存里，已保存的持久化行不会被删。
 
 ### 负应答
 
-NXDOMAIN 的缓存时间是 `min(SOA TTL, SOA MINIMUM, 300)` 秒。缺少 SOA，或者 SOA 生命周期为零时，honk 不缓存，并移除精确缓存 key 下已有的正、负缓存，避免旧地址又作为过期应答返回。前台结果替换当时已有的写入结果；后台刷新只移除它开始时读到的那一版。`"fixed_domain_ttl": {"<domain>": 0}` 禁止缓存，但已有的条目不删。除此之外，SERVFAIL 和其他失败响应码（如 REFUSED）按 SOA 算出的生命周期处理，默认 60 秒，并限制在 `1..=300` 秒。
+NXDOMAIN 的缓存时间是 `min(SOA TTL, SOA MINIMUM, 300)` 秒。缺少 SOA，或者 SOA 生命周期为零时，honk 不缓存，并移除精确缓存 key 下已有的正、负缓存，避免旧地址又作为过期应答返回。前台结果替换当时已有的写入结果；后台刷新只移除它开始时读到的那一版。`"fixed_domain_ttl": {"<domain>": 0}` 禁止缓存，但已有的条目不删。SERVFAIL 和其他失败响应码（如 REFUSED）从不缓存，也不影响已有条目。
 
 这里的 NODATA 指没有 answer 记录的 NOERROR 应答，即 `ANCOUNT=0`。answer 非空时，honk 仍把它归为正应答，只含 CNAME/DNAME 的也算。NODATA 的完整报文留在正缓存槽里，生命周期是 `min(SOA TTL, SOA MINIMUM, 300)` 秒。非零的 `fixed_domain_ttl` 优先于 SOA 和上限，即使缺 SOA 也生效。没有这个覆盖值时，缺 SOA 或生命周期为零的 NODATA 和 NXDOMAIN 一样处理：移除精确缓存槽，新应答不保留。
 
@@ -512,7 +519,7 @@ NXDOMAIN 的缓存时间是 `min(SOA TTL, SOA MINIMUM, 300)` 秒。缺少 SOA，
 
 ### serve-stale 与刷新
 
-过期应答，包括缓存的 `NODATA`，到期后 1 小时内还能用于 serve-stale，除非已经被淘汰。`cache.stale_reply_ttl` 只设置回复 TTL，不管这个窗口。缓存命中时，剩余时间不超过 `max(原 TTL / 10, 1)` 秒就启动一次后台刷新。
+设置了 `cache.stale_reply_ttl` 或 `optimistic` 时，过期应答（包括缓存的 `NODATA`）到期后 1 小时内可用于 serve-stale，除非已经被淘汰。`cache.stale_reply_ttl` 只设置回复 TTL，不管这个窗口。缓存命中时，剩余时间不超过 `max(原 TTL / 10, 1)` 秒就启动一次后台刷新。
 
 ### 路由投影
 

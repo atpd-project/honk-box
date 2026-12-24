@@ -224,9 +224,9 @@ impl DnsUpstreamPool for RoutedScopeUpstream {
             let mut response = if upstream_name == "red" {
                 make_nxdomain_response(raw_query, 1, 1)
             } else {
-                nodata_response("example.com", 1, None)
+                nodata_response("example.com", 1, Some((30, 20)))
             };
-            response[3] = if upstream_name == "red" { 0x83 } else { 0x82 };
+            response[3] = if upstream_name == "red" { 0x83 } else { 0x80 };
             Ok(response)
         } else {
             Ok(make_a_response(
@@ -319,7 +319,7 @@ async fn selected_scopes_partition_overlapping_positive_and_negative_queries() {
         let assert_response = |source: &str, response: &[u8]| {
             let blue = source == "198.51.100.20";
             if negative {
-                assert_eq!(response[3] & 0x0f, if blue { 2 } else { 3 });
+                assert_eq!(response[3] & 0x0f, if blue { 0 } else { 3 });
             } else {
                 assert_eq!(
                     &response[response.len() - 4..],

@@ -52,22 +52,22 @@ The top-level `dns` object in the JSON configuration configures DNS: named serve
 | `bind` | omitted (`""`) | Optional standalone DNS listener; an empty value disables only this listener. See [`bind`](#standalone-listener-bind). |
 | `use_host` | omitted (no sources) | Hosts source: `true` or the path `/etc/hosts` reads standard hosts syntax, any other path reads an OxiDNS-compatible rule file, and an array of strings lists several sources in order. See [`use_host`](#hosts-snapshot-use_host). |
 | `client_subnet` | omitted (`""`) | Optional EDNS Client Subnet preset for named servers: IPv4, IPv4 CIDR, `auto` or `auto(IPv4)`. See [`client_subnet`](#edns-client-subnet-client_subnet). |
-| `servers[]` | omitted (one `udp` server tagged `default` at `223.5.5.5:53`) | Named DNS servers; an explicit array replaces the built-in entry. See [Servers](#servers). |
+| `servers[]` | omitted (one [`local`](#local-server) server tagged `default`; on Android, `udp` at `223.5.5.5:53`) | Named DNS servers; an explicit array replaces the built-in entry. See [Servers](#servers). |
 | `rules[]` | omitted (no rules) | Ordered request rules; the first matching rule wins. See [DNS routing](#dns-routing). |
 | `final` | omitted (`default`, or the first entry of an explicit `servers[]`) | Request fallback: a server tag, `reject`, or `as_is`. See [Request actions](#request-actions). |
 | `response` | omitted (no rules; fallback `accept`) | Ordered response rules under `response.rules[]`, with `response.fallback` when none matches. See [Response actions](#response-actions). |
 | `default_reject_rcode` | omitted (`REFUSED`) | Response code of `"action": "reject"` rules without their own `rcode`. See [Request actions](#request-actions). |
 | `strategy` | omitted (`both`) | Address-family preference for lookups and upstream dialing: `both`, `prefer_ipv4`, `prefer_ipv6`, `ipv4_only` or `ipv6_only`. See [`strategy`](#strategy). |
 | `cache.enabled` | omitted (`true`) | Enables positive and negative cache reads and writes. See [`cache.enabled`](#cacheenabled). |
-| `cache.ttl` | omitted (`600` seconds) | Fixed cache and wire TTL for every response except NODATA and failure codes; `0` uses the upstream's minimum TTL. See [`cache.ttl`](#cachettl). |
-| `cache.stale_reply_ttl` | omitted (`30` seconds) | TTL for served-stale positive answers; a non-zero value replaces every non-OPT RR TTL and `0` keeps cached policy-rewritten wire TTLs. See [`cache.stale_reply_ttl`](#cachestale_reply_ttl). |
+| `cache.ttl` | omitted (`0`) | Fixed cache and wire TTL in seconds for every response except NODATA and failure codes; `0` uses the upstream's minimum TTL. See [`cache.ttl`](#cachettl). |
+| `cache.stale_reply_ttl` | omitted (`0`) | A non-zero value serves an expired answer while the upstream fails, with this TTL in seconds; `0` serves none. See [`cache.stale_reply_ttl`](#cachestale_reply_ttl). |
 | `cache.max_size` | omitted (`10000`) | Maximum number of cache entries, at most 100,000; it also sets the per-shard byte budget. See [`cache.max_size`](#cachemax_size). |
 | `fixed_domain_ttl` | omitted (empty object) | Per-domain positive and NODATA TTL overrides as a `{domain: seconds}` object; `0` disables caching for every response code. See [`fixed_domain_ttl`](#fixed_domain_ttl). |
 | `disable_cache` | omitted (`false`) | `sing-box` option to disable DNS caching. |
-| `disable_expire` | omitted (`false`) | `sing-box` option to disable DNS cache TTL expiration. Positive and definitive negative (NOERROR/NXDOMAIN) entries are kept past their TTL; transient negative responses (SERVFAIL, REFUSED, ...) still expire. |
-| `optimistic` | omitted (`false`) | `sing-box` option to enable serve-stale responses (sets `cache.stale_reply_ttl` to `30` when zero; cannot be combined with `disable_cache` or `disable_expire`). |
+| `disable_expire` | omitted (`false`) | `sing-box` option to disable DNS cache TTL expiration. Cached answers, including NXDOMAIN, are kept past their TTL. |
+| `optimistic` | omitted (`false`) | Serves expired answers while the upstream fails; sets `cache.stale_reply_ttl` to `30` when it is zero. `sing-box` answers from the expired entry first; honk asks the upstream first. Cannot be combined with `disable_cache` or `disable_expire`. |
 | `independent_cache` | omitted (`false`) | `sing-box` option to keep an independent DNS cache per upstream server. |
-| `cache_capacity` | omitted (`None`) | Optional `sing-box` DNS cache capacity (`u32`). |
+| `cache_capacity` | omitted (`None`) | `sing-box` DNS cache capacity. It applies while `cache.max_size` has its default; a value below `1024` becomes `1024`, as in `sing-box`. |
 | `reverse_mapping` | omitted (`false`) | `sing-box` option to store reverse IP→domain mappings for answered records. |
 | `timeout` | omitted (`None`) | Optional `sing-box` default DNS query timeout duration string (e.g. `"5s"`). |
 
@@ -193,7 +193,8 @@ Whole-config validation checks every effective named request and response rule o
 | `h3` | DNS over HTTP/3 (DoH3); `path` sets the request path | `443`, path `/dns-query` |
 | `quic` | DNS over QUIC (DoQ) | `853` |
 | `tailscale` | In-memory Tailscale MagicDNS (A/AAAA/PTR/search suffix); `server` names the instance; see [Tailscale reference](./tailscale.md#magicdns) | — |
-| `local` | The operating system's resolver | — |
+| `local` | The system's hosts file and nameservers; see [`local` server](#local-server) | — |
+| `group` | Other servers, listed by tag in `servers`. `strategy` is `parallel` (default: ask all, take the first good answer), `fallback` (in order) or `round_robin` | — |
 | `hosts` | Names from hosts files and `predefined`, without a network; see [`hosts` and `rcode` servers](#hosts-and-rcode-servers) | — |
 | `rcode` | A fixed response code, without a network | — |
 
@@ -227,6 +228,12 @@ For TLS-based types (`tls`, `https`, `h3`, `quic`), `tls.server_name` sets SNI a
 `tls.server_name` changes only SNI and certificate validation, so an IP-literal DoH server must still accept the IP as HTTP authority; the HTTP authority is the endpoint's host and port.
 
 DoH and DoH3 default to `POST` requests with `application/dns-message`, and also support `"method": "GET"` (sending `?dns=<base64url>` queries) and custom HTTP `headers` (within the bounded header map contract; protocol-managed headers such as `host`, `content-type`, `content-length`, `accept`, and hop-by-hop headers are rejected).
+
+### `local` server
+
+A `local` server reads `/etc/hosts` for A and AAAA queries. It forwards everything else to the nameservers in `/run/systemd/resolve/resolv.conf` or `/etc/resolv.conf`, over sockets that bypass honk's own port-53 interception. When neither file names a usable server, and always on Windows, the operating system's resolver answers. That resolver answers only A and AAAA queries; other types get an empty successful answer.
+
+A loop is possible when the only nameserver runs on the same host, for example dnsmasq: honk may intercept that program's own queries on a bound WAN interface, or `bind` may be the address it listens on. In that case, configure an explicit server, or add a [`must` rule](./routing.md#outbound-targets-and-must) that sends the program's traffic to `direct`.
 
 ### `hosts` and `rcode` servers
 
@@ -401,7 +408,7 @@ Native `direct` bypass with `"must": true` differs from `as_is` re-querying; see
 | `"action": {"upstream": "<tag>"}` | Re-query through the named server, then evaluate response routing again. |
 | `dns.response.fallback`: `"accept"`, `"reject"` or `{"upstream": "<tag>"}` | Verdict or named server used when no response rule matches; default is `accept`. |
 
-NXDOMAIN and SERVFAIL skip response rules and fallback. When the upstream exchange fails or returns SERVFAIL for a cacheable query, honk serves a retained [expired answer](#cache-and-fixed-ttl) instead if one exists. A local packet refusal never does.
+NXDOMAIN and SERVFAIL skip response rules and fallback. When the upstream exchange fails or returns SERVFAIL for a cacheable query, honk serves a retained [expired answer](#cache-and-fixed-ttl) instead if one exists and serve-stale is on. A local packet refusal never does.
 
 A response traversal allows at most three upstreams, including the initial upstream. The planner rejects a fourth exchange and any re-query cycle.
 
@@ -447,7 +454,7 @@ Enables positive and negative cache reads and writes. Defaults to `true`; with `
 
 ### `cache.ttl`
 
-Sets the cache lifetime and the returned RR TTLs for every response except NODATA and failure codes such as NXDOMAIN, SERVFAIL and REFUSED; those follow [Negative answers](#negative-answers). Defaults to `600` seconds. `0` uses the upstream's minimum TTL. The value is a JSON number of seconds.
+Sets the cache lifetime and the returned RR TTLs for every response except NODATA and failure codes such as NXDOMAIN, SERVFAIL and REFUSED; those follow [Negative answers](#negative-answers). Defaults to `0`, which uses the upstream's minimum TTL. The value is a JSON number of seconds.
 
 ```json
 { "dns": { "cache": { "ttl": 600 } } }
@@ -455,7 +462,7 @@ Sets the cache lifetime and the returned RR TTLs for every response except NODAT
 
 ### `cache.stale_reply_ttl`
 
-Sets the TTL of served-stale positive answers. Defaults to `30` seconds. A non-zero value replaces every non-OPT RR TTL. `0` preserves cached policy-rewritten wire TTLs rather than authoritative TTLs. In that case, the outcome TTL derives from `extract_min_ttl` of that wire, falling back to 60 seconds when no positive TTL exists. For a non-zero value, the outcome TTL is the configured value even when no positive TTL exists.
+Turns on serve-stale and sets the TTL of the expired answers. A non-zero value replaces every non-OPT RR TTL. Defaults to `0`: no expired answer is served, and the client sees the upstream's failure.
 
 ```json
 { "dns": { "cache": { "stale_reply_ttl": 30 } } }
@@ -494,17 +501,17 @@ Each fixed TTL is an unsigned 32-bit JSON number of seconds, including `0` and `
 
 Request routing runs before cache lookup. Clients share a cache entry only when their queries are identical apart from the transaction ID. The queries must also arrive through the same ingress type and select the same DNS policy and the same upstream or `as_is` destination. The raw client source is not part of the key.
 
-With `"cache": {"ttl": 0}` and no `fixed_domain_ttl` override, a positive NOERROR answer uses the minimum TTL across all non-OPT answer, authority, and additional records. A cached answer has every non-OPT record TTL rewritten to that minimum. If any such TTL is zero, honk does not cache the response and supersedes the exact cache slot. That prevents either an old address or an older negative from returning. A nonzero configured or fixed TTL still overrides that zero.
+Without a `cache.ttl` or `fixed_domain_ttl` override, a positive NOERROR answer uses the minimum TTL across all non-OPT answer, authority, and additional records. A cached answer has every non-OPT record TTL rewritten to that minimum. If any such TTL is zero, honk does not cache the response and supersedes the exact cache slot. That prevents either an old address or an older negative from returning. A nonzero configured or fixed TTL still overrides that zero.
 
 honk rewrites reply TTLs only for a response it caches. An uncacheable query or `"cache": {"enabled": false}` leaves upstream TTLs unchanged. Failure codes never follow `cache.ttl`; see [Negative answers](#negative-answers).
 
-Cache lifetime selection uses the original upstream answer's class, response code, and TTL even when response-policy `reject` replaces the reply with synthetic NOERROR. A rejected REFUSED therefore keeps the failure-code TTL rules. A rejected positive NOERROR uses its original TTLs when no configured or fixed override applies.
+Cache lifetime selection uses the original upstream answer's class, response code, and TTL even when response-policy `reject` replaces the reply with synthetic NOERROR. A rejected REFUSED is therefore not cached. A rejected positive NOERROR uses its original TTLs when no configured or fixed override applies.
 
-Cache hits do not count down wire record TTLs. Supersession affects memory only. It does not delete a saved persistence row.
+A cache hit returns the remaining lifetime as the TTL of every record. An entry that `disable_expire` keeps past its lifetime returns its original TTL. Supersession affects memory only. It does not delete a saved persistence row.
 
 ### Negative answers
 
-NXDOMAIN is cached for `min(SOA TTL, SOA MINIMUM, 300)` seconds. Missing SOA or a zero SOA lifetime prevents caching and removes the existing positive and negative values for the exact cache key, so an old address cannot return as stale. A foreground result replaces whichever publication is present. A refresh removes only the revision it started from. `"fixed_domain_ttl": {"<domain>": 0}` prevents caching without removing an existing entry. SERVFAIL and every other failure code, such as REFUSED, otherwise use the SOA-derived lifetime, defaulting to 60 seconds and clamped to `1..=300`.
+NXDOMAIN is cached for `min(SOA TTL, SOA MINIMUM, 300)` seconds. Missing SOA or a zero SOA lifetime prevents caching and removes the existing positive and negative values for the exact cache key, so an old address cannot return as stale. A foreground result replaces whichever publication is present. A refresh removes only the revision it started from. `"fixed_domain_ttl": {"<domain>": 0}` prevents caching without removing an existing entry. SERVFAIL and every other failure code, such as REFUSED, are never cached and leave existing entries alone.
 
 NODATA here means NOERROR with no answer records (`ANCOUNT=0`). A nonempty answer, including a CNAME/DNAME-only answer, remains positive. NODATA retains its full wire response in the positive slot for `min(SOA TTL, SOA MINIMUM, 300)` seconds. A nonzero `fixed_domain_ttl` takes precedence over both SOA and the cap, including when SOA is absent. Without that override, missing SOA or zero lifetime supersedes the exact slot without caching, just as for NXDOMAIN.
 
@@ -512,7 +519,7 @@ Cached NODATA remains eligible for serve-stale. The stale rewrite changes the SO
 
 ### Serve-stale and refresh
 
-Expired answers, including cached NODATA, stay available for serve-stale for one hour unless evicted. `cache.stale_reply_ttl` sets the reply TTL, not this window. A cache hit with at most `max(original TTL / 10, 1)` seconds left starts one background refresh.
+With `cache.stale_reply_ttl` or `optimistic` set, expired answers, including cached NODATA, stay available for serve-stale for one hour unless evicted. `cache.stale_reply_ttl` sets the reply TTL, not this window. A cache hit with at most `max(original TTL / 10, 1)` seconds left starts one background refresh.
 
 ### Routing projection
 

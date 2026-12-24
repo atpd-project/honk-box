@@ -1738,6 +1738,7 @@ async fn failed_reload_keeps_old_score_authority() {
     let mut invalid = score_reload_config(first_revision + 1);
     let mut upstreams = invalid.dns.upstreams();
     upstreams[0].address = "://invalid".into();
+    upstreams[0].protocol = honk_config::types::DnsProtocol::Udp;
     invalid.dns.set_upstreams(upstreams);
 
     assert!(
@@ -3329,6 +3330,7 @@ async fn client_subnet_reload_injects_upstream_query() {
     replacement.dns.cache.enabled = false;
     let mut upstreams = replacement.dns.upstreams();
     upstreams[0].address = upstream.local_addr().unwrap().to_string();
+    upstreams[0].protocol = honk_config::types::DnsProtocol::Udp;
     replacement.dns.set_upstreams(upstreams);
 
     assert!(

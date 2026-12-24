@@ -93,6 +93,7 @@ impl Fixture {
         config.dns.bind = format!("tcp://{dns}");
         let mut upstreams = config.dns.upstreams();
         upstreams[0].address = "127.0.0.1:9".into();
+        upstreams[0].protocol = honk_config::types::DnsProtocol::Udp;
         upstreams[0].outbound = Some("direct".into());
         config.dns.set_upstreams(upstreams);
         config.experimental.native_api.enabled = true;

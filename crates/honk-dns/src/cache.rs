@@ -401,7 +401,7 @@ use storage::{CacheValue, NegativeEntry};
 /// but remain available via [`DnsCache::get_stale`] for one hour
 /// (serve-stale, RFC 8767) before being dropped.
 ///
-/// Also maintains a negative cache for NXDOMAIN/SERVFAIL responses
+/// Also maintains a negative cache for NXDOMAIN responses
 /// to avoid repeated upstream queries for known-bad domains.
 ///
 /// When a [`DnsCachePersister`](super::persist::DnsCachePersister) is

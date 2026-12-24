@@ -705,7 +705,7 @@ impl UpstreamPool {
         }
         let (strategy, raw_members) = match entry.raw_address.split_once(':') {
             Some((s, m)) => (s.trim(), m),
-            None => ("fallback", entry.raw_address.as_str()),
+            None => ("parallel", entry.raw_address.as_str()),
         };
         let members: Vec<&str> = raw_members
             .split(',')
@@ -808,12 +808,8 @@ impl UpstreamPool {
                 .await;
             }
             DnsProtocol::Dhcp => {
-                return crate::transport::special::query_dhcp(
-                    &entry.raw_address,
-                    raw_query,
-                    self.dns_query_timeout,
-                )
-                .await;
+                return crate::transport::special::query_dhcp(raw_query, self.dns_query_timeout)
+                    .await;
             }
             DnsProtocol::Mdns => {
                 return crate::transport::special::query_mdns(raw_query, self.dns_query_timeout)

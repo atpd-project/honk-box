@@ -73,35 +73,20 @@ async fn serve_stale_with_configured_reply_ttl_updates_wire_and_outcome() {
 }
 
 #[tokio::test]
-async fn serve_stale_with_zero_reply_ttl_preserves_wire_and_outcome_expiry() {
-    let response = make_a_response([93, 184, 216, 34], 1);
+async fn zero_stale_reply_ttl_serves_no_expired_answer() {
     let cache = test_cache();
     let query = make_a_query();
     let fwd_ok = DnsForwarder::new(
-        Arc::new(MockUpstream::new(response)),
+        Arc::new(MockUpstream::new(make_a_response([93, 184, 216, 34], 1))),
         Arc::clone(&cache),
         test_router(),
     );
     fwd_ok.resolve(&query).await.expect("initial resolve");
-    let stored_ttl = {
-        let guard = cache.lock().await;
-        extract_min_ttl(&guard.positive_entries_for_test()[0].response)
-    };
     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
 
     let fwd_fail =
         DnsForwarder::new(Arc::new(FailUpstream), cache, test_router()).with_stale_reply_ttl(0);
-    let stale = fwd_fail
-        .resolve_outcome(&query)
-        .await
-        .expect("stale outcome");
-    assert_eq!(stale.provenance(), Provenance::Stale);
-    assert_ne!(stored_ttl, 30);
-    assert_eq!(extract_min_ttl(stale.rendered()), stored_ttl);
-    assert_eq!(
-        stale.expiry().ttl(),
-        Duration::from_secs(u64::from(extract_min_ttl(stale.rendered())))
-    );
+    assert!(fwd_fail.resolve_outcome(&query).await.is_err());
 }
 
 /// A SERVFAIL answer must not shadow a recently-expired positive entry.

@@ -226,23 +226,6 @@ async fn cache_disabled_zero_ttl_positive_preserves_shared_positive() {
     assert_eq!(positive.call_count.load(Ordering::SeqCst), 1);
 }
 
-/// A cached SERVFAIL stays SERVFAIL (rcode 2) on later hits.
-#[tokio::test]
-async fn test_negative_cache_keeps_servfail_rcode() {
-    let mut sf = make_a_response([93, 184, 216, 34], 1);
-    sf[3] = 0x82; // QR + RA + SERVFAIL
-    let mock = Arc::new(MockUpstream::new(sf));
-    let cache = test_cache();
-    let forwarder = DnsForwarder::new(Arc::clone(&mock) as _, cache, test_router());
-    let query = make_a_query();
-
-    let _ = forwarder.resolve(&query).await;
-    // Second hit: still rcode 2, no extra upstream call.
-    let resp2 = forwarder.resolve(&query).await.expect("cached servfail");
-    assert_eq!(resp2[3] & 0x0f, 2);
-    assert_eq!(mock.call_count.load(Ordering::SeqCst), 1);
-}
-
 #[tokio::test]
 async fn nodata_soa_lifetime_uses_minimum_and_cap_not_optimistic_ttl() {
     let query = make_a_query();
@@ -339,12 +322,12 @@ async fn nodata_response_policy_reject_caches_synthetic_for_rejected_soa_lifetim
 }
 
 #[tokio::test]
-async fn failure_responses_never_get_the_positive_cache_lifetime() {
+async fn only_success_and_nxdomain_are_cached() {
     let query = make_a_query();
-    // FORMERR, NOTIMP and REFUSED, with and without answer records.
-    for rcode in [1, 4, 5] {
+    // FORMERR, SERVFAIL, NOTIMP and REFUSED, with and without answer records.
+    for rcode in [1, 2, 4, 5] {
         for mut response in [
-            nodata_response("example.com", 1, None),
+            nodata_response("example.com", 1, Some((30, 20))),
             make_a_response([192, 0, 2, 1], 300),
         ] {
             response[3] = 0x80 | rcode;
@@ -352,16 +335,27 @@ async fn failure_responses_never_get_the_positive_cache_lifetime() {
             let forwarder =
                 DnsForwarder::new(Arc::clone(&upstream) as _, test_cache(), test_router())
                     .with_cache_ttl(600);
-            let first = forwarder.resolve_outcome(&query).await.unwrap();
-            assert_eq!(first.expiry().ttl(), Duration::from_secs(60));
-            assert_eq!(first.rendered()[3] & 0x0f, rcode);
-            let cached = forwarder.resolve_outcome(&query).await.unwrap();
-            assert_eq!(cached.provenance(), Provenance::Cache);
-            assert_eq!(cached.rendered()[3] & 0x0f, rcode);
-            assert_eq!(answer_count(cached.rendered()), 0);
-            assert_eq!(upstream.call_count.load(Ordering::SeqCst), 1);
+            for _ in 0..2 {
+                let outcome = forwarder.resolve_outcome(&query).await.unwrap();
+                assert_eq!(outcome.rendered()[3] & 0x0f, rcode);
+                assert!(!outcome.expiry().is_cacheable());
+            }
+            assert_eq!(upstream.call_count.load(Ordering::SeqCst), 2);
         }
     }
+}
+
+#[tokio::test]
+async fn cached_answer_counts_its_ttl_down() {
+    let query = make_a_query();
+    let upstream = Arc::new(MockUpstream::new(make_a_response([192, 0, 2, 1], 3)));
+    let forwarder = DnsForwarder::new(Arc::clone(&upstream) as _, test_cache(), test_router());
+    forwarder.resolve(&query).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    let cached = forwarder.resolve_outcome(&query).await.unwrap();
+    assert_eq!(cached.provenance(), Provenance::Cache);
+    assert!((1..=2).contains(&extract_min_ttl(cached.rendered())));
 }
 
 #[tokio::test]
@@ -382,24 +376,6 @@ async fn zero_ttl_answer_is_not_cached_when_upstream_ttls_are_kept() {
     assert!(!first.expiry().is_cacheable());
     assert!(!second.expiry().is_cacheable());
     assert_eq!(second.provenance(), Provenance::Upstream);
-}
-
-#[tokio::test]
-async fn refused_zero_ttl_answer_keeps_failure_cache_lifetime() {
-    let query = make_a_query();
-    let mut refused = make_a_response([192, 0, 2, 1], 0);
-    refused[3] = 0x85;
-    let upstream = Arc::new(MockUpstream::new(refused));
-    let forwarder = DnsForwarder::new(Arc::clone(&upstream) as _, test_cache(), test_router())
-        .with_cache_ttl(0);
-
-    let first = forwarder.resolve_outcome(&query).await.expect("first");
-    assert_eq!(first.rendered()[3] & 0x0f, 5);
-    assert_eq!(first.expiry().ttl(), Duration::from_secs(60));
-    let second = forwarder.resolve_outcome(&query).await.expect("cached");
-    assert_eq!(second.rendered()[3] & 0x0f, 5);
-    assert_eq!(second.provenance(), Provenance::Cache);
-    assert_eq!(upstream.call_count.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -429,7 +405,7 @@ async fn zero_ttl_root_null_additional_record_prevents_whole_wire_reuse() {
 }
 
 #[tokio::test]
-async fn rejected_failure_responses_keep_failure_cache_lifetimes() {
+async fn a_rejected_failure_is_not_cached() {
     use honk_config::dns::{DnsResponseAction, DnsResponseRouting};
 
     let query = make_a_query();
@@ -440,34 +416,19 @@ async fn rejected_failure_responses_keep_failure_cache_lifetimes() {
         },
         ..Default::default()
     };
-    for (mut response, configured_ttl, expected_ttl) in [
-        (nodata_response("example.com", 1, None), 600, 60),
-        (make_a_response([192, 0, 2, 1], 0), 0, 60),
-    ] {
-        response[3] = 0x85;
-        let upstream = Arc::new(MockUpstream::new(response));
-        let forwarder = DnsForwarder::new(
-            Arc::clone(&upstream) as _,
-            test_cache(),
-            Arc::new(DnsRouter::new(&routing).expect("router")),
-        )
-        .with_cache_ttl(configured_ttl);
-
-        let first = forwarder
-            .resolve_outcome(&query)
-            .await
-            .expect("rejected failure");
-        assert_eq!(first.status(), OutcomeStatus::Rejected);
-        assert_eq!(first.expiry().ttl(), Duration::from_secs(expected_ttl));
-        assert_eq!(first.rendered()[3] & 0x0f, 0);
-        assert_eq!(answer_count(first.rendered()), 0);
-
-        let cached = forwarder
-            .resolve_outcome(&query)
-            .await
-            .expect("cached rejection");
-        assert_eq!(cached.provenance(), Provenance::Cache);
-        assert_eq!(cached.reusable(), first.reusable());
-        assert_eq!(upstream.call_count.load(Ordering::SeqCst), 1);
+    let mut response = make_a_response([192, 0, 2, 1], 300);
+    response[3] = 0x85;
+    let upstream = Arc::new(MockUpstream::new(response));
+    let forwarder = DnsForwarder::new(
+        Arc::clone(&upstream) as _,
+        test_cache(),
+        Arc::new(DnsRouter::new(&routing).expect("router")),
+    )
+    .with_cache_ttl(600);
+    for _ in 0..2 {
+        let outcome = forwarder.resolve_outcome(&query).await.unwrap();
+        assert_eq!(outcome.status(), OutcomeStatus::Rejected);
+        assert!(!outcome.expiry().is_cacheable());
     }
+    assert_eq!(upstream.call_count.load(Ordering::SeqCst), 2);
 }

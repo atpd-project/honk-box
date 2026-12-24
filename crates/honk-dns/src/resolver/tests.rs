@@ -109,7 +109,8 @@ fn dns_config_default_has_one_upstream() {
     let config = DnsConfig::default();
     let upstreams = config.upstreams();
     assert_eq!(upstreams.len(), 1);
-    assert_eq!(upstreams[0].address, "223.5.5.5:53");
+    #[cfg(not(target_os = "android"))]
+    assert_eq!(upstreams[0].protocol, DnsProtocol::Local);
 }
 
 #[test]
