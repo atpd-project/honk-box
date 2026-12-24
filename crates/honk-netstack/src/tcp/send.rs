@@ -231,6 +231,54 @@ impl Tcb {
     /// Reconciles segments transmitted directly on the caller's thread with `Tcb`'s
     /// sequence counter, `Sent` retransmit queue, and RTO deadline.
     pub(crate) fn sync_direct_tx(&mut self, state: &mut SharedState, now: u64) {
+        if let Some(refused) = state.direct_refused.take() {
+            self.unsend(refused);
+            if !state.direct_pending {
+                self.sync_sent(state);
+            }
+            self.record_direct_tx(state, now);
+            // A refused segment may be the one that was to carry this acknowledgement.
+            self.ack_now = true;
+        } else {
+            self.record_direct_tx(state, now);
+        }
+    }
+
+    /// Takes back what was counted as sent from `from` on, but never reached the device.
+    fn unsend(&mut self, from: Seq) {
+        // A loss probe may have sent some of it since, and the peer may have confirmed that.
+        let mut from = from.max(self.snd_una);
+        if self.sacked_bytes > 0 {
+            from = from.max(self.high_sacked);
+        }
+        if !self.snd_nxt.gt(from) {
+            return;
+        }
+        while let Some(last) = self.sent.back_mut()
+            && last.end.gt(from)
+        {
+            let cut = last.end.since(from.max(last.start));
+            if last.lost {
+                self.lost_bytes -= cut;
+            }
+            if last.retrans {
+                self.retrans_bytes -= cut;
+            }
+            if last.start.lt(from) {
+                last.end = from;
+                break;
+            }
+            self.sent.pop_back();
+        }
+        self.snd_nxt = from;
+        if self.snd_una == self.snd_nxt {
+            self.rto_at = None;
+            self.probe_at = None;
+            self.reorder_at = None;
+        }
+    }
+
+    fn record_direct_tx(&mut self, state: &mut SharedState, now: u64) {
         if !state.direct_pending {
             return;
         }
@@ -270,7 +318,12 @@ impl Tcb {
             self.cwnd_blocked = true;
         }
         self.rto_at.get_or_insert(now + self.rto());
-        self.after_send(FLAG_ACK | FLAG_PSH, now);
+        if state.direct_ack == self.rcv_nxt {
+            self.after_send(FLAG_ACK | FLAG_PSH, now);
+        } else {
+            // Data arrived after the caller read `rcv_nxt`; its acknowledgement is still owed.
+            self.last_send = now;
+        }
     }
 
     /// Builds the lock-free snapshot used by caller-side direct TCP transmission.
@@ -644,8 +697,8 @@ mod tests {
         assert_eq!(tcb.rcv_adv, old_edge + 2 * 1460);
     }
 
-    #[test]
-    fn direct_tx_ack_before_output_reconciles_and_tracks_inflight() {
+    /// An established connection from sequence 501 on, with nothing sent.
+    fn established() -> (Tcb, SharedState) {
         let syn = TcpSegment {
             src_port: 5000,
             dst_port: 80,
@@ -667,7 +720,6 @@ mod tests {
             Seq(500),
             0,
         );
-        let pool = ChunkPool::default();
         let mut state = SharedState::default();
         state.send_base = tcb.send_base.0;
         let mut wire = crate::tests::Wire::default();
@@ -676,11 +728,65 @@ mod tests {
         tcb.snd_una = tcb.send_base;
         tcb.snd_nxt = tcb.send_base;
         state.established = true;
+        (tcb, state)
+    }
+
+    fn direct_send(tcb: &Tcb, state: &mut SharedState, pool: &ChunkPool, len: usize) {
+        state.send.push(pool, &vec![0xAB; len]);
+        state.transmitted += len;
+        state.direct_pending = true;
+        state.direct_ack = tcb.rcv_nxt;
+    }
+
+    #[test]
+    fn a_direct_send_with_an_older_acknowledgement_leaves_the_new_one_owed() {
+        let (mut tcb, mut state) = established();
+        let pool = ChunkPool::default();
+        direct_send(&tcb, &mut state, &pool, 100);
+        tcb.rcv_nxt = tcb.rcv_nxt + 1;
+        tcb.ack_now = true;
+        tcb.sync_direct_tx(&mut state, 10);
+        assert!(tcb.ack_now);
+
+        direct_send(&tcb, &mut state, &pool, 100);
+        tcb.sync_direct_tx(&mut state, 20);
+        assert!(!tcb.ack_now);
+    }
+
+    #[test]
+    fn refused_direct_bytes_leave_no_trace_in_the_loss_accounting() {
+        let (mut tcb, mut state) = established();
+        let pool = ChunkPool::default();
+        direct_send(&tcb, &mut state, &pool, 2920);
+        tcb.sync_direct_tx(&mut state, 10);
+        assert_eq!(tcb.inflight(), 2920);
+        // A timeout in between marks everything outstanding as lost.
+        for sent in &mut tcb.sent {
+            sent.lost = true;
+            tcb.lost_bytes += sent.len();
+        }
+
+        state.transmitted = 1000;
+        state.direct_refused = Some(tcb.send_base + 1000);
+        tcb.sync_direct_tx(&mut state, 20);
+        assert_eq!(tcb.snd_nxt, tcb.send_base + 1000);
+        assert_eq!((tcb.sent.len(), tcb.lost_bytes), (1, 1000));
+        assert!(tcb.rto_at.is_some());
+
+        state.transmitted = 0;
+        state.direct_refused = Some(tcb.send_base);
+        tcb.sync_direct_tx(&mut state, 30);
+        assert_eq!((tcb.sent.len(), tcb.lost_bytes), (0, 0));
+        assert_eq!(tcb.rto_at, None);
+    }
+
+    #[test]
+    fn direct_tx_ack_before_output_reconciles_and_tracks_inflight() {
+        let (mut tcb, mut state) = established();
+        let pool = ChunkPool::default();
 
         // Simulate caller-side DirectTx sending 2920 bytes before Tcb::output runs.
-        state.send.push(&pool, &[0xAB; 2920]);
-        state.transmitted = 2920;
-        state.direct_pending = true;
+        direct_send(&tcb, &mut state, &pool, 2920);
 
         // Peer ACKs the first 1460 bytes before the driver invokes Tcb::output.
         let ack_seg = TcpSegment {
