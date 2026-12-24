@@ -62,9 +62,13 @@ pub(super) async fn get_configs(State(s): State<Arc<ClashState>>) -> Json<serde_
     }))
 }
 
-/// PUT /configs — accept full config body (no-op for now).
-pub(super) async fn put_configs() -> StatusCode {
-    StatusCode::NO_CONTENT
+/// PUT /configs — not implemented on the Clash gateway; return 501 instead of
+/// silently returning 204 as a no-op.
+pub(super) async fn put_configs() -> Response {
+    error_response(
+        StatusCode::NOT_IMPLEMENTED,
+        "PUT /configs reload is not supported on the Clash gateway; use PATCH /configs or native API",
+    )
 }
 
 /// PATCH /configs — update specific fields; `{mode}` switches the clash
