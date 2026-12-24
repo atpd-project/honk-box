@@ -282,6 +282,7 @@ impl TcpFlowKey {
 #[derive(Default)]
 pub(in crate::control) struct TcpFlowPins {
     inner: parking_lot::Mutex<HashMap<TcpFlowKey, usize>>,
+    pub(in crate::control) relays: Arc<super::live_relays::LiveRelays>,
 }
 
 impl TcpFlowPins {

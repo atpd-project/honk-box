@@ -483,7 +483,6 @@ impl ControlPlane {
             self.stop_reload_rejection_if_healthy(drain);
             return Ok(ReloadOutcome::Rejected);
         };
-        let old_has_direct_marks = current_router.has_direct_marks();
         let reuse_routing_state = group_slots_reusable
             && routing_state_reusable(&current_config, &new_config)
             && rule_sets_unchanged;
@@ -509,7 +508,6 @@ impl ControlPlane {
             }
         };
         let pinned_router = Arc::new(new_router.clone());
-        let new_has_direct_marks = new_router.has_direct_marks();
         let old_group_manager = self.group_manager.read().clone();
         let new_group_manager = prewritten_manager.unwrap_or_else(|| prepare_manager(&new_config));
         new_group_manager.migrate_selector_choices_from(&old_group_manager);
@@ -596,6 +594,12 @@ impl ControlPlane {
                     return Ok(ReloadOutcome::Rejected);
                 }
             }
+        };
+        let policy_changed = !rule_sets_unchanged || {
+            let previous = self.runtime_registry.read().clone();
+            routing_policy_changed(&current_config, &new_config, |id| {
+                new_runtime_registry.retains_dial_path(&previous, id)
+            })
         };
         let new_composition =
             routing_matcher::ActiveRoutingPlan::composition(&new_plan, &new_group_manager);
@@ -970,10 +974,22 @@ impl ControlPlane {
             }
         };
         probe_wake.wake();
-        if !old_plan.semantically_eq(&new_plan) && (old_has_direct_marks || new_has_direct_marks) {
-            // Direct sockets retain their policy mark for life, including raw DNS.
-            self.udp_pool
-                .remove_by_node(honk_config::config::DIRECT_NODE_ID);
+        // Neither a relay nor a UDP session re-reads the rules, so what the old
+        // configuration allowed ends here. Nothing below waits for it.
+        let closed_tcp = self.tcp_flow_pins.relays.close_after_reload(
+            policy_changed,
+            &new_runtime_registry,
+            &old_registry,
+        );
+        let closed_udp = self.udp_pool.close_after_reload(policy_changed, |key| {
+            super::super::connection::dial_survives(key, &new_runtime_registry, &old_registry)
+        });
+        if closed_tcp + closed_udp != 0 {
+            info!(
+                tcp = closed_tcp as u64,
+                udp = closed_udp as u64,
+                "Closed connections the new configuration no longer covers"
+            );
         }
 
         honk_transport::bootstrap::set_global(bootstrap_resolver);

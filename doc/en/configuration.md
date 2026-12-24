@@ -271,7 +271,7 @@ These mechanisms are independent and bounded by configured groups or explicit bu
 | Mechanism | Key | Default | Behavior |
 | --- | --- | --- | --- |
 | Bare TCP preconnect | `preconnect_node_count` | `'auto'` | One startup pass. `'auto'` tries up to 8 eligible nodes, group picks first; `0` disables it. Explicit `N` may cover all eligible nodes with at most 8 concurrent attempts. Session-owning AnyTLS/VLESS modes, QUIC, `direct`, and `block` are skipped. |
-| Selector pin | — | Always on | Keeps every Selector's configured leaf warm, including an unhealthy explicit choice. It retains a reusable session/client or one bare server TCP as the protocol permits; choice changes and reload transfer ownership without cutting active flows. |
+| Selector pin | — | Always on | Keeps every Selector's configured leaf warm, including an unhealthy explicit choice. It retains a reusable session/client or one bare server TCP as the protocol permits; choice changes and the ownership transfer on reload do not cut active flows; [reload itself may](./design/control-plane.md#connections-after-a-reload). |
 | UDP warm set | `udp_warm_node_count` | `0` | Takes the top `min(N,3)` UDP leaves per group and IP family, runs at most 4 attempts concurrently, and caps retained nodes at `4×N`. UDP and Selector ownership are independent. |
 | Concurrent dial cap | `max_concurrent_dials` | `64` | Bounds physical proxy connects and handshakes per generation. Ready-pool hits, logical streams on warm transports, `direct`, and `block` are exempt; overlapping reload generations also share the startup descriptor gate. |
 
@@ -302,7 +302,7 @@ See the [CLI reference](./reference/cli.md).
 1. Start from the repository's `config.min.json` or `config.json`, replace its interfaces, endpoints, and credentials, and validate with `honk-box check -c <file>`.
 2. Check that every routing rule, fallback, DNS fallback, group `final` and `->` proxy target names an existing group, node, `direct` or `block`.
 3. For first-connection domain rules, use `dial_mode: domain`/`domain++` or make client DNS pass through honk, so the domain routing map is populated.
-4. After changing groups or policies, SIGHUP rebuilds `GroupManager`; a still-valid Selector choice migrates to the replacement generation.
+4. After changing groups or policies, SIGHUP rebuilds `GroupManager`; a still-valid Selector choice migrates to the replacement generation. Changing routing rules or groups also closes the gateway's open connections; see [connections after a reload](./design/control-plane.md#connections-after-a-reload).
 5. Changing the ebpf inbound's `nfqueue_enable` requires a restart. To enable staging, verify the real eBPF backend and startup prerequisites, and confirm that the firewall manager leaves `inet honk_nfqueue` / `udp_decision` untouched.
 6. When adding or changing configuration fixtures, run `cargo test -p honk-config` to keep parser examples valid.
 

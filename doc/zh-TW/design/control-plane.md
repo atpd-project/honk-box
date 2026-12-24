@@ -161,15 +161,14 @@ SOCKS5 UDP 在整個 source association 生命週期內保持 TCP `UDP ASSOCIATE
 reload 在開始等待之前推進 cancellation epoch。Initializer 在 await 之前擷取這個
 epoch 和 incarnation generation；如果 cancellation 比 `commit_ready` 先線性化，
 就阻止發布。reload 會取消並排空 `Initializing` lease 及其保留資源，`Ready`
-endpoint 仍依既有生命週期走。已有原始 UDP 的 `Ready` session，只要語義群組名相同
-且符合該生命週期，就可以保留；`Initializing` 不能跨 reload 存活。編譯策略發布之
+endpoint 仍依既有生命週期走。新設定仍然涵蓋的 `Ready` session 會保留；
+`Initializing` 不能跨 reload 存活。編譯策略發布之
 後，過期的排隊路由後設資料仍會被 admission 檢查拒絕。每次 retirement，包括它的
 `Retiring` tombstone，以及每個 acknowledgement，都指定 token 和 generation，所以
 延遲的工作刪不掉替代的 mapping。
 
-只有編譯後的流量計劃確實變了，而且舊策略或新策略包含直連 mark 時，才退役直連的
-`Ready` endpoint，免得後續流量沿用舊的 socket mark。沒有變化、不相關的 reload，
-以及新舊策略都沒有直連 mark 的路由變更，都會保留這些 endpoint。顯式標記為使用者態
+reload 提交後，會關閉新設定不再涵蓋的 `Ready` endpoint，規則見
+[reload 之後的連線](#reload-之後的連線)。顯式標記為使用者態
 所有的 WAN UDP 決策，包括帶 mark 的 `direct(must)`，會在 tuple/reader fence 下同
 時清理 token 為零的 conn state、handoff 和 redirect track；原生 LAN
 direct/offloaded 決策和更新的非零 token 保持不變。
@@ -314,7 +313,7 @@ SIGHUP 為每次嘗試單獨收集診斷。不管載入和設定驗證成功與�
 
 `control/reload/dns.rs` 負責 hosts/policy 準備、DNS router 和 hosts 的沿用，以及候選 forwarder 的建構；`transaction.rs` 保留 generation 繫結、發布鎖、fence 和退役順序。
 
-`DnsServiceProvider` 是一個一致的 DNS generation pointer。請求 lease 會保留它所屬 generation 的 forwarder、projection、transport pool 和出站執行時，直到退役。出站 registry 也按 generation 持有：沒變化的 node runtime 只在提交點轉移，舊 registry 把這些 runtime 標記為已移出，然後開始平順退役。現有的 stream 和 `Ready` UDP endpoint 保持引用，同時舊 reusable pool 停止接受新工作並排空。
+`DnsServiceProvider` 是一個一致的 DNS generation pointer。請求 lease 會保留它所屬 generation 的 forwarder、projection、transport pool 和出站執行時，直到退役。出站 registry 也按 generation 持有：沒變化的 node runtime 只在提交點轉移，舊 registry 把這些 runtime 標記為已移出，然後開始平順退役。reload 沒有關閉的 stream 和 `Ready` UDP endpoint 保持引用，同時舊 reusable pool 停止接受新工作並排空。
 
 編譯路由的發布有自己獨立於 DNS runtime generation 的[行程生命週期上限](./routing.md#同步槽與原子發布)。發布之後，排隊中的 UDP53 和原始 `must` TCP53 後設資料可能依上面的 admission 規則被拒絕；已經通過 admission 的 DNS 查詢仍依固定的 generation 排空。
 
@@ -323,6 +322,17 @@ SIGHUP 為每次嘗試單獨收集診斷。不管載入和設定驗證成功與�
 Selector 和 UDP warm 的所有權仍繫結 generation，見[預熱所有權](./groups.md#預熱與所有權)。
 
 - `src/mode.rs` — `DatapathFlagsHandle` 在同一把非同步互斥鎖下依序更新 `ModeState` 和 `DATAPATH_FLAGS_MAP`。Initialize、mode、GLOBAL、static 四種更新會和 NFQUEUE 的 fence、reopen、disable 協調，避免 API 更新在 reload 中重新發布 ready。fence 完成要求 READY=false、成功的同步核心 grace，以及 fenced 清理掉所有未交付的 Preparing/Pending/Aborted 狀態。
+
+### reload 之後的連線
+
+已經在中繼的 TCP 連線和 `Ready` UDP endpoint 不會重新比對規則。因此新設定一發布，reload 就關閉：
+
+- `route` 設定、`dial_mode`、規則集內容或群組有變化時，關閉全部連線。群組的變化指新增、刪除、改名、改定義，或者仍在設定中的成員離開了群組。
+- 其他情況下，只關閉用到了被刪除或被修改的節點、鏈路 hop 或群組 `exit` 的連線，訂閱重新整理造成的也算。
+
+群組增加成員、調整群組的順序、修改群組圖示和無關設定都不會關閉連線。被拒絕或沒有變化的 reload 也不會。`connection/live_relays.rs` 為此登記中繼中的 TCP 連線，與是否啟用 API 無關。當時還在撥號的連線，會在撥號完成後檢查。reload 不等待這些連線結束。
+
+以上只適用於閘道資料路徑。伺服器端 inbound 和使用者態路由器接受的連線，以及由核心直接轉發的直連流，不會被關閉。
 
 ### 需要重啟的變更
 

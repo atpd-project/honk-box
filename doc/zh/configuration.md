@@ -275,7 +275,7 @@ Selector 的 TCP 和 UDP 都跟随已选成员，不会因健康状态切到同�
 | 机制 | 配置项 | 默认 | 行为 |
 | --- | --- | --- | --- |
 | 裸 TCP 预连接 | `preconnect_node_count` | `'auto'` | 启动时执行一轮。`'auto'` 最多试 8 个合格节点，优先组当前选择；`0` 关闭。显式 `N` 可覆盖全部合格节点，并发最多 8 个。带 session 的 AnyTLS/VLESS 模式、QUIC、`direct` 和 `block` 会跳过。 |
-| Selector 常驻 | — | 始终启用 | 保持每个 Selector 已配置叶节点的热态，包括不健康但被显式选中的节点。协议允许时保留可复用的 session/client 或一条到服务端的裸 TCP；切换选择和 reload 只转移所有权，不打断活动流。 |
+| Selector 常驻 | — | 始终启用 | 保持每个 Selector 已配置叶节点的热态，包括不健康但被显式选中的节点。协议允许时保留可复用的 session/client 或一条到服务端的裸 TCP；切换选择和 reload 时的所有权转移不打断活动流，但 [reload 本身可能会](./design/control-plane.md#reload-之后的连接)。 |
 | UDP 预热集合 | `udp_warm_node_count` | `0` | 每组每个 IP 族取前 `min(N,3)` 个 UDP 叶节点，最多并发 4 个尝试，驻留节点不超过 `4×N`。UDP 和 Selector 的所有权互不影响。 |
 | 并发拨号上限 | `max_concurrent_dials` | `64` | 按 generation 限制物理代理连接和握手。Ready 池命中、已热 transport 上的逻辑流、`direct` 和 `block` 不占额度；重叠的 reload generation 还共用启动时的描述符 gate。 |
 
@@ -306,7 +306,7 @@ cargo run --release -p honk-box --features core,ebpf -- \
 1. 从仓库的 `config.min.json` 或 `config.json` 开始，替换其中的接口、endpoint 和凭据。
 2. 确认每条路由规则和 `fallback`、DNS `fallback`、组 `final`，以及 `->` 后面的代理目标，都按场景指向已有的组、节点、`direct` 或 `block`。
 3. 对首连域名规则使用 `dial_mode: domain`/`domain++`，或者确保客户端 DNS 经过 honk，填充域名路由 map。
-4. 修改组或策略后，SIGHUP 会重建 `GroupManager`；仍有效的 Selector 选择会迁移到新的运行时 generation。
+4. 修改组或策略后，SIGHUP 会重建 `GroupManager`；仍有效的 Selector 选择会迁移到新的运行时 generation。修改路由规则或组还会关闭网关上已打开的连接，见 [reload 之后的连接](./design/control-plane.md#reload-之后的连接)。
 5. 修改 `inbounds[type="ebpf"].nfqueue_enable` 后要重启；想启用暂存，就先确认真实 eBPF 后端和启动前置条件都满足，并确认防火墙管理器不会改 `inet honk_nfqueue` / `udp_decision`。
 6. 增改配置 fixture 时，运行 `cargo test -p honk-config`，保持解析器示例有效。
 

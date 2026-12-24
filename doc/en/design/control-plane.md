@@ -158,9 +158,9 @@ SOCKS5 UDP keeps its TCP `UDP ASSOCIATE` control stream alive for the source ass
 
 Replies use anyfrom sockets created inside `daens` and bound transparently to the packet's original destination. After transport peer validation, domain-target endpoints always reply from that original IP, port, and address family, even when remote DNS selects a different address. IP-target endpoints retain their original-destination socket. Ordinary flows and shared-source receivers share one process-wide cache of full-cone reply sockets, keyed by peer address, capped at seven sockets per endpoint of capacity, and pruned after a NAT timeout of idleness. A new peer past that cap closes the least recently used socket, and a primary socket that finds the descriptor budget full does the same, so foreign replies yield to new flows. Port-53 replies additionally share a per-family transparent socket and choose the exact source IP with `IP_PKTINFO` or `IPV6_PKTINFO`. Replying from the TPROXY listener would use the internal `dae0` source and is not valid. A reply from an alternate source has no exact `REDIRECT_TRACK` entry; `dae0_ingress` returns it to the client through the client-only `CLIENT_REPLY_TRACK` framing instead of host forwarding, so a restrictive forward policy does not drop it. Receiving such a reply never authorizes the client's own next packet to that source: `lan_egress` does not learn a reverse direction from packets arriving from `dae0`, and that packet takes the normal routing path.
 
-Reload advances a cancellation epoch before waiting. Initializers capture that epoch and an incarnation generation; a cancellation that linearizes before `commit_ready` prevents publication. Reload drains `Initializing` leases and their retained resources. A successful compiled traffic-plan change retires direct `Ready` endpoints only when the old or new policy includes direct marks, so later traffic cannot reuse their old socket marks. No-op/unrelated reloads and routing changes with no direct marks in either policy preserve them. Every retirement, including its `Retiring` tombstone and acknowledgement, names the token and generation, so delayed work cannot remove a replacement mapping. Explicitly userspace-owned WAN UDP decisions, including marked `direct(must)`, retire their token-zero conn state, handoff and redirect track together under the tuple/reader fence; native LAN direct/offloaded decisions and newer nonzero tokens survive.
+Reload advances a cancellation epoch before waiting. Initializers capture that epoch and an incarnation generation; a cancellation that linearizes before `commit_ready` prevents publication. Reload drains `Initializing` leases and their retained resources. A committed reload then closes the `Ready` endpoints it no longer covers, as described under [connections after a reload](#connections-after-a-reload). Every retirement, including its `Retiring` tombstone and acknowledgement, names the token and generation, so delayed work cannot remove a replacement mapping. Explicitly userspace-owned WAN UDP decisions, including marked `direct(must)`, retire their token-zero conn state, handoff and redirect track together under the tuple/reader fence; native LAN direct/offloaded decisions and newer nonzero tokens survive.
 
-A compatible same-name raw-group `Ready` session may persist across reload. This does not extend initializer lifetime: `Initializing` never survives reload, and stale queued route metadata still fails admission after a compiled-policy publication.
+A `Ready` session that the reload still covers persists. This does not extend initializer lifetime: `Initializing` never survives reload, and stale queued route metadata still fails admission after a compiled-policy publication.
 
 For NFQUEUE ingress, `PendingUdpVerdicts` owns token/generation, phase, FIFO verdict guards and final direct mark. Admission takes owned `Bytes` for the one retained payload; direct/block completion hands the initializer to the kernel, while proxy transfers its identity into `Ready`. Commit ordering, deadlines and lifecycle belong to the [NFQUEUE protocol](./nfqueue.md#terminal-transitions).
 
@@ -300,13 +300,24 @@ Candidate construction reuses the immutable userspace `Router` and compiled DNS 
 
 Compiled-routing publication has a [process-lifetime ceiling](./routing.md#synchronous-slots-and-atomic-publication), separate from DNS runtime generations. Publication can reject queued UDP53 and raw-`must` TCP53 metadata under the admission rules above; already admitted DNS queries retain their generation leases.
 
-`DnsServiceProvider` is the coherent DNS-generation pointer. A request lease retains its generation's forwarder, projection, transport pools, and outbound runtime until retirement. The outbound registry is also generation-owned: unchanged node runtimes transfer only at the commit point, the old registry marks those runtimes as moved, and then begins graceful retirement. Existing streams and `Ready` UDP endpoints keep their references while old reusable pools stop accepting new work and drain.
+`DnsServiceProvider` is the coherent DNS-generation pointer. A request lease retains its generation's forwarder, projection, transport pools, and outbound runtime until retirement. The outbound registry is also generation-owned: unchanged node runtimes transfer only at the commit point, the old registry marks those runtimes as moved, and then begins graceful retirement. Existing streams and `Ready` UDP endpoints that the reload does not close keep their references while old reusable pools stop accepting new work and drain.
 
 Selector and UDP warm ownership stay generation-bound; see [warm-up ownership](./groups.md#warm-up-and-ownership).
 
 `DrainTracker` is the process-wide accepted-flow gate. Reload and shutdown set reject-new; the shutdown-only [business-connection grace](../reference/global.md#shutdown) does not change reload retirement.
 
 - `src/mode.rs`: `DatapathFlagsHandle` serializes `ModeState` and `DATAPATH_FLAGS_MAP` under one async mutex. Initialize/mode/GLOBAL/static updates compose with NFQUEUE fence/reopen/disable so an API update cannot republish ready during reload. Fence completion follows READY=false, successful synchronous kernel grace, and fenced removal of undelivered Preparing/Pending/Aborted state.
+
+### Connections after a reload
+
+Relayed TCP connections and `Ready` UDP endpoints never re-read the rules. Right after the new configuration is published, a reload therefore closes:
+
+- all of them, when the `route` settings, `dial_mode`, the content of a rule set or a group changed. A group changes when it is added, removed, renamed or redefined, or when a member that is still configured leaves it.
+- otherwise, only those that use a node, a chain hop or a group `exit` that was removed or edited, including by a subscription refresh.
+
+New group members, reordered groups, group icons and unrelated settings close nothing. Neither does a rejected or no-op reload. `connection/live_relays.rs` lists the relayed TCP connections for this, whether or not an API is enabled. A connection still being dialed at that moment is checked once the dial completes. The reload does not wait for the connections to end.
+
+This covers the gateway datapath. Connections accepted by server inbounds and by the userspace router, and direct flows that the kernel forwards on its own, are not closed.
 
 ### Restart-required changes
 

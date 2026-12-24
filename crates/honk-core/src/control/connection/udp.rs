@@ -819,6 +819,7 @@ impl ControlPlaneHandle {
                 score_reporter,
             ),
         };
+        endpoint.set_dial_key(target.key());
         endpoint.set_traffic_evidence(evidence.clone());
         endpoint.native.set_flow(
             observation.take_flow(),

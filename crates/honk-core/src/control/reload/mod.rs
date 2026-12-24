@@ -12,7 +12,7 @@ pub(in crate::control) use warm::WarmTask;
 
 pub(in crate::control) use fingerprint::{
     declaring_sources_replaced, dns_routing_state_reusable, effective_config_unchanged,
-    routing_state_reusable, subscription_nodes_unchanged,
+    routing_policy_changed, routing_state_reusable, subscription_nodes_unchanged,
 };
 pub use policy::{LogFiles, StartupDowngrades, restart_required_fields};
 #[cfg(test)]
