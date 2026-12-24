@@ -66,29 +66,37 @@ jobs:
 
       - name: Resolve toolchain & tool pins
         id: pins
+        env:
+          DISTRO: ${{ inputs.distro }}
+          SHOES_TAG: ${{ inputs.shoes_tag }}
+          SINGBOX_REPO: ${{ inputs.singbox_repo }}
+          SINGBOX_REF: ${{ inputs.singbox_ref }}
+          CONCORD_REPO: ${{ inputs.concord_repo }}
+          CONCORD_REF: ${{ inputs.concord_ref }}
+          EXTRA_TAG: ${{ inputs.extra_tag }}
         run: |
           set -euo pipefail
           source .github/ci/pins.env
           rust_stable="$(grep -oP '^channel\s*=\s*"\K[^"]+' rust-toolchain.toml)"
           rust_ebpf="$(grep -oP '^channel\s*=\s*"\K[^"]+' crates/honk-ebpf/rust-toolchain.toml)"
-          singbox_commit="$(git ls-remote "${{ inputs.singbox_repo }}" "${{ inputs.singbox_ref }}" | awk 'NR==1{print $1}')"
-          singbox_commit="${singbox_commit:-${{ inputs.singbox_ref }}}"
-          echo "Resolved sing-box ${{ inputs.singbox_ref }} -> ${singbox_commit}"
-          concord_commit="$(git ls-remote "${{ inputs.concord_repo }}" "${{ inputs.concord_ref }}" | awk 'NR==1{print $1}')"
-          concord_commit="${concord_commit:-${{ inputs.concord_ref }}}"
-          echo "Resolved concord ${{ inputs.concord_ref }} -> ${concord_commit}"
+          singbox_commit="$(git ls-remote -- "${SINGBOX_REPO}" "${SINGBOX_REF}" | awk 'NR==1{print $1}')"
+          singbox_commit="${singbox_commit:-${SINGBOX_REF}}"
+          echo "Resolved sing-box ${SINGBOX_REF} -> ${singbox_commit}"
+          concord_commit="$(git ls-remote -- "${CONCORD_REPO}" "${CONCORD_REF}" | awk 'NR==1{print $1}')"
+          concord_commit="${concord_commit:-${CONCORD_REF}}"
+          echo "Resolved concord ${CONCORD_REF} -> ${concord_commit}"
           date_tag="$(TZ=Asia/Tokyo date '+%Y%m%d')"
           owner_lc="$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
           image="ghcr.io/${owner_lc}/honk-bench"
-                    if [[ "${{ inputs.distro }}" == "alpine" ]]; then
+          if [[ "${DISTRO}" == "alpine" ]]; then
             dockerfile="ci/bench-alpine.Dockerfile"
-            tags="${image}:alpine,${image}:alpine-${date_tag}-${{ inputs.shoes_tag }}"
+            tags="${image}:alpine,${image}:alpine-${date_tag}-${SHOES_TAG}"
           else
             dockerfile="ci/bench.Dockerfile"
-            tags="${image}:latest,${image}:${date_tag}-${{ inputs.shoes_tag }}"
+            tags="${image}:latest,${image}:${date_tag}-${SHOES_TAG}"
           fi
-          if [[ -n "${{ inputs.extra_tag }}" ]]; then
-            tags="${tags},${image}:${{ inputs.extra_tag }}"
+          if [[ -n "${EXTRA_TAG}" ]]; then
+            tags="${tags},${image}:${EXTRA_TAG}"
           fi
           {
             echo "rust_stable=${rust_stable}"
@@ -102,17 +110,17 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push honk-bench image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ${{ steps.pins.outputs.dockerfile }}

@@ -3,14 +3,10 @@ name: CI
 on:
   push:
     branches: [main, stable, testing]
-    paths-ignore:
-      - "SING-BOX-PROTOCOL-ALIGNMENT-PLAN.md"
   pull_request:
     branches: [main, stable, testing, android]
     # Not `labeled`: a PR opened with a label would start two runs. `changes` reads the labels itself.
     types: [opened, synchronize, reopened]
-    paths-ignore:
-      - "SING-BOX-PROTOCOL-ALIGNMENT-PLAN.md"
   workflow_dispatch:
     inputs:
       ebpf:
