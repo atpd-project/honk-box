@@ -12,13 +12,10 @@ and peak working-set memory against `sing-box.exe` (Go stack, MTU 9000).
 `--baseline-exe` adds a second honk-box build to compare on the same runner.
 Every engine runs once per round and the order rotates, so neither position nor
 drift of the runner favours one of them.
-`--pin-cores` instead compares honk-box and the Go stack unpinned, on two threads
-of one physical core, and on two separate cores.
 """
 
 import argparse
 import contextlib
-import ctypes
 import hashlib
 import json
 import os
@@ -360,72 +357,6 @@ def cpu_name() -> str:
         return platform.processor() or "unknown"
 
 
-def kernel32():
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.GetCurrentProcess.restype = ctypes.c_void_p
-    k32.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-    k32.GetProcessAffinityMask.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_size_t)] * 2
-    return k32
-
-
-def physical_cores() -> list[int]:
-    """Affinity mask of each physical core."""
-
-    class CoreInfo(ctypes.Structure):  # SYSTEM_LOGICAL_PROCESSOR_INFORMATION
-        _fields_ = [
-            ("mask", ctypes.c_size_t),
-            ("relationship", ctypes.c_uint32),
-            ("detail", ctypes.c_uint64 * 2),
-        ]
-
-    query = kernel32().GetLogicalProcessorInformation
-    size = ctypes.c_uint32(0)
-    query(None, ctypes.byref(size))
-    entries = (CoreInfo * (size.value // ctypes.sizeof(CoreInfo)))()
-    if not query(entries, ctypes.byref(size)):
-        raise ctypes.WinError(ctypes.get_last_error())
-    return [entry.mask for entry in entries if entry.relationship == 0]  # RelationProcessorCore
-
-
-def pin_masks(cores: list[int]) -> tuple[int, int]:
-    """Two threads of the first core, and one thread of each of the first two cores."""
-    if len(cores) < 2 or cores[0].bit_count() < 2:
-        raise RuntimeError(f"--pin-cores needs two cores with SMT, got {[hex(c) for c in cores]}")
-    first, second = cores[0] & -cores[0], cores[1] & -cores[1]
-    sibling = cores[0] & ~first
-    return first | (sibling & -sibling), first | second
-
-
-@contextlib.contextmanager
-def child_affinity(mask: int | None):
-    """Processes started inside inherit `mask`, so it holds before their first instruction."""
-    if mask is None:
-        yield
-        return
-    k32 = kernel32()
-    this = k32.GetCurrentProcess()
-    before, system = ctypes.c_size_t(), ctypes.c_size_t()
-    if not k32.GetProcessAffinityMask(this, ctypes.byref(before), ctypes.byref(system)):
-        raise ctypes.WinError(ctypes.get_last_error())
-    if not k32.SetProcessAffinityMask(this, mask):
-        raise ctypes.WinError(ctypes.get_last_error())
-    try:
-        yield
-    finally:
-        if not k32.SetProcessAffinityMask(this, before.value):
-            raise ctypes.WinError(ctypes.get_last_error())
-
-
-def check_affinity(proc: subprocess.Popen, mask: int | None) -> None:
-    if mask is None:
-        return
-    got, system = ctypes.c_size_t(), ctypes.c_size_t()
-    if not kernel32().GetProcessAffinityMask(int(proc._handle), ctypes.byref(got), ctypes.byref(system)):
-        raise ctypes.WinError(ctypes.get_last_error())
-    if got.value != mask:
-        raise RuntimeError(f"pid {proc.pid} runs on {got.value:#x}, expected {mask:#x}")
-
-
 def measure_round(peer_ip: str, pid: int, bulk_mb: int, par4_mb: int, rtt_iters: int = 150) -> dict:
     run_bulk_download_once(peer_ip, 4 * 1024 * 1024)  # warmup
     p50_ms, p99_ms = run_rtt_bench(peer_ip, iters=rtt_iters)
@@ -554,7 +485,6 @@ def run_singbox_tun_bench(
     tmpdir: Path,
     bulk_mb: int,
     par4_mb: int,
-    affinity: int | None = None,
 ) -> dict:
     tun_inbound: dict = {
         "type": "tun",
@@ -586,14 +516,12 @@ def run_singbox_tun_bench(
     cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
     log_file = open(log_path, "wb")
-    with child_affinity(affinity):
-        proc = subprocess.Popen(
-            [str(singbox_exe), "run", "--disable-color", "-c", str(cfg_path)],
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-        )
+    proc = subprocess.Popen(
+        [str(singbox_exe), "run", "--disable-color", "-c", str(cfg_path)],
+        stdout=log_file,
+        stderr=subprocess.STDOUT,
+    )
     try:
-        check_affinity(proc, affinity)
         wait_for_adapter(adapter_name, timeout_s=20.0)
         time.sleep(0.5)
         verify_tcp_echo(peer_ip, 8080, payload_bytes=512 * 1024)
@@ -618,15 +546,7 @@ def run_singbox_tun_bench(
 
 
 @contextlib.contextmanager
-def honk_tun(
-    honk_exe: Path,
-    adapter: str,
-    tun_ip: str,
-    socks_port: int,
-    tmpdir: Path,
-    log_level: str,
-    affinity: int | None = None,
-):
+def honk_tun(honk_exe: Path, adapter: str, tun_ip: str, socks_port: int, tmpdir: Path, log_level: str):
     """Runs `honk_exe --tun` until the block ends, printing its log if the block fails."""
     cfg_path = tmpdir / "config.json"
     log_path = tmpdir / "honk.log"
@@ -643,26 +563,24 @@ def honk_tun(
     }
     cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     with open(log_path, "wb") as log_file:
-        with child_affinity(affinity):
-            proc = subprocess.Popen(
-                [
-                    str(honk_exe),
-                    "--config",
-                    str(cfg_path),
-                    "--tun",
-                    "--tun-name",
-                    adapter,
-                    "--tun-ip",
-                    tun_ip,
-                    "--outbound",
-                    "socks-echo",
-                ],
-                stdout=log_file,
-                stderr=subprocess.STDOUT,
-                env={**os.environ, "RUST_LOG": log_level},
-            )
+        proc = subprocess.Popen(
+            [
+                str(honk_exe),
+                "--config",
+                str(cfg_path),
+                "--tun",
+                "--tun-name",
+                adapter,
+                "--tun-ip",
+                tun_ip,
+                "--outbound",
+                "socks-echo",
+            ],
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            env={**os.environ, "RUST_LOG": log_level},
+        )
         try:
-            check_affinity(proc, affinity)
             wait_for_adapter(adapter, timeout_s=20.0)
             time.sleep(0.5)
             yield proc
@@ -758,7 +676,6 @@ def main() -> int:
     parser.add_argument("--bulk-mb", type=int, default=512, help="Per-stream bulk transfer size in MiB")
     parser.add_argument("--par4-mb", type=int, default=256, help="Per-stream parallel-4 transfer size in MiB")
     parser.add_argument("--rounds", type=int, default=8, help="Benchmark rounds; every engine runs once in each")
-    parser.add_argument("--pin-cores", action="store_true", help="Compare core placements (needs --bench and --sing-box)")
     parser.add_argument("--baseline-exe", default=None, help="Optional second honk-box.exe to benchmark against")
     parser.add_argument("--md-out", default=None, help="Optional Markdown report path")
     parser.add_argument("--json-out", default=None, help="Optional JSON report path")
@@ -770,8 +687,6 @@ def main() -> int:
         return 1
     baseline_exe = Path(args.baseline_exe).resolve() if args.baseline_exe else None
     singbox_exe = Path(args.singbox_exe).resolve() if args.singbox_exe else None
-    if args.pin_cores and not (args.bench and singbox_exe):
-        parser.error("--pin-cores needs --bench and --sing-box")
     if args.bench:
         if args.rounds < 1:
             parser.error("--rounds must be at least 1")
@@ -790,11 +705,11 @@ def main() -> int:
         cpu = cpu_name()
         print(f"[runner] cpu={cpu} cores={os.cpu_count()}")
 
-        def run_honk(exe: Path, affinity: int | None = None) -> dict:
-            with honk_tun(exe, args.adapter, args.tun_ip, socks_port, tmpdir, "warn", affinity) as proc:
+        def run_honk(exe: Path) -> dict:
+            with honk_tun(exe, args.adapter, args.tun_ip, socks_port, tmpdir, "warn") as proc:
                 return measure_round(args.peer_ip, proc.pid, args.bulk_mb, args.par4_mb)
 
-        def run_singbox(adapter: str, stack: str | None, label: str, affinity: int | None = None) -> dict:
+        def run_singbox(adapter: str, stack: str | None, label: str) -> dict:
             return run_singbox_tun_bench(
                 singbox_exe,
                 adapter,
@@ -806,7 +721,6 @@ def main() -> int:
                 tmpdir=tmpdir,
                 bulk_mb=args.bulk_mb,
                 par4_mb=args.par4_mb,
-                affinity=affinity,
             )
 
         try:
@@ -835,17 +749,7 @@ def main() -> int:
                     go = "sing-box (Go stack)"
                     # An unset `stack` selects sing-tun's Go stack.
                     engines.append((go, lambda: run_singbox("sb-tun-go", None, go)))
-                    if args.pin_cores:
-                        cores = physical_cores()
-                        same, separate = pin_masks(cores)
-                        print(f"[runner] core masks={[hex(c) for c in cores]} same={same:#x} separate={separate:#x}")
-                        for place, mask in (("one core", same), ("two cores", separate)):
-                            engines.append((f"honk-box, {place}", lambda mask=mask: run_honk(honk_exe, mask)))
-                            engines.append(
-                                (f"{go}, {place}", lambda mask=mask: run_singbox("sb-tun-go", None, go, mask))
-                            )
-                    else:
-                        engines.append((gvisor, lambda: run_singbox("sb-tun-gvisor", "gvisor", gvisor)))
+                    engines.append((gvisor, lambda: run_singbox("sb-tun-gvisor", "gvisor", gvisor)))
                 samples = run_rounds(engines, args.rounds, optional={gvisor})
                 bench_results = [summarize(label, rounds) for label, rounds in samples.items()]
                 rows.append(("TUN benchmark", "PASS", f"{args.rounds} rounds, {len(bench_results)} engines"))
