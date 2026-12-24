@@ -512,6 +512,22 @@ impl Config {
             check_outbound(rule.outbound.as_str(), Some(number))?;
         }
         check_outbound(&self.routing.default_outbound, None)?;
+        if self.routing.find_neighbor {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("route").field("find_neighbor"),
+                "unsupported-option",
+                "route.find_neighbor is not implemented in honk",
+            ));
+        }
+        if !self.routing.dhcp_lease_files.is_empty() {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("route").field("dhcp_lease_files"),
+                "unsupported-option",
+                "route.dhcp_lease_files is not implemented in honk",
+            ));
+        }
         for (index, subscription) in self.subscriptions.iter().enumerate() {
             if subscription.name.is_empty() {
                 return Err(config_validation_error(

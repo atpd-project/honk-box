@@ -1910,8 +1910,8 @@ mod builtin_nodes_tests {
         let raw = r#"{
             "http_clients": [{ "tag": "hc-rs", "detour": "direct" }],
             "route": {
-                "find_neighbor": true,
-                "dhcp_lease_files": ["/var/lib/misc/dnsmasq.leases"],
+                "find_neighbor": false,
+                "dhcp_lease_files": [],
                 "rule_set": [
                     {
                         "tag": "geo-cn",
@@ -1924,12 +1924,20 @@ mod builtin_nodes_tests {
             }
         }"#;
         let cfg = Config::check_sing_box_strict(raw).expect("strict parse should succeed");
-        assert!(cfg.routing.find_neighbor);
-        assert_eq!(
-            cfg.routing.dhcp_lease_files,
-            vec!["/var/lib/misc/dnsmasq.leases"]
-        );
+        assert!(!cfg.routing.find_neighbor);
+        assert!(cfg.routing.dhcp_lease_files.is_empty());
         assert_eq!(cfg.routing.rule_set[0].http_client, "hc-rs");
+
+        for unsupported in [
+            r#"{"route":{"find_neighbor":true}}"#,
+            r#"{"route":{"dhcp_lease_files":["/var/lib/misc/dnsmasq.leases"]}}"#,
+        ] {
+            let err = Config::from_json_str(unsupported)
+                .unwrap()
+                .validate_detailed()
+                .unwrap_err();
+            assert_eq!(err.diagnostic.code, "unsupported-option");
+        }
 
         let bad = Config::from_json_str(
             r#"{
