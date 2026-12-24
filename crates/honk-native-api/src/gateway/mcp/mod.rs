@@ -17,7 +17,7 @@ use honk_adapter::mcp_dispatch::{self, ApiRequest, McpApi as _};
 use honk_adapter::{is_read_only_mcp_tool, mcp_tools};
 use serde_json::{Value, json};
 
-use self::dispatch::Embedded;
+use self::dispatch::{Embedded, MAX_RESPONSE_BYTES};
 use self::tools::list_tools_json;
 use super::NativeState;
 use super::body;
@@ -82,22 +82,64 @@ async fn handle_post(
             )
                 .into_response();
         }
-        let mut replies = Vec::with_capacity(batch.len());
+        let mut replies = BatchReplies::new(MAX_RESPONSE_BYTES);
         for item in batch {
-            if let Some(reply) = handle_rpc(&state, &id, anonymous, item).await {
-                replies.push(reply);
+            if replies.full {
+                if let Some(id) = item.get("id") {
+                    replies.push(id, None);
+                }
+            } else if let Some(reply) = handle_rpc(&state, &id, anonymous, item).await {
+                replies.push(&reply["id"], Some(&reply));
             }
         }
-        return if replies.is_empty() {
-            StatusCode::ACCEPTED.into_response()
-        } else {
-            (StatusCode::OK, Json(Value::Array(replies))).into_response()
+        return match replies.finish() {
+            None => StatusCode::ACCEPTED.into_response(),
+            Some(body) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
         };
     }
 
     match handle_rpc(&state, &id, anonymous, &payload).await {
         Some(reply) => (StatusCode::OK, Json(reply)).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
+/// The array of replies to a batch. The first reply that does not fit and all after it become errors.
+struct BatchReplies {
+    body: String,
+    limit: usize,
+    full: bool,
+}
+
+impl BatchReplies {
+    fn new(limit: usize) -> Self {
+        Self {
+            body: String::new(),
+            limit,
+            full: false,
+        }
+    }
+
+    fn push(&mut self, id: &Value, reply: Option<&Value>) {
+        let reply = reply
+            .map(Value::to_string)
+            .filter(|reply| self.body.len() + reply.len() <= self.limit)
+            .unwrap_or_else(|| {
+                self.full = true;
+                let message =
+                    "the replies to this batch are too large; send fewer requests at once";
+                json_rpc_error(id.clone(), -32000, message).to_string()
+            });
+        self.body.push(if self.body.is_empty() { '[' } else { ',' });
+        self.body.push_str(&reply);
+    }
+
+    fn finish(mut self) -> Option<String> {
+        if self.body.is_empty() {
+            return None;
+        }
+        self.body.push(']');
+        Some(self.body)
     }
 }
 
@@ -153,7 +195,7 @@ async fn handle_rpc(
                     .filter(|t| {
                         t.get("name").and_then(Value::as_str).is_some_and(|name| {
                             is_read_only_mcp_tool(name)
-                                && !(anonymous && sends_dns_query(name, &Value::Null))
+                                && !(anonymous && needs_credential(name, &Value::Null))
                         })
                     })
                     .collect()
@@ -170,9 +212,9 @@ async fn handle_rpc(
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let read_only = anonymous || state.mcp.as_ref().is_some_and(|m| m.read_only);
-            let outcome = if anonymous && sends_dns_query(tool_name, &arguments) {
+            let outcome = if anonymous && needs_credential(tool_name, &arguments) {
                 Err(format!(
-                    "tool '{tool_name}' sends DNS queries, which needs a credential; set services[type=mcp].secret or experimental.native_api.secret"
+                    "tool '{tool_name}' needs a credential; set services[type=mcp].secret or experimental.native_api.secret"
                 ))
             } else if read_only && !is_read_only_mcp_tool(tool_name) {
                 Err(if anonymous {
@@ -229,10 +271,11 @@ async fn handle_rpc(
     Some(reply)
 }
 
-/// Read-only tools that query upstreams and fill the DNS cache. The API refuses the same request
-/// to anonymous callers.
-fn sends_dns_query(tool: &str, arguments: &Value) -> bool {
-    tool == "query_dns" || (tool == "run_diagnostics" && !arguments["probe_domain"].is_null())
+/// Read-only tools that query upstreams, fill the DNS cache or use up a request quota every caller
+/// shares. The API refuses the same requests to anonymous callers.
+fn needs_credential(tool: &str, arguments: &Value) -> bool {
+    matches!(tool, "query_dns" | "trace_route")
+        || (tool == "run_diagnostics" && !arguments["probe_domain"].is_null())
 }
 
 fn json_rpc_result(id: Value, result: Value) -> Value {
@@ -258,6 +301,29 @@ fn json_rpc_error(id: Value, code: i64, message: &str) -> Value {
 mod tests {
     use super::*;
     use honk_adapter::redact_sensitive_lines;
+
+    #[test]
+    fn a_batch_stops_at_its_size_limit() {
+        let reply = |id: u32| json!({"jsonrpc":"2.0","id":id,"result":"x".repeat(100)});
+        let mut replies = BatchReplies::new(200);
+        assert!(!replies.full);
+        replies.push(&json!(1), Some(&reply(1)));
+        assert!(!replies.full);
+        replies.push(&json!(2), Some(&reply(2)));
+        assert!(replies.full);
+        replies.push(&json!(3), None);
+        let body: Value = serde_json::from_str(&replies.finish().unwrap()).unwrap();
+        assert_eq!(body[0], reply(1));
+        assert_eq!(
+            (&body[1]["id"], &body[1]["error"]["code"]),
+            (&json!(2), &json!(-32000))
+        );
+        assert_eq!(
+            (&body[2]["id"], &body[2]["error"]["code"]),
+            (&json!(3), &json!(-32000))
+        );
+        assert_eq!(BatchReplies::new(200).finish(), None);
+    }
 
     #[test]
     fn tool_list_exposes_core_and_extended_tools() {

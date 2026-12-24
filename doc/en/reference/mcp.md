@@ -80,7 +80,7 @@ The MCP `secret` opens only the MCP path; the rest of the Native API refuses it.
 
 Set `listen` (for example `"127.0.0.1:9081"`) to serve MCP on its own address, with the same credentials. The `deny_public` and `allow_tailscale` settings of the MCP service apply only to that address; on the shared listener those of `native_api` apply. That address serves nothing but MCP. On Windows and in the userspace engine it admits callers without any credential only on a loopback address.
 
-MCP results show a pending Tailscale login URL as `<redacted>`. Anonymous callers cannot use `query_dns`, or `run_diagnostics` with `probe_domain`, because those send DNS queries. A tool result larger than 16 MiB is an error; narrow it with `limit`, `filter` or `detail`.
+MCP results show a pending Tailscale login URL as `<redacted>`. Anonymous callers cannot use `query_dns`, or `run_diagnostics` with `probe_domain`, because those send DNS queries, or `trace_route`, whose request quota all callers share. A tool result larger than 16 MiB, or replies to one batch that exceed it together, are an error; narrow it with `limit`, `filter` or `detail`.
 
 ## Tool Overview (43 Shared Tools + 1 Stdio-Only)
 

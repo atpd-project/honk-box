@@ -21,8 +21,8 @@ pub(super) struct Embedded {
     pub(super) anonymous: bool,
 }
 
-/// Bounds what one tool call holds in memory.
-const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+/// Bounds what one tool call, or all replies to one batch, hold in memory.
+pub(super) const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 impl McpApi for Embedded {
     async fn call(&self, request: ApiRequest) -> Result<Value, String> {

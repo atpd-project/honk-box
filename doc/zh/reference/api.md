@@ -207,7 +207,7 @@ HEAD 沿用 GET 的状态码和响应头，但不返回正文。API 响应带 `C
 
 `kind` 的取值为 `invalid_json`、`missing`、`wrong_type`、`unknown_field`、`duplicate`、`invalid_value` 或 `too_large`。422 的 `unsupported_value` 会给出被拒绝的 `field` 或 `fields`，并按情况附带受管条目的 `resource` 路径、`allowed` 可选值或路径、没通过的 `check`，或能放行该请求的 `settings`。
 
-原生服务器最多同时接受 64 条 HTTP/1.1 连接，同一个规范化 socket 对端 IP 最多 16 条。达到全局上限时暂停 accept。超过单个对端上限的连接在 accept 后立刻关闭，不返回 HTTP 响应，并记一条 DEBUG 日志。
+原生服务器最多同时接受 64 条 HTTP/1.1 连接，同一个规范化 socket 对端 IP 最多 16 条。达到全局上限时暂停 accept。超过单个对端上限的连接在 accept 后立刻关闭，不返回 HTTP 响应，并记一条 DEBUG 日志。同一对端在一分钟内提交 20 个不同的错误 `secret` 后，这一分钟剩余时间内都会收到带 `Retry-After` 的 `429 rate_limited`，提交正确的值也一样。重复提交同一个过期值只算一次，同一个 IPv6 /64 算一个对端，密码会话不受影响。
 
 Forwarded header 不改变对端地址，所以同一个反向代理后面的客户端共用该代理的额度。header 读取的 deadline 是五秒。关闭时所有连接共享五秒的 graceful drain，然后 abort，并逐一等待结束。
 
@@ -538,7 +538,7 @@ Accept: text/event-stream
 Last-Event-ID: <previous-opaque-cursor>
 ```
 
-最多保留 512 个事件、60 秒；同时支持 16 个客户端，每个客户端的实时队列最多 64 条。队列满时直接断开流，不会悄悄跳过事件。16 个名额用满后，新连接返回 `503 temporarily_unavailable`，带 `Retry-After`。
+最多保留 512 个事件、60 秒；同时支持 16 个客户端，每个客户端的实时队列最多 64 条。队列满时直接断开流，不会悄悄跳过事件。16 个名额用满后，新连接返回 `503 temporarily_unavailable`，带 `Retry-After`。匿名调用者在事件、日志和连接三类流上合计最多 8 条；再多会返回 `429 rate_limited`。
 
 每 15 秒发一次 heartbeat。每个连接都先发 ready。有效续传的顺序是 ready、重放、实时：ready 保留请求里的游标，之后由重放推进，原子挂接，不留空档。
 
@@ -994,7 +994,7 @@ DNS 查询、缓存和日志的完整 JSON 响应上限都是 262144 字节。�
 
 ### 路由模拟与规则位置
 
-已放行的匿名 loopback 请求和 Bearer 认证请求，在读取规则和路由模拟上的权限相同。`POST /routing/trace` 接受 `{"input":{"network":"tcp","domain":"example.com","dst_port":443},"resolve":"none"}`。`input` 要求 TCP 或 UDP、非零目标端口，以及至少一个 `domain` 或 `dst_ip`。
+已放行的匿名 loopback 请求与 Bearer 认证请求读取相同的规则；路由模拟是 POST 请求，需要凭据。`POST /routing/trace` 接受 `{"input":{"network":"tcp","domain":"example.com","dst_port":443},"resolve":"none"}`。`input` 要求 TCP 或 UDP、非零目标端口，以及至少一个 `domain` 或 `dst_ip`。
 
 其他输入字段都可选：`dst_ip`、`src_ip`、`src_port`（1–65535）、`pname`、`dscp`（0–63）和 `mark`（32 位，接受但不参与求值）。未知字段返回 400。`resolve` 默认是 `none`，返回固定 `instance_id` 和 `generation_id` 的 `simulation` 结果。`live` 要求带 `domain` 且不能带 `dst_ip`，违反这个结构返回 400。
 

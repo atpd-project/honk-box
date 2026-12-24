@@ -92,6 +92,9 @@ pub struct NativeState {
     cpu_percent: parking_lot::RwLock<Option<f64>>,
     connection_rates: parking_lot::RwLock<ConnectionRateSampler>,
     connection_stream_clients: Arc<AtomicUsize>,
+    /// Snapshots just sent, which streams with the same filter share.
+    connection_frames: parking_lot::Mutex<Vec<(Instant, ConnectionsFilter, bytes::Bytes)>>,
+    anonymous_streams: Arc<tokio::sync::Semaphore>,
     stream_shutdown: watch::Sender<bool>,
 }
 
@@ -250,6 +253,8 @@ impl NativeState {
             cpu_percent: parking_lot::RwLock::new(None),
             connection_rates: parking_lot::RwLock::new(ConnectionRateSampler::default()),
             connection_stream_clients: Arc::new(AtomicUsize::new(0)),
+            connection_frames: parking_lot::Mutex::default(),
+            anonymous_streams: Arc::new(tokio::sync::Semaphore::new(security::ANONYMOUS_STREAMS)),
             stream_shutdown: watch::channel(false).0,
         })
     }
@@ -659,6 +664,7 @@ fn connection(
     }
 }
 
+#[derive(Clone, PartialEq)]
 struct ConnectionsFilter {
     full: bool,
     kind: String,
@@ -806,6 +812,31 @@ fn sse_frame(event: &str, payload: &serde_json::Value) -> bytes::Bytes {
     bytes::Bytes::from(format!("event: {event}\ndata: {json}\n\n"))
 }
 
+/// Every snapshot scans the whole tracker, so streams with the same filter share a recent one.
+fn snapshot_frame(
+    state: &NativeState,
+    filter: &ConnectionsFilter,
+) -> Result<bytes::Bytes, ApiError> {
+    const FRESH: Duration = Duration::from_millis(MIN_CONNECTION_STREAM_INTERVAL_MS / 2);
+    {
+        let mut frames = state.connection_frames.lock();
+        frames.retain(|(taken, ..)| taken.elapsed() < FRESH);
+        if let Some((.., frame)) = frames.iter().find(|(_, of, _)| of == filter) {
+            return Ok(frame.clone());
+        }
+    }
+    let taken = Instant::now();
+    let frame = sse_frame(
+        "connections.snapshot",
+        &snapshot_connections_json(state, filter)?,
+    );
+    state
+        .connection_frames
+        .lock()
+        .push((taken, filter.clone(), frame.clone()));
+    Ok(frame)
+}
+
 struct ConnectionStreamState {
     _guard: ConnectionStreamGuard,
     state: Arc<NativeState>,
@@ -850,8 +881,7 @@ fn connections_stream(
             "observed_at": timestamp(SystemTime::now()),
         }),
     );
-    let initial = snapshot_connections_json(&state, &filter)?;
-    let initial_frame = sse_frame("connections.snapshot", &initial);
+    let initial_frame = snapshot_frame(&state, &filter)?;
     let stop = state.stream_shutdown.subscribe();
     let interval = Duration::from_millis(interval_ms);
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
@@ -885,8 +915,8 @@ fn connections_stream(
                 biased;
                 _ = s.stop.changed() => None,
                 _ = s.tick.tick() => {
-                    let snapshot = snapshot_connections_json(&s.state, &s.filter).ok()?;
-                    Some((Ok(sse_frame("connections.snapshot", &snapshot)), s))
+                    let frame = snapshot_frame(&s.state, &s.filter).ok()?;
+                    Some((Ok(frame), s))
                 }
                 _ = s.heartbeat.tick() => {
                     Some((Ok(bytes::Bytes::from_static(b": keepalive\n\n")), s))
