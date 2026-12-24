@@ -198,8 +198,8 @@ impl WireGuardEndpointConfig {
         for (idx, peer) in self.peers.iter().enumerate() {
             if decode_wireguard_key(&peer.public_key).is_none() {
                 return Err(format!(
-                    "endpoint '{}': peers[{idx}] invalid peer public_key '{}'",
-                    self.tag, peer.public_key
+                    "endpoint '{}': peers[{idx}] invalid peer public_key (expected 32-byte base64)",
+                    self.tag
                 ));
             }
             if let Some(psk) = peer.preshared_key.as_deref()
