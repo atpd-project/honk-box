@@ -4,8 +4,18 @@ use std::sync::LazyLock;
 
 use anyhow::Context as _;
 use honk_config::node::{
-    Node, decode_and_validate_ech_config_list, ech_discovery_name, validate_ech_config_list,
+    Node, decode_and_validate_ech_config_list, ech_config_list_is_usable, ech_discovery_name,
+    validate_ech_config_list,
 };
+
+/// Refuses a list BoringSSL would silently ignore, which would show the real server name.
+pub(crate) fn require_usable_ech(list: &[u8]) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        ech_config_list_is_usable(list),
+        "the ECHConfigList has no entry this client supports; refusing to connect without ECH, update the ECH settings or remove them"
+    );
+    Ok(())
+}
 
 /// Resolve the node's ECHConfigList, if any. Explicit `ech_config` wins over
 /// `ech_config_path`. `ech_enabled` without configs is handled separately at
@@ -122,8 +132,7 @@ pub(super) fn insert_ech_cache_entry(
 /// Discover a domain's ECHConfigList via DNS HTTPS records (RFC 9460),
 /// cached per domain (positive: record TTL clamped to 1s..1d; negative:
 /// 5 min) with per-domain singleflight coalescing (#78 Comment 1 #3).
-/// Best-effort and fail-open: any failure yields `None`, unlike explicit
-/// `ech_config` which is fail-closed.
+/// Any failure yields `None`, and callers then refuse to connect.
 pub async fn discover_ech_config(domain: &str) -> Option<Vec<u8>> {
     let key = ech_discovery_name(domain)?.to_ascii_lowercase();
     loop {

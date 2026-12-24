@@ -6,8 +6,8 @@
 //! ECH: when a node carries an ECHConfigList (`ech_config` / `ech_config_path`)
 //! the connector offers real ECH via `SSL_set1_ech_config_list`; `ech_enabled`
 //! without a static config triggers DNS HTTPS-RR discovery (RFC 9460) at
-//! connect time; when no supported ECHConfig is selected, Chrome mode sends
-//! ECH GREASE like a real browser.
+//! connect time. A list without a supported ECHConfig refuses the connection;
+//! without ECH, Chrome mode sends ECH GREASE like a real browser.
 //!
 //! Controlled by global config: tls_implementation ("tls"|"utls"), utls_imitate
 //! (only the Chrome profile exists; other values warn and fall back).
@@ -15,8 +15,6 @@
 #[cfg(test)]
 use std::io;
 use std::sync::Arc;
-#[cfg(test)]
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use boring::ssl::{
@@ -40,6 +38,7 @@ mod session;
 mod verify;
 
 pub use batch::{BatchRead, TlsBatchStream};
+pub(crate) use ech::require_usable_ech;
 #[cfg(test)]
 use ech::{ECH_DISCOVERY_CACHE, EchCacheEntry, MAX_ECH_CACHE_ENTRIES, insert_ech_cache_entry};
 pub use ech::{discover_ech_config, load_ech_config_list};
@@ -106,6 +105,7 @@ impl TlsConnector {
                 .apply_ssl(&mut cfg, self.custom_curves, self.alps)?;
         }
         if let Some(list) = ech {
+            require_usable_ech(list)?;
             cfg.set_ech_config_list(list)?;
         }
         Ok(cfg)
@@ -562,6 +562,13 @@ pub fn build_connector_from_tls(
         .as_deref()
         .map(parse_ssl_version)
         .transpose()?;
+    if (ech_config_list.is_some() || tls.uses_ech_discovery())
+        && max_version_code.is_some_and(|version| version < 13)
+    {
+        anyhow::bail!(
+            "node '{name}': ECH needs TLS 1.3; raise max_version or remove the ECH settings"
+        );
+    }
     let cipher_list = boring_cipher_list(&tls.cipher_suites)?;
     let ca_pem = load_pem_bundle(
         name,

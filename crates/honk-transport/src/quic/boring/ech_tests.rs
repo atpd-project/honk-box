@@ -62,23 +62,30 @@ fn parse_client_hello_extensions(handshake: &[u8]) -> Vec<u16> {
 }
 
 #[test]
-fn boring_quic_chrome_sends_ech_grease_for_unsupported_ech_config_list() {
+fn boring_quic_sends_ech_grease_without_ech_and_refuses_an_unsupported_list() {
     // Non-default initial_max_data (16) so TransportParameters::write emits non-empty bytes.
     let params = TransportParameters::read(Side::Server, &mut &[0x04, 0x01, 0x10][..]).unwrap();
     // Structurally valid ECHConfigList carrying only unknown version 0xfe0e.
     let unsupported_version = vec![0x00, 0x07, 0xfe, 0x0e, 0x00, 0x03, 0x01, 0x02, 0x03];
 
     for chrome in [true, false] {
-        let cfg = Arc::new(
+        let config = |ech_config_list| {
             BoringQuicClientConfig::new(BoringQuicOptions {
                 alpn_wire: b"\x02h3".to_vec(),
                 skip_cert_verify: true,
                 chrome,
-                ech_config_list: Some(Arc::new(unsupported_version.clone())),
+                ech_config_list,
                 ..Default::default()
             })
-            .unwrap(),
+        };
+        let error = config(Some(Arc::new(unsupported_version.clone())))
+            .err()
+            .expect("an unusable list must refuse");
+        assert!(
+            error.to_string().contains("no entry this client supports"),
+            "{error:#}"
         );
+        let cfg = Arc::new(config(None).unwrap());
         let mut session =
             crypto::ClientConfig::start_session(cfg, 1, "localhost", &params).unwrap();
         let mut client_hello = Vec::new();

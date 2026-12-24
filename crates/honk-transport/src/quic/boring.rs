@@ -614,6 +614,7 @@ impl BoringQuicClientConfig {
         if let Some(list) = &ech_config_list {
             honk_config::node::validate_ech_config_list(list)
                 .map_err(|msg| anyhow::anyhow!("invalid ECHConfigList: {msg}"))?;
+            crate::tls::require_usable_ech(list)?;
         }
         let mut builder = SslContextBuilder::new(SslMethod::tls())?;
         // QUIC mandates TLS 1.3.

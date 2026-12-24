@@ -860,7 +860,7 @@ REALITY 不使用 CA 驗證或 `skip_cert_verify`。目標 TLS 記錄的緩衝�
 
 明文節點（非 QUIC、非 AnyTLS 且非 REALITY 的 `tls: false` 節點）帶有活躍 ECH 欄位時會被拒絕。REALITY 使用自己的交握流程並忽略一般 TLS pin 與 ECH（包括預檢與離線驗證階段未使用的 `ech_config_path`），僅在 `utls` 模式下傳送 Chrome ECH GREASE。
 
-靜態設定會提供真實 ECH；伺服器端拒絕 ECH 時，交握 fail-closed。探索走 bootstrap resolver，未設定時使用系統第一個 nameserver，依網域名稱快取結果，並保持盡力而為且 fail-open：格式錯誤的 DNS HTTPS RR `ech` 酬載會被忽略並負快取 5 分鐘，既不快取為有效值，也不會導致交握失敗。在 Chrome（`utls`）模式下，只要沒有選中受支援的真實 ECH 參數，ECH GREASE 就會保持啟用，包括探索未傳回結果或有效 `ECHConfigList` 不含受支援參數的情況。
+靜態設定會提供真實 ECH；伺服器端拒絕 ECH 時，交握 fail-closed。探索走 bootstrap resolver，未設定時使用系統第一個 nameserver，依網域名稱快取結果；查詢失敗或 DNS HTTPS RR `ech` 酬載格式錯誤時，負快取 5 分鐘。啟用 ECH 後，honk 不會在沒有 ECH 的情況下連線：探索未傳回結果、有效 `ECHConfigList` 不含受支援參數，或 `max_version` 低於 TLS 1.3 時，都會拒絕連線。在 Chrome（`utls`）模式下，未啟用 ECH 的節點會傳送 ECH GREASE。
 
 QUIC 與 AnyTLS 節點即使 `tls` 為 `false`，也與一般非 REALITY TCP TLS 共用相同的 `Node::uses_tls()` 預檢與離線依賴驗證（原生離線驗證僅在符合 `node.uses_tls()` 且未設定內聯 `ech_config` 時授權已生效節點上的 `ech_config_path`）；QUIC 協定還與 TCP TLS 共用 `uses_ech_discovery()` 判定與 `tls_server_name()`。
 

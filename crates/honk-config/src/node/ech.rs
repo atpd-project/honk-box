@@ -15,6 +15,8 @@ pub const MAX_ECH_CONFIG_BASE64_LEN: usize = 87_384;
 
 const ECH_CONFIG_VERSION_V13: u16 = 0xfe0d;
 
+const KEM_X25519_HKDF_SHA256: u16 = 0x0020;
+
 /// Decode a Base64-encoded `ECHConfigList` (standard or URL-safe, padded or unpadded).
 ///
 /// Rejects empty, oversized, mixed-alphabet, or malformed inputs before allocating.
@@ -73,6 +75,18 @@ fn decode_ech_config_list(encoded: &str) -> Result<Vec<u8>, &'static str> {
 /// for forward compatibility, non-empty `public_name` values are not LDH-checked,
 /// and mandatory high-bit extensions are accepted structurally.
 pub fn validate_ech_config_list(bytes: &[u8]) -> Result<(), &'static str> {
+    scan_ech_config_list(bytes).map(|_| ())
+}
+
+/// Whether BoringSSL would select an entry of this list (`ssl_select_ech_config`).
+/// When it selects none it connects without ECH and shows the real server name.
+pub fn ech_config_list_is_usable(bytes: &[u8]) -> bool {
+    scan_ech_config_list(bytes) == Ok(true)
+}
+
+/// Checks the wire structure and returns whether any entry is usable.
+fn scan_ech_config_list(bytes: &[u8]) -> Result<bool, &'static str> {
+    let mut usable = false;
     let mut cursor = bytes;
     let mut list = read_u16_prefixed(&mut cursor).ok_or("truncated ECHConfigList outer length")?;
     if !cursor.is_empty() {
@@ -85,10 +99,10 @@ pub fn validate_ech_config_list(bytes: &[u8]) -> Result<(), &'static str> {
         let version = read_u16(&mut list).ok_or("truncated ECHConfigList entry version")?;
         let contents = read_u16_prefixed(&mut list).ok_or("truncated ECHConfigList entry")?;
         if version == ECH_CONFIG_VERSION_V13 {
-            validate_ech_config_contents(contents)?;
+            usable |= scan_ech_config_contents(contents)?;
         }
     }
-    Ok(())
+    Ok(usable)
 }
 
 /// Decode a Base64 `ECHConfigList` and validate its RFC 9849 wire structure.
@@ -98,9 +112,9 @@ pub fn decode_and_validate_ech_config_list(encoded: &str) -> Result<Vec<u8>, &'s
     Ok(bytes)
 }
 
-fn validate_ech_config_contents(mut contents: &[u8]) -> Result<(), &'static str> {
+fn scan_ech_config_contents(mut contents: &[u8]) -> Result<bool, &'static str> {
     read_u8(&mut contents).ok_or("truncated ECHConfig config_id")?;
-    read_u16(&mut contents).ok_or("truncated ECHConfig kem_id")?;
+    let kem = read_u16(&mut contents).ok_or("truncated ECHConfig kem_id")?;
     let public_key = read_u16_prefixed(&mut contents).ok_or("truncated ECHConfig public_key")?;
     if public_key.is_empty() {
         return Err("invalid ECHConfig: empty public_key");
@@ -118,11 +132,41 @@ fn validate_ech_config_contents(mut contents: &[u8]) -> Result<(), &'static str>
     if !contents.is_empty() {
         return Err("invalid ECHConfig: trailing bytes in contents");
     }
+    let mut mandatory_extension = false;
     while !exts.is_empty() {
-        read_u16(&mut exts).ok_or("truncated ECHConfig extension type")?;
+        let ext = read_u16(&mut exts).ok_or("truncated ECHConfig extension type")?;
         read_u16_prefixed(&mut exts).ok_or("truncated ECHConfig extension body")?;
+        mandatory_extension |= ext & 0x8000 != 0;
     }
-    Ok(())
+    // HKDF-SHA256 with AES-128-GCM, AES-256-GCM or ChaCha20-Poly1305.
+    let suite = suites
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|suite| matches!(suite, [0, 1, 0, 1..=3]));
+    Ok(kem == KEM_X25519_HKDF_SHA256
+        && public_key.len() == 32
+        && suite
+        && !mandatory_extension
+        && valid_public_name(public_name))
+}
+
+/// Dot-separated LDH labels whose last one is not a number (`ssl_is_valid_ech_public_name`).
+fn valid_public_name(name: &[u8]) -> bool {
+    let label_ok = |label: &[u8]| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with(b"-")
+            && !label.ends_with(b"-")
+            && label
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+    };
+    let last = name.rsplit(|byte| *byte == b'.').next().unwrap_or_default();
+    let number = match last {
+        [b'0', b'x' | b'X', hex @ ..] => hex.iter().all(u8::is_ascii_hexdigit),
+        digits => digits.iter().all(u8::is_ascii_digit),
+    };
+    name.split(|byte| *byte == b'.').all(label_ok) && !number
 }
 
 fn read_u8(input: &mut &[u8]) -> Option<u8> {
@@ -232,6 +276,50 @@ mod tests {
         );
         let mandatory_ext_list = build_list(&[(ECH_CONFIG_VERSION_V13, &mandatory_ext)]);
         assert!(validate_ech_config_list(&mandatory_ext_list).is_ok());
+    }
+
+    #[test]
+    fn a_list_is_usable_only_with_a_supported_entry() {
+        let key = [7u8; 32];
+        let contents = build_v13_contents;
+        let aes = [0u8, 1, 0, 1];
+        let good = contents(&key, &aes, b"ech.example", &[(1, &[9])]);
+        let mut other_kem = good.clone();
+        other_kem[1..3].copy_from_slice(&0x9999u16.to_be_bytes());
+        for (label, entry, usable) in [
+            ("supported", good.clone(), true),
+            (
+                "second suite",
+                contents(&key, &[0, 2, 0, 1, 0, 1, 0, 3], b"a", &[]),
+                true,
+            ),
+            ("KEM", other_kem.clone(), false),
+            ("key length", contents(&key[1..], &aes, b"a", &[]), false),
+            ("KDF", contents(&key, &[0, 2, 0, 1], b"a", &[]), false),
+            ("AEAD", contents(&key, &[0, 1, 0, 4], b"a", &[]), false),
+            (
+                "mandatory extension",
+                contents(&key, &aes, b"a", &[(0x8001, &[])]),
+                false,
+            ),
+            ("bad name", contents(&key, &aes, b"bad_name", &[]), false),
+            ("trailing dot", contents(&key, &aes, b"a.", &[]), false),
+            ("IPv4 name", contents(&key, &aes, b"192.0.2.1", &[]), false),
+            ("hex name", contents(&key, &aes, b"a.0x1f", &[]), false),
+        ] {
+            let list = build_list(&[(ECH_CONFIG_VERSION_V13, &entry)]);
+            assert!(validate_ech_config_list(&list).is_ok(), "{label}");
+            assert_eq!(ech_config_list_is_usable(&list), usable, "{label}");
+        }
+        let unknown = build_list(&[(0xfe0e, &good)]);
+        assert!(!ech_config_list_is_usable(&unknown));
+        let mixed = build_list(&[
+            (0xfe0e, &[]),
+            (ECH_CONFIG_VERSION_V13, &other_kem),
+            (ECH_CONFIG_VERSION_V13, &good),
+        ]);
+        assert!(ech_config_list_is_usable(&mixed));
+        assert!(!ech_config_list_is_usable(&[]));
     }
 
     #[test]
