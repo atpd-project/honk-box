@@ -74,8 +74,12 @@ fn issued(session: Issued) -> Response {
     Json(json!({"token": session.token, "expires_at": expires_at})).into_response()
 }
 
-/// Claims the one administrator account. Only a loopback or private peer may do this, and only while
-/// no account exists; deriving the peer from a header would let anyone claim it through a proxy.
+/// The header that carries the one-time setup token.
+const SETUP_TOKEN_HEADER: &str = "x-honk-setup-token";
+
+/// Claims the one administrator account. Only a loopback peer, or a private peer with the token from
+/// the log, may do this, and only while no account exists; deriving the peer from a header would let
+/// anyone claim it through a proxy.
 pub(crate) async fn setup(
     State(state): State<Arc<NativeState>>,
     Extension(id): Extension<RequestId>,
@@ -90,10 +94,15 @@ pub(crate) async fn setup(
         if !peer.may_set_up() {
             return Err(forbidden_setup(&id));
         }
+        let token = request.headers().get(SETUP_TOKEN_HEADER).cloned();
         let credentials = credentials(request, &id).await;
         auth.run(peer, &id, move |auth, id| {
             if !auth.store.setup_required() {
                 return Err(already_completed(id));
+            }
+            if !auth.may_claim(peer, token.as_ref().map(|token| token.as_bytes())) {
+                auth.rate.failed(peer.0);
+                return Err(missing_setup_token(id));
             }
             let credentials = credentials?;
             match auth
@@ -141,6 +150,15 @@ fn forbidden_setup(id: &RequestId) -> ApiError {
         StatusCode::FORBIDDEN,
         ErrorCode::PermissionDenied,
         "Administrator setup is allowed from loopback and private addresses only",
+        Some(id.0.clone()),
+    )
+}
+
+fn missing_setup_token(id: &RequestId) -> ApiError {
+    ApiError::new(
+        StatusCode::FORBIDDEN,
+        ErrorCode::PermissionDenied,
+        "Setup from another device needs the one-time token from the honk log in the X-Honk-Setup-Token header; setup from the machine running honk does not",
         Some(id.0.clone()),
     )
 }

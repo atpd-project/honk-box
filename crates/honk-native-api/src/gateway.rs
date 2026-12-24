@@ -211,6 +211,14 @@ impl NativeState {
         } else {
             None
         };
+        if !listen.ip().is_loopback()
+            && let Some(setup_token) = auth.as_ref().and_then(|auth| auth.pending_setup_token())
+        {
+            tracing::warn!(
+                setup_token,
+                "native API has no administrator yet: setup from another device must send this one-time token in the X-Honk-Setup-Token header"
+            );
+        }
         observation.telemetry.discover().await;
         let phase = control.observe_phase();
         observation.configuration.attach_phase(phase.clone());
