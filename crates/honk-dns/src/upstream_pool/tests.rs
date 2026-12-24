@@ -1,4 +1,5 @@
 mod bootstrap_cache;
+mod group;
 mod pressure;
 mod query;
 mod routing_dial;
