@@ -269,7 +269,7 @@ Token 模式不提供三個密碼 endpoint，回傳 `404 capability_not_supporte
 
 | endpoint | 請求與成功回應 | 模式特定失敗 |
 | --- | --- | --- |
-| `POST /api/v1/auth/setup` | `{"username":"admin","password":"..."}` → `201 {"token":"hnk1_…","expires_at":"..."}` | 對端位址不符合要求時回傳 `403 permission_denied`；第一個管理員發布後回傳 `409 setup_already_completed`。 |
+| `POST /api/v1/auth/setup` | `{"username":"admin","password":"..."}` → `201 {"token":"hnk1_…","expires_at":"..."}` | 對端位址不符合要求，或其他裝置沒有提供 setup token 時回傳 `403 permission_denied`；第一個管理員發布後回傳 `409 setup_already_completed`。 |
 | `POST /api/v1/auth/login` | 相同內容 → `200 {"token":"hnk1_…","expires_at":"..."}` | 首次設定前回傳 `409 setup_required`；使用者名稱或密碼錯誤都回傳 `401 invalid_credentials`。 |
 | `POST /api/v1/auth/logout` | `Authorization: Bearer <session>` → `204` | 無效或過期的 session 依一般 Bearer 認證失敗。 |
 
@@ -291,6 +291,16 @@ Media type 不區分大小寫。`Content-Type` 重複或不是文字時，回傳
 首次設定只看已接受 socket 的對端位址，不讀 `Forwarded`、`X-Forwarded-For` 或其他 header。允許的位址範圍是 `127.0.0.0/8`、`::1`、RFC 1918、`fc00::/7`、`169.254.0.0/16` 與 `fe80::/10`。IPv4-mapped IPv6 歸類為 IPv4。
 
 其他對端在讀取帳戶狀態或處理憑證之前，就會收到 `403 permission_denied`。
+
+從 loopback 位址設定時不需要其他條件。從另一台裝置設定時，還要在 `X-Honk-Setup-Token` header 中提供一次性 token。還沒有管理員時，監聽非 loopback 位址的 honk 每次啟動都會產生新 token，並以 `setup_token` 欄位寫入一條 WARN 日誌。管理員建立後，這個 token 就失效。缺少 token 或 token 錯誤時回傳 `403 permission_denied`，並計為一次失敗嘗試。內嵌 UI 目前不傳送這個 header，請在執行 honk 的機器上開啟它，或透過 SSH 通道存取那台機器的 loopback 位址，也可以用 curl 建立管理員：
+
+```sh
+curl http://192.168.1.1:9080/api/v1/auth/setup \
+  -H 'Content-Type: application/json' -H 'X-Honk-Setup-Token: <setup_token>' \
+  -d '{"username":"admin","password":"<password>"}'
+```
+
+同一台機器上的反向代理會讓所有用戶端看起來都來自 loopback。不要代理 setup。
 
 首次設定與登入每分鐘依正規化對端 IP 最多接受 5 次嘗試，全域最多 10 次。同一個對端連續 5 次憑證驗證失敗時，只鎖定它 60 秒，從最後一次失敗起算。其他對端的失敗或成功登入都不會延長或清除這把鎖。
 
@@ -1443,13 +1453,13 @@ WebSocket 升級也可以改用 `?token=<percent-encoded-secret>`。honk 會先�
 
 header 必須精確是 `Bearer ` 加憑證，大小寫一致，中間只有一個空格。WebSocket 升級帶了非空 `token` 時只檢查 `token`，不檢查 header，因此 `token` 寫錯時，即使 header 是對的也會失敗。失敗回傳 `401 {"message":"Unauthorized"}`。
 
-`secret` 為空時關閉認證。`/ui` 靜態目錄不經過 API 認證層。
+`secret` 為空時關閉認證，僅允許用於 loopback 位址。`/ui` 靜態目錄不經過 API 認證層。
 
 API 自身不提供 TLS。請把它繫結到 localhost，或在前方放一個 TLS 反向代理；如果有不可信的用戶端能存取 listener，必須設定足夠強的 `secret`。
 
 Clash listener 允許任意 CORS 來源，沒有原生 API 那樣的 Host 與 Origin 檢查。
 
-隨附的 `config.json` 繫結的是 `127.0.0.1:9090`。如果控制器位址不是 loopback、`secret` 又為空，啟動會發出一條 warning，但仍然允許監聽；這時不管有沒有設防火牆，通配位址與已分配的介面位址都適用。
+隨附的 `config.json` 繫結的是 `127.0.0.1:9090`。如果控制器位址不是 loopback、`secret` 又為空，設定驗證會失敗，honk 拒絕啟動或 reload。不管有沒有設防火牆，通配位址與已分配的介面位址都適用。
 
 ## endpoint 表
 

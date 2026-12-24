@@ -273,7 +273,7 @@ In token mode, the three password endpoints are unavailable with `404 capability
 
 | Endpoint | Request and success | Mode-specific failures |
 | --- | --- | --- |
-| `POST /api/v1/auth/setup` | `{"username":"admin","password":"..."}` → `201 {"token":"hnk1_…","expires_at":"..."}` | `403 permission_denied` for an ineligible peer; `409 setup_already_completed` after the first administrator is published. |
+| `POST /api/v1/auth/setup` | `{"username":"admin","password":"..."}` → `201 {"token":"hnk1_…","expires_at":"..."}` | `403 permission_denied` for an ineligible peer, or for another device without the setup token; `409 setup_already_completed` after the first administrator is published. |
 | `POST /api/v1/auth/login` | Same body → `200 {"token":"hnk1_…","expires_at":"..."}` | `409 setup_required` before setup; `401 invalid_credentials` for either a wrong username or wrong password. |
 | `POST /api/v1/auth/logout` | `Authorization: Bearer <session>` → `204` | Invalid or expired sessions fail normal bearer authentication. |
 
@@ -295,6 +295,16 @@ Media types are case-insensitive. Duplicate or non-text `Content-Type` values re
 Setup trusts only the peer address from the accepted socket, never `Forwarded`, `X-Forwarded-For` or another header. It permits `127.0.0.0/8`, `::1`, RFC 1918, `fc00::/7`, `169.254.0.0/16` and `fe80::/10`. IPv4-mapped IPv6 is classified as IPv4.
 
 Other peers receive `403 permission_denied` before account-state or credential processing.
+
+Setup from a loopback address needs nothing else. Setup from another device also needs the one-time token in the `X-Honk-Setup-Token` header. While no administrator exists, honk prints a new token as `setup_token` in a WARN log line at each start on a non-loopback listener. The token is useless once the administrator exists. A missing or wrong token returns `403 permission_denied` and counts as a failed attempt. The embedded UI does not send this header yet, so open it on the machine running honk, through an SSH tunnel to its loopback address, or create the administrator with curl:
+
+```sh
+curl http://192.168.1.1:9080/api/v1/auth/setup \
+  -H 'Content-Type: application/json' -H 'X-Honk-Setup-Token: <setup_token>' \
+  -d '{"username":"admin","password":"<password>"}'
+```
+
+A reverse proxy on the same machine makes every client look like loopback. Do not proxy setup.
 
 Setup and login admit at most five attempts per canonical peer IP and ten attempts across all peers in each one-minute window. Five consecutive credential failures from one peer impose a 60-second lock on only that peer, measured from its last failure. Another peer's failures or successful login cannot extend or clear that lock.
 
@@ -1544,13 +1554,13 @@ A WebSocket upgrade may instead pass `?token=<percent-encoded-secret>`. honk per
 
 The header must be exactly `Bearer ` followed by the secret, with that case and one space. On a WebSocket upgrade a nonempty `token` is checked instead of the header, so a wrong token fails even with a correct header. Failure returns `401 {"message":"Unauthorized"}`.
 
-Ordinary HTTP requests use the Bearer header. An empty `secret` disables authentication. The `/ui` static tree is outside the API authentication layer.
+Ordinary HTTP requests use the Bearer header. An empty `secret` disables authentication and is accepted only on a loopback address. The `/ui` static tree is outside the API authentication layer.
 
 The API has no TLS. Bind it to localhost or place a TLS reverse proxy in front of it, and set a strong `secret` when untrusted clients can reach the listener.
 
 The Clash listener allows any CORS origin and has none of the native API's Host or Origin checks.
 
-The shipped `config.json` binds to `127.0.0.1:9090`. A non-loopback controller with an empty `secret` emits a startup warning but is still allowed. The warning and the allowance cover wildcard and assigned addresses, regardless of firewall configuration.
+The shipped `config.json` binds to `127.0.0.1:9090`. A non-loopback controller with an empty `secret` fails validation, so honk refuses to start or reload. This covers wildcard and assigned addresses, regardless of firewall configuration.
 
 ## Endpoint map
 

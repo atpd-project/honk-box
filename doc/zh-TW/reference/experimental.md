@@ -122,7 +122,7 @@ token 至少 16 位元組，並且不可預測。token 模式下，已啟用的 
 
 ### `native_api.password_auth`
 
-設為 `true` 時用管理員密碼登入代替 token，且只在 `secret` 為空時生效。不能和 `allow_anonymous_loopback` 同時使用。預設 `false`。
+設為 `true` 時用管理員密碼登入代替 token，且只在 `secret` 為空時生效。不能和 `allow_anonymous_loopback` 同時使用。預設 `false`。從另一台裝置建立管理員時，需要[日誌中的一次性 token](./api.md#認證發現與密碼-session)。
 
 ### `native_api.allow_anonymous_loopback`
 
@@ -315,7 +315,7 @@ API 認證 token；空值關閉認證。短於 8 位元組的值不會在原生 
 
 內建 listener 只提供明文 HTTP，沒有 TLS。它應該繫結到 `127.0.0.1` 這類 loopback 位址，或者前面放一個帶認證的 TLS 反向代理；不要直接暴露到不可信的網路。endpoint 清單見 [Clash API 參考](./api.md)。
 
-明確啟用的非 loopback 繫結如果 `secret` 為空，honk 會在 `experimental.clash_api.external_controller` 上回報 `unsafe-api-bind`，結構化輸入也一樣。診斷裡不含 endpoint 或 secret。範例設定用的是 loopback 位址，所以不會產生這條 warning。這條 warning 不改變繫結、認證或 CORS 規則。
+明確啟用的非 loopback 繫結如果 `secret` 為空，honk 會在 `experimental.clash_api.external_controller` 上回報 `unsafe-api-bind`，結構化輸入也一樣。診斷裡不含 endpoint 或 secret。隨後設定驗證會在 `experimental.clash_api.secret` 上以同一代碼失敗，honk 拒絕啟動或 reload。請設定 `secret`，或繫結 loopback 位址。
 
 ### `clash_api.external_ui`
 
