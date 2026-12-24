@@ -1500,6 +1500,7 @@ async fn first_subscription_publication_invalidates_source_revision() {
     let mut config = cp.config.read().await.as_ref().clone();
     config.push_group(honk_config::group::Group {
         name: "observed".into(),
+        use_all_providers: true,
         ..Default::default()
     });
     assert!(cp.reload_runtime_config(config, Default::default()).await);

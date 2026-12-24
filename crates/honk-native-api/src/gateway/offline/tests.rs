@@ -677,7 +677,7 @@ fn offline_chain_admission_binds_the_effective_provider_snapshot() {
             "outbounds": [
                 { "tag": "via", "type": "chain", "hops": ["front", "land"] },
                 { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
-                { "tag": "pool", "type": "selector", "filters": ["name(via)"] }
+                { "tag": "pool", "type": "selector", "outbounds": ["via"] }
             ]
         }),
     );

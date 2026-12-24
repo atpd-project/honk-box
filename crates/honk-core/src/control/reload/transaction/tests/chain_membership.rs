@@ -118,7 +118,7 @@ async fn provider_refresh_keeps_legacy_membership_only_between_chain_free_snapsh
     let physical =
         |name, port| canonical_socks5(name, &format!("127.0.0.1:{port}"), port, Some(provider));
     for (nodes, explicit, source) in [
-        (vec![physical("old", 1080)], &["old"][..], &["old"][..]),
+        (vec![physical("old", 1080)], &[][..], &["old"][..]),
         (
             vec![
                 physical("front", 1081),
@@ -129,7 +129,7 @@ async fn provider_refresh_keeps_legacy_membership_only_between_chain_free_snapsh
             &["front", "land", "via"][..],
         ),
         (vec![physical("next", 1083)], &[][..], &["next"][..]),
-        (vec![physical("last", 1084)], &["last"][..], &["last"][..]),
+        (vec![physical("last", 1084)], &[][..], &["last"][..]),
     ] {
         cp.merge_subscription_nodes(provider, nodes, Vec::new())
             .await;

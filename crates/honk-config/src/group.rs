@@ -13,7 +13,7 @@ pub const MAX_GROUP_DEPTH: usize = 8;
 /// Resolve group member selectors (`outbounds`, `filter`, `exclude_filter`, `providers`)
 /// into concrete node UUIDs.
 pub fn resolve_group_filters(groups: &mut [Group], nodes: &[Node], subscriptions: &[Subscription]) {
-    resolve_group_members(groups, nodes, subscriptions, true);
+    resolve_group_members(groups, nodes, subscriptions);
 }
 
 /// Resolve selectors and source-derived wildcards while retaining explicit member lists.
@@ -22,15 +22,10 @@ pub fn resolve_programmatic_groups(
     nodes: &[Node],
     subscriptions: &[Subscription],
 ) {
-    resolve_group_members(groups, nodes, subscriptions, false);
+    resolve_group_members(groups, nodes, subscriptions);
 }
 
-fn resolve_group_members(
-    groups: &mut [Group],
-    nodes: &[Node],
-    subscriptions: &[Subscription],
-    append_unfiltered: bool,
-) {
+fn resolve_group_members(groups: &mut [Group], nodes: &[Node], subscriptions: &[Subscription]) {
     let mut subscription_tags: HashMap<uuid::Uuid, Vec<&str>> = HashMap::new();
     for subscription in subscriptions {
         subscription_tags
@@ -50,7 +45,7 @@ fn resolve_group_members(
             || group.use_all_providers;
 
         if !has_outbounds && !has_dynamic_filter {
-            if (append_unfiltered || group.own.implicit_all_nodes) && group.groups.is_empty() {
+            if group.own.implicit_all_nodes && group.groups.is_empty() {
                 for node in nodes.iter().filter(|node| !is_builtin(node)) {
                     if !group.nodes.contains(&node.id) {
                         group.nodes.push(node.id);
@@ -201,5 +196,55 @@ mod tests {
         resolve_group_filters(&mut groups, &[sub_hk.clone(), sub_us, inline_hk], &[sub]);
         group = groups.pop().unwrap();
         assert_eq!(group.nodes, vec![sub_hk.id]);
+    }
+
+    #[test]
+    fn empty_explicit_group_stays_empty_and_implicit_group_expands() {
+        let proxy_a = Node {
+            id: uuid::Uuid::new_v4(),
+            name: "proxy-a".into(),
+            outbound: OutboundConfig::Trojan(Default::default()),
+            ..Default::default()
+        };
+        let proxy_b = Node {
+            id: uuid::Uuid::new_v4(),
+            name: "proxy-b".into(),
+            outbound: OutboundConfig::Trojan(Default::default()),
+            ..Default::default()
+        };
+        let direct = Node {
+            id: uuid::Uuid::new_v4(),
+            name: "direct".into(),
+            outbound: OutboundConfig::Direct,
+            ..Default::default()
+        };
+        let nodes = [proxy_a.clone(), proxy_b.clone(), direct];
+
+        let explicit = Group {
+            name: "empty-explicit".into(),
+            ..Default::default()
+        };
+        let implicit = Group {
+            name: "implicit-all".into(),
+            own: OwnOptions {
+                implicit_all_nodes: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        for resolver in [resolve_group_filters, resolve_programmatic_groups] {
+            let mut groups = vec![explicit.clone(), implicit.clone()];
+            resolver(&mut groups, &nodes, &[]);
+            assert!(
+                groups[0].nodes.is_empty(),
+                "explicit empty group must not expand to all nodes"
+            );
+            assert_eq!(
+                groups[1].nodes,
+                vec![proxy_a.id, proxy_b.id],
+                "implicit_all_nodes group must expand to all non-builtin nodes"
+            );
+        }
     }
 }
