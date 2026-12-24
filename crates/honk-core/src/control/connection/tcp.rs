@@ -276,7 +276,7 @@ impl ControlPlaneHandle {
                         );
                         skip_sniff = true;
                     }
-                    let cache_key = (original_dst, ho.outbound);
+                    let cache_key = (client_addr.ip(), original_dst, ho.outbound);
                     let now = std::time::Instant::now();
                     if !skip_sniff && self.tcp_sniff_neg_cache.should_skip_sniff(&cache_key, now) {
                         debug!("Skip TCP sniffing by negative cache for {}", original_dst);
@@ -304,7 +304,7 @@ impl ControlPlaneHandle {
                     .await;
 
                 if !skip_sniff && let Some(ref ho) = handoff {
-                    let cache_key = (original_dst, ho.outbound);
+                    let cache_key = (client_addr.ip(), original_dst, ho.outbound);
                     let now = std::time::Instant::now();
                     if domain.is_some() {
                         self.tcp_sniff_neg_cache.clear_sniff_negative(&cache_key);

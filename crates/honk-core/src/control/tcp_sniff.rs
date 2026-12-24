@@ -2,8 +2,8 @@
 //!
 //! Caches flow signatures for which TCP sniffing has repeatedly failed
 //! (non-HTTP/TLS protocols, server-first protocols, etc.) so that
-//! future connections to the same destination can skip the costly
-//! sniffing prefetch and fall directly to normal relay.
+//! future connections from the same client to the same destination can skip
+//! the costly sniffing prefetch and fall directly to normal relay.
 //!
 //! ## Design
 //!
@@ -14,7 +14,7 @@
 //! Go ref: `tcp_sniff_policy.go` (311L)
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -28,11 +28,16 @@ const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(600);
 /// Janitor cleanup interval.
 const JANITOR_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Key for the negative sniff cache: (dst_ip, dst_port, outbound).
+/// Entries kept at most; further flows are simply sniffed.
+const MAX_ENTRIES: usize = 16384;
+
+/// Key for the negative sniff cache: (client_ip, dst, outbound).
 ///
+/// The client is included so one device cannot turn off sniffing, and with it
+/// the domain rules, for the others.
 /// The outbound index is included because different outbounds may
 /// have different routing (e.g., direct doesn't need sniffing).
-pub type SniffNegKey = (SocketAddr, u8);
+pub type SniffNegKey = (IpAddr, SocketAddr, u8);
 
 /// Entry in the negative sniff cache.
 #[derive(Debug, Clone)]
@@ -91,6 +96,9 @@ impl TcpSniffNegCache {
     pub fn note_sniff_failure(&self, key: SniffNegKey, now: Instant) {
         let mut cache = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
+        if cache.len() >= MAX_ENTRIES && !cache.contains_key(&key) {
+            return;
+        }
         let entry = cache.entry(key).or_insert(SniffNegEntry {
             failures: 0,
             expires_at: now,
@@ -163,10 +171,13 @@ pub fn spawn_sniff_neg_cache_janitor(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{IpAddr, Ipv4Addr};
+    use std::net::Ipv4Addr;
+
+    const CLIENT: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10));
 
     fn test_key() -> SniffNegKey {
         (
+            CLIENT,
             SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 443),
             2,
         )
@@ -234,10 +245,12 @@ mod tests {
         let cache = TcpSniffNegCache::new();
         let now = Instant::now();
         let key1 = (
+            CLIENT,
             SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443),
             1,
         );
         let key2 = (
+            CLIENT,
             SocketAddr::new(IpAddr::V4(Ipv4Addr::new(2, 2, 2, 2)), 443),
             1,
         );
@@ -247,6 +260,23 @@ mod tests {
         }
         assert!(cache.should_skip_sniff(&key1, now));
         assert!(!cache.should_skip_sniff(&key2, now));
+        let other_client = (IpAddr::from([192, 168, 1, 11]), key1.1, key1.2);
+        assert!(!cache.should_skip_sniff(&other_client, now));
+    }
+
+    #[test]
+    fn a_full_cache_takes_no_new_flows() {
+        let cache = TcpSniffNegCache::new();
+        let now = Instant::now();
+        let key = |index: u32| (CLIENT, SocketAddr::from((index.to_be_bytes(), 443)), 2);
+        for index in 0..=MAX_ENTRIES as u32 {
+            cache.note_sniff_failure(key(index), now);
+        }
+        assert_eq!(cache.len(), MAX_ENTRIES);
+        for _ in 1..SNIFF_FAILURE_THRESHOLD {
+            cache.note_sniff_failure(key(0), now);
+        }
+        assert!(cache.should_skip_sniff(&key(0), now));
     }
 
     #[test]
@@ -262,7 +292,7 @@ mod tests {
 
     #[test]
     fn test_prune_expired_shrinks_oversized_capacity_with_hysteresis() {
-        let key = |host, port| (SocketAddr::from(([198, 51, 100, host], port)), 2);
+        let key = |host, port| (CLIENT, SocketAddr::from(([198, 51, 100, host], port)), 2);
         let cap = |c: &TcpSniffNegCache| c.inner.lock().unwrap().capacity();
         let now = Instant::now();
         let past = now - NEGATIVE_CACHE_TTL - Duration::from_secs(1);
