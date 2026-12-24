@@ -59,6 +59,10 @@ impl Drop for TcpFlowGuard {
 #[derive(Debug)]
 pub struct StatsManager {
     trackers: [DashMap<String, OutboundTracker>; 3],
+    /// Bytes archived from inactive outbounds pruned on configuration reload
+    /// so `traffic_totals` remains monotonic without unbounded map growth.
+    archived_tx_bytes: AtomicU64,
+    archived_rx_bytes: AtomicU64,
     udp: UdpStats,
     tcp: TcpStats,
     #[cfg(feature = "native_api")]
@@ -72,6 +76,8 @@ impl StatsManager {
     pub fn new() -> Self {
         Self {
             trackers: std::array::from_fn(|_| DashMap::new()),
+            archived_tx_bytes: AtomicU64::new(0),
+            archived_rx_bytes: AtomicU64::new(0),
             udp: UdpStats::default(),
             tcp: TcpStats::default(),
             #[cfg(feature = "native_api")]
@@ -155,15 +161,58 @@ impl StatsManager {
 
     #[cfg(feature = "native_api")]
     pub fn traffic_totals(&self) -> Option<(u64, u64)> {
+        let init = (
+            self.archived_tx_bytes.load(Ordering::Relaxed),
+            self.archived_rx_bytes.load(Ordering::Relaxed),
+        );
         self.trackers
             .iter()
             .flat_map(|trackers| trackers.iter())
-            .try_fold((0u64, 0u64), |(tx, rx), tracker| {
+            .try_fold(init, |(tx, rx), tracker| {
                 Some((
                     tx.checked_add(tracker.tx_bytes.checked_sum()?)?,
                     rx.checked_add(tracker.rx_bytes.checked_sum()?)?,
                 ))
             })
+    }
+
+    /// Prune per-outbound trackers for nodes and groups no longer present in
+    /// the committed configuration, keeping any entry with active connections
+    /// and folding pruned byte counts into `archived_{tx,rx}_bytes`.
+    pub fn prune_inactive_outbounds(
+        &self,
+        live_nodes: &std::collections::HashSet<&str>,
+        live_groups: &std::collections::HashSet<&str>,
+    ) -> usize {
+        let mut pruned = 0usize;
+        self.trackers[OutboundKind::Node as usize].retain(|name, tracker| {
+            if live_nodes.contains(name.as_str())
+                || tracker.active_connections.load(Ordering::Relaxed) > 0
+            {
+                return true;
+            }
+            self.archived_tx_bytes
+                .fetch_add(tracker.tx_bytes.load_total(), Ordering::Relaxed);
+            self.archived_rx_bytes
+                .fetch_add(tracker.rx_bytes.load_total(), Ordering::Relaxed);
+            pruned += 1;
+            false
+        });
+        self.trackers[OutboundKind::Group as usize].retain(|name, tracker| {
+            if matches!(name.as_str(), "must_rules" | "control_plane_routing")
+                || live_groups.contains(name.as_str())
+                || tracker.active_connections.load(Ordering::Relaxed) > 0
+            {
+                return true;
+            }
+            self.archived_tx_bytes
+                .fetch_add(tracker.tx_bytes.load_total(), Ordering::Relaxed);
+            self.archived_rx_bytes
+                .fetch_add(tracker.rx_bytes.load_total(), Ordering::Relaxed);
+            pruned += 1;
+            false
+        });
+        pruned
     }
 
     #[cfg(feature = "native_api")]

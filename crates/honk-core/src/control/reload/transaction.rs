@@ -952,6 +952,12 @@ impl ControlPlane {
                     projection_snapshot,
                     routing_publication_needed.then_some(new_projection),
                 );
+                let live_nodes: std::collections::HashSet<&str> =
+                    config_guard.nodes().map(|n| n.name.as_str()).collect();
+                let live_groups: std::collections::HashSet<&str> =
+                    config_guard.groups().map(|g| g.name.as_str()).collect();
+                self.stats
+                    .prune_inactive_outbounds(&live_nodes, &live_groups);
                 Ok((old_registry, probe_wake))
             }
         };
