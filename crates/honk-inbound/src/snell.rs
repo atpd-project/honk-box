@@ -155,7 +155,7 @@ pub async fn spawn(
         });
 
         loop {
-            let (stream, peer) = match listener.accept().await {
+            let (stream, peer) = match crate::accept_with_backoff(&listener).await {
                 Ok(pair) => pair,
                 Err(err) => {
                     debug!(inbound = %name, error = %err, "snell accept error");
@@ -322,83 +322,84 @@ where
 
     loop {
         tokio::select! {
-            read_res = conn.read(&mut frame_buf) => {
-                let n = match read_res {
-                    Ok(0) => break,
-                    Ok(n) => n,
-                    Err(e) if is_zero_chunk(&e) => break,
-                    Err(e) => {
-                        for (_, s) in sessions.drain() {
-                            s.reply_task.abort();
-                        }
-                        return Err(e);
-                    }
-                };
-                let Some((target, payload)) = parse_udp_request_frame(&frame_buf[..n]) else {
-                    continue;
-                };
-                let transport = if let Some(s) = sessions.get(&target) {
-                    *s.last_active.lock() = Instant::now();
-                    Arc::clone(&s.transport)
-                } else {
-                    let Ok(t) = router.open_udp(&meta, &target).await else {
-                        continue;
-                    };
-                    let last_active = Arc::new(parking_lot::Mutex::new(Instant::now()));
-                    let t_recv = Arc::clone(&t);
-                    let tx = reply_tx.clone();
-                    let reply_active = Arc::clone(&last_active);
-                    let reply_task = tokio::spawn(async move {
-                        let mut rbuf = vec![0u8; 65535];
-                        while let Ok((rn, src)) = t_recv.recv_packet(&mut rbuf).await {
-                            *reply_active.lock() = Instant::now();
-                            if tx.send((src, rbuf[..rn].to_vec())).await.is_err() {
-                                break;
+                    read_res = conn.read(&mut frame_buf) => {
+                        let n = match read_res {
+                            Ok(0) => break,
+                            Ok(n) => n,
+                            Err(e) if is_zero_chunk(&e) => break,
+                            Err(e) => {
+                                for (_, s) in sessions.drain() {
+                                    s.reply_task.abort();
+                                }
+                                return Err(e);
                             }
-                        }
-                    });
-                    let now = Instant::now();
-                    sessions.retain(|_, s| {
-                        let alive =
-                            now.saturating_duration_since(*s.last_active.lock()) < UDP_SESSION_IDLE_TTL;
-                        if !alive {
-                            s.reply_task.abort();
-                        }
-                        alive
-                    });
-                    while sessions.len() >= MAX_CONN_UDP_SESSIONS {
-                        if let Some(oldest) = sessions
-                            .iter()
-                            .min_by_key(|(_, s)| *s.last_active.lock())
-                            .map(|(k, _)| k.clone())
-                            && let Some(evicted) = sessions.remove(&oldest)
-                        {
-                            evicted.reply_task.abort();
+                        };
+                        let Some((target, payload)) = parse_udp_request_frame(&frame_buf[..n]) else {
+                            continue;
+                        };
+                        let transport = if let Some(s) = sessions.get(&target)
+        && !s.reply_task.is_finished() {
+                            *s.last_active.lock() = Instant::now();
+                            Arc::clone(&s.transport)
                         } else {
+                            let Ok(t) = router.open_udp(&meta, &target).await else {
+                                continue;
+                            };
+                            let last_active = Arc::new(parking_lot::Mutex::new(Instant::now()));
+                            let t_recv = Arc::clone(&t);
+                            let tx = reply_tx.clone();
+                            let reply_active = Arc::clone(&last_active);
+                            let reply_task = tokio::spawn(async move {
+                                let mut rbuf = vec![0u8; 65535];
+                                while let Ok((rn, src)) = t_recv.recv_packet(&mut rbuf).await {
+                                    *reply_active.lock() = Instant::now();
+                                    if tx.send((src, rbuf[..rn].to_vec())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            });
+                            let now = Instant::now();
+                            sessions.retain(|_, s| {
+                                let alive =
+                                    now.saturating_duration_since(*s.last_active.lock()) < UDP_SESSION_IDLE_TTL;
+                                if !alive {
+                                    s.reply_task.abort();
+                                }
+                                alive
+                            });
+                            while sessions.len() >= MAX_CONN_UDP_SESSIONS {
+                                if let Some(oldest) = sessions
+                                    .iter()
+                                    .min_by_key(|(_, s)| *s.last_active.lock())
+                                    .map(|(k, _)| k.clone())
+                                    && let Some(evicted) = sessions.remove(&oldest)
+                                {
+                                    evicted.reply_task.abort();
+                                } else {
+                                    break;
+                                }
+                            }
+                            if let Some(prev) = sessions.insert(
+                                target,
+                                SnellUdpSession {
+                                    transport: Arc::clone(&t),
+                                    last_active,
+                                    reply_task,
+                                },
+                            ) {
+                                prev.reply_task.abort();
+                            }
+                            t
+                        };
+                        let _ = transport.send_packet(payload).await;
+                    }
+                    Some((src, payload)) = reply_rx.recv() => {
+                        let encoded = encode_udp_response_frame(src, &payload);
+                        if encoded.len() <= max_frame && conn.write_packet_frame(&encoded).await.is_err() {
                             break;
                         }
                     }
-                    if let Some(prev) = sessions.insert(
-                        target,
-                        SnellUdpSession {
-                            transport: Arc::clone(&t),
-                            last_active,
-                            reply_task,
-                        },
-                    ) {
-                        prev.reply_task.abort();
-                    }
-                    t
-                };
-                let _ = transport.send_packet(payload).await;
-            }
-            Some((src, payload)) = reply_rx.recv() => {
-                let encoded = encode_udp_response_frame(src, &payload);
-                if encoded.len() <= max_frame && conn.write_packet_frame(&encoded).await.is_err() {
-                    break;
                 }
-            }
-        }
     }
 
     for (_, s) in sessions.drain() {
@@ -601,10 +602,13 @@ async fn run_quic_proxy_udp(
         if is_quic_looking(pkt[0]) {
             let transport = {
                 let mut guard = sessions.lock().await;
-                guard.get_mut(&peer).map(|s| {
-                    s.last_used = now;
-                    Arc::clone(&s.transport)
-                })
+                guard
+                    .get_mut(&peer)
+                    .filter(|s| !s.reply_task.is_finished())
+                    .map(|s| {
+                        s.last_used = now;
+                        Arc::clone(&s.transport)
+                    })
             };
             if let Some(t) = transport {
                 let _ = t.send_packet(pkt).await;
@@ -649,6 +653,7 @@ async fn run_quic_proxy_udp(
                 let mut guard = sessions.lock().await;
                 if let Some(s) = guard.get_mut(&peer)
                     && s.target == target
+                    && !s.reply_task.is_finished()
                 {
                     s.last_used = now;
                     Some(Arc::clone(&s.transport))

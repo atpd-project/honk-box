@@ -43,6 +43,7 @@ mod trusttunnel_h3;
 #[cfg(feature = "server_inbounds")]
 mod tuic;
 pub mod tun;
+mod udp_sessions;
 #[cfg(feature = "server_inbounds")]
 mod vless;
 #[cfg(feature = "server_inbounds")]

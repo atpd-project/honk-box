@@ -175,7 +175,7 @@ pub async fn spawn(
     let tcp_router = Arc::clone(&router);
     tasks.push(tokio::spawn(async move {
         loop {
-            let Ok((stream, src_addr)) = tcp_listener.accept().await else {
+            let Ok((stream, src_addr)) = crate::accept_with_backoff(&tcp_listener).await else {
                 continue;
             };
             let _ = stream.set_nodelay(true);
@@ -794,10 +794,12 @@ async fn run_udp(
 
         let transport = {
             let map = sessions.lock();
-            map.get(&key).map(|entry| {
-                *entry.last_active.lock() = Instant::now();
-                Arc::clone(&entry.transport)
-            })
+            map.get(&key)
+                .filter(|entry| !entry.reply_task.is_finished())
+                .map(|entry| {
+                    *entry.last_active.lock() = Instant::now();
+                    Arc::clone(&entry.transport)
+                })
         };
 
         let transport = match transport {

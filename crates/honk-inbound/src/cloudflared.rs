@@ -42,25 +42,16 @@ pub async fn spawn(
 
     Ok(tokio::spawn(async move {
         loop {
-            let Ok((stream, src_addr)) = listener.accept().await else {
+            let Ok((stream, src_addr)) = crate::accept_with_backoff(&listener).await else {
                 continue;
             };
             let _ = stream.set_nodelay(true);
             let name = name.clone();
-            let tunnel_id = token.tunnel_id.clone();
             let host = target_host.clone();
             let router = Arc::clone(&router);
             tokio::spawn(async move {
-                if let Err(err) = handle_stream(
-                    stream,
-                    src_addr,
-                    &name,
-                    &tunnel_id,
-                    &host,
-                    target_port,
-                    router,
-                )
-                .await
+                if let Err(err) =
+                    handle_stream(stream, src_addr, &name, &host, target_port, router).await
                 {
                     debug!(inbound = %name, %src_addr, error = %err, "cloudflared inbound error");
                 }
@@ -73,7 +64,6 @@ async fn handle_stream(
     mut stream: TcpStream,
     src_addr: SocketAddr,
     name: &str,
-    tunnel_id: &str,
     target_host: &str,
     target_port: u16,
     router: Arc<dyn InboundRouter>,
@@ -87,7 +77,8 @@ async fn handle_stream(
         inbound_name: name.to_owned(),
         inbound_type: "cloudflared",
         protocol: "cloudflared",
-        auth_user: Some(tunnel_id.to_owned()),
+        // Nothing here proves the peer is the tunnel, so no rule may treat it as one.
+        auth_user: None,
         src_addr,
     };
     let mut upstream = router.open_tcp(&meta, &target).await?;

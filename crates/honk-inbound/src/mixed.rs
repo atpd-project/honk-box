@@ -72,7 +72,7 @@ pub async fn spawn_with_mode(
 
     Ok(tokio::spawn(async move {
         loop {
-            let Ok((stream, src_addr)) = listener.accept().await else {
+            let Ok((stream, src_addr)) = crate::accept_with_backoff(&listener).await else {
                 continue;
             };
             let _ = stream.set_nodelay(true);

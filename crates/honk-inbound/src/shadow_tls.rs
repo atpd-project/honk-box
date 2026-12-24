@@ -652,7 +652,7 @@ pub async fn spawn(
 
     Ok(tokio::spawn(async move {
         loop {
-            let (stream, peer) = match listener.accept().await {
+            let (stream, peer) = match crate::accept_with_backoff(&listener).await {
                 Ok(pair) => pair,
                 Err(err) => {
                     debug!(inbound = %name, error = %err, "shadowtls accept error");

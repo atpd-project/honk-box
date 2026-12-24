@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 use honk_outbound::proxy::{H2MUX_BACKEND, PaddingStream, SMUX_BACKEND, YAMUX_BACKEND};
@@ -17,6 +18,7 @@ use tokio_util::sync::PollSender;
 
 use crate::socks_addr::{decode_socks_addr_slice, encode_socket_addr, read_socks_addr};
 use crate::transport::H2BodyStream;
+use crate::udp_sessions::{UdpSession, UdpSessions};
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
 pub(crate) const MUX_MAGIC_ADDRESS: &str = "sp.mux.sing-box.arpa";
@@ -25,6 +27,10 @@ const BRUTAL_EXCHANGE_DOMAIN: &str = "_BrutalBwExchange";
 
 const FLAG_UDP: u16 = 1;
 const FLAG_ADDR: u16 = 2;
+
+/// Per PacketAddr stream.
+const MAX_UDP_SESSIONS: usize = 256;
+const UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
 const SMUX_VERSION: u8 = 1;
 const SMUX_CMD_SYN: u8 = 0;
@@ -593,9 +599,7 @@ where
             }
         });
 
-        let mut sessions: HashMap<TargetAddr, Arc<dyn honk_adapter::PacketTransport>> =
-            HashMap::new();
-        let mut reply_tasks = Vec::new();
+        let mut sessions = UdpSessions::new(MAX_UDP_SESSIONS, UDP_IDLE_TIMEOUT);
         let mut pkt_buf = vec![0u8; u16::MAX as usize];
         while let Ok(dst) = read_socks_addr(&mut rd).await {
             let Ok(len) = rd.read_u16().await else {
@@ -605,33 +609,40 @@ where
             if rd.read_exact(&mut pkt_buf[..len]).await.is_err() {
                 break;
             }
-            let transport = if let Some(t) = sessions.get(&dst) {
-                Arc::clone(t)
+            let transport = if let Some(t) = sessions.live(&dst) {
+                t
             } else {
                 let Ok(t) = router.open_udp(&meta, &dst).await else {
                     continue;
                 };
                 let t_recv = Arc::clone(&t);
                 let tx = reply_tx.clone();
-                reply_tasks.push(tokio::spawn(async move {
+                let last_active = Arc::new(Mutex::new(Instant::now()));
+                let reply_active = Arc::clone(&last_active);
+                let reply_task = tokio::spawn(async move {
                     let mut buf = vec![0u8; 65535];
                     while let Ok((n, src)) = t_recv.recv_packet(&mut buf).await {
+                        *reply_active.lock() = Instant::now();
                         if tx.send((src, buf[..n].to_vec())).await.is_err() {
                             break;
                         }
                     }
-                }));
-                sessions.insert(dst, Arc::clone(&t));
+                });
+                sessions.insert(
+                    dst.clone(),
+                    UdpSession {
+                        transport: Arc::clone(&t),
+                        last_active,
+                        reply_task,
+                    },
+                );
                 t
             };
             if transport.send_packet(&pkt_buf[..len]).await.is_err() {
-                break;
+                sessions.remove(&dst);
             }
         }
         writer_task.abort();
-        for t in reply_tasks {
-            t.abort();
-        }
         Ok(())
     }
 }

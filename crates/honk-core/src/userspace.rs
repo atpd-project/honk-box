@@ -944,7 +944,7 @@ impl InboundRouter for UserspaceRouter {
         let pname = self.process_name(meta.src_addr, true).await?;
         // A reload may have finished during the awaits above.
         let state = self.state();
-        let (decision, ..) = self.decide_with_meta(
+        let (decision, rule, groups) = self.decide_with_meta(
             domain_opt,
             Some(resolved.ip()),
             resolved.port(),
@@ -959,7 +959,15 @@ impl InboundRouter for UserspaceRouter {
                 let sock = UdpSocket::bind(bind_addr).await?;
                 honk_transport::util::mark_direct_udp(&sock)?;
                 sock.connect(resolved).await?;
-                return Ok(Arc::new(UdpSocketTransport::new(Arc::new(sock), resolved)));
+                return Ok(self.tracker.track_packets(
+                    Arc::new(UdpSocketTransport::new(Arc::new(sock), resolved)),
+                    meta.src_addr,
+                    effective_target,
+                    "direct".to_owned(),
+                    rule,
+                    pname,
+                    groups,
+                ));
             }
             RouteDecision::Block => {
                 return Err(io::Error::new(
@@ -968,13 +976,22 @@ impl InboundRouter for UserspaceRouter {
                 ));
             }
             RouteDecision::Endpoint(ep) => {
-                return ep.dial_udp(resolved).await.map_err(io::Error::other);
+                let transport = ep.dial_udp(resolved).await.map_err(io::Error::other)?;
+                return Ok(self.tracker.track_packets(
+                    transport,
+                    meta.src_addr,
+                    effective_target,
+                    ep.tag().to_owned(),
+                    rule,
+                    pname,
+                    groups,
+                ));
             }
             RouteDecision::Node(n) => *n,
         };
         let generation = Arc::clone(&state.runtimes);
         let timeout = state.connect_timeout;
-        match target.dial_ref() {
+        let transport = match target.dial_ref() {
             DialRef::Node(id) => {
                 self.registry
                     .dial_udp_transport_runtime(generation, id, resolved, domain_opt, timeout)
@@ -986,7 +1003,16 @@ impl InboundRouter for UserspaceRouter {
                     .await
             }
         }
-        .map_err(io::Error::other)
+        .map_err(io::Error::other)?;
+        Ok(self.tracker.track_packets(
+            transport,
+            meta.src_addr,
+            effective_target,
+            target.node.name,
+            rule,
+            pname,
+            groups,
+        ))
     }
 }
 
@@ -1472,12 +1498,17 @@ mod tests {
                 src_addr: local_src(),
             };
             let mut stream = router.open_tcp(&meta, &target).await.unwrap();
+            let session = router.open_udp(&meta, &target).await.unwrap();
             router
                 .groups()
                 .set_selector_choice("inner", "block", SelectorNetworks::Both)
                 .unwrap();
             let read = tokio::time::timeout(Duration::from_millis(100), stream.read_u8()).await;
             assert_eq!(read.is_ok(), interrupt);
+            let receive =
+                tokio::time::timeout(Duration::from_millis(100), session.recv_packet(&mut [0; 8]))
+                    .await;
+            assert_eq!(receive.is_ok(), interrupt);
         }
     }
 

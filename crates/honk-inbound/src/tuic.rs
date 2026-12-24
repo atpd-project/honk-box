@@ -543,10 +543,15 @@ async fn forward_udp_packet(
     user: &str,
     router: &Arc<dyn InboundRouter>,
 ) {
-    let existing = sessions.lock().await.get(&assoc_id).map(|e| {
-        *e.last_active.lock() = Instant::now();
-        Arc::clone(&e.transport)
-    });
+    let existing = sessions
+        .lock()
+        .await
+        .get(&assoc_id)
+        .filter(|e| !e.recv_task.is_finished())
+        .map(|e| {
+            *e.last_active.lock() = Instant::now();
+            Arc::clone(&e.transport)
+        });
     let transport = match existing {
         Some(t) => t,
         None => {
