@@ -208,13 +208,13 @@ impl TlsConnector {
                 // NB: SSL_get0_ech_retry_configs asserts unless the failure
                 // reason really is ECH_REJECTED — gate on the error text.
                 let rejected = e.to_string().contains("ECH_REJECTED");
-                if rejected
-                    && let Some(ssl) = e.ssl()
-                    && ssl.get_ech_retry_configs().is_some()
-                {
+                if rejected {
+                    let retry = e.ssl().and_then(|ssl| ssl.get_ech_retry_configs());
+                    ech::handle_ech_rejection(domain, retry);
                     tracing::debug!(
                         sni = domain,
-                        "ECH rejected; server offered retry ECH configs (not persisted)"
+                        has_retry_configs = retry.is_some(),
+                        "ECH rejected; updated discovery cache"
                     );
                 }
                 if let Some(cause) = e.as_io_error().and_then(retain_error) {
@@ -288,11 +288,13 @@ impl TlsConnector {
                     }
                 };
                 if let boring::ssl::HandshakeError::Failure(s) = &e {
-                    if err_msg.contains("ECH_REJECTED") && s.ssl().get_ech_retry_configs().is_some()
-                    {
+                    if err_msg.contains("ECH_REJECTED") {
+                        let retry = s.ssl().get_ech_retry_configs();
+                        ech::handle_ech_rejection(domain, retry);
                         tracing::debug!(
                             sni = domain,
-                            "ECH rejected; server offered retry ECH configs (not persisted)"
+                            has_retry_configs = retry.is_some(),
+                            "ECH rejected; updated discovery cache"
                         );
                     }
                     if let Some(cause) = s.error().io_error().and_then(retain_error) {

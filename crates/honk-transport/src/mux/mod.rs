@@ -20,7 +20,7 @@ use honk_config::node::{MultiplexOptions, MultiplexProtocol};
 use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::mpsc;
-use tokio::time::Instant;
+use tokio::time::{Duration, Instant};
 
 use self::frame::{FrameMuxCore, FrameProto, FrameRecvCredit, FrameSendHalf};
 use self::padding::{H2MUX_BACKEND, PaddingStream, SMUX_BACKEND, YAMUX_BACKEND, mux_preface};
@@ -264,7 +264,8 @@ pub async fn connect(
             builder
                 .initial_window_size(H2_STREAM_RECV_WINDOW)
                 .initial_connection_window_size(H2_CONNECTION_RECV_WINDOW);
-            let (sender, connection) = builder.handshake(padded).await?;
+            let (sender, mut connection) = builder.handshake(padded).await?;
+            let mut ping_pong = connection.ping_pong();
             let session = Arc::new(StreamMuxSession {
                 state: AtomicU8::new(SessionState::Active as u8),
                 created_at: Instant::now(),
@@ -278,7 +279,35 @@ pub async fn connect(
             });
             let weak = Arc::downgrade(&session);
             let driver = crate::tasks::spawn_owned(async move {
-                let _ = connection.await;
+                let keepalive = Duration::from_secs(30);
+                let mut ticker = Box::pin(tokio::time::interval_at(
+                    tokio::time::Instant::now() + keepalive,
+                    keepalive,
+                ));
+                let mut ping_inflight = false;
+                let _ = std::future::poll_fn(|cx| {
+                    let conn_poll = Pin::new(&mut connection).poll(cx);
+                    if let Some(pp) = ping_pong.as_mut() {
+                        if ping_inflight {
+                            match pp.poll_pong(cx) {
+                                Poll::Ready(Ok(_)) => ping_inflight = false,
+                                Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                                Poll::Pending => {}
+                            }
+                        }
+                        if ticker.as_mut().poll_tick(cx).is_ready() {
+                            if ping_inflight {
+                                return Poll::Ready(Ok(()));
+                            }
+                            if let Err(err) = pp.send_ping(h2::Ping::opaque()) {
+                                return Poll::Ready(Err(err));
+                            }
+                            ping_inflight = true;
+                        }
+                    }
+                    conn_poll
+                })
+                .await;
                 if let Some(session) = weak.upgrade() {
                     session.driver_finished();
                 }

@@ -11,6 +11,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc};
 
 const MAX_DATA_CHUNK: usize = 32 * 1024;
+const MUX_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 const YAMUX_INITIAL_WINDOW: u32 = 256 * 1024;
 const YAMUX_WINDOW_REFRESH: u32 = YAMUX_INITIAL_WINDOW / 2;
 
@@ -42,6 +43,7 @@ enum OutboundCmd {
     Data { sid: u32, data: Bytes },
     WindowUpdate { sid: u32, delta: u32 },
     PingAck { opaque: u32 },
+    Keepalive { opaque: u32 },
     Close { sid: u32, reset: bool },
 }
 
@@ -207,7 +209,17 @@ impl FrameMuxCore {
         mut wr: tokio::io::WriteHalf<Box<dyn AsyncReadWrite>>,
         mut rx: mpsc::UnboundedReceiver<OutboundCmd>,
     ) {
-        while let Some(cmd) = rx.recv().await {
+        let mut keepalive_seq: u32 = 1;
+        loop {
+            let cmd = match tokio::time::timeout(MUX_KEEPALIVE_INTERVAL, rx.recv()).await {
+                Ok(Some(cmd)) => cmd,
+                Ok(None) => break,
+                Err(_) => {
+                    let opaque = keepalive_seq;
+                    keepalive_seq = keepalive_seq.wrapping_add(1);
+                    OutboundCmd::Keepalive { opaque }
+                }
+            };
             let mut batch = BytesMut::with_capacity(256);
             self.encode_cmd(&mut batch, cmd);
             while batch.len() < MAX_DATA_CHUNK
@@ -238,6 +250,9 @@ impl FrameMuxCore {
             (FrameProto::Smux, OutboundCmd::Close { sid, .. }) => {
                 push_smux_header(out, SMUX_CMD_FIN, 0, sid);
             }
+            (FrameProto::Smux, OutboundCmd::Keepalive { .. }) => {
+                push_smux_header(out, SMUX_CMD_NOP, 0, 0);
+            }
             (FrameProto::Smux, OutboundCmd::WindowUpdate { .. } | OutboundCmd::PingAck { .. }) => {}
             (FrameProto::Yamux, OutboundCmd::OpenStream { sid }) => {
                 push_yamux_header(out, YAMUX_TYPE_WINDOW_UPDATE, YAMUX_FLAG_SYN, sid, 0);
@@ -251,6 +266,9 @@ impl FrameMuxCore {
             }
             (FrameProto::Yamux, OutboundCmd::PingAck { opaque }) => {
                 push_yamux_header(out, YAMUX_TYPE_PING, YAMUX_FLAG_ACK, 0, opaque);
+            }
+            (FrameProto::Yamux, OutboundCmd::Keepalive { opaque }) => {
+                push_yamux_header(out, YAMUX_TYPE_PING, YAMUX_FLAG_SYN, 0, opaque);
             }
             (FrameProto::Yamux, OutboundCmd::Close { sid, reset }) => {
                 let flag = if reset {
