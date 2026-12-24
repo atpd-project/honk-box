@@ -4,6 +4,7 @@
 //! when the feature degrades and clears it once the full feature is in effect
 //! again. The native API reports the entries on `GET /runtime`.
 
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use parking_lot::Mutex;
@@ -65,7 +66,7 @@ pub struct Degradation {
     pub since: SystemTime,
 }
 
-type Notify = Box<dyn Fn() + Send + Sync>;
+type Notify = Arc<dyn Fn() + Send + Sync>;
 
 /// One entry per component, so the list is bounded by `Component::COUNT`.
 #[derive(Default)]
@@ -133,14 +134,15 @@ impl Degradations {
         self.entries.lock().iter().flatten().cloned().collect()
     }
 
-    /// Runs `notify` after every change; it must not call back into the registry.
+    /// Runs `notify` after every change, outside the registry's locks.
     #[cfg_attr(not(feature = "native_api"), allow(dead_code))]
     pub fn set_notify(&self, notify: Notify) {
         *self.notify.lock() = Some(notify);
     }
 
     fn changed(&self) {
-        if let Some(notify) = self.notify.lock().as_ref() {
+        let notify = self.notify.lock().clone();
+        if let Some(notify) = notify {
             notify();
         }
     }
@@ -149,7 +151,6 @@ impl Degradations {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const LOST: Issue = Issue {
@@ -163,7 +164,7 @@ mod tests {
         let registry = Degradations::default();
         let notified = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&notified);
-        registry.set_notify(Box::new(move || {
+        registry.set_notify(Arc::new(move || {
             counter.fetch_add(1, Ordering::Relaxed);
         }));
         registry.set(Component::Persistence, LOST);
@@ -181,6 +182,26 @@ mod tests {
         registry.clear(Component::Persistence);
         registry.clear(Component::Persistence);
         assert_eq!(notified.load(Ordering::Relaxed), 3);
+        assert!(registry.snapshot().is_empty());
+    }
+
+    #[test]
+    fn a_notification_may_change_the_registry() {
+        let registry = Arc::new(Degradations::default());
+        let reentrant = Arc::downgrade(&registry);
+        registry.set_notify(Arc::new(move || {
+            reentrant.upgrade().unwrap().clear(Component::StateCache);
+        }));
+        let changed = Arc::clone(&registry);
+        let (done, finished) = std::sync::mpsc::channel();
+        // On its own thread, so a deadlock fails the test instead of hanging it.
+        std::thread::spawn(move || {
+            changed.set(Component::StateCache, LOST);
+            let _ = done.send(());
+        });
+        finished
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("notification deadlocked on the registry");
         assert!(registry.snapshot().is_empty());
     }
 }
