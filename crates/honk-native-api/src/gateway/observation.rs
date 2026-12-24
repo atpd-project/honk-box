@@ -82,7 +82,7 @@ impl NativeObservation {
             level.as_str(),
         ));
         let hub = Arc::downgrade(&events);
-        degradations.set_notify(Box::new(move || {
+        degradations.set_notify(Arc::new(move || {
             if let Some(hub) = hub.upgrade() {
                 hub.publish("runtime.updated", json!({}), None);
             }
