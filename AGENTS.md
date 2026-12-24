@@ -55,7 +55,7 @@ Maintaining this guide: a rule that binds every change goes in this file; a subs
     ├── honk-core             # Gateway/userspace engine library (control plane, orchestration); no standalone binary
     ├── honk-config           # Config schema + canonical/sing-box JSON loaders + share links
     ├── honk-router           # Routing rule compilation and matching
-    ├── honk-dns              # DNS engine, transports, fake-IP, caching
+    ├── honk-dns              # DNS engine, transports, caching
     ├── honk-transport        # Shared dialer, TLS/REALITY, stream transports, QUIC primitives, address framing
     ├── protocol/             # 16 independent single-protocol crates (`honk-proto-{anytls,direct,http,hysteria2,masque,naive,shadowsocks,shadowtls,snell,socks,tailscale,trojan,tuic,vless,vmess,wireguard}`)
     ├── honk-outbound         # Thin proxy registry/runtime adapters, session pools, QUIC clients, mux/UoT carriers

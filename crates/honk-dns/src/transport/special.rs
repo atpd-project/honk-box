@@ -9,6 +9,7 @@ use tokio::net::UdpSocket;
 
 const QTYPE_A: u16 = 1;
 const QTYPE_AAAA: u16 = 28;
+const MDNS_PORT: u16 = 5353;
 const QCLASS_IN: u16 = 1;
 const MDNS_QU_BIT: u16 = 0x8000;
 const DEFAULT_LOCAL_TTL: u32 = 60;
@@ -271,19 +272,15 @@ fn prepare_mdns_query(raw_query: &[u8]) -> anyhow::Result<(u16, Vec<u8>)> {
     Ok((q.txid, wire))
 }
 
-/// Send an RFC 6762 mDNS query to `224.0.0.251:5353` requesting a unicast reply.
-/// Returns whether `packet` is a DNS response (QR=1) whose question section
-/// matches `expected_qname` (case-insensitive) or has at least one answer.
-fn mdns_response_matches(packet: &[u8], expected_qname: &str) -> bool {
-    if packet.len() < 12 || (packet[2] & 0x80) == 0 {
-        return false;
-    }
-    let qdcount = u16::from_be_bytes([packet[4], packet[5]]);
-    if qdcount > 0 {
-        return parse_question(packet).is_ok_and(|q| q.qname.eq_ignore_ascii_case(expected_qname));
-    }
-    let ancount = u16::from_be_bytes([packet[6], packet[7]]);
-    ancount > 0
+/// Whether `packet`, received from `source_port`, answers our question. RFC 6762
+/// has responders send from port 5353 and repeat the question to a sender on
+/// another port.
+fn mdns_response_matches(packet: &[u8], source_port: u16, expected: &ParsedQuestion) -> bool {
+    source_port == MDNS_PORT
+        && packet.get(2).is_some_and(|flags| flags & 0x80 != 0)
+        && parse_question(packet).is_ok_and(|question| {
+            question.qtype == expected.qtype && question.qname.eq_ignore_ascii_case(&expected.qname)
+        })
 }
 
 /// Send an RFC 6762 mDNS query to both IPv4 (`224.0.0.251:5353`) and IPv6
@@ -292,10 +289,10 @@ fn mdns_response_matches(packet: &[u8], expected_qname: &str) -> bool {
 pub(crate) async fn query_mdns(raw_query: &[u8], timeout: Duration) -> anyhow::Result<Vec<u8>> {
     let question = parse_question(raw_query)?;
     let (orig_txid, wire) = prepare_mdns_query(raw_query)?;
-    let target_v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 251)), 5353);
+    let target_v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 251)), MDNS_PORT);
     let target_v6 = SocketAddr::new(
         IpAddr::V6(std::net::Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x00fb)),
-        5353,
+        MDNS_PORT,
     );
 
     let sock_v4 = match UdpSocket::bind("0.0.0.0:0").await {
@@ -318,31 +315,31 @@ pub(crate) async fn query_mdns(raw_query: &[u8], timeout: Duration) -> anyhow::R
         if remaining.is_zero() {
             anyhow::bail!("mDNS query timed out");
         }
-        let (n, is_v6) = match (&sock_v4, &sock_v6) {
+        let (n, from, is_v6) = match (&sock_v4, &sock_v6) {
             (Some(s4), Some(s6)) => tokio::time::timeout(remaining, async {
                 tokio::select! {
-                    r = s4.recv_from(&mut buf4) => r.map(|(n, _)| (n, false)),
-                    r = s6.recv_from(&mut buf6) => r.map(|(n, _)| (n, true)),
+                    r = s4.recv_from(&mut buf4) => r.map(|(n, from)| (n, from, false)),
+                    r = s6.recv_from(&mut buf6) => r.map(|(n, from)| (n, from, true)),
                 }
             })
             .await
             .map_err(|_| anyhow::anyhow!("mDNS query timed out"))??,
             (Some(s4), None) => {
-                let (n, _) = tokio::time::timeout(remaining, s4.recv_from(&mut buf4))
+                let (n, from) = tokio::time::timeout(remaining, s4.recv_from(&mut buf4))
                     .await
                     .map_err(|_| anyhow::anyhow!("mDNS query timed out"))??;
-                (n, false)
+                (n, from, false)
             }
             (None, Some(s6)) => {
-                let (n, _) = tokio::time::timeout(remaining, s6.recv_from(&mut buf6))
+                let (n, from) = tokio::time::timeout(remaining, s6.recv_from(&mut buf6))
                     .await
                     .map_err(|_| anyhow::anyhow!("mDNS query timed out"))??;
-                (n, true)
+                (n, from, true)
             }
             (None, None) => unreachable!(),
         };
         let received = if is_v6 { &buf6[..n] } else { &buf4[..n] };
-        if !mdns_response_matches(received, &question.qname) {
+        if !mdns_response_matches(received, from.port(), &question) {
             continue;
         }
         let mut resp = received.to_vec();
@@ -401,9 +398,28 @@ mod tests {
         assert_eq!(qclass, QCLASS_IN | MDNS_QU_BIT);
 
         // Unrelated or non-response mDNS packets must be ignored.
-        assert!(!mdns_response_matches(&q_bytes, "printer.local"));
-        assert!(mdns_response_matches(&resp, "PRINTER.local"));
-        assert!(!mdns_response_matches(&resp, "other.local"));
+        assert!(!mdns_response_matches(&q_bytes, MDNS_PORT, &q));
+        assert!(mdns_response_matches(&resp, MDNS_PORT, &q));
+        assert!(!mdns_response_matches(&resp, 40000, &q));
+        let other = |name, qtype| parse_question(&build_query(1, name, qtype)).unwrap();
+        assert!(mdns_response_matches(
+            &resp,
+            MDNS_PORT,
+            &other("PRINTER.local", QTYPE_A)
+        ));
+        assert!(!mdns_response_matches(
+            &resp,
+            MDNS_PORT,
+            &other("other.local", QTYPE_A)
+        ));
+        assert!(!mdns_response_matches(
+            &resp,
+            MDNS_PORT,
+            &other("printer.local", QTYPE_AAAA)
+        ));
+        let mut unasked = resp;
+        unasked[5] = 0;
+        assert!(!mdns_response_matches(&unasked, MDNS_PORT, &q));
     }
 
     #[test]
