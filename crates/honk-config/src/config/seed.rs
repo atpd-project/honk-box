@@ -744,6 +744,7 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
                     && group.filter.is_none()
                     && group.exclude_filter.is_none()
                     && group.providers.is_empty()
+                    && !group.use_all_providers
                     && group.final_outbound.is_none()
                     && group.exit.is_none()
                 {

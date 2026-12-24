@@ -44,8 +44,10 @@ fn resolve_group_members(
 
     for group in groups.iter_mut() {
         let has_outbounds = !group.outbounds.is_empty();
-        let has_dynamic_filter =
-            group.filter.is_some() || group.exclude_filter.is_some() || !group.providers.is_empty();
+        let has_dynamic_filter = group.filter.is_some()
+            || group.exclude_filter.is_some()
+            || !group.providers.is_empty()
+            || group.use_all_providers;
 
         if !has_outbounds && !has_dynamic_filter {
             if (append_unfiltered || group.own.implicit_all_nodes) && group.groups.is_empty() {
@@ -105,7 +107,7 @@ fn resolve_group_members(
             }
         }
 
-        // Dynamic filters (`providers`, `filter`, `exclude_filter`) over non-builtin nodes.
+        // Dynamic filters (`providers`, `use_all_providers`, `filter`, `exclude_filter`) over non-builtin nodes.
         if has_dynamic_filter {
             for node in nodes.iter().filter(|node| !is_builtin(node)) {
                 if !group.providers.is_empty() {
@@ -119,6 +121,8 @@ fn resolve_group_members(
                     if !in_provider {
                         continue;
                     }
+                } else if group.use_all_providers && node.subscription_id.is_none() {
+                    continue;
                 }
                 if let Some(re) = &include_re
                     && !re.is_match(&node.name)
@@ -149,4 +153,53 @@ fn is_builtin(node: &Node) -> bool {
             | crate::node::OutboundConfig::Block
             | crate::node::OutboundConfig::Tailscale
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::node::OutboundConfig;
+
+    #[test]
+    fn use_all_providers_selects_subscription_nodes_with_include_exclude() {
+        let sub_id = uuid::Uuid::new_v4();
+        let sub_hk = Node {
+            id: uuid::Uuid::new_v4(),
+            name: "hk-01".into(),
+            outbound: OutboundConfig::Trojan(Default::default()),
+            subscription_id: Some(sub_id),
+            ..Default::default()
+        };
+        let sub_us = Node {
+            id: uuid::Uuid::new_v4(),
+            name: "us-01".into(),
+            outbound: OutboundConfig::Trojan(Default::default()),
+            subscription_id: Some(sub_id),
+            ..Default::default()
+        };
+        let inline_hk = Node {
+            id: uuid::Uuid::new_v4(),
+            name: "hk-inline".into(),
+            outbound: OutboundConfig::Trojan(Default::default()),
+            subscription_id: None,
+            ..Default::default()
+        };
+        let mut group: Group = serde_json::from_value(serde_json::json!({
+            "type": "selector",
+            "tag": "auto",
+            "use_all_providers": true,
+            "include": "^hk-",
+            "exclude": "inline"
+        }))
+        .unwrap();
+        let sub = Subscription {
+            id: sub_id,
+            name: "airport".into(),
+            ..Default::default()
+        };
+        let mut groups = vec![group.clone()];
+        resolve_group_filters(&mut groups, &[sub_hk.clone(), sub_us, inline_hk], &[sub]);
+        group = groups.pop().unwrap();
+        assert_eq!(group.nodes, vec![sub_hk.id]);
+    }
 }
