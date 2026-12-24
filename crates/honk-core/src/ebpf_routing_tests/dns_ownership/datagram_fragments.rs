@@ -287,3 +287,48 @@ fn monotonic_ns() -> u64 {
     );
     time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
 }
+
+#[test]
+#[ignore = "requires root, Linux 6.12+, and HONK_ROUTING_TEST_OBJECT; disposable VM only"]
+fn packet_counters_lose_nothing_when_cpus_count_together() {
+    use honk_ebpf_common::conn::BpfStatsKey;
+
+    const RUNS_PER_THREAD: u32 = 50_000;
+    isolated(|| {
+        let threads = std::thread::available_parallelism().unwrap().get().min(4);
+        assert!(threads > 1, "the counter race needs more than one CPU");
+        let side = "lan_ingress_l2";
+        let (src, _, dst) = families()[0];
+        let (backend, _listeners) = fixture("block", side);
+        assert_eq!(
+            verdict(&backend, side, &fragment(src, dst, 443, 0x6000, true)),
+            TC_ACT_SHOT
+        );
+        let hits = || {
+            backend
+                .get_bpf_stats(BpfStatsKey::FragmentVerdictHits as u32)
+                .unwrap()
+                .unwrap()
+        };
+        let before = hits();
+        let later = fragment(src, dst, 443, 0x6000, false);
+        let object = backend.bpf().unwrap();
+        let program: &SchedClassifier = object.program(side).unwrap().try_into().unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    let result = program
+                        .test_run(TestRunOptions {
+                            data_in: Some(&later),
+                            repeat: RUNS_PER_THREAD,
+                            ..Default::default()
+                        })
+                        .unwrap();
+                    assert_eq!(result.return_value, TC_ACT_SHOT);
+                });
+            }
+        });
+        drop(object);
+        assert_eq!(hits() - before, threads as u64 * u64::from(RUNS_PER_THREAD));
+    });
+}

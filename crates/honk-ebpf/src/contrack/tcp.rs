@@ -399,10 +399,7 @@ fn publish_fresh_tcp(
         occupancy_add(OCCUPANCY_INSERTS);
         increment_bpf_stat(BpfStatsKey::TcpFlowsAdmitted);
     } else {
-        let stats_key = BpfStatsKey::TcpConnOverflow as u32;
-        if let Some(counter) = crate::maps::BPF_STATS_MAP.get_ptr_mut(stats_key) {
-            unsafe { *counter += 1 };
-        }
+        increment_bpf_stat(BpfStatsKey::TcpConnOverflow);
         send_dae_event(
             honk_ebpf_common::event::DaeEventType::TcpConnOverflow as u32,
             args.pid,

@@ -4,6 +4,7 @@ use aya_ebpf::btf_maps::{
     SkStorage, SockMap,
 };
 use aya_ebpf::macros::btf_map;
+use core::intrinsics::{AtomicOrdering, atomic_xadd};
 use honk_ebpf_common::conn::{
     BpfStatsKey, ConnState, FlowIncarnationSequence, FlowMapValue, FragmentKey, FragmentVerdict,
     MAX_CONN_STATE_NUM, ParseTransportCtx, RetirementFence, UdpDecisionSequence,
@@ -280,9 +281,9 @@ pub static BPF_STATS_MAP: Array<u64, { BpfStatsKey::COUNT as usize }> = Array::n
 #[inline(always)]
 pub fn increment_bpf_stat(key: BpfStatsKey) {
     if let Some(counter) = BPF_STATS_MAP.get_ptr_mut(key as u32) {
-        unsafe {
-            *counter += 1;
-        }
+        // Every CPU shares this slot, so a plain add would lose counts. `AtomicU64::fetch_add`
+        // does not exist on this target, which has no compare-and-swap in its baseline.
+        unsafe { atomic_xadd::<_, _, { AtomicOrdering::Relaxed }>(counter, 1u64) };
     }
 }
 

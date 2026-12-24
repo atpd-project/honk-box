@@ -5,9 +5,7 @@ use super::{
 };
 use crate::{
     event::{send_dae_event, send_flow_expired},
-    maps::{
-        BPF_STATS_MAP, CONN_STATE_MAP, CONNTRACK_ARGS_MAP, UDP_DECISION_SEQUENCE, tuple_retiring,
-    },
+    maps::{CONN_STATE_MAP, CONNTRACK_ARGS_MAP, UDP_DECISION_SEQUENCE, tuple_retiring},
 };
 use aya_ebpf_bindings::{
     bindings::BPF_NOEXIST,
@@ -59,12 +57,7 @@ pub fn claim_udp_preparing(key: &TuplesKey, mac: &[u8; 6]) -> Option<u64> {
     }
 
     if CONN_STATE_MAP.get_ptr(key).is_none() {
-        let stats_key = BpfStatsKey::UdpConnOverflow as u32;
-        if let Some(counter) = BPF_STATS_MAP.get_ptr_mut(stats_key) {
-            unsafe {
-                *counter += 1;
-            }
-        }
+        crate::maps::increment_bpf_stat(BpfStatsKey::UdpConnOverflow);
         send_dae_event(
             honk_ebpf_common::event::DaeEventType::UdpConnOverflow as u32,
             0,
