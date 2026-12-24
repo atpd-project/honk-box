@@ -384,10 +384,13 @@ impl Worker {
                 (
                     accepted.ids.clone(),
                     main,
-                    !accepted.update.dependencies.is_empty(),
+                    accepted.update.dependencies.clone(),
                 )
             });
-        let capture = if accepted.as_ref().is_some_and(|(_, _, captured)| *captured) {
+        let capture = if accepted
+            .as_ref()
+            .is_some_and(|(_, _, dependencies)| !dependencies.is_empty())
+        {
             let active = self.active.read().await.clone();
             let deferred = self
                 .subscriptions
@@ -418,21 +421,30 @@ impl Worker {
             let loaded = store
                 .load(&HashMap::new(), &mut diagnostics)
                 .map_err(|error| reject(error, &diagnostics, &[]))?;
-            let dependencies = capture
-                .and_then(|(active, data_dir, deferred)| {
-                    offline::capture_for_coordinator(
-                        loaded.clone(),
-                        store.dependency_root(),
-                        &active,
-                        &data_dir,
-                        SourceLimits::DEFAULT,
-                        &mut Vec::new(),
-                        &deferred,
-                    )
-                    .ok()
-                    .map(|captured| captured.dependencies)
-                })
-                .unwrap_or_default();
+            let dependencies = match capture {
+                Some((active, data_dir, deferred)) => offline::capture_for_coordinator(
+                    loaded.clone(),
+                    store.dependency_root(),
+                    &active,
+                    &data_dir,
+                    SourceLimits::DEFAULT,
+                    &mut Vec::new(),
+                    &deferred,
+                )
+                .map(|captured| captured.dependencies)
+                .unwrap_or_else(|error| {
+                    // An empty set would end capture for every later reload.
+                    tracing::warn!(
+                        code = error.diagnostic.code,
+                        "configuration dependencies could not be read; keeping the last accepted set"
+                    );
+                    accepted
+                        .as_ref()
+                        .map(|(_, _, dependencies)| dependencies.clone())
+                        .unwrap_or_default()
+                }),
+                None => Vec::new(),
+            };
             let mut config = honk_core::admit_operator_config(
                 loaded.config,
                 loaded.sources[0].source.clone(),
@@ -643,6 +655,7 @@ impl Worker {
             let committed = pin
                 .commit(&content, &validated.sources, &principal, recheck)
                 .map_err(refused)?;
+            log_write(&target, &principal);
             Ok(prepared(validated, diagnostics, committed))
         })
         .await
@@ -724,11 +737,17 @@ impl Worker {
                     }
                     error => store_write_error(store, error),
                 })?;
+            log_write(&target, &principal);
             Ok(prepared(validated, diagnostics, committed))
         })
         .await
         .map_err(|_| unavailable())?
     }
+}
+
+/// File mode keeps no revision history, so the log is the only record of who wrote.
+fn log_write(source: &Path, principal: &str) {
+    tracing::info!(source = %source.display(), principal, "configuration source written through the native API");
 }
 
 fn prepared(

@@ -1161,7 +1161,7 @@ DELETE 不接受請求內容與查詢參數：帶了任意一個就回傳 `400 i
 
 編輯已有項目仍然用來源 PUT；節點與 provider 都沒有 PATCH 介面。
 
-這些同步動作和來源 PUT、群組 PATCH、SIGHUP 共用協調器，會檢查已接受修訂、磁碟位元組與依賴，但攔不住任意的外部編輯器。失敗時的 `details` 含 `stage`、`written`、`durability_confirmed` 與 `committed`；這類同步寫入始終帶 `stage`，`durability_confirmed` 只在 `written` 為 true 時出現。無法確認時為 null，不偽造成 false。
+這些同步動作和來源 PUT、群組 PATCH、SIGHUP 共用協調器，會檢查已接受修訂、磁碟位元組與依賴，但攔不住任意的外部編輯器。失敗時的 `details` 含 `stage`、`written`、`durability_confirmed` 與 `committed`；這類同步寫入始終帶 `stage`，`durability_confirmed` 只在 `written` 為 true 時出現。無法確認時為 null，不偽造成 false。30 秒後仍未完成的變更回傳 stage `timeout`，`written` 與 `committed` 都是 null，且不帶 Retry-After；重試前先讀 `GET /config`。
 
 生命週期與執行失敗回傳帶 `Retry-After` 的 503；POST 重名衝突回傳 409；寫入期間磁碟上的來源被改動時回傳 `409 state_conflict`，這類請求沒有前置條件。DELETE 的其他驗證失敗仍然對映成 503。已經耐久寫入、但啟用被拒絕時，回報 `written:true` 與 `committed:false`。
 

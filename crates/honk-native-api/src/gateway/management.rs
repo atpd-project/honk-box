@@ -208,7 +208,13 @@ fn contract_error(mut error: ApiError, deleting: bool) -> ApiError {
     let details = error.error.details.get_or_insert_with(|| json!({}));
     if let Some(details) = details.as_object_mut() {
         details.entry("stage").or_insert(json!(stage));
-        details.entry("written").or_insert(json!(false));
+        // `committed: null` means the change may still finish; the same holds for its write.
+        let unknown = details
+            .get("committed")
+            .is_some_and(|value| value.is_null());
+        details
+            .entry("written")
+            .or_insert(if unknown { json!(null) } else { json!(false) });
         details.entry("committed").or_insert(json!(false));
     }
     error
@@ -326,4 +332,22 @@ pub(super) async fn mutate(
     }
     .await;
     result.map_err(|error| contract_error(error, deleting))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unconfirmed_change_is_not_reported_as_unwritten() {
+        let details = |error| contract_error(error, false).into_details().unwrap();
+        assert_eq!(
+            details(activation_error("timeout", None, None, None, None)),
+            json!({"stage":"timeout","written":null,"committed":null})
+        );
+        assert_eq!(
+            details(conflict()),
+            json!({"stage":"state_conflict","written":false,"committed":false})
+        );
+    }
 }

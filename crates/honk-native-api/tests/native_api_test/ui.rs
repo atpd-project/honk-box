@@ -20,6 +20,7 @@ async fn ui_serves_only_its_directory_with_navigation_and_static_cache_policy() 
         ("sw.js", "self.addEventListener('fetch', () => {});"),
         ("assets/hashed-Ab_9-xYz.js", "window.hashedFixture = true;"),
         ("assets/hashed-Ab_9-xYz.js.gz", "gzip fixture"),
+        (".env", "private-config-marker"),
     ] {
         std::fs::write(ui.join(path), content).unwrap();
     }
@@ -116,6 +117,8 @@ async fn ui_serves_only_its_directory_with_navigation_and_static_cache_policy() 
         "/ui/icons/missing",
         "/ui/assets/",
         "/private.json",
+        "/ui/.env",
+        "/ui/%2eenv",
         "/assets/app.js",
     ] {
         let response = app.client.get(app.url(path)).send().await.unwrap();

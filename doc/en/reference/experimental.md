@@ -116,7 +116,9 @@ Boolean keys take JSON `true` or `false`; any other value produces an `invalid-c
 
 A static bearer token for the native listener, independent of the Clash credential. A nonempty value selects token mode, and token mode cannot be combined with `password_auth`. The value must be visible ASCII without whitespace or commas, matching the HTTP bearer parser; unsupported bytes fail shared configuration admission instead of creating an unusable listener.
 
-Native API responses mask this value and `clash_api.secret` by value. A value shorter than 8 bytes is not masked and is reported at startup.
+Native API responses mask this value and `clash_api.secret` by value. A value shorter than 8 bytes is not masked and is reported at startup. On a non-loopback address, a Native API or MCP secret that short fails validation.
+
+The listener speaks plain HTTP. With a credential on a non-loopback address, startup logs a WARN that the credential crosses the network unencrypted.
 
 Use an unpredictable token of at least 16 bytes. In token mode, an enabled non-loopback listener emits one WARN at startup activation and at each accepted configuration reactivation when the secret is shorter than 16 bytes; a wildcard binding counts as non-loopback. The WARN records only the structured `listen` and `secret_length` fields, never the secret, and does not reject the configuration. Loopback-only listeners and password mode do not emit this advisory. It is separate from the masking warning above.
 

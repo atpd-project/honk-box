@@ -1161,7 +1161,7 @@ DELETE 不接受请求体和查询参数：带了任意一个就返回 `400 inva
 
 编辑已有条目仍然用源 PUT；节点和 provider 都没有 PATCH 接口。
 
-这些同步动作和源 PUT、组 PATCH、SIGHUP 共用协调器，会检查已接受修订、磁盘字节和依赖，但拦不住任意的外部编辑器。失败时的 `details` 含 `stage`、`written`、`durability_confirmed` 和 `committed`；这类同步写入始终带 `stage`，`durability_confirmed` 只在 `written` 为 true 时出现。无法确认时是 null，不伪造成 false。
+这些同步动作和源 PUT、组 PATCH、SIGHUP 共用协调器，会检查已接受修订、磁盘字节和依赖，但拦不住任意的外部编辑器。失败时的 `details` 含 `stage`、`written`、`durability_confirmed` 和 `committed`；这类同步写入始终带 `stage`，`durability_confirmed` 只在 `written` 为 true 时出现。无法确认时是 null，不伪造成 false。30 秒后仍未完成的更改返回 stage `timeout`，`written` 和 `committed` 都是 null，且不带 Retry-After；重试前先读 `GET /config`。
 
 生命周期和运行失败返回带 `Retry-After` 的 503；POST 重名冲突返回 409；写入期间磁盘上的源被改动时返回 `409 state_conflict`，这类请求没有前置条件。DELETE 的其他校验失败仍然映射成 503。已经耐久写入、但激活被拒绝时，报告 `written:true` 和 `committed:false`。
 

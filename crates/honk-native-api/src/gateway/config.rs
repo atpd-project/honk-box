@@ -259,9 +259,13 @@ impl ConfigService {
             alive_set,
             response,
         })?;
+        // The queued change still runs after this wait ends, so its result is unknown.
         tokio::time::timeout(std::time::Duration::from_secs(30), wait)
             .await
-            .map_err(|_| unavailable().with_retry_after(1))?
+            .map_err(|_| {
+                super::management::activation_error("timeout", None, None, None, None)
+                    .without_retry_after()
+            })?
             .map_err(|_| {
                 super::management::activation_error("coordinator_stopped", None, None, None, None)
             })?

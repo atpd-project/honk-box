@@ -116,7 +116,9 @@ sing-box 風格的 `services` 條目也可以啟用這個監聽器：`{ "type": 
 
 原生 listener 的靜態 Bearer token，獨立於 Clash 認證資訊。填非空值即選擇 token 模式，token 模式不能和 `password_auth` 同時使用。值必須是可見 ASCII，不能有空白或逗號，與 HTTP Bearer 解析器一致；出現不支援的位元組時，共用的設定 admission 會報錯，而不是啟動一個無法認證的 listener。
 
-原生 API 回應會依值遮蔽本欄位和 `clash_api.secret`。短於 8 位元組的值不遮蔽，啟動時回報。
+原生 API 回應會依值遮蔽本欄位和 `clash_api.secret`。短於 8 位元組的值不遮蔽，啟動時回報。監聽非 loopback 位址時，Native API 或 MCP 使用這麼短的 secret 會使設定驗證失敗。
+
+該 listener 只使用明文 HTTP。在非 loopback 位址上使用認證資訊時，啟動時會記一條 WARN，提示認證資訊在網路上未加密傳輸。
 
 token 至少 16 位元組，並且不可預測。token 模式下，已啟用的 listener 不在 loopback 上（萬用字元繫結也算非 loopback）而 secret 短於 16 位元組時，honk 在啟動啟用時記一次 WARN，之後每次重新啟用已接受的設定再記一次。這條 WARN 只帶 `listen` 和 `secret_length` 兩個結構化欄位，不記錄 secret，也不拒絕設定。只監聽 loopback 位址或使用密碼模式時不會出現這條 WARN。它與上面短於 8 位元組就不遮蔽的 warning 是兩條獨立的 warning。
 

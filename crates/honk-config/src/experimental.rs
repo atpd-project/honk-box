@@ -259,6 +259,12 @@ impl McpServiceConfig {
                     "MCP non-loopback listen requires a non-empty secret",
                 ));
             }
+            if exposes_short_secret(addr, &self.secret) {
+                return Err(err(
+                    "secret",
+                    "MCP secret must have at least 8 bytes on a non-loopback address; use a longer secret or listen on 127.0.0.1",
+                ));
+            }
         }
         if self.allow_tailscale && self.secret.is_empty() {
             return Err(err(
@@ -565,10 +571,10 @@ impl NativeApiConfig {
                 "experimental.native_api.allow_tailscale requires experimental.native_api.secret or password_auth=true; set a secret, enable password_auth, or remove allow_tailscale",
             ));
         }
-        if self.config_write && !(self.credentialed() || self.deny_public) {
+        if self.config_write && !self.credentialed() {
             return Err(invalid(
                 "secret",
-                "configuration administration requires a bearer secret, password login, or deny_public access",
+                "experimental.native_api.config_write requires experimental.native_api.secret or password_auth=true; set a secret, enable password_auth, or remove config_write",
             ));
         }
         if self.password_auth && !self.secret.is_empty() {
@@ -595,6 +601,12 @@ impl NativeApiConfig {
                         "native API requires a numeric IP and nonzero port",
                     )
                 })?;
+            if exposes_short_secret(listen, &self.secret) {
+                return Err(invalid(
+                    "secret",
+                    "native API secret must have at least 8 bytes on a non-loopback address; use a longer secret or listen on 127.0.0.1",
+                ));
+            }
             if !self.credentialed()
                 && !(self.allow_anonymous
                     || self.deny_public
@@ -628,6 +640,15 @@ impl NativeApiConfig {
         }
         Ok(())
     }
+}
+
+/// Shorter listener secrets are neither masked in responses nor accepted beyond loopback.
+pub const MIN_LISTENER_SECRET: usize = 8;
+
+fn exposes_short_secret(listen: std::net::SocketAddr, secret: &str) -> bool {
+    !secret.is_empty()
+        && secret.len() < MIN_LISTENER_SECRET
+        && !listen.ip().to_canonical().is_loopback()
 }
 
 /// Credential syntax shared by configuration admission and HTTP authentication.
@@ -988,6 +1009,54 @@ mod tests {
                 valid,
                 "{path} {secret}"
             );
+        }
+    }
+
+    #[test]
+    fn config_write_requires_credentials() {
+        let source = crate::diagnostic::DiagnosticSources::new(None).root();
+        for (secret, password_auth, valid) in [
+            ("", false, false),
+            ("long-enough", false, true),
+            ("", true, true),
+        ] {
+            let config = NativeApiConfig {
+                enabled: true,
+                listen: "0.0.0.0:9080".into(),
+                deny_public: true,
+                config_write: true,
+                secret: secret.into(),
+                password_auth,
+                ..NativeApiConfig::default()
+            };
+            assert_eq!(config.validate_detailed(&source).is_ok(), valid);
+        }
+    }
+
+    #[test]
+    fn short_secrets_stay_on_loopback() {
+        let source = crate::diagnostic::DiagnosticSources::new(None).root();
+        for (listen, secret, valid) in [
+            ("0.0.0.0:9080", "1234567", false),
+            ("192.168.1.1:9080", "1234567", false),
+            ("0.0.0.0:9080", "12345678", true),
+            ("127.0.0.1:9080", "1234567", true),
+            ("[::1]:9080", "1234567", true),
+        ] {
+            let native = NativeApiConfig {
+                enabled: true,
+                listen: listen.into(),
+                secret: secret.into(),
+                ..NativeApiConfig::default()
+            };
+            assert_eq!(native.validate_detailed(&source).is_ok(), valid, "{listen}");
+            let mcp = McpServiceConfig {
+                enabled: true,
+                listen: listen.into(),
+                secret: secret.into(),
+                ..Default::default()
+            };
+            assert_eq!(mcp.validate_detailed(&source).is_ok(), valid, "{listen}");
         }
     }
 

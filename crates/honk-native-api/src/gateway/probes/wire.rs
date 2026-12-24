@@ -299,8 +299,27 @@ async fn attempt_wire(
     drop(runtime);
     // Never cancel this owner boundary: close must drain every factory/driver
     // admitted before the request deadline, even when the HTTP caller is gone.
-    outcome.cleanup = ephemeral.close().await;
+    outcome.cleanup = finish_cleanup(async move { ephemeral.close().await }).await;
     outcome
+}
+
+const CLEANUP_LIMIT: Duration = Duration::from_secs(15);
+
+/// Waits a limited time for a teardown that itself always runs to its end. A stuck one is
+/// reported as failed, so it cannot hold the probe slot and its target forever.
+async fn finish_cleanup(
+    close: impl Future<Output = Result<(), honk_outbound::runtime::RuntimeCleanupError>>
+    + Send
+    + 'static,
+) -> Result<(), honk_outbound::runtime::RuntimeCleanupError> {
+    match tokio::time::timeout(CLEANUP_LIMIT, tokio::spawn(close)).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err(honk_outbound::runtime::RuntimeCleanupError),
+        Err(_) => {
+            tracing::warn!("probe cleanup did not finish in time; probes stop until restart");
+            Err(honk_outbound::runtime::RuntimeCleanupError)
+        }
+    }
 }
 
 async fn tcp_dns<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
@@ -324,6 +343,23 @@ async fn tcp_dns<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_cleanup_is_reported_and_still_owned() {
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let (done, finished) = tokio::sync::oneshot::channel();
+        let result = finish_cleanup(async move {
+            let _ = released.await;
+            let _ = done.send(());
+            Ok(())
+        })
+        .await;
+        assert!(result.is_err());
+        release.send(()).unwrap();
+        finished.await.unwrap();
+        assert!(finish_cleanup(async { Ok(()) }).await.is_ok());
+    }
+
     #[test]
     fn completed_error_survives_later_cancel_and_deadline() {
         let (cancel, receiver) = watch::channel(false);
