@@ -280,9 +280,19 @@ pub fn router(state: Arc<ClashState>) -> Router {
     }
 
     // Dashboards are served from a different origin; allow cross-origin
-    // calls the same way sing-box does (AccessControlAllowOrigin: *).
-    app.layer(tower_http::cors::CorsLayer::permissive())
-        .with_state(state)
+    // calls with explicit methods and headers matching sing-box (#77 P1-9).
+    let cors = tower_http::cors::CorsLayer::new()
+        .allow_origin(tower_http::cors::Any)
+        .allow_methods([
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::PUT,
+            axum::http::Method::PATCH,
+            axum::http::Method::DELETE,
+            axum::http::Method::OPTIONS,
+        ])
+        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]);
+    app.layer(cors).with_state(state)
 }
 
 async fn bind_listener(
