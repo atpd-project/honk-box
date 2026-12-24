@@ -125,6 +125,8 @@ pub struct ConnectionInfo {
     pub user_id: Option<u32>,
     pub android_user: Option<u32>,
     pub package_name: Option<String>,
+    pub process_path: Option<String>,
+    pub domain_is_ech: bool,
 }
 
 impl Default for ConnectionInfo {
@@ -146,6 +148,8 @@ impl Default for ConnectionInfo {
             user_id: None,
             android_user: None,
             package_name: None,
+            process_path: None,
+            domain_is_ech: false,
         }
     }
 }
@@ -168,6 +172,8 @@ pub struct PredicateInput<'a> {
     pub user_id: Option<u32>,
     pub android_user: Option<u32>,
     pub package_name: Option<&'a str>,
+    pub process_path: Option<&'a str>,
+    pub domain_is_ech: Option<bool>,
 }
 
 /// Human-readable connection identity for routing debug logs.
@@ -529,6 +535,8 @@ impl Router {
             user_id: conn.user_id,
             android_user: conn.android_user,
             package_name: conn.package_name.as_deref(),
+            process_path: conn.process_path.as_deref(),
+            domain_is_ech: Some(conn.domain_is_ech),
         };
         let matched = !route.conditions.is_empty()
             && route
@@ -622,6 +630,16 @@ impl Router {
             CompiledPredicate::PackageName(pkgs) => input
                 .package_name
                 .map(|pkg| bounded_any::<BOUNDED, _>(pkgs, deadline, |want| want == pkg)),
+            CompiledPredicate::ProcessPath(paths) => input
+                .process_path
+                .map(|path| bounded_any::<BOUNDED, _>(paths, deadline, |want| want == path)),
+            CompiledPredicate::ProcessPathRegex(regexes) => input
+                .process_path
+                .map(|path| bounded_any::<BOUNDED, _>(regexes, deadline, |re| re.is_match(path))),
+            CompiledPredicate::PackageNameRegex(regexes) => input
+                .package_name
+                .map(|pkg| bounded_any::<BOUNDED, _>(regexes, deadline, |re| re.is_match(pkg))),
+            CompiledPredicate::DomainIsEch => input.domain_is_ech,
             CompiledPredicate::RuleSet {
                 sets,
                 ip_cidr_match_source,
@@ -643,6 +661,7 @@ impl Router {
                     src_port: input.src_port,
                     dst_port: input.dst_port,
                     process_name: input.process_name,
+                    process_path: input.process_path,
                     package_name: input.package_name,
                     ..Default::default()
                 };
@@ -894,6 +913,14 @@ fn append_conditions(
     let user_ids = field!(user_id);
     let android_users = field!(android_user);
     let package_names = field!(package_name);
+    let process_paths = field!(process_path);
+    let process_path_regexes = field!(process_path_regex);
+    let package_name_regexes = field!(package_name_regex);
+    let domain_is_ech = if not {
+        cond.not.domain_is_ech
+    } else {
+        cond.domain_is_ech
+    };
     let rule_set_tags = field!(rule_set);
     if !clash_modes.is_empty() {
         let ids = clash_modes
@@ -973,6 +1000,46 @@ fn append_conditions(
             predicate: CompiledPredicate::PackageName(
                 package_names.iter().map(|s| s.trim().to_owned()).collect(),
             ),
+        });
+    }
+    if !process_paths.is_empty() {
+        conditions.push(CompiledCondition {
+            not,
+            predicate: CompiledPredicate::ProcessPath(
+                process_paths.iter().map(|s| s.trim().to_owned()).collect(),
+            ),
+        });
+    }
+    if !process_path_regexes.is_empty() {
+        let compiled = process_path_regexes
+            .iter()
+            .map(|pat| {
+                regex::Regex::new(pat)
+                    .map_err(|e| anyhow::anyhow!("invalid process_path_regex '{pat}': {e}"))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        conditions.push(CompiledCondition {
+            not,
+            predicate: CompiledPredicate::ProcessPathRegex(compiled),
+        });
+    }
+    if !package_name_regexes.is_empty() {
+        let compiled = package_name_regexes
+            .iter()
+            .map(|pat| {
+                regex::Regex::new(pat)
+                    .map_err(|e| anyhow::anyhow!("invalid package_name_regex '{pat}': {e}"))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        conditions.push(CompiledCondition {
+            not,
+            predicate: CompiledPredicate::PackageNameRegex(compiled),
+        });
+    }
+    if domain_is_ech {
+        conditions.push(CompiledCondition {
+            not,
+            predicate: CompiledPredicate::DomainIsEch,
         });
     }
     if !rule_set_tags.is_empty() {

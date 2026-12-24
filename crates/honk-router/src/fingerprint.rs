@@ -161,6 +161,21 @@ fn encode_condition(encoder: &mut Encoder<'_>, condition: &CompiledCondition) {
             encoder.tag(17);
             encoder.list(pkgs, |encoder, pkg| encoder.string(pkg));
         }
+        CompiledPredicate::ProcessPath(paths) => {
+            encoder.tag(19);
+            encoder.list(paths, |encoder, path| encoder.string(path));
+        }
+        CompiledPredicate::ProcessPathRegex(regexes) => {
+            encoder.tag(20);
+            encoder.list(regexes, |encoder, re| encoder.string(re.as_str()));
+        }
+        CompiledPredicate::PackageNameRegex(regexes) => {
+            encoder.tag(21);
+            encoder.list(regexes, |encoder, re| encoder.string(re.as_str()));
+        }
+        CompiledPredicate::DomainIsEch => {
+            encoder.tag(22);
+        }
         CompiledPredicate::RuleSet {
             sets,
             ip_cidr_match_source,

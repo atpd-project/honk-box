@@ -84,20 +84,28 @@ impl ControlClient {
 
     #[cfg(any(feature = "native_api", feature = "clash_api"))]
     pub async fn select(&self, request: SelectionRequest) -> Result<SelectionResult, ControlError> {
+        const CONTROL_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
         let (reply, response) = oneshot::channel();
         self.sender
             .try_send(super::ControlCommand::SetSelector { request, reply })
             .map_err(|_| ControlError::Unavailable)?;
-        response.await.map_err(|_| ControlError::Unavailable)?
+        tokio::time::timeout(CONTROL_REPLY_TIMEOUT, response)
+            .await
+            .map_err(|_| ControlError::Unavailable)?
+            .map_err(|_| ControlError::Unavailable)?
     }
 
     #[cfg(feature = "native_api")]
     pub async fn mode(&self, request: ModeRequest) -> Result<crate::mode::ModeState, ControlError> {
+        const CONTROL_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
         let (reply, response) = oneshot::channel();
         self.sender
             .try_send(super::ControlCommand::SetRuntimeMode { request, reply })
             .map_err(|_| ControlError::Unavailable)?;
-        response.await.map_err(|_| ControlError::Unavailable)?
+        tokio::time::timeout(CONTROL_REPLY_TIMEOUT, response)
+            .await
+            .map_err(|_| ControlError::Unavailable)?
+            .map_err(|_| ControlError::Unavailable)?
     }
 }
 

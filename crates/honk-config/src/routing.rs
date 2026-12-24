@@ -171,6 +171,26 @@ struct WireCondition {
         skip_serializing_if = "Vec::is_empty",
         deserialize_with = "deser_string_or_list"
     )]
+    process_path: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
+    process_path_regex: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
+    package_name_regex: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    domain_is_ech: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
     rule_set: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     rule_set_ip_cidr_match_source: bool,
@@ -274,6 +294,10 @@ impl WireCondition {
             user_id: c.user_id.clone(),
             android_user: c.android_user.clone(),
             package_name: c.package_name.clone(),
+            process_path: c.process_path.clone(),
+            process_path_regex: c.process_path_regex.clone(),
+            package_name_regex: c.package_name_regex.clone(),
+            domain_is_ech: c.domain_is_ech,
             rule_set: c.rule_set.clone(),
             rule_set_ip_cidr_match_source: c.rule_set_ip_cidr_match_source,
             ip_is_private: false,
@@ -308,6 +332,10 @@ impl WireCondition {
             user_id: c.user_id.clone(),
             android_user: c.android_user.clone(),
             package_name: c.package_name.clone(),
+            process_path: c.process_path.clone(),
+            process_path_regex: c.process_path_regex.clone(),
+            package_name_regex: c.package_name_regex.clone(),
+            domain_is_ech: c.domain_is_ech,
             rule_set: c.rule_set.clone(),
             rule_set_ip_cidr_match_source: c.rule_set_ip_cidr_match_source,
             ip_is_private: false,
@@ -341,6 +369,10 @@ impl WireCondition {
             && self.user_id.is_empty()
             && self.android_user.is_empty()
             && self.package_name.is_empty()
+            && self.process_path.is_empty()
+            && self.process_path_regex.is_empty()
+            && self.package_name_regex.is_empty()
+            && !self.domain_is_ech
             && self.rule_set.is_empty()
             && !self.ip_is_private
             && !self.source_ip_is_private
@@ -392,6 +424,10 @@ impl WireCondition {
             user_id: self.user_id,
             android_user: self.android_user,
             package_name: self.package_name,
+            process_path: self.process_path,
+            process_path_regex: self.process_path_regex,
+            package_name_regex: self.package_name_regex,
+            domain_is_ech: self.domain_is_ech,
             rule_set: self.rule_set,
             rule_set_ip_cidr_match_source: self.rule_set_ip_cidr_match_source,
             invert: false,
@@ -424,6 +460,10 @@ impl WireCondition {
             user_id: self.user_id,
             android_user: self.android_user,
             package_name: self.package_name,
+            process_path: self.process_path,
+            process_path_regex: self.process_path_regex,
+            package_name_regex: self.package_name_regex,
+            domain_is_ech: self.domain_is_ech,
             rule_set: self.rule_set,
             rule_set_ip_cidr_match_source: self.rule_set_ip_cidr_match_source,
         }
@@ -759,6 +799,18 @@ pub struct RoutingCondition {
     /// Android application package names (`package_name`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub package_name: Vec<String>,
+    /// Process executable paths (`process_path`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub process_path: Vec<String>,
+    /// Process executable path regular expressions (`process_path_regex`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub process_path_regex: Vec<String>,
+    /// Android application package name regular expressions (`package_name_regex`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub package_name_regex: Vec<String>,
+    /// Match TLS connections carrying an ECH extension (`domain_is_ech`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub domain_is_ech: bool,
     /// `sing-box` rule-set tags (`rule_set: ["geosite-cn", ...]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_set: Vec<String>,
@@ -827,6 +879,14 @@ pub struct RoutingNotCondition {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub package_name: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub process_path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub process_path_regex: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub package_name_regex: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub domain_is_ech: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_set: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub rule_set_ip_cidr_match_source: bool,
@@ -855,6 +915,9 @@ impl RoutingCondition {
             ("user_id", self.user_id.as_slice()),
             ("android_user", self.android_user.as_slice()),
             ("package_name", self.package_name.as_slice()),
+            ("process_path", self.process_path.as_slice()),
+            ("process_path_regex", self.process_path_regex.as_slice()),
+            ("package_name_regex", self.package_name_regex.as_slice()),
             ("rule_set", self.rule_set.as_slice()),
         ]
         .into_iter()
@@ -923,6 +986,9 @@ fn clash_api_rule_type(kind: &'static str) -> &'static str {
         "user_id" => "user-id",
         "android_user" => "android-user",
         "package_name" => "package-name",
+        "process_path" => "process-path",
+        "process_path_regex" => "process-path-regex",
+        "package_name_regex" => "package-name-regex",
         "rule_set" => "rule-set",
         other => other,
     }
