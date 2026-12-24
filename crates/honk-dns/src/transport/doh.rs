@@ -66,7 +66,9 @@ impl DohClient {
         dial: DialContext,
         active_tasks: Arc<AtomicUsize>,
     ) -> anyhow::Result<Arc<Self>> {
-        let connector = honk_transport::tls::build_dns_connector(false, DOH_ALPN_WIRE)?;
+        let alpn = dial.endpoint.alpn_wire(DOH_ALPN_WIRE);
+        let connector =
+            honk_transport::tls::build_dns_connector(dial.endpoint.tls_insecure, &alpn)?;
         Ok(Arc::new(Self {
             dial,
             connector,

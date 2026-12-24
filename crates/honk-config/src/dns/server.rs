@@ -16,6 +16,10 @@ pub struct DnsServerTlsConfig {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_name: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub insecure: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alpn: Vec<String>,
 }
 
 macro_rules! define_dns_server {
@@ -283,10 +287,15 @@ impl DnsServer {
     }
 
     pub fn from_upstream(u: &DnsUpstream) -> Self {
-        let tls = u.tls_server_name.as_ref().map(|sni| DnsServerTlsConfig {
-            enabled: false,
-            server_name: Some(sni.clone()),
-        });
+        let tls =
+            (u.tls_server_name.is_some() || u.tls_insecure || !u.tls_alpn.is_empty()).then(|| {
+                DnsServerTlsConfig {
+                    enabled: false,
+                    server_name: u.tls_server_name.clone(),
+                    insecure: u.tls_insecure,
+                    alpn: u.tls_alpn.clone(),
+                }
+            });
         let (server, server_port, path) = if u.protocol == DnsProtocol::Tailscale {
             (
                 u.address
@@ -442,10 +451,8 @@ impl DnsServer {
                 },
                 address: "local".to_owned(),
                 protocol: DnsProtocol::Local,
-                tls_server_name: None,
                 outbound: w.detour.clone().filter(|d| !d.trim().is_empty()),
-                method: DohMethod::default(),
-                headers: BTreeMap::new(),
+                ..Default::default()
             }),
             DnsServer::Resolved(w) => Some(DnsUpstream {
                 name: if w.tag.trim().is_empty() {
@@ -459,10 +466,8 @@ impl DnsServer {
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| "systemd-resolved".to_owned()),
                 protocol: DnsProtocol::Resolved,
-                tls_server_name: None,
                 outbound: w.detour.clone().filter(|d| !d.trim().is_empty()),
-                method: DohMethod::default(),
-                headers: BTreeMap::new(),
+                ..Default::default()
             }),
             DnsServer::Dhcp(w) => Some(DnsUpstream {
                 name: if w.tag.trim().is_empty() {
@@ -476,10 +481,8 @@ impl DnsServer {
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| "auto".to_owned()),
                 protocol: DnsProtocol::Dhcp,
-                tls_server_name: None,
                 outbound: w.detour.clone().filter(|d| !d.trim().is_empty()),
-                method: DohMethod::default(),
-                headers: BTreeMap::new(),
+                ..Default::default()
             }),
             DnsServer::Mdns(w) => Some(DnsUpstream {
                 name: if w.tag.trim().is_empty() {
@@ -489,10 +492,8 @@ impl DnsServer {
                 },
                 address: "224.0.0.251:5353".to_owned(),
                 protocol: DnsProtocol::Mdns,
-                tls_server_name: None,
                 outbound: w.detour.clone().filter(|d| !d.trim().is_empty()),
-                method: DohMethod::default(),
-                headers: BTreeMap::new(),
+                ..Default::default()
             }),
             DnsServer::Group(w) => {
                 let strategy = w
@@ -512,10 +513,7 @@ impl DnsServer {
                     name: w.tag.clone(),
                     address: format!("{strategy}:{members}"),
                     protocol: DnsProtocol::Group,
-                    tls_server_name: None,
-                    outbound: None,
-                    method: DohMethod::default(),
-                    headers: BTreeMap::new(),
+                    ..Default::default()
                 })
             }
             DnsServer::Udp(w) => Some(DnsUpstream {
@@ -526,6 +524,7 @@ impl DnsServer {
                 outbound: w.detour.clone().filter(|d| !d.trim().is_empty()),
                 method: w.method,
                 headers: w.headers.clone(),
+                ..Default::default()
             }),
             DnsServer::Tcp(w) => Some(DnsUpstream {
                 name: w.tag.clone(),
@@ -535,12 +534,15 @@ impl DnsServer {
                 outbound: w.detour.clone().filter(|d| !d.trim().is_empty()),
                 method: w.method,
                 headers: w.headers.clone(),
+                ..Default::default()
             }),
             DnsServer::Tls(w) => Some(DnsUpstream {
                 name: w.tag.clone(),
                 address: format_dns_host_port(&w.server, w.server_port.unwrap_or(853)),
                 protocol: DnsProtocol::Tls,
                 tls_server_name: w.tls.as_ref().and_then(|t| t.server_name.clone()),
+                tls_insecure: w.tls.as_ref().is_some_and(|t| t.insecure),
+                tls_alpn: w.tls.as_ref().map(|t| t.alpn.clone()).unwrap_or_default(),
                 outbound: w.detour.clone().filter(|d| !d.trim().is_empty()),
                 method: w.method,
                 headers: w.headers.clone(),
@@ -550,6 +552,8 @@ impl DnsServer {
                 address: format_dns_host_port(&w.server, w.server_port.unwrap_or(853)),
                 protocol: DnsProtocol::Quic,
                 tls_server_name: w.tls.as_ref().and_then(|t| t.server_name.clone()),
+                tls_insecure: w.tls.as_ref().is_some_and(|t| t.insecure),
+                tls_alpn: w.tls.as_ref().map(|t| t.alpn.clone()).unwrap_or_default(),
                 outbound: w.detour.clone().filter(|d| !d.trim().is_empty()),
                 method: w.method,
                 headers: w.headers.clone(),
@@ -564,6 +568,8 @@ impl DnsServer {
                     ),
                     protocol: DnsProtocol::Https,
                     tls_server_name: w.tls.as_ref().and_then(|t| t.server_name.clone()),
+                    tls_insecure: w.tls.as_ref().is_some_and(|t| t.insecure),
+                    tls_alpn: w.tls.as_ref().map(|t| t.alpn.clone()).unwrap_or_default(),
                     outbound: w.detour.clone().filter(|d| !d.trim().is_empty()),
                     method: w.method,
                     headers: w.headers.clone(),
@@ -579,6 +585,8 @@ impl DnsServer {
                     ),
                     protocol: DnsProtocol::H3,
                     tls_server_name: w.tls.as_ref().and_then(|t| t.server_name.clone()),
+                    tls_insecure: w.tls.as_ref().is_some_and(|t| t.insecure),
+                    tls_alpn: w.tls.as_ref().map(|t| t.alpn.clone()).unwrap_or_default(),
                     outbound: w.detour.clone().filter(|d| !d.trim().is_empty()),
                     method: w.method,
                     headers: w.headers.clone(),
@@ -592,10 +600,8 @@ impl DnsServer {
                     .unwrap_or(&w.server)
                     .to_owned(),
                 protocol: DnsProtocol::Tailscale,
-                tls_server_name: None,
                 outbound: w.detour.clone().filter(|d| !d.trim().is_empty()),
-                method: DohMethod::default(),
-                headers: BTreeMap::new(),
+                ..Default::default()
             }),
         }
     }

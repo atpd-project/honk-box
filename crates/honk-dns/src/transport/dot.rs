@@ -22,7 +22,9 @@ pub struct DotPool {
 
 impl DotPool {
     pub fn new(dial: DialContext) -> anyhow::Result<Arc<Self>> {
-        let connector = honk_transport::tls::build_dns_connector(false, b"\x03dot")?;
+        let alpn = dial.endpoint.alpn_wire(b"\x03dot");
+        let connector =
+            honk_transport::tls::build_dns_connector(dial.endpoint.tls_insecure, &alpn)?;
         Ok(Arc::new(Self {
             dial,
             connector,

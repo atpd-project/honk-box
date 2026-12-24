@@ -14,11 +14,14 @@ pub struct DefaultInterface {
 
 /// Parse Linux `/proc/net/route` content and pick the lowest-metric `RTF_UP | RTF_GATEWAY`
 /// default route (`Destination == 00000000` and `Mask == 00000000`), skipping excluded names.
+/// Falls back to the lowest-metric `RTF_UP` on-link default route (e.g. `default dev wg0`)
+/// when no gateway default route is present.
 pub fn parse_proc_net_route(content: &str, excluded: &[String]) -> Option<String> {
     const RTF_UP: u32 = 0x1;
     const RTF_GATEWAY: u32 = 0x2;
 
-    let mut best: Option<(u32, String)> = None;
+    let mut best_gateway: Option<(u32, String)> = None;
+    let mut best_onlink: Option<(u32, String)> = None;
     for line in content.lines().skip(1) {
         let mut fields = line.split_whitespace();
         let Some(iface) = fields.next() else {
@@ -45,26 +48,98 @@ pub fn parse_proc_net_route(content: &str, excluded: &[String]) -> Option<String
         let Ok(flags) = u32::from_str_radix(flags_hex, 16) else {
             continue;
         };
-        if (flags & (RTF_UP | RTF_GATEWAY)) != (RTF_UP | RTF_GATEWAY) {
+        if (flags & RTF_UP) == 0 {
             continue;
         }
         if excluded.iter().any(|ex| ex.eq_ignore_ascii_case(iface)) {
             continue;
         }
         let metric = metric_str.parse::<u32>().unwrap_or(u32::MAX);
-        match &best {
+        let target = if (flags & RTF_GATEWAY) != 0 {
+            &mut best_gateway
+        } else {
+            &mut best_onlink
+        };
+        match target {
             Some((best_metric, _)) if metric >= *best_metric => {}
-            _ => best = Some((metric, iface.to_owned())),
+            _ => *target = Some((metric, iface.to_owned())),
         }
     }
-    best.map(|(_, iface)| iface)
+    best_gateway.or(best_onlink).map(|(_, iface)| iface)
+}
+
+/// Parse Linux `/proc/net/ipv6_route` content and pick the lowest-metric IPv6
+/// default route (`dest == ::/0`), preferring `RTF_GATEWAY` over on-link routes
+/// and skipping excluded names.
+pub fn parse_proc_net_ipv6_route(content: &str, excluded: &[String]) -> Option<String> {
+    const RTF_UP: u32 = 0x1;
+    const RTF_GATEWAY: u32 = 0x2;
+    const ZERO_V6: &str = "00000000000000000000000000000000";
+
+    let mut best_gateway: Option<(u32, String)> = None;
+    let mut best_onlink: Option<(u32, String)> = None;
+    for line in content.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(dest) = fields.next() else { continue };
+        let Some(dest_prefix_hex) = fields.next() else {
+            continue;
+        };
+        let Some(_src) = fields.next() else { continue };
+        let Some(_src_prefix) = fields.next() else {
+            continue;
+        };
+        let Some(_next_hop) = fields.next() else {
+            continue;
+        };
+        let Some(metric_hex) = fields.next() else {
+            continue;
+        };
+        let Some(_refcnt) = fields.next() else {
+            continue;
+        };
+        let Some(_use) = fields.next() else { continue };
+        let Some(flags_hex) = fields.next() else {
+            continue;
+        };
+        let Some(iface) = fields.next() else { continue };
+
+        if dest != ZERO_V6 || dest_prefix_hex != "00" {
+            continue;
+        }
+        let Ok(flags) = u32::from_str_radix(flags_hex, 16) else {
+            continue;
+        };
+        if (flags & RTF_UP) == 0 {
+            continue;
+        }
+        if excluded.iter().any(|ex| ex.eq_ignore_ascii_case(iface)) {
+            continue;
+        }
+        let metric = u32::from_str_radix(metric_hex, 16).unwrap_or(u32::MAX);
+        let target = if (flags & RTF_GATEWAY) != 0 {
+            &mut best_gateway
+        } else {
+            &mut best_onlink
+        };
+        match target {
+            Some((best_metric, _)) if metric >= *best_metric => {}
+            _ => *target = Some((metric, iface.to_owned())),
+        }
+    }
+    best_gateway.or(best_onlink).map(|(_, iface)| iface)
 }
 
 /// Detect the host's current default egress interface, skipping any names in `excluded`.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn detect_default_interface(excluded: &[String]) -> Option<DefaultInterface> {
-    let content = std::fs::read_to_string("/proc/net/route").ok()?;
-    let name = parse_proc_net_route(&content, excluded)?;
+    let v4 = std::fs::read_to_string("/proc/net/route")
+        .ok()
+        .and_then(|content| parse_proc_net_route(&content, excluded));
+    let name = v4.or_else(|| {
+        std::fs::read_to_string("/proc/net/ipv6_route")
+            .ok()
+            .and_then(|content| parse_proc_net_ipv6_route(&content, excluded))
+    })?;
     let c_name = std::ffi::CString::new(name.as_str()).ok()?;
     // SAFETY: `c_name` is a valid NUL-terminated string.
     let index = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
@@ -210,6 +285,29 @@ eth1\t00000000\t0100A8C0\t0001\t0\t0\t5\t00000000\t0\t0\t0
         assert_eq!(
             parse_proc_net_route(sample, &excluded_both).as_deref(),
             Some("wlan0")
+        );
+        // When all gateway routes are excluded, fall back to on-link default route.
+        let excluded_all_gw = vec!["tun0".to_owned(), "eth0".to_owned(), "wlan0".to_owned()];
+        assert_eq!(
+            parse_proc_net_route(sample, &excluded_all_gw).as_deref(),
+            Some("eth1")
+        );
+    }
+
+    #[test]
+    fn parse_proc_net_ipv6_route_picks_gateway_then_onlink_and_skips_excluded() {
+        let sample = "\
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000064 00000001 00000000 00000003 tun0
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000200 00000001 00000000 00000003 eth0
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 00000010 00000001 00000000 00000001 wg0
+";
+        assert_eq!(
+            parse_proc_net_ipv6_route(sample, &["tun0".to_owned()]).as_deref(),
+            Some("eth0")
+        );
+        assert_eq!(
+            parse_proc_net_ipv6_route(sample, &["tun0".to_owned(), "eth0".to_owned()]).as_deref(),
+            Some("wg0")
         );
     }
 

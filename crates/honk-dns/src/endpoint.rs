@@ -34,6 +34,10 @@ pub struct DnsEndpoint {
     pub path: String,
     /// TLS/QUIC server name (SNI). Falls back to `host` when host is not an IP.
     pub sni: String,
+    /// Skip TLS certificate verification (`dns.servers[].tls.insecure`).
+    pub tls_insecure: bool,
+    /// Optional TLS ALPN protocol override (`dns.servers[].tls.alpn`).
+    pub tls_alpn: Vec<String>,
     /// HTTP method (`POST` or `GET`) for DoH / DoH3 upstreams.
     pub method: DohMethod,
     /// Custom HTTP request headers for DoH / DoH3 upstreams.
@@ -95,6 +99,8 @@ impl DnsEndpoint {
             port,
             path,
             sni,
+            tls_insecure: false,
+            tls_alpn: Vec::new(),
             method: DohMethod::Post,
             headers: BTreeMap::new(),
             literal_ip,
@@ -112,6 +118,30 @@ impl DnsEndpoint {
         self.method = method;
         self.headers = headers;
         self
+    }
+
+    pub(crate) fn with_tls_options(mut self, insecure: bool, alpn: Vec<String>) -> Self {
+        self.tls_insecure = insecure;
+        self.tls_alpn = alpn;
+        self
+    }
+
+    /// Encode configured ALPN list as length-prefixed wire bytes, falling back
+    /// to `default_wire` when no valid ALPN entry is configured.
+    pub(crate) fn alpn_wire(&self, default_wire: &[u8]) -> Vec<u8> {
+        let mut wire = Vec::new();
+        for proto in &self.tls_alpn {
+            let trimmed = proto.trim();
+            if !trimmed.is_empty() && trimmed.len() <= u8::MAX as usize {
+                wire.push(trimmed.len() as u8);
+                wire.extend_from_slice(trimmed.as_bytes());
+            }
+        }
+        if wire.is_empty() {
+            default_wire.to_vec()
+        } else {
+            wire
+        }
     }
     pub(crate) fn with_resolved_addr(mut self, address: SocketAddr) -> Self {
         self.resolved_addr = Some(address);
