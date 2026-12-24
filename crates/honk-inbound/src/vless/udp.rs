@@ -121,7 +121,9 @@ where
         let port = u16::from_be_bytes([after_ip[0], after_ip[1]]);
         let dst = TargetAddr::Ip(SocketAddr::new(ip, port));
         let payload = &after_ip[2..];
-        let transport = if let Some(s) = sessions.get(&dst) {
+        let transport = if let Some(s) = sessions.get(&dst)
+            && !s.reply_task.is_finished()
+        {
             *s.last_active.lock() = Instant::now();
             Arc::clone(&s.transport)
         } else {
@@ -143,7 +145,7 @@ where
             });
             evict_udp_sessions(&mut sessions, Instant::now());
             if let Some(prev) = sessions.insert(
-                dst,
+                dst.clone(),
                 UdpSession {
                     transport: Arc::clone(&t),
                     last_active,
@@ -154,8 +156,10 @@ where
             }
             t
         };
-        if transport.send_packet(payload).await.is_err() {
-            break;
+        if transport.send_packet(payload).await.is_err()
+            && let Some(failed) = sessions.remove(&dst)
+        {
+            failed.reply_task.abort();
         }
     }
     writer_task.abort();
@@ -216,7 +220,7 @@ where
 
         match status {
             XUDP_STATUS_NEW | XUDP_STATUS_KEEP => {
-                if !sessions.contains_key(&id)
+                if sessions.get(&id).is_none_or(|s| s.reply_task.is_finished())
                     && let Some(target) = parse_xudp_target(&meta_buf[4..])
                     && let Ok(udp) = router.open_udp(&meta, &target).await
                 {

@@ -342,10 +342,13 @@ async fn handle_connection(
 
         let existing = {
             let guard = sessions.lock().await;
-            guard.get(&session_id).map(|existing| {
-                *existing.last_active.lock() = Instant::now();
-                Arc::clone(&existing.transport)
-            })
+            guard
+                .get(&session_id)
+                .filter(|existing| !existing.reply_task.is_finished())
+                .map(|existing| {
+                    *existing.last_active.lock() = Instant::now();
+                    Arc::clone(&existing.transport)
+                })
         };
         let transport = match existing {
             Some(t) => t,

@@ -1,27 +1,20 @@
 //! Fixed-port TCP/UDP direct inbound forwarder (`type: "direct"`).
 
-use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use honk_adapter::PacketTransport;
 use honk_config::inbound::DirectInboundConfig;
 use parking_lot::Mutex;
 use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
+use crate::udp_sessions::{UdpSession, UdpSessions};
 use crate::{InboundMeta, InboundRouter, TargetAddr};
 
 const UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_UDP_SESSIONS: usize = 4096;
-
-struct UdpSession {
-    transport: Arc<dyn PacketTransport>,
-    last_active: Arc<Mutex<Instant>>,
-    reply_task: JoinHandle<()>,
-}
 
 fn normalize_socket_addr(addr: SocketAddr) -> SocketAddr {
     match addr {
@@ -81,7 +74,7 @@ pub(crate) async fn spawn(
         let override_port = cfg.override_port;
         tasks.push(tokio::spawn(async move {
             loop {
-                match listener.accept().await {
+                match crate::accept_with_backoff(&listener).await {
                     Ok((stream, src_addr)) => {
                         let _ = stream.set_nodelay(true);
                         let router = Arc::clone(&router);
@@ -146,8 +139,7 @@ pub(crate) async fn spawn(
         }
         let name = cfg.tag.clone();
         tasks.push(tokio::spawn(async move {
-            let sessions: Arc<Mutex<HashMap<SocketAddr, UdpSession>>> =
-                Arc::new(Mutex::new(HashMap::new()));
+            let mut sessions = UdpSessions::new(MAX_UDP_SESSIONS, UDP_IDLE_TIMEOUT);
             let mut buf = vec![0u8; 65535];
             loop {
                 let (n, src_addr) = match sock.recv_from(&mut buf).await {
@@ -157,24 +149,7 @@ pub(crate) async fn spawn(
                         continue;
                     }
                 };
-                let existing = {
-                    let mut map = sessions.lock();
-                    if map.len() >= MAX_UDP_SESSIONS {
-                        let cutoff = Instant::now() - UDP_IDLE_TIMEOUT;
-                        map.retain(|_, s| {
-                            let alive = *s.last_active.lock() > cutoff;
-                            if !alive {
-                                s.reply_task.abort();
-                            }
-                            alive
-                        });
-                    }
-                    map.get(&src_addr).map(|s| {
-                        *s.last_active.lock() = Instant::now();
-                        Arc::clone(&s.transport)
-                    })
-                };
-                let transport = match existing {
+                let transport = match sessions.live(&src_addr) {
                     Some(t) => t,
                     None => {
                         let meta = InboundMeta {
@@ -200,7 +175,7 @@ pub(crate) async fn spawn(
                                 }
                             }
                         });
-                        sessions.lock().insert(
+                        sessions.insert(
                             src_addr,
                             UdpSession {
                                 transport: Arc::clone(&t),
@@ -223,7 +198,7 @@ pub(crate) async fn spawn(
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use honk_adapter::{AsyncReadWrite, UdpSocketTransport};
+    use honk_adapter::{AsyncReadWrite, PacketTransport, UdpSocketTransport};
     use std::io;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};

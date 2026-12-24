@@ -10,7 +10,6 @@ use crate::InboundRouter;
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use std::collections::HashMap;
     use std::io;
     use std::mem::{size_of, zeroed};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
@@ -18,7 +17,6 @@ mod platform {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use honk_adapter::PacketTransport;
     use honk_config::inbound::TProxyInboundConfig;
     use parking_lot::Mutex;
     use socket2::{Domain, Protocol, Socket, Type};
@@ -27,6 +25,7 @@ mod platform {
     use tokio::task::JoinHandle;
     use tracing::{debug, warn};
 
+    use crate::udp_sessions::{UdpSession, UdpSessions};
     use crate::{InboundMeta, InboundRouter, TargetAddr};
 
     const IP_TRANSPARENT: libc::c_int = 19;
@@ -209,12 +208,6 @@ mod platform {
         Ok((n as usize, src_addr, orig_dst))
     }
 
-    struct UdpSession {
-        transport: Arc<dyn PacketTransport>,
-        last_active: Arc<Mutex<Instant>>,
-        reply_task: JoinHandle<()>,
-    }
-
     pub(crate) async fn spawn(
         cfg: TProxyInboundConfig,
         listen: SocketAddr,
@@ -230,7 +223,7 @@ mod platform {
             let name = cfg.tag.clone();
             tasks.push(tokio::spawn(async move {
                 loop {
-                    match listener.accept().await {
+                    match crate::accept_with_backoff(&listener).await {
                         Ok((stream, src_addr)) => {
                             let _ = stream.set_nodelay(true);
                             let router = Arc::clone(&router);
@@ -280,8 +273,7 @@ mod platform {
             let bound_listen = sock.local_addr().unwrap_or(listen);
             let name = cfg.tag;
             tasks.push(tokio::spawn(async move {
-                let sessions: Arc<Mutex<HashMap<(SocketAddr, SocketAddr), UdpSession>>> =
-                    Arc::new(Mutex::new(HashMap::new()));
+                let mut sessions = UdpSessions::new(MAX_UDP_SESSIONS, UDP_IDLE_TIMEOUT);
                 let mut buf = vec![0u8; 65535];
                 loop {
                     let recv_res = sock
@@ -307,24 +299,7 @@ mod platform {
                         continue;
                     }
                     let key = (src_addr, orig_dst);
-                    let existing = {
-                        let mut map = sessions.lock();
-                        if map.len() >= MAX_UDP_SESSIONS {
-                            let cutoff = Instant::now() - UDP_IDLE_TIMEOUT;
-                            map.retain(|_, s| {
-                                let alive = *s.last_active.lock() > cutoff;
-                                if !alive {
-                                    s.reply_task.abort();
-                                }
-                                alive
-                            });
-                        }
-                        map.get(&key).map(|s| {
-                            *s.last_active.lock() = Instant::now();
-                            Arc::clone(&s.transport)
-                        })
-                    };
-                    let transport = match existing {
+                    let transport = match sessions.live(&key) {
                         Some(t) => t,
                         None => {
                             let meta = InboundMeta {
@@ -358,7 +333,7 @@ mod platform {
                                     }
                                 }
                             });
-                            sessions.lock().insert(
+                            sessions.insert(
                                 key,
                                 UdpSession {
                                     transport: Arc::clone(&t),

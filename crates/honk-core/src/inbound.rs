@@ -103,6 +103,23 @@ impl CoreInboundRouter {
             groups,
         )
     }
+
+    fn track_udp(
+        &self,
+        transport: Arc<dyn PacketTransport>,
+        meta: &InboundMeta,
+        target: &TargetAddr,
+        proxy: String,
+        rule: String,
+        groups: Vec<String>,
+    ) -> Arc<dyn PacketTransport> {
+        match &self.tracker {
+            Some(tracker) => {
+                tracker.track_packets(transport, meta.src_addr, target, proxy, rule, None, groups)
+            }
+            None => transport,
+        }
+    }
 }
 
 struct GuardedStream {
@@ -309,6 +326,7 @@ impl InboundRouter for CoreInboundRouter {
             )
             .await
             .map_err(io::Error::other)?;
+        let groups = self.group_ids(&decision.selection_chain).await;
 
         if let Some(ep) = self
             .endpoints
@@ -324,7 +342,15 @@ impl InboundRouter for CoreInboundRouter {
                         io::Error::new(io::ErrorKind::AddrNotAvailable, "UDP DNS lookup empty")
                     })?,
             };
-            return ep.dial_udp(resolved_addr).await.map_err(io::Error::other);
+            let transport = ep.dial_udp(resolved_addr).await.map_err(io::Error::other)?;
+            return Ok(self.track_udp(
+                transport,
+                meta,
+                target,
+                ep.tag().to_owned(),
+                decision.rule_desc,
+                groups,
+            ));
         }
 
         match decision.route {
@@ -348,7 +374,14 @@ impl InboundRouter for CoreInboundRouter {
                 };
                 let sock = Arc::new(UdpSocket::bind(bind_addr).await?);
                 honk_transport::util::mark_direct_udp(&sock)?;
-                Ok(Arc::new(UdpSocketTransport::new(sock, resolved_addr)))
+                Ok(self.track_udp(
+                    Arc::new(UdpSocketTransport::new(sock, resolved_addr)),
+                    meta,
+                    target,
+                    "direct".to_owned(),
+                    decision.rule_desc,
+                    groups,
+                ))
             }
             Route::Proxy { proxy, .. } => {
                 let resolved_addr = match target {
@@ -364,7 +397,8 @@ impl InboundRouter for CoreInboundRouter {
                     TargetAddr::Domain(d, _) => Some(d.as_str()),
                     TargetAddr::Ip(_) => None,
                 };
-                proxy
+                let proxy_name = proxy.target.node.name.clone();
+                let transport = proxy
                     .dial_udp(
                         &self.outbounds.proxy_registry,
                         resolved_addr,
@@ -372,7 +406,15 @@ impl InboundRouter for CoreInboundRouter {
                         Duration::from_secs(10),
                     )
                     .await
-                    .map_err(io::Error::other)
+                    .map_err(io::Error::other)?;
+                Ok(self.track_udp(
+                    transport,
+                    meta,
+                    target,
+                    proxy_name,
+                    decision.rule_desc,
+                    groups,
+                ))
             }
         }
     }

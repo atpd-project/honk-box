@@ -339,7 +339,7 @@ pub(crate) async fn spawn(
     let tcp_name = cfg.tag.clone();
     handles.push(tokio::spawn(async move {
         loop {
-            let (stream, peer) = match tcp_listener.accept().await {
+            let (stream, peer) = match crate::accept_with_backoff(&tcp_listener).await {
                 Ok(pair) => pair,
                 Err(err) => {
                     debug!(inbound = %tcp_name, error = %err, "SS-2022 TCP accept error");
@@ -757,10 +757,12 @@ async fn run_udp_loop(
         let map_key = (peer, target.clone());
         let existing = {
             let map = sessions.lock();
-            map.get(&map_key).map(|entry| {
-                *entry.last_active.lock() = Instant::now();
-                Arc::clone(&entry.transport)
-            })
+            map.get(&map_key)
+                .filter(|entry| !entry.reply_task.is_finished())
+                .map(|entry| {
+                    *entry.last_active.lock() = Instant::now();
+                    Arc::clone(&entry.transport)
+                })
         };
         let transport = if let Some(t) = existing {
             t

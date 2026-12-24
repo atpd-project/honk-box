@@ -6,13 +6,12 @@
 //! `headers`, `max-streams`, HTTP/2 `PING`). HTTP/3 (QUIC) listener is planned
 //! for Phase 2.
 
-use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bytes::{Buf, Bytes, BytesMut};
-use honk_adapter::PacketTransport;
 use honk_config::inbound::TrustTunnelInboundConfig;
 use honk_proto_trusttunnel::{
     ClientRandomAuthKey, ConnectTarget, H2TunnelStream, UdpPacket, decode_udp_frame_from,
@@ -20,14 +19,19 @@ use honk_proto_trusttunnel::{
     send_status, verify_client_random_auth_key, verify_request_auth,
 };
 use http::{Method, StatusCode};
+use parking_lot::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::{debug, info};
 
+use crate::udp_sessions::{UdpSession, UdpSessions};
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
+/// Per `_udp2` stream.
+const MAX_UDP_SESSIONS: usize = 1024;
+const UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_CLIENT_HELLO_PEEK: usize = 16 * 1024 + 512;
 
 pub(crate) async fn spawn(
@@ -336,7 +340,7 @@ async fn serve_udp2_stream(
     mut shutdown: crate::InboundShutdown,
 ) {
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(128);
-    let mut sessions: HashMap<(SocketAddr, SocketAddr), Arc<dyn PacketTransport>> = HashMap::new();
+    let mut sessions = UdpSessions::new(MAX_UDP_SESSIONS, UDP_IDLE_TIMEOUT);
     let mut read_buf = BytesMut::with_capacity(8192);
     let mut chunk = [0u8; 4096];
 
@@ -364,20 +368,22 @@ async fn serve_udp2_stream(
                     let src = decoded.src;
                     let dst = decoded.dst;
                     let key = (src, dst);
-                    let transport = match sessions.get(&key) {
-                        Some(t) => Arc::clone(t),
+                    let transport = match sessions.live(&key) {
+                        Some(t) => t,
                         None => {
                             let target = TargetAddr::Ip(dst);
                             let Ok(t) = router.open_udp(&meta, &target).await else {
                                 continue;
                             };
-                            sessions.insert(key, Arc::clone(&t));
+                            let last_active = Arc::new(Mutex::new(Instant::now()));
+                            let reply_active = Arc::clone(&last_active);
                             let tx_reply = tx.clone();
                             let t_recv = Arc::clone(&t);
-                            tokio::spawn(async move {
+                            let reply_task = tokio::spawn(async move {
                                 let mut recv_buf = vec![0u8; 65535];
                                 let mut frame_buf = BytesMut::with_capacity(2048);
                                 while let Ok((len, from)) = t_recv.recv_packet(&mut recv_buf).await {
+                                    *reply_active.lock() = Instant::now();
                                     let reply = UdpPacket {
                                         src: from,
                                         dst: src,
@@ -392,6 +398,14 @@ async fn serve_udp2_stream(
                                     }
                                 }
                             });
+                            sessions.insert(
+                                key,
+                                UdpSession {
+                                    transport: Arc::clone(&t),
+                                    last_active,
+                                    reply_task,
+                                },
+                            );
                             t
                         }
                     };
