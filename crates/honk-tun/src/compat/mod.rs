@@ -213,7 +213,7 @@ pub fn default_interface(excluded: &[String]) -> Option<DefaultInterface> {
     Some(DefaultInterface { index })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used)]
 pub(crate) async fn in_test_process<F: Future<Output = ()>>(name: &str, body: F) {
     const ENV: &str = "HONK_TUN_TEST_CHILD";

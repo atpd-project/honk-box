@@ -72,7 +72,7 @@ check:
 
 # Clippy lint all (fetches the pinned doona for native-ui unless HONK_DOONA_DIR is set)
 lint:
-    HONK_DOONA_DIR="${HONK_DOONA_DIR:-$(ci/fetch-doona.sh)}" cargo clippy --all --all-targets --features honk-native-api/native_ui,honk-core/dns_syslog,honk-core/udp_bench,honk-core/dns_bench -- -D warnings
+    HONK_DOONA_DIR="${HONK_DOONA_DIR:-$(ci/fetch-doona.sh)}" cargo clippy --all --all-targets --features honk-box/native_ui,honk-core/dns_syslog,honk-core/udp_bench,honk-core/dns_bench -- -D warnings
 
 # Format all
 fmt:

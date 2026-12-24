@@ -5,7 +5,7 @@ pub const REVISION: &str = env!("HONK_REVISION");
 /// The target triple this binary was built for.
 pub const TARGET: &str = env!("HONK_TARGET");
 
-#[cfg(any(feature = "clash_api", feature = "native_api"))]
+#[cfg(feature = "clash_api")]
 use honk_group::group;
 use honk_outbound::proxy;
 pub use honk_platform::configure_process_environment;
@@ -17,7 +17,7 @@ use crate::configuration;
 pub use crate::configuration::load_operator_config;
 #[cfg(feature = "native_api")]
 pub use crate::configuration::{admit_operator_config, load_operator_config_captured};
-#[cfg(any(feature = "clash_api", feature = "native_api"))]
+#[cfg(feature = "clash_api")]
 use crate::connection_tracker;
 use crate::control;
 #[cfg(feature = "server")]
@@ -33,10 +33,10 @@ use crate::logging::{
 use crate::mode;
 #[cfg(feature = "native_api")]
 use crate::native_bridge;
-#[cfg(any(feature = "clash_api", feature = "native_api"))]
+#[cfg(feature = "clash_api")]
 use crate::pool;
 use crate::rule_set_remote;
-#[cfg(any(feature = "clash_api", feature = "native_api"))]
+#[cfg(feature = "clash_api")]
 use crate::stats;
 #[cfg(feature = "tailscale")]
 use crate::tailscale;

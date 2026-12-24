@@ -113,7 +113,7 @@ pub(crate) async fn prepare_transport_runtime(
     ))
 }
 
-#[cfg(any(feature = "rprx", test))]
+#[cfg(feature = "rprx")]
 pub(crate) async fn wrap_after_tls(
     node: &Node,
     stream: Box<dyn AsyncReadWrite>,
@@ -145,7 +145,7 @@ pub(crate) async fn maybe_tls_wrap_with_alpn(
     inner::maybe_tls_wrap_with_alpn(node, tcp, connect_timeout, RETAINER).await
 }
 
-#[cfg(any(feature = "rprx", test))]
+#[cfg(feature = "rprx")]
 pub(crate) async fn maybe_tls_wrap_fast(
     node: &Node,
     tcp: Option<TcpStream>,

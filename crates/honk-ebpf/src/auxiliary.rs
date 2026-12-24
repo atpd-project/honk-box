@@ -28,7 +28,7 @@ use crate::{
     contrack::{tcp::TcpSyn, tcp_live_pinned},
     event::send_flow_expired,
     flow::{
-        AuxiliaryIdentity, copy_payload, handoff_identity, redirect_identity, redirect_snapshot,
+        AuxiliaryIdentity, copy_payload, handoff_identity, redirect_identity,
     },
     maps::{
         AUX_OCCUPANCY, CLIENT_REPLY_TRACK, REDIRECT_TRACK, ROUTING_HANDOFF_MAP, TCP_PUBLISHING,
@@ -483,11 +483,6 @@ impl AuxPrep {
             TcpSyn::NonSyn => Self::RedirectOnly,
             TcpSyn::Cached => Self::Existing,
         }
-    }
-
-    #[inline(always)]
-    pub fn tcp(syn: &crate::contrack::tcp::TcpPublisher) -> Self {
-        Self::from_syn(syn.syn)
     }
 
     #[inline(always)]
