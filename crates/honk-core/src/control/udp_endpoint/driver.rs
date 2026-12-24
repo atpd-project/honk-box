@@ -52,7 +52,16 @@ impl PacketSendFailure {
     }
 }
 
-fn classify_send_error(endpoint: &UdpEndpoint, error: io::Error) -> PacketSendFailure {
+/// A later datagram of the wrong size is lost alone; the first one is refused so
+/// that its flow never starts.
+fn classify_send_error(endpoint: &UdpEndpoint, error: io::Error, first: bool) -> PacketSendFailure {
+    let error = honk_transport::error::send_size_refusal(error);
+    if !first
+        && honk_outbound::proxy::io_packet_rejection(&error)
+            == Some(honk_outbound::proxy::PacketRejection::InvalidSize)
+    {
+        return PacketSendFailure::Congestion(error);
+    }
     match honk_outbound::proxy::packet_error_class(&error) {
         honk_outbound::proxy::PacketErrorClass::Rejected => PacketSendFailure::Rejected(error),
         honk_outbound::proxy::PacketErrorClass::Congestion => PacketSendFailure::Congestion(error),
@@ -828,7 +837,7 @@ async fn send_source_batch(
         endpoint
             .native
             .dropped("endpoint_retired", Some("send_cancelled"));
-        return Err(classify_send_error(endpoint, error));
+        return Err(classify_send_error(endpoint, error, false));
     }
     let slices: Vec<&[u8]> = valid.iter().map(|p| p.data.as_ref()).collect();
     let mut offset = 0usize;
@@ -892,7 +901,7 @@ async fn send_source_batch(
                 )));
             }
             Ok(Err(error)) | Err(error) => {
-                let failure = classify_send_error(endpoint, error);
+                let failure = classify_send_error(endpoint, error, false);
                 if let PacketSendFailure::Transport(err) = &failure {
                     endpoint.fail_source(ScoreOutcome::from_io_error(err), err);
                 }
@@ -929,7 +938,7 @@ async fn send_one(
         endpoint
             .native
             .dropped("endpoint_retired", Some("send_cancelled"));
-        return Err(classify_send_error(endpoint, error));
+        return Err(classify_send_error(endpoint, error, first));
     }
     let mut attempt = endpoint.flow_transport().map(QuicSendAttempt::new);
     let source_admitted = endpoint.is_source().then(|| AtomicBool::new(false));
@@ -996,7 +1005,7 @@ async fn send_one(
     } else {
         match sent {
             Ok(Ok(started_at)) => Ok(started_at),
-            Ok(Err(error)) => Err(classify_send_error(endpoint, error)),
+            Ok(Err(error)) => Err(classify_send_error(endpoint, error, first)),
             Err(error) if gate_only => {
                 let stalled = endpoint
                     .source_uplink_stall()
@@ -1016,7 +1025,7 @@ async fn send_one(
                 {
                     stall.admitted();
                 }
-                Err(classify_send_error(endpoint, error))
+                Err(classify_send_error(endpoint, error, first))
             }
         }
     };
