@@ -336,6 +336,16 @@ fn headless_rule_to_json(rule: &SrsHeadlessRule) -> serde_json::Value {
             if !d.package_name.is_empty() {
                 map.insert("package_name".into(), serde_json::json!(d.package_name));
             }
+            for (key, values) in [
+                ("process_path_regex", &d.process_path_regex_raw),
+                ("package_name_regex", &d.package_name_regex_raw),
+                ("wifi_ssid", &d.wifi_ssid),
+                ("wifi_bssid", &d.wifi_bssid),
+            ] {
+                if !values.is_empty() {
+                    map.insert(key.into(), serde_json::json!(values));
+                }
+            }
             if d.invert {
                 map.insert("invert".into(), serde_json::json!(true));
             }

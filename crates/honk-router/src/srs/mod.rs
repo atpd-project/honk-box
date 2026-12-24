@@ -403,7 +403,21 @@ impl SrsDefaultRule {
         if self.invert { !matched } else { matched }
     }
 
+    /// honk does not observe Wi-Fi or network state, so rules that need it never match.
+    fn needs_unobserved_state(&self) -> bool {
+        !self.wifi_ssid.is_empty()
+            || !self.wifi_bssid.is_empty()
+            || !self.network_type.is_empty()
+            || self.network_is_expensive
+            || self.network_is_constrained
+            || !self.network_interface_address.is_empty()
+            || !self.default_interface_address.is_empty()
+    }
+
     fn matches_raw(&self, input: &SrsMatchInput<'_>) -> bool {
+        if self.needs_unobserved_state() {
+            return false;
+        }
         let mut has_any = false;
 
         if !self.query_type.is_empty() {

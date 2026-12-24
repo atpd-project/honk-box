@@ -56,6 +56,65 @@ fn json_u16_list(obj: &serde_json::Map<String, serde_json::Value>, key: &str) ->
     }
 }
 
+fn json_bool(obj: &serde_json::Map<String, serde_json::Value>, key: &str) -> Result<bool> {
+    match obj.get(key) {
+        None => Ok(false),
+        Some(serde_json::Value::Bool(value)) => Ok(*value),
+        Some(_) => bail!("'{key}' must be a boolean"),
+    }
+}
+
+fn json_network_types(obj: &serde_json::Map<String, serde_json::Value>) -> Result<Vec<u8>> {
+    json_string_list(obj, "network_type")?
+        .iter()
+        .map(|name| match name.as_str() {
+            "wifi" => Ok(0),
+            "cellular" => Ok(1),
+            "ethernet" => Ok(2),
+            "other" => Ok(3),
+            other => bail!("unknown network_type '{other}'"),
+        })
+        .collect()
+}
+
+/// An ignored condition would make its rule match more traffic than written.
+fn reject_unknown_fields(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    known: &[&str],
+) -> Result<()> {
+    match obj.keys().find(|key| !known.contains(&key.as_str())) {
+        Some(key) => bail!("unsupported rule field '{key}'"),
+        None => Ok(()),
+    }
+}
+
+const DEFAULT_RULE_FIELDS: &[&str] = &[
+    "type",
+    "query_type",
+    "network",
+    "domain",
+    "domain_suffix",
+    "domain_keyword",
+    "domain_regex",
+    "source_ip_cidr",
+    "ip_cidr",
+    "source_port",
+    "source_port_range",
+    "port",
+    "port_range",
+    "process_name",
+    "process_path",
+    "process_path_regex",
+    "package_name",
+    "package_name_regex",
+    "network_type",
+    "network_is_expensive",
+    "network_is_constrained",
+    "wifi_ssid",
+    "wifi_bssid",
+    "invert",
+];
+
 fn parse_cidr_list(raw: &[String]) -> Result<Option<SrsIpSet>> {
     if raw.is_empty() {
         return Ok(None);
@@ -87,11 +146,9 @@ pub(super) fn parse_json_headless_rule(
     let obj = val
         .as_object()
         .ok_or_else(|| anyhow::anyhow!("headless rule must be a JSON object"))?;
-    let invert = obj
-        .get("invert")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
+    let invert = json_bool(obj, "invert")?;
     if obj.get("type").and_then(serde_json::Value::as_str) == Some("logical") {
+        reject_unknown_fields(obj, &["type", "mode", "rules", "invert"])?;
         let mode = match obj.get("mode").and_then(serde_json::Value::as_str) {
             Some("and") | None => SrsLogicalMode::And,
             Some("or") => SrsLogicalMode::Or,
@@ -115,6 +172,7 @@ pub(super) fn parse_json_headless_rule(
         }));
     }
 
+    reject_unknown_fields(obj, DEFAULT_RULE_FIELDS)?;
     let domains = json_string_list(obj, "domain")?;
     let domain_suffix = json_string_list(obj, "domain_suffix")?;
     let domain = if !domains.is_empty() || !domain_suffix.is_empty() {
@@ -163,6 +221,9 @@ pub(super) fn parse_json_headless_rule(
         package_name_regex,
         wifi_ssid: json_string_list(obj, "wifi_ssid")?,
         wifi_bssid: json_string_list(obj, "wifi_bssid")?,
+        network_type: json_network_types(obj)?,
+        network_is_expensive: json_bool(obj, "network_is_expensive")?,
+        network_is_constrained: json_bool(obj, "network_is_constrained")?,
         invert,
         ..Default::default()
     })))
