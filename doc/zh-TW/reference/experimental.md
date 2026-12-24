@@ -311,6 +311,8 @@ API 認證 token；空值關閉認證。短於 8 位元組的值不會在原生 
 
 ### 認證與傳輸
 
+`secret` 為空時，API 只回應 `Host` 和 `Origin` 為 `localhost` 或 loopback 位址的請求，其他請求回傳 403，避免瀏覽器裡開啟的網站控制 honk。要使用託管在別處的 dashboard，或會傳遞自身主機名稱的反向代理，請設定 `secret`。
+
 `secret` 非空時，API 請求要帶 `Authorization: Bearer <secret>`；WebSocket upgrade 也可以改用 `?token=<secret>`。靜態 `/ui` 內容不經過這層認證中介軟體。
 
 內建 listener 只提供明文 HTTP，沒有 TLS。它應該繫結到 `127.0.0.1` 這類 loopback 位址，或者前面放一個帶認證的 TLS 反向代理；不要直接暴露到不可信的網路。endpoint 清單見 [Clash API 參考](./api.md)。

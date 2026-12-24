@@ -1632,7 +1632,7 @@ URLTest、LoadBalance、Fallback 和 Score 都拒絕手動選擇。
 
 設定 `experimental.clash_api.external_ui` 可以提供一個靜態控制面板目錄。目錄缺少或為空時，honk 會在背景下載 ZIP；啟動不會等它，檔案可用之前靜態路由回傳 `404`。`assets.ui.url` 會替換內建的 zashboard URL，`HONK_UI_DOWNLOAD_URL` 則保持最高的覆寫優先順序。
 
-每次下載請求連同重新導向在內只接受 HTTP(S)，最多跟隨五次重新導向，下載的 ZIP 內容上限 128 MiB。允許從 HTTPS 降級到 HTTP，也允許 URL 直接寫 IP 位址；每一跳都遵循路由或 `assets.ui.route`、`assets.route` 中生效的出口。
+每次下載請求連同重新導向在內只接受 HTTP(S)，最多跟隨五次重新導向，下載的 ZIP 內容上限 128 MiB。拒絕從 HTTPS 重新導向到 HTTP，允許 URL 直接寫 IP 位址；每一跳都遵循路由或 `assets.ui.route`、`assets.route` 中生效的出口。
 
 `assets.ui.route` 優先於 `assets.route`，對初始請求與每次重新導向都適用。`direct` 走直連的 HTTP 用戶端，群組名稱則強制經過選中的出站葉節點。沒有設定出口時，每個 URL 都遵循 honk 目前的流量路由決策：`direct` 走直連用戶端，`block` 中止下載，代理結果則經過選中的出站葉節點。
 
