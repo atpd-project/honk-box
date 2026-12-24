@@ -228,7 +228,8 @@ impl DnsConfig {
             && cap > 0
             && self.cache.max_size == default_cache_size()
         {
-            self.cache.max_size = cap as usize;
+            // sing-box raises a smaller capacity to this one.
+            self.cache.max_size = cap.max(1024) as usize;
         }
     }
 
@@ -343,23 +344,16 @@ pub struct DnsCacheConfig {
     /// Enable DNS cache
     #[serde(default = "crate::types::default_true")]
     pub enabled: bool,
-    /// Cache TTL in seconds
-    #[serde(default = "default_cache_ttl")]
+    /// Cache TTL in seconds; zero keeps the answer's own.
+    #[serde(default)]
     pub ttl: u64,
-    /// Served-stale reply TTL in seconds; zero preserves cached wire TTLs.
-    #[serde(default = "default_stale_reply_ttl")]
+    /// Reply TTL in seconds of an expired answer served while the upstream
+    /// fails; zero serves none.
+    #[serde(default)]
     pub stale_reply_ttl: u32,
     /// Maximum cache entries
     #[serde(default = "default_cache_size")]
     pub max_size: usize,
-}
-
-fn default_cache_ttl() -> u64 {
-    600
-}
-
-fn default_stale_reply_ttl() -> u32 {
-    30
 }
 
 fn default_cache_size() -> usize {
@@ -370,18 +364,27 @@ impl Default for DnsCacheConfig {
     fn default() -> Self {
         Self {
             enabled: crate::types::default_true(),
-            ttl: default_cache_ttl(),
-            stale_reply_ttl: default_stale_reply_ttl(),
+            ttl: 0,
+            stale_reply_ttl: 0,
             max_size: default_cache_size(),
         }
     }
 }
 
 fn default_dns_servers() -> Vec<DnsServer> {
-    vec![DnsServer::Udp(PlainDnsServer {
-        tag: "default".to_string(),
-        server: "223.5.5.5".to_string(),
-        server_port: Some(53),
+    let tag = "default".to_owned();
+    // Android names its servers in no file, and its own resolver's queries can
+    // come back through honk's port-53 interception.
+    if cfg!(target_os = "android") {
+        return vec![DnsServer::Udp(PlainDnsServer {
+            tag,
+            server: "223.5.5.5".to_owned(),
+            server_port: Some(53),
+            ..Default::default()
+        })];
+    }
+    vec![DnsServer::Local(LocalDnsServer {
+        tag,
         ..Default::default()
     })]
 }
@@ -408,12 +411,7 @@ impl Default for DnsConfig {
             routing: DnsRouting::default(),
             default_reject_rcode: None,
             strategy: DnsStrategy::Both,
-            cache: DnsCacheConfig {
-                enabled: true,
-                ttl: 600,
-                stale_reply_ttl: 30,
-                max_size: 10000,
-            },
+            cache: DnsCacheConfig::default(),
             fixed_domain_ttl: HashMap::new(),
             independent_cache: false,
             reverse_mapping: false,

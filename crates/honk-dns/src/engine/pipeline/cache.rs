@@ -109,7 +109,15 @@ pub(super) async fn lookup(
             context.options,
         );
     }
-    let response = entry.response;
+    // Rounded up, so a hit within the entry's first second reuses the stored wire.
+    let left = expires_at.saturating_duration_since(Instant::now());
+    let left = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+    let mut response = entry.response;
+    if (1..u64::from(entry_min_ttl)).contains(&left) {
+        let mut wire = response.to_vec();
+        rewrite_answer_ttls(&mut wire, left as u32);
+        response = wire.into();
+    }
     context
         .forwarder
         .outcome_from_wire(
@@ -166,13 +174,14 @@ pub(super) async fn store(
     // Rejection rewrites the reply to NOERROR, not the upstream TTL policy.
     let rcode = lifetime_wire.get(3).copied().unwrap_or_default() & 0x0f;
     let failed = rcode != 0;
+    // A server's trouble says nothing about the name, so it leaves the cache as it is.
+    if failed && class != ResponseClass::Nxdomain {
+        return (EffectiveExpiry::do_not_cache(), None);
+    }
     let expiry = if failed {
-        let soa_ttl = extract_soa_negative_ttl(lifetime_wire);
-        let ttl = if class == ResponseClass::Nxdomain {
-            soa_ttl.unwrap_or(0).min(300)
-        } else {
-            soa_ttl.unwrap_or(60).clamp(1, 300)
-        };
+        let ttl = extract_soa_negative_ttl(lifetime_wire)
+            .unwrap_or(0)
+            .min(300);
         effective_expiry(None, 0, ttl)
     } else if class == ResponseClass::Nodata {
         let ttl = fixed_ttl.unwrap_or_else(|| {

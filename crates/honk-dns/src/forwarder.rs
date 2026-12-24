@@ -138,10 +138,10 @@ pub struct DnsForwarder {
     /// Fixed positive-cache TTL in seconds (`dns.optimistic_cache_ttl` /
     /// `cache.ttl`). Overrides answer-section min TTL when storing entries
     /// and when rewriting wire TTLs on the way into the cache. `0` falls
-    /// back to the answer min TTL (default path uses 600).
+    /// back to the answer min TTL (the configuration default).
     pub cache_ttl: u32,
     /// TTL advertised for positive responses served from the stale cache.
-    /// `0` preserves the cached wire TTLs.
+    /// `0` serves none.
     pub stale_reply_ttl: u32,
     pub policy_id: Option<PolicyId>,
     /// Precomputed node-host policy decisions for this generation, including
@@ -243,8 +243,7 @@ impl DnsForwarder {
     }
     /// Set the TTL advertised for positive responses served from the stale cache.
     ///
-    /// A non-zero value replaces every non-OPT record TTL; `0` preserves the
-    /// cached wire TTLs.
+    /// It replaces every non-OPT record TTL; `0` serves no expired answer.
     pub fn with_stale_reply_ttl(mut self, ttl_secs: u32) -> Self {
         self.stale_reply_ttl = ttl_secs;
         self

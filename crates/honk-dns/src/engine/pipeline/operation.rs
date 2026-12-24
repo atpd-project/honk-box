@@ -5,8 +5,8 @@ use tracing::debug;
 use super::{ExecutionContext, cache};
 use crate::engine::ResponseDirective;
 use crate::forwarder::{
-    DnsForwardError, ResolveMode, extract_min_ttl, hide_filtered_address_hints,
-    make_empty_response, traversal_strings,
+    DnsForwardError, ResolveMode, hide_filtered_address_hints, make_empty_response,
+    traversal_strings,
 };
 use crate::outcome::{DnsOutcome, EffectiveExpiry, OutcomeStatus, Provenance, ResponseClass};
 use crate::planner::{ResponseTraversal, UpstreamTag};
@@ -196,11 +196,7 @@ async fn stale_outcome(
     };
     #[cfg(feature = "native_api")]
     crate::observe::flows::dns::cache_entry(entry_id.as_deref());
-    let ttl = if context.forwarder.stale_reply_ttl == 0 {
-        extract_min_ttl(&stale)
-    } else {
-        context.forwarder.stale_reply_ttl
-    };
+    let ttl = context.forwarder.stale_reply_ttl;
     context
         .forwarder
         .outcome_from_wire(

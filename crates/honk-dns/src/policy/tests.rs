@@ -17,6 +17,7 @@ fn representative_config() -> DnsConfig {
     let mut config = DnsConfig::default();
     modify_first_upstream(&mut config, |u| {
         u.address = "DNS.Google".into();
+        u.protocol = DnsProtocol::Udp;
         u.tls_server_name = Some("DNS.Google.".into());
     });
     config.routing.request.rules = vec![DnsRequestRule {
@@ -33,6 +34,8 @@ fn representative_config() -> DnsConfig {
         action: DnsRequestAction::Upstream("DEFAULT".into()),
     }];
     config.fixed_domain_ttl.insert("Example.COM.".into(), 42);
+    config.cache.ttl = 600;
+    config.cache.stale_reply_ttl = 30;
     config
 }
 

@@ -168,7 +168,7 @@ impl DnsForwarder {
         raw_query: &[u8],
         mode: ResolveMode,
     ) -> Option<(Vec<u8>, u64)> {
-        if !self.cache_enabled {
+        if !self.cache_enabled || self.stale_reply_ttl == 0 {
             return None;
         }
         let cache = self.cache_service().await;
@@ -177,9 +177,7 @@ impl DnsForwarder {
         #[cfg(feature = "native_api")]
         crate::observe::flows::dns::cache_state("stale");
         let mut response = entry.response.to_vec();
-        if self.stale_reply_ttl != 0 {
-            rewrite_answer_ttls(&mut response, self.stale_reply_ttl);
-        }
+        rewrite_answer_ttls(&mut response, self.stale_reply_ttl);
         if response.len() >= 2 && raw_query.len() >= 2 {
             response[0..2].copy_from_slice(&raw_query[0..2]);
         }

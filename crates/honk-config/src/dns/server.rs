@@ -444,7 +444,7 @@ impl DnsServer {
                 DnsServer::Group(GroupDnsServer {
                     tag: u.name.clone(),
                     servers: members.into_iter().map(str::to_owned).collect(),
-                    strategy: (strategy != "fallback").then(|| strategy.to_owned()),
+                    strategy: (strategy != "parallel").then(|| strategy.to_owned()),
                 })
             }
             DnsProtocol::Hosts => DnsServer::Hosts(HostsDnsServer {
@@ -544,7 +544,7 @@ impl DnsServer {
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("fallback");
+                    .unwrap_or("parallel");
                 let members = w
                     .servers
                     .iter()

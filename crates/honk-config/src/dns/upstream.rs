@@ -83,10 +83,10 @@ impl DnsUpstream {
     pub fn group_spec(&self) -> (&str, Vec<&str>) {
         let (strategy, raw_members) = match self.address.split_once(':') {
             Some((s, m)) => (s.trim(), m),
-            None => ("fallback", self.address.as_str()),
+            None => ("parallel", self.address.as_str()),
         };
         let strategy = if strategy.is_empty() {
-            "fallback"
+            "parallel"
         } else {
             strategy
         };

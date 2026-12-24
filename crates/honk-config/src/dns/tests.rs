@@ -178,7 +178,7 @@ fn hosts_sources_are_serde_defaulted_and_accept_legacy_true() {
 }
 
 /// Regression: a `[dns]` section without `cache` must still get the
-/// documented defaults (max_size=10000). The derived `Default` used to
+/// documented defaults (max_size=10000, answer lifetimes, no stale answers). The derived `Default` used to
 /// produce max_size=0 which broke cache construction at runtime.
 #[test]
 fn missing_cache_section_uses_nonzero_defaults() {
@@ -187,7 +187,8 @@ fn missing_cache_section_uses_nonzero_defaults() {
     )
     .unwrap();
     assert_eq!(cfg.cache.max_size, 10000);
-    assert_eq!(cfg.cache.ttl, 600);
+    assert_eq!(cfg.cache.ttl, 0);
+    assert_eq!(cfg.cache.stale_reply_ttl, 0);
     assert!(cfg.cache.enabled);
 }
 
@@ -195,6 +196,11 @@ fn missing_cache_section_uses_nonzero_defaults() {
 fn test_default_dns_config_works() {
     let cfg = DnsConfig::default();
     assert_eq!(cfg.upstreams().len(), 1);
+    assert_eq!(cfg.upstreams()[0].name, "default");
+    #[cfg(not(target_os = "android"))]
+    assert_eq!(cfg.upstreams()[0].protocol, DnsProtocol::Local);
+    let rules_only: DnsConfig = serde_json::from_str("{}").unwrap();
+    assert_eq!(rules_only.servers, cfg.servers);
     assert!(cfg.routing.request.rules.is_empty());
     assert!(cfg.routing.response.rules.is_empty());
     assert!(matches!(cfg.strategy, DnsStrategy::Both));
@@ -350,6 +356,38 @@ fn hosts_server_roundtrip_and_deserialization() {
     assert!(
         serde_json::from_str::<DnsServer>(r#"{"tag":"h","type":"hosts","unknown":true}"#).is_err()
     );
+}
+
+#[test]
+fn dns_group_without_strategy_is_parallel() {
+    let config = |strategy: &str| {
+        let json = format!(
+            r#"{{"dns":{{"servers":[{{"tag":"a","type":"local"}},
+                {{"tag":"g","type":"group","servers":["a"]{strategy}}}]}}}}"#
+        );
+        crate::Config::from_json_str(&json).unwrap().dns
+    };
+    let implicit = config("").upstreams();
+    assert_eq!(implicit[1].group_spec(), ("parallel", vec!["a"]));
+    let explicit = config(r#","strategy":"fallback""#).upstreams();
+    assert_eq!(explicit[1].group_spec(), ("fallback", vec!["a"]));
+
+    let mut round_trip = DnsConfig::default();
+    round_trip.set_upstreams(explicit);
+    assert_eq!(
+        round_trip.upstreams()[1].group_spec(),
+        ("fallback", vec!["a"])
+    );
+}
+
+#[test]
+fn small_cache_capacity_is_raised_to_the_sing_box_floor() {
+    for (capacity, expected) in [(100, 1024), (4096, 4096)] {
+        let config =
+            crate::Config::from_json_str(&format!(r#"{{"dns":{{"cache_capacity":{capacity}}}}}"#))
+                .unwrap();
+        assert_eq!(config.dns.cache.max_size, expected);
+    }
 }
 
 #[test]

@@ -231,9 +231,9 @@ wire 身份保留 flags、精確的 question 編碼、QCLASS 和 EDNS 內容。U
 | --- | --- |
 | 容量 | 最多 16 個 LRU 分片精確劃分 `max_cache_size`（限制在 1–100,000）。每個分片的應答位元組預算為 `max(條目容量 × 1 KiB, 65,535 位元組)`；單條超過 65,535 位元組的應答不快取。 |
 | 正快取 TTL | `fixed_domain_ttl` 優先順序最高；零表示該網域不快取。否則，非零 `optimistic_cache_ttl` 覆蓋應答最小 TTL。兩者均未覆蓋時，NOERROR 正應答取所有已遍歷非 OPT 記錄的最小 TTL，包括零；最小值為零時移除精確快取槽，不保留新應答。選定的非零 TTL 也會寫入快取中的記錄。|
-| 負快取 TTL | NXDOMAIN 使用 `min(SOA TTL, SOA MINIMUM, 300)` 秒；缺少 SOA 或生命週期為零時移除精確快取槽，不保留應答。SERVFAIL 和其他失敗回應碼預設為 60 秒，並將 SOA 得出的生命週期限制在 `1..=300` 秒；`optimistic_cache_ttl` 和非零 `fixed_domain_ttl` 對它們不生效。`fixed_domain_ttl: 0` 禁止快取所有回應碼的應答，但不移除已有條目。 |
+| 負快取 TTL | NXDOMAIN 使用 `min(SOA TTL, SOA MINIMUM, 300)` 秒；缺少 SOA 或生命週期為零時移除精確快取槽，不保留應答。SERVFAIL 和其他失敗回應碼不快取，也不改變快取槽。`optimistic_cache_ttl` 和非零 `fixed_domain_ttl` 對它們都不生效。`fixed_domain_ttl: 0` 禁止快取所有回應碼的應答，但不移除已有條目。 |
 | NODATA TTL | `ANCOUNT=0` 的 NOERROR 應答以完整封包保留在正快取槽中。非零 `fixed_domain_ttl` 優先於 SOA 和上限；否則生命週期為 `min(SOA TTL, SOA MINIMUM, 300)`，缺少 SOA 或生命週期為零時移除精確快取槽，不保留新應答。`optimistic_cache_ttl` 不適用。NODATA 仍可作為過期應答傳回；過期改寫只改變 SOA TTL，不改變 MINIMUM。 |
-| Stale 處理 | 過期正應答在一小時內仍可用於 serve-stale。一般上游交換失敗或已接受的 SERVFAIL 可傳回該應答；typed local packet refusal 不可。`optimistic_stale_reply_ttl` 預設為 30 秒；非零值替換每個非 OPT RR 的 TTL，並設定 outcome TTL。`0` 保留快取中已按策略改寫的 TTL，而不是權威 TTL；此時 outcome TTL 由該 wire 的 `extract_min_ttl` 得出，不存在正 TTL 時回退為 60 秒。接近過期的命中會啟動去重的 stale-while-revalidate refresh。 |
+| Stale 處理 | `optimistic_stale_reply_ttl` 非零時才啟用 serve-stale，此時過期正應答在一小時內可用。一般上游交換失敗或已接受的 SERVFAIL 可傳回該應答；typed local packet refusal 不可。該值替換每個非 OPT RR 的 TTL，並設定 outcome TTL。接近過期的命中會啟動去重的 stale-while-revalidate refresh。 |
 | Flush fence | publication epoch 防止 flush 前開始的前景或背景工作在 flush barrier 後重新填充記憶體或持久化。 |
 
 正、負快取命中的 outcome 保留條目原來的過期時刻，不用取整後的 TTL 中繼資料重算生命週期。
