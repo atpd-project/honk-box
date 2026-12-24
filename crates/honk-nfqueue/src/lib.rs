@@ -360,7 +360,9 @@ impl NfqueueService {
 
     /// Drop every skb owned by the old queue before rebinding it. Producers
     /// must already be fenced, and callers must drain their callback state.
-    pub fn rebind(mut self) -> Result<(Self, FatalReceiver), StartError> {
+    /// After an error no queue is bound and the rules stay fail-closed; the
+    /// caller still owns the service and must `shutdown` it to remove them.
+    pub fn rebind(&mut self) -> Result<FatalReceiver, StartError> {
         self.stop_listener();
         drop(self.socket.take());
         self.guards.wait_until_drained();
@@ -388,7 +390,7 @@ impl NfqueueService {
         self.stop = stop;
         self.listener = Some(listener);
         self.socket = Some(socket);
-        Ok((self, fatal_receiver))
+        Ok(fatal_receiver)
     }
 
     /// The caller must fence packet producers first; this waits for every

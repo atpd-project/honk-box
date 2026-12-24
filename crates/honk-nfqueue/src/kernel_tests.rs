@@ -232,9 +232,7 @@ fn exercise_kernel_contract(runtime: &tokio::runtime::Runtime) {
         CallbackDecision::DefaultDrop,
     );
 
-    let rebound = service.rebind().expect("hard rebind production NFQUEUE");
-    service = rebound.0;
-    fatal = rebound.1;
+    fatal = service.rebind().expect("hard rebind production NFQUEUE");
     assert!(
         owned_table_exists(),
         "hard rebind must retain the owned nftables table"
@@ -262,6 +260,12 @@ fn exercise_kernel_contract(runtime: &tokio::runtime::Runtime) {
             Err(tokio::sync::oneshot::error::TryRecvError::Empty)
         ),
         "the exercised kernel path must not report a fatal listener or verdict error"
+    );
+    let failed = with_no_new_files(|| service.rebind());
+    assert!(matches!(failed, Err(StartError::Queue(_))));
+    assert!(
+        owned_table_exists() && !queue_is_listed_in_proc(),
+        "a failed rebind must leave the fail-closed rule without a queue"
     );
     service.shutdown().expect("clean NFQUEUE shutdown");
     assert_eq!(
@@ -482,6 +486,23 @@ fn expect_ack(fd: RawFd, sequence: u32, operation: &str) {
         return;
     }
     panic!("missing netlink ACK for {operation}");
+}
+
+/// Runs `operation` while this process may open no further file descriptor.
+fn with_no_new_files<R>(operation: impl FnOnce() -> R) -> R {
+    let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+        0
+    );
+    let none = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: limit.rlim_max,
+    };
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &none) }, 0);
+    let result = operation();
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    result
 }
 
 fn owned_table_exists() -> bool {
