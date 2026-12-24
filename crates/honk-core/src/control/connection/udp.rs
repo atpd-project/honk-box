@@ -250,16 +250,10 @@ impl ControlPlaneHandle {
         let UdpSniffResult {
             domain: quic_domain,
             protocol: sniffed_protocol,
-            mut follower_rx,
+            follower_rx,
             followers: sniffed_followers,
         } = self
-            .sniff_udp_first_datagram(
-                skip_sniff,
-                client_addr,
-                original_dst,
-                &data,
-                Some(&mut lease),
-            )
+            .sniff_udp_first_datagram(skip_sniff, client_addr, original_dst, &data, Some(&lease))
             .await;
         observation.udp_sniffed(quic_domain.as_deref(), handoff.as_ref());
         let (quic_domain, domain_verified, domain_verification) = self
@@ -970,7 +964,7 @@ impl ControlPlaneHandle {
         client_addr: SocketAddr,
         original_dst: SocketAddr,
         data: &[u8],
-        lease: Option<&mut UdpInitLease>,
+        lease: Option<&UdpInitLease>,
     ) -> UdpSniffResult {
         if skip_sniff {
             return UdpSniffResult::default();
