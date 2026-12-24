@@ -233,6 +233,7 @@ struct Driver<D: Device> {
     tcp_reported: usize,
     udp_reported: usize,
     icmp_inflight: Arc<std::sync::atomic::AtomicUsize>,
+    dns_inflight: Arc<std::sync::atomic::AtomicUsize>,
     drained: bool,
 }
 
@@ -304,6 +305,7 @@ impl<D: Device> Driver<D> {
             tcp_reported: 0,
             udp_reported: 0,
             icmp_inflight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            dns_inflight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             drained: true,
         }
     }
@@ -779,6 +781,43 @@ mod owner_tests {
         .unwrap();
         driver.handle_packet(&packet[..len], &mut honk_netstack::Gather::default());
         assert!(Arc::ptr_eq(&held, driver.udp.reply_for(session)));
+    }
+
+    #[tokio::test]
+    async fn unanswered_hijacked_queries_are_bounded() {
+        struct Stuck;
+
+        #[async_trait::async_trait]
+        impl crate::DnsHijack for Stuck {
+            async fn answer(&self, _: &[u8]) -> Option<Vec<u8>> {
+                std::future::pending().await
+            }
+        }
+
+        let options = StackOptions {
+            dns: Some(Arc::new(DnsConfig {
+                matcher: crate::DnsMatcher::parse(["any:53"]).unwrap(),
+                handler: Arc::new(Stuck),
+            })),
+            ..StackOptions::new(Tasks::current(Default::default(), Default::default()))
+        };
+        let mut driver = Driver::new(options, Silent, Arc::new(Idle), QueueRole::Single);
+        let mut packet = [0; 128];
+        let len = honk_netstack::wire::build_udp(
+            &mut packet,
+            "10.0.0.2:5001".parse().unwrap(),
+            "10.0.0.1:53".parse().unwrap(),
+            &[0; 12],
+            L4Checksum::Full,
+        )
+        .unwrap();
+        for _ in 0..dispatch::MAX_DNS_INFLIGHT + 1 {
+            driver.handle_packet(&packet[..len], &mut honk_netstack::Gather::default());
+        }
+        assert_eq!(
+            Arc::strong_count(&driver.dns_inflight),
+            dispatch::MAX_DNS_INFLIGHT + 1
+        );
     }
 
     #[tokio::test]

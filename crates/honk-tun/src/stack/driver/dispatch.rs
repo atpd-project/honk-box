@@ -75,12 +75,15 @@ fn is_echo_request(view: &IpView<'_>) -> bool {
     )
 }
 
-/// RAII concurrency guard capping in-flight ICMP forwards (cf. reF1nd/sing-tun `87b44c01`).
-struct IcmpInflightGuard {
+/// Each query holds a task for up to `DNS_TIMEOUT`.
+pub(super) const MAX_DNS_INFLIGHT: usize = 1024;
+
+/// Caps the ICMP forwards or DNS queries in flight (cf. reF1nd/sing-tun `87b44c01`).
+struct InflightGuard {
     counter: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-impl IcmpInflightGuard {
+impl InflightGuard {
     fn try_acquire(counter: &Arc<std::sync::atomic::AtomicUsize>, limit: usize) -> Option<Self> {
         use std::sync::atomic::Ordering;
         if limit == 0 {
@@ -108,7 +111,7 @@ impl IcmpInflightGuard {
     }
 }
 
-impl Drop for IcmpInflightGuard {
+impl Drop for InflightGuard {
     fn drop(&mut self) {
         self.counter
             .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
@@ -183,7 +186,7 @@ impl<D: Device> Driver<D> {
         if !self.options.disable_icmp_forwarding
             && !is_virtual_dns_ip
             && let Some(slot_guard) =
-                IcmpInflightGuard::try_acquire(&self.icmp_inflight, self.options.max_icmp_inflight)
+                InflightGuard::try_acquire(&self.icmp_inflight, self.options.max_icmp_inflight)
         {
             let request = view.packet.to_vec();
             let pool = Arc::clone(&self.pool);
@@ -211,12 +214,16 @@ impl<D: Device> Driver<D> {
         self.pool.stats.udp_packets.fetch_add(1, Ordering::Relaxed);
         if Self::hijacks(self.dns.as_deref(), dst) {
             self.pool.stats.dns_hijacked.fetch_add(1, Ordering::Relaxed);
-            if let Some(dns) = self.dns.as_ref() {
+            // Over the cap the query is lost, and the client asks again.
+            if let Some(dns) = self.dns.as_ref()
+                && let Some(slot) = InflightGuard::try_acquire(&self.dns_inflight, MAX_DNS_INFLIGHT)
+            {
                 let handler = Arc::clone(&dns.handler);
                 let query = payload.to_vec();
                 let pool = Arc::clone(&self.pool);
                 let mtu = self.options.mtu;
                 self.handlers.spawn(async move {
+                    let _slot = slot;
                     if let Some(answer) = dns::answer_udp(handler.as_ref(), &query).await {
                         try_write_local_reply(&pool, mtu, src, dst, &answer);
                     }
@@ -318,21 +325,21 @@ mod icmp_guard_tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::IcmpInflightGuard;
+    use super::InflightGuard;
 
     #[test]
     fn icmp_inflight_guard_caps_concurrency_and_releases_on_drop() {
         let counter = Arc::new(AtomicUsize::new(0));
-        assert!(IcmpInflightGuard::try_acquire(&counter, 0).is_none());
+        assert!(InflightGuard::try_acquire(&counter, 0).is_none());
 
-        let g1 = IcmpInflightGuard::try_acquire(&counter, 2).expect("slot 1");
-        let g2 = IcmpInflightGuard::try_acquire(&counter, 2).expect("slot 2");
-        assert!(IcmpInflightGuard::try_acquire(&counter, 2).is_none());
+        let g1 = InflightGuard::try_acquire(&counter, 2).expect("slot 1");
+        let g2 = InflightGuard::try_acquire(&counter, 2).expect("slot 2");
+        assert!(InflightGuard::try_acquire(&counter, 2).is_none());
         assert_eq!(counter.load(Ordering::Acquire), 2);
 
         drop(g1);
         assert_eq!(counter.load(Ordering::Acquire), 1);
-        let g3 = IcmpInflightGuard::try_acquire(&counter, 2).expect("reclaimed slot");
+        let g3 = InflightGuard::try_acquire(&counter, 2).expect("reclaimed slot");
         assert_eq!(counter.load(Ordering::Acquire), 2);
 
         drop((g2, g3));
