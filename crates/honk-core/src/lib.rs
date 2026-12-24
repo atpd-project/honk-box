@@ -21,6 +21,12 @@ pub mod configuration;
 pub mod connection_tracker;
 #[cfg(unix)]
 pub mod control;
+#[cfg(not(unix))]
+pub mod control {
+    pub mod packet_sniffer;
+    pub mod quic;
+    pub mod tcp_sniff;
+}
 #[doc(hidden)]
 pub mod digest;
 #[cfg(all(unix, feature = "dns_bench"))]
@@ -35,6 +41,8 @@ pub mod inbound;
 pub mod logging;
 pub mod rule_set_remote;
 pub use experimental::mode;
+#[cfg(feature = "userspace")]
+mod flow_sniff;
 #[cfg(all(unix, feature = "native_api"))]
 pub mod native_bridge;
 #[cfg_attr(not(feature = "native_api"), path = "observe/inert.rs")]

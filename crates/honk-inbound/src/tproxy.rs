@@ -224,7 +224,7 @@ mod platform {
             tasks.push(tokio::spawn(async move {
                 loop {
                     match crate::accept_with_backoff(&listener).await {
-                        Ok((stream, src_addr)) => {
+                        Ok((mut stream, src_addr)) => {
                             let _ = stream.set_nodelay(true);
                             let router = Arc::clone(&router);
                             let name = name.clone();
@@ -249,8 +249,19 @@ mod platform {
                                     auth_user: None,
                                     src_addr,
                                 };
-                                match router.open_tcp(&meta, &TargetAddr::Ip(orig_dst)).await {
-                                    Ok(upstream) => {
+                                match router
+                                    .open_tcp_with_sniff(
+                                        &meta,
+                                        &TargetAddr::Ip(orig_dst),
+                                        &mut stream,
+                                    )
+                                    .await
+                                {
+                                    Ok((mut upstream, buffered)) => {
+                                        if let Err(err) = crate::send_sniffed(&mut upstream, &buffered).await {
+                                            debug!(inbound = %name, %orig_dst, error = %err, "tproxy TCP prefix write failed");
+                                            return;
+                                        }
                                         crate::relay_bidirectional(stream, upstream, &name).await;
                                     }
                                     Err(err) => {
@@ -309,7 +320,14 @@ mod platform {
                                 auth_user: None,
                                 src_addr,
                             };
-                            let Ok(t) = router.open_udp(&meta, &TargetAddr::Ip(orig_dst)).await
+                            let Ok(t) = router
+                                .open_udp_with_sniff(
+                                    &meta,
+                                    &TargetAddr::Ip(orig_dst),
+                                    &mut vec![buf[..n].to_vec()],
+                                    None,
+                                )
+                                .await
                             else {
                                 continue;
                             };

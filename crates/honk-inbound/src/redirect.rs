@@ -140,6 +140,7 @@ mod platform {
                 let mut conn_shutdown = shutdown.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
+                    let mut stream = stream;
                     let orig_dst = match original_dst(&stream) {
                         Ok(dst) if stream.local_addr().ok() != Some(dst) => dst,
                         Ok(dst) => {
@@ -164,9 +165,9 @@ mod platform {
                         src_addr,
                     };
                     let target = TargetAddr::Ip(orig_dst);
-                    let upstream = tokio::select! {
+                    let (mut upstream, buffered) = tokio::select! {
                         _ = conn_shutdown.cancelled() => return,
-                        res = router.open_tcp(&meta, &target) => match res {
+                        res = router.open_tcp_with_sniff(&meta, &target, &mut stream) => match res {
                             Ok(u) => u,
                             Err(err) => {
                                 debug!(inbound = %name, %orig_dst, error = %err, "redirect TCP dial failed");
@@ -174,9 +175,16 @@ mod platform {
                             }
                         },
                     };
+                    let relay = async {
+                        if let Err(err) = crate::send_sniffed(&mut upstream, &buffered).await {
+                            debug!(inbound = %name, %orig_dst, error = %err, "redirect TCP prefix write failed");
+                            return;
+                        }
+                        crate::relay_bidirectional(stream, upstream, &name).await;
+                    };
                     tokio::select! {
                         _ = conn_shutdown.cancelled() => {}
-                        _ = crate::relay_bidirectional(stream, upstream, &name) => {}
+                        _ = relay => {}
                     }
                 });
             }

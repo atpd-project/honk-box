@@ -210,13 +210,6 @@ mod userspace_entry {
             )?
             .with_os_resolver(cli.tun.then_some(cli.tun_dns.into())),
         );
-        let domain_rules = userspace.domain_rule_count();
-        if has_tun && domain_rules > 0 {
-            tracing::warn!(
-                rules = domain_rules,
-                "TUN traffic carries no domain names: domain conditions in these routing rules, including rule sets, never match it, and negated ones always do"
-            );
-        }
         let router: Arc<dyn InboundRouter> = Arc::clone(&userspace) as _;
 
         let mut box_rt = BoxRuntime::from_config(&cfg)?;

@@ -66,7 +66,7 @@ JSON 配置顶层的 `route` 对象定义有序流量规则（`route.rules[]`）
 
 一条规则里的各域名字段共享一个条件，因此同时写 `"domain_keyword": ["netflix"]` 和 `"domain_suffix": ["imgur.com"]` 的规则命中任一即可。
 
-来自 `tun` 入站或 Windows TUN 网卡的流量只带 IP 地址：没有嗅探，也没有 fake-IP，因此域名条件（包括规则集里的）对它永不命中，取反的域名条件则总是命中。同时使用 TUN 和这类规则时，用户态路由器（Windows）会在启动时记录警告；Linux 网关不会。请对 TUN 流量使用 `ip_cidr`、地址规则集、`port` 或 `process_name` 规则。
+来自 `tun`、`tproxy`、`redirect` 入站或 Windows TUN 网卡的流量只带 IP 地址，也没有 fake-IP。规则需要名称或协议时，honk 会[嗅探](#tuntproxy-和-redirect-入站)这些流量。嗅探不到名称时，域名条件（包括规则集里的）不命中，取反的域名条件命中。这类流量请使用 `ip_cidr`、地址规则集、`port` 或 `process_name` 规则。
 
 `domain`、`domain_suffix` 和 `domain_keyword` 不区分大小写。`domain` 匹配整个名称：`*` 匹配任意字符序列，`?` 匹配一个字符，其他字符都按字面处理。`domain_suffix` 按标签边界匹配，因此 `"example.com"` 匹配 `example.com` 和 `www.example.com`，不匹配 `notexample.com`；开头有没有点都一样。
 
@@ -208,7 +208,7 @@ admission 与策略规模限制见 [LAN 单源新流预算](../design/datapath.m
 
 ## 嗅探
 
-honk 只嗅探数据路径交给控制面的流量；TC hook 留在 Linux 原生路径上的流量不经过嗅探。
+在 eBPF 路径上，honk 只嗅探数据路径交给控制面的流量；TC hook 留在 Linux 原生路径上的流量不经过嗅探。`tun`、`tproxy` 和 `redirect` 入站也会嗅探，[区别见下文](#tuntproxy-和-redirect-入站)。其他入站不嗅探。
 
 - TCP：最多读取 16 KiB，识别 TLS、HTTP、SSH、RDP 和 BitTorrent，并提取 TLS SNI 或 HTTP `Host`；其中的 IP 地址不算名称。读到的字节在中继开始前写入选中的出站，所以嗅探不消费应用数据。
 - UDP：解密 QUIC v1/v2 的 Initial packet，提取 TLS ClientHello 的 SNI；还能识别 DNS、STUN、DTLS、NTP 和 BitTorrent。等待 ClientHello 其余部分时暂存的数据包总会转发。
@@ -223,6 +223,14 @@ honk 只嗅探数据路径交给控制面的流量；TC hook 留在 Linux 原生
 - 仅 TCP：同一客户端到同一目的地址和出站的流量，连续三次无法识别协议后，十分钟内不再嗅探。没有名称的 TLS 或 HTTP 不计入。
 
 嗅探到的名称如何使用取决于 `dial_mode`，见[拨号模式](./global.md#拨号模式)；`domain` 模式下名称要先通过 DNS reality check。`sniffing_timeout` 是兼容字段，控制面不读取它。上限与超时见[嗅探与流初始化](../design/control-plane.md#嗅探与流初始化)。
+
+### TUN、TProxy 和 redirect 入站
+
+这些入站在 Linux 和 Windows 上识别的协议相同，但与 eBPF 路径有以下区别：
+
+- 没有 `sniff` 规则时，只有可能决定该流量的规则检查域名、`protocol` 或 `domain_is_ech`，honk 才会嗅探。此时，不先发送数据的客户端最多等待 300 ms。
+- `dial_mode` 不适用。嗅探到的名称只用于选择规则：honk 不用 DNS 核对它，仍然连接原来的 IP 地址。因此，客户端可以发送虚假名称来选择规则。
+- `tproxy` 入站只检查第一个 UDP 数据包，因此 QUIC ClientHello 跨多个数据包时得不到名称。
 
 ### 嗅探规则
 
@@ -252,8 +260,8 @@ honk 只嗅探数据路径交给控制面的流量；TC hook 留在 Linux 原生
 - 嗅探规则之前的规则看不到嗅探结果，因此那里的域名规则只能匹配内核已从 DNS 得知的名称。
 - 嗅探规则之前有域名规则时，honk 不向内核发布嗅探到的名称，每条新流量都会重新嗅探。
 - 流量在命中前经过多条嗅探规则时，honk 只嗅探一次，识别这些规则要求的所有协议，并按最长的 `timeout` 等待。
-- 名称的用途仍由 `dial_mode` 决定。`dial_mode: ip` 关闭嗅探；若同时存在嗅探规则，会给出 warning。
-- 嗅探规则只作用于 `ebpf` 入站拦截的流量，其他入站和 TUN 不嗅探；配置中没有 `ebpf` 入站时，honk 会给出 warning。
+- 对 `ebpf` 入站，名称的用途仍由 `dial_mode` 决定。`dial_mode: ip` 关闭嗅探；若同时存在嗅探规则，会给出 warning。
+- 嗅探规则作用于 `ebpf`、`tun`、`tproxy` 和 `redirect` 入站的流量。在 Linux 上，配置中没有这些入站时，honk 会给出 warning。
 - honk 没有实现 sing-box 的逐规则目标覆盖。嗅探规则带 `override_destination` 或 `sniff_override_destination` 时加载失败，请使用 `dial_mode`。
 
 ## 策略路由 mark

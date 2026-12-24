@@ -1,6 +1,9 @@
 use honk_config::routing::SNIFFED_PROTOCOLS;
 
-use super::{CompiledCondition, CompiledRoute, ConnectionInfo, DomainRouting, Router};
+use super::{
+    CompiledCondition, CompiledPredicate, CompiledRoute, ConnectionInfo, DomainRouting, Router,
+    protocol_value,
+};
 
 /// What a gateway flow has to be sniffed for before it can be routed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +34,16 @@ impl SniffPlan {
     pub fn wants_all(&self) -> bool {
         self.protocols == u16::MAX
     }
+}
+
+/// What sniffing found out about a flow.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sniffed {
+    pub domain: Option<String>,
+    pub protocol: Option<&'static str>,
+    pub is_ech: bool,
+    /// See [`SniffPlan::by_rule`].
+    pub by_rule: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -86,6 +99,44 @@ impl Router {
         plan
     }
 
+    /// [`Self::sniff_plan`] for `tun`, `tproxy` and `redirect` inbounds: without `sniff`
+    /// rules they sniff only when a rule that can decide `conn` depends on the result.
+    pub fn userspace_sniff_plan(&self, conn: &ConnectionInfo) -> Option<SniffPlan> {
+        if !self.sniffs.is_empty() {
+            return self.sniff_plan(conn, None);
+        }
+        // The rule that matches now counts too: a negated condition can stop matching.
+        let reachable = self
+            .routes
+            .iter()
+            .position(|route| self.matches_route(route, conn, None, |_, _| {}))
+            .map_or(self.routes.len(), |at| at + 1);
+        self.routes[..reachable]
+            .iter()
+            .any(|route| self.depends_on_sniffing(route, conn))
+            .then_some(SniffPlan::ALL)
+    }
+
+    /// Whether sniffing `conn` can change the result of `route`: a condition
+    /// needs it, and none of the others already rules a match out.
+    fn depends_on_sniffing(&self, route: &CompiledRoute, conn: &ConnectionInfo) -> bool {
+        let l4 = protocol_value(conn.protocol);
+        let mut depends = false;
+        route.conditions.iter().all(|condition| {
+            if needs_sniffing(&condition.predicate, l4) {
+                depends = true;
+                return true;
+            }
+            self.matches_conditions(
+                std::slice::from_ref(condition),
+                false,
+                conn,
+                None,
+                |_, _| {},
+            )
+        }) && depends
+    }
+
     pub(super) fn reaches_sniff(
         &self,
         sniff: &CompiledSniff,
@@ -100,6 +151,21 @@ impl Router {
                 domain_facts,
                 |_, _| {},
             )
+    }
+}
+
+fn needs_sniffing(predicate: &CompiledPredicate, l4: u8) -> bool {
+    match predicate {
+        CompiledPredicate::Domain(_) | CompiledPredicate::DomainIsEch => true,
+        CompiledPredicate::SniffedProtocol(mask) => sniffed_protocol_l4(*mask) & l4 != 0,
+        CompiledPredicate::RuleSet { sets, .. } => sets
+            .iter()
+            .any(|(_, set)| set.metadata().contains_domain_rule),
+        CompiledPredicate::Logical { children, .. } => children
+            .iter()
+            .flat_map(|child| &child.conditions)
+            .any(|condition| needs_sniffing(&condition.predicate, l4)),
+        _ => false,
     }
 }
 
