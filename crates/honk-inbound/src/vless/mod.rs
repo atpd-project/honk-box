@@ -72,7 +72,7 @@ pub async fn spawn(
     let name = cfg.tag.clone();
     Ok(tokio::spawn(async move {
         loop {
-            let (stream, peer) = match listener.accept().await {
+            let (stream, peer) = match crate::accept_with_backoff(&listener).await {
                 Ok(pair) => pair,
                 Err(err) => {
                     debug!(inbound = %name, error = %err, "vless accept error");
