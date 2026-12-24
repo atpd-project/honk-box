@@ -381,16 +381,21 @@ impl NfqueueRuntime {
         self.check_startup_health()
             .await
             .map_err(anyhow::Error::new)?;
-        let service = self
+        let mut service = self
             .service
             .take()
             .ok_or_else(|| anyhow::anyhow!("NFQUEUE service already stopped"))?;
-        let (service, listener_fatal) = tokio::task::spawn_blocking(move || service.rebind())
-            .await
-            .map_err(|error| anyhow::anyhow!("join NFQUEUE hard rebind: {error}"))?
-            .map_err(|error| anyhow::anyhow!("hard rebind NFQUEUE: {error}"))?;
-        let old_fatal = self.listener_fatal.try_recv().ok();
+        let (service, rebound) = tokio::task::spawn_blocking(move || {
+            let rebound = service.rebind();
+            (service, rebound)
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("join NFQUEUE hard rebind: {error}"))?;
+        // Kept even when the rebind failed, so shutdown can remove the owned table.
         self.service = Some(service);
+        let listener_fatal =
+            rebound.map_err(|error| anyhow::anyhow!("hard rebind NFQUEUE: {error}"))?;
+        let old_fatal = self.listener_fatal.try_recv().ok();
         self.listener_fatal = listener_fatal;
         if let Some(error) = old_fatal {
             return Err(anyhow::Error::new(NfqueueRuntimeFatal::Listener(error)));
