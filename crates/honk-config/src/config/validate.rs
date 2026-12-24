@@ -606,6 +606,14 @@ impl Config {
         }
         let mut seen_inbounds = std::collections::HashSet::new();
         for (index, inbound) in self.inbounds.iter().enumerate() {
+            if let Some((field, message)) = inbound.unsupported_parse_only_field() {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("inbounds").index(index + 1).field(field),
+                    "unsupported-inbound-option",
+                    message,
+                ));
+            }
             if inbound.validate().is_err() {
                 return Err(config_validation_error(
                     source,

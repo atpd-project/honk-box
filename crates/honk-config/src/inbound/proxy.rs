@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     InboundMultiplexConfig, InboundTlsConfig, InboundUser, default_udp, deser_listable_strings,
-    effective_users_from, is_false, is_true, is_valid_uuid_str, resolve_listen_addr,
-    validate_inbound_network, validate_opt_tls, validate_opt_tls_required, validate_opt_transport,
-    validate_tag, validate_users,
+    effective_users_from, is_false, is_true, is_valid_uuid_str, listen_parse_only_field,
+    resolve_listen_addr, validate_inbound_network, validate_opt_tls, validate_opt_tls_required,
+    validate_opt_transport, validate_tag, validate_users,
 };
 
 /// Combined SOCKS5 + HTTP proxy inbound (`mixed` / `socks` / `socks5` / `http`).
@@ -108,6 +108,17 @@ impl MixedInboundConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if let Some((_, message)) = listen_parse_only_field(
+            self.bind_interface.as_deref(),
+            self.routing_mark,
+            self.reuse_addr,
+            self.udp_timeout.as_deref(),
+            self.detour.as_deref(),
+            self.proxy_protocol,
+            self.proxy_protocol_accept_no_header,
+        ) {
+            return Err(format!("inbound '{}': {message}", self.tag));
+        }
         validate_tag(&self.tag)?;
         self.listen_addr()?;
         validate_opt_tls(self.tls.as_ref(), &self.tag, false)?;
