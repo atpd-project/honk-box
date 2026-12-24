@@ -416,7 +416,7 @@ impl WsTransportWire {
                                     .clone()
                                     .field("transport")
                                     .field("host")
-                                    .index(index),
+                                    .index(index + 1),
                                 "transport host array entries must be non-empty strings",
                             )
                         })?;

@@ -265,48 +265,63 @@ fn action_only_rules_warn_bare_but_fail_closed_with_options_or_outbound() {
     assert!(messages[3].contains("no per-rule route options"));
 
     // Action options and action/outbound combinations change behaviour
-    // beyond a bare no-op, so they fail closed naming the field.
-    for (rule, message) in [
+    // beyond a bare no-op, so they fail closed. Load errors are static text
+    // naming the action; `honk-box check` names the exact option key.
+    for (rule, message, named_key) in [
         (
             r#"{"action":"sniff","timeout":"300ms"}"#,
-            "action 'sniff' option 'timeout' is not supported",
+            "action 'sniff' has an unsupported option",
+            Some("route.rules[1].timeout"),
         ),
         (
             r#"{"action":"resolve","strategy":"ipv4_only"}"#,
-            "action 'resolve' option 'strategy' is not supported",
+            "action 'resolve' has an unsupported option",
+            Some("route.rules[1].strategy"),
         ),
         (
             r#"{"action":"route-options","override_port":8443}"#,
-            "action 'route-options' option 'override_port' is not supported",
+            "action 'route-options' has an unsupported option",
+            Some("route.rules[1].override_port"),
         ),
         (
             r#"{"action":"route","outbound":"direct","udp_connect":true}"#,
-            "action 'route' option 'udp_connect' is not supported",
+            "action 'route' has an unsupported option",
+            Some("route.rules[1].udp_connect"),
         ),
         (
             r#"{"action":"reject","method":"drop"}"#,
-            "action 'reject' option 'method' is not supported",
+            "action 'reject' has an unsupported option",
+            Some("route.rules[1].method"),
         ),
         (
             r#"{"action":"sniff","outbound":"direct"}"#,
             "action 'sniff' cannot be combined with outbound",
+            None,
         ),
         (
             r#"{"action":"hijack-dns","outbound":"direct"}"#,
             "action 'hijack-dns' cannot be combined with outbound",
+            None,
         ),
         (
             r#"{"action":"reject","outbound":"direct"}"#,
             "action 'reject' cannot be combined with outbound",
+            None,
         ),
-        (r#"{"action":"route"}"#, "action 'route' requires outbound"),
+        (
+            r#"{"action":"route"}"#,
+            "action 'route' requires outbound",
+            None,
+        ),
         (
             r#"{"action":"frobnicate"}"#,
             "unsupported route rule action",
+            None,
         ),
         (
             r#"{"action":"frobnicate","outbound":"direct"}"#,
             "unsupported route rule action",
+            None,
         ),
     ] {
         let input = format!(r#"{{"route":{{"rules":[{rule}],"final":"direct"}}}}"#);
@@ -314,6 +329,15 @@ fn action_only_rules_warn_bare_but_fail_closed_with_options_or_outbound() {
             .expect_err("action rule must fail closed")
             .to_string();
         assert!(error.contains(message), "{rule}: {error}");
+        assert!(!error.contains("frobnicate"), "{rule}: {error}");
+        if let Some(named_key) = named_key {
+            let value: serde_json::Value = serde_json::from_str(&input).unwrap();
+            let keys = honk_config::config::unknown_sing_box_keys(&value);
+            assert!(
+                keys.iter().any(|key| key == named_key),
+                "{rule}: check must name {named_key}, got {keys:?}"
+            );
+        }
     }
 }
 
@@ -333,9 +357,10 @@ fn malformed_transport_host_names_the_entry() {
         .iter()
         .find(|d| d.message.contains("transport host array entries"))
         .expect("named transport host diagnostic");
+    // Setting paths use one-based ordinals: first outbound, second host.
     assert_eq!(
         diagnostic.setting.to_string(),
-        "outbounds[0].transport.host[1]"
+        "outbounds[1].transport.host[2]"
     );
     assert!(diagnostic.terminal);
 }
