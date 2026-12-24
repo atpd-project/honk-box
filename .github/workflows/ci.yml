@@ -7,7 +7,7 @@ on:
       - "SING-BOX-PROTOCOL-ALIGNMENT-PLAN.md"
   pull_request:
     branches: [main, stable, testing, android]
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, labeled]
     paths-ignore:
       - "SING-BOX-PROTOCOL-ALIGNMENT-PLAN.md"
   workflow_dispatch:
@@ -24,7 +24,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-{0}-pr-{1}', github.workflow, github.event.pull_request.number) || (github.ref == 'refs/heads/main' && format('ci-{0}-{1}', github.workflow, github.run_id) || format('ci-{0}-{1}', github.workflow, github.ref)) }}
+  group: ${{ (github.event_name == 'pull_request' && github.event.action == 'labeled' && !startsWith(github.event.label.name, 'ci:')) && format('ci-noop-{0}', github.run_id) || (github.event_name == 'pull_request' && format('ci-{0}-{1}-{2}', github.workflow, github.event.pull_request.head.repo.full_name || github.repository, github.head_ref) || (github.ref == 'refs/heads/main' && format('ci-{0}-{1}', github.workflow, github.run_id) || format('ci-{0}-{1}-{2}', github.workflow, github.repository, github.ref_name))) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
 
 
@@ -33,6 +33,7 @@ env:
 
 jobs:
   changes:
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'labeled' || startsWith(github.event.label.name, 'ci:') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -52,6 +53,7 @@ jobs:
       ebpf_build_rt: ${{ steps.decide.outputs.ebpf_build_rt }}
       ebpf_object_key: ${{ steps.obj-keys.outputs.key }}
       routing_test_object_key: ${{ steps.obj-keys.outputs.rt_key }}
+      intended_lanes: ${{ steps.decide.outputs.intended_lanes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -220,8 +222,10 @@ jobs:
             if (runEbpfObject) lanes.push("build-ebpf");
             if (floor) lanes.push("ebpf");
             if (ebpfRecent) lanes.push("ebpf-recent");
-            if (heavy) lanes.push("smoke", "aarch64", "features-check", "features-native", "features-boundaries");
+            if (heavy || floor) lanes.push("features-check");
+            if (heavy) lanes.push("smoke", "aarch64", "features-native", "features-boundaries");
             if (docs) lanes.push("docs");
+            core.setOutput("intended_lanes", JSON.stringify(lanes));
             fs.mkdirSync("target/ci-report", { recursive: true });
             fs.writeFileSync("target/ci-report/selection.json", JSON.stringify({
               event: context.eventName, inputs, labels,
@@ -241,7 +245,7 @@ jobs:
 
   docs:
     needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_docs == 'true') }}
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_docs == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -255,7 +259,7 @@ jobs:
   scripts:
     name: scripts (actionlint + shellcheck + python)
     needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_scripts == 'true') }}
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_scripts == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -342,9 +346,9 @@ jobs:
 
   lint:
     needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') }}
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') }}
     name: fmt + clippy
-    runs-on: blacksmith-16vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -436,9 +440,9 @@ jobs:
 
   test:
     needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') }}
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') }}
     name: cargo nextest (workspace)
-    runs-on: blacksmith-16vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
       WORKSPACE_FEATURES: honk-native-api/native_ui,honk-core/dns_syslog,honk-core/server
@@ -650,9 +654,9 @@ jobs:
 
   smoke:
     name: DNS smoke (release honk-core)
-    needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
-    runs-on: blacksmith-16vcpu-ubuntu-2404
+    needs: [changes, docs, scripts, lint, test]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -792,7 +796,7 @@ jobs:
   build-ebpf:
     name: Build shared eBPF objects
     needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf_object == 'true') }}
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf_object == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -903,8 +907,8 @@ jobs:
           if-no-files-found: error
 
   ebpf:
-    needs: [changes, build-ebpf]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true') }}
+    needs: [changes, build-ebpf, docs, scripts, lint, test]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     name: eBPF object + real VM kernel tests
     # These tests attach TC/cgroup programs and therefore cannot run in a job container.
     runs-on: ubuntu-24.04
@@ -1146,8 +1150,8 @@ jobs:
           if-no-files-found: error
 
   ebpf-recent:
-    needs: [changes, build-ebpf, ebpf]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf_recent == 'true') && (needs.ebpf.result == 'success' || needs.ebpf.result == 'skipped') }}
+    needs: [changes, build-ebpf, docs, scripts, lint, test, ebpf]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf_recent == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') && (needs.ebpf.result == 'success' || needs.ebpf.result == 'skipped') }}
     name: eBPF real VM tests (recent kernel)
     # These tests attach TC/cgroup programs and therefore cannot run in a job container.
     runs-on: ubuntu-24.04
@@ -1380,10 +1384,10 @@ jobs:
           if-no-files-found: error
 
   aarch64:
-    needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
+    needs: [changes, docs, scripts, lint, test]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     name: cargo nextest (aarch64)
-    runs-on: blacksmith-16vcpu-ubuntu-2404-arm
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1491,9 +1495,9 @@ jobs:
 
   features-check:
     name: Independent feature sets & eBPF compile checks
-    needs: [changes, build-ebpf]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true' || needs.changes.outputs.run_heavy == 'true') }}
-    runs-on: blacksmith-16vcpu-ubuntu-2404
+    needs: [changes, build-ebpf, docs, scripts, lint, test]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true' || needs.changes.outputs.run_heavy == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1553,9 +1557,9 @@ jobs:
 
   features-native:
     name: Independent feature sets (native API tests)
-    needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
-    runs-on: blacksmith-16vcpu-ubuntu-2404
+    needs: [changes, docs, scripts, lint, test]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1614,9 +1618,9 @@ jobs:
 
   features-boundaries:
     name: Independent feature sets (rprx & dns-syslog)
-    needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
-    runs-on: blacksmith-16vcpu-ubuntu-2404
+    needs: [changes, docs, scripts, lint, test]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1687,8 +1691,8 @@ jobs:
 
   windows-lint:
     name: Windows clippy & unit tests
-    needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_windows == 'true') }}
+    needs: [changes, docs, scripts, lint, test]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_windows == 'true') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -1739,9 +1743,9 @@ jobs:
 
   android-lint:
     name: Android clippy gate (arm64 + eBPF)
-    needs: [changes, build-ebpf]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_android == 'true') }}
-    runs-on: blacksmith-16vcpu-ubuntu-2404
+    needs: [changes, build-ebpf, docs, scripts, lint, test]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_android == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       ANDROID_NDK_VERSION: 29.0.14206865
@@ -1832,7 +1836,7 @@ jobs:
       - features-boundaries
       - windows-lint
       - android-lint
-    if: ${{ always() }}
+    if: ${{ always() && needs.changes.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -1840,19 +1844,39 @@ jobs:
       - name: Require every selected lane to pass
         env:
           NEEDS: ${{ toJSON(needs) }}
+          INTENDED_LANES: ${{ needs.changes.outputs.intended_lanes }}
         run: |
           set -euo pipefail
           jq -r 'to_entries[] | "- `\(.key)`: \(.value.result)"' <<<"${NEEDS}" >> "${GITHUB_STEP_SUMMARY}"
-          # A skipped lane was not selected; failure, cancellation or failed change detection is not a pass.
-          bad="$(jq -r '
-            to_entries
-            | map(select(.value.result == "failure" or .value.result == "cancelled"
-                or (.key == "changes" and .value.result != "success")))
-            | map(.key + "=" + .value.result)
+          echo "" >> "${GITHUB_STEP_SUMMARY}"
+          echo "Intended lanes: \`${INTENDED_LANES:-<missing>}\`" >> "${GITHUB_STEP_SUMMARY}"
+          # Every lane in intended_lanes must succeed; any failure, cancellation, or skipped intended lane fails ci-ok.
+          bad="$(jq -r --argjson intended "${INTENDED_LANES:-null}" '
+            . as $needs
+            | (
+                if ($needs.changes.result // "missing") != "success" then
+                  ["changes=" + ($needs.changes.result // "missing")]
+                elif ($intended | type) != "array" or ($intended | length) == 0 then
+                  ["intended_lanes=missing"]
+                else
+                  ($intended | map(
+                    . as $lane
+                    | ($needs[$lane].result // "missing") as $res
+                    | select($res != "success")
+                    | "\($lane)=\($res)(intended)"
+                  ))
+                end
+              )
+              + (
+                $needs
+                | to_entries
+                | map(select(.value.result == "failure" or .value.result == "cancelled")
+                    | "\(.key)=\(.value.result)")
+              )
+            | unique
             | join(", ")' <<<"${NEEDS}")"
           if [ -n "${bad}" ]; then
             echo "ci-ok: ${bad}" | tee -a "${GITHUB_STEP_SUMMARY}"
             exit 1
           fi
-          echo "ci-ok: all selected lanes passed" | tee -a "${GITHUB_STEP_SUMMARY}"
-
+          echo "ci-ok: all intended lanes passed" | tee -a "${GITHUB_STEP_SUMMARY}"
