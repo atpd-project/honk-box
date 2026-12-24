@@ -55,6 +55,33 @@ fn test_stats_manager() {
 }
 
 #[test]
+fn prune_inactive_outbounds_drops_stale_entries_and_preserves_active_and_totals() {
+    let mgr = Arc::new(StatsManager::new());
+    let active_guard = mgr.track_connection("active-removed", crate::stats::OutboundKind::Node);
+    mgr.record_bytes("stale-node", crate::stats::OutboundKind::Node, 100, 200);
+    mgr.record_bytes("live-node", crate::stats::OutboundKind::Node, 50, 60);
+    mgr.record_bytes("stale-group", crate::stats::OutboundKind::Group, 10, 20);
+    mgr.record_bytes("direct", crate::stats::OutboundKind::Builtin, 5, 6);
+
+    let live_nodes = std::collections::HashSet::from(["live-node"]);
+    let live_groups = std::collections::HashSet::new();
+    let pruned = mgr.prune_inactive_outbounds(&live_nodes, &live_groups);
+    assert_eq!(pruned, 2);
+
+    let snap = mgr.snapshot();
+    assert!(!snap.contains_key("stale-node"));
+    assert!(!snap.contains_key("stale-group"));
+    assert!(snap.contains_key("live-node"));
+    assert!(snap.contains_key("active-removed"));
+    assert!(snap.contains_key("direct"));
+
+    #[cfg(feature = "native_api")]
+    assert_eq!(mgr.traffic_totals(), Some((165, 286)));
+
+    drop(active_guard);
+}
+
+#[test]
 fn warmed_stats_methods_reuse_one_tracker() {
     let manager = Arc::new(StatsManager::new());
     let first = manager.track_connection("proxy", crate::stats::OutboundKind::Node);

@@ -168,20 +168,58 @@ pub fn parse_ip_packet(pkt: &[u8]) -> Option<DecodedPacket<'_>> {
             (src, dst, pkt[9], &pkt[ihl..total_len])
         }
         6 => {
+            const PROTO_IPV6_HOPOPTS: u8 = 0;
+            const PROTO_IPV6_ROUTING: u8 = 43;
+            const PROTO_IPV6_FRAGMENT: u8 = 44;
+            const PROTO_IPV6_AH: u8 = 51;
+            const PROTO_IPV6_DSTOPTS: u8 = 60;
+            const MAX_IPV6_EXT_HEADERS: usize = 16;
+
             if pkt.len() < 40 {
                 return None;
             }
             let payload_len = usize::from(u16::from_be_bytes([pkt[4], pkt[5]]));
-            if 40 + payload_len > pkt.len() {
+            if payload_len == 0 || 40 + payload_len > pkt.len() {
                 return None;
             }
             let src_octets: [u8; 16] = pkt[8..24].try_into().ok()?;
             let dst_octets: [u8; 16] = pkt[24..40].try_into().ok()?;
+            let end = 40 + payload_len;
+            let mut next_hdr = pkt[6];
+            let mut off = 40usize;
+            for _ in 0..MAX_IPV6_EXT_HEADERS {
+                match next_hdr {
+                    PROTO_IPV6_HOPOPTS | PROTO_IPV6_ROUTING | PROTO_IPV6_DSTOPTS => {
+                        if off + 2 > end {
+                            return None;
+                        }
+                        let ext_len = (usize::from(pkt[off + 1]) + 1) * 8;
+                        if off + ext_len > end {
+                            return None;
+                        }
+                        next_hdr = pkt[off];
+                        off += ext_len;
+                    }
+                    PROTO_IPV6_AH => {
+                        if off + 2 > end {
+                            return None;
+                        }
+                        let ext_len = (usize::from(pkt[off + 1]) + 2) * 4;
+                        if off + ext_len > end {
+                            return None;
+                        }
+                        next_hdr = pkt[off];
+                        off += ext_len;
+                    }
+                    PROTO_IPV6_FRAGMENT => return None,
+                    _ => break,
+                }
+            }
             (
                 IpAddr::V6(Ipv6Addr::from(src_octets)),
                 IpAddr::V6(Ipv6Addr::from(dst_octets)),
-                pkt[6],
-                &pkt[40..40 + payload_len],
+                next_hdr,
+                &pkt[off..end],
             )
         }
         _ => return None,
@@ -396,4 +434,53 @@ pub fn encode_tcp_packet(spec: &TcpPacketSpec<'_>) -> Option<Vec<u8>> {
         _ => return None,
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_ip_packet_walks_ipv6_extension_headers_and_rejects_jumbogram() {
+        let src: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let dst: Ipv6Addr = "2001:db8::2".parse().unwrap();
+        let mut udp = vec![0u8; 12];
+        udp[0..2].copy_from_slice(&1234u16.to_be_bytes());
+        udp[2..4].copy_from_slice(&53u16.to_be_bytes());
+        udp[4..6].copy_from_slice(&12u16.to_be_bytes());
+        udp[8..12].copy_from_slice(b"ping");
+        let cksum = l4_checksum(IpAddr::V6(src), IpAddr::V6(dst), PROTO_UDP, &udp);
+        udp[6..8].copy_from_slice(&cksum.to_be_bytes());
+
+        // Hop-by-Hop (8B) -> Destination Options (8B) -> UDP (12B)
+        let mut pkt = vec![0u8; 40 + 8 + 8 + udp.len()];
+        pkt[0] = 0x60;
+        pkt[4..6].copy_from_slice(&((8 + 8 + udp.len()) as u16).to_be_bytes());
+        pkt[6] = 0; // Hop-by-Hop
+        pkt[7] = 64;
+        pkt[8..24].copy_from_slice(&src.octets());
+        pkt[24..40].copy_from_slice(&dst.octets());
+        pkt[40] = 60; // Destination Options
+        pkt[41] = 0; // 8 bytes
+        pkt[48] = PROTO_UDP;
+        pkt[49] = 0; // 8 bytes
+        pkt[56..].copy_from_slice(&udp);
+
+        match parse_ip_packet(&pkt) {
+            Some(DecodedPacket::Udp {
+                udp:
+                    ParsedUdp {
+                        src_port: 1234,
+                        dst_port: 53,
+                        payload,
+                    },
+                ..
+            }) => assert_eq!(payload, b"ping"),
+            other => panic!("expected UDP after IPv6 ext headers, got {other:?}"),
+        }
+
+        // Jumbogram (payload_len == 0) must be rejected.
+        pkt[4..6].copy_from_slice(&0u16.to_be_bytes());
+        assert!(parse_ip_packet(&pkt).is_none());
+    }
 }
