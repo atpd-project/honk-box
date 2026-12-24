@@ -70,7 +70,7 @@ JSON 設定頂層的 `route` 物件定義有序流量規則（`route.rules[]`）
 
 `domain`、`domain_suffix` 和 `domain_keyword` 不區分大小寫。`domain` 匹配整個名稱：`*` 匹配任意字元序列，`?` 匹配一個字元，其他字元都按字面處理。`domain_suffix` 按標籤邊界匹配，因此 `"example.com"` 匹配 `example.com` 和 `www.example.com`，不匹配 `notexample.com`；開頭有沒有點都一樣。
 
-`domain_regex` 使用 [Rust regex 語法](https://docs.rs/regex/latest/regex/#syntax)，不是 glob 語法。無效模式會使 honk 建構路由器時失敗。空字尾值不匹配任何網域。
+`domain_regex` 使用 [Rust regex 語法](https://docs.rs/regex/latest/regex/#syntax)，不是 glob 語法。匹配前網域會轉為小寫，因此模式請用小寫書寫。無效模式會使 honk 建構路由器時失敗。空字尾值不匹配任何網域。
 
 取反按欄位經內部模型的 `not` 列表表達，本文寫作裝有相同欄位名的 `not` 物件。
 

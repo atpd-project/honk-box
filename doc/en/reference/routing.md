@@ -70,7 +70,7 @@ Traffic from a `tun` inbound or the Windows TUN adapter carries only IP addresse
 
 `domain`, `domain_suffix` and `domain_keyword` ignore case. `domain` matches the whole name: `*` stands for any run of characters, `?` for one character, and every other character is literal. `domain_suffix` matches on label boundaries, so `"example.com"` matches `example.com` and `www.example.com` but not `notexample.com`; a leading dot makes no difference.
 
-`domain_regex` uses [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax), not glob syntax. An invalid pattern fails when honk builds the router. An empty suffix value matches nothing.
+`domain_regex` uses [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax), not glob syntax. The domain is lowercased first, so write patterns in lowercase. An invalid pattern fails when honk builds the router. An empty suffix value matches nothing.
 
 Negation is expressed per field through the internal model's `not` lists, written here as a `not` object holding the same field names.
 
