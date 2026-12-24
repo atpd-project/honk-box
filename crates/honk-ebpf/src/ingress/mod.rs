@@ -33,6 +33,7 @@ use crate::{
     log_shim::*,
     maps::{PARAM, PKT_SCRATCH_KEY},
     route::OUTBOUND_BLOCK,
+    route::OUTBOUND_CONTROL_PLANE_ROUTING,
     route::OUTBOUND_DIRECT,
     transport::{
         ETH_HLEN, ETH_P_IP, IPPROTO_TCP, IPPROTO_UDP, PARSE_FRAGMENT, PASS_UNSUPPORTED,
@@ -189,6 +190,7 @@ pub unsafe extern "C" fn honk_lan_eval_route(ctx: *mut __sk_buff, flags_packed: 
     let offload_direct = pkt.tuples.five.dst_port != 53
         && must == 0
         && outbound != OUTBOUND_BLOCK
+        && outbound != OUTBOUND_CONTROL_PLANE_ROUTING
         && ((flags & honk_ebpf_common::DATAPATH_FLAG_OFFLOAD_ALL != 0)
             || (flags & honk_ebpf_common::DATAPATH_FLAG_OFFLOAD_RULE_DIRECT != 0
                 && outbound == OUTBOUND_DIRECT

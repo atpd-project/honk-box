@@ -1,7 +1,7 @@
 //! Domain predicate matchers and their build-local interner.
 
-use super::bounded_any;
-use super::srs::{SrsMatchInput, SrsRuleSet};
+use super::srs::SrsRuleSet;
+use super::{CompiledCondition, CompiledPredicate, bounded_any};
 use honk_ebpf_common::ROUTING_FACT_CAPACITY;
 use regex::Regex;
 use std::sync::Arc;
@@ -142,7 +142,7 @@ fn without_root_dot(domain: &str) -> &str {
 
 pub(super) type DomainMatcherKey = Vec<(u8, String)>;
 
-/// One `domain(...)` call, or the domain-only rule sets of one `rule_set`
+/// One `domain(...)` call, or the name rules in the rule sets of one `rule_set`
 /// field. Every entry is an alternative.
 #[derive(Debug, Clone, Default)]
 pub(super) struct DomainMatcher {
@@ -251,10 +251,7 @@ impl DomainMatcher {
                 domain_lower.contains(keyword.as_ref())
             })
             || bounded_any::<BOUNDED, _>(&self.rule_sets, deadline, |set| {
-                set.matches(&SrsMatchInput {
-                    domain: Some(domain_lower),
-                    ..Default::default()
-                })
+                set.matches_name(domain_lower)
             })
     }
 }
@@ -268,6 +265,33 @@ pub(super) struct DomainRegistry {
 }
 
 impl DomainRegistry {
+    /// Runs after every `domain` condition has its id, so that rule sets take
+    /// only the capacity left and a configuration never fails because of them.
+    pub(super) fn intern_rule_sets(
+        &mut self,
+        conditions: &mut [CompiledCondition],
+    ) -> anyhow::Result<()> {
+        for condition in conditions {
+            match &mut condition.predicate {
+                CompiledPredicate::RuleSet {
+                    sets, domain_id, ..
+                } if sets.iter().any(|(_, set)| set.has_name_rules()) => {
+                    let entry = DomainMatcher::from_rule_sets(sets);
+                    if self.matchers.len() < ROUTING_FACT_CAPACITY || self.keys.contains(&entry.0) {
+                        *domain_id = Some(self.intern(entry)?);
+                    }
+                }
+                CompiledPredicate::Logical { children, .. } => {
+                    for child in children {
+                        self.intern_rule_sets(&mut child.conditions)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn intern(
         &mut self,
         (key, matcher): (DomainMatcherKey, DomainMatcher),

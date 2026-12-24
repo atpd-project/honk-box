@@ -122,11 +122,15 @@ async fn sniff_rule_handle(rules: serde_json::Value) -> ControlPlaneHandle {
 async fn learn_domain(handle: &ControlPlaneHandle, dst_ip: std::net::IpAddr, domain: &str) {
     let router = handle.router.read().await;
     let mut ebpf = handle.ebpf.write().await;
-    let ids = [("direct", 0), ("block", 1), ("proxy", 2), ("other", 3)]
-        .map(|(name, id)| (name.to_owned(), id));
+    let ids = std::collections::HashMap::<String, u8>::from([
+        ("direct".into(), 0),
+        ("block".into(), 1),
+        ("proxy".into(), 2),
+        ("other".into(), 3),
+    ]);
     let plan = honk_ebpf_runtime::routing_matcher::RoutingPushPlan::compile(
         &router,
-        &ids.into(),
+        &ids,
         DialMode::Domain,
     )
     .unwrap();

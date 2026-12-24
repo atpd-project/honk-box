@@ -247,7 +247,7 @@ Here honk routes private addresses without sniffing or a DNS reality check, and 
 | --- | --- |
 | match fields | The same as in other rules. None means every flow. |
 | `sniffer` | Protocols to look for, by the names of the `protocol` field. Omitted means all. |
-| `timeout` | How long to wait for the first data, from `1ms` to `10s`; default `300ms`. |
+| `timeout` | How long to wait for the first data, from `1ms` to `10s`; default `300ms`. UDP waits at most `1s`. |
 
 - Rules above the sniff rule do not see its result, so a domain rule there matches only a name the kernel already knows from DNS.
 - When a domain rule sits above the sniff rule, honk does not publish sniffed names to the kernel. Each new flow is then sniffed again.
@@ -312,7 +312,9 @@ On the eBPF gateway, the contents of the rule sets in a rule decide where the ru
 
 - Only destination addresses: in the kernel.
 - Only names (`domain`, `domain_suffix`, `domain_keyword`, `domain_regex` or AdGuard rules): in the kernel, for addresses whose name honk knows from DNS or sniffing, like a `domain` condition.
-- Anything else, including names and addresses together: in userspace. So are `protocol` and logical rules.
+- Anything else, including names and addresses together: in userspace. So are `protocol` and logical rules. Rules in the set that hold only names still match a name honk knows from DNS.
+
+A configuration can have 256 different domain conditions. Rule sets use what the `domain*` conditions leave; the rest are evaluated in userspace, by sniffed name only.
 
 A flow that reaches a userspace rule leaves the kernel path, even if the result is `direct`, unless another condition of the rule already excludes it. To keep `direct` traffic in the kernel, put name lists and address lists in separate rules, and place userspace rules late or narrow them with `network`, `port` or `ip_cidr`. Port 53 skips userspace rules; use `port`, `ip_cidr` or name conditions to route DNS.
 

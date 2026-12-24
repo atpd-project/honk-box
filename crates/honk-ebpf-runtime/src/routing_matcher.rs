@@ -588,6 +588,7 @@ impl RoutingPushPlan {
                     }
                     CompiledPredicate::RuleSet {
                         domain_id: Some(id),
+                        names_only: true,
                         ..
                     } => KernelPredicate::Domain(*id),
                     CompiledPredicate::RuleSet { .. } | CompiledPredicate::Logical { .. } => {

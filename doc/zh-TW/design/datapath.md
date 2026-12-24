@@ -295,7 +295,7 @@ TCP 健康檢查只作用於新 SYN 的釋出；已建立的連線和快取命�
 | 有效模式 | 路由時策略 |
 | --- | --- |
 | `Rule`（也包括沒有 Clash 模式覆蓋） | 只有 SNI 不可能改變結果時才卸載非 `must` 的 `direct` 結果。滿足任一條即可：不存在網域類重新求值；DNS 學習已經提供該流的網域 bitmap；或者從首條 live 規則到當前 direct 規則，包含當前這條，字首裡沒有網域謂詞。後置的網域規則不再阻止卸載；前置或當前規則裡尚未確定的網域謂詞仍按保守處理。 |
-| `Direct` | LAN ingress、WAN TCP 和 WAN UDP 都把每個非 `must`、非 `block` 流當成 `direct` 卸載，不經過代理健康把關。只有規則本身路由到 `direct` 時才保留規則 mark。這裡不參考 SNI，和使用者態的模式覆蓋不同，所以只靠 sniff 網域命中的 `block` 或 `must` 規則不會生效。 |
+| `Direct` | LAN ingress、WAN TCP 和 WAN UDP 都把每個非 `must`、非 `block` 流當成 `direct` 卸載，不經過代理健康把關。留給使用者態判斷的流（`ControlPlaneRouting`）仍會交給使用者態，因為命中的規則可能是 `block` 或 `must`。只有規則本身路由到 `direct` 時才保留規則 mark。這裡不參考 SNI，和使用者態的模式覆蓋不同，所以只靠 sniff 網域命中的 `block` 或 `must` 規則不會生效。 |
 | `Global` | 全域選擇正好是 `direct` 時，用同一套全 direct 策略。其他全域選擇讓非 final 流留在使用者態，以便套用選出的出站。 |
 
 `direct(must)` 始終保持 direct，不需要 bit 57 標誌。一般非 DNS 的 `block` 與 `block(must)` 保持 final；一般非 `must` DNS `block` 仍交給 DNS 控制器。完整規則求值與模式語意見[路由設計](./routing.md)。

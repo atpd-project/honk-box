@@ -138,6 +138,33 @@ fn routing_admission_identifies_the_invalid_target_without_echoing_it() {
 }
 
 #[test]
+fn rule_errors_count_the_sniff_rules_above() {
+    for (rule, field) in [
+        (
+            serde_json::json!({ "port": 1, "outbound": "missing" }),
+            "outbound",
+        ),
+        (
+            serde_json::json!({ "port": 1, "outbound": "direct", "mark": 0x8000_0000u32 }),
+            "mark",
+        ),
+    ] {
+        let config = honk_config::Config {
+            routing: serde_json::from_value(
+                serde_json::json!({ "rules": [{ "action": "sniff" }, rule] }),
+            )
+            .unwrap(),
+            ..Default::default()
+        };
+        let error = config.validate_detailed().unwrap_err();
+        assert_eq!(
+            error.diagnostic.setting.to_string(),
+            format!("routing.rules[2].{field}")
+        );
+    }
+}
+
+#[test]
 fn included_semantic_error_redacts_payload_and_reports_setting() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("root.json");

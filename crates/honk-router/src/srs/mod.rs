@@ -245,11 +245,28 @@ impl SrsRuleSet {
     /// Whether the outcome depends on the flow's domain alone, so one bit per
     /// domain can stand for the whole set.
     pub fn is_pure_domain(&self) -> bool {
-        !self.rules.is_empty()
-            && self
-                .rules
-                .iter()
-                .all(|rule| matches!(rule, SrsHeadlessRule::Default(rule) if rule.is_pure_domain()))
+        !self.rules.is_empty() && self.name_rules().count() == self.rules.len()
+    }
+
+    /// Whether some rule matches on the flow's domain alone.
+    pub fn has_name_rules(&self) -> bool {
+        self.name_rules().next().is_some()
+    }
+
+    /// Whether `domain` alone makes the set match, whatever the rest of the flow is.
+    pub fn matches_name(&self, domain: &str) -> bool {
+        let input = SrsMatchInput {
+            domain: Some(domain),
+            ..Default::default()
+        };
+        self.name_rules().any(|rule| rule.matches(&input))
+    }
+
+    fn name_rules(&self) -> impl Iterator<Item = &SrsDefaultRule> {
+        self.rules.iter().filter_map(|rule| match rule {
+            SrsHeadlessRule::Default(rule) if rule.is_pure_domain() => Some(&**rule),
+            _ => None,
+        })
     }
 
     /// Whether any rule matches on `process_name`; paths and package names do not count.

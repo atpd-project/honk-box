@@ -316,9 +316,8 @@ impl ControlPlaneHandle {
                     )
                     .await;
 
-                // A protocol the rule did not ask for looks unknown but is no failure.
                 if let (Some(plan), Some(ho)) = (&sniff_plan, &handoff)
-                    && plan.wants_all()
+                    && crate::control::tcp_sniff::is_conclusive(plan, &sniff_result)
                 {
                     self.tcp_sniff_neg_cache.record(
                         (client_addr.ip(), original_dst, ho.outbound),

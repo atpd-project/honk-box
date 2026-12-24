@@ -1500,10 +1500,10 @@ async fn split_datagrams_that_are_not_quic_are_not_held_back() {
 
 #[tokio::test(start_paused = true)]
 async fn a_sniff_rule_limits_udp_protocols_and_the_wait() {
-    let plan = |sniffer: &str| {
+    let plan = |sniffer: &str, timeout: &str| {
         let routing: honk_config::routing::RoutingConfig =
             serde_json::from_value(serde_json::json!({
-                "rules": [{ "action": "sniff", "sniffer": sniffer, "timeout": "40ms" }]
+                "rules": [{ "action": "sniff", "sniffer": sniffer, "timeout": timeout }]
             }))
             .unwrap();
         Router::from_config(&routing)
@@ -1511,8 +1511,14 @@ async fn a_sniff_rule_limits_udp_protocols_and_the_wait() {
             .sniff_plan(&Default::default(), None)
             .unwrap()
     };
-    let (_, waited) = sniff_queued(&initial_tail(1), &[], plan("quic")).await;
+    let (_, waited) = sniff_queued(&initial_tail(1), &[], plan("quic", "40ms")).await;
     assert_eq!(waited, Duration::from_millis(40));
-    let (sniffed, waited) = sniff_queued(&initial_tail(1), &[], plan("stun")).await;
+    let (_, waited) = sniff_queued(&initial_tail(1), &[], plan("quic", "10s")).await;
+    assert_eq!(
+        waited,
+        Duration::from_secs(1),
+        "a held packet expires at 3 s"
+    );
+    let (sniffed, waited) = sniff_queued(&initial_tail(1), &[], plan("stun", "40ms")).await;
     assert_eq!((sniffed.protocol, waited), (None, Duration::ZERO));
 }
