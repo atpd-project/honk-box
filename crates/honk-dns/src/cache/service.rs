@@ -23,6 +23,7 @@ pub struct DnsCacheService {
     pub(super) publication: Mutex<PublicationState>,
     pub(super) publication_epoch: AtomicU64,
     pub(super) next_revision: AtomicU64,
+    pub(super) disable_expire: AtomicBool,
     pub(super) mutation: tokio::sync::Mutex<()>,
     #[cfg(any(feature = "native_api", test))]
     pub(super) identity_nonce: uuid::Uuid,
@@ -224,6 +225,7 @@ impl DnsCache {
                 }),
                 publication_epoch: AtomicU64::new(0),
                 next_revision: AtomicU64::new(1),
+                disable_expire: AtomicBool::new(false),
                 mutation: tokio::sync::Mutex::new(()),
                 #[cfg(any(feature = "native_api", test))]
                 identity_nonce: uuid::Uuid::new_v4(),
@@ -232,7 +234,23 @@ impl DnsCache {
     }
 }
 
+impl DnsCache {
+    /// Configure whether cached entries ignore TTL expiration (`sing-box` `dns.disable_expire`).
+    pub fn with_disable_expire(self, disable: bool) -> Self {
+        self.service.set_disable_expire(disable);
+        self
+    }
+}
+
 impl DnsCacheService {
+    pub fn set_disable_expire(&self, disable: bool) {
+        self.disable_expire.store(disable, Ordering::Relaxed);
+    }
+
+    pub fn disable_expire(&self) -> bool {
+        self.disable_expire.load(Ordering::Relaxed)
+    }
+
     pub fn publication_epoch(&self) -> PublicationEpoch {
         PublicationEpoch(self.publication_epoch.load(Ordering::Acquire))
     }

@@ -19,6 +19,9 @@ use tracing::debug;
 
 /// How long a sniffer session stays alive waiting for QUIC handshake completion.
 const SNIFFER_TTL: Duration = Duration::from_secs(5);
+/// How long a positive (src_ip, dst_ip, dst_port) -> domain mapping is retained
+/// for subsequent QUIC / 0-RTT short-header flows (sing-box 5m parity).
+const POSITIVE_DOMAIN_TTL: Duration = Duration::from_secs(300);
 /// How often the janitor cleans up expired sessions.
 const JANITOR_INTERVAL: Duration = Duration::from_millis(250);
 /// How many consecutive no-SNI attempts before marking DCID as failed.
@@ -30,6 +33,98 @@ const NO_SNI_BYPASS_TTL: Duration = Duration::from_secs(1);
 const MAX_INITIAL_SNIFF_PACKETS: u32 = 8;
 /// Keep unrelated Initial decryptions off one pool mutex.
 const SNIFFER_SHARDS: usize = 32;
+
+/// Coarse UDP application protocol detected from a single datagram
+/// (sing-box packet sniffer parity: DNS, STUN, DTLS, NTP, BitTorrent, QUIC).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UdpSniffProtocol {
+    Quic,
+    Dns,
+    Stun,
+    Dtls,
+    Ntp,
+    BitTorrent,
+}
+
+impl UdpSniffProtocol {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Quic => "quic",
+            Self::Dns => "dns",
+            Self::Stun => "stun",
+            Self::Dtls => "dtls",
+            Self::Ntp => "ntp",
+            Self::BitTorrent => "bittorrent",
+        }
+    }
+}
+
+/// Detect common UDP protocols from a single datagram payload.
+pub fn detect_udp_protocol(data: &[u8]) -> Option<UdpSniffProtocol> {
+    if data.is_empty() {
+        return None;
+    }
+    // STUN (RFC 5389): top 2 bits == 0, length % 4 == 0, magic cookie 0x2112A442 at bytes 4..8.
+    if data.len() >= 20
+        && (data[0] & 0xc0) == 0
+        && data[4..8] == [0x21, 0x12, 0xa4, 0x42]
+        && usize::from(u16::from_be_bytes([data[2], data[3]])) + 20 == data.len()
+    {
+        return Some(UdpSniffProtocol::Stun);
+    }
+    // DTLS (RFC 6347 / 9147): content type 20..=23, version 0xFEFF (1.0) or 0xFEFD (1.2).
+    if data.len() >= 13
+        && (20..=23).contains(&data[0])
+        && data[1] == 0xfe
+        && matches!(data[2], 0xff | 0xfd)
+    {
+        let frag_len = usize::from(u16::from_be_bytes([data[11], data[12]]));
+        if 13 + frag_len <= data.len() {
+            return Some(UdpSniffProtocol::Dtls);
+        }
+    }
+    // BitTorrent UDP tracker connect request (BEP 15: magic 0x41727101980, action 0, 16 bytes)
+    // or uTP (BEP 29: version 1, type 0..=4, >= 20 bytes).
+    if data.len() == 16
+        && data[0..8] == 0x0000_0417_2710_1980u64.to_be_bytes()
+        && data[8..12] == [0, 0, 0, 0]
+    {
+        return Some(UdpSniffProtocol::BitTorrent);
+    }
+    if data.len() >= 20 && (data[0] & 0x0f) == 1 && (data[0] >> 4) <= 4 && data[1] <= 3 {
+        // uTP extension field 0..=3, non-zero window or SYN (type 4).
+        let pkt_type = data[0] >> 4;
+        if pkt_type == 4 && data[12..16] != [0, 0, 0, 0] {
+            return Some(UdpSniffProtocol::BitTorrent);
+        }
+    }
+    // NTP (RFC 5905): 48 bytes, version 3 or 4, mode 3 (client) or 4 (server).
+    if data.len() == 48 {
+        let version = (data[0] >> 3) & 0x07;
+        let mode = data[0] & 0x07;
+        if matches!(version, 3 | 4) && matches!(mode, 3 | 4) {
+            return Some(UdpSniffProtocol::Ntp);
+        }
+    }
+    // QUIC long header (RFC 9000/9369: fixed bit 0x40 + long form 0x80, known version)
+    // or QUIC short header heuristic (0x40 set, 0x80 clear, >= 21 bytes).
+    if data.len() >= 7 && (data[0] & 0xc0) == 0xc0 {
+        let ver = u32::from_be_bytes([data[1], data[2], data[3], data[4]]);
+        if matches!(ver, 0x0000_0001 | 0x6b33_43cf | 0xff00_001d) {
+            return Some(UdpSniffProtocol::Quic);
+        }
+    }
+    // DNS query (RFC 1035): >= 12 bytes, QR=0, OPCODE=0, QDCOUNT >= 1, AN/NS == 0.
+    if data.len() >= 12
+        && (data[2] & 0xf8) == 0
+        && u16::from_be_bytes([data[4], data[5]]) >= 1
+        && u16::from_be_bytes([data[6], data[7]]) == 0
+        && u16::from_be_bytes([data[8], data[9]]) == 0
+    {
+        return Some(UdpSniffProtocol::Dns);
+    }
+    None
+}
 
 /// Outcome of feeding one datagram to the QUIC Initial sniffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,10 +240,32 @@ impl SnifferSession {
     }
 }
 
-/// Pool of packet sniffers with DCID negative caching.
+/// Key for 5-minute positive QUIC domain reuse across source ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct PositiveDomainKey {
+    src_ip: [u8; 16],
+    dst_ip: [u8; 16],
+    dst_port: u16,
+}
+
+impl PositiveDomainKey {
+    fn from_flow(key: &PacketSnifferKey) -> Self {
+        Self {
+            src_ip: key.src_ip,
+            dst_ip: key.dst_ip,
+            dst_port: key.dst_port,
+        }
+    }
+}
+
+type PositiveDomainShard = Mutex<HashMap<PositiveDomainKey, (String, Instant)>>;
+
+/// Pool of packet sniffers with DCID negative caching and 5-minute positive
+/// domain caching for QUIC flows.
 pub struct PacketSnifferPool {
     sessions: Box<[Mutex<HashMap<PacketSnifferKey, SnifferSession>>]>,
     failed_dcids: Box<[Mutex<HashMap<PacketSnifferKey, Instant>>]>,
+    positive_domains: Box<[PositiveDomainShard]>,
 }
 
 impl PacketSnifferPool {
@@ -159,9 +276,49 @@ impl PacketSnifferPool {
         let failed_dcids = (0..SNIFFER_SHARDS)
             .map(|_| Mutex::new(HashMap::new()))
             .collect();
+        let positive_domains = (0..SNIFFER_SHARDS)
+            .map(|_| Mutex::new(HashMap::new()))
+            .collect();
         Self {
             sessions,
             failed_dcids,
+            positive_domains,
+        }
+    }
+
+    fn positive_shard_index(key: &PositiveDomainKey) -> usize {
+        let mut hash = 0xcbf29ce484222325u64;
+        for byte in key.src_ip.iter().chain(key.dst_ip.iter()) {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= u64::from(key.dst_port);
+        hash = hash.wrapping_mul(0x100000001b3);
+        (hash as usize) & (SNIFFER_SHARDS - 1)
+    }
+
+    /// Look up a recently sniffed QUIC domain for `(src_ip, dst_ip, dst_port)`
+    /// within the 5-minute positive cache window.
+    pub fn lookup_positive_domain(&self, src: SocketAddr, dst: SocketAddr) -> Option<String> {
+        let flow = PacketSnifferKey::new(src, dst);
+        let pkey = PositiveDomainKey::from_flow(&flow);
+        let shard = Self::positive_shard_index(&pkey);
+        let now = Instant::now();
+        let cache = self.positive_domains[shard].lock();
+        cache
+            .get(&pkey)
+            .filter(|(_, expires_at)| now < *expires_at)
+            .map(|(domain, _)| domain.clone())
+    }
+
+    fn record_positive_domain(&self, key: &PacketSnifferKey, domain: &str) {
+        let pkey = PositiveDomainKey::from_flow(key);
+        let shard = Self::positive_shard_index(&pkey);
+        let now = Instant::now();
+        let mut cache = self.positive_domains[shard].lock();
+        cache.insert(pkey, (domain.to_owned(), now + POSITIVE_DOMAIN_TTL));
+        if cache.len() > 512 {
+            cache.retain(|_, (_, expires_at)| *expires_at > now);
         }
     }
 
@@ -302,9 +459,12 @@ impl PacketSnifferPool {
             quic::ClientHelloParse::Complete(Some(domain)) => {
                 session.domain = Some(domain.clone());
                 session.done = true;
+                let packets_seen = session.packets_seen;
+                drop(sessions);
+                self.record_positive_domain(&key, &domain);
                 debug!(
                     "QUIC SNI extracted: {} (packets_seen={})",
-                    domain, session.packets_seen
+                    domain, packets_seen
                 );
                 QuicSniffOutcome::Domain(domain)
             }
@@ -351,6 +511,9 @@ impl PacketSnifferPool {
         }
         for shard in &self.failed_dcids {
             shard.lock().retain(|_, expires_at| *expires_at > now);
+        }
+        for shard in &self.positive_domains {
+            shard.lock().retain(|_, (_, expires_at)| *expires_at > now);
         }
         if removed > 0 {
             debug!(
@@ -534,5 +697,57 @@ mod tests {
         let outcome = pool.feed_quic_initial(key, &pkt1);
         assert_eq!(outcome, QuicSniffOutcome::NotQuic);
         assert!(pool.is_dcid_failed(&key));
+    }
+
+    #[test]
+    fn test_positive_domain_cache_reuses_sniffed_domain_across_source_ports() {
+        let pool = PacketSnifferPool::new();
+        let src1: SocketAddr = "10.0.0.1:12345".parse().unwrap();
+        let src2: SocketAddr = "10.0.0.1:54321".parse().unwrap();
+        let dst: SocketAddr = "8.8.8.8:443".parse().unwrap();
+        let packet = test_utils::rfc9001_client_initial();
+        assert_eq!(
+            pool.feed_quic_initial(PacketSnifferKey::new(src1, dst), &packet),
+            QuicSniffOutcome::Domain("example.com".into())
+        );
+        assert_eq!(
+            pool.lookup_positive_domain(src2, dst).as_deref(),
+            Some("example.com")
+        );
+    }
+
+    #[test]
+    fn test_detect_udp_protocol_covers_stun_dtls_ntp_bt_quic_and_dns() {
+        // STUN binding request
+        let mut stun = vec![0u8; 20];
+        stun[4..8].copy_from_slice(&[0x21, 0x12, 0xa4, 0x42]);
+        assert_eq!(detect_udp_protocol(&stun), Some(UdpSniffProtocol::Stun));
+
+        // DTLS 1.2 handshake record
+        let mut dtls = vec![0u8; 20];
+        dtls[0] = 22;
+        dtls[1] = 0xfe;
+        dtls[2] = 0xfd;
+        dtls[11..13].copy_from_slice(&7u16.to_be_bytes());
+        assert_eq!(detect_udp_protocol(&dtls), Some(UdpSniffProtocol::Dtls));
+
+        // NTP v4 client request
+        let mut ntp = vec![0u8; 48];
+        ntp[0] = 0x23;
+        assert_eq!(detect_udp_protocol(&ntp), Some(UdpSniffProtocol::Ntp));
+
+        // BitTorrent UDP tracker connect
+        let mut bt = vec![0u8; 16];
+        bt[0..8].copy_from_slice(&0x0000_0417_2710_1980u64.to_be_bytes());
+        assert_eq!(detect_udp_protocol(&bt), Some(UdpSniffProtocol::BitTorrent));
+
+        // QUIC v1 long header
+        let quic_pkt = test_utils::rfc9001_client_initial();
+        assert_eq!(detect_udp_protocol(&quic_pkt), Some(UdpSniffProtocol::Quic));
+
+        // DNS standard query
+        let mut dns = vec![0u8; 16];
+        dns[5] = 1; // QDCOUNT = 1
+        assert_eq!(detect_udp_protocol(&dns), Some(UdpSniffProtocol::Dns));
     }
 }

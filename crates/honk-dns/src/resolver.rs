@@ -85,7 +85,9 @@ fn build_forwarder(
     router: Arc<DnsRouter>,
     pool: Arc<UpstreamPool>,
 ) -> anyhow::Result<Arc<DnsForwarder>> {
-    let dns_cache = Arc::new(Mutex::new(DnsCache::new(config.cache.max_size)));
+    let dns_cache = Arc::new(Mutex::new(
+        DnsCache::new(config.cache.max_size).with_disable_expire(config.disable_expire),
+    ));
     let mut forwarder = DnsForwarder::new(pool, dns_cache, router)
         .with_strategy(config.strategy)
         .with_cache_enabled(config.cache.enabled)
