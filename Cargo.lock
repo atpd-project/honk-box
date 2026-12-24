@@ -1862,7 +1862,6 @@ dependencies = [
  "mimalloc",
  "nix 0.32.0",
  "parking_lot 0.13.0",
- "reqwest",
  "ring",
  "serde",
  "serde_json",
