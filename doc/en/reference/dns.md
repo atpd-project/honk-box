@@ -58,7 +58,7 @@ The top-level `dns` object in the JSON configuration configures DNS: named serve
 | `response` | omitted (no rules; fallback `accept`) | Ordered response rules under `response.rules[]`, with `response.fallback` when none matches. See [Response actions](#response-actions). |
 | `strategy` | omitted (`both`) | Address-family preference for lookups and upstream dialing: `both`, `prefer_ipv4`, `prefer_ipv6`, `ipv4_only` or `ipv6_only`. See [`strategy`](#strategy). |
 | `cache.enabled` | omitted (`true`) | Enables positive and negative cache reads and writes. See [`cache.enabled`](#cacheenabled). |
-| `cache.ttl` | omitted (`600` seconds) | Fixed cache and wire TTL for every response except NXDOMAIN, SERVFAIL and NODATA; `0` uses the upstream's minimum TTL. See [`cache.ttl`](#cachettl). |
+| `cache.ttl` | omitted (`600` seconds) | Fixed cache and wire TTL for every response except NODATA and failure codes; `0` uses the upstream's minimum TTL. See [`cache.ttl`](#cachettl). |
 | `cache.stale_reply_ttl` | omitted (`30` seconds) | TTL for served-stale positive answers; a non-zero value replaces every non-OPT RR TTL and `0` keeps cached policy-rewritten wire TTLs. See [`cache.stale_reply_ttl`](#cachestale_reply_ttl). |
 | `cache.max_size` | omitted (`10000`) | Maximum number of cache entries, at most 100,000; it also sets the per-shard byte budget. See [`cache.max_size`](#cachemax_size). |
 | `fixed_domain_ttl` | omitted (empty object) | Per-domain positive and NODATA TTL overrides as a `{domain: seconds}` object; `0` disables caching for every response code. See [`fixed_domain_ttl`](#fixed_domain_ttl). |
@@ -405,7 +405,7 @@ Enables positive and negative cache reads and writes. Defaults to `true`; with `
 
 ### `cache.ttl`
 
-Sets the cache lifetime and the returned RR TTLs for every response except NXDOMAIN, SERVFAIL and NODATA; those three follow [Negative answers](#negative-answers). Defaults to `600` seconds. `0` uses the upstream's minimum TTL. The value is a JSON number of seconds.
+Sets the cache lifetime and the returned RR TTLs for every response except NODATA and failure codes such as NXDOMAIN, SERVFAIL and REFUSED; those follow [Negative answers](#negative-answers). Defaults to `600` seconds. `0` uses the upstream's minimum TTL. The value is a JSON number of seconds.
 
 ```json
 { "dns": { "cache": { "ttl": 600 } } }
@@ -454,7 +454,7 @@ Request routing runs before cache lookup. Clients share a cache entry only when 
 
 With `"cache": {"ttl": 0}` and no `fixed_domain_ttl` override, a positive NOERROR answer uses the minimum TTL across all non-OPT answer, authority, and additional records. A cached answer has every non-OPT record TTL rewritten to that minimum. If any such TTL is zero, honk does not cache the response and supersedes the exact cache slot. That prevents either an old address or an older negative from returning. A nonzero configured or fixed TTL still overrides that zero.
 
-honk rewrites reply TTLs only for a response it caches. An uncacheable query or `"cache": {"enabled": false}` leaves upstream TTLs unchanged. Failure codes other than NXDOMAIN and SERVFAIL, such as REFUSED, follow `cache.ttl` and are cached for 600 seconds by default.
+honk rewrites reply TTLs only for a response it caches. An uncacheable query or `"cache": {"enabled": false}` leaves upstream TTLs unchanged. Failure codes never follow `cache.ttl`; see [Negative answers](#negative-answers).
 
 Cache lifetime selection uses the original upstream answer's class, response code, and TTL even when response-policy `reject` replaces the reply with synthetic NOERROR. A rejected REFUSED therefore keeps the failure-code TTL rules. A rejected positive NOERROR uses its original TTLs when no configured or fixed override applies.
 
@@ -462,7 +462,7 @@ Cache hits do not count down wire record TTLs. Supersession affects memory only.
 
 ### Negative answers
 
-NXDOMAIN is cached for `min(SOA TTL, SOA MINIMUM, 300)` seconds. Missing SOA or a zero SOA lifetime prevents caching and removes the existing positive and negative values for the exact cache key, so an old address cannot return as stale. A foreground result replaces whichever publication is present. A refresh removes only the revision it started from. `"fixed_domain_ttl": {"<domain>": 0}` prevents caching without removing an existing entry. SERVFAIL otherwise retains its SOA-derived lifetime, defaulting to 60 seconds and clamped to `1..=300`.
+NXDOMAIN is cached for `min(SOA TTL, SOA MINIMUM, 300)` seconds. Missing SOA or a zero SOA lifetime prevents caching and removes the existing positive and negative values for the exact cache key, so an old address cannot return as stale. A foreground result replaces whichever publication is present. A refresh removes only the revision it started from. `"fixed_domain_ttl": {"<domain>": 0}` prevents caching without removing an existing entry. SERVFAIL and every other failure code, such as REFUSED, otherwise use the SOA-derived lifetime, defaulting to 60 seconds and clamped to `1..=300`.
 
 NODATA here means NOERROR with no answer records (`ANCOUNT=0`). A nonempty answer, including a CNAME/DNAME-only answer, remains positive. NODATA retains its full wire response in the positive slot for `min(SOA TTL, SOA MINIMUM, 300)` seconds. A nonzero `fixed_domain_ttl` takes precedence over both SOA and the cap, including when SOA is absent. Without that override, missing SOA or zero lifetime supersedes the exact slot without caching, just as for NXDOMAIN.
 

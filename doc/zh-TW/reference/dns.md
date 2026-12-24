@@ -58,7 +58,7 @@ JSON 設定頂層的 `dns` 物件設定 DNS：命名伺服器（`dns.servers[]`�
 | `response` | 省略（無規則；回退為 `accept`） | `response.rules[]` 下的有序 response 規則，以及無規則匹配時使用的 `response.fallback`。見 [Response 動作](#response-動作)。 |
 | `strategy` | 省略（`both`） | 位址族偏好：`both`、`prefer_ipv4`、`prefer_ipv6`、`ipv4_only` 或 `ipv6_only`。見 [`strategy`](#strategy)。 |
 | `cache.enabled` | 省略（`true`） | 啟用正、負快取的讀取和寫入。見 [`cache.enabled`](#cacheenabled)。 |
-| `cache.ttl` | 省略（`600` 秒） | 除 NXDOMAIN、SERVFAIL 和 NODATA 外，把所有應答的快取 TTL 和訊息 TTL 設為固定值；寫 `0` 用上游應答裡的最小 TTL。見 [`cache.ttl`](#cachettl)。 |
+| `cache.ttl` | 省略（`600` 秒） | 除 NODATA 和失敗回應碼外，把所有應答的快取 TTL 和訊息 TTL 設為固定值；寫 `0` 用上游應答裡的最小 TTL。見 [`cache.ttl`](#cachettl)。 |
 | `cache.stale_reply_ttl` | 省略（`30` 秒） | serve-stale 正應答使用的 TTL；非零值替換每個非 OPT RR 的 TTL，寫 `0` 保留快取裡已按策略改寫的 wire TTL。見 [`cache.stale_reply_ttl`](#cachestale_reply_ttl)。 |
 | `cache.max_size` | 省略（`10000`） | 快取條目數上限，最大 100,000；它也決定分片位元組預算。見 [`cache.max_size`](#cachemax_size)。 |
 | `fixed_domain_ttl` | 省略（空物件） | 按網域覆寫正應答和 NODATA 的 TTL，寫作 `{domain: seconds}` 物件；寫 `0` 時所有回應碼的應答都不快取。見 [`fixed_domain_ttl`](#fixed_domain_ttl)。 |
@@ -405,7 +405,7 @@ Request 規則帶 matcher 欄位，外加 `server`（伺服器 tag）或 `action
 
 ### `cache.ttl`
 
-設定除 NXDOMAIN、SERVFAIL 和 NODATA 外所有應答的快取生命週期和回覆裡的 RR TTL；這三類回應碼按[負應答](#負應答)處理。預設 `600` 秒。寫 `0` 用上游應答裡的最小 TTL。該值是 JSON 秒數。
+設定除 NODATA 和失敗回應碼（如 NXDOMAIN、SERVFAIL、REFUSED）外所有應答的快取生命週期和回覆裡的 RR TTL；這幾類應答按[負應答](#負應答)處理。預設 `600` 秒。寫 `0` 用上游應答裡的最小 TTL。該值是 JSON 秒數。
 
 ```json
 { "dns": { "cache": { "ttl": 600 } } }
@@ -454,7 +454,7 @@ Request 路由在快取查詢之前執行。查詢除交易 ID 外完全相同�
 
 設了 `"cache": {"ttl": 0}`，又沒有 `fixed_domain_ttl` 覆寫時，`NOERROR` 正應答取 answer、authority 和 additional 段裡所有非 OPT 記錄的最小 TTL。快取這份應答時，honk 把每個非 OPT 記錄的 TTL 改寫成這個最小值。只要有一條記錄的 TTL 為零，honk 就不快取該應答，並移除精確快取槽，避免舊位址或更早的負應答再次返回。非零的設定 TTL 或固定 TTL 仍能覆寫零值。
 
-honk 只在快取應答時改寫回復 TTL；不可快取的查詢，或者 `"cache": {"enabled": false}` 時，保留上游 TTL。除 `NXDOMAIN` 和 `SERVFAIL` 外的失敗碼，例如 `REFUSED`，按 `cache.ttl` 處理，預設快取 600 秒。
+honk 只在快取應答時改寫回復 TTL；不可快取的查詢，或者 `"cache": {"enabled": false}` 時，保留上游 TTL。失敗回應碼從不按 `cache.ttl` 處理，見[負應答](#負應答)。
 
 即使回應策略 `reject` 把回覆換成合成的 NOERROR，快取生命週期仍按原始上游應答的分類、回應碼和 TTL 決定。所以被拒絕的 REFUSED 保留失敗回應碼的 TTL 規則；沒有設定 TTL 或固定 TTL 覆寫時，被拒絕的 NOERROR 正應答用原始 TTL。
 
@@ -462,7 +462,7 @@ honk 只在快取應答時改寫回復 TTL；不可快取的查詢，或者 `"ca
 
 ### 負應答
 
-NXDOMAIN 的快取時間是 `min(SOA TTL, SOA MINIMUM, 300)` 秒。缺少 SOA，或者 SOA 生命週期為零時，honk 不快取，並移除精確快取 key 下已有的正、負快取，避免舊位址又作為過期應答返回。前景結果替換當時已有的寫入結果；背景重新整理只移除它開始時讀到的那一版。`"fixed_domain_ttl": {"<domain>": 0}` 禁止快取，但已有的條目不刪。除此之外，SERVFAIL 仍按 SOA 算出的生命週期處理，預設 60 秒，並限制在 `1..=300` 秒。
+NXDOMAIN 的快取時間是 `min(SOA TTL, SOA MINIMUM, 300)` 秒。缺少 SOA，或者 SOA 生命週期為零時，honk 不快取，並移除精確快取 key 下已有的正、負快取，避免舊位址又作為過期應答返回。前景結果替換當時已有的寫入結果；背景重新整理只移除它開始時讀到的那一版。`"fixed_domain_ttl": {"<domain>": 0}` 禁止快取，但已有的條目不刪。除此之外，SERVFAIL 和其他失敗回應碼（如 REFUSED）按 SOA 算出的生命週期處理，預設 60 秒，並限制在 `1..=300` 秒。
 
 這裡的 NODATA 指沒有 answer 記錄的 NOERROR 應答，即 `ANCOUNT=0`。answer 非空時，honk 仍把它歸為正應答，只含 CNAME/DNAME 的也算。NODATA 的完整訊息留在正快取槽裡，生命週期是 `min(SOA TTL, SOA MINIMUM, 300)` 秒。非零的 `fixed_domain_ttl` 優先於 SOA 和上限，即使缺 SOA 也生效。沒有這個覆寫值時，缺 SOA 或生命週期為零的 NODATA 和 NXDOMAIN 一樣處理：移除精確快取槽，新應答不保留。
 

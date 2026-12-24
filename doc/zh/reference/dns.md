@@ -58,7 +58,7 @@ JSON 配置顶层的 `dns` 对象配置 DNS：命名服务器（`dns.servers[]`�
 | `response` | 省略（无规则；回退为 `accept`） | `response.rules[]` 下的有序 response 规则，以及无规则匹配时使用的 `response.fallback`。见 [Response 动作](#response-动作)。 |
 | `strategy` | 省略（`both`） | 地址族偏好：`both`、`prefer_ipv4`、`prefer_ipv6`、`ipv4_only` 或 `ipv6_only`。见 [`strategy`](#strategy)。 |
 | `cache.enabled` | 省略（`true`） | 启用正、负缓存的读取和写入。见 [`cache.enabled`](#cacheenabled)。 |
-| `cache.ttl` | 省略（`600` 秒） | 除 NXDOMAIN、SERVFAIL 和 NODATA 外，把所有应答的缓存 TTL 和报文 TTL 设为固定值；写 `0` 用上游应答里的最小 TTL。见 [`cache.ttl`](#cachettl)。 |
+| `cache.ttl` | 省略（`600` 秒） | 除 NODATA 和失败响应码外，把所有应答的缓存 TTL 和报文 TTL 设为固定值；写 `0` 用上游应答里的最小 TTL。见 [`cache.ttl`](#cachettl)。 |
 | `cache.stale_reply_ttl` | 省略（`30` 秒） | serve-stale 正应答使用的 TTL；非零值替换每个非 OPT RR 的 TTL，写 `0` 保留缓存里已按策略改写的 wire TTL。见 [`cache.stale_reply_ttl`](#cachestale_reply_ttl)。 |
 | `cache.max_size` | 省略（`10000`） | 缓存条目数上限，最大 100,000；它也决定分片字节预算。见 [`cache.max_size`](#cachemax_size)。 |
 | `fixed_domain_ttl` | 省略（空对象） | 按域名覆盖正应答和 NODATA 的 TTL，写作 `{domain: seconds}` 对象；写 `0` 时所有响应码的应答都不缓存。见 [`fixed_domain_ttl`](#fixed_domain_ttl)。 |
@@ -405,7 +405,7 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 
 ### `cache.ttl`
 
-设置除 NXDOMAIN、SERVFAIL 和 NODATA 外所有应答的缓存生命周期和回复里的 RR TTL；这三类响应码按[负应答](#负应答)处理。默认 `600` 秒。写 `0` 用上游应答里的最小 TTL。该值是 JSON 秒数。
+设置除 NODATA 和失败响应码（如 NXDOMAIN、SERVFAIL、REFUSED）外所有应答的缓存生命周期和回复里的 RR TTL；这几类应答按[负应答](#负应答)处理。默认 `600` 秒。写 `0` 用上游应答里的最小 TTL。该值是 JSON 秒数。
 
 ```json
 { "dns": { "cache": { "ttl": 600 } } }
@@ -454,7 +454,7 @@ Request 路由在缓存查询之前执行。查询除事务 ID 外完全相同�
 
 设了 `"cache": {"ttl": 0}`，又没有 `fixed_domain_ttl` 覆盖时，`NOERROR` 正应答取 answer、authority 和 additional 段里所有非 OPT 记录的最小 TTL。缓存这份应答时，honk 把每个非 OPT 记录的 TTL 改写成这个最小值。只要有一条记录的 TTL 为零，honk 就不缓存该应答，并移除精确缓存槽，避免旧地址或更早的负应答再次返回。非零的配置 TTL 或固定 TTL 仍能覆盖零值。
 
-honk 只在缓存应答时改写回复 TTL；不可缓存的查询，或者 `"cache": {"enabled": false}` 时，保留上游 TTL。除 `NXDOMAIN` 和 `SERVFAIL` 外的失败码，例如 `REFUSED`，按 `cache.ttl` 处理，默认缓存 600 秒。
+honk 只在缓存应答时改写回复 TTL；不可缓存的查询，或者 `"cache": {"enabled": false}` 时，保留上游 TTL。失败响应码从不按 `cache.ttl` 处理，见[负应答](#负应答)。
 
 即使响应策略 `reject` 把回复换成合成的 NOERROR，缓存生命周期仍按原始上游应答的分类、响应码和 TTL 决定。所以被拒绝的 REFUSED 保留失败响应码的 TTL 规则；没有配置 TTL 或固定 TTL 覆盖时，被拒绝的 NOERROR 正应答用原始 TTL。
 
@@ -462,7 +462,7 @@ honk 只在缓存应答时改写回复 TTL；不可缓存的查询，或者 `"ca
 
 ### 负应答
 
-NXDOMAIN 的缓存时间是 `min(SOA TTL, SOA MINIMUM, 300)` 秒。缺少 SOA，或者 SOA 生命周期为零时，honk 不缓存，并移除精确缓存 key 下已有的正、负缓存，避免旧地址又作为过期应答返回。前台结果替换当时已有的写入结果；后台刷新只移除它开始时读到的那一版。`"fixed_domain_ttl": {"<domain>": 0}` 禁止缓存，但已有的条目不删。除此之外，SERVFAIL 仍按 SOA 算出的生命周期处理，默认 60 秒，并限制在 `1..=300` 秒。
+NXDOMAIN 的缓存时间是 `min(SOA TTL, SOA MINIMUM, 300)` 秒。缺少 SOA，或者 SOA 生命周期为零时，honk 不缓存，并移除精确缓存 key 下已有的正、负缓存，避免旧地址又作为过期应答返回。前台结果替换当时已有的写入结果；后台刷新只移除它开始时读到的那一版。`"fixed_domain_ttl": {"<domain>": 0}` 禁止缓存，但已有的条目不删。除此之外，SERVFAIL 和其他失败响应码（如 REFUSED）按 SOA 算出的生命周期处理，默认 60 秒，并限制在 `1..=300` 秒。
 
 这里的 NODATA 指没有 answer 记录的 NOERROR 应答，即 `ANCOUNT=0`。answer 非空时，honk 仍把它归为正应答，只含 CNAME/DNAME 的也算。NODATA 的完整报文留在正缓存槽里，生命周期是 `min(SOA TTL, SOA MINIMUM, 300)` 秒。非零的 `fixed_domain_ttl` 优先于 SOA 和上限，即使缺 SOA 也生效。没有这个覆盖值时，缺 SOA 或生命周期为零的 NODATA 和 NXDOMAIN 一样处理：移除精确缓存槽，新应答不保留。
 
