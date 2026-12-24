@@ -286,29 +286,68 @@ fn mdns_response_matches(packet: &[u8], expected_qname: &str) -> bool {
     ancount > 0
 }
 
+/// Send an RFC 6762 mDNS query to both IPv4 (`224.0.0.251:5353`) and IPv6
+/// (`[ff02::fb]:5353`) multicast groups (best-effort dual-stack) requesting a
+/// unicast reply, returning the first matching DNS response.
 pub(crate) async fn query_mdns(raw_query: &[u8], timeout: Duration) -> anyhow::Result<Vec<u8>> {
     let question = parse_question(raw_query)?;
     let (orig_txid, wire) = prepare_mdns_query(raw_query)?;
-    let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 251)), 5353);
-    let sock = UdpSocket::bind("0.0.0.0:0").await?;
-    sock.send_to(&wire, target).await?;
+    let target_v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 251)), 5353);
+    let target_v6 = SocketAddr::new(
+        IpAddr::V6(std::net::Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x00fb)),
+        5353,
+    );
+
+    let sock_v4 = match UdpSocket::bind("0.0.0.0:0").await {
+        Ok(sock) if sock.send_to(&wire, target_v4).await.is_ok() => Some(sock),
+        _ => None,
+    };
+    let sock_v6 = match UdpSocket::bind("[::]:0").await {
+        Ok(sock) if sock.send_to(&wire, target_v6).await.is_ok() => Some(sock),
+        _ => None,
+    };
+    if sock_v4.is_none() && sock_v6.is_none() {
+        anyhow::bail!("mDNS query failed to send on both IPv4 and IPv6 multicast");
+    }
+
     let deadline = tokio::time::Instant::now() + timeout.min(Duration::from_secs(2));
-    let mut buf = vec![0u8; MAX_UDP_DNS_LEN];
+    let mut buf4 = vec![0u8; MAX_UDP_DNS_LEN];
+    let mut buf6 = vec![0u8; MAX_UDP_DNS_LEN];
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             anyhow::bail!("mDNS query timed out");
         }
-        let (n, _) = tokio::time::timeout(remaining, sock.recv_from(&mut buf))
+        let (n, is_v6) = match (&sock_v4, &sock_v6) {
+            (Some(s4), Some(s6)) => tokio::time::timeout(remaining, async {
+                tokio::select! {
+                    r = s4.recv_from(&mut buf4) => r.map(|(n, _)| (n, false)),
+                    r = s6.recv_from(&mut buf6) => r.map(|(n, _)| (n, true)),
+                }
+            })
             .await
-            .map_err(|_| anyhow::anyhow!("mDNS query timed out"))??;
-        let packet = &buf[..n];
-        if !mdns_response_matches(packet, &question.qname) {
+            .map_err(|_| anyhow::anyhow!("mDNS query timed out"))??,
+            (Some(s4), None) => {
+                let (n, _) = tokio::time::timeout(remaining, s4.recv_from(&mut buf4))
+                    .await
+                    .map_err(|_| anyhow::anyhow!("mDNS query timed out"))??;
+                (n, false)
+            }
+            (None, Some(s6)) => {
+                let (n, _) = tokio::time::timeout(remaining, s6.recv_from(&mut buf6))
+                    .await
+                    .map_err(|_| anyhow::anyhow!("mDNS query timed out"))??;
+                (n, true)
+            }
+            (None, None) => unreachable!(),
+        };
+        let received = if is_v6 { &buf6[..n] } else { &buf4[..n] };
+        if !mdns_response_matches(received, &question.qname) {
             continue;
         }
-        buf.truncate(n);
-        buf[0..2].copy_from_slice(&orig_txid.to_be_bytes());
-        return Ok(buf);
+        let mut resp = received.to_vec();
+        resp[0..2].copy_from_slice(&orig_txid.to_be_bytes());
+        return Ok(resp);
     }
 }
 
