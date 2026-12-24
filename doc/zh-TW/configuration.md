@@ -11,7 +11,7 @@ honk-box 設定使用 JSON：同時接受標準 `honk` JSON 與原生 `sing-box`
 | `outbounds` | 代理節點、代理群組（selector/urltest/loadbalance/fallback/score）、`direct` 與 `block`。 | [節點參考](./reference/nodes.md)、[代理群組參考](./reference/groups.md) |
 | `providers` | 遠端訂閱 provider。 | [訂閱參考](./reference/subscription.md) |
 | `route` | 有序流量規則（`route.rules`）與預設出站（`route.final`）。 | [路由參考](./reference/routing.md) |
-| `dns` | DNS 伺服器（包括 `"type": "fakeip"`）、請求/回應規則與快取行為。 | [DNS 參考](./reference/dns.md) |
+| `dns` | DNS 伺服器、請求/回應規則與快取行為。 | [DNS 參考](./reference/dns.md) |
 | `endpoints` | WireGuard / MASQUE / Tailscale L3 endpoint。 | [Tailscale 參考](./reference/tailscale.md) |
 | `experimental` | 執行階段調校（`runtime`）、原生 API、Clash API 與持久化快取設定。 | [Experimental 參考](./reference/experimental.md) |
 | CLI | 選擇設定、後端、目標檔案或本地命令。 | [CLI 參考](./reference/cli.md) |

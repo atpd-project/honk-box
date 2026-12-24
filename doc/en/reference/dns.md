@@ -52,7 +52,7 @@ The top-level `dns` object in the JSON configuration configures DNS: named serve
 | `bind` | omitted (`""`) | Optional standalone DNS listener; an empty value disables only this listener. See [`bind`](#standalone-listener-bind). |
 | `use_host` | omitted (no sources) | Hosts source: `true` or the path `/etc/hosts` reads standard hosts syntax, any other path reads an OxiDNS-compatible rule file, and an array of strings lists several sources in order. See [`use_host`](#hosts-snapshot-use_host). |
 | `client_subnet` | omitted (`""`) | Optional EDNS Client Subnet preset for named servers: IPv4, IPv4 CIDR, `auto` or `auto(IPv4)`. See [`client_subnet`](#edns-client-subnet-client_subnet). |
-| `servers[]` | omitted (one `udp` server tagged `default` at `223.5.5.5:53`) | Named DNS servers; an explicit array replaces the built-in entry. A `"type": "fakeip"` entry configures the FakeIP pool instead of an upstream. See [Servers](#servers). |
+| `servers[]` | omitted (one `udp` server tagged `default` at `223.5.5.5:53`) | Named DNS servers; an explicit array replaces the built-in entry (`fakeip` is not implemented). See [Servers](#servers). |
 | `rules[]` | omitted (no rules) | Ordered request rules; the first matching rule wins. See [DNS routing](#dns-routing). |
 | `final` | omitted (`default`, or the first entry of an explicit `servers[]`) | Request fallback: a server tag, `reject`, or `as_is`. See [Request actions](#request-actions). |
 | `response` | omitted (no rules; fallback `accept`) | Ordered response rules under `response.rules[]`, with `response.fallback` when none matches. See [Response actions](#response-actions). |
@@ -64,6 +64,7 @@ The top-level `dns` object in the JSON configuration configures DNS: named serve
 | `fixed_domain_ttl` | omitted (empty object) | Per-domain positive and NODATA TTL overrides as a `{domain: seconds}` object; `0` disables caching for every response code. See [`fixed_domain_ttl`](#fixed_domain_ttl). |
 | `disable_cache` | omitted (`false`) | `sing-box` option to disable DNS caching. |
 | `disable_expire` | omitted (`false`) | `sing-box` option to disable DNS cache TTL expiration. |
+| `optimistic` | omitted (`false`) | `sing-box` option to enable serve-stale responses (sets `cache.stale_reply_ttl` to `30` when zero; cannot be combined with `disable_cache` or `disable_expire`). |
 | `independent_cache` | omitted (`false`) | `sing-box` option to keep an independent DNS cache per upstream server. |
 | `cache_capacity` | omitted (`None`) | Optional `sing-box` DNS cache capacity (`u32`). |
 | `reverse_mapping` | omitted (`false`) | `sing-box` option to store reverse IP→domain mappings for answered records. |

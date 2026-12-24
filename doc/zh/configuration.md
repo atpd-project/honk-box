@@ -11,7 +11,7 @@ honk-box 配置使用 JSON：同时接受标准 `honk` JSON 与原生 `sing-box`
 | `outbounds` | 代理节点、代理组（selector/urltest/loadbalance/fallback/score）、`direct` 与 `block`。 | [节点参考](./reference/nodes.md)、[代理组参考](./reference/groups.md) |
 | `providers` | 远程订阅 provider。 | [订阅参考](./reference/subscription.md) |
 | `route` | 有序流量规则（`route.rules`）与默认出站（`route.final`）。 | [路由参考](./reference/routing.md) |
-| `dns` | DNS 服务器（包括 `"type": "fakeip"`）、请求/响应规则与缓存行为。 | [DNS 参考](./reference/dns.md) |
+| `dns` | DNS 服务器、请求/响应规则与缓存行为。 | [DNS 参考](./reference/dns.md) |
 | `endpoints` | WireGuard / MASQUE / Tailscale L3 endpoint。 | [Tailscale 参考](./reference/tailscale.md) |
 | `experimental` | 运行时调优（`runtime`）、原生 API、Clash API 与持久化缓存设置。 | [Experimental 参考](./reference/experimental.md) |
 | CLI | 选择配置、后端、目标文件或本地命令。 | [CLI 参考](./reference/cli.md) |

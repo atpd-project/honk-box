@@ -11,7 +11,7 @@ honk-box configuration is JSON: canonical `honk` JSON and native `sing-box` JSON
 | `outbounds` | Proxy nodes, groups (selector/urltest/loadbalance/fallback/score), `direct`, and `block`. | [Node reference](./reference/nodes.md), [Group reference](./reference/groups.md) |
 | `providers` | Remote subscription providers. | [Subscription reference](./reference/subscription.md) |
 | `route` | Ordered traffic rules (`route.rules`) and the fallback outbound (`route.final`). | [Routing reference](./reference/routing.md) |
-| `dns` | DNS servers (including `"type": "fakeip"`), request/response rules, and cache behavior. | [DNS reference](./reference/dns.md) |
+| `dns` | DNS servers, request/response rules, and cache behavior. | [DNS reference](./reference/dns.md) |
 | `endpoints` | WireGuard / MASQUE / Tailscale L3 endpoints. | [Tailscale reference](./reference/tailscale.md) |
 | `experimental` | Runtime tuning (`runtime`), Native API, Clash API, and persistent cache settings. | [Experimental reference](./reference/experimental.md) |
 | CLI | Select a config, backend, object file, or local command. | [CLI reference](./reference/cli.md) |

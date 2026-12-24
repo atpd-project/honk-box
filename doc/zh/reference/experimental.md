@@ -51,7 +51,7 @@
 | --- | --- | --- |
 | `data_dir` | `"/var/lib/honk"`（Linux），`"/data/adb/honk"`（Android） | 生成的状态和相对运行时资源的根目录。 |
 | `store_subscribe` | `true` | 将获取到的订阅正文持久化到 `data_dir/state/honk.db`，用于启动恢复。 |
-| `fallback_resolver` | `"8.8.8.8:53"` | 回退 DNS 解析器地址（`ip:port`）。 |
+| `fallback_resolver` | `"8.8.8.8:53"` | 保留的兼容字段；当前运行时不生效（非默认值会在启动时打印告警）。 |
 | `tcp_check_url` | `["https://www.gstatic.com/generate_204"]` | TCP/HTTP 健康检查使用的 URL。 |
 | `tcp_check_http_method` | `"HEAD"` | TCP/HTTP 健康检查使用的 HTTP 方法。 |
 | `udp_check_dns` | 省略（默认为 `["dns.google:53", "8.8.8.8", "2001:4860:4860::8888"]`） | UDP 健康检查与路由 UDP 恢复的显式 DNS 目标。 |
@@ -59,7 +59,7 @@
 | `check_tolerance_ms` | `50` | URLTest 切换成员前的延迟改善阈值（毫秒）。 |
 | `connect_timeout_ms` | `3000` | TCP 连接和协议握手超时（毫秒）。 |
 | `dns_resolve_timeout_ms` | `2000` | 控制面 DNS 解析超时（毫秒）。 |
-| `relay_idle_timeout_secs` | `300` | 转发空闲超时（秒，`0` 表示禁用）。 |
+| `relay_idle_timeout_secs` | `300` | 保留的兼容字段；已建立的中继没有用户态空闲超时（非默认值会在启动时打印告警，见[长连接与保活](../operations/long-connections.md)）。 |
 | `preconnect_node_count` | `auto`（`min(nodes, 8)`） | 启动时裸 TCP 预热节点数（`0` 表示禁用）。 |
 | `udp_warm_node_count` | `0` | 每个组的 UDP 预热候选节点数（`0` 表示禁用）。 |
 | `max_concurrent_dials` | `64` | 进程级物理代理连接和协议握手并发上限。 |

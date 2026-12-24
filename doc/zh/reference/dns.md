@@ -52,7 +52,7 @@ JSON 配置顶层的 `dns` 对象配置 DNS：命名服务器（`dns.servers[]`�
 | `bind` | 省略（`""`） | 可选的独立 DNS listener；空值只关掉这个 listener。见 [`bind`](#独立-listenerbind)。 |
 | `use_host` | 省略（无来源） | hosts 来源：`true` 或路径 `/etc/hosts` 按标准 hosts 语法读取，其他路径按 OxiDNS 兼容的规则文件读取；字符串数组按顺序列出多个来源。见 [`use_host`](#hosts-快照use_host)。 |
 | `client_subnet` | 省略（`""`） | 命名服务器使用的可选 EDNS Client Subnet 预设值，可取 IPv4、IPv4 CIDR、`auto` 或 `auto(IPv4)`。见 [`client_subnet`](#edns-client-subnetclient_subnet)。 |
-| `servers[]` | 省略（一个 tag 为 `default` 的 `udp` 服务器，`223.5.5.5:53`） | 命名 DNS 服务器；显式数组会替换内置条目。`"type": "fakeip"` 条目配置 FakeIP 池，而不是上游。见[服务器](#服务器)。 |
+| `servers[]` | 省略（一个 tag 为 `default` 的 `udp` 服务器，`223.5.5.5:53`） | 命名 DNS 服务器；显式数组会替换内置条目（`fakeip` 暂未实现）。见[服务器](#服务器)。 |
 | `rules[]` | 省略（无规则） | 有序的 request 规则，第一条匹配的规则生效。见 [DNS 路由](#dns-路由)。 |
 | `final` | 省略（`default`，或显式 `servers[]` 的第一个条目） | request 回退：服务器 tag、`reject` 或 `as_is`。见 [Request 动作](#request-动作)。 |
 | `response` | 省略（无规则；回退为 `accept`） | `response.rules[]` 下的有序 response 规则，以及无规则匹配时使用的 `response.fallback`。见 [Response 动作](#response-动作)。 |
@@ -64,6 +64,7 @@ JSON 配置顶层的 `dns` 对象配置 DNS：命名服务器（`dns.servers[]`�
 | `fixed_domain_ttl` | 省略（空对象） | 按域名覆盖正应答和 NODATA 的 TTL，写作 `{domain: seconds}` 对象；写 `0` 时所有响应码的应答都不缓存。见 [`fixed_domain_ttl`](#fixed_domain_ttl)。 |
 | `disable_cache` | 省略（`false`） | `sing-box` 选项，禁用 DNS 缓存。 |
 | `disable_expire` | 省略（`false`） | `sing-box` 选项，禁用 DNS 缓存 TTL 过期。 |
+| `optimistic` | 省略（`false`） | `sing-box` 选项，启用过期缓存回退（当 `cache.stale_reply_ttl` 为 `0` 时设为 `30`；不可与 `disable_cache` 或 `disable_expire` 同时启用）。 |
 | `independent_cache` | 省略（`false`） | `sing-box` 选项，为每个上游服务器维护独立的 DNS 缓存。 |
 | `cache_capacity` | 省略（`None`） | 可选的 `sing-box` DNS 缓存容量（`u32`）。 |
 | `reverse_mapping` | 省略（`false`） | `sing-box` 选项，为已应答记录保存反向 IP→域名映射。 |
