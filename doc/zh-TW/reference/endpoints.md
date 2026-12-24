@@ -50,9 +50,9 @@ RFC 9484 `CONNECT-IP` HTTP/3 伺服器端點，支援中心星型組網：多台
 | `type` | `masque` 或 `masque-server`。 |
 | `listen` / `listen_port` | UDP 監聽位址與連接埠。 |
 | `address` | 最多 1 個 IPv4 網段與 1 個 IPv6 網段。伺服器佔用設定的主機位址（若填寫網路位址則佔用首個主機位址）；客戶端依 `users.address` 固定分配或從位址池動態分配，斷線自動回收。 |
-| `advertise_routes` | 透過 `ROUTE_ADVERTISEMENT` 通告的 CIDR 路由，並對客戶端入站封包執行嚴格過濾。預設 `0.0.0.0/0` 與 `::/0`。 |
+| `advertise_routes` | 透過 `ROUTE_ADVERTISEMENT` 通告的 CIDR 路由，並對客戶端入站封包執行嚴格過濾。設定認證時預設 `0.0.0.0/0` 與 `::/0`；匿名模式（未設定 `users` 與頂層 `username`/`password`）必須明確將 `advertise_routes` 限制為非預設網段。 |
 | `allow_peer_forward` | 是否允許已接入客戶端經中心節點進行三層互通轉發（預設 `true`）；設為 `false` 可隔離客戶端。 |
 | `path` | 選填，限制 `CONNECT-IP` 請求的 `:path`。 |
 | `tls.certificate_path` / `tls.key_path` | 必填，HTTP/3 使用的 PEM 憑證與私鑰路徑。 |
-| `users[]` | 選填的 Basic 認證使用者清單（`username`、`password`、必須落在 `address` 網段內的固定 `address[]`，以及授權客戶端通告且跨使用者不得重疊的 `allowed_routes[]`）。當 `users` 與頂層 `username`/`password` 皆為空時允許匿名接入——**公網暴露前務必設定 `users`**。 |
+| `users[]` | Basic 認證使用者清單（非空且不含 `:` 的 `username`、非空 `password`、必須落在 `address` 網段內且不得與伺服器/網路/廣播位址衝突或互相重疊的固定 `address[]`，以及授權客戶端通告且跨使用者不得重疊的 `allowed_routes[]`）。同一來源 IP 連續認證失敗將觸發限速鎖定（`429` + `Retry-After`）。匿名模式禁止通告預設全路由（`0.0.0.0/0` 或 `::/0`）。 |
 | `mtu` | 隧道 MTU（`1280..=9000`，預設 `1280`）。 |
