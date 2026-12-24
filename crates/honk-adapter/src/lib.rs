@@ -60,7 +60,19 @@ pub fn encode_path_segment(segment: &str) -> String {
             || b >= 0x7F
             || matches!(
                 b,
-                b' ' | b'"' | b'#' | b'%' | b'/' | b'<' | b'>' | b'?' | b'`' | b'{' | b'}'
+                b' ' | b'"'
+                    | b'#'
+                    | b'%'
+                    | b'&'
+                    | b'+'
+                    | b'/'
+                    | b'<'
+                    | b'='
+                    | b'>'
+                    | b'?'
+                    | b'`'
+                    | b'{'
+                    | b'}'
             )
         {
             out.push('%');
