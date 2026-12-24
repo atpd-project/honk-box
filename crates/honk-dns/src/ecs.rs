@@ -8,7 +8,7 @@ use std::os::fd::AsRawFd;
 use std::time::Duration;
 
 use honk_config::dns::{DnsClientSubnet, DnsConfig};
-use ipnet::Ipv4Net;
+use ipnet::{IpNet, Ipv4Net};
 #[cfg(unix)]
 use nix::sys::socket::{
     ControlMessageOwned, MsgFlags, SockaddrStorage, recvmsg, setsockopt, sockopt,
@@ -58,9 +58,11 @@ pub async fn resolve_client_subnet(config: &mut DnsConfig) {
         Some(DnsClientSubnet::Auto { target }) => {
             match tokio::time::timeout(PROBE_TIMEOUT, first_public_hop(target)).await {
                 Ok(Ok(Some(address))) => {
-                    let network = Ipv4Net::new(address, 24)
-                        .expect("IPv4 /24 is valid")
-                        .trunc();
+                    let network = IpNet::V4(
+                        Ipv4Net::new(address, 24)
+                            .expect("IPv4 /24 is valid")
+                            .trunc(),
+                    );
                     config.resolved_client_subnet = Some(network);
                     if previous == Some(network) {
                         debug!(%target, client_subnet = %network, "inferred DNS client subnet");
@@ -232,8 +234,9 @@ pub struct EcsQuery {
 
 #[derive(Clone, Copy)]
 struct ExpectedEcs {
+    family: u16,
     source_prefix: u8,
-    address: [u8; 4],
+    address: [u8; 16],
     address_len: usize,
 }
 
@@ -254,7 +257,7 @@ struct OptRecord {
 }
 
 impl EcsQuery {
-    pub fn prepare(raw: &[u8], subnet: Ipv4Net) -> Result<Option<Self>, EcsWireError> {
+    pub fn prepare(raw: &[u8], subnet: IpNet) -> Result<Option<Self>, EcsWireError> {
         let layout = message_layout(raw)?;
         let (option, expected) = encode_ecs(subnet);
         let original_had_opt = layout.opt.is_some();
@@ -365,20 +368,31 @@ impl EcsQuery {
     }
 }
 
-fn encode_ecs(subnet: Ipv4Net) -> (Vec<u8>, ExpectedEcs) {
+fn encode_ecs(subnet: IpNet) -> (Vec<u8>, ExpectedEcs) {
     let source_prefix = subnet.prefix_len();
     let address_len = usize::from(source_prefix).div_ceil(8);
-    let address = subnet.network().octets();
+    let mut address = [0u8; 16];
+    let family: u16 = match subnet {
+        IpNet::V4(v4) => {
+            address[..4].copy_from_slice(&v4.network().octets());
+            1
+        }
+        IpNet::V6(v6) => {
+            address.copy_from_slice(&v6.network().octets());
+            2
+        }
+    };
     let mut option = Vec::with_capacity(8 + address_len);
     option.extend_from_slice(&ECS_OPTION_CODE.to_be_bytes());
     option.extend_from_slice(&(4_u16 + address_len as u16).to_be_bytes());
-    option.extend_from_slice(&1_u16.to_be_bytes());
+    option.extend_from_slice(&family.to_be_bytes());
     option.push(source_prefix);
     option.push(0);
     option.extend_from_slice(&address[..address_len]);
     (
         option,
         ExpectedEcs {
+            family,
             source_prefix,
             address,
             address_len,
@@ -387,10 +401,11 @@ fn encode_ecs(subnet: Ipv4Net) -> (Vec<u8>, ExpectedEcs) {
 }
 
 fn ecs_matches(value: &[u8], expected: ExpectedEcs) -> bool {
+    let max_scope = if expected.family == 2 { 128 } else { 32 };
     value.len() == 4 + expected.address_len
-        && value[..2] == 1_u16.to_be_bytes()
+        && value[..2] == expected.family.to_be_bytes()
         && value[2] == expected.source_prefix
-        && value[3] <= 32
+        && value[3] <= max_scope
         && value[4..] == expected.address[..expected.address_len]
 }
 
@@ -615,5 +630,26 @@ mod tests {
             assert!(!is_public_ipv4(private.parse().unwrap()), "{private}");
         }
         assert!(is_public_ipv4("1.1.1.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn ipv6_ecs_roundtrips_with_family_two() {
+        let base = query();
+        let injected = EcsQuery::prepare(&base, "2001:db8:1234::/48".parse().unwrap())
+            .unwrap()
+            .unwrap();
+        // Family 2 (IPv6), source_prefix=48, scope=0, 6 address bytes.
+        assert!(
+            injected
+                .wire()
+                .windows(10)
+                .any(|w| w == [0, 2, 48, 0, 0x20, 0x01, 0x0d, 0xb8, 0x12, 0x34])
+        );
+        let mut response = injected.wire().to_vec();
+        response[2] |= 0x80;
+        let restored = injected.restore_response(response).unwrap();
+        let mut expected = base;
+        expected[2] |= 0x80;
+        assert_eq!(restored, expected);
     }
 }

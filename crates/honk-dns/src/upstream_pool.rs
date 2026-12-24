@@ -457,7 +457,7 @@ pub struct DnsIdleResources {
 pub struct UpstreamPool {
     entries: Arc<HashMap<String, UpstreamEntry>>,
     proxy_registry: Option<Arc<ProxyRegistry>>,
-    client_subnet: Option<ipnet::Ipv4Net>,
+    client_subnet: Option<ipnet::IpNet>,
     /// DNS-only session runtime fork; never the ordinary control-plane registry.
     runtime_generation: std::sync::OnceLock<Arc<honk_outbound::runtime::OutboundRuntimeRegistry>>,
     nodes: Vec<Node>,
@@ -589,7 +589,7 @@ impl UpstreamPool {
         self
     }
 
-    pub fn with_client_subnet(mut self, client_subnet: Option<ipnet::Ipv4Net>) -> Self {
+    pub fn with_client_subnet(mut self, client_subnet: Option<ipnet::IpNet>) -> Self {
         self.client_subnet = client_subnet;
         self
     }

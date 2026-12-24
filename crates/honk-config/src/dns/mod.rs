@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 
-use ipnet::Ipv4Net;
+use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -58,7 +58,7 @@ pub const DEFAULT_CLIENT_SUBNET_PROBE_TARGET: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 
 /// Configured EDNS Client Subnet behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DnsClientSubnet {
-    Preset(Ipv4Net),
+    Preset(IpNet),
     Auto { target: Ipv4Addr },
 }
 
@@ -70,9 +70,7 @@ impl DnsClientSubnet {
 
 /// Error returned when `dns.client_subnet` is not supported.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error(
-    "invalid dns.client_subnet {value:?}: expected empty, auto, auto(IPv4), IPv4, or IPv4/prefix"
-)]
+#[error("invalid dns.client_subnet {value:?}: expected empty, auto, auto(IPv4), IP, or IP/prefix")]
 pub struct DnsClientSubnetError {
     value: String,
 }
@@ -156,7 +154,7 @@ pub struct DnsConfig {
     pub client_subnet: String,
     /// Generation-pinned result of automatic inference; never serialized.
     #[serde(skip)]
-    pub resolved_client_subnet: Option<Ipv4Net>,
+    pub resolved_client_subnet: Option<IpNet>,
     /// Typed DNS servers (`sing-box` 1.12+ `dns.servers[]`).
     #[serde(default = "default_dns_servers")]
     pub servers: Vec<DnsServer>,
@@ -283,18 +281,20 @@ impl DnsConfig {
                 .map_err(|_| DnsClientSubnetError::new(value))?;
             return Ok(Some(DnsClientSubnet::Auto { target }));
         }
-        if let Ok(network) = value.parse::<Ipv4Net>() {
+        if let Ok(network) = value.parse::<IpNet>() {
             return Ok(Some(DnsClientSubnet::Preset(network.trunc())));
         }
         let address = value
-            .parse::<Ipv4Addr>()
+            .parse::<IpAddr>()
             .map_err(|_| DnsClientSubnetError::new(value))?;
-        Ok(Some(DnsClientSubnet::Preset(
-            Ipv4Net::new(address, 32).expect("IPv4 /32 is valid"),
-        )))
+        let network = match address {
+            IpAddr::V4(v4) => IpNet::V4(Ipv4Net::new(v4, 32).expect("IPv4 /32 is valid")),
+            IpAddr::V6(v6) => IpNet::V6(Ipv6Net::new(v6, 128).expect("IPv6 /128 is valid")),
+        };
+        Ok(Some(DnsClientSubnet::Preset(network)))
     }
 
-    pub fn effective_client_subnet(&self) -> Result<Option<Ipv4Net>, DnsClientSubnetError> {
+    pub fn effective_client_subnet(&self) -> Result<Option<IpNet>, DnsClientSubnetError> {
         Ok(match self.client_subnet_mode()? {
             Some(DnsClientSubnet::Preset(network)) => Some(network),
             Some(DnsClientSubnet::Auto { .. }) => self.resolved_client_subnet,
