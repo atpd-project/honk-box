@@ -35,6 +35,10 @@ impl Router {
                         | CompiledPredicate::UserId(_)
                         | CompiledPredicate::AndroidUser(_)
                         | CompiledPredicate::PackageName(_)
+                        | CompiledPredicate::ProcessPath(_)
+                        | CompiledPredicate::ProcessPathRegex(_)
+                        | CompiledPredicate::PackageNameRegex(_)
+                        | CompiledPredicate::DomainIsEch
                         | CompiledPredicate::RuleSet { .. }
                         | CompiledPredicate::Logical { .. } => None,
                     };

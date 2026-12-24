@@ -47,6 +47,14 @@ pub enum CompiledPredicate {
     AndroidUser(Vec<u32>),
     /// Android application package names (`package_name`).
     PackageName(Vec<String>),
+    /// Process executable paths (`process_path`).
+    ProcessPath(Vec<String>),
+    /// Process executable path regular expressions (`process_path_regex`).
+    ProcessPathRegex(Vec<regex::Regex>),
+    /// Android application package name regular expressions (`package_name_regex`).
+    PackageNameRegex(Vec<regex::Regex>),
+    /// Whether the TLS ClientHello carried an ECH extension (`domain_is_ech`).
+    DomainIsEch,
     /// Native `sing-box` binary `.srs` rule-set matchers `(tag, compiled_srs)` plus
     /// `ip_cidr_match_source` modifier.
     RuleSet {

@@ -1786,3 +1786,48 @@ fn top_level_logical_rules_evaluate_and_or_nested_and_invert() {
     };
     assert_eq!(router.route(&hit_direct), "direct");
 }
+
+#[test]
+fn top_level_process_path_package_regex_and_domain_is_ech_rules_match() {
+    let config: honk_config::routing::RoutingConfig = serde_json::from_value(serde_json::json!({
+        "rules": [
+            { "process_path": ["/usr/bin/curl"], "outbound": "direct" },
+            { "process_path_regex": ["^/opt/corp/.*"], "outbound": "corp" },
+            { "package_name_regex": ["^com\\.example\\..+"], "outbound": "app" },
+            { "domain_is_ech": true, "outbound": "ech_proxy" }
+        ],
+        "final": "fallback"
+    }))
+    .unwrap();
+    let router = Router::from_config(&config).unwrap();
+
+    assert_eq!(
+        router.route(&ConnectionInfo {
+            process_path: Some("/usr/bin/curl".into()),
+            ..Default::default()
+        }),
+        "direct"
+    );
+    assert_eq!(
+        router.route(&ConnectionInfo {
+            process_path: Some("/opt/corp/agent".into()),
+            ..Default::default()
+        }),
+        "corp"
+    );
+    assert_eq!(
+        router.route(&ConnectionInfo {
+            package_name: Some("com.example.chat".into()),
+            ..Default::default()
+        }),
+        "app"
+    );
+    assert_eq!(
+        router.route(&ConnectionInfo {
+            domain_is_ech: true,
+            ..Default::default()
+        }),
+        "ech_proxy"
+    );
+    assert_eq!(router.route(&ConnectionInfo::default()), "fallback");
+}

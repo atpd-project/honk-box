@@ -168,6 +168,20 @@ pub(super) fn condition_display(
             CompiledPredicate::UserId(_) => ("user_id", &[("", field!(user_id))]),
             CompiledPredicate::AndroidUser(_) => ("android_user", &[("", field!(android_user))]),
             CompiledPredicate::PackageName(_) => ("package_name", &[("", field!(package_name))]),
+            CompiledPredicate::ProcessPath(_) => ("process_path", &[("", field!(process_path))]),
+            CompiledPredicate::ProcessPathRegex(_) => {
+                ("process_path_regex", &[("", field!(process_path_regex))])
+            }
+            CompiledPredicate::PackageNameRegex(_) => {
+                ("package_name_regex", &[("", field!(package_name_regex))])
+            }
+            CompiledPredicate::DomainIsEch => {
+                return if compiled.not {
+                    "!domain_is_ech".to_owned()
+                } else {
+                    "domain_is_ech".to_owned()
+                };
+            }
             CompiledPredicate::RuleSet { .. } => ("rule_set", &[("", field!(rule_set))]),
             CompiledPredicate::Logical { mode, .. } => {
                 let mut display = String::new();
@@ -328,6 +342,11 @@ pub fn missing_input(predicate: &CompiledPredicate) -> &'static str {
         CompiledPredicate::UserId(_) => "user_id",
         CompiledPredicate::AndroidUser(_) => "android_user",
         CompiledPredicate::PackageName(_) => "package_name",
+        CompiledPredicate::ProcessPath(_) | CompiledPredicate::ProcessPathRegex(_) => {
+            "process_path"
+        }
+        CompiledPredicate::PackageNameRegex(_) => "package_name",
+        CompiledPredicate::DomainIsEch => "domain_is_ech",
         CompiledPredicate::RuleSet { .. } => "rule_set",
         CompiledPredicate::Logical { .. } => "logical",
     }
