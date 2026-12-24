@@ -311,9 +311,28 @@ pub async fn fetch_remote_rule_set_routed(
             max_bytes: MAX_REMOTE_RULE_SET_BYTES,
             bootstrap: None,
         };
+        let effective_detour: String = if !rs.download_detour.trim().is_empty() {
+            rs.download_detour.clone()
+        } else {
+            let cfg = outbounds.config.read().await;
+            let client_tag = if !rs.http_client.trim().is_empty() {
+                Some(rs.http_client.trim())
+            } else {
+                cfg.routing
+                    .default_http_client
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            };
+            client_tag
+                .and_then(|tag| cfg.http_clients.iter().find(|c| c.tag == tag))
+                .and_then(|c| c.detour.as_deref())
+                .unwrap_or("")
+                .to_owned()
+        };
         let (reply, _group, via) = outbounds
             .fetch(
-                Detour::parse(&rs.download_detour),
+                Detour::parse(&effective_detour),
                 "route.rule_set.download_detour",
                 "rule_set",
                 &request,
@@ -724,6 +743,7 @@ mod tests {
             download_detour: String::new(),
             update_interval: "1d".into(),
             rules: Vec::new(),
+            ..Default::default()
         });
 
         prepare_remote_rule_sets(&mut cfg)
@@ -792,6 +812,7 @@ mod tests {
             download_detour: String::new(),
             update_interval: "1d".into(),
             rules: Vec::new(),
+            ..Default::default()
         });
 
         // Must NOT reuse the stale cache for the old URL; attempts fetch against

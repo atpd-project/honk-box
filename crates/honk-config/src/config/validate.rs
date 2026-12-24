@@ -692,6 +692,20 @@ impl Config {
                 "route.default_http_client references an undeclared http_clients tag",
             ));
         }
+        for (index, rs) in self.routing.rule_set.iter().enumerate() {
+            let client = rs.http_client.trim();
+            if !client.is_empty() && !seen_http_clients.contains(client) {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("route")
+                        .field("rule_set")
+                        .index(index + 1)
+                        .field("http_client"),
+                    "unknown-rule-set-http-client",
+                    "route.rule_set.http_client references an undeclared http_clients tag",
+                ));
+            }
+        }
         if let Some(resolver) = self.routing.default_domain_resolver.as_ref() {
             let server = resolver.server().trim();
             let is_direct_addr = server
