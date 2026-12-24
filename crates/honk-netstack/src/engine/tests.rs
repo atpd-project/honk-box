@@ -7,7 +7,7 @@ use super::*;
 use crate::seq::Seq;
 use crate::tcp::Reset;
 use crate::wire::{
-    FLAG_ACK, FLAG_RST, FLAG_SYN, L4Checksum, Parsed, TcpHeader, TcpOptions, emit_tcp,
+    FLAG_ACK, FLAG_FIN, FLAG_RST, FLAG_SYN, L4Checksum, Parsed, TcpHeader, TcpOptions, emit_tcp,
     parse_packet, parse_tcp,
 };
 
@@ -196,4 +196,128 @@ async fn no_flow_resets_stop_at_the_burst_until_the_next_poll() {
     stack.poll(&mut out);
     from_peer(&mut stack, &mut out, FLAG_ACK, 0, 1);
     assert_eq!(sent_flags(&mut out), [(FLAG_RST, 1)]);
+}
+
+/// Takes every segment. Once given the stack, the driver handles a peer segment while the second
+/// one is written: an ACK of the first, with the ring then full, or with `fin` the peer's FIN.
+#[derive(Default)]
+struct DirectRing {
+    stack: std::sync::OnceLock<std::sync::Weak<std::sync::Mutex<TcpStack>>>,
+    taken: std::sync::Mutex<Vec<Vec<u8>>>,
+    interrupted: std::sync::atomic::AtomicBool,
+    fin: bool,
+}
+
+impl DirectTxSink for DirectRing {
+    fn try_send_tcp_with(
+        &self,
+        total: usize,
+        fill: &mut dyn FnMut(&mut [u8]),
+    ) -> io::Result<usize> {
+        let mut taken = self.taken.lock().unwrap();
+        if let Some(stack) = self.stack.get()
+            && !taken.is_empty()
+        {
+            // Once only: three duplicates would start loss recovery and hide the skipped bytes.
+            if !self
+                .interrupted
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                let end = sent_end(&mut Sent(taken.clone()));
+                let stack = stack.upgrade().unwrap();
+                let mut stack = stack.lock().unwrap();
+                let (flags, ack) = if self.fin {
+                    (FLAG_ACK | FLAG_FIN, end.wrapping_sub(536))
+                } else {
+                    (FLAG_ACK, end)
+                };
+                from_peer(&mut stack, &mut Sent::default(), flags, 1000, ack);
+            }
+            if !self.fin {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+        }
+        let mut packet = vec![0; total];
+        fill(&mut packet);
+        taken.push(packet);
+        Ok(total)
+    }
+}
+
+fn established_with(ring: &Arc<DirectRing>) -> (TcpStack, NetStream) {
+    let sink: Arc<dyn DirectTxSink> = Arc::<DirectRing>::clone(ring);
+    let mut stack = TcpStack::new(StackConfig::default()).with_direct_tx(Some(sink));
+    let mut out = Sent::default();
+    let stream = stack
+        .connect(
+            "10.0.0.2:40000".parse().unwrap(),
+            "10.0.0.1:443".parse().unwrap(),
+            Congestion::Cubic,
+        )
+        .unwrap();
+    stack.poll(&mut out);
+    let start = sent_end(&mut out);
+    from_peer(&mut stack, &mut out, FLAG_SYN | FLAG_ACK, 999, start);
+    stack.poll(&mut out);
+    (stack, stream)
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn an_ack_during_a_direct_burst_does_not_skip_what_the_full_ring_refused() {
+    let ring = Arc::new(DirectRing::default());
+    let (stack, mut stream) = established_with(&ring);
+    let stack = Arc::new(std::sync::Mutex::new(stack));
+    assert!(ring.stack.set(Arc::downgrade(&stack)).is_ok());
+
+    stream.write_all(&[7; 1000]).await.unwrap();
+    let mut direct = Sent(ring.taken.lock().unwrap().clone());
+    assert_eq!(direct.0.len(), 1, "the ring took one segment");
+    let refused_from = sent_end(&mut direct);
+
+    let mut out = Sent::default();
+    stack.lock().unwrap().poll(&mut out);
+    let packet = out.0.first().expect("the refused bytes were skipped");
+    let Ok(Parsed::Packet(view)) = parse_packet(packet) else {
+        panic!("invalid packet");
+    };
+    let segment = parse_tcp(view.l4).unwrap();
+    assert_eq!(segment.seq, refused_from);
+    assert_eq!(segment.payload, [7; 1000 - 536]);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_fin_during_a_direct_burst_is_still_acknowledged() {
+    let ring = Arc::new(DirectRing {
+        fin: true,
+        ..DirectRing::default()
+    });
+    let (stack, mut stream) = established_with(&ring);
+    let stack = Arc::new(std::sync::Mutex::new(stack));
+    assert!(ring.stack.set(Arc::downgrade(&stack)).is_ok());
+
+    stream.write_all(&[7; 1000]).await.unwrap();
+    assert_eq!(ring.taken.lock().unwrap().len(), 2);
+
+    let mut out = Sent::default();
+    stack.lock().unwrap().poll(&mut out);
+    let packet = out.0.first().expect("the FIN is never acknowledged");
+    let Ok(Parsed::Packet(view)) = parse_packet(packet) else {
+        panic!("invalid packet");
+    };
+    assert_eq!(parse_tcp(view.l4).unwrap().ack, 1001);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_direct_send_is_recorded_at_the_time_the_caller_sent_it() {
+    let ring = Arc::new(DirectRing::default());
+    let (stack, mut stream) = established_with(&ring);
+    tokio::time::advance(Duration::from_millis(3)).await;
+    let sent_at = stack.now();
+    stream.write_all(&[7; 100]).await.unwrap();
+    tokio::time::advance(Duration::from_millis(5)).await;
+
+    let conn = stack.slots[0].conn.as_ref().unwrap();
+    let state = conn.shared.lock();
+    assert_eq!(state.direct_sent.len(), 1);
+    assert_eq!(state.direct_sent[0].at, sent_at);
 }

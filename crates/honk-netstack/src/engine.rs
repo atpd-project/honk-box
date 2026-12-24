@@ -116,6 +116,11 @@ struct Slot {
     conn: Option<Box<Conn>>,
 }
 
+/// The stack's clock, for a stack started at `start`.
+pub(crate) fn micros_since(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
 /// A TCP endpoint for every connection seen on one IP device. It is driven by its host:
 /// segments go in through `input`, and `poll` sends what is due and says when to come back.
 pub struct TcpStack {
@@ -187,7 +192,7 @@ impl TcpStack {
     }
 
     pub fn now(&self) -> u64 {
-        u64::try_from(self.start.elapsed().as_micros()).unwrap_or(u64::MAX)
+        micros_since(self.start)
     }
 
     pub fn with_socket_owner(mut self, owner: Option<Arc<dyn SocketOwner>>) -> Self {
@@ -259,7 +264,7 @@ impl TcpStack {
         let direct_tx = self
             .direct_tx
             .as_ref()
-            .map(|sink| DirectTx::new(Arc::clone(sink), tcb.local, tcb.remote));
+            .map(|sink| DirectTx::new(Arc::clone(sink), tcb.local, tcb.remote, self.start));
         let shared = Arc::new(Shared::new(
             id,
             Arc::clone(&self.notifier),
