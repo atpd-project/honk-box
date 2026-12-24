@@ -22,7 +22,16 @@ static TUN_ADDRS: parking_lot::RwLock<Vec<IpAddr>> = parking_lot::RwLock::new(Ve
 /// Registers the addresses of a TUN that takes the default route. Its routes must leave out
 /// [`OFF_TUN_RANGES`].
 pub fn keep_off_tun(addrs: impl IntoIterator<Item = IpAddr>) {
-    TUN_ADDRS.write().extend(addrs);
+    register(&mut TUN_ADDRS.write(), addrs);
+}
+
+/// A TUN that starts again registers the same addresses again.
+fn register(tuns: &mut Vec<IpAddr>, addrs: impl IntoIterator<Item = IpAddr>) {
+    for addr in addrs {
+        if !tuns.contains(&addr) {
+            tuns.push(addr);
+        }
+    }
 }
 
 /// The address a socket to `peer` must bind to stay off the TUN; `None` when its route already
@@ -85,6 +94,14 @@ mod tests {
 
     fn unreachable() -> io::Error {
         io::ErrorKind::NetworkUnreachable.into()
+    }
+
+    #[test]
+    fn a_tun_that_starts_again_is_registered_once() {
+        let mut tuns = Vec::new();
+        register(&mut tuns, [TUN, LAN]);
+        register(&mut tuns, [TUN, LAN]);
+        assert_eq!(tuns, [TUN, LAN]);
     }
 
     #[test]
