@@ -1206,3 +1206,106 @@ fn endpoint_validation_error_preserves_tag_reason_and_index() {
         "operator-facing error must contain path, tag, and reason: {rendered}"
     );
 }
+
+#[test]
+fn silent_drop_targets_reject_unknown_fields() {
+    let cases = [
+        (
+            "direct outbound extra field",
+            r#"{"outbounds":[{"type":"direct","tag":"direct","bind_interface":"eth1"}]}"#,
+        ),
+        (
+            "inbound user unknown field",
+            r#"{"inbounds":[{"type":"vmess","tag":"v","listen":"127.0.0.1","listen_port":10086,"users":[{"name":"u1","uuid":"00000000-0000-4000-8000-000000000001","level":1}]}]}"#,
+        ),
+        (
+            "derp service unsupported sing-box field",
+            r#"{"services":[{"type":"derp","tag":"d","listen":"127.0.0.1:3340","mesh_psk":"deadbeef"}]}"#,
+        ),
+        (
+            "certificate provider unknown field",
+            r#"{"certificate_providers":[{"type":"origin_ca","tag":"cf","certificate":["C"],"key":["K"],"bogus":true}]}"#,
+        ),
+    ];
+    for (label, raw) in cases {
+        assert!(
+            honk_config::Config::from_json_str(raw).is_err(),
+            "{label} should fail closed instead of silently dropping unknown fields"
+        );
+    }
+}
+
+#[test]
+fn vmess_inbound_users_accept_only_alter_id_zero() {
+    let load = |alter_id: u32| {
+        honk_config::Config::from_json_str(&format!(
+            r#"{{"inbounds":[{{"type":"vmess","tag":"v","listen":"127.0.0.1","listen_port":10086,"users":[{{"name":"u1","uuid":"00000000-0000-4000-8000-000000000001","alterId":{alter_id}}}]}}]}}"#
+        ))
+    };
+    load(0).unwrap().validate_detailed().unwrap();
+    // The loader masks field errors, so only the value tells the cases apart.
+    assert!(load(64).is_err());
+}
+
+#[test]
+fn dangling_dns_and_node_detours_fail_on_assemble() {
+    let dns_detour = honk_config::Config::from_json_str(
+        r#"{
+            "dns": {
+                "servers": [{"type":"https","tag":"doh","server":"1.1.1.1","detour":"no-such-outbound"}]
+            },
+            "outbounds": [{"type":"direct","tag":"direct"}],
+            "route": {"final":"direct"}
+        }"#,
+    )
+    .expect("deserialize config");
+    let err = dns_detour
+        .assemble(honk_config::resolve_group_filters)
+        .unwrap_err();
+    assert_eq!(err.diagnostic.code, "invalid-dns-detour-target");
+
+    let node_detour = honk_config::Config::from_json_str(
+        r#"{
+            "outbounds": [
+                {"type":"socks","tag":"s1","server":"127.0.0.1","server_port":1080,"detour":"ghost"},
+                {"type":"direct","tag":"direct"}
+            ],
+            "route": {"final":"direct"}
+        }"#,
+    )
+    .expect("deserialize config");
+    let err = node_detour
+        .assemble(honk_config::resolve_group_filters)
+        .unwrap_err();
+    assert_eq!(err.diagnostic.code, "invalid-detour-reference");
+}
+
+#[test]
+fn wireguard_invalid_peer_key_is_redacted_in_error() {
+    let secret_like = "BAD_KEY_SECRET_1234567890_DO_NOT_LEAK";
+    let raw = format!(
+        r#"{{
+            "endpoints": [{{
+                "tag": "wg0",
+                "type": "wireguard",
+                "listen": "127.0.0.1:51820",
+                "address": ["10.0.0.1/24"],
+                "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                "peers": [{{"public_key": "{secret_like}", "allowed_ips": ["10.0.0.2/32"]}}]
+            }}]
+        }}"#
+    );
+    let err = honk_config::Config::from_json_str(&raw)
+        .expect("deserialize config")
+        .validate_detailed()
+        .unwrap_err();
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("invalid peer public_key"),
+        "the error must be about the key: {rendered}"
+    );
+    assert!(
+        !rendered.contains(secret_like),
+        "invalid WireGuard key must not appear in validation error: {rendered}"
+    );
+}
