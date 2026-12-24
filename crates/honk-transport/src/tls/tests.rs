@@ -507,6 +507,27 @@ async fn discover_ech_config_caches_positive_and_negative() {
     crate::bootstrap::set_global(None);
 }
 
+#[test]
+fn ech_rejection_updates_or_invalidates_discovery_cache() {
+    static ECH_CONFIG_LIST: &[u8] = include_bytes!("../../tests/fixtures/echconfiglist");
+    let domain = "ech-reject-self-heal.test";
+
+    // Valid retry configs replace stale cache entry.
+    super::ech::handle_ech_rejection(domain, Some(ECH_CONFIG_LIST));
+    {
+        let cache = super::ech::ECH_DISCOVERY_CACHE.lock();
+        let entry = cache.get(domain).expect("retry config must be cached");
+        assert_eq!(entry.config.as_deref(), Some(ECH_CONFIG_LIST));
+    }
+
+    // Missing or invalid retry configs evict the stale entry.
+    super::ech::handle_ech_rejection(domain, None);
+    assert!(
+        !super::ech::ECH_DISCOVERY_CACHE.lock().contains_key(domain),
+        "ECH rejection without retry configs must invalidate cache entry"
+    );
+}
+
 /// End-to-end: `ech_enabled` with no static config discovers the
 /// ECHConfigList via DNS and completes a real ECH handshake.
 #[tokio::test]

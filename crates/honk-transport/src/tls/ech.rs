@@ -55,6 +55,48 @@ pub(super) static ECH_DISCOVERY_CACHE: LazyLock<
     parking_lot::Mutex<std::collections::HashMap<String, EchCacheEntry>>,
 > = LazyLock::new(Default::default);
 
+static ECH_INFLIGHT: LazyLock<
+    parking_lot::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Notify>>>,
+> = LazyLock::new(Default::default);
+
+struct EchInflightGuard {
+    key: String,
+    notify: std::sync::Arc<tokio::sync::Notify>,
+}
+
+impl Drop for EchInflightGuard {
+    fn drop(&mut self) {
+        ECH_INFLIGHT.lock().remove(&self.key);
+        self.notify.notify_waiters();
+    }
+}
+
+/// Update or invalidate the ECH discovery cache after a server `ECH_REJECTED`
+/// response (#78 Comment 1 #3): if the server supplied valid retry configs,
+/// cache them (5 min TTL) so subsequent connections immediately self-heal;
+/// otherwise evict the stale entry so the next handshake re-discovers via DNS.
+pub(super) fn handle_ech_rejection(domain: &str, retry_configs: Option<&[u8]>) {
+    let Some(key) = ech_discovery_name(domain).map(|name| name.to_ascii_lowercase()) else {
+        return;
+    };
+    let now = std::time::Instant::now();
+    if let Some(bytes) = retry_configs
+        && validate_ech_config_list(bytes).is_ok()
+    {
+        insert_ech_cache_entry(
+            &mut ECH_DISCOVERY_CACHE.lock(),
+            key,
+            EchCacheEntry {
+                config: Some(bytes.to_vec()),
+                expires: now + std::time::Duration::from_secs(300),
+            },
+            now,
+        );
+        return;
+    }
+    ECH_DISCOVERY_CACHE.lock().remove(&key);
+}
+
 pub(super) fn insert_ech_cache_entry(
     cache: &mut std::collections::HashMap<String, EchCacheEntry>,
     key: String,
@@ -78,46 +120,70 @@ pub(super) fn insert_ech_cache_entry(
 }
 
 /// Discover a domain's ECHConfigList via DNS HTTPS records (RFC 9460),
-/// cached per domain (positive: record TTL clamped to 60s..1d; negative:
-/// 5 min). Best-effort and fail-open: any failure yields `None`, unlike
-/// explicit `ech_config` which is fail-closed.
+/// cached per domain (positive: record TTL clamped to 1s..1d; negative:
+/// 5 min) with per-domain singleflight coalescing (#78 Comment 1 #3).
+/// Best-effort and fail-open: any failure yields `None`, unlike explicit
+/// `ech_config` which is fail-closed.
 pub async fn discover_ech_config(domain: &str) -> Option<Vec<u8>> {
     let key = ech_discovery_name(domain)?.to_ascii_lowercase();
-    if let Some(hit) = ECH_DISCOVERY_CACHE.lock().get(&key)
-        && hit.expires > std::time::Instant::now()
-    {
-        return hit.config.clone();
-    }
-    let (config, ttl) = match tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        crate::bootstrap::query_ech_config(&key),
-    )
-    .await
-    {
-        Ok(Ok(Some((ech, ttl)))) => match validate_ech_config_list(&ech) {
-            Ok(()) => (Some(ech), ttl.clamp(60, 86400)),
-            Err(_) => {
-                tracing::debug!(
-                    domain = %key,
-                    "ignoring malformed ECHConfigList from DNS HTTPS RR"
-                );
-                (None, 300)
+    loop {
+        if let Some(hit) = ECH_DISCOVERY_CACHE.lock().get(&key)
+            && hit.expires > std::time::Instant::now()
+        {
+            return hit.config.clone();
+        }
+        let existing = {
+            let mut inflight = ECH_INFLIGHT.lock();
+            if let Some(notify) = inflight.get(&key) {
+                Ok(std::sync::Arc::clone(notify))
+            } else {
+                let notify = std::sync::Arc::new(tokio::sync::Notify::new());
+                inflight.insert(key.clone(), std::sync::Arc::clone(&notify));
+                Err(notify)
             }
-        },
-        _ => (None, 300),
-    };
-    if config.is_some() {
-        tracing::debug!(domain = %key, "discovered ECH config via DNS HTTPS RR");
+        };
+        match existing {
+            Ok(notify) => {
+                notify.notified().await;
+            }
+            Err(notify) => {
+                let _guard = EchInflightGuard {
+                    key: key.clone(),
+                    notify,
+                };
+                let (config, ttl) = match tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    crate::bootstrap::query_ech_config(&key),
+                )
+                .await
+                {
+                    Ok(Ok(Some((ech, ttl)))) => match validate_ech_config_list(&ech) {
+                        Ok(()) => (Some(ech), ttl.clamp(1, 86400)),
+                        Err(_) => {
+                            tracing::debug!(
+                                domain = %key,
+                                "ignoring malformed ECHConfigList from DNS HTTPS RR"
+                            );
+                            (None, 300)
+                        }
+                    },
+                    _ => (None, 300),
+                };
+                if config.is_some() {
+                    tracing::debug!(domain = %key, "discovered ECH config via DNS HTTPS RR");
+                }
+                let now = std::time::Instant::now();
+                insert_ech_cache_entry(
+                    &mut ECH_DISCOVERY_CACHE.lock(),
+                    key,
+                    EchCacheEntry {
+                        config: config.clone(),
+                        expires: now + std::time::Duration::from_secs(ttl as u64),
+                    },
+                    now,
+                );
+                return config;
+            }
+        }
     }
-    let now = std::time::Instant::now();
-    insert_ech_cache_entry(
-        &mut ECH_DISCOVERY_CACHE.lock(),
-        key,
-        EchCacheEntry {
-            config: config.clone(),
-            expires: now + std::time::Duration::from_secs(ttl as u64),
-        },
-        now,
-    );
-    config
 }
