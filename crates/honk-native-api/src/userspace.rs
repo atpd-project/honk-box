@@ -25,6 +25,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_http::cors::CorsLayer;
 
+use honk_core::connection_tracker::CloseOutcome;
 use honk_core::userspace::UserspaceRouter;
 
 struct NativeApiState {
@@ -400,8 +401,14 @@ async fn delete_connection(
     State(s): State<Arc<NativeApiState>>,
     Path(id): Path<String>,
 ) -> Response {
-    s.userspace.connection_tracker().remove(&id);
-    StatusCode::NO_CONTENT.into_response()
+    match s.userspace.connection_tracker().close_id(&id).await {
+        CloseOutcome::Closed | CloseOutcome::Gone => StatusCode::NO_CONTENT.into_response(),
+        CloseOutcome::NotClosable => refuse(StatusCode::CONFLICT, "connection is not closable"),
+        CloseOutcome::Failed => refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "connection close was not confirmed",
+        ),
+    }
 }
 
 async fn get_rule_sets(State(s): State<Arc<NativeApiState>>) -> impl IntoResponse {
@@ -675,6 +682,47 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    /// The entry must not just leave the list while the connection stays open.
+    #[tokio::test]
+    async fn deleting_a_connection_closes_it() {
+        use honk_adapter::{InboundMeta, InboundRouter, TargetAddr};
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = TargetAddr::Ip(listener.local_addr().unwrap());
+        let cfg = Config::from_json_str(
+            r#"{
+                "outbounds": [{ "tag": "direct", "type": "direct" }],
+                "route": { "final": "direct" },
+                "experimental": {
+                    "native_api": { "enabled": true, "listen": "127.0.0.1:18080" }
+                }
+            }"#,
+        )
+        .expect("parse config");
+        let userspace = Arc::new(UserspaceRouter::from_config(&cfg, None, None).expect("router"));
+        let comp = UserspaceNativeApiComponent::from_config(&cfg, Arc::clone(&userspace))
+            .expect("component");
+        let tracker = userspace.connection_tracker();
+        tracker.enable();
+        let meta = InboundMeta {
+            inbound_name: "tun".into(),
+            inbound_type: "tun",
+            protocol: "tun",
+            auth_user: None,
+            src_addr: "127.0.0.1:50000".parse().unwrap(),
+        };
+        let mut stream = userspace.open_tcp(&meta, &target).await.unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        let relay = tokio::spawn(async move { stream.read_u8().await });
+        let id = tracker.snapshot().remove(0).id;
+
+        let response = delete_connection(State(Arc::clone(&comp.state)), Path(id)).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert!(relay.await.unwrap().is_err());
+        assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
     }
 
     const NATIVE: &str = "native-only-secret";

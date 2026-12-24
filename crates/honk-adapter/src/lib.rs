@@ -26,7 +26,7 @@ pub use redact::{
 };
 pub use transport::{
     AsyncReadWrite, GuardedPlainTcp, InboundMeta, InboundRouter, PacketRejection, PacketTransport,
-    QuicSendToken, TargetAddr,
+    QuicSendToken, StreamClose, TargetAddr,
 };
 
 use std::collections::HashMap;

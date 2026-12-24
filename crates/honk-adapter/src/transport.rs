@@ -4,8 +4,9 @@
 use std::fmt::{self, Debug};
 use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -35,6 +36,72 @@ where
     }
 }
 
+/// Ends a stream from outside the task that relays it.
+#[derive(Default)]
+pub struct StreamClose {
+    closed: AtomicBool,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl StreamClose {
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        let waker = self
+            .waker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    pub fn check(&self) -> io::Result<()> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "connection closed on request",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Ready once closed; only the latest caller is woken.
+    pub fn poll_closed(&self, cx: &mut Context<'_>) -> Poll<io::Error> {
+        {
+            let mut waker = self.waker.lock().unwrap_or_else(PoisonError::into_inner);
+            if !waker
+                .as_ref()
+                .is_some_and(|waker| waker.will_wake(cx.waker()))
+            {
+                *waker = Some(cx.waker().clone());
+            }
+        }
+        // Checked after registering, so a close in between is not lost.
+        self.check().map_or_else(Poll::Ready, |()| Poll::Pending)
+    }
+
+    pub async fn closed(&self) -> io::Error {
+        std::future::poll_fn(|cx| self.poll_closed(cx)).await
+    }
+
+    /// Runs one read of a stream this can end, including while it waits for data.
+    pub fn poll_read(
+        &self,
+        cx: &mut Context<'_>,
+        read: impl FnOnce(&mut Context<'_>) -> Poll<io::Result<()>>,
+    ) -> Poll<io::Result<()>> {
+        self.check()?;
+        let poll = read(cx);
+        if poll.is_pending()
+            && let Poll::Ready(error) = self.poll_closed(cx)
+        {
+            return Poll::Ready(Err(error));
+        }
+        poll
+    }
+}
+
 /// Plain `TcpStream` paired with an opaque owner guard (e.g., connection-tracker
 /// lifetime handle) and byte counters so Linux `splice(2)` zero-copy remains
 /// active even when connection tracking is enabled.
@@ -43,6 +110,8 @@ pub struct GuardedPlainTcp {
     pub guard: crate::SpliceGuard,
     pub upload: Arc<AtomicU64>,
     pub download: Arc<AtomicU64>,
+    /// Whoever takes `stream` out must also stop when this closes.
+    pub close: Arc<StreamClose>,
 }
 
 impl Debug for GuardedPlainTcp {
@@ -53,16 +122,19 @@ impl Debug for GuardedPlainTcp {
 
 impl AsyncRead for GuardedPlainTcp {
     fn poll_read(
-        mut self: std::pin::Pin<&mut Self>,
+        self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<io::Result<()>> {
+        let this = self.get_mut();
         let before = buf.filled().len();
-        let poll = std::pin::Pin::new(&mut self.stream).poll_read(cx, buf);
+        let poll = this.close.poll_read(cx, |cx| {
+            std::pin::Pin::new(&mut this.stream).poll_read(cx, buf)
+        });
         if matches!(poll, std::task::Poll::Ready(Ok(()))) {
             let delta = buf.filled().len().saturating_sub(before);
             if delta > 0 {
-                self.download.fetch_add(delta as u64, Ordering::Relaxed);
+                this.download.fetch_add(delta as u64, Ordering::Relaxed);
             }
         }
         poll
@@ -75,6 +147,7 @@ impl AsyncWrite for GuardedPlainTcp {
         cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<io::Result<usize>> {
+        self.close.check()?;
         let poll = std::pin::Pin::new(&mut self.stream).poll_write(cx, buf);
         if let std::task::Poll::Ready(Ok(n)) = poll
             && n > 0

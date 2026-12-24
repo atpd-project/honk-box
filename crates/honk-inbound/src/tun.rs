@@ -252,6 +252,7 @@ impl Drop for RouterFlowSink {
 async fn relay_tun_direct_io(
     stream: &mut BoxStream,
     tcp: &mut tokio::net::TcpStream,
+    close: Option<&honk_adapter::StreamClose>,
     label: &str,
 ) -> (u64, u64) {
     use std::pin::Pin;
@@ -266,6 +267,9 @@ async fn relay_tun_direct_io(
     let mut down_done = false;
 
     let res = tokio::task::coop::unconstrained(std::future::poll_fn(|cx| {
+        if let Some(Err(err)) = close.map(honk_adapter::StreamClose::check) {
+            return Poll::Ready(Err(err));
+        }
         let mut moved = 0usize;
         if !up_done {
             loop {
@@ -319,6 +323,8 @@ async fn relay_tun_direct_io(
         }
         if up_done && down_done {
             Poll::Ready(Ok(()))
+        } else if let Some(close) = close {
+            close.poll_closed(cx).map(Err)
         } else {
             Poll::Pending
         }
@@ -347,7 +353,13 @@ async fn relay_tun_tcp(
                 .downcast::<honk_adapter::GuardedPlainTcp>()
                 .ok();
             if let Some(mut guarded) = guarded {
-                let (up, down) = relay_tun_direct_io(&mut stream, &mut guarded.stream, label).await;
+                let (up, down) = relay_tun_direct_io(
+                    &mut stream,
+                    &mut guarded.stream,
+                    Some(&guarded.close),
+                    label,
+                )
+                .await;
                 if up > 0 {
                     guarded.upload.fetch_add(up, Ordering::Relaxed);
                 }
@@ -359,7 +371,7 @@ async fn relay_tun_tcp(
         }
         match honk_outbound::proxy::try_unwrap_plain_tcp(upstream) {
             Ok((mut tcp, _guard)) => {
-                let _ = relay_tun_direct_io(&mut stream, &mut tcp, label).await;
+                let _ = relay_tun_direct_io(&mut stream, &mut tcp, None, label).await;
                 return;
             }
             Err(upstream) => {
@@ -390,7 +402,11 @@ async fn relay_tun_tcp(
                     .as_direct_io()
                     .and_then(|io| io.attach_owned(&mut owned))
                 {
-                    let res = std::future::poll_fn(|cx| attached.poll_done(cx)).await;
+                    let res = std::future::poll_fn(|cx| match guarded.close.poll_closed(cx) {
+                        std::task::Poll::Ready(err) => std::task::Poll::Ready(Err(err)),
+                        std::task::Poll::Pending => attached.poll_done(cx),
+                    })
+                    .await;
                     let (up, down) = attached.moved();
                     if up > 0 {
                         guarded.upload.fetch_add(up, Ordering::Relaxed);
@@ -404,7 +420,11 @@ async fn relay_tun_tcp(
                     return;
                 }
                 if let Some(owned) = owned {
-                    relay_bidirectional(stream, owned, label).await;
+                    tokio::select! {
+                        biased;
+                        _ = guarded.close.closed() => {}
+                        () = relay_bidirectional(stream, owned, label) => {}
+                    }
                 }
             }
             return;
