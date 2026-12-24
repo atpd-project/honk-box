@@ -320,11 +320,12 @@ impl ConnectionTracker {
     fn fold_and_clear_entries(&self) {
         let mut up = 0u64;
         let mut down = 0u64;
-        for entry in &self.entries {
-            up = up.saturating_add(entry.value().entry.upload.load(Ordering::Relaxed));
-            down = down.saturating_add(entry.value().entry.download.load(Ordering::Relaxed));
-        }
-        self.entries.clear();
+        // Counted while its shard is locked, so a concurrent insert or remove is counted once.
+        self.entries.retain(|_, tracked| {
+            up = up.saturating_add(tracked.entry.upload.load(Ordering::Relaxed));
+            down = down.saturating_add(tracked.entry.download.load(Ordering::Relaxed));
+            false
+        });
         if up > 0 {
             self.closed_upload.fetch_add(up, Ordering::Relaxed);
         }
@@ -381,40 +382,35 @@ impl ConnectionTracker {
     }
 
     /// Register a new connection and return its unique ID (UUID v4).
-    pub fn register(&self, mut entry: ConnectionEntry) -> String {
-        if entry.id.is_empty() {
-            entry.id = uuid::Uuid::new_v4().to_string();
-        }
-        let id = entry.id.clone();
-        self.entries.insert(
-            id.clone(),
-            TrackedConnection {
-                entry,
-                owner: None,
-                uid: None,
-            },
-        );
-        id
+    pub fn register(&self, entry: ConnectionEntry) -> String {
+        self.insert(entry, None)
     }
 
-    pub(crate) fn register_owned(
-        &self,
-        mut entry: ConnectionEntry,
-        owner: ConnectionOwner,
-    ) -> String {
+    /// Keeps an entry already using this id by giving the new one another.
+    fn insert(&self, mut entry: ConnectionEntry, owner: Option<Arc<ConnectionOwner>>) -> String {
         if entry.id.is_empty() {
             entry.id = uuid::Uuid::new_v4().to_string();
         }
-        let id = entry.id.clone();
-        self.entries.insert(
-            id.clone(),
-            TrackedConnection {
-                entry,
-                owner: Some(Arc::new(owner)),
-                uid: None,
-            },
-        );
-        id
+        loop {
+            match self.entries.entry(entry.id.clone()) {
+                dashmap::mapref::entry::Entry::Occupied(_) => {
+                    entry.id = uuid::Uuid::new_v4().to_string();
+                }
+                dashmap::mapref::entry::Entry::Vacant(slot) => {
+                    let id = entry.id.clone();
+                    slot.insert(TrackedConnection {
+                        entry,
+                        owner,
+                        uid: None,
+                    });
+                    return id;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn register_owned(&self, entry: ConnectionEntry, owner: ConnectionOwner) -> String {
+        self.insert(entry, Some(Arc::new(owner)))
     }
 
     pub(crate) fn snapshot_close(
@@ -984,6 +980,26 @@ impl Default for ConnectionTracker {
 #[cfg(test)]
 mod tests {
     use super::ConnectionTracker;
+
+    #[test]
+    fn a_reused_id_does_not_replace_the_other_connection() {
+        use super::ConnectionEntry;
+        let tracker = ConnectionTracker::new();
+        tracker.enable();
+        let entry = || ConnectionEntry {
+            id: "same".into(),
+            ..Default::default()
+        };
+        let first = tracker.register(entry());
+        let second = tracker.register(entry());
+        assert_eq!(first, "same");
+        assert_ne!(first, second);
+        tracker.update_bytes(&first, 3, 0);
+        tracker.update_bytes(&second, 4, 0);
+        tracker.disable_api();
+        assert_eq!(tracker.closed_totals(), (7, 0));
+        assert!(tracker.snapshot().is_empty());
+    }
 
     #[test]
     fn interrupt_consumer_survives_api_shutdown() {

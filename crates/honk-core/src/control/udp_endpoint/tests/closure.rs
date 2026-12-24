@@ -291,6 +291,7 @@ async fn udp_close_without_exact_pool_owner_completes_all_claims() {
                 tracker.close_id("missing-owner").await,
                 CloseOutcome::Failed
             );
+            tracker.remove("missing-owner");
             let replacement = CloseSignal::new();
             tracker.register_owned(
                 tracked_entry("missing-owner", source, destination),
