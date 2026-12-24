@@ -186,13 +186,16 @@ pub(crate) async fn relay_bidirectional_with_reply_prefix<A, B>(
                     return;
                 }
                 let _guard = guarded.guard;
-                relay_plain_tcp_tracked(
-                    tcp_a,
-                    guarded.stream,
-                    Some((guarded.upload, guarded.download)),
-                    label,
-                )
-                .await;
+                tokio::select! {
+                    biased;
+                    _ = guarded.close.closed() => {}
+                    () = relay_plain_tcp_tracked(
+                        tcp_a,
+                        guarded.stream,
+                        Some((guarded.upload, guarded.download)),
+                        label,
+                    ) => {}
+                }
                 return;
             }
             match honk_outbound::proxy::try_unwrap_plain_tcp(boxed_b) {
@@ -589,6 +592,39 @@ where
 mod adaptive_relay_tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// The relay takes the socket out of its wrapper, so it must watch the close itself.
+    #[tokio::test]
+    async fn closing_a_guarded_socket_ends_a_plain_tcp_relay() {
+        use tokio::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let (accepted, _) = listener.accept().await.unwrap();
+        let upstream = TcpStream::connect(address).await.unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        let close = Arc::new(honk_adapter::StreamClose::default());
+        let guarded: Box<dyn AsyncReadWrite> = Box::new(honk_adapter::GuardedPlainTcp {
+            stream: upstream,
+            guard: Box::new(()),
+            upload: Default::default(),
+            download: Default::default(),
+            close: Arc::clone(&close),
+        });
+        let relay =
+            tokio::spawn(async move { relay_bidirectional(accepted, guarded, "test").await });
+        client.write_all(b"ping").await.unwrap();
+        let mut ping = [0; 4];
+        server.read_exact(&mut ping).await.unwrap();
+
+        close.close();
+        tokio::time::timeout(std::time::Duration::from_secs(5), relay)
+            .await
+            .expect("the relay ends")
+            .unwrap();
+        assert_eq!(client.read(&mut ping).await.unwrap(), 0);
+        assert_eq!(server.read(&mut ping).await.unwrap(), 0);
+    }
 
     #[tokio::test]
     async fn adaptive_relay_coalesces_reply_prefix_with_first_upstream_chunk() {

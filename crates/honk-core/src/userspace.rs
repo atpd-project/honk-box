@@ -319,6 +319,7 @@ impl UserspaceRouter {
             stats: Arc::new(StatsManager::new()),
         };
         router.warn_unusable_references(&router.state());
+        router.interrupt_flows_on_change(&router.groups());
         Ok(router)
     }
 
@@ -366,6 +367,24 @@ impl UserspaceRouter {
         Arc::clone(&self.state.read())
     }
 
+    /// Lets a selection change end the flows a group with `interrupt_connections` carries.
+    fn interrupt_flows_on_change(&self, groups: &GroupManager) {
+        if groups.has_interrupt_connections() {
+            self.tracker.enable_for_interrupts();
+        }
+        let tracker = Arc::clone(&self.tracker);
+        groups.set_interrupt_callback(Some(Arc::new(move |name, network| {
+            let network = match network {
+                SelectionNetwork::Tcp => "tcp",
+                SelectionNetwork::Udp => "udp",
+            };
+            for selected in tracker.snapshot_group(name, Some(network)) {
+                // Each stream's relay finishes its own close.
+                drop(tracker.start_close(selected));
+            }
+        })));
+    }
+
     /// Atomically reload routing rules, groups, nodes, runtimes, and DNS resolver.
     ///
     /// Fail-closed: if building the new state fails, the active configuration remains
@@ -394,6 +413,7 @@ impl UserspaceRouter {
                     .set_selector_choice(group, &choice, SelectorNetworks::Udp);
             }
         }
+        self.interrupt_flows_on_change(&new_state.groups);
         *self.state.write() = Arc::new(new_state);
         Ok(())
     }
@@ -533,7 +553,7 @@ impl UserspaceRouter {
         protocol: &'static str,
         process_name: Option<&str>,
         meta: Option<&InboundMeta>,
-    ) -> (RouteDecision, String) {
+    ) -> (RouteDecision, String, Vec<String>) {
         let mode_snapshot = self.mode.read().clone();
         let (inbound, inbound_type, auth_user) = match meta {
             Some(m) => (
@@ -588,12 +608,12 @@ impl UserspaceRouter {
             Some(IpAddr::V6(_)) => IpVersion::V6,
             _ => IpVersion::V4,
         };
-        (
-            self.resolve_outbound_name(&state, &target, dst_port, probe_domain, ipver),
-            rule_desc,
-        )
+        let (decision, groups) =
+            self.resolve_outbound_name(&state, &target, dst_port, probe_domain, ipver);
+        (decision, rule_desc, groups)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn track_tcp(
         &self,
         stream: Box<dyn AsyncReadWrite>,
@@ -602,6 +622,7 @@ impl UserspaceRouter {
         proxy: String,
         rule: String,
         process: Option<String>,
+        groups: Vec<String>,
     ) -> Box<dyn AsyncReadWrite> {
         let (destination, domain) = match effective_target {
             TargetAddr::Ip(addr) => (addr.to_string(), None),
@@ -615,6 +636,7 @@ impl UserspaceRouter {
             proxy,
             rule,
             process,
+            groups,
         )
     }
 
@@ -625,22 +647,25 @@ impl UserspaceRouter {
         dst_port: u16,
         domain: ProbeDomain,
         ipver: IpVersion,
-    ) -> RouteDecision {
+    ) -> (RouteDecision, Vec<String>) {
         let trimmed = name.trim();
         if trimmed.is_empty()
             || trimmed.eq_ignore_ascii_case("direct")
             || trimmed.eq_ignore_ascii_case("must_direct")
         {
-            return RouteDecision::Direct;
+            return (RouteDecision::Direct, Vec::new());
         }
         if trimmed.eq_ignore_ascii_case("block") {
-            return RouteDecision::Block;
+            return (RouteDecision::Block, Vec::new());
         }
         if let Some(node) = state.nodes.get(trimmed) {
-            return RouteDecision::Node(Box::new(OwnedTarget::node(node.clone())));
+            return (
+                RouteDecision::Node(Box::new(OwnedTarget::node(node.clone()))),
+                Vec::new(),
+            );
         }
         if let Some(ep) = self.endpoints.get(trimmed) {
-            return RouteDecision::Endpoint(ep);
+            return (RouteDecision::Endpoint(ep), Vec::new());
         }
         let groups = &state.groups;
         let entry = groups.get_group_policy(trimmed).and_then(|_| {
@@ -649,7 +674,13 @@ impl UserspaceRouter {
             let (plan, _) = groups.dial_plan_for_target(trimmed, &context, None);
             plan.entries.into_iter().next()
         });
-        match entry {
+        let selected_groups = entry
+            .iter()
+            .flat_map(|entry| &entry.selection_chain)
+            .filter(|name| groups.get_group_policy(name).is_some())
+            .cloned()
+            .collect();
+        let decision = match entry {
             // Direct traffic dials here, not through the registry.
             Some(entry) if entry.node.id == DIRECT_NODE_ID && entry.route.is_none() => {
                 RouteDecision::Direct
@@ -671,7 +702,8 @@ impl UserspaceRouter {
                 );
                 RouteDecision::Block
             }
-        }
+        };
+        (decision, selected_groups)
     }
 }
 
@@ -689,7 +721,7 @@ impl InboundRouter for UserspaceRouter {
             TargetAddr::Domain(d, _) => (Some(d.as_str()), None),
             TargetAddr::Ip(sock) => (None, Some(sock.ip())),
         };
-        let (decision, rule_desc) = self.decide_with_meta(
+        let (decision, rule_desc, groups) = self.decide_with_meta(
             domain,
             dst_ip,
             effective_target.port(),
@@ -762,6 +794,7 @@ impl InboundRouter for UserspaceRouter {
                     "direct".to_owned(),
                     rule_desc,
                     pname,
+                    groups,
                 ));
             }
             RouteDecision::Block => {
@@ -792,6 +825,7 @@ impl InboundRouter for UserspaceRouter {
                     ep.tag().to_owned(),
                     rule_desc,
                     pname,
+                    groups,
                 ));
             }
             RouteDecision::Node(n) => *n,
@@ -844,6 +878,7 @@ impl InboundRouter for UserspaceRouter {
             target.node.name,
             rule_desc,
             pname,
+            groups,
         ))
     }
 
@@ -867,7 +902,7 @@ impl InboundRouter for UserspaceRouter {
         let pname = self.process_name(meta.src_addr, true).await?;
         // A reload may have finished during the awaits above.
         let state = self.state();
-        let (decision, _) = self.decide_with_meta(
+        let (decision, ..) = self.decide_with_meta(
             domain_opt,
             Some(resolved.ip()),
             resolved.port(),
@@ -1332,6 +1367,45 @@ mod tests {
     fn json_router(config: serde_json::Value) -> anyhow::Result<UserspaceRouter> {
         let config = Config::from_json_str(&config.to_string()).unwrap();
         UserspaceRouter::from_config(&config, None, None)
+    }
+
+    #[tokio::test]
+    async fn a_group_switch_ends_the_flows_of_interrupting_groups_only() {
+        use tokio::io::AsyncReadExt;
+        for interrupt in [true, false] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let target = TargetAddr::Ip(listener.local_addr().unwrap());
+            let config = serde_json::json!({
+                "outbounds": [
+                    {
+                        "tag": "inner", "type": "selector", "outbounds": ["direct", "block"],
+                        "interrupt_exist_connections": interrupt
+                    },
+                    { "tag": "outer", "type": "selector", "outbounds": ["inner"] }
+                ],
+                "route": { "final": "outer" }
+            });
+            let router = json_router(config.clone()).unwrap();
+            // The callback must survive a reload.
+            router
+                .reload(&Config::from_json_str(&config.to_string()).unwrap())
+                .unwrap();
+            router.connection_tracker().enable();
+            let meta = InboundMeta {
+                inbound_name: "tun".into(),
+                inbound_type: "tun",
+                protocol: "tun",
+                auth_user: None,
+                src_addr: local_src(),
+            };
+            let mut stream = router.open_tcp(&meta, &target).await.unwrap();
+            router
+                .groups()
+                .set_selector_choice("inner", "block", SelectorNetworks::Both)
+                .unwrap();
+            let read = tokio::time::timeout(Duration::from_millis(100), stream.read_u8()).await;
+            assert_eq!(read.is_ok(), interrupt);
+        }
     }
 
     #[tokio::test]

@@ -120,6 +120,9 @@ impl<'a> Detour<'a> {
 pub struct Decision {
     pub route: Route,
     pub group: Option<String>,
+    /// The groups the pick went through, outermost first, then the member.
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    pub selection_chain: Vec<String>,
     #[cfg_attr(not(feature = "server"), allow(dead_code))]
     pub outbound_tag: String,
     #[cfg_attr(not(feature = "server"), allow(dead_code))]
@@ -309,6 +312,7 @@ impl Outbounds<'_> {
             }
         });
         let group_manager = self.group_manager.read().clone();
+        let mut selection_chain = Vec::new();
         let (node, feedback, group, health_family, revision) = {
             let group = config
                 .groups()
@@ -336,6 +340,7 @@ impl Outbounds<'_> {
                 let health_family = plan.health_family;
                 match plan.entries.into_iter().next() {
                     Some(entry) => {
+                        selection_chain = entry.selection_chain;
                         let mut target = group_manager.own_target(Target {
                             node: entry.node,
                             route: entry.route,
@@ -421,6 +426,7 @@ impl Outbounds<'_> {
         Ok(Decision {
             route,
             group,
+            selection_chain,
             outbound_tag: outbound,
             rule_desc: rule.unwrap_or_else(|| "Fallback".to_owned()),
         })

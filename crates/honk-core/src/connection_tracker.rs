@@ -4,7 +4,7 @@
 //! (accept loop, relay workers, and HTTP API handlers).
 
 use dashmap::DashMap;
-use honk_adapter::normalize_ip;
+use honk_adapter::{StreamClose, normalize_ip};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -100,7 +100,10 @@ impl Drop for CloseCompletion {
 }
 
 pub(crate) enum CloseAction {
+    /// The relay task watches [`ConnectionOwner::signal`] itself.
     Tcp,
+    /// A stream from [`ConnectionTracker::track_stream`].
+    Stream(Arc<StreamClose>),
     #[cfg(unix)]
     Udp {
         pool: std::sync::Weak<crate::control::udp_endpoint::UdpEndpointPool>,
@@ -492,7 +495,12 @@ impl ConnectionTracker {
             .collect()
     }
 
-    #[cfg(any(test, feature = "native_api", feature = "clash_api"))]
+    #[cfg(any(
+        test,
+        feature = "native_api",
+        feature = "clash_api",
+        feature = "userspace"
+    ))]
     pub async fn close_id(&self, id: &str) -> CloseOutcome {
         let selected = self.entries.get(id).map(|tracked| SelectedConnection {
             id: id.to_owned(),
@@ -504,7 +512,12 @@ impl ConnectionTracker {
         }
     }
 
-    #[cfg(any(test, feature = "native_api", feature = "clash_api"))]
+    #[cfg(any(
+        test,
+        feature = "native_api",
+        feature = "clash_api",
+        feature = "userspace"
+    ))]
     pub(crate) async fn close_selected(&self, selected: SelectedConnection) -> CloseOutcome {
         self.start_close(selected).wait().await
     }
@@ -529,6 +542,9 @@ impl ConnectionTracker {
             return CloseRequest::Immediate(CloseOutcome::Gone);
         }
         let owner = selected.owner.expect("claimed transport owner");
+        if let CloseAction::Stream(close) = &owner.action {
+            close.close();
+        }
         #[cfg(unix)]
         if let CloseAction::Udp {
             pool,
@@ -622,6 +638,7 @@ impl ConnectionTracker {
 
     /// Wrap an opened TCP stream so its lifetime and live upload/download byte
     /// counters are automatically tracked in this [`ConnectionTracker`].
+    /// `groups` are the ids [`snapshot_group`](Self::snapshot_group) finds it by.
     #[allow(clippy::too_many_arguments)]
     pub fn track_stream(
         self: &Arc<Self>,
@@ -632,6 +649,7 @@ impl ConnectionTracker {
         proxy: String,
         rule: String,
         process: Option<String>,
+        groups: Vec<String>,
     ) -> Box<dyn honk_outbound::proxy::AsyncReadWrite> {
         if !self.is_enabled() {
             return inner;
@@ -658,7 +676,21 @@ impl ConnectionTracker {
             process,
             process_path: None,
         };
-        let conn_id = self.register(entry);
+        let signal = CloseSignal::new();
+        let close = Arc::new(StreamClose::default());
+        let conn_id = self.register_owned(
+            entry,
+            ConnectionOwner {
+                signal: Arc::clone(&signal),
+                action: CloseAction::Stream(Arc::clone(&close)),
+                groups,
+            },
+        );
+        let guard = TrackDropGuard {
+            tracker: Arc::clone(self),
+            conn_id,
+            signal,
+        };
         if (*inner).as_any().is::<tokio::net::TcpStream>() {
             let tcp = *inner
                 .into_any()
@@ -666,20 +698,18 @@ impl ConnectionTracker {
                 .expect("checked TcpStream");
             return Box::new(honk_adapter::GuardedPlainTcp {
                 stream: tcp,
-                guard: Box::new(TrackDropGuard {
-                    tracker: Arc::clone(self),
-                    conn_id,
-                }),
+                guard: Box::new(guard),
                 upload,
                 download,
+                close,
             });
         }
         Box::new(TrackedStream {
             inner,
-            tracker: Arc::clone(self),
-            conn_id,
             upload,
             download,
+            close,
+            guard,
         })
     }
 }
@@ -687,48 +717,48 @@ impl ConnectionTracker {
 struct TrackDropGuard {
     tracker: Arc<ConnectionTracker>,
     conn_id: String,
+    signal: Arc<CloseSignal>,
 }
 
 impl Drop for TrackDropGuard {
     fn drop(&mut self) {
         self.tracker.remove(&self.conn_id);
+        self.signal.finish(true);
     }
 }
 
 struct TrackedStream {
     inner: Box<dyn honk_outbound::proxy::AsyncReadWrite>,
-    tracker: Arc<ConnectionTracker>,
-    conn_id: String,
     upload: Arc<AtomicU64>,
     download: Arc<AtomicU64>,
+    close: Arc<StreamClose>,
+    /// Declared last: it reports the close once `inner` is gone.
+    guard: TrackDropGuard,
 }
 
 impl std::fmt::Debug for TrackedStream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TrackedStream")
-            .field("conn_id", &self.conn_id)
+            .field("conn_id", &self.guard.conn_id)
             .finish_non_exhaustive()
-    }
-}
-
-impl Drop for TrackedStream {
-    fn drop(&mut self) {
-        self.tracker.remove(&self.conn_id);
     }
 }
 
 impl tokio::io::AsyncRead for TrackedStream {
     fn poll_read(
-        mut self: std::pin::Pin<&mut Self>,
+        self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
         let before = buf.filled().len();
-        let poll = std::pin::Pin::new(self.inner.as_mut()).poll_read(cx, buf);
+        let poll = this.close.poll_read(cx, |cx| {
+            std::pin::Pin::new(this.inner.as_mut()).poll_read(cx, buf)
+        });
         if matches!(poll, std::task::Poll::Ready(Ok(()))) {
             let delta = buf.filled().len().saturating_sub(before);
             if delta > 0 {
-                self.download.fetch_add(delta as u64, Ordering::Relaxed);
+                this.download.fetch_add(delta as u64, Ordering::Relaxed);
             }
         }
         poll
@@ -741,6 +771,7 @@ impl tokio::io::AsyncWrite for TrackedStream {
         cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
+        self.close.check()?;
         let poll = std::pin::Pin::new(self.inner.as_mut()).poll_write(cx, buf);
         if let std::task::Poll::Ready(Ok(n)) = poll
             && n > 0
@@ -874,6 +905,7 @@ mod tests {
             "direct".into(),
             "MATCH".into(),
             None,
+            Vec::new(),
         );
         let stream_b = tracker.track_stream(
             Box::new(b_client),
@@ -883,6 +915,7 @@ mod tests {
             "direct".into(),
             "MATCH".into(),
             None,
+            Vec::new(),
         );
 
         let snap = tracker.snapshot();
@@ -900,6 +933,62 @@ mod tests {
         );
         drop(stream_b);
         assert!(tracker.snapshot().is_empty());
+    }
+
+    /// Track `stream` as one connection of group `picked`.
+    fn track(
+        tracker: &std::sync::Arc<ConnectionTracker>,
+        stream: Box<dyn honk_outbound::proxy::AsyncReadWrite>,
+    ) -> Box<dyn honk_outbound::proxy::AsyncReadWrite> {
+        tracker.track_stream(
+            stream,
+            "127.0.0.1:40001".parse().unwrap(),
+            "192.0.2.1:443".into(),
+            None,
+            "node".into(),
+            "MATCH".into(),
+            None,
+            vec!["picked".into()],
+        )
+    }
+
+    #[tokio::test]
+    async fn closing_a_tracked_stream_ends_its_relay() {
+        use super::CloseOutcome;
+        use tokio::io::AsyncReadExt;
+
+        let tracker = std::sync::Arc::new(ConnectionTracker::new());
+        tracker.enable();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut tcp_peer, _) = listener.accept().await.unwrap();
+        let (duplex, mut duplex_peer) = tokio::io::duplex(64);
+
+        let mut relays = Vec::new();
+        for mut stream in [
+            track(&tracker, Box::new(tcp)),
+            track(&tracker, Box::new(duplex)),
+        ] {
+            relays.push(tokio::spawn(async move { stream.read_u8().await }));
+        }
+        tokio::task::yield_now().await;
+
+        assert!(tracker.snapshot_group("other", Some("tcp")).is_empty());
+        for selected in tracker.snapshot_group("picked", Some("tcp")) {
+            assert_eq!(
+                tracker.start_close(selected).wait().await,
+                CloseOutcome::Closed
+            );
+        }
+        assert!(tracker.snapshot().is_empty());
+        for relay in relays {
+            let error = relay.await.unwrap().unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
+        }
+        assert_eq!(tcp_peer.read(&mut [0]).await.unwrap(), 0);
+        assert_eq!(duplex_peer.read(&mut [0]).await.unwrap(), 0);
     }
 
     #[tokio::test(start_paused = true)]

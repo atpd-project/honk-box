@@ -139,7 +139,7 @@ The value is a JSON boolean, `true` or `false`.
 
 The default is `false`.
 
-Interruption retires transports rather than removing tracking, and shared UDP carriers keep unaffected views. LoadBalance rotation never closes connections. Only networks whose selection actually changed are interrupted, matched by the group path captured from existing traffic rather than inferred from the current leaf list.
+Interruption retires transports rather than removing tracking, and shared UDP carriers keep unaffected views. LoadBalance rotation never closes connections. Only networks whose selection actually changed are interrupted, matched by the group path captured from existing traffic rather than inferred from the current leaf list. In the userspace router (Windows and `tun`) and for server inbounds, this covers TCP connections; UDP sessions there are not tracked and stay open.
 
 ```json
 {

@@ -437,6 +437,11 @@ impl ControlPlane {
         self.router.clone()
     }
 
+    #[cfg(feature = "server")]
+    pub(crate) fn observation(&self) -> Option<Arc<crate::observe::Observation>> {
+        self.native.clone()
+    }
+
     pub fn connection_tracker(&self) -> Arc<ConnectionTracker> {
         self.connection_tracker.clone()
     }

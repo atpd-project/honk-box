@@ -1180,7 +1180,10 @@ pub async fn run_with_apis(
                     inbound::CoreInboundRouter::new(shared_outbounds)
                         .with_dns_service(control_plane.dns_service())
                         .with_endpoints(Arc::clone(&ep_mgr))
-                        .with_connection_tracker(control_plane.connection_tracker()),
+                        .with_connection_tracker(
+                            control_plane.connection_tracker(),
+                            control_plane.observation(),
+                        ),
                 );
                 let mut userspace_inbounds: Vec<_> = cfg_snapshot
                     .inbounds

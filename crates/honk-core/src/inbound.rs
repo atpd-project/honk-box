@@ -23,6 +23,8 @@ pub struct CoreInboundRouter {
     dns_service: Option<honk_dns::DnsService>,
     endpoints: Option<Arc<honk_endpoint::EndpointManager>>,
     tracker: Option<Arc<crate::connection_tracker::ConnectionTracker>>,
+    #[cfg_attr(not(feature = "native_api"), allow(dead_code))]
+    native: Option<Arc<crate::observe::Observation>>,
     connect_timeout: Duration,
 }
 
@@ -33,6 +35,7 @@ impl CoreInboundRouter {
             dns_service: None,
             endpoints: None,
             tracker: None,
+            native: None,
             connect_timeout: Duration::from_secs(10),
         }
     }
@@ -50,9 +53,27 @@ impl CoreInboundRouter {
     pub(crate) fn with_connection_tracker(
         mut self,
         tracker: Arc<crate::connection_tracker::ConnectionTracker>,
+        native: Option<Arc<crate::observe::Observation>>,
     ) -> Self {
         self.tracker = Some(tracker);
+        self.native = native;
         self
+    }
+
+    /// Ids of the groups in `chain`, as a group's interruption looks them up.
+    async fn group_ids(&self, chain: &[String]) -> Vec<String> {
+        if chain.is_empty() || !self.tracker.as_ref().is_some_and(|t| t.is_enabled()) {
+            return Vec::new();
+        }
+        let config = self.outbounds.config.read().await.clone();
+        #[cfg(feature = "native_api")]
+        let catalog = self.native.as_ref().map(|native| native.catalog.snapshot());
+        #[cfg(feature = "native_api")]
+        let native_ids = catalog.as_ref().map(|catalog| &catalog.groups);
+        #[cfg(not(feature = "native_api"))]
+        let native_ids = None;
+        let leaf = chain.last().map(String::as_str).unwrap_or_default();
+        crate::connection_tracker::captured_groups(chain, leaf, &config, native_ids)
     }
 
     fn track_tcp(
@@ -62,6 +83,7 @@ impl CoreInboundRouter {
         effective_target: &TargetAddr,
         proxy: String,
         rule: String,
+        groups: Vec<String>,
     ) -> Box<dyn AsyncReadWrite> {
         let Some(tracker) = &self.tracker else {
             return stream;
@@ -78,6 +100,7 @@ impl CoreInboundRouter {
             proxy,
             rule,
             None,
+            groups,
         )
     }
 }
@@ -146,6 +169,7 @@ impl InboundRouter for CoreInboundRouter {
             )
             .await
             .map_err(io::Error::other)?;
+        let groups = self.group_ids(&decision.selection_chain).await;
 
         if let Some(ep) = self
             .endpoints
@@ -171,6 +195,7 @@ impl InboundRouter for CoreInboundRouter {
                 effective_target,
                 ep.tag().to_owned(),
                 decision.rule_desc,
+                groups,
             ));
         }
 
@@ -232,6 +257,7 @@ impl InboundRouter for CoreInboundRouter {
                     effective_target,
                     "direct".to_owned(),
                     decision.rule_desc,
+                    groups,
                 ))
             }
             Route::Proxy { proxy, .. } => {
@@ -254,6 +280,7 @@ impl InboundRouter for CoreInboundRouter {
                     effective_target,
                     proxy_name,
                     decision.rule_desc,
+                    groups,
                 ))
             }
         }
