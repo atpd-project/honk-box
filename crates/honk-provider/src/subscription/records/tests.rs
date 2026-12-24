@@ -239,7 +239,7 @@ fn record_mtu_discovery_folds_all_boolean_claims() {
                     ([node], []) => Ok(node.quic().unwrap().disable_mtu_discovery),
                     ([], [error]) => {
                         assert_eq!(error.code, "malformed-subscription-entry");
-                        Err(error.message)
+                        Err(error.message.as_ref())
                     }
                     _ => panic!("unexpected nodes or diagnostics for {header},{options}"),
                 };

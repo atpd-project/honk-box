@@ -331,7 +331,7 @@ fn config_validation_error(
     source: &SourceRef,
     setting: SettingPath,
     code: &'static str,
-    message: &'static str,
+    message: impl Into<std::borrow::Cow<'static, str>>,
 ) -> DetailedConfigError {
     DetailedConfigError::new(
         ErrorCategory::Validation,
