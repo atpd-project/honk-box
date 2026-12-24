@@ -184,7 +184,8 @@ impl Default for SnapshotSeg {
 /// and `WintunSendPacket` so the driver can process incoming ACKs and advance `snd_wnd_end`
 /// concurrently on another core.
 ///
-/// Returns `true` when at least one segment was sent and no unsent bytes remain in `state.send`.
+/// Returns `true` when the driver need not run: no unsent bytes remain in `state.send`, and every
+/// batch joined sent bytes that still wait for an ACK, so a retransmission timer covers it.
 pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) -> bool {
     if !direct.ready.load(Ordering::Acquire) || direct.blocked.load(Ordering::Acquire) {
         return false;
@@ -203,6 +204,7 @@ pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) -> bool {
     let ts_ok = direct.ts_ok.load(Ordering::Relaxed);
 
     let mut total_sent = 0usize;
+    let mut covered = true;
     let mut segs: [SnapshotSeg; DIRECT_SNAPSHOT_BATCH] =
         std::array::from_fn(|_| SnapshotSeg::default());
 
@@ -227,6 +229,7 @@ pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) -> bool {
             if state.error.is_some() || !state.established || state.write_closed {
                 return false;
             }
+            covered &= state.transmitted > 0;
             for seg in segs.iter_mut().take(batch_cap) {
                 let base = Seq(state.send_base);
                 let offset = state.transmitted;
@@ -268,7 +271,7 @@ pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) -> bool {
         }
 
         if batch_count == 0 {
-            return total_sent > 0 && drained_after_batch;
+            return covered && total_sent > 0 && drained_after_batch;
         }
 
         let mut sent_in_batch = 0usize;
@@ -394,10 +397,10 @@ pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) -> bool {
 
         total_sent += sent_in_batch;
         if drained_after_batch {
-            return true;
+            return covered;
         }
     }
 
     let state = shared.lock();
-    total_sent > 0 && state.send.len() <= state.transmitted
+    covered && total_sent > 0 && state.send.len() <= state.transmitted
 }
