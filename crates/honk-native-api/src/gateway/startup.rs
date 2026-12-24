@@ -38,18 +38,26 @@ impl NativeRuntime {
         engine_level: EngineLevel,
         log_binding: &LogBinding,
     ) -> anyhow::Result<Self> {
-        let listen = control_plane
-            .config_handle()
-            .read()
-            .await
-            .experimental
-            .native_api
-            .listen
-            .clone();
+        let (listen, mcp) = {
+            let config = control_plane.config_handle();
+            let config = config.read().await;
+            let mcp = config.mcp().filter(|m| m.enabled && !m.listen.is_empty());
+            (config.experimental.native_api.listen.clone(), mcp.cloned())
+        };
         let listener = tokio::net::TcpListener::bind(&listen)
             .await
             .map_err(|_| anyhow::anyhow!("native API listener bind failed"))?;
         let listen = listener.local_addr()?;
+        // Bound before anything is served, so a failure leaves no listener behind.
+        let mcp = match mcp {
+            Some(mcp) => {
+                let listener = tokio::net::TcpListener::bind(&mcp.listen)
+                    .await
+                    .map_err(|_| anyhow::anyhow!("standalone MCP listener bind failed"))?;
+                Some((listener, mcp))
+            }
+            None => None,
+        };
         let state = NativeState::with_observation(
             control_plane,
             Arc::clone(&observation),
@@ -63,16 +71,9 @@ impl NativeRuntime {
         log_binding.bind(Arc::downgrade(logs));
         let state = Arc::new(state);
         let server = NativeServer::start(listener, Arc::clone(&state));
-        let mcp_server = if let Some(mcp_cfg) = state
-            .mcp
-            .as_ref()
-            .filter(|m| m.enabled && !m.listen.is_empty())
-        {
-            let mcp_listener = tokio::net::TcpListener::bind(&mcp_cfg.listen)
-                .await
-                .map_err(|_| anyhow::anyhow!("standalone MCP listener bind failed"))?;
+        let mcp_server = if let Some((mcp_listener, mcp_cfg)) = mcp {
             let mcp_addr = mcp_listener.local_addr()?;
-            let srv = NativeServer::start_mcp(mcp_listener, Arc::clone(&state), mcp_cfg)?;
+            let srv = NativeServer::start_mcp(mcp_listener, Arc::clone(&state), &mcp_cfg)?;
             info!(
                 target: "honk_core",
                 listen = %mcp_addr,
@@ -314,5 +315,57 @@ impl honk_core::native_bridge::NativeApiBridge for GatewayNativeApiBridge {
     async fn shutdown(&self, control_plane: &ControlPlane, failed: bool) {
         let runtime = self.runtime.lock().await.take();
         NativeRuntime::shutdown(runtime, control_plane, failed).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failed_mcp_bind_leaves_no_native_listener() {
+        let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let free = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let native = free.local_addr().unwrap();
+        drop(free);
+
+        let mut cfg = honk_config::Config::default();
+        cfg.ebpf_inbound_mut().nfqueue_enable = false;
+        cfg.experimental.native_api.enabled = true;
+        cfg.experimental.native_api.allow_anonymous_loopback = true;
+        cfg.experimental.native_api.listen = native.to_string();
+        cfg.set_mcp(Some(honk_config::experimental::McpServiceConfig {
+            enabled: true,
+            listen: taken.local_addr().unwrap().to_string(),
+            ..Default::default()
+        }));
+        cfg.ensure_builtin_nodes();
+        let resolver = honk_dns::DnsResolver::new(&cfg.dns).unwrap();
+        let forwarder = resolver.forwarder();
+        let mut control = ControlPlane::new(
+            cfg,
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+            honk_router::Router::new(&[], "direct").unwrap(),
+            Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
+            resolver,
+            forwarder,
+        )
+        .unwrap();
+        let observation = NativeObservation::attach(&mut control).await;
+        let (_layer, binding) = super::super::logs::tracing_layer::<tracing_subscriber::Registry>();
+
+        let result = NativeRuntime::start(
+            &mut control,
+            observation,
+            SystemTime::now(),
+            Instant::now(),
+            EngineLevel::default(),
+            &binding,
+        )
+        .await;
+        assert!(result.is_err());
+        tokio::net::TcpListener::bind(native)
+            .await
+            .expect("the native address is free again");
     }
 }
