@@ -761,8 +761,7 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
                         "per-group interval is not implemented yet; health checks use the global check_interval_secs",
                     ));
                 }
-                if explicit_outbounds
-                    && raw_outbounds.is_empty()
+                if raw_outbounds.is_empty()
                     && group.groups.is_empty()
                     && group.filter.is_none()
                     && group.exclude_filter.is_none()
@@ -771,9 +770,20 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
                     && group.final_outbound.is_none()
                     && group.exit.is_none()
                 {
-                    return Err(A::Error::custom(
-                        "outbound group 'outbounds' must not be empty; add outbound tags, 'providers', or 'filter': '.*'",
-                    ));
+                    if explicit_outbounds {
+                        return Err(A::Error::custom(
+                            "outbound group 'outbounds' must not be empty; add outbound tags, 'providers', or 'filter': '.*'",
+                        ));
+                    }
+                    if group.nodes.is_empty() {
+                        self.diagnostics.push(DetailedDiagnostic::warning(
+                            "group-without-members",
+                            self.source.clone(),
+                            SettingPath::new("outbounds").index(idx),
+                            crate::diagnostic::SafeValue::Redacted,
+                            "outbound group selects no members, so traffic sent to it is dropped; add 'outbounds', 'providers', or 'filter': '.*'",
+                        ));
+                    }
                 }
                 raw_items.push(RawOutboundItem::Group(Box::new(group), raw_outbounds, idx));
             } else {

@@ -1,3 +1,3 @@
-Fixed
+Changed
 
-- Explicit outbound groups with no `outbounds`, filters, providers, or nested groups now resolve to zero members instead of silently expanding to all non-builtin nodes, while internal `implicit_all_nodes` groups keep expanding as before.
+- An outbound group that names no members now has none, instead of taking every node. Its traffic goes to `final`, or is dropped. honk logs a warning when such a group has no `final`.

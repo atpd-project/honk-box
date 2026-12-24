@@ -1,8 +1,8 @@
 # 代理组参考
 
-代理组是顶层 `outbounds` 数组中的一个条目，其 `type` 是组策略（`selector`、`urltest`、`loadbalance`、`fallback` 或 `score`），带 `tag`、经 `filters` 选择成员（嵌套组经 `groups`），以及可选的 `final`。每份配置最多可定义 250 个顶层用户组；更高的路由序号由 ABI 保留。
+代理组是顶层 `outbounds` 数组中的一个条目，其 `type` 是组策略（`selector`、`urltest`、`loadbalance`、`fallback` 或 `score`），带 `tag`、成员（见[过滤解析](#过滤解析)），以及可选的 `final`。每份配置最多可定义 250 个顶层用户组；更高的路由序号由 ABI 保留。
 
-JSON key 以下表为准。其他 key 会被 `honk-box check` 拒绝，而 `honk-box run` 会忽略它们：成员写在未知 key 里的组会改为接收全部节点。
+JSON key 以下表为准。其他 key 会被 `honk-box check` 拒绝，而 `honk-box run` 会忽略它们：成员写在未知 key 里的组没有成员。组既没有成员也没有 `final` 时，honk 记录警告。
 
 ```json
 {
@@ -280,7 +280,7 @@ TCP 建立失败且可重试时，Score 组处理的请求最多再顺序试一�
 2. `providers` 把其余节点限定为所列订阅的节点，`use_all_providers` 则限定为任一订阅的节点。设置 `providers` 后，`use_all_providers` 不起作用。
 3. 在这些节点中，`filter` 保留名称匹配的节点，`exclude_filter` 去掉名称匹配的节点。没有 `providers` 或 `use_all_providers` 时，两者作用于全部节点，包括写在配置中的节点。
 4. 第 2、3 步的结果与 `outbounds` 中的节点合并；同一节点只算一个成员。
-5. 以上 key 都没有、也没有嵌套组的组会接收全部节点。`filter` 没有匹配到节点时，组没有成员，`final` 仍然有效。
+5. 以上 key 都没有、也没有嵌套组的组没有成员；`filter` 没有匹配到节点时也一样。发往这种组的流量走 `final`，没有 `final` 时丢弃。如需全部节点，使用 `"filter": ".*"`。
 
 每次订阅刷新后都会重建成员关系。表达式区分大小写，匹配名称中的任意位置；用 `^` 和 `$` 匹配完整名称，用 `(?i)` 忽略大小写。
 

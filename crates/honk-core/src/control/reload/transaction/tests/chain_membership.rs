@@ -96,7 +96,7 @@ async fn parsed_dae_implicit_group_keeps_all_eligible_nodes_after_chain_binding(
 }
 
 #[tokio::test]
-async fn provider_refresh_keeps_legacy_membership_only_between_chain_free_snapshots() {
+async fn provider_refresh_adds_nodes_only_to_an_implicit_all_nodes_group() {
     use crate::control::tests::support::{canonical_socks5, control_plane};
 
     let mut config = honk_config::Config::from_json_str(
