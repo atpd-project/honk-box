@@ -52,7 +52,7 @@ The top-level `dns` object in the JSON configuration configures DNS: named serve
 | `bind` | omitted (`""`) | Optional standalone DNS listener; an empty value disables only this listener. See [`bind`](#standalone-listener-bind). |
 | `use_host` | omitted (no sources) | Hosts source: `true` or the path `/etc/hosts` reads standard hosts syntax, any other path reads an OxiDNS-compatible rule file, and an array of strings lists several sources in order. See [`use_host`](#hosts-snapshot-use_host). |
 | `client_subnet` | omitted (`""`) | Optional EDNS Client Subnet preset for named servers: IPv4, IPv4 CIDR, `auto` or `auto(IPv4)`. See [`client_subnet`](#edns-client-subnet-client_subnet). |
-| `servers[]` | omitted (one `udp` server tagged `default` at `223.5.5.5:53`) | Named DNS servers; an explicit array replaces the built-in entry (`fakeip` is not implemented). See [Servers](#servers). |
+| `servers[]` | omitted (one `udp` server tagged `default` at `223.5.5.5:53`) | Named DNS servers; an explicit array replaces the built-in entry. See [Servers](#servers). |
 | `rules[]` | omitted (no rules) | Ordered request rules; the first matching rule wins. See [DNS routing](#dns-routing). |
 | `final` | omitted (`default`, or the first entry of an explicit `servers[]`) | Request fallback: a server tag, `reject`, or `as_is`. See [Request actions](#request-actions). |
 | `response` | omitted (no rules; fallback `accept`) | Ordered response rules under `response.rules[]`, with `response.fallback` when none matches. See [Response actions](#response-actions). |
@@ -192,7 +192,6 @@ Whole-config validation checks every effective named request and response rule o
 | `h3` | DNS over HTTP/3 (DoH3); `path` sets the request path | `443`, path `/dns-query` |
 | `quic` | DNS over QUIC (DoQ) | `853` |
 | `tailscale` | In-memory Tailscale MagicDNS (A/AAAA/PTR/search suffix); `server` names the instance; see [Tailscale reference](./tailscale.md#magicdns) | — |
-| `fakeip` | FakeIP pool; requires at least one of `inet4_range` / `inet6_range` (CIDR strings). Selecting this tag in a request rule or `dns.final` answers locally with a persistent FakeIP instead of querying an upstream. Only one `fakeip` entry is supported. | — |
 | `local`, `rcode` | Accepted by the loader but produce no upstream entry (internal model); do not rely on them as named upstreams. | — |
 
 `server` is a hostname or IP literal without brackets or a port; the port goes in `server_port`. An IPv6 literal needs no brackets:
@@ -258,7 +257,7 @@ A group with an [`exit`](./groups.md#exit) carries TCP, DoT, DoH and proxied UDP
 
 Request routing is the ordered `dns.rules[]` array with `dns.final` as fallback; response routing is `dns.response.rules[]` with `dns.response.fallback`. The first matching rule wins.
 
-A request rule carries matcher fields plus either `server` (a server tag) or `action` (`reject`, `as_is`, or `fakeip`). The matcher fields are `domain` (exact), `domain_suffix`, `domain_keyword`, `domain_regex`, `source_ip_cidr`, `clash_mode`, `query_type`, and `rule_set`; each takes one string or an array of strings (`query_type` takes numbers or QTYPE names). Values within one field are OR-ed, and different fields in one rule are AND-ed. `"invert": true` negates the rule's matcher fields as a whole.
+A request rule carries matcher fields plus either `server` (a server tag) or `action` (`reject` or `as_is`). The matcher fields are `domain` (exact), `domain_suffix`, `domain_keyword`, `domain_regex`, `source_ip_cidr`, `clash_mode`, `query_type`, and `rule_set`; each takes one string or an array of strings (`query_type` takes numbers or QTYPE names). Values within one field are OR-ed, and different fields in one rule are AND-ed. `"invert": true` negates the rule's matcher fields as a whole.
 
 Conditions that the flat fields cannot express — `subtag` matchers, per-condition negation, or mixing condition kinds with separate negation — use the explicit `conditions[]` form instead, with `action` as `"reject"`, `"as_is"`, or `{"upstream": "<tag>"}`. Each condition is an object with a `type` (`qname`, `qtype`, `sip`, `subtag`, `clash_mode`, `upstream`, `ip`, `rule_set`), an optional `"not": true`, and its matcher list; conditions are AND-ed and matchers within one condition are OR-ed. Response rules always use this `conditions[]` form, with `action` as `"accept"`, `"reject"`, or `{"upstream": "<tag>"}`.
 
@@ -343,10 +342,9 @@ Node server hosts resolve through the configured `bootstrap_resolver`, then `/et
 
 | Action | Result |
 | --- | --- |
-| `"server": "<tag>"` | Query that named server. Selecting the `fakeip` server's tag answers from the FakeIP pool. |
+| `"server": "<tag>"` | Query that named server. |
 | `"action": "reject"` | Return an empty successful response. |
 | `"action": "as_is"` | Create a new query to the intercepted original DNS destination using honk-originated sockets, not the client's network source IP/port. A transparent query preserves its ingress transport; UDP retries the same destination over TCP when the response has `TC` set. A standalone query has no original destination and fails instead of recursing into the listener. |
-| `"action": "fakeip"` | Answer locally with a persistent FakeIP from the configured pool. |
 | `dns.final`: `"<tag>"`, `"reject"` or `"as_is"` | Action used when no request rule matches; default is the `default` server, or the first explicit `servers[]` entry. |
 
 A source-aware lookup made for an admitted flow carries no intercepted DNS-server destination. If its request policy selects `as_is`, resolution fails closed; it never falls through to the compatibility/default upstream.

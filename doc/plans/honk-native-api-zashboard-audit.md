@@ -1,5 +1,7 @@
 # `honk` Native API × `zashboard` 适配全面审查与流畅度复核计划
 
+> 历史计划，不代表当前行为；当前文档见 [doc/README.md](../README.md)。
+
 > **目标**：系统性定位并消除 `zashboard` 接入 `honk` Native API 时「体感不流畅、切页/切节点迟滞、数据刷新拖沓」的根因，在保持协议契约清晰的前提下，使交互流畅度追平甚至超过 `sing-box` Clash API。
 
 ---

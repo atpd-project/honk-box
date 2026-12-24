@@ -1,5 +1,7 @@
 # `honk` 全平台一体化架构演进计划（Client · Server · Endpoint · Windows）
 
+> 历史计划，不代表当前行为；当前文档见 [doc/README.md](../README.md)。
+
 ## 1. 愿景与核心原则
 
 将 `honk` 演进为类似 `meow-rs` / `sing-box` 的**单仓库、单程序、全平台网络引擎**——同时覆盖 **客户端透明代理**、**海外 VPS 多协议服务端**、**双向组网 Endpoint** 以及 **Windows 桌面端**，最终取代维护多套独立程序（如单独维护 `shoes`）。

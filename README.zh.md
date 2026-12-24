@@ -24,7 +24,7 @@
 - DNS：支持 UDP、TCP、DoT、DoH、DoQ、DoH3 上游，可经节点或组出站，并提供路由和缓存。
 - 配置与控制：标准 `honk` JSON 与 `sing-box` JSON 配置、订阅、重载、Clash 兼容 REST/WebSocket API，以及 `honk-box` 管理 CLI（`run`、`check`、`format`、`merge`、`schema`、`rule-set`、`generate`、`geoip`、`geosite`、`api`、`tools`）。
 
-提供 FakeIP DNS 服务器（`"type": "fakeip"`，支持 `inet4_range`/`inet6_range`、映射持久化与反向查询）；不提供完整 mihomo 兼容性，也没有 macOS 数据面或发布构建。Windows 使用用户态 TUN 数据面，而非 eBPF。
+不提供 FakeIP DNS 服务器，也不提供完整 mihomo 兼容性，也没有 macOS 数据面或发布构建。Windows 使用用户态 TUN 数据面，而非 eBPF。
 
 ## 安装
 

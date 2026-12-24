@@ -52,7 +52,7 @@ JSON 配置顶层的 `dns` 对象配置 DNS：命名服务器（`dns.servers[]`�
 | `bind` | 省略（`""`） | 可选的独立 DNS listener；空值只关掉这个 listener。见 [`bind`](#独立-listenerbind)。 |
 | `use_host` | 省略（无来源） | hosts 来源：`true` 或路径 `/etc/hosts` 按标准 hosts 语法读取，其他路径按 OxiDNS 兼容的规则文件读取；字符串数组按顺序列出多个来源。见 [`use_host`](#hosts-快照use_host)。 |
 | `client_subnet` | 省略（`""`） | 命名服务器使用的可选 EDNS Client Subnet 预设值，可取 IPv4、IPv4 CIDR、`auto` 或 `auto(IPv4)`。见 [`client_subnet`](#edns-client-subnetclient_subnet)。 |
-| `servers[]` | 省略（一个 tag 为 `default` 的 `udp` 服务器，`223.5.5.5:53`） | 命名 DNS 服务器；显式数组会替换内置条目（`fakeip` 暂未实现）。见[服务器](#服务器)。 |
+| `servers[]` | 省略（一个 tag 为 `default` 的 `udp` 服务器，`223.5.5.5:53`） | 命名 DNS 服务器；显式数组会替换内置条目。见[服务器](#服务器)。 |
 | `rules[]` | 省略（无规则） | 有序的 request 规则，第一条匹配的规则生效。见 [DNS 路由](#dns-路由)。 |
 | `final` | 省略（`default`，或显式 `servers[]` 的第一个条目） | request 回退：服务器 tag、`reject` 或 `as_is`。见 [Request 动作](#request-动作)。 |
 | `response` | 省略（无规则；回退为 `accept`） | `response.rules[]` 下的有序 response 规则，以及无规则匹配时使用的 `response.fallback`。见 [Response 动作](#response-动作)。 |
@@ -192,7 +192,6 @@ ECS 会把近似的客户端网络告诉上游权威服务器。只有 CDN 本�
 | `h3` | DNS over HTTP/3（DoH3）；`path` 设置请求路径 | `443`，path 为 `/dns-query` |
 | `quic` | DNS over QUIC（DoQ） | `853` |
 | `tailscale` | 内存 Tailscale MagicDNS（A/AAAA/PTR 与搜索后缀）；`server` 写实例名；参见 [Tailscale 参考](./tailscale.md#magicdns) | — |
-| `fakeip` | FakeIP 池；`inet4_range` / `inet6_range`（CIDR 字符串）至少写一个。在 request 规则或 `dns.final` 中选中该 tag 时，本地以持久 FakeIP 应答，不查上游。只支持一个 `fakeip` 条目。 | — |
 | `local`、`rcode` | 加载器接受，但不产生上游条目（内部模型）；不要把它们当作命名上游依赖。 | — |
 
 `server` 是不带方括号和端口的主机名或 IP 字面量；端口写在 `server_port`。IPv6 字面量不需要方括号：
@@ -258,7 +257,7 @@ DoH 和 DoH3 默认以 `application/dns-message` 发送 `POST` 请求，同时�
 
 Request 路由是有序的 `dns.rules[]` 数组，回退是 `dns.final`；response 路由是 `dns.response.rules[]`，回退是 `dns.response.fallback`。第一条匹配的规则生效。
 
-Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action`（`reject`、`as_is` 或 `fakeip`）二选一。matcher 字段有 `domain`（精确）、`domain_suffix`、`domain_keyword`、`domain_regex`、`source_ip_cidr`、`clash_mode`、`query_type` 和 `rule_set`；每个字段接受单个字符串或字符串数组（`query_type` 接受数字或 QTYPE 名称）。同一字段内的值按 OR 组合，不同字段按 AND 组合。`"invert": true` 对规则的 matcher 字段整体取反。
+Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action`（`reject` 或 `as_is`）二选一。matcher 字段有 `domain`（精确）、`domain_suffix`、`domain_keyword`、`domain_regex`、`source_ip_cidr`、`clash_mode`、`query_type` 和 `rule_set`；每个字段接受单个字符串或字符串数组（`query_type` 接受数字或 QTYPE 名称）。同一字段内的值按 OR 组合，不同字段按 AND 组合。`"invert": true` 对规则的 matcher 字段整体取反。
 
 扁平字段表达不了的条件——`subtag` matcher、逐条件取反、或不同条件种类各自取反——改用显式的 `conditions[]` 形式，此时 `action` 写 `"reject"`、`"as_is"` 或 `{"upstream": "<tag>"}`。每个条件是一个对象，带 `type`（`qname`、`qtype`、`sip`、`subtag`、`clash_mode`、`upstream`、`ip`、`rule_set`）、可选的 `"not": true` 和它的 matcher 列表；条件之间按 AND 组合，同一条件内的 matcher 按 OR 组合。Response 规则一律用这种 `conditions[]` 形式，`action` 写 `"accept"`、`"reject"` 或 `{"upstream": "<tag>"}`。
 
@@ -343,10 +342,9 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 
 | 动作 | 结果 |
 | --- | --- |
-| `"server": "<tag>"` | 查询该命名服务器。选中 `fakeip` 服务器的 tag 时从 FakeIP 池应答。 |
+| `"server": "<tag>"` | 查询该命名服务器。 |
 | `"action": "reject"` | 返回空的成功应答。 |
 | `"action": "as_is"` | 用 honk 自己发起的 socket，向拦截时得到的原始 DNS 目的地址重新查询，不保留客户端的网络来源 IP 和端口。透明查询保留入口 transport；UDP 应答带 `TC` 时，对同一目的地址改用 TCP 重试。独立查询没有原始目的地址，会直接失败，不会递归拨回 listener。 |
-| `"action": "fakeip"` | 本地以持久 FakeIP 应答。 |
 | `dns.final`：`"<tag>"`、`"reject"` 或 `"as_is"` | 没有 request 规则匹配时使用的动作；默认用 `default` 服务器，或显式 `servers[]` 的第一个条目。 |
 
 代表已通过 admission 的流执行、带有来源的查询，没有拦截时得到的 DNS 服务器原始目的地址。如果它的 request 策略选了 `as_is`，解析按 fail-closed 处理，绝不会退回到兼容的默认上游。

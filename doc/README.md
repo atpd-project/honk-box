@@ -21,16 +21,16 @@ Field-by-field configuration and API reference. / 逐字段的配置与 API 参�
 
 | Document | English | 简体中文 | 正體中文 |
 | ---------- | --------- | ------ | ------ |
-| `global { }` | [en/reference/global.md](./en/reference/global.md) | [zh/reference/global.md](./zh/reference/global.md) | [zh-TW/reference/global.md](./zh-TW/reference/global.md) |
-| `node { }` + share links | [en/reference/nodes.md](./en/reference/nodes.md) | [zh/reference/nodes.md](./zh/reference/nodes.md) | [zh-TW/reference/nodes.md](./zh-TW/reference/nodes.md) |
-| `subscription { }` | [en/reference/subscription.md](./en/reference/subscription.md) | [zh/reference/subscription.md](./zh/reference/subscription.md) | [zh-TW/reference/subscription.md](./zh-TW/reference/subscription.md) |
-| `group { }` | [en/reference/groups.md](./en/reference/groups.md) | [zh/reference/groups.md](./zh/reference/groups.md) | [zh-TW/reference/groups.md](./zh-TW/reference/groups.md) |
-| `routing { }` | [en/reference/routing.md](./en/reference/routing.md) | [zh/reference/routing.md](./zh/reference/routing.md) | [zh-TW/reference/routing.md](./zh-TW/reference/routing.md) |
-| `dns { }` | [en/reference/dns.md](./en/reference/dns.md) | [zh/reference/dns.md](./zh/reference/dns.md) | [zh-TW/reference/dns.md](./zh-TW/reference/dns.md) |
-| `tailscale { }` | [en/reference/tailscale.md](./en/reference/tailscale.md) | [zh/reference/tailscale.md](./zh/reference/tailscale.md) | [zh-TW/reference/tailscale.md](./zh-TW/reference/tailscale.md) |
-| `endpoints[]` | [en/reference/endpoints.md](./en/reference/endpoints.md) | [zh/reference/endpoints.md](./zh/reference/endpoints.md) | [zh-TW/reference/endpoints.md](./zh-TW/reference/endpoints.md) |
-| `assets { }` | [en/reference/assets.md](./en/reference/assets.md) | [zh/reference/assets.md](./zh/reference/assets.md) | [zh-TW/reference/assets.md](./zh-TW/reference/assets.md) |
-| `experimental { }` | [en/reference/experimental.md](./en/reference/experimental.md) | [zh/reference/experimental.md](./zh/reference/experimental.md) | [zh-TW/reference/experimental.md](./zh-TW/reference/experimental.md) |
+| Process-wide settings | [en/reference/global.md](./en/reference/global.md) | [zh/reference/global.md](./zh/reference/global.md) | [zh-TW/reference/global.md](./zh-TW/reference/global.md) |
+| Nodes + share links | [en/reference/nodes.md](./en/reference/nodes.md) | [zh/reference/nodes.md](./zh/reference/nodes.md) | [zh-TW/reference/nodes.md](./zh-TW/reference/nodes.md) |
+| Subscriptions | [en/reference/subscription.md](./en/reference/subscription.md) | [zh/reference/subscription.md](./zh/reference/subscription.md) | [zh-TW/reference/subscription.md](./zh-TW/reference/subscription.md) |
+| Groups | [en/reference/groups.md](./en/reference/groups.md) | [zh/reference/groups.md](./zh/reference/groups.md) | [zh-TW/reference/groups.md](./zh-TW/reference/groups.md) |
+| Routing | [en/reference/routing.md](./en/reference/routing.md) | [zh/reference/routing.md](./zh/reference/routing.md) | [zh-TW/reference/routing.md](./zh-TW/reference/routing.md) |
+| DNS | [en/reference/dns.md](./en/reference/dns.md) | [zh/reference/dns.md](./zh/reference/dns.md) | [zh-TW/reference/dns.md](./zh-TW/reference/dns.md) |
+| Tailscale | [en/reference/tailscale.md](./en/reference/tailscale.md) | [zh/reference/tailscale.md](./zh/reference/tailscale.md) | [zh-TW/reference/tailscale.md](./zh-TW/reference/tailscale.md) |
+| Endpoints | [en/reference/endpoints.md](./en/reference/endpoints.md) | [zh/reference/endpoints.md](./zh/reference/endpoints.md) | [zh-TW/reference/endpoints.md](./zh-TW/reference/endpoints.md) |
+| Download defaults (internal field names) | [en/reference/assets.md](./en/reference/assets.md) | [zh/reference/assets.md](./zh/reference/assets.md) | [zh-TW/reference/assets.md](./zh-TW/reference/assets.md) |
+| Experimental settings | [en/reference/experimental.md](./en/reference/experimental.md) | [zh/reference/experimental.md](./zh/reference/experimental.md) | [zh-TW/reference/experimental.md](./zh-TW/reference/experimental.md) |
 | Native API, Clash API and `/stats` | [en/reference/api.md](./en/reference/api.md) | [zh/reference/api.md](./zh/reference/api.md) | [zh-TW/reference/api.md](./zh-TW/reference/api.md) |
 | MCP (`POST /mcp` & `honk-mcp`) | [en/reference/mcp.md](./en/reference/mcp.md) | [zh/reference/mcp.md](./zh/reference/mcp.md) | [zh-TW/reference/mcp.md](./zh-TW/reference/mcp.md) |
 | CLI (`honk-box`) | [en/reference/cli.md](./en/reference/cli.md) | [zh/reference/cli.md](./zh/reference/cli.md) | [zh-TW/reference/cli.md](./zh-TW/reference/cli.md) |
@@ -69,6 +69,13 @@ How honk works, by subsystem. / honk 的工作原理，按子系统划分。
 | Outbound stack | [en/design/outbound.md](./en/design/outbound.md) | [zh/design/outbound.md](./zh/design/outbound.md) | [zh-TW/design/outbound.md](./zh-TW/design/outbound.md) |
 | Pure-Rust Tailscale | [en/design/tailscale.md](./en/design/tailscale.md) | — | — |
 | Groups, health, warm-up | [en/design/groups.md](./en/design/groups.md) | [zh/design/groups.md](./zh/design/groups.md) | [zh-TW/design/groups.md](./zh-TW/design/groups.md) |
+
+## Plans / 计划
+
+Historical working notes, not a description of the current behavior. / 历史工作记录，不代表当前行为。
+
+- [Unified platform plan](./plans/honk-unified-platform-plan.md)
+- [Native API and zashboard audit](./plans/honk-native-api-zashboard-audit.md)
 
 ---
 

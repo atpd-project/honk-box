@@ -57,14 +57,14 @@ An empty `download_detour` follows routing in every build. honk rejects an unkno
 
 Each subscription is a `providers[]` object: `tag` names it, `type` is `"remote"`, and `url` is the HTTP(S) fetch URL. `file://`, `http-file://`, and `https-file://` URLs remain unsupported. The legacy `.dae` entry syntax (bare or quoted URLs, `(UA)` suffixes, embedded tags) has been removed; the [dialect reference](./dialect.md) is now a stub pointing at the JSON configuration docs.
 
-Name uniqueness is not enforced: two providers sharing a `tag` share the same `subtag('<tag>')` filter string, which selects nodes from both subscriptions.
+Name uniqueness is not enforced: two providers sharing a `tag` are both selected by that tag in a group's `providers`.
 
 ## Internal model
 
 | Field | Type | Default | JSON field | Meaning |
 | --- | --- | --- | --- | --- |
 | `id` | UUID | random UUID | No | Runtime subscription identity; SIGHUP preserves it when the fetch identity (URL + configured `ua` + headers) matches an existing subscription. A structured configuration that sets `id` needs a non-nil value unique across all entries. |
-| `name` | string | `""` | `tag` | Display tag and the value used by group `subtag('...')` filter strings and DNS `subtag(...)` rules. |
+| `name` | string | `""` | `tag` | Display tag and the value used by a group's `providers` and DNS `subtag(...)` rules. |
 | `url` | string | `""` | `url` | HTTP(S) fetch URL. |
 | `sub_type` | enum | `simple` | No | Body parser: `simple`, `clash`, `sip008`, or `custom`. |
 | `update_interval` | u64 | `86400` | `update_interval` | Periodic refresh interval in seconds; `0` disables periodic refresh. |
@@ -164,7 +164,7 @@ Replace the SOCKS5 address below with a proxy that can reach the provider, and r
 {
   "outbounds": [
     { "type": "socks", "tag": "bootstrap", "server": "192.168.1.2", "server_port": 1080 },
-    { "type": "selector", "tag": "Bootstrap", "filters": ["name('bootstrap')"] }
+    { "type": "selector", "tag": "Bootstrap", "outbounds": ["bootstrap"] }
   ],
   "providers": [
     { "tag": "provider", "type": "remote", "url": "https://example.com/sub", "download_detour": "Bootstrap" }

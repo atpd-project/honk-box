@@ -80,7 +80,7 @@ Geo 资源独立按普通文件查找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`
 
 ## 完整配置
 
-本例组合了订阅、静态后备节点、`subtag` 过滤、Geo 路由、经代理的 DoH、Clash API 与持久化状态。
+本例组合了订阅、静态后备节点、包含两者的组、Geo 路由、经代理的 DoH、Clash API 与持久化状态。
 
 ```json
 {
@@ -100,7 +100,7 @@ Geo 资源独立按普通文件查找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`
   ],
   "outbounds": [
     { "type": "socks", "tag": "backup", "server": "192.0.2.2", "server_port": 1080 },
-    { "type": "fallback", "tag": "proxy", "filters": ["subtag('paid')", "name('backup')"] },
+    { "type": "fallback", "tag": "proxy", "outbounds": ["backup"], "providers": ["paid"] },
     { "type": "direct", "tag": "direct" },
     { "type": "block", "tag": "block" }
   ],
@@ -117,8 +117,7 @@ Geo 资源独立按普通文件查找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`
   "dns": {
     "servers": [
       { "tag": "direct_dns", "type": "udp", "server": "1.1.1.1", "server_port": 53 },
-      { "tag": "proxy_doh", "type": "https", "server": "dns.google", "path": "/dns-query", "detour": "proxy" },
-      { "tag": "fakeip", "type": "fakeip", "inet4_range": "198.18.0.0/15" }
+      { "tag": "proxy_doh", "type": "https", "server": "dns.google", "path": "/dns-query", "detour": "proxy" }
     ],
     "rules": [
       { "rule_set": ["geosite-cn"], "server": "direct_dns" }
@@ -174,8 +173,8 @@ Geo 资源独立按普通文件查找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`
 
 按以下顺序构建组：
 
-1. 用组的 `filters` 数组选择成员：静态名称 `name(...)`、订阅来源 `subtag(...)`、嵌套组 `group(...)`。
-2. 谓词用 `&&` 表示 AND、用 `!` 对单个谓词取反；不同 filter 条目之间是 OR。
+1. 在 `outbounds` 中写明成员：节点和其他组。
+2. 用 `providers` 按订阅加入节点，用正则表达式 `filter` 和 `exclude_filter` 按名称筛选。
 3. 选择组 `type`：`selector`、`urltest`、`loadbalance`、`fallback` 或 `score`。
 
 组 tag 是 JSON 字符串，可以含空格：
@@ -183,8 +182,8 @@ Geo 资源独立按普通文件查找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`
 ```json
 {
   "outbounds": [
-    { "type": "selector", "tag": "Hong Kong", "filters": ["name(regex: '^edge\\.example$')"] },
-    { "type": "selector", "tag": "proxy", "filters": ["group('Hong Kong')", "name('edge')"] }
+    { "type": "selector", "tag": "Hong Kong", "filter": "^edge\\.example$" },
+    { "type": "selector", "tag": "proxy", "outbounds": ["Hong Kong", "edge"] }
   ],
   "route": {
     "rules": [
@@ -203,7 +202,7 @@ Selector 的 TCP 和 UDP 都跟随已选成员，不会因健康状态切到同�
 
 ## 编写路由规则
 
-`route.rules` 中的规则按顺序求值。目标写在 `outbound` 字段：`direct`、`block`、组名或节点 tag。带 `"must": true` 的规则是最终结果：跳过嗅探，Clash Global/Direct 模式也覆盖不了 `must` 或 `block`。GeoIP/geosite 用规则的 `geoip`/`geosite` 字段，兜底出站用 `route.final`。
+`route.rules` 中的规则按顺序求值。目标写在 `outbound` 字段：`direct`、`block`、组名或节点 tag。带 `"must": true` 的规则是最终结果：跳过嗅探，Clash Global/Direct 模式也覆盖不了 `must` 或 `block`。GeoIP/geosite 数据用 `rule_set`，兜底出站用 `route.final`。
 
 网关管理访问和私网 DNS 绕过按[显式本地路由迁移](./reference/routing.md#显式本地路由)配置；honk 不会自动生成接口规则。
 
@@ -213,7 +212,7 @@ Selector 的 TCP 和 UDP 都跟随已选成员，不会因健康状态切到同�
 
 ## DNS 设置
 
-上游在 `dns.servers` 中声明，带 `type`（`udp`、`tcp`、`tls`、`https`、`quic`、`h3`、`local`、`rcode` 或 `fakeip`）、`tag`，以及适用的 `server`/`server_port`。把 `detour` 设为节点或组 tag 可强制拨号路径。请求规则在 `dns.rules` 中按 tag 选择服务器，或用 `reject`/`fakeip` 等 `action`；`dns.final` 是兜底服务器：
+上游在 `dns.servers` 中声明，带 `type`（`udp`、`tcp`、`tls`、`https`、`quic`、`h3`、`local` 或 `rcode`）、`tag`，以及适用的 `server`/`server_port`。把 `detour` 设为节点或组 tag 可强制拨号路径。请求规则在 `dns.rules` 中按 tag 选择服务器，或用 `reject` 等 `action`；`dns.final` 是兜底服务器：
 
 ```json
 {
@@ -242,7 +241,7 @@ Selector 的 TCP 和 UDP 都跟随已选成员，不会因健康状态切到同�
 
 ## 订阅
 
-每个来源写作 `tag: 'url'`，`subtag(...)` 匹配该标签。要单独覆盖 `ua`、`interval`、`cache` 或 `route`，在带引号的 URL 后接一个块。
+每个来源是一个 `providers` 条目，带 `tag`、`type: "remote"` 和 `url`；组的 `providers` 引用该 tag。
 
 - 共用默认值：`assets.subscription` 提供 `ua`、`interval` 和 `cache`；未单独设置下载出口时使用 `assets.route`。
 - 请求身份：请求默认使用 `honk/<version>`，条目或 `assets.subscription` 设置的 `ua` 会覆盖它。缓存 key 包含配置中的覆盖值，因此不同请求身份使用不同的已存正文。

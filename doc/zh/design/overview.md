@@ -10,7 +10,7 @@ TC 数据路径来自 dae。配置使用 JSON（标准 `honk` JSON 与原生 `si
 
 - 在 Linux/Android 上通过 eBPF 透明代理数据路径代理 LAN 转发与本机流量，在 Windows 上通过用户态 TUN 数据面代理流量。
 - 以 JSON 配置（标准 `honk` JSON 与原生 `sing-box` JSON）作为唯一写入文档的配置格式。
-- 提供多协议出站与入站、Selector/URLTest/LoadBalance/Fallback/Score 组、健康检查、FakeIP DNS 服务器，以及 Clash 兼容与原生控制 API。
+- 提供多协议出站与入站、Selector/URLTest/LoadBalance/Fallback/Score 组、健康检查，以及 Clash 兼容与原生控制 API。
 - 只发布一个 `honk-box` 二进制（网关、用户态服务器、endpoint 与管理 CLI），不另设 GraphQL 服务。`native-ui` 可选内嵌固定版本的 doona 客户端。
 
 ### 非目标
