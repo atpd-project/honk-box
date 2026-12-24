@@ -27,9 +27,7 @@ use network_types::eth::EthHdr;
 use crate::{
     contrack::{tcp::TcpSyn, tcp_live_pinned},
     event::send_flow_expired,
-    flow::{
-        AuxiliaryIdentity, copy_payload, handoff_identity, redirect_identity,
-    },
+    flow::{AuxiliaryIdentity, copy_payload, handoff_identity, redirect_identity},
     maps::{
         AUX_OCCUPANCY, CLIENT_REPLY_TRACK, REDIRECT_TRACK, ROUTING_HANDOFF_MAP, TCP_PUBLISHING,
         UdpDecisionScratch, increment_bpf_stat, tuple_retiring,
