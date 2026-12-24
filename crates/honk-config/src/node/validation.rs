@@ -111,6 +111,9 @@ impl Node {
 
     fn validate_inner(&self) -> Result<(), ValidationFailure> {
         let invalid = ValidationFailure::new;
+        // Before the builtin/tailscale/chain early returns: parse-only dial
+        // fields must fail closed on every outbound shape, not just dialers.
+        self.dialer.validate()?;
         if matches!(
             self.outbound,
             OutboundConfig::Direct | OutboundConfig::Block
@@ -161,7 +164,6 @@ impl Node {
                 .and_then(|network| network.ok_or("invalid packet network"))
                 .map_err(|message| invalid(Some("network"), message))?;
         }
-        self.dialer.validate()?;
         if self.dialer.detour.is_some()
             && matches!(
                 self.protocol(),

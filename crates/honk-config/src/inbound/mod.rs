@@ -430,7 +430,59 @@ impl InboundConfig {
         }
     }
 
+    /// Sing-box listen/TUN fields honk only parses: the first non-default
+    /// one as `(field, message)`, so config admission can name the field in
+    /// its diagnostic instead of a generic invalid-inbound error. Explicit
+    /// sing-box defaults (`udp_timeout: "5m"`, `routing_mark: 0`,
+    /// `udp_mapping`/`udp_filtering: "endpoint_independent"`,
+    /// `udp_nat_max: 0`, empty or `false` elsewhere) stay accepted.
+    pub(crate) fn unsupported_parse_only_field(&self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Mixed(c) | Self::Socks(c) | Self::Http(c) => listen_parse_only_field(
+                c.bind_interface.as_deref(),
+                c.routing_mark,
+                c.reuse_addr,
+                c.udp_timeout.as_deref(),
+                c.detour.as_deref(),
+                c.proxy_protocol,
+                c.proxy_protocol_accept_no_header,
+            ),
+            Self::Redirect(c) => listen_parse_only_field(
+                c.bind_interface.as_deref(),
+                c.routing_mark,
+                c.reuse_addr,
+                c.udp_timeout.as_deref(),
+                c.detour.as_deref(),
+                c.proxy_protocol,
+                c.proxy_protocol_accept_no_header,
+            ),
+            Self::TProxy(c) => listen_parse_only_field(
+                c.bind_interface.as_deref(),
+                c.routing_mark,
+                c.reuse_addr,
+                c.udp_timeout.as_deref(),
+                c.detour.as_deref(),
+                c.proxy_protocol,
+                c.proxy_protocol_accept_no_header,
+            ),
+            Self::Direct(c) => listen_parse_only_field(
+                c.bind_interface.as_deref(),
+                c.routing_mark,
+                c.reuse_addr,
+                c.udp_timeout.as_deref(),
+                c.detour.as_deref(),
+                c.proxy_protocol,
+                c.proxy_protocol_accept_no_header,
+            ),
+            Self::Tun(c) => tun_parse_only_field(c),
+            _ => None,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
+        if let Some((_, message)) = self.unsupported_parse_only_field() {
+            return Err(format!("inbound '{}': {message}", self.tag()));
+        }
         match self {
             Self::Mixed(c) | Self::Socks(c) | Self::Http(c) => c.validate(),
             Self::Ss(c) => c.validate(),
@@ -451,6 +503,99 @@ impl InboundConfig {
             Self::Cloudflared(c) => c.validate(),
             Self::Ebpf(c) => validate_tag(c.effective_tag()),
         }
+    }
+}
+
+fn listen_parse_only_field(
+    bind_interface: Option<&str>,
+    routing_mark: Option<u32>,
+    reuse_addr: bool,
+    udp_timeout: Option<&str>,
+    detour: Option<&str>,
+    proxy_protocol: bool,
+    proxy_protocol_accept_no_header: bool,
+) -> Option<(&'static str, &'static str)> {
+    let set = |value: Option<&str>| value.is_some_and(|v| !v.trim().is_empty());
+    if set(bind_interface) {
+        Some((
+            "bind_interface",
+            "bind_interface is not implemented for inbounds; remove it or leave it unset",
+        ))
+    } else if routing_mark.is_some_and(|mark| mark != 0) {
+        Some((
+            "routing_mark",
+            "routing_mark is not implemented for inbounds; remove it or set it to 0",
+        ))
+    } else if reuse_addr {
+        Some((
+            "reuse_addr",
+            "reuse_addr is not implemented for inbounds; remove it or set it to false",
+        ))
+    } else if udp_timeout
+        .is_some_and(|v| !v.trim().is_empty() && crate::types::parse_duration_secs(v) != Some(300))
+    {
+        Some((
+            "udp_timeout",
+            "udp_timeout is not implemented for this inbound; remove it or use the default \"5m\"",
+        ))
+    } else if set(detour) {
+        Some((
+            "detour",
+            "detour is not implemented for inbounds; remove it or leave it unset",
+        ))
+    } else if proxy_protocol {
+        Some((
+            "proxy_protocol",
+            "proxy_protocol is not implemented; remove it or set it to false",
+        ))
+    } else if proxy_protocol_accept_no_header {
+        Some((
+            "proxy_protocol_accept_no_header",
+            "proxy_protocol_accept_no_header is not implemented; remove it or set it to false",
+        ))
+    } else {
+        None
+    }
+}
+
+fn tun_parse_only_field(c: &TunInboundConfig) -> Option<(&'static str, &'static str)> {
+    let nat_mode_is_default = |value: &Option<String>| {
+        value.as_deref().is_none_or(|v| {
+            v.trim().is_empty() || v.trim().eq_ignore_ascii_case("endpoint_independent")
+        })
+    };
+    if c.netns.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+        Some((
+            "netns",
+            "netns is not implemented for tun inbounds; remove it or leave it unset",
+        ))
+    } else if c.exclude_mptcp {
+        Some((
+            "exclude_mptcp",
+            "exclude_mptcp is not implemented; remove it or set it to false",
+        ))
+    } else if c.loopback_address.iter().any(|v| !v.trim().is_empty()) {
+        Some((
+            "loopback_address",
+            "loopback_address is not implemented; remove it or leave it empty",
+        ))
+    } else if !nat_mode_is_default(&c.udp_mapping) {
+        Some((
+            "udp_mapping",
+            "udp_mapping is not implemented; remove it or use the default \"endpoint_independent\"",
+        ))
+    } else if !nat_mode_is_default(&c.udp_filtering) {
+        Some((
+            "udp_filtering",
+            "udp_filtering is not implemented; remove it or use the default \"endpoint_independent\"",
+        ))
+    } else if c.udp_nat_max.is_some_and(|max| max != 0) {
+        Some((
+            "udp_nat_max",
+            "udp_nat_max is not implemented; remove it or set it to 0",
+        ))
+    } else {
+        None
     }
 }
 

@@ -1598,9 +1598,6 @@ fn dialer_options_wire_validation_identity_and_detour_binding() {
             "tcp_fast_open": true,
             "tcp_multi_path": true,
             "udp_fragment": false,
-            "domain_resolver": "local",
-            "reuse_addr": true,
-            "disable_tcp_keep_alive": true,
             "tcp_keep_alive": "5m",
             "tcp_keep_alive_interval": "75s",
             "network_strategy": "default"
@@ -1608,7 +1605,6 @@ fn dialer_options_wire_validation_identity_and_detour_binding() {
     )
     .unwrap();
     entry.id = entry.derive_id();
-    entry.validate().unwrap();
     assert_eq!(entry.dialer.bind_interface.as_deref(), Some("eth0"));
     assert_eq!(
         entry.dialer.inet4_bind_address,
@@ -1619,19 +1615,23 @@ fn dialer_options_wire_validation_identity_and_detour_binding() {
     assert!(entry.dialer.tcp_fast_open);
     assert!(entry.dialer.tcp_multi_path);
     assert_eq!(entry.dialer.udp_fragment, Some(false));
-    assert_eq!(
-        entry
-            .dialer
-            .domain_resolver
-            .as_ref()
-            .map(crate::routing::DomainResolverConfig::server),
-        Some("local")
-    );
-    assert!(entry.dialer.reuse_addr);
-    assert!(entry.dialer.disable_tcp_keep_alive);
     assert_eq!(entry.dialer.tcp_keep_alive.as_deref(), Some("5m"));
     assert_eq!(entry.dialer.tcp_keep_alive_interval.as_deref(), Some("75s"));
     assert_eq!(entry.dialer.network_strategy.as_deref(), Some("default"));
+
+    // Parse-only dial fields fail closed and name the field; the explicit
+    // sing-box defaults above (5m / 75s / "default") stay accepted.
+    entry.validate().unwrap();
+    entry.dialer.domain_resolver =
+        Some(crate::routing::DomainResolverConfig::Server("local".into()));
+    entry.dialer.reuse_addr = true;
+    entry.dialer.disable_tcp_keep_alive = true;
+    let error = entry.validate().unwrap_err().to_string();
+    assert!(error.contains("domain_resolver"), "{error}");
+    entry.dialer.domain_resolver = None;
+    entry.dialer.reuse_addr = false;
+    entry.dialer.disable_tcp_keep_alive = false;
+    entry.validate().unwrap();
 
     let wire = serde_json::to_string(&entry).unwrap();
     let round: Node = serde_json::from_str(&wire).unwrap();

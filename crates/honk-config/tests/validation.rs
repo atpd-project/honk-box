@@ -983,3 +983,178 @@ mod group_strict_validation {
         assert_eq!(err.diagnostic.setting.to_string(), "groups[1].outbounds[1]");
     }
 }
+
+mod parse_only_options {
+    use honk_config::Config;
+    use serde_json::{Value, json};
+
+    /// Load, then run whole-config admission; either stage may reject.
+    fn load_and_validate(config: &Value) -> Result<(), honk_config::DetailedConfigError> {
+        let config =
+            Config::from_json_str_with_detailed_diagnostics(&config.to_string(), &mut Vec::new())?;
+        config.validate_detailed()
+    }
+
+    fn assert_rejected_naming(config: &Value, setting: &str, field: &str) {
+        let error = load_and_validate(config)
+            .err()
+            .unwrap_or_else(|| panic!("{setting} must be rejected"));
+        assert_eq!(error.diagnostic.setting.to_string(), setting);
+        assert!(
+            error.diagnostic.message.contains(field),
+            "{}",
+            error.diagnostic.message
+        );
+    }
+
+    #[test]
+    fn non_default_dialer_options_are_rejected_naming_the_field() {
+        for (field, value) in [
+            ("domain_resolver", json!("local")),
+            ("reuse_addr", json!(true)),
+            ("disable_tcp_keep_alive", json!(true)),
+            ("tcp_keep_alive", json!("10m")),
+            ("tcp_keep_alive_interval", json!("30s")),
+            ("network_strategy", json!("hybrid")),
+            ("network_type", json!(["wifi"])),
+            ("fallback_network_type", json!(["ethernet"])),
+            ("fallback_delay", json!("1s")),
+        ] {
+            let mut outbound = json!({
+                "tag": "proxy",
+                "type": "trojan",
+                "server": "192.0.2.10",
+                "server_port": 443,
+                "password": "secret",
+            });
+            outbound[field] = value;
+            assert_rejected_naming(
+                &json!({ "outbounds": [outbound] }),
+                &format!("outbounds[1].{field}"),
+                field,
+            );
+        }
+    }
+
+    #[test]
+    fn non_default_listen_options_are_rejected_naming_the_field() {
+        for kind in ["mixed", "redirect", "tproxy", "direct"] {
+            for (field, value) in [
+                ("bind_interface", json!("eth0")),
+                ("routing_mark", json!(255)),
+                ("reuse_addr", json!(true)),
+                ("udp_timeout", json!("30s")),
+                ("detour", json!("other-in")),
+                ("proxy_protocol", json!(true)),
+                ("proxy_protocol_accept_no_header", json!(true)),
+            ] {
+                let mut inbound = json!({
+                    "tag": "in",
+                    "type": kind,
+                    "listen": "127.0.0.1",
+                    "listen_port": 1080,
+                });
+                inbound[field] = value;
+                assert_rejected_naming(
+                    &json!({ "inbounds": [inbound] }),
+                    &format!("inbounds[1].{field}"),
+                    field,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn non_default_tun_options_are_rejected_naming_the_field() {
+        for (field, value) in [
+            ("netns", json!("foo")),
+            ("exclude_mptcp", json!(true)),
+            ("loopback_address", json!(["10.7.0.1"])),
+            ("udp_mapping", json!("address_dependent")),
+            ("udp_filtering", json!("address_dependent")),
+            ("udp_nat_max", json!(1024)),
+        ] {
+            let mut inbound = json!({
+                "tag": "tun-in",
+                "type": "tun",
+                "address": ["172.19.0.1/30"],
+            });
+            inbound[field] = value;
+            assert_rejected_naming(
+                &json!({ "inbounds": [inbound] }),
+                &format!("inbounds[1].{field}"),
+                field,
+            );
+        }
+    }
+
+    #[test]
+    fn omitted_and_explicit_default_options_load_and_validate() {
+        let listen_defaults = json!({
+            "bind_interface": "",
+            "routing_mark": 0,
+            "reuse_addr": false,
+            "udp_timeout": "5m",
+            "detour": "",
+            "proxy_protocol": false,
+            "proxy_protocol_accept_no_header": false,
+        });
+        let mut inbounds = Vec::new();
+        for (index, kind) in ["mixed", "redirect", "tproxy", "direct"].iter().enumerate() {
+            let mut inbound = json!({
+                "tag": format!("{kind}-in"),
+                "type": kind,
+                "listen": "127.0.0.1",
+                "listen_port": 1080 + index,
+            });
+            inbound
+                .as_object_mut()
+                .unwrap()
+                .extend(listen_defaults.as_object().unwrap().clone());
+            inbounds.push(inbound);
+        }
+        inbounds.push(json!({
+            "tag": "tun-in",
+            "type": "tun",
+            "address": ["172.19.0.1/30"],
+            "netns": "",
+            "exclude_mptcp": false,
+            "loopback_address": [],
+            "udp_mapping": "endpoint_independent",
+            "udp_filtering": "endpoint_independent",
+            "udp_nat_max": 0,
+        }));
+        let config = json!({
+            "inbounds": inbounds,
+            "outbounds": [{
+                "tag": "proxy",
+                "type": "trojan",
+                "server": "192.0.2.10",
+                "server_port": 443,
+                "password": "secret",
+                "domain_resolver": "",
+                "reuse_addr": false,
+                "disable_tcp_keep_alive": false,
+                "tcp_keep_alive": "5m",
+                "tcp_keep_alive_interval": "75s",
+                "network_strategy": "default",
+                "network_type": [],
+                "fallback_network_type": [],
+                "fallback_delay": "300ms",
+            }],
+        });
+        load_and_validate(&config).expect("explicit sing-box defaults must load and validate");
+
+        let bare = json!({
+            "inbounds": [{ "tag": "in", "type": "mixed", "listen_port": 1080 }],
+            "outbounds": [{
+                "tag": "proxy",
+                "type": "trojan",
+                "server": "192.0.2.10",
+                "server_port": 443,
+                "password": "secret",
+            }],
+        });
+        load_and_validate(&bare).expect("omitted options must load and validate");
+    }
+}

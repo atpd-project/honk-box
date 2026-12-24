@@ -6,8 +6,8 @@ use std::net::SocketAddr;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    default_ebpf_tag, deser_listable_strings, is_false, is_zero_u32, resolve_listen_addr,
-    validate_inbound_network, validate_tag,
+    default_ebpf_tag, deser_listable_strings, is_false, is_zero_u32, listen_parse_only_field,
+    resolve_listen_addr, tun_parse_only_field, validate_inbound_network, validate_tag,
 };
 
 /// Decoded Cloudflare Tunnel token payload (`{"a": account_tag, "t": tunnel_id, "s": tunnel_secret}`).
@@ -217,6 +217,9 @@ impl TunInboundConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if let Some((_, message)) = tun_parse_only_field(self) {
+            return Err(format!("inbound '{}': {message}", self.tag));
+        }
         validate_tag(&self.tag)?;
         if let Some(ifname) = &self.interface_name {
             let trimmed = ifname.trim();
@@ -393,6 +396,17 @@ impl RedirectInboundConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if let Some((_, message)) = listen_parse_only_field(
+            self.bind_interface.as_deref(),
+            self.routing_mark,
+            self.reuse_addr,
+            self.udp_timeout.as_deref(),
+            self.detour.as_deref(),
+            self.proxy_protocol,
+            self.proxy_protocol_accept_no_header,
+        ) {
+            return Err(format!("inbound '{}': {message}", self.tag));
+        }
         validate_tag(&self.tag)?;
         self.listen_addr()?;
         Ok(())
@@ -445,6 +459,17 @@ impl TProxyInboundConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if let Some((_, message)) = listen_parse_only_field(
+            self.bind_interface.as_deref(),
+            self.routing_mark,
+            self.reuse_addr,
+            self.udp_timeout.as_deref(),
+            self.detour.as_deref(),
+            self.proxy_protocol,
+            self.proxy_protocol_accept_no_header,
+        ) {
+            return Err(format!("inbound '{}': {message}", self.tag));
+        }
         validate_tag(&self.tag)?;
         self.listen_addr()?;
         validate_inbound_network(&self.tag, &self.network)
@@ -501,6 +526,17 @@ impl DirectInboundConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if let Some((_, message)) = listen_parse_only_field(
+            self.bind_interface.as_deref(),
+            self.routing_mark,
+            self.reuse_addr,
+            self.udp_timeout.as_deref(),
+            self.detour.as_deref(),
+            self.proxy_protocol,
+            self.proxy_protocol_accept_no_header,
+        ) {
+            return Err(format!("inbound '{}': {message}", self.tag));
+        }
         validate_tag(&self.tag)?;
         self.listen_addr()?;
         validate_inbound_network(&self.tag, &self.network)?;

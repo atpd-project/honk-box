@@ -73,7 +73,96 @@ impl DialerOptions {
             .and_then(crate::types::parse_duration_ms)
     }
 
+    /// Sing-box dial fields honk only parses: a non-default value must fail
+    /// closed instead of silently doing nothing. Explicit sing-box defaults
+    /// (`tcp_keep_alive: "5m"`, `tcp_keep_alive_interval: "75s"`,
+    /// `network_strategy: "default"`, `fallback_delay: "300ms"`, empty or
+    /// `false` elsewhere) stay accepted so copied sing-box configs load.
+    fn unsupported_parse_only_field(&self) -> Option<(&'static str, &'static str)> {
+        use crate::routing::DomainResolverConfig;
+        let domain_resolver_set = match &self.domain_resolver {
+            None => false,
+            Some(DomainResolverConfig::Server(server)) => !server.trim().is_empty(),
+            Some(DomainResolverConfig::Options(options)) => {
+                !options.server.trim().is_empty()
+                    || options
+                        .strategy
+                        .as_deref()
+                        .is_some_and(|v| !v.trim().is_empty())
+                    || options.disable_cache
+                    || options.rewrite_ttl.is_some()
+                    || options
+                        .client_subnet
+                        .as_deref()
+                        .is_some_and(|v| !v.trim().is_empty())
+            }
+        };
+        let duration_is_default = |raw: &Option<String>, default_secs: u64| {
+            raw.as_deref().is_none_or(|v| {
+                v.trim().is_empty() || crate::types::parse_duration_secs(v) == Some(default_secs)
+            })
+        };
+        let list_is_default = |values: &[String]| values.iter().all(|v| v.trim().is_empty());
+        if domain_resolver_set {
+            Some((
+                "domain_resolver",
+                "domain_resolver is not implemented for outbounds; remove it or leave it unset",
+            ))
+        } else if self.reuse_addr {
+            Some((
+                "reuse_addr",
+                "reuse_addr is not implemented for outbounds; remove it or set it to false",
+            ))
+        } else if self.disable_tcp_keep_alive {
+            Some((
+                "disable_tcp_keep_alive",
+                "disable_tcp_keep_alive is not implemented; remove it or set it to false",
+            ))
+        } else if !duration_is_default(&self.tcp_keep_alive, 300) {
+            Some((
+                "tcp_keep_alive",
+                "tcp_keep_alive is not implemented; remove it or use the default \"5m\"",
+            ))
+        } else if !duration_is_default(&self.tcp_keep_alive_interval, 75) {
+            Some((
+                "tcp_keep_alive_interval",
+                "tcp_keep_alive_interval is not implemented; remove it or use the default \"75s\"",
+            ))
+        } else if self
+            .network_strategy
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("default"))
+        {
+            Some((
+                "network_strategy",
+                "network_strategy is not implemented; remove it or use the default \"default\"",
+            ))
+        } else if !list_is_default(&self.network_type) {
+            Some((
+                "network_type",
+                "network_type is not implemented; remove it or leave it empty",
+            ))
+        } else if !list_is_default(&self.fallback_network_type) {
+            Some((
+                "fallback_network_type",
+                "fallback_network_type is not implemented; remove it or leave it empty",
+            ))
+        } else if self.fallback_delay.as_deref().is_some_and(|v| {
+            !v.trim().is_empty() && crate::types::parse_duration_ms(v) != Some(300)
+        }) {
+            Some((
+                "fallback_delay",
+                "fallback_delay is not implemented; remove it or use the default \"300ms\"",
+            ))
+        } else {
+            None
+        }
+    }
+
     pub(super) fn validate(&self) -> Result<(), ValidationFailure> {
+        if let Some((field, message)) = self.unsupported_parse_only_field() {
+            return Err(ValidationFailure::new(Some(field), message));
+        }
         if let Some(detour) = &self.detour
             && detour.trim().is_empty()
         {
