@@ -81,11 +81,35 @@ pub async fn wrap_httpupgrade(
 
 /// Pick an HTTP transport `Host` header value, rotating across multi-value
 /// `transport.http_hosts` when configured (sing-box multi-host parity).
-fn select_http_host(transport: &honk_config::node::StreamTransportOptions) -> Option<&str> {
+///
+/// Rotation state is scoped per outbound: the counter is keyed by the node
+/// identity plus its host list, so dials through one outbound never advance
+/// another outbound's rotation. The registry is bounded; hitting the cap
+/// clears it, which only restarts rotations at the first host.
+fn select_http_host<'a>(
+    node: &Node,
+    transport: &'a honk_config::node::StreamTransportOptions,
+) -> Option<&'a str> {
     if transport.http_hosts.len() > 1 {
-        static NEXT_HOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let idx = NEXT_HOST.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            % transport.http_hosts.len();
+        use std::collections::HashMap;
+        use std::sync::OnceLock;
+
+        const MAX_TRACKED_OUTBOUNDS: usize = 4096;
+        static ROTATION: OnceLock<parking_lot::Mutex<HashMap<(uuid::Uuid, Box<str>), usize>>> =
+            OnceLock::new();
+        let identity = if node.id.is_nil() {
+            node.derive_id()
+        } else {
+            node.id
+        };
+        let key = (identity, transport.http_hosts.join("\0").into_boxed_str());
+        let mut rotation = ROTATION.get_or_init(Default::default).lock();
+        if rotation.len() >= MAX_TRACKED_OUTBOUNDS && !rotation.contains_key(&key) {
+            rotation.clear();
+        }
+        let next = rotation.entry(key).or_insert(0);
+        let idx = *next % transport.http_hosts.len();
+        *next = next.wrapping_add(1);
         return transport.http_hosts.get(idx).map(String::as_str);
     }
     transport
@@ -109,7 +133,7 @@ pub async fn wrap_http(
     let target = format!("{slash}{raw_path}");
     let encoded_target = encode_uri_path(&target).to_string();
     let default_host = bracket_ipv6_host(node.host(), false);
-    let selected_host = select_http_host(transport);
+    let selected_host = select_http_host(node, transport);
     let authority = selected_host
         .filter(|name| !name.is_empty())
         .map_or(default_host, |name| bracket_ipv6_host(name, false));
@@ -365,21 +389,38 @@ mod tests {
     }
 
     #[test]
-    fn select_http_host_rotates_across_multi_value_hosts() {
-        let mut transport = honk_config::node::StreamTransportOptions {
+    fn select_http_host_rotates_per_outbound() {
+        let node_a = Node {
+            id: uuid::Uuid::from_u128(0x1830_0001),
+            ..Default::default()
+        };
+        let node_b = Node {
+            id: uuid::Uuid::from_u128(0x1830_0002),
+            ..Default::default()
+        };
+        let mut transport_a = honk_config::node::StreamTransportOptions {
             transport: "http".into(),
             ws_host: Some("a.example".into()),
             http_hosts: vec!["a.example".into(), "b.example".into(), "c.example".into()],
             ..Default::default()
         };
-        let picked: Vec<&str> = (0..3)
-            .map(|_| select_http_host(&transport).unwrap())
-            .collect();
-        assert!(picked.contains(&"a.example"));
-        assert!(picked.contains(&"b.example"));
-        assert!(picked.contains(&"c.example"));
+        let transport_b = honk_config::node::StreamTransportOptions {
+            transport: "http".into(),
+            ws_host: Some("x.example".into()),
+            http_hosts: vec!["x.example".into(), "y.example".into()],
+            ..Default::default()
+        };
+        // Interleaved dials: each outbound starts at its first host and
+        // advances only on its own dials.
+        assert_eq!(select_http_host(&node_a, &transport_a), Some("a.example"));
+        assert_eq!(select_http_host(&node_b, &transport_b), Some("x.example"));
+        assert_eq!(select_http_host(&node_a, &transport_a), Some("b.example"));
+        assert_eq!(select_http_host(&node_b, &transport_b), Some("y.example"));
+        assert_eq!(select_http_host(&node_a, &transport_a), Some("c.example"));
+        assert_eq!(select_http_host(&node_b, &transport_b), Some("x.example"));
+        assert_eq!(select_http_host(&node_a, &transport_a), Some("a.example"));
 
-        transport.http_hosts.clear();
-        assert_eq!(select_http_host(&transport), Some("a.example"));
+        transport_a.http_hosts.clear();
+        assert_eq!(select_http_host(&node_a, &transport_a), Some("a.example"));
     }
 }

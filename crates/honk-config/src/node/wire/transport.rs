@@ -391,15 +391,47 @@ impl WsTransportWire {
         source: &SourceRef,
         setting: &SettingPath,
     ) -> Result<StreamTransportOptions, crate::error::DetailedConfigError> {
+        // A multi-value host list is V2Ray HTTP transport only; every entry
+        // must be a non-empty string. Dropping a malformed entry would
+        // silently change which hosts the outbound rotates across.
         let http_hosts: Vec<String> = match &self.host {
-            Some(serde_json::Value::Array(arr)) => arr
-                .iter()
-                .filter_map(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect(),
-            _ => Vec::new(),
+            Some(serde_json::Value::Array(arr)) => {
+                if kind != "http" && arr.len() > 1 {
+                    return Err(semantic_error(
+                        source,
+                        setting.clone().field("transport").field("host"),
+                        "multi-value transport host requires HTTP transport",
+                    ));
+                }
+                let mut hosts = Vec::with_capacity(arr.len());
+                for (index, entry) in arr.iter().enumerate() {
+                    let host = entry
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|host| !host.is_empty())
+                        .ok_or_else(|| {
+                            semantic_error(
+                                source,
+                                setting
+                                    .clone()
+                                    .field("transport")
+                                    .field("host")
+                                    .index(index),
+                                "transport host array entries must be non-empty strings",
+                            )
+                        })?;
+                    hosts.push(host.to_owned());
+                }
+                hosts
+            }
+            Some(serde_json::Value::String(_)) | None => Vec::new(),
+            Some(_) => {
+                return Err(semantic_error(
+                    source,
+                    setting.clone().field("transport").field("host"),
+                    "transport host must be a string or an array of strings",
+                ));
+            }
         };
         let mut out = StreamTransportOptions {
             transport: kind.to_owned(),
