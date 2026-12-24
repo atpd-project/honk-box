@@ -7,7 +7,8 @@ on:
       - "SING-BOX-PROTOCOL-ALIGNMENT-PLAN.md"
   pull_request:
     branches: [main, stable, testing, android]
-    types: [opened, synchronize, reopened, labeled]
+    # Not `labeled`: a PR opened with a label would start two runs. `changes` reads the labels itself.
+    types: [opened, synchronize, reopened]
     paths-ignore:
       - "SING-BOX-PROTOCOL-ALIGNMENT-PLAN.md"
   workflow_dispatch:
@@ -24,7 +25,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ (github.event_name == 'pull_request' && github.event.action == 'labeled' && !startsWith(github.event.label.name, 'ci:')) && format('ci-noop-{0}', github.run_id) || (github.event_name == 'pull_request' && format('ci-{0}-{1}-{2}', github.workflow, github.event.pull_request.head.repo.full_name || github.repository, github.head_ref) || (github.ref == 'refs/heads/main' && format('ci-{0}-{1}', github.workflow, github.run_id) || format('ci-{0}-{1}-{2}', github.workflow, github.repository, github.ref_name))) }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-{0}-{1}-{2}', github.workflow, github.event.pull_request.head.repo.full_name || github.repository, github.head_ref) || (github.ref == 'refs/heads/main' && format('ci-{0}-{1}', github.workflow, github.run_id) || format('ci-{0}-{1}-{2}', github.workflow, github.repository, github.ref_name)) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
 
 
@@ -33,7 +34,6 @@ env:
 
 jobs:
   changes:
-    if: ${{ github.event_name != 'pull_request' || github.event.action != 'labeled' || startsWith(github.event.label.name, 'ci:') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     permissions:
@@ -174,8 +174,11 @@ jobs:
             const fs = require("node:fs");
             const filters = JSON.parse(process.env.FILTER_OUTPUTS);
             const inputs = JSON.parse(process.env.DISPATCH_INPUTS);
-            const labels = (context.payload.pull_request?.labels ?? []).map(label => label.name);
             const pr = context.eventName === "pull_request";
+            // Read live: the event may predate a label added with the PR, and a re-run must see a later one.
+            const labels = pr ? (await github.paginate(github.rest.issues.listLabelsOnIssue, {
+              ...context.repo, issue_number: context.payload.pull_request.number, per_page: 100,
+            })).map(label => label.name) : [];
             const push = context.eventName === "push";
             const dispatch = context.eventName === "workflow_dispatch";
             const filterRan = process.env.FILTER_OUTCOME === "success";
@@ -1781,42 +1784,9 @@ jobs:
     if: ${{ always() }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
-    permissions:
-      checks: read
+    permissions: {}
     steps:
-      - name: Preserve prior ci-ok result on non-ci label event
-        if: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && !startsWith(github.event.label.name, 'ci:') }}
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const headSha = context.payload.pull_request?.head?.sha;
-            if (!headSha) {
-              core.setFailed("ci-ok: missing pull_request.head.sha on non-ci labeled event");
-              return;
-            }
-            const runs = await github.paginate(github.rest.checks.listForRef, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              ref: headSha,
-              check_name: "ci-ok",
-              status: "completed",
-              per_page: 100,
-            });
-            const prior = runs
-              .filter(r => !(r.details_url || "").includes(`/actions/runs/${context.runId}/`))
-              .sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
-            const latest = prior[0];
-            if (!latest) {
-              core.setFailed(`ci-ok: non-ci label '${context.payload.label?.name ?? ""}' cannot pass without a prior completed ci-ok on ${headSha}`);
-              return;
-            }
-            if (latest.conclusion !== "success") {
-              core.setFailed(`ci-ok: preserving prior ci-ok conclusion '${latest.conclusion}' (check_run ${latest.id}) on ${headSha}`);
-              return;
-            }
-            core.info(`ci-ok: preserved prior passing ci-ok (check_run ${latest.id}) on ${headSha} for non-ci label '${context.payload.label?.name ?? ""}'`);
       - name: Require every selected lane to pass
-        if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'labeled' && !startsWith(github.event.label.name, 'ci:')) }}
         env:
           NEEDS: ${{ toJSON(needs) }}
           INTENDED_LANES: ${{ needs.changes.outputs.intended_lanes }}
