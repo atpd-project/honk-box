@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
@@ -21,7 +21,7 @@ use honk_config::Config;
 use honk_group::group::{SelectionNetwork, SelectorNetworks};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{Any, CorsLayer};
 
 use crate::{clash_group_type, clash_protocol_type, connection_addr_parts};
 use honk_core::connection_tracker::CloseOutcome;
@@ -137,6 +137,8 @@ fn build_router(state: Arc<ApiState>) -> Router {
         )
         .route("/proxies", get(get_proxies))
         .route("/proxies/{name}", get(get_proxy).put(put_proxy))
+        .route("/group", get(get_groups))
+        .route("/group/{name}", get(get_group))
         .route("/rules", get(get_rules))
         .route(
             "/connections",
@@ -148,7 +150,19 @@ fn build_router(state: Arc<ApiState>) -> Router {
             Arc::clone(&state),
             auth_middleware,
         ))
-        .layer(CorsLayer::permissive())
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods([
+                    Method::GET,
+                    Method::POST,
+                    Method::PUT,
+                    Method::PATCH,
+                    Method::DELETE,
+                    Method::OPTIONS,
+                ])
+                .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]),
+        )
         .with_state(state)
 }
 
@@ -235,20 +249,24 @@ async fn put_configs(State(s): State<Arc<ApiState>>, body: Bytes) -> Response {
     let cfg = match Config::from_file(path) {
         Ok(cfg) => cfg,
         Err(err) => {
+            tracing::debug!(error = %err, "userspace clash PUT /configs parse failed");
             return (
                 StatusCode::BAD_REQUEST,
-                axum::Json(json!({ "message": format!("failed to parse config: {err}") })),
+                axum::Json(json!({ "message": "failed to parse config" })),
             )
                 .into_response();
         }
     };
     match s.userspace.reload(&cfg) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            axum::Json(json!({ "message": format!("reload failed: {err}") })),
-        )
-            .into_response(),
+        Err(err) => {
+            tracing::debug!(error = %err, "userspace clash PUT /configs reload failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                axum::Json(json!({ "message": "config reload failed" })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -322,6 +340,29 @@ fn proxy_entry(userspace: &UserspaceRouter, name: &str) -> Option<Value> {
         }));
     }
     None
+}
+
+async fn get_groups(State(s): State<Arc<ApiState>>) -> impl IntoResponse {
+    let proxies: Vec<Value> = s
+        .userspace
+        .group_names()
+        .iter()
+        .filter_map(|group| proxy_entry(&s.userspace, group))
+        .collect();
+    axum::Json(json!({ "proxies": proxies }))
+}
+
+async fn get_group(State(s): State<Arc<ApiState>>, Path(name): Path<String>) -> Response {
+    if s.userspace.groups().get_group_policy(&name).is_some()
+        && let Some(entry) = proxy_entry(&s.userspace, &name)
+    {
+        return axum::Json(entry).into_response();
+    }
+    (
+        StatusCode::NOT_FOUND,
+        axum::Json(json!({ "message": "group not found" })),
+    )
+        .into_response()
 }
 
 async fn get_proxies(State(s): State<Arc<ApiState>>) -> impl IntoResponse {
@@ -613,6 +654,24 @@ mod tests {
         )
         .await;
         assert!(t1.contains("\"up\":0") && t1.contains("\"down\":0"), "{t1}");
+
+        // 6. GET /group and GET /group/{name}
+        let groups = send(
+            addr,
+            "GET /group HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer top-secret\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(groups.starts_with("HTTP/1.1 200"), "unexpected: {groups}");
+        assert!(groups.contains("\"proxies\""), "unexpected: {groups}");
+        let missing_group = send(
+            addr,
+            "GET /group/missing HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer top-secret\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(
+            missing_group.starts_with("HTTP/1.1 404"),
+            "unexpected: {missing_group}"
+        );
 
         server.abort();
     }
