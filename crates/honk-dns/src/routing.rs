@@ -289,6 +289,29 @@ mod compiler {
                         ip_cidr_accept_empty: *ip_cidr_accept_empty,
                     })
                 }
+                DnsCond::Network { not, networks } => {
+                    if !allow_sip {
+                        anyhow::bail!("DNS network condition is request-only");
+                    }
+                    Ok(CompiledCond::Network {
+                        not: *not,
+                        networks: networks.clone(),
+                    })
+                }
+                DnsCond::Port { not, ports } => {
+                    if !allow_sip {
+                        anyhow::bail!("DNS port condition is request-only");
+                    }
+                    Ok(CompiledCond::Port {
+                        not: *not,
+                        ports: ports.clone(),
+                    })
+                }
+                DnsCond::AnyOf { rules } => rules
+                    .iter()
+                    .map(|rule| compile_conditions(rule, modes, shared, allow_sip))
+                    .collect::<anyhow::Result<_>>()
+                    .map(CompiledCond::AnyOf),
                 DnsCond::NotAll { conditions } => {
                     let inner = compile_conditions(conditions, modes, shared, allow_sip)?;
                     Ok(CompiledCond::NotAll(inner))
@@ -354,8 +377,8 @@ mod config {
 
     pub(super) fn request_upstream(action: &DnsRequestAction) -> Option<&str> {
         match action {
-            DnsRequestAction::Reject | DnsRequestAction::AsIs => None,
             DnsRequestAction::Upstream(name) => Some(name),
+            _ => None,
         }
     }
 
@@ -370,7 +393,10 @@ mod matcher {
     use std::net::IpAddr;
     use std::sync::Arc;
 
+    use honk_config::dns::DnsNetwork;
     use honk_router::{BinaryLpmTrie, CompactDomainSet, CompiledRegexSet};
+
+    use super::DnsClient;
 
     #[derive(Clone)]
     pub(super) struct CompiledQnameSet {
@@ -424,13 +450,22 @@ mod matcher {
             sets: Vec<Arc<honk_router::srs::SrsRuleSet>>,
             ip_cidr_accept_empty: bool,
         },
+        Network {
+            not: bool,
+            networks: Vec<DnsNetwork>,
+        },
+        Port {
+            not: bool,
+            ports: Vec<u16>,
+        },
+        AnyOf(Vec<Vec<CompiledCond>>),
         NotAll(Vec<CompiledCond>),
     }
 
     pub(super) struct Evaluation<'a> {
         domain: &'a str,
         qtype: u16,
-        source_ip: Option<IpAddr>,
+        client: DnsClient,
         subscriptions: Option<&'a [String]>,
         clash_mode: Option<u8>,
         answer_ips: &'a [IpAddr],
@@ -446,13 +481,13 @@ mod matcher {
         pub(super) fn request(
             domain: &'a str,
             qtype: u16,
-            source_ip: Option<IpAddr>,
+            client: DnsClient,
             clash_mode: u8,
         ) -> Self {
             Self {
                 domain,
                 qtype,
-                source_ip,
+                client,
                 subscriptions: None,
                 clash_mode: Some(clash_mode),
                 answer_ips: &[],
@@ -470,7 +505,7 @@ mod matcher {
             Self {
                 domain,
                 qtype: 0,
-                source_ip: None,
+                client: DnsClient::default(),
                 subscriptions: Some(subscriptions),
                 clash_mode: Some(clash_mode),
                 answer_ips: &[],
@@ -482,7 +517,7 @@ mod matcher {
             Self {
                 domain,
                 qtype,
-                source_ip: None,
+                client: DnsClient::default(),
                 subscriptions: None,
                 clash_mode: None,
                 answer_ips: context.answer_ips,
@@ -501,76 +536,102 @@ mod matcher {
         mut observe: impl FnMut(usize, bool),
     ) -> bool {
         conditions.iter().enumerate().all(|(index, condition)| {
-            let (matched, negated) = match condition {
-                CompiledCond::Qname { not, qnames } => (qnames.matches(value.domain), *not),
-                CompiledCond::Qtype { not, types } => (types.contains(&value.qtype), *not),
-                CompiledCond::Sip { not, nets } => {
-                    let Some(source_ip) = value.source_ip else {
-                        observe(index, false);
-                        return false;
-                    };
-                    (nets.iter().any(|net| net.contains(&source_ip)), *not)
-                }
-                CompiledCond::Subtag { not, pattern } => {
-                    let Some(subscriptions) = value.subscriptions else {
-                        observe(index, false);
-                        return false;
-                    };
-                    (subscriptions.iter().any(|tag| pattern.is_match(tag)), *not)
-                }
-                CompiledCond::ClashMode { not, ids } => {
-                    let Some(mode) = value.clash_mode else {
-                        observe(index, false);
-                        return false;
-                    };
-                    (ids.contains(&mode), *not)
-                }
-                CompiledCond::Upstream { not, names } => {
-                    (names.iter().any(|name| name == value.from_upstream), *not)
-                }
-                CompiledCond::Ip { not, trie } => {
-                    (value.answer_ips.iter().any(|ip| trie.matches(ip)), *not)
-                }
-                CompiledCond::RuleSet {
-                    not,
-                    sets,
-                    ip_cidr_accept_empty,
-                } => {
-                    let matched = if value.answer_ips.is_empty() {
-                        if *ip_cidr_accept_empty && !value.from_upstream.is_empty() {
-                            true
-                        } else {
-                            let input = honk_router::srs::SrsMatchInput {
-                                query_type: (value.qtype != 0).then_some(value.qtype),
-                                domain: Some(value.domain),
-                                src_ip: value.source_ip,
-                                ..Default::default()
-                            };
-                            sets.iter().any(|rs| rs.matches(&input))
-                        }
-                    } else {
-                        value.answer_ips.iter().any(|ip| {
-                            let input = honk_router::srs::SrsMatchInput {
-                                query_type: (value.qtype != 0).then_some(value.qtype),
-                                domain: Some(value.domain),
-                                src_ip: value.source_ip,
-                                dst_ip: Some(*ip),
-                                ..Default::default()
-                            };
-                            sets.iter().any(|rs| rs.matches(&input))
-                        })
-                    };
-                    (matched, *not)
-                }
-                CompiledCond::NotAll(inner) => {
-                    let all_matched = eval_conditions(inner, value);
-                    (all_matched, true)
-                }
-            };
-            let result = matched != negated;
+            let result = eval_condition(condition, value) == Some(true);
             observe(index, result);
             result
         })
+    }
+
+    /// Whether every condition holds; `None` when that depends on an unknown fact.
+    fn eval_all(conditions: &[CompiledCond], value: &Evaluation<'_>) -> Option<bool> {
+        let mut unknown = false;
+        for condition in conditions {
+            match eval_condition(condition, value) {
+                Some(true) => {}
+                Some(false) => return Some(false),
+                None => unknown = true,
+            }
+        }
+        (!unknown).then_some(true)
+    }
+
+    /// `None` for a fact the query lacks, so that no enclosing `invert` can
+    /// turn it into a match.
+    fn eval_condition(condition: &CompiledCond, value: &Evaluation<'_>) -> Option<bool> {
+        let (matched, negated) = match condition {
+            CompiledCond::Qname { not, qnames } => (qnames.matches(value.domain), *not),
+            CompiledCond::Qtype { not, types } => (types.contains(&value.qtype), *not),
+            CompiledCond::Sip { not, nets } => {
+                let source_ip = value.client.source_ip?;
+                (nets.iter().any(|net| net.contains(&source_ip)), *not)
+            }
+            CompiledCond::Subtag { not, pattern } => {
+                let subscriptions = value.subscriptions?;
+                (subscriptions.iter().any(|tag| pattern.is_match(tag)), *not)
+            }
+            CompiledCond::ClashMode { not, ids } => {
+                let mode = value.clash_mode?;
+                (ids.contains(&mode), *not)
+            }
+            CompiledCond::Upstream { not, names } => {
+                (names.iter().any(|name| name == value.from_upstream), *not)
+            }
+            CompiledCond::Ip { not, trie } => {
+                (value.answer_ips.iter().any(|ip| trie.matches(ip)), *not)
+            }
+            CompiledCond::RuleSet {
+                not,
+                sets,
+                ip_cidr_accept_empty,
+            } => {
+                let matched = if value.answer_ips.is_empty() {
+                    if *ip_cidr_accept_empty && !value.from_upstream.is_empty() {
+                        true
+                    } else {
+                        let input = honk_router::srs::SrsMatchInput {
+                            query_type: (value.qtype != 0).then_some(value.qtype),
+                            domain: Some(value.domain),
+                            src_ip: value.client.source_ip,
+                            ..Default::default()
+                        };
+                        sets.iter().any(|rs| rs.matches(&input))
+                    }
+                } else {
+                    value.answer_ips.iter().any(|ip| {
+                        let input = honk_router::srs::SrsMatchInput {
+                            query_type: (value.qtype != 0).then_some(value.qtype),
+                            domain: Some(value.domain),
+                            src_ip: value.client.source_ip,
+                            dst_ip: Some(*ip),
+                            ..Default::default()
+                        };
+                        sets.iter().any(|rs| rs.matches(&input))
+                    })
+                };
+                (matched, *not)
+            }
+            CompiledCond::Network { not, networks } => {
+                let network = value.client.network?;
+                (networks.contains(&network), *not)
+            }
+            CompiledCond::Port { not, ports } => {
+                let port = value.client.port?;
+                (ports.contains(&port), *not)
+            }
+            CompiledCond::AnyOf(rules) => {
+                let mut unknown = false;
+                for rule in rules {
+                    match eval_all(rule, value) {
+                        Some(true) => return Some(true),
+                        Some(false) => {}
+                        None => unknown = true,
+                    }
+                }
+                return (!unknown).then_some(false);
+            }
+            CompiledCond::NotAll(inner) => return eval_all(inner, value).map(|matched| !matched),
+        };
+        Some(matched != negated)
     }
 }
 
@@ -581,7 +642,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
 
 use honk_config::dns::{
-    DnsConfig, DnsRequestAction, DnsResponseAction, DnsResponseRouting, DnsRouting,
+    DnsConfig, DnsNetwork, DnsRcode, DnsRequestAction, DnsResponseAction, DnsResponseRouting,
+    DnsRouting,
 };
 use tracing::debug;
 
@@ -590,10 +652,21 @@ use self::config::{request_upstream, response_upstream};
 use self::matcher::{Evaluation, ResponseContext, eval_conditions};
 use honk_router::SharedMatchers;
 
+/// What request rules can know about the client; `None` for lookups honk makes itself.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DnsClient {
+    pub source_ip: Option<IpAddr>,
+    pub network: Option<DnsNetwork>,
+    pub port: Option<u16>,
+}
+
 /// Output of request routing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DnsRequestDecision {
+    /// Answer REFUSED.
     Reject,
+    Answer(DnsRcode),
+    Drop,
     AsIs,
     Upstream(String),
 }
@@ -618,6 +691,7 @@ pub struct DnsRouter {
     observed_response_rules: Option<Vec<CompiledResponseRule>>,
     response_fallback: DnsResponseAction,
     fixed_domain_ttl: HashMap<String, u32>,
+    default_reject_rcode: Option<DnsRcode>,
     rule_count: usize,
 }
 
@@ -662,6 +736,10 @@ impl DnsRouter {
             &dns_config.fixed_domain_ttl,
             shared,
         )
+        .map(|router| Self {
+            default_reject_rcode: dns_config.default_reject_rcode,
+            ..router
+        })
     }
 
     fn build(
@@ -683,6 +761,7 @@ impl DnsRouter {
             observed_response_rules: compiled.observed_response_rules,
             response_fallback: response.fallback.clone(),
             fixed_domain_ttl: fixed_domain_ttl.clone(),
+            default_reject_rcode: None,
         })
     }
 
@@ -698,7 +777,6 @@ impl DnsRouter {
             .0
     }
 
-    #[cfg_attr(not(feature = "native_api"), allow(clippy::unused_enumerate_index))]
     pub fn select_request_with_source(
         &self,
         domain: &str,
@@ -706,9 +784,24 @@ impl DnsRouter {
         source_ip: Option<IpAddr>,
         clash_mode: u8,
     ) -> (DnsRequestDecision, crate::outcome::RouteSource) {
-        let evaluation = Evaluation::request(domain, qtype, source_ip, clash_mode);
+        let client = DnsClient {
+            source_ip,
+            ..Default::default()
+        };
+        self.select_request_for_client(domain, qtype, client, clash_mode)
+    }
+
+    #[cfg_attr(not(feature = "native_api"), allow(clippy::unused_enumerate_index))]
+    pub fn select_request_for_client(
+        &self,
+        domain: &str,
+        qtype: u16,
+        client: DnsClient,
+        clash_mode: u8,
+    ) -> (DnsRequestDecision, crate::outcome::RouteSource) {
+        let evaluation = Evaluation::request(domain, qtype, client, clash_mode);
         let mut capture =
-            crate::observe::flows::dns::RuleCapture::request(domain, qtype, source_ip);
+            crate::observe::flows::dns::RuleCapture::request(domain, qtype, client.source_ip);
         #[cfg(feature = "native_api")]
         let rules = if capture.is_some() {
             self.observed_request_rules
@@ -743,7 +836,7 @@ impl DnsRouter {
                 }
                 debug!(qtype, action = ?rule.action, "DNS request route selected");
                 return (
-                    map_request_action(&rule.action),
+                    self.map_request_action(&rule.action),
                     crate::outcome::RouteSource::Routing,
                 );
             }
@@ -756,7 +849,7 @@ impl DnsRouter {
         }
         debug!(qtype, action = ?self.request_fallback, fallback = true, "DNS request route selected");
         (
-            map_request_action(&self.request_fallback),
+            self.map_request_action(&self.request_fallback),
             crate::outcome::RouteSource::Default,
         )
     }
@@ -889,7 +982,12 @@ impl DnsRouter {
     }
 
     pub fn select_upstream_normalized(&self, domain: &str) -> &str {
-        let evaluation = Evaluation::request(domain, 1, None, honk_adapter::published_mode_id());
+        let evaluation = Evaluation::request(
+            domain,
+            1,
+            DnsClient::default(),
+            honk_adapter::published_mode_id(),
+        );
         for rule in &self.request_rules {
             if eval_conditions(&rule.conditions, &evaluation) {
                 return request_action_name(&rule.action, false);
@@ -926,13 +1024,17 @@ impl DnsRouter {
             .find(|rule| eval_conditions(&rule.conditions, &evaluation))
             .and_then(|rule| request_upstream(&rule.action))
     }
-}
 
-fn map_request_action(action: &DnsRequestAction) -> DnsRequestDecision {
-    match action {
-        DnsRequestAction::Reject => DnsRequestDecision::Reject,
-        DnsRequestAction::AsIs => DnsRequestDecision::AsIs,
-        DnsRequestAction::Upstream(name) => DnsRequestDecision::Upstream(name.clone()),
+    fn map_request_action(&self, action: &DnsRequestAction) -> DnsRequestDecision {
+        match action {
+            DnsRequestAction::Reject => self
+                .default_reject_rcode
+                .map_or(DnsRequestDecision::Reject, DnsRequestDecision::Answer),
+            DnsRequestAction::Answer(rcode) => DnsRequestDecision::Answer(*rcode),
+            DnsRequestAction::Drop => DnsRequestDecision::Drop,
+            DnsRequestAction::AsIs => DnsRequestDecision::AsIs,
+            DnsRequestAction::Upstream(name) => DnsRequestDecision::Upstream(name.clone()),
+        }
     }
 }
 
@@ -950,7 +1052,7 @@ fn request_action_name(action: &DnsRequestAction, fallback: bool) -> &str {
             debug!(upstream = %name, fallback, "DNS request route selected");
             name
         }
-        DnsRequestAction::Reject => {
+        DnsRequestAction::Reject | DnsRequestAction::Answer(_) | DnsRequestAction::Drop => {
             debug!(action = "reject", fallback, "DNS request route selected");
             "reject"
         }
@@ -963,7 +1065,9 @@ fn request_action_name(action: &DnsRequestAction, fallback: bool) -> &str {
 
 fn request_evidence(action: &DnsRequestAction) -> (&'static str, Option<&str>) {
     match action {
-        DnsRequestAction::Reject => ("reject", None),
+        DnsRequestAction::Reject | DnsRequestAction::Answer(_) | DnsRequestAction::Drop => {
+            ("reject", None)
+        }
         DnsRequestAction::AsIs => ("asis", None),
         DnsRequestAction::Upstream(name) => ("upstream", Some(name)),
     }

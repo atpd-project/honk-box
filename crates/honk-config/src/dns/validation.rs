@@ -242,11 +242,9 @@ impl DnsConfig {
         source: &SourceRef,
     ) -> Result<(), DetailedConfigError> {
         for (index, rule) in self.routing.request.rules.iter().enumerate() {
-            if !rule
-                .conditions
-                .iter()
-                .any(|condition| matches!(condition, DnsCond::Subtag { .. }))
-            {
+            if !rule.conditions.iter().any(|condition| {
+                condition.any(&mut |condition| matches!(condition, DnsCond::Subtag { .. }))
+            }) {
                 continue;
             }
             let rejection = if rule.conditions.iter().any(|condition| match condition {
@@ -285,7 +283,10 @@ impl DnsConfig {
                                 "a subtag() DNS rule's upstream must be declared `-> direct`",
                             ))
                     }
-                    DnsRequestAction::AsIs | DnsRequestAction::Reject => Some((
+                    DnsRequestAction::AsIs
+                    | DnsRequestAction::Reject
+                    | DnsRequestAction::Answer(_)
+                    | DnsRequestAction::Drop => Some((
                         "subtag-dns-action",
                         "action",
                         "a subtag() DNS rule must select an upstream",

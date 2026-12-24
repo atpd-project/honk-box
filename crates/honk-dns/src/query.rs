@@ -1,6 +1,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
+use honk_config::dns::DnsNetwork;
 use thiserror::Error;
 
 mod parser;
@@ -288,12 +289,14 @@ pub enum IngressProfile {
 pub struct DnsRequestMeta {
     source_ip: Option<IpAddr>,
     original_dst: Option<SocketAddr>,
+    network: Option<DnsNetwork>,
 }
 
 impl DnsRequestMeta {
     pub const EMPTY: Self = Self {
         source_ip: None,
         original_dst: None,
+        network: None,
     };
 
     pub fn new(source_ip: Option<IpAddr>, original_dst: Option<SocketAddr>) -> Self {
@@ -306,7 +309,22 @@ impl DnsRequestMeta {
         Self {
             source_ip,
             original_dst,
+            network: None,
         }
+    }
+
+    /// Adds the client's transport; API and internal lookups have none.
+    pub const fn with_ingress(mut self, ingress: IngressProfile) -> Self {
+        self.network = match ingress {
+            IngressProfile::Udp { .. } => Some(DnsNetwork::Udp),
+            IngressProfile::Tcp => Some(DnsNetwork::Tcp),
+            IngressProfile::Api | IngressProfile::Internal => None,
+        };
+        self
+    }
+
+    pub const fn network(self) -> Option<DnsNetwork> {
+        self.network
     }
 
     pub const fn source_ip(self) -> Option<IpAddr> {

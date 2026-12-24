@@ -202,6 +202,9 @@ impl LookupGuard {
                 };
                 self.finish(status, (status == "failed").then_some("servfail"));
             }
+            Err(error) if matches!(error.unshared(), DnsForwardError::Dropped) => {
+                self.finish("rejected", None);
+            }
             Err(error) => {
                 if let DnsForwardError::Exchange { source, .. } | DnsForwardError::Internal(source) =
                     error.unshared()
@@ -219,7 +222,9 @@ impl LookupGuard {
                     DnsForwardError::Internal(_) | DnsForwardError::RejectedPlanEscaped => {
                         "resolution_failed"
                     }
-                    DnsForwardError::Shared(_) => unreachable!("unwrapped shared failure"),
+                    DnsForwardError::Dropped | DnsForwardError::Shared(_) => {
+                        unreachable!("handled above")
+                    }
                 };
                 self.finish("failed", Some(code));
             }

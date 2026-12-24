@@ -47,12 +47,28 @@ pub struct DnsController {
 
 pub(crate) struct DnsClientAnswer(Result<honk_dns::outcome::DnsOutcome, Vec<u8>>);
 
+fn is_dropped(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<honk_dns::forwarder::DnsForwardError>()
+        .is_some_and(|error| {
+            matches!(
+                error.unshared(),
+                honk_dns::forwarder::DnsForwardError::Dropped
+            )
+        })
+}
+
 impl DnsClientAnswer {
     pub(crate) fn wire(&self) -> &[u8] {
         match &self.0 {
             Ok(outcome) => outcome.rendered(),
             Err(response) => response,
         }
+    }
+
+    /// A rule dropped the query: nothing may be sent.
+    pub(crate) fn is_dropped(&self) -> bool {
+        self.wire().is_empty()
     }
 
     pub(crate) fn outcome(&self) -> Option<&honk_dns::outcome::DnsOutcome> {
@@ -304,6 +320,7 @@ impl DnsController {
             .await
         {
             Ok(Some(outcome)) => outcome,
+            Err(error) if is_dropped(&error) => return Some(DnsClientAnswer(Err(Vec::new()))),
             Ok(None) | Err(_) => return None,
         };
         self.project_answer(&admission.runtime, outcome).await.ok()
@@ -354,6 +371,7 @@ impl DnsController {
                     crate::stats::record_dns_event(crate::stats::DnsStatEvent::OutcomeRejected);
                     break 'failed build_dns_refused(data);
                 }
+                Err(error) if is_dropped(&error) => return DnsClientAnswer(Err(Vec::new())),
                 Err(error) => {
                     crate::logging::warn_throttled!(
                         error = %error,

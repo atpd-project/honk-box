@@ -8,7 +8,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use honk_config::dns::{
-    DnsCond, DnsDomainMatcher, DnsRequestAction, DnsResponseAction, DnsRouting, DnsTagMatcher,
+    DnsCond, DnsDomainMatcher, DnsNetwork, DnsRequestAction, DnsResponseAction, DnsRouting,
+    DnsTagMatcher,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -170,7 +171,9 @@ fn request_action(action: &DnsRequestAction) -> Action {
     match action {
         DnsRequestAction::Upstream(name) => ("upstream", Some(name.clone())),
         DnsRequestAction::AsIs => ("asis", None),
-        DnsRequestAction::Reject => ("reject", None),
+        DnsRequestAction::Reject | DnsRequestAction::Answer(_) | DnsRequestAction::Drop => {
+            ("reject", None)
+        }
     }
 }
 
@@ -228,6 +231,24 @@ fn display(conditions: &[DnsCond]) -> String {
             DnsCond::ClashMode { not, names } => render("clash_mode", *not, names.clone()),
             DnsCond::Ip { not, cidrs } => render("ip", *not, cidrs.clone()),
             DnsCond::RuleSet { not, tags, .. } => render("rule_set", *not, tags.clone()),
+            DnsCond::Network { not, networks } => render(
+                "network",
+                *not,
+                networks
+                    .iter()
+                    .map(|network| match network {
+                        DnsNetwork::Udp => "udp".to_owned(),
+                        DnsNetwork::Tcp => "tcp".to_owned(),
+                    })
+                    .collect(),
+            ),
+            DnsCond::Port { not, ports } => {
+                render("port", *not, ports.iter().map(u16::to_string).collect())
+            }
+            DnsCond::AnyOf { rules } => {
+                let rules: Vec<_> = rules.iter().map(|rule| display(rule)).collect();
+                format!("(({}))", rules.join(") || ("))
+            }
             DnsCond::NotAll { conditions } => {
                 format!("!({})", display(conditions))
             }

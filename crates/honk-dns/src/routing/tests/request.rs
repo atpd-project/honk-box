@@ -643,3 +643,118 @@ fn dns_invert_negates_whole_conjunction_and_accepts_as_is_strategy() {
         DnsRequestDecision::Upstream("special".into())
     );
 }
+
+fn router(dns: serde_json::Value) -> DnsRouter {
+    let config = honk_config::Config::from_json_str(&serde_json::json!({ "dns": dns }).to_string())
+        .expect("parse config");
+    DnsRouter::new_from_dns_config(&config.dns).expect("compile DNS router")
+}
+
+#[test]
+fn network_port_and_logical_rules_select_by_client() {
+    use crate::routing::DnsClient;
+    use honk_config::dns::DnsNetwork::{self, Tcp, Udp};
+
+    let router = router(serde_json::json!({
+        "servers": [
+            { "tag": "tcp", "type": "udp", "server": "192.0.2.1" },
+            { "tag": "either", "type": "udp", "server": "192.0.2.2" },
+            { "tag": "inverted", "type": "udp", "server": "192.0.2.3" },
+            { "tag": "other", "type": "udp", "server": "192.0.2.4" }
+        ],
+        "rules": [
+            { "network": "tcp", "port": 53, "server": "tcp" },
+            { "type": "logical", "mode": "or", "server": "either",
+              "rules": [{ "domain": "a.test" }, { "domain": "b.test", "ip_version": 6 }] },
+            { "type": "logical", "mode": "and", "invert": true, "server": "inverted",
+              "rules": [{ "domain_suffix": "test" }, { "query_type": "A" }] }
+        ],
+        "final": "other"
+    }));
+    let select = |domain, qtype, network: Option<DnsNetwork>, port| {
+        let client = DnsClient {
+            source_ip: None,
+            network,
+            port,
+        };
+        match router.select_request_for_client(domain, qtype, client, 0).0 {
+            DnsRequestDecision::Upstream(name) => name,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(select("c.test", 1, Some(Tcp), Some(53)), "tcp");
+    assert_eq!(select("c.test", 1, Some(Tcp), Some(5353)), "other");
+    assert_eq!(select("c.test", 1, Some(Udp), Some(53)), "other");
+    assert_eq!(select("c.test", 1, None, None), "other");
+    assert_eq!(select("a.test", 1, Some(Udp), None), "either");
+    assert_eq!(select("b.test", 28, Some(Udp), None), "either");
+    assert_eq!(select("b.test", 1, Some(Udp), None), "other");
+    assert_eq!(select("c.test", 28, Some(Udp), None), "inverted");
+}
+
+#[test]
+fn an_unknown_fact_never_satisfies_an_inverted_rule() {
+    use crate::routing::DnsClient;
+    use honk_config::dns::DnsNetwork::{self, Tcp, Udp};
+
+    for rule in [
+        serde_json::json!({ "network": "tcp", "port": 53, "invert": true, "server": "inverted" }),
+        serde_json::json!({ "type": "logical", "mode": "or", "invert": true, "server": "inverted",
+            "rules": [{ "network": "udp", "port": 5353 }, { "network": "tcp", "port": 53 }] }),
+    ] {
+        let router = router(serde_json::json!({
+            "servers": [
+                { "tag": "inverted", "type": "udp", "server": "192.0.2.1" },
+                { "tag": "other", "type": "udp", "server": "192.0.2.2" }
+            ],
+            "rules": [rule],
+            "final": "other"
+        }));
+        let select = |network: Option<DnsNetwork>, port| {
+            let client = DnsClient {
+                source_ip: None,
+                network,
+                port,
+            };
+            match router.select_request_for_client("a.test", 1, client, 0).0 {
+                DnsRequestDecision::Upstream(name) => name,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(select(None, None), "other", "a lookup honk makes itself");
+        assert_eq!(select(Some(Tcp), None), "other", "the port decides");
+        assert_eq!(select(Some(Tcp), Some(53)), "other");
+        assert_eq!(select(Some(Udp), Some(53)), "inverted");
+    }
+}
+
+#[test]
+fn reject_uses_the_rule_code_then_the_configured_default() {
+    use honk_config::dns::DnsRcode;
+    let decide = |default: Option<&str>, options: serde_json::Value| {
+        let mut rule = serde_json::json!({ "domain": "a.test", "action": "reject" });
+        rule.as_object_mut()
+            .unwrap()
+            .extend(options.as_object().unwrap().clone());
+        let mut dns = serde_json::json!({ "rules": [rule] });
+        if let Some(default) = default {
+            dns["default_reject_rcode"] = default.into();
+        }
+        router(dns).select_request("a.test", 1)
+    };
+    let nxdomain = serde_json::from_value::<DnsRcode>("NXDOMAIN".into()).unwrap();
+    let none = || serde_json::json!({});
+    assert_eq!(decide(None, none()), DnsRequestDecision::Reject);
+    assert_eq!(
+        decide(Some("NXDOMAIN"), none()),
+        DnsRequestDecision::Answer(nxdomain)
+    );
+    assert_eq!(
+        decide(Some("NXDOMAIN"), serde_json::json!({ "rcode": "NOERROR" })),
+        DnsRequestDecision::Answer(DnsRcode::NOERROR)
+    );
+    assert_eq!(
+        decide(Some("NXDOMAIN"), serde_json::json!({ "method": "drop" })),
+        DnsRequestDecision::Drop
+    );
+}

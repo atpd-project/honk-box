@@ -21,6 +21,22 @@ impl StringOrVec {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OneOrMany<T> {
+    One(T),
+    Many(Vec<T>),
+}
+
+impl<T> OneOrMany<T> {
+    fn into_vec(self) -> Vec<T> {
+        match self {
+            Self::One(value) => vec![value],
+            Self::Many(values) => values,
+        }
+    }
+}
+
 fn parse_qtype_value<E: serde::de::Error>(v: serde_json::Value) -> Result<u16, E> {
     match v {
         serde_json::Value::Number(n) => n
@@ -72,12 +88,51 @@ pub struct DnsRouting {
     pub response: DnsResponseRouting,
 }
 
+/// A response code answered without asking an upstream, by name on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DnsRcode(u8);
+
+impl DnsRcode {
+    pub const NOERROR: Self = Self(0);
+    pub const REFUSED: Self = Self(5);
+    const NAMES: [&str; 6] = [
+        "NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED",
+    ];
+
+    pub const fn code(self) -> u8 {
+        self.0
+    }
+}
+
+impl Serialize for DnsRcode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(Self::NAMES[usize::from(self.0)])
+    }
+}
+
+impl<'de> Deserialize<'de> for DnsRcode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        (0u8..)
+            .zip(Self::NAMES)
+            .find(|(_, known)| name.trim().eq_ignore_ascii_case(known))
+            .map(|(code, _)| Self(code))
+            .ok_or_else(|| serde::de::Error::custom(UNKNOWN_DNS_RCODE))
+    }
+}
+
 /// Request action: what to do with the DNS query.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DnsRequestAction {
-    /// Drop the query — return empty success answer.
+    /// Answer `dns.default_reject_rcode`, REFUSED when unset.
     Reject,
+    /// Answer this code with no records.
+    #[serde(skip_deserializing)]
+    Answer(DnsRcode),
+    /// Send no answer at all.
+    #[serde(skip_deserializing)]
+    Drop,
     /// Bypass routing, send directly to the connection's original destination.
     AsIs,
     /// Send to the named upstream.
@@ -224,6 +279,28 @@ pub enum DnsCond {
         #[serde(default)]
         ip_cidr_accept_empty: bool,
     },
+    /// Request only: match the transport the client asked over.
+    Network {
+        /// Negate this condition.
+        #[serde(default)]
+        not: bool,
+        /// Transports (OR-ed within).
+        networks: Vec<DnsNetwork>,
+    },
+    /// Request only: match the port the client sent the query to.
+    Port {
+        /// Negate this condition.
+        #[serde(default)]
+        not: bool,
+        /// Ports (OR-ed within).
+        ports: Vec<u16>,
+    },
+    /// Match when all conditions of at least one entry match (`"type": "logical"`,
+    /// `"mode": "or"`).
+    AnyOf {
+        /// Alternatives, each an AND-ed list.
+        rules: Vec<Vec<DnsCond>>,
+    },
     /// Whole-conjunction negation (`!(c1 && c2 && ...)`), used for sing-box
     /// multi-field `invert: true` DNS rules (#65).
     NotAll {
@@ -231,6 +308,50 @@ pub enum DnsCond {
         conditions: Vec<DnsCond>,
     },
 }
+
+/// Transport of a client DNS query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DnsNetwork {
+    Udp,
+    Tcp,
+}
+
+impl DnsCond {
+    /// Whether `test` holds for this condition or one nested in it.
+    pub fn any(&self, test: &mut dyn FnMut(&Self) -> bool) -> bool {
+        test(self)
+            || match self {
+                Self::AnyOf { rules } => rules.iter().flatten().any(|inner| inner.any(test)),
+                Self::NotAll { conditions } => conditions.iter().any(|inner| inner.any(test)),
+                _ => false,
+            }
+    }
+}
+
+pub(crate) const UNKNOWN_DNS_RCODE: &str =
+    "a DNS rcode must be NOERROR, FORMERR, SERVFAIL, NXDOMAIN, NOTIMP or REFUSED";
+pub(crate) const DNS_RULE_IP_VERSION: &str = "ip_version in a DNS rule must be 4 or 6";
+pub(crate) const DNS_RULE_LOGICAL: &str = "a logical DNS rule needs mode 'and' or 'or' and a non-empty 'rules' list, and takes no matcher fields of its own";
+pub(crate) const DNS_RULE_ACTION_OPTION: &str =
+    "'method' and 'rcode' belong to the DNS rule action 'reject', and 'rcode' to 'predefined'";
+pub(crate) const DNS_RULE_REJECT_METHOD: &str =
+    "the DNS rule reject method must be 'default' or 'drop', and 'drop' takes no rcode";
+pub(crate) const DNS_RULE_PREDEFINED_RECORDS: &str = "the DNS rule action 'predefined' supports only 'rcode' in honk-box; use a hosts server for addresses";
+pub(crate) const DNS_RULE_NO_FACT: &str = "a DNS query in honk-box carries no inbound or process; remove 'inbound' or 'process_name' from the DNS rule";
+/// Fixed reasons a DNS rule fails to load, safe to show to the operator.
+pub(crate) const DNS_RULE_REASONS: &[&str] = &[
+    UNKNOWN_DNS_RULE_KEY,
+    EMPTY_DNS_RULE,
+    MIXED_DNS_RULE,
+    UNKNOWN_DNS_RCODE,
+    DNS_RULE_IP_VERSION,
+    DNS_RULE_LOGICAL,
+    DNS_RULE_ACTION_OPTION,
+    DNS_RULE_REJECT_METHOD,
+    DNS_RULE_PREDEFINED_RECORDS,
+    DNS_RULE_NO_FACT,
+];
 
 pub(crate) const UNKNOWN_DNS_RULE_KEY: &str =
     "a DNS rule has an unsupported key; `honk-box check` names it";
@@ -249,6 +370,10 @@ pub(crate) const DNS_CONDITION_KEYS: &[&str] = &[
     "tags",
     "names",
     "ip_cidr_accept_empty",
+    "networks",
+    "ports",
+    "rules",
+    "conditions",
 ];
 
 /// `conditions[]` that refuses unknown keys but keeps `_` comments.
@@ -370,17 +495,217 @@ impl Serialize for DnsRequestRule {
                 _ => {}
             }
             match &self.action {
-                DnsRequestAction::Reject => map.serialize_entry("action", "reject")?,
-                DnsRequestAction::AsIs => map.serialize_entry("action", "as_is")?,
                 DnsRequestAction::Upstream(s) => map.serialize_entry("server", s)?,
+                DnsRequestAction::AsIs => map.serialize_entry("action", "as_is")?,
+                action => serialize_reject(&mut map, action)?,
             }
         } else {
             if !self.conditions.is_empty() {
                 map.serialize_entry("conditions", &self.conditions)?;
             }
-            map.serialize_entry("action", &self.action)?;
+            match &self.action {
+                DnsRequestAction::Upstream(_) | DnsRequestAction::AsIs => {
+                    map.serialize_entry("action", &self.action)?;
+                }
+                action => serialize_reject(&mut map, action)?,
+            }
         }
         map.end()
+    }
+}
+
+fn serialize_reject<M: SerializeMap>(
+    map: &mut M,
+    action: &DnsRequestAction,
+) -> Result<(), M::Error> {
+    map.serialize_entry("action", "reject")?;
+    match action {
+        DnsRequestAction::Answer(rcode) => map.serialize_entry("rcode", rcode),
+        DnsRequestAction::Drop => map.serialize_entry("method", "drop"),
+        _ => Ok(()),
+    }
+}
+
+/// The flat matcher fields of a request rule or of a logical rule's child.
+#[derive(Default)]
+struct FlatMatchers {
+    kind: Option<String>,
+    mode: Option<String>,
+    rules: Vec<LogicalChild>,
+    names: Vec<DnsDomainMatcher>,
+    source_ip_cidr: Vec<String>,
+    clash_mode: Vec<String>,
+    query_type: Vec<u16>,
+    ip_version: Option<u8>,
+    network: Vec<DnsNetwork>,
+    port: Vec<u16>,
+    rule_set: Vec<String>,
+    rule_set_ip_cidr_accept_empty: bool,
+    invert: bool,
+}
+
+struct LogicalChild(FlatMatchers);
+
+impl FlatMatchers {
+    /// Reads the value of `key`; `false` leaves it to the caller.
+    fn read<'de, A: MapAccess<'de>>(&mut self, key: &str, map: &mut A) -> Result<bool, A::Error> {
+        let mut names = |matcher: fn(String) -> DnsDomainMatcher| {
+            let values = map.next_value::<StringOrVec>()?.into_vec();
+            self.names.extend(values.into_iter().map(matcher));
+            Ok::<_, A::Error>(())
+        };
+        match key {
+            "domain" => names(DnsDomainMatcher::Full)?,
+            "domain_suffix" => names(DnsDomainMatcher::Suffix)?,
+            "domain_keyword" => names(DnsDomainMatcher::Keyword)?,
+            "domain_regex" => names(DnsDomainMatcher::Regex)?,
+            "source_ip_cidr" => self.source_ip_cidr = map.next_value::<StringOrVec>()?.into_vec(),
+            "clash_mode" => self.clash_mode = map.next_value::<StringOrVec>()?.into_vec(),
+            "query_type" => self.query_type = map.next_value::<QtypeList>()?.0,
+            "ip_version" => {
+                self.ip_version = map.next_value()?;
+                if !matches!(self.ip_version, None | Some(4 | 6)) {
+                    return Err(serde::de::Error::custom(DNS_RULE_IP_VERSION));
+                }
+            }
+            "network" => self.network = map.next_value::<OneOrMany<DnsNetwork>>()?.into_vec(),
+            "port" => self.port = map.next_value::<OneOrMany<u16>>()?.into_vec(),
+            "rule_set" => self.rule_set = map.next_value::<StringOrVec>()?.into_vec(),
+            "rule_set_ip_cidr_accept_empty" | "rule_set_ipcidr_accept_empty" => {
+                self.rule_set_ip_cidr_accept_empty = map.next_value()?;
+            }
+            "invert" => self.invert = map.next_value()?,
+            "type" => self.kind = map.next_value()?,
+            "mode" => self.mode = map.next_value()?,
+            "rules" => self.rules = map.next_value()?,
+            "inbound" | "process_name" => return Err(serde::de::Error::custom(DNS_RULE_NO_FACT)),
+            _ if key.starts_with('_') => {
+                map.next_value::<IgnoredAny>()?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// The AND-ed conditions; empty without matcher fields.
+    fn into_conditions(self) -> Result<Vec<DnsCond>, &'static str> {
+        let mut out = Vec::new();
+        if !self.names.is_empty() {
+            out.push(DnsCond::Qname {
+                not: false,
+                matchers: self.names,
+            });
+        }
+        if !self.source_ip_cidr.is_empty() {
+            out.push(DnsCond::Sip {
+                not: false,
+                cidrs: self.source_ip_cidr,
+            });
+        }
+        if !self.clash_mode.is_empty() {
+            out.push(DnsCond::ClashMode {
+                not: false,
+                names: self.clash_mode,
+            });
+        }
+        if !self.query_type.is_empty() {
+            out.push(DnsCond::Qtype {
+                not: false,
+                types: self.query_type,
+            });
+        }
+        if let Some(version) = self.ip_version {
+            out.push(DnsCond::Qtype {
+                not: false,
+                types: vec![if version == 4 { 1 } else { 28 }],
+            });
+        }
+        if !self.network.is_empty() {
+            out.push(DnsCond::Network {
+                not: false,
+                networks: self.network,
+            });
+        }
+        if !self.port.is_empty() {
+            out.push(DnsCond::Port {
+                not: false,
+                ports: self.port,
+            });
+        }
+        if !self.rule_set.is_empty() {
+            out.push(DnsCond::RuleSet {
+                not: false,
+                tags: self.rule_set,
+                ip_cidr_accept_empty: self.rule_set_ip_cidr_accept_empty,
+            });
+        }
+        match self.kind.as_deref() {
+            None | Some("" | "default") if self.mode.is_none() && self.rules.is_empty() => {}
+            Some("logical") if out.is_empty() && !self.rules.is_empty() => {
+                let rules = self
+                    .rules
+                    .into_iter()
+                    .map(|LogicalChild(child)| match child.into_conditions()? {
+                        conditions if conditions.is_empty() => Err(EMPTY_DNS_RULE),
+                        conditions => Ok(conditions),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                match self.mode.as_deref() {
+                    Some("and") => out.extend(rules.into_iter().flatten()),
+                    Some("or") => out.push(DnsCond::AnyOf { rules }),
+                    _ => return Err(DNS_RULE_LOGICAL),
+                }
+            }
+            _ => return Err(DNS_RULE_LOGICAL),
+        }
+        // `invert` negates the whole conjunction, not each condition (#65).
+        if self.invert && !out.is_empty() {
+            let negated_in_place = match out.as_mut_slice() {
+                [
+                    DnsCond::Qname { not, .. }
+                    | DnsCond::Sip { not, .. }
+                    | DnsCond::ClashMode { not, .. }
+                    | DnsCond::Qtype { not, .. }
+                    | DnsCond::Network { not, .. }
+                    | DnsCond::Port { not, .. }
+                    | DnsCond::RuleSet { not, .. },
+                ] => {
+                    *not = !*not;
+                    true
+                }
+                _ => false,
+            };
+            if !negated_in_place {
+                out = vec![DnsCond::NotAll { conditions: out }];
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl<'de> Deserialize<'de> for LogicalChild {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ChildVisitor;
+
+        impl<'de> Visitor<'de> for ChildVisitor {
+            type Value = LogicalChild;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a DNS rule object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut child = FlatMatchers::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    if !child.read(&key, &mut map)? {
+                        return Err(serde::de::Error::custom(UNKNOWN_DNS_RULE_KEY));
+                    }
+                }
+                Ok(LogicalChild(child))
+            }
+        }
+
+        deserializer.deserialize_map(ChildVisitor)
     }
 }
 
@@ -396,141 +721,78 @@ impl<'de> Deserialize<'de> for DnsRequestRule {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut domain = Vec::new();
-                let mut domain_suffix = Vec::new();
-                let mut domain_keyword = Vec::new();
-                let mut domain_regex = Vec::new();
-                let mut source_ip_cidr = Vec::new();
-                let mut clash_mode = Vec::new();
-                let mut rule_set = Vec::new();
-                let mut rule_set_ip_cidr_accept_empty = false;
-                let mut query_type = Vec::new();
-                let mut invert = false;
+                use serde::de::Error;
+
+                let mut flat = FlatMatchers::default();
                 let mut server: Option<String> = None;
-                let mut action_val: Option<serde_json::Value> = None;
+                let mut action: Option<serde_json::Value> = None;
+                let mut method: Option<String> = None;
+                let mut rcode: Option<DnsRcode> = None;
+                let mut records = false;
                 let mut conditions = StrictConditions::default();
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
-                        "domain" => domain = map.next_value::<StringOrVec>()?.into_vec(),
-                        "domain_suffix" => {
-                            domain_suffix = map.next_value::<StringOrVec>()?.into_vec();
-                        }
-                        "domain_keyword" => {
-                            domain_keyword = map.next_value::<StringOrVec>()?.into_vec();
-                        }
-                        "domain_regex" => {
-                            domain_regex = map.next_value::<StringOrVec>()?.into_vec();
-                        }
-                        "source_ip_cidr" => {
-                            source_ip_cidr = map.next_value::<StringOrVec>()?.into_vec();
-                        }
-                        "clash_mode" => clash_mode = map.next_value::<StringOrVec>()?.into_vec(),
-                        "rule_set" => rule_set = map.next_value::<StringOrVec>()?.into_vec(),
-                        "rule_set_ip_cidr_accept_empty" | "rule_set_ipcidr_accept_empty" => {
-                            rule_set_ip_cidr_accept_empty = map.next_value()?;
-                        }
-                        "query_type" => query_type = map.next_value::<QtypeList>()?.0,
-                        "invert" => invert = map.next_value()?,
                         "server" => server = map.next_value()?,
-                        "action" => action_val = map.next_value()?,
-                        "conditions" => conditions = map.next_value()?,
-                        _ if key.starts_with('_') => {
-                            let _ = map.next_value::<IgnoredAny>()?;
+                        "action" => action = map.next_value()?,
+                        "method" => method = map.next_value()?,
+                        "rcode" => rcode = map.next_value()?,
+                        "answer" | "ns" | "extra" => {
+                            let value = map.next_value::<serde_json::Value>()?;
+                            records |= !(value.is_null()
+                                || value.as_array().is_some_and(|items| items.is_empty()));
                         }
-                        _ => return Err(serde::de::Error::custom(UNKNOWN_DNS_RULE_KEY)),
+                        "conditions" => conditions = map.next_value()?,
+                        _ => {
+                            if !flat.read(&key, &mut map)? {
+                                return Err(A::Error::custom(UNKNOWN_DNS_RULE_KEY));
+                            }
+                        }
                     }
                 }
 
-                let action = if let Some(server) = server {
-                    DnsRequestAction::Upstream(server)
-                } else if let Some(action) = action_val {
-                    match action {
-                        serde_json::Value::String(s) if s == "reject" => DnsRequestAction::Reject,
-                        serde_json::Value::String(s) if s == "predefined" => {
-                            return Err(serde::de::Error::custom(
-                                "DNS rule action 'predefined' is not yet supported by honk-box; use 'reject' or route to a server instead",
-                            ));
+                let named = action
+                    .as_ref()
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                if records {
+                    return Err(A::Error::custom(DNS_RULE_PREDEFINED_RECORDS));
+                }
+                let action = match (server, named.as_deref()) {
+                    (None, Some("reject")) => match (method.as_deref(), rcode) {
+                        (None | Some("" | "default"), None) => DnsRequestAction::Reject,
+                        (None | Some("" | "default"), Some(rcode)) => {
+                            DnsRequestAction::Answer(rcode)
                         }
-                        serde_json::Value::String(s) if s == "as_is" || s == "asis" => {
-                            DnsRequestAction::AsIs
-                        }
-                        other => serde_json::from_value::<DnsRequestAction>(other)
-                            .map_err(|_| serde::de::Error::custom("unsupported DNS rule action"))?,
+                        (Some("drop"), None) => DnsRequestAction::Drop,
+                        _ => return Err(A::Error::custom(DNS_RULE_REJECT_METHOD)),
+                    },
+                    (None, Some("predefined")) if method.is_none() => {
+                        DnsRequestAction::Answer(rcode.unwrap_or(DnsRcode::NOERROR))
                     }
-                } else {
-                    return Err(serde::de::Error::custom(
-                        "DNS rule requires server or action",
-                    ));
+                    _ if method.is_some() || rcode.is_some() => {
+                        return Err(A::Error::custom(DNS_RULE_ACTION_OPTION));
+                    }
+                    (Some(server), _) => DnsRequestAction::Upstream(server),
+                    (None, Some("as_is" | "asis")) => DnsRequestAction::AsIs,
+                    (None, _) => match action {
+                        Some(action) => serde_json::from_value::<DnsRequestAction>(action)
+                            .map_err(|_| A::Error::custom("unsupported DNS rule action"))?,
+                        None => {
+                            return Err(A::Error::custom("DNS rule requires server or action"));
+                        }
+                    },
                 };
 
                 let StrictConditions(conditions) = conditions;
-                let flat = {
-                    let mut out = Vec::new();
-                    let mut matchers = Vec::new();
-                    for v in domain {
-                        matchers.push(DnsDomainMatcher::Full(v));
-                    }
-                    for v in domain_suffix {
-                        matchers.push(DnsDomainMatcher::Suffix(v));
-                    }
-                    for v in domain_keyword {
-                        matchers.push(DnsDomainMatcher::Keyword(v));
-                    }
-                    for v in domain_regex {
-                        matchers.push(DnsDomainMatcher::Regex(v));
-                    }
-                    let field_count = usize::from(!matchers.is_empty())
-                        + usize::from(!source_ip_cidr.is_empty())
-                        + usize::from(!clash_mode.is_empty())
-                        + usize::from(!query_type.is_empty())
-                        + usize::from(!rule_set.is_empty());
-                    // Sing-box `invert: true` negates the whole rule conjunction
-                    // `!(c1 && c2 && ...)`, not each condition independently (#65).
-                    let leaf_not = invert && field_count == 1;
-                    if !matchers.is_empty() {
-                        out.push(DnsCond::Qname {
-                            not: leaf_not,
-                            matchers,
-                        });
-                    }
-                    if !source_ip_cidr.is_empty() {
-                        out.push(DnsCond::Sip {
-                            not: leaf_not,
-                            cidrs: source_ip_cidr,
-                        });
-                    }
-                    if !clash_mode.is_empty() {
-                        out.push(DnsCond::ClashMode {
-                            not: leaf_not,
-                            names: clash_mode,
-                        });
-                    }
-                    if !query_type.is_empty() {
-                        out.push(DnsCond::Qtype {
-                            not: leaf_not,
-                            types: query_type,
-                        });
-                    }
-                    if !rule_set.is_empty() {
-                        out.push(DnsCond::RuleSet {
-                            not: leaf_not,
-                            tags: rule_set,
-                            ip_cidr_accept_empty: rule_set_ip_cidr_accept_empty,
-                        });
-                    }
-                    if invert && field_count > 1 {
-                        vec![DnsCond::NotAll { conditions: out }]
-                    } else {
-                        out
-                    }
-                };
+                let invert = flat.invert;
+                let flat = flat.into_conditions().map_err(A::Error::custom)?;
                 // The router reads an empty condition list as "match every query".
                 let conditions = match (conditions.is_empty(), flat.is_empty()) {
-                    (true, true) => return Err(serde::de::Error::custom(EMPTY_DNS_RULE)),
+                    (true, true) => return Err(A::Error::custom(EMPTY_DNS_RULE)),
                     (true, false) => flat,
                     (false, true) if !invert => conditions,
-                    (false, _) => return Err(serde::de::Error::custom(MIXED_DNS_RULE)),
+                    (false, _) => return Err(A::Error::custom(MIXED_DNS_RULE)),
                 };
 
                 Ok(DnsRequestRule { conditions, action })
@@ -588,7 +850,10 @@ fn serialize_dns_final_action<S: serde::Serializer>(
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     match action {
-        DnsRequestAction::Reject => serializer.serialize_str("reject"),
+        // `final` cannot carry reject options.
+        DnsRequestAction::Reject | DnsRequestAction::Answer(_) | DnsRequestAction::Drop => {
+            serializer.serialize_str("reject")
+        }
         DnsRequestAction::AsIs => serializer.serialize_str("as_is"),
         DnsRequestAction::Upstream(s) => serializer.serialize_str(s),
     }

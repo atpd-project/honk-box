@@ -56,6 +56,7 @@ The top-level `dns` object in the JSON configuration configures DNS: named serve
 | `rules[]` | omitted (no rules) | Ordered request rules; the first matching rule wins. See [DNS routing](#dns-routing). |
 | `final` | omitted (`default`, or the first entry of an explicit `servers[]`) | Request fallback: a server tag, `reject`, or `as_is`. See [Request actions](#request-actions). |
 | `response` | omitted (no rules; fallback `accept`) | Ordered response rules under `response.rules[]`, with `response.fallback` when none matches. See [Response actions](#response-actions). |
+| `default_reject_rcode` | omitted (`REFUSED`) | Response code of `"action": "reject"` rules without their own `rcode`. See [Request actions](#request-actions). |
 | `strategy` | omitted (`both`) | Address-family preference for lookups and upstream dialing: `both`, `prefer_ipv4`, `prefer_ipv6`, `ipv4_only` or `ipv6_only`. See [`strategy`](#strategy). |
 | `cache.enabled` | omitted (`true`) | Enables positive and negative cache reads and writes. See [`cache.enabled`](#cacheenabled). |
 | `cache.ttl` | omitted (`600` seconds) | Fixed cache and wire TTL for every response except NODATA and failure codes; `0` uses the upstream's minimum TTL. See [`cache.ttl`](#cachettl). |
@@ -257,9 +258,11 @@ A group with an [`exit`](./groups.md#exit) carries TCP, DoT, DoH and proxied UDP
 
 Request routing is the ordered `dns.rules[]` array with `dns.final` as fallback; response routing is `dns.response.rules[]` with `dns.response.fallback`. The first matching rule wins.
 
-A request rule carries matcher fields plus either `server` (a server tag) or `action` (`reject` or `as_is`). The matcher fields are `domain` (exact), `domain_suffix`, `domain_keyword`, `domain_regex`, `source_ip_cidr`, `clash_mode`, `query_type`, and `rule_set`; each takes one string or an array of strings (`query_type` takes numbers or QTYPE names). Values within one field are OR-ed, and different fields in one rule are AND-ed. `"invert": true` negates the rule's matcher fields as a whole.
+A request rule carries matcher fields plus either `server` (a server tag) or `action` (`reject`, `predefined` or `as_is`). The matcher fields are `domain` (exact), `domain_suffix`, `domain_keyword`, `domain_regex`, `source_ip_cidr`, `clash_mode`, `query_type`, `ip_version`, `network`, `port`, and `rule_set`; each takes one value or an array (`ip_version` takes one value). Values within one field are OR-ed, and different fields in one rule are AND-ed. `"invert": true` negates the rule's matcher fields as a whole.
 
-Conditions that the flat fields cannot express — `subtag` matchers, per-condition negation, or mixing condition kinds with separate negation — use the explicit `conditions[]` form instead, with `action` as `"reject"`, `"as_is"`, or `{"upstream": "<tag>"}`. Each condition is an object with a `type` (`qname`, `qtype`, `sip`, `subtag`, `clash_mode`, `upstream`, `ip`, `rule_set`), an optional `"not": true`, and its matcher list; conditions are AND-ed and matchers within one condition are OR-ed. Response rules always use this `conditions[]` form, with `action` as `"accept"`, `"reject"`, or `{"upstream": "<tag>"}`.
+A logical rule combines other rules: `{"type": "logical", "mode": "or", "rules": [...], "server": "<tag>"}`. `mode` is `and` or `or`. The inner rules carry only matcher fields, `invert` or another logical rule, and the outer rule has no matcher fields of its own.
+
+Conditions that the flat fields cannot express — `subtag` matchers, per-condition negation, or mixing condition kinds with separate negation — use the explicit `conditions[]` form instead, with `action` as `"reject"`, `"as_is"`, or `{"upstream": "<tag>"}`. Each condition is an object with a `type` (`qname`, `qtype`, `sip`, `subtag`, `clash_mode`, `network`, `port`, `upstream`, `ip`, `rule_set`), an optional `"not": true`, and its matcher list; conditions are AND-ed and matchers within one condition are OR-ed. Response rules always use this `conditions[]` form, with `action` as `"accept"`, `"reject"`, or `{"upstream": "<tag>"}`.
 
 Unknown QTYPE names in `query_type` fail loading; correct the name or use its numeric code. A key honk does not support in a rule or a condition also fails loading, and `honk-box check` prints it; keys that start with `_` are comments. A request rule without conditions fails too, because it would match every query: use `dns.final` for the default server. Matcher fields and `conditions[]` cannot be combined in one rule. An invalid `domain_regex` or `subtag` regexp and an empty source list pass JSON loading but fail startup or reload. Malformed networks in `source_ip_cidr` likewise fail validation of the whole configuration rather than dropping the rule.
 
@@ -274,6 +277,9 @@ Unknown QTYPE names in `query_type` fail loading; correct the name or use its nu
 | `rule_set: ["geosite-cn"]`, or a `rule_set` condition's `tags` | Request and response | Match any listed [`route.rule_set`](./routing.md#rule-sets) tag. |
 | `query_type: [1, 28]`, or a `qtype` condition's `types` | Request and response | Match QTYPEs by numeric code or name. Recognized names are `A`, `AAAA`, `CNAME`, `MX`, `TXT`, `NS`, `PTR`, `SOA`, `SRV`, `HTTPS`, `SVCB`, `ANY`, and `*`. `*` is an alias for `ANY` (255), not a wildcard. |
 | `source_ip_cidr: ["192.168.50.1", "100.64.0.0/10"]`, or a `sip` condition's `cidrs` | Request only | Match the logical client source against any listed IP host or CIDR. |
+| `ip_version: 4` | Request only | Match A queries for `4` and AAAA queries for `6`; other types never match. |
+| `network: "udp"`, or a `network` condition's `networks` | Request only | Match the transport the client used: `udp` or `tcp`. |
+| `port: 53`, or a `port` condition's `ports` | Request only | Match the port the client sent an intercepted query to. Queries to `dns.bind` have none. |
 | `clash_mode: ["Rule", "Google VPN"]`, or a `clash_mode` condition's `names` | Request only | Match the active Clash mode; names follow routing [`clash_mode`](./routing.md#clash_mode). |
 | a `subtag` condition's `tags`: `[{"exact": "MyAirport"}, {"keyword": "Air"}, {"regex": "^Paid"}]` | Request only | Match the subscription tags of a [node server host](#node-server-hosts) lookup: exact, keyword or regex, case-sensitive. |
 | an `upstream` condition's `names` | Response only | Match the server tag that produced the current response. Names compare exactly. |
@@ -297,7 +303,7 @@ Regexp values are plain JSON strings, so parentheses need no quoting (JSON strin
 
 A `subtag` matcher object selects its kind explicitly: `{"exact": "keyword: Air"}` matches the tag `keyword: Air`, while `{"keyword": "Air"}` matches any tag containing `Air`.
 
-For transparent port-53 and `dns.bind` ingress, the logical source is the socket peer. DNS resolution for an admitted TCP/UDP flow uses that flow's client address. Internal, bootstrap, prefetch, and Clash API queries have no logical source. An unknown source makes both positive and negated source conditions false, so request routing continues to the next rule or fallback. Source conditions are not valid in response routing.
+For transparent port-53 and `dns.bind` ingress, the logical source is the socket peer. DNS resolution for an admitted TCP/UDP flow uses that flow's client address. Internal, bootstrap, prefetch, and Clash API queries have no logical source. An unknown source makes both positive and negated source conditions false, so request routing continues to the next rule or fallback; `network` and `port` conditions work the same way, and `invert` cannot turn an unknown fact into a match. Only transparent port-53 queries have a known `port`; `dns.bind` queries and those a `tun` inbound redirects do not. A DNS query carries no inbound or process, so `inbound` and `process_name` fail loading. Source conditions are not valid in response routing.
 
 Source and answer-IP conditions share one IP-or-CIDR decoder in the internal model. Bare IPv4 and IPv6 addresses mean `/32` and `/128`. CIDR host bits are truncated. Malformed networks fail validation instead of silently dropping the rule. Equivalent network spellings use the same policy identity without reordering or deduplicating arguments.
 
@@ -343,7 +349,10 @@ Node server hosts resolve through the configured `bootstrap_resolver`, then `/et
 | Action | Result |
 | --- | --- |
 | `"server": "<tag>"` | Query that named server. |
-| `"action": "reject"` | Return an empty successful response. |
+| `"action": "reject"` | Answer `dns.default_reject_rcode` without records; `REFUSED` when unset. |
+| `"action": "reject", "rcode": "NXDOMAIN"` | Answer this code without records: `NOERROR`, `FORMERR`, `SERVFAIL`, `NXDOMAIN`, `NOTIMP` or `REFUSED`. |
+| `"action": "reject", "method": "drop"` | Send no answer. A TCP client's connection is closed. |
+| `"action": "predefined"` | Answer `rcode`, `NOERROR` by default, without records. `answer`, `ns` and `extra` fail loading; use a `hosts` server for addresses. |
 | `"action": "as_is"` | Create a new query to the intercepted original DNS destination using honk-originated sockets, not the client's network source IP/port. A transparent query preserves its ingress transport; UDP retries the same destination over TCP when the response has `TC` set. A standalone query has no original destination and fails instead of recursing into the listener. |
 | `dns.final`: `"<tag>"`, `"reject"` or `"as_is"` | Action used when no request rule matches; default is the `default` server, or the first explicit `servers[]` entry. |
 

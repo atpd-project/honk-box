@@ -1,3 +1,4 @@
+use honk_config::dns::DnsRcode;
 use tracing::debug;
 
 use super::{DnsEngine, PreparedQuery};
@@ -6,7 +7,7 @@ use crate::forwarder::{
     CacheAccess, DnsForwardError, DnsForwarder, HostsResolution, ResolveMode, ResolveOptions,
     is_filtered_qtype,
 };
-use crate::outcome::{DnsOutcome, OutcomeStatus};
+use crate::outcome::DnsOutcome;
 use crate::planner::{RequestPlan, RequestScope, UpstreamTag};
 use crate::query::{DnsRequestMeta, IngressProfile};
 use crate::singleflight::{FlightKey, FlightLeader, FlightRole};
@@ -60,9 +61,10 @@ mod flight {
 mod operation;
 mod plan {
     use super::super::{DnsEngine, EngineError, PreparedQuery};
-    use crate::forwarder::{DnsForwardError, DnsForwarder, ResolveMode, make_refused_response};
+    use crate::forwarder::{DnsForwardError, DnsForwarder, ResolveMode, make_rcode_response};
     use crate::outcome::{DnsOutcome, EffectiveExpiry, OutcomeStatus, Provenance};
     use crate::planner::{RequestPlan, RequestScope, UpstreamTag};
+    use honk_config::dns::DnsRcode;
 
     pub(super) fn request_exchange(
         prepared: &PreparedQuery,
@@ -74,7 +76,9 @@ mod plan {
             RequestPlan::Exchange(scope @ RequestScope::Upstream(upstream)) => {
                 Ok((upstream.clone(), scope))
             }
-            RequestPlan::Reject => Err(DnsForwardError::RejectedPlanEscaped),
+            RequestPlan::Reject | RequestPlan::Answer(_) | RequestPlan::Drop => {
+                Err(DnsForwardError::RejectedPlanEscaped)
+            }
         }
     }
 
@@ -84,14 +88,14 @@ mod plan {
         prepared: &PreparedQuery,
         raw_query: &[u8],
         mode: ResolveMode,
-        status: OutcomeStatus,
+        rcode: DnsRcode,
     ) -> Result<DnsOutcome, DnsForwardError> {
         forwarder.outcome_from_wire(
             engine,
             prepared,
-            make_refused_response(raw_query, prepared.query()),
+            make_rcode_response(raw_query, prepared.query(), rcode),
             None,
-            status,
+            OutcomeStatus::Rejected,
             Provenance::Fresh,
             EffectiveExpiry::do_not_cache(),
             None,
@@ -231,25 +235,16 @@ pub async fn resolve_with_owner(
         && prepared.is_cacheable()
         && prepared.is_coalescable();
 
-    if is_filtered_qtype(qtype, &forwarder.strategy) {
-        return rejected_outcome(
-            forwarder,
-            engine,
-            &prepared,
-            raw_query,
-            mode,
-            OutcomeStatus::Rejected,
-        );
-    }
-    if matches!(prepared.plan(), RequestPlan::Reject) {
-        return rejected_outcome(
-            forwarder,
-            engine,
-            &prepared,
-            raw_query,
-            mode,
-            OutcomeStatus::Rejected,
-        );
+    let local_rcode = match prepared.plan() {
+        // The name exists; only this address family is off.
+        _ if is_filtered_qtype(qtype, &forwarder.strategy) => Some(DnsRcode::NOERROR),
+        RequestPlan::Reject => Some(DnsRcode::REFUSED),
+        RequestPlan::Answer(rcode) => Some(*rcode),
+        RequestPlan::Drop => return Err(DnsForwardError::Dropped),
+        RequestPlan::Exchange(_) => None,
+    };
+    if let Some(rcode) = local_rcode {
+        return rejected_outcome(forwarder, engine, &prepared, raw_query, mode, rcode);
     }
 
     let (logical_upstream, request_scope) = request_exchange(&prepared)?;

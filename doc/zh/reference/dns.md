@@ -56,6 +56,7 @@ JSON 配置顶层的 `dns` 对象配置 DNS：命名服务器（`dns.servers[]`�
 | `rules[]` | 省略（无规则） | 有序的 request 规则，第一条匹配的规则生效。见 [DNS 路由](#dns-路由)。 |
 | `final` | 省略（`default`，或显式 `servers[]` 的第一个条目） | request 回退：服务器 tag、`reject` 或 `as_is`。见 [Request 动作](#request-动作)。 |
 | `response` | 省略（无规则；回退为 `accept`） | `response.rules[]` 下的有序 response 规则，以及无规则匹配时使用的 `response.fallback`。见 [Response 动作](#response-动作)。 |
+| `default_reject_rcode` | 省略（`REFUSED`） | 自身没有 `rcode` 的 `"action": "reject"` 规则所用的响应码。见 [Request 动作](#request-动作)。 |
 | `strategy` | 省略（`both`） | 地址族偏好：`both`、`prefer_ipv4`、`prefer_ipv6`、`ipv4_only` 或 `ipv6_only`。见 [`strategy`](#strategy)。 |
 | `cache.enabled` | 省略（`true`） | 启用正、负缓存的读取和写入。见 [`cache.enabled`](#cacheenabled)。 |
 | `cache.ttl` | 省略（`600` 秒） | 除 NODATA 和失败响应码外，把所有应答的缓存 TTL 和报文 TTL 设为固定值；写 `0` 用上游应答里的最小 TTL。见 [`cache.ttl`](#cachettl)。 |
@@ -257,9 +258,11 @@ DoH 和 DoH3 默认以 `application/dns-message` 发送 `POST` 请求，同时�
 
 Request 路由是有序的 `dns.rules[]` 数组，回退是 `dns.final`；response 路由是 `dns.response.rules[]`，回退是 `dns.response.fallback`。第一条匹配的规则生效。
 
-Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action`（`reject` 或 `as_is`）二选一。matcher 字段有 `domain`（精确）、`domain_suffix`、`domain_keyword`、`domain_regex`、`source_ip_cidr`、`clash_mode`、`query_type` 和 `rule_set`；每个字段接受单个字符串或字符串数组（`query_type` 接受数字或 QTYPE 名称）。同一字段内的值按 OR 组合，不同字段按 AND 组合。`"invert": true` 对规则的 matcher 字段整体取反。
+Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action`（`reject`、`predefined` 或 `as_is`）二选一。matcher 字段有 `domain`（精确）、`domain_suffix`、`domain_keyword`、`domain_regex`、`source_ip_cidr`、`clash_mode`、`query_type`、`ip_version`、`network`、`port` 和 `rule_set`；每个字段接受单个值或数组（`ip_version` 只接受单个值）。同一字段内的值按 OR 组合，不同字段按 AND 组合。`"invert": true` 对规则的 matcher 字段整体取反。
 
-扁平字段表达不了的条件——`subtag` matcher、逐条件取反、或不同条件种类各自取反——改用显式的 `conditions[]` 形式，此时 `action` 写 `"reject"`、`"as_is"` 或 `{"upstream": "<tag>"}`。每个条件是一个对象，带 `type`（`qname`、`qtype`、`sip`、`subtag`、`clash_mode`、`upstream`、`ip`、`rule_set`）、可选的 `"not": true` 和它的 matcher 列表；条件之间按 AND 组合，同一条件内的 matcher 按 OR 组合。Response 规则一律用这种 `conditions[]` 形式，`action` 写 `"accept"`、`"reject"` 或 `{"upstream": "<tag>"}`。
+逻辑规则用来组合其他规则：`{"type": "logical", "mode": "or", "rules": [...], "server": "<tag>"}`。`mode` 为 `and` 或 `or`。内层规则只能带 matcher 字段、`invert` 或另一条逻辑规则；外层规则自身不能带 matcher 字段。
+
+扁平字段表达不了的条件——`subtag` matcher、逐条件取反、或不同条件种类各自取反——改用显式的 `conditions[]` 形式，此时 `action` 写 `"reject"`、`"as_is"` 或 `{"upstream": "<tag>"}`。每个条件是一个对象，带 `type`（`qname`、`qtype`、`sip`、`subtag`、`clash_mode`、`network`、`port`、`upstream`、`ip`、`rule_set`）、可选的 `"not": true` 和它的 matcher 列表；条件之间按 AND 组合，同一条件内的 matcher 按 OR 组合。Response 规则一律用这种 `conditions[]` 形式，`action` 写 `"accept"`、`"reject"` 或 `{"upstream": "<tag>"}`。
 
 `query_type` 中未知的 QTYPE 名称会让加载失败；应改正名称或改用数字类型码。规则或条件里出现 honk 不支持的 key 同样会让加载失败，`honk-box check` 会列出它；以 `_` 开头的 key 是注释。没有任何条件的 Request 规则会匹配所有查询，因此也会被拒绝：默认服务器请写在 `dns.final`。同一条规则不能同时使用 matcher 字段和 `conditions[]`。无效的 `domain_regex` 或 `subtag` 正则表达式，以及空的来源列表，能通过 JSON 加载，但会让启动或 reload 失败。`source_ip_cidr` 中的无效网络同样会让完整配置校验失败，而不是把规则丢掉。
 
@@ -274,6 +277,9 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 | `rule_set: ["geosite-cn"]`，或 `rule_set` 条件的 `tags` | Request 与 response | 匹配所列任一 [`route.rule_set`](./routing.md#规则集) tag。 |
 | `query_type: [1, 28]`，或 `qtype` 条件的 `types` | Request 与 response | 按数字码或名称匹配 QTYPE。可识别名称为 `A`、`AAAA`、`CNAME`、`MX`、`TXT`、`NS`、`PTR`、`SOA`、`SRV`、`HTTPS`、`SVCB`、`ANY` 和 `*`。`*` 是 `ANY`（255）的别名，不是通配符。 |
 | `source_ip_cidr: ["192.168.50.1", "100.64.0.0/10"]`，或 `sip` 条件的 `cidrs` | 仅 request | 把逻辑客户端来源和列出的任一个 IP 主机地址或 CIDR 匹配。 |
+| `ip_version: 4` | 仅 request | `4` 匹配 A 查询，`6` 匹配 AAAA 查询；其他类型永不匹配。 |
+| `network: "udp"`，或 `network` 条件的 `networks` | 仅 request | 匹配客户端所用的传输：`udp` 或 `tcp`。 |
+| `port: 53`，或 `port` 条件的 `ports` | 仅 request | 匹配客户端发送被拦截查询时的目标端口。发往 `dns.bind` 的查询没有该值。 |
 | `clash_mode: ["Rule", "Google VPN"]`，或 `clash_mode` 条件的 `names` | 仅 request | 匹配当前 Clash 模式；名称规则同路由的 [`clash_mode`](./routing.md#clash_mode)。 |
 | `subtag` 条件的 `tags`：`[{"exact": "MyAirport"}, {"keyword": "Air"}, {"regex": "^Paid"}]` | 仅 request | 匹配[节点服务器域名](#节点服务器域名)查询所属订阅的 tag：精确值、keyword 或 regex，区分大小写。 |
 | `upstream` 条件的 `names` | 仅 response | 匹配生成当前应答的服务器 tag。名称精确比较。 |
@@ -297,7 +303,7 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 
 `subtag` matcher 对象显式选择种类：`{"exact": "keyword: Air"}` 匹配名为 `keyword: Air` 的 tag，而 `{"keyword": "Air"}` 匹配包含 `Air` 的任意 tag。
 
-透明 53 端口和 `dns.bind` 入口的逻辑来源是 socket peer。为已通过 admission 的 TCP/UDP 流做 DNS 解析时，逻辑来源是这条流的客户端地址。内部查询、bootstrap 查询、prefetch 和 Clash API 查询都没有逻辑来源。来源未知时，正向和取反的来源条件都是 false，请求路由继续看下一条规则或回退。response 路由不接受来源条件。
+透明 53 端口和 `dns.bind` 入口的逻辑来源是 socket peer。为已通过 admission 的 TCP/UDP 流做 DNS 解析时，逻辑来源是这条流的客户端地址。内部查询、bootstrap 查询、prefetch 和 Clash API 查询都没有逻辑来源。来源未知时，正向和取反的来源条件都是 false，请求路由继续看下一条规则或回退；`network` 和 `port` 条件同样如此，`invert` 也不会把未知事实变成匹配。只有透明 53 端口的查询有已知的 `port`；`dns.bind` 的查询和 `tun` 入站重定向的查询没有。DNS 查询不带入站和进程信息，因此 `inbound` 和 `process_name` 会使加载失败。response 路由不接受来源条件。
 
 来源条件和应答 IP 条件在内部模型中共用同一个 IP/CIDR 解码器。裸 IPv4 和 IPv6 地址分别表示 `/32` 和 `/128`；CIDR 里的主机位会被清零。无效网络会让校验失败，而不是静默丢掉规则。等价的网络写法使用相同的策略标识，参数顺序不变，重复参数也不会删除。
 
@@ -343,7 +349,10 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 | 动作 | 结果 |
 | --- | --- |
 | `"server": "<tag>"` | 查询该命名服务器。 |
-| `"action": "reject"` | 返回空的成功应答。 |
+| `"action": "reject"` | 以 `dns.default_reject_rcode` 应答，不带记录；未设置时为 `REFUSED`。 |
+| `"action": "reject", "rcode": "NXDOMAIN"` | 以该响应码应答，不带记录：`NOERROR`、`FORMERR`、`SERVFAIL`、`NXDOMAIN`、`NOTIMP` 或 `REFUSED`。 |
+| `"action": "reject", "method": "drop"` | 不应答。TCP 客户端的连接会被关闭。 |
+| `"action": "predefined"` | 以 `rcode`（默认 `NOERROR`）应答，不带记录。`answer`、`ns` 和 `extra` 会使加载失败；需要返回地址时请用 `hosts` 服务器。 |
 | `"action": "as_is"` | 用 honk 自己发起的 socket，向拦截时得到的原始 DNS 目的地址重新查询，不保留客户端的网络来源 IP 和端口。透明查询保留入口 transport；UDP 应答带 `TC` 时，对同一目的地址改用 TCP 重试。独立查询没有原始目的地址，会直接失败，不会递归拨回 listener。 |
 | `dns.final`：`"<tag>"`、`"reject"` 或 `"as_is"` | 没有 request 规则匹配时使用的动作；默认用 `default` 服务器，或显式 `servers[]` 的第一个条目。 |
 

@@ -50,6 +50,8 @@ pub enum DnsForwardError {
     Internal(#[from] anyhow::Error),
     #[error("rejected DNS request escaped the request-plan branch")]
     RejectedPlanEscaped,
+    #[error("a DNS rule dropped the query")]
+    Dropped,
     #[error("DNS singleflight admission is saturated")]
     Overloaded,
     #[error("local-only DNS fast path missed")]
@@ -513,7 +515,7 @@ pub mod response {
     use super::message::extract_answer_ips;
     use crate::query::QueryContext;
     use crate::response::dns_error_flags;
-    use honk_config::dns::DnsStrategy;
+    use honk_config::dns::{DnsRcode, DnsStrategy};
 
     /// Return `true` if the given query type is hard-filtered at request time.
     /// Only the `*_only` strategies filter here; prefer strategies forward both
@@ -541,9 +543,12 @@ pub mod response {
         make_address_response(raw_query, query, &[], 0)
     }
 
-    /// Build a REFUSED (RCODE=5) response while preserving the exact question bytes.
-    pub fn make_refused_response(raw_query: &[u8], query: &QueryContext) -> Vec<u8> {
-        response_prefix(raw_query, query, 5, 0).0
+    /// Build a response without records while preserving the exact question bytes.
+    pub fn make_rcode_response(raw_query: &[u8], query: &QueryContext, rcode: DnsRcode) -> Vec<u8> {
+        if rcode == DnsRcode::NOERROR {
+            return make_empty_response(raw_query, query);
+        }
+        response_prefix(raw_query, query, rcode.code(), 0).0
     }
 
     pub fn make_address_response(
@@ -751,7 +756,7 @@ mod ttl;
 use message::new_asis_socket_with_mark;
 pub use message::{build_dns_query, extract_answer_ips, parse_dns_question};
 pub use response::make_address_response;
-pub use response::{is_filtered_qtype, make_empty_response, make_refused_response};
+pub use response::{is_filtered_qtype, make_empty_response, make_rcode_response};
 pub use ttl::{
     extract_min_ttl, extract_min_ttl_including_zero, extract_soa_negative_ttl, rewrite_answer_ttls,
     traversal_strings,

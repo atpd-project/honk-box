@@ -57,6 +57,9 @@ impl DnsController {
                 validated.ingress(),
             )
             .await;
+        if response.is_dropped() {
+            return;
+        }
         if let Some(audit) = audit {
             audit.finish(response.wire(), response.outcome());
         }
@@ -124,25 +127,22 @@ impl DnsController {
         }
 
         debug!(%client_addr, "DNS controller (TCP): forwarding query");
-        self.process_tcp_query(stream, &query, client_addr, metadata)
-            .await?;
-
-        loop {
-            if !read_tcp_dns_query(stream, &mut query, Some(TCP_DNS_IO_TIMEOUT)).await {
-                return Ok(true);
-            }
-            self.process_tcp_query(stream, &query, client_addr, metadata)
-                .await?;
-        }
+        while self
+            .process_tcp_query(stream, &query, client_addr, metadata)
+            .await?
+            && read_tcp_dns_query(stream, &mut query, Some(TCP_DNS_IO_TIMEOUT)).await
+        {}
+        Ok(true)
     }
 
+    /// Returns whether the connection may carry another query.
     async fn process_tcp_query(
         &self,
         stream: &mut TcpStream,
         query: &[u8],
         client_addr: SocketAddr,
         metadata: DnsRequestMeta,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         let operation = self.process_tcp_query_inner(stream, query, client_addr, metadata);
         crate::observe::scope_pin!(operation);
         let operation = crate::observe::flows::dns::client_scope(
@@ -160,7 +160,7 @@ impl DnsController {
         query: &[u8],
         client_addr: SocketAddr,
         metadata: DnsRequestMeta,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         #[cfg(feature = "native_api")]
         let started = std::time::Instant::now();
         let audit = self
@@ -198,12 +198,16 @@ impl DnsController {
                     &response,
                     started.elapsed(),
                 );
-                return result;
+                return result.map(|()| true);
             }
         };
         let response = self
             .answer_query(&admission, query, metadata, IngressProfile::Tcp)
             .await;
+        // The client waits on this connection, so closing it is the only way to say nothing.
+        if response.is_dropped() {
+            return Ok(false);
+        }
         if let Some(audit) = audit {
             audit.finish(response.wire(), response.outcome());
         }
@@ -226,7 +230,7 @@ impl DnsController {
             started.elapsed(),
         );
         result??;
-        Ok(())
+        Ok(true)
     }
 }
 

@@ -165,7 +165,7 @@ impl DnsEngine {
         let context = RequestContext {
             domain: &domain,
             qtype,
-            metadata,
+            metadata: metadata.with_ingress(query.ingress()),
         };
         let (plan, source) = match self
             .planner

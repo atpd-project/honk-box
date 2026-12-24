@@ -95,8 +95,8 @@ mod wire {
 use std::collections::BTreeMap;
 
 use honk_config::dns::{
-    DnsCond, DnsConfig, DnsDomainMatcher, DnsRequestAction, DnsResponseAction, DnsTagMatcher,
-    DohMethod,
+    DnsCond, DnsConfig, DnsDomainMatcher, DnsNetwork, DnsRequestAction, DnsResponseAction,
+    DnsTagMatcher, DohMethod,
 };
 use honk_config::types::DnsProtocol;
 
@@ -196,6 +196,10 @@ pub(super) fn encode(config: &DnsConfig) -> Result<Vec<u8>, PolicyError> {
                 }
             }
         }
+    }
+    if let Some(rcode) = config.default_reject_rcode {
+        writer.byte(2);
+        writer.byte(rcode.code());
     }
     if upstreams
         .iter()
@@ -318,6 +322,32 @@ fn conditions(writer: &mut Writer, values: &[DnsCond]) -> Result<(), PolicyError
                     writer.string(&exact(tag, "rule_set tag")?)?;
                 }
             }
+            DnsCond::Network { not, networks } => {
+                writer.byte(9);
+                writer.byte(u8::from(*not));
+                writer.len(networks.len())?;
+                for network in networks {
+                    writer.byte(match network {
+                        DnsNetwork::Udp => 0,
+                        DnsNetwork::Tcp => 1,
+                    });
+                }
+            }
+            DnsCond::Port { not, ports } => {
+                writer.byte(10);
+                writer.byte(u8::from(*not));
+                writer.len(ports.len())?;
+                for port in ports {
+                    writer.u16(*port);
+                }
+            }
+            DnsCond::AnyOf { rules } => {
+                writer.byte(11);
+                writer.len(rules.len())?;
+                for rule in rules {
+                    conditions(writer, rule)?;
+                }
+            }
             DnsCond::NotAll { conditions: inner } => {
                 writer.byte(8);
                 conditions(writer, inner)?;
@@ -351,6 +381,11 @@ fn request_action(writer: &mut Writer, action: &DnsRequestAction) -> Result<(), 
     match action {
         DnsRequestAction::Reject => writer.byte(0),
         DnsRequestAction::AsIs => writer.byte(1),
+        DnsRequestAction::Answer(rcode) => {
+            writer.byte(3);
+            writer.byte(rcode.code());
+        }
+        DnsRequestAction::Drop => writer.byte(4),
         DnsRequestAction::Upstream(name) => {
             writer.byte(2);
             writer.string(&exact(name, "request upstream")?)?;

@@ -735,6 +735,7 @@ async fn alias_leaves_other_qtypes_and_hard_filtered_families_alone() {
         .expect("filtered AAAA");
     assert_eq!(aaaa.status(), OutcomeStatus::Rejected);
     assert!(answers(aaaa.rendered()).is_empty());
+    assert_eq!(aaaa.rendered()[3] & 0x0f, 0, "the name still exists");
 
     let a = forwarder
         .resolve_outcome(&build_dns_query("alias.test", 1))
@@ -742,6 +743,42 @@ async fn alias_leaves_other_qtypes_and_hard_filtered_families_alone() {
         .expect("A outcome");
     assert_eq!(answers(a.rendered()).len(), 2);
     assert_eq!(upstream.names.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn request_rules_answer_their_code_or_nothing() {
+    let file = hosts_file("");
+    let upstream = Arc::new(CountingUpstream::default());
+    let config = honk_config::Config::from_json_str(
+        r#"{"dns":{"rules":[
+            {"domain":"refused.test","action":"reject"},
+            {"domain":"nx.test","action":"reject","rcode":"NXDOMAIN"},
+            {"domain":"empty.test","action":"predefined"},
+            {"domain":"drop.test","action":"reject","method":"drop"}
+        ]}}"#,
+    )
+    .expect("config");
+    let forwarder = test_forwarder(file.path(), &config.dns, Arc::clone(&upstream));
+    for (name, rcode) in [("refused.test", 5), ("nx.test", 3), ("empty.test", 0)] {
+        let query = build_dns_query(name, 1);
+        let outcome = forwarder.resolve_outcome(&query).await.expect(name);
+        let wire = outcome.rendered();
+        assert_eq!(outcome.status(), OutcomeStatus::Rejected, "{name}");
+        assert_eq!(
+            (wire[3] & 0x0f, &wire[6..8]),
+            (rcode, &[0, 0][..]),
+            "{name}"
+        );
+        assert_eq!(wire[12..query.len()], query[12..], "{name}");
+    }
+    let dropped = forwarder
+        .resolve_outcome(&build_dns_query("drop.test", 1))
+        .await;
+    assert!(matches!(
+        dropped.as_ref().map_err(DnsForwardError::unshared),
+        Err(DnsForwardError::Dropped)
+    ));
+    assert_eq!(upstream.calls.load(Ordering::SeqCst), 0);
 }
 
 #[derive(Default)]

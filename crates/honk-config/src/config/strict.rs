@@ -80,9 +80,22 @@ const DNS: &[&str] = &[
     "response",
     "cache",
     "fixed_domain_ttl",
+    "default_reject_rcode",
 ];
 
-const DNS_REQUEST_RULE: &[&str] = &[
+/// Actions belong to the whole rule, not to a child of a logical rule.
+const DNS_REQUEST_ACTION: &[&str] = &[
+    "server",
+    "action",
+    "conditions",
+    "method",
+    "rcode",
+    "answer",
+    "ns",
+    "extra",
+];
+
+const DNS_REQUEST_MATCHERS: &[&str] = &[
     "domain",
     "domain_suffix",
     "domain_keyword",
@@ -93,10 +106,13 @@ const DNS_REQUEST_RULE: &[&str] = &[
     "rule_set_ip_cidr_accept_empty",
     "rule_set_ipcidr_accept_empty",
     "query_type",
+    "ip_version",
+    "network",
+    "port",
+    "type",
+    "mode",
+    "rules",
     "invert",
-    "server",
-    "action",
-    "conditions",
 ];
 
 const DNS_RESPONSE_RULE: &[&str] = &["conditions", "action"];
@@ -193,7 +209,12 @@ pub fn unknown_sing_box_keys(root: &Value) -> Vec<String> {
             "log" => object_keys(&mut out, "log", value, LOG),
             "dns" => {
                 object_keys(&mut out, "dns", value, DNS);
-                dns_rule_keys(&mut out, "dns.rules", &value["rules"], DNS_REQUEST_RULE);
+                let allowed = [DNS_REQUEST_ACTION, DNS_REQUEST_MATCHERS].concat();
+                let rules = &value["rules"];
+                dns_rule_keys(&mut out, "dns.rules", rules, &allowed);
+                for (index, rule) in rules.as_array().into_iter().flatten().enumerate() {
+                    dns_logical_keys(&mut out, &format!("dns.rules[{}]", index + 1), rule);
+                }
                 let response = &value["response"]["rules"];
                 dns_rule_keys(&mut out, "dns.response.rules", response, DNS_RESPONSE_RULE);
             }
@@ -239,6 +260,15 @@ fn dns_rule_keys(out: &mut Vec<String>, path: &str, rules: &Value, allowed: &[&s
             &rule["conditions"],
             crate::dns::DNS_CONDITION_KEYS,
         );
+    }
+}
+
+fn dns_logical_keys(out: &mut Vec<String>, path: &str, rule: &Value) {
+    let path = format!("{path}.rules");
+    for (index, child) in rule["rules"].as_array().into_iter().flatten().enumerate() {
+        let path = format!("{path}[{}]", index + 1);
+        object_keys(out, &path, child, DNS_REQUEST_MATCHERS);
+        dns_logical_keys(out, &path, child);
     }
 }
 
@@ -392,7 +422,7 @@ mod tests {
 
     #[test]
     fn unsupported_rule_keys_fail_to_load_and_check_names_them() {
-        let cases: [(&str, &str, &[&str]); 8] = [
+        let cases: [(&str, &str, &[&str]); 9] = [
             (
                 r#"{"route":{"rules":[{"port":[1],"outbound":"direct"},{"geosite":["cn"],"port":[443],"outbound":"block"}]}}"#,
                 crate::routing::UNKNOWN_ROUTE_RULE_KEY,
@@ -420,6 +450,11 @@ mod tests {
                     "dns.response.rules[1].invert",
                     "dns.response.rules[1].conditions[1].geoip",
                 ],
+            ),
+            (
+                r#"{"dns":{"rules":[{"type":"logical","mode":"or","rules":[{"domain":"a"},{"domian":"b"}],"action":"reject"}]}}"#,
+                crate::dns::UNKNOWN_DNS_RULE_KEY,
+                &["dns.rules[1].rules[2].domian"],
             ),
             (
                 r#"{"dns":{"rules":[{"action":"reject"}]}}"#,
@@ -455,6 +490,7 @@ mod tests {
                         "_note": 1, "domain": "a", "domain_suffix": "b", "domain_keyword": "c",
                         "domain_regex": "d", "source_ip_cidr": "10.0.0.0/8", "clash_mode": "Rule",
                         "rule_set": "s", "rule_set_ip_cidr_accept_empty": true, "query_type": "A",
+                        "ip_version": 4, "network": "udp", "port": 53,
                         "invert": true, "server": "d"
                     },
                     {

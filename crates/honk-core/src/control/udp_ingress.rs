@@ -364,6 +364,9 @@ impl UdpLoopState {
                     .try_answer_local(&admission, &data, metadata, validated.ingress())
                     .await
                 {
+                    if response.is_dropped() {
+                        return;
+                    }
                     if let Some(audit) = audit {
                         audit.finish(response.wire(), response.outcome());
                     }
