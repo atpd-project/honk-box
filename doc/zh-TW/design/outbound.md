@@ -435,7 +435,7 @@ REALITY；REALITY 用自己的握手後檢查替代 PKI。
 - Chrome-derived signature algorithm、curve、cipher 集與 ALPN；
 - brotli 證書壓縮；
 - `utls_imitate` 指定 Chrome 133 及以上（`chrome_133`+）時使用 `0x44cd` 的 h2 ALPS，其餘情況與 `chrome_auto` 維持歷史 `0x4469` codepoint；
-- 正交啟用的 ECH GREASE（未選中真實 ECHConfig 時由 BoringSSL 傳送 GREASE，包括有效 `ECHConfigList` 不含受支援參數的情況）。
+- 未啟用 ECH 的節點傳送 ECH GREASE。
 
 其他 `utls_imitate` 名稱會記錄 warning，並使用這個 profile。
 `tls_implementation = "tls"` 保持普通的 BoringSSL ClientHello。兩者都不承諾完整
@@ -445,7 +445,9 @@ REALITY；REALITY 用自己的握手後檢查替代 PKI。
 
 節點可以內聯（`ech_config`）或透過檔案（`ech_config_path`）提供靜態 Base64 編碼的 RFC 9849 `ECHConfigList`。`honk-config` 在 `Node` admission 階段對內聯值執行 Base64 解碼（解碼後最多 65,537 位元組）與零分配的 RFC 9849 結構化驗證，其語義與 BoringSSL 的 `ssl_is_valid_ech_config_list` 一致；TCP TLS 與 QUIC 在檔案載入與 registry 預檢（`Node::uses_tls()`，涵蓋 QUIC、AnyTLS 與一般非 REALITY TLS，REALITY 忽略一般 TLS pin 與 ECH）時共用同一驗證器。在 QUIC crypto 路徑上，`BoringQuicClientConfig::new` 會在 `SslContextBuilder` 之前先以零分配結構化驗證器快速拒絕非法清單，再透過 BoringSSL 做權威驗證，確保所有呼叫方在 `start_session` 前對格式錯誤位元組 fail-closed。伺服器端返回 `ECH_REJECTED` 時 fail-closed；伺服器端提供的 retry config 會記錄日誌，但不持久化。
 
-只啟用 ECH discovery 時（TCP TLS 與 QUIC 共用 `uses_ech_discovery()` 與 `node.tls_server_name()`），connector 會在連線期間透過 bootstrap 路徑查詢 DNS HTTPS 記錄。正結果在依受限的記錄 TTL 快取前先經過結構化驗證；格式錯誤的 HTTPS RR `ech` 酬載在 `DEBUG` 層級忽略並負快取五分鐘，與查詢未命中一致。discovery 是 best-effort，採用 fail-open：查詢失敗或記錄格式錯誤時，這條連線不使用真實 ECH。在 Chrome（`utls`）模式下，TCP TLS 與 QUIC 均與 `set_ech_config_list` 正交地啟用 ECH GREASE，因此在未發現設定或有效 `ECHConfigList` 不含受支援參數時，BoringSSL 仍會傳送 GREASE。
+只啟用 ECH discovery 時（TCP TLS 與 QUIC 共用 `uses_ech_discovery()` 與 `node.tls_server_name()`），connector 會在連線期間透過 bootstrap 路徑查詢 DNS HTTPS 記錄。正結果在依受限的記錄 TTL 快取前先經過結構化驗證；格式錯誤的 HTTPS RR `ech` 酬載在 `DEBUG` 層級忽略並負快取五分鐘，與查詢未命中一致。這兩種情況都會拒絕連線。
+
+BoringSSL 會忽略不含受支援條目的有效清單，從而暴露真實 server name。因此 TCP TLS 與 QUIC 都會呼叫 `ech_config_list_is_usable`（規則與 `ssl_select_ech_config` 一致），並在傳送 ClientHello 之前拒絕連線。`max_version` 低於 TLS 1.3 時，TCP TLS 同樣拒絕 ECH。在 Chrome（`utls`）模式下，未啟用 ECH 的節點會傳送 ECH GREASE。
 
 `pinSHA256`，對應 `tls_pin_sha256`，會比較葉證書的 SHA-256 digest，並替代 PKI
 chain 檢查碼主機名稱校驗。無效 pin 一律 fail-closed。TCP TLS 和 QUIC crypto

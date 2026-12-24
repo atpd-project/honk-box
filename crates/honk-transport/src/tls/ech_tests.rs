@@ -2,11 +2,6 @@ use super::tests::{loopback_connect, server_cert, spawn_server, test_node};
 use super::*;
 use base64::Engine as _;
 use base64::engine::general_purpose;
-use boring::pkey::PKey;
-use boring::ssl::{ExtensionType, SslAcceptor};
-use std::io::Read;
-use std::net::TcpListener;
-use std::thread;
 
 fn encode_ech_config_list(configs: &[Vec<u8>]) -> Vec<u8> {
     let total: usize = configs.iter().map(Vec::len).sum();
@@ -264,60 +259,15 @@ async fn discover_ech_config_negatively_caches_malformed_https_rr() {
     crate::bootstrap::set_global(None);
 }
 
-struct ObservedEch {
-    received: Vec<u8>,
-    saw_ech_ext: bool,
-}
-
-fn spawn_ech_ext_server(cert_pem: &str, key_pem: &str) -> (u16, thread::JoinHandle<ObservedEch>) {
-    let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
-    acceptor
-        .set_certificate(&X509::from_pem(cert_pem.as_bytes()).unwrap())
-        .unwrap();
-    acceptor
-        .set_private_key(&PKey::private_key_from_pem(key_pem.as_bytes()).unwrap())
-        .unwrap();
-    let saw_ech = Arc::new(AtomicBool::new(false));
-    let capture = Arc::clone(&saw_ech);
-    acceptor.set_select_certificate_callback(move |client_hello| {
-        capture.store(
-            client_hello
-                .get_extension(ExtensionType::from(0xfe0d))
-                .is_some(),
-            Ordering::Release,
-        );
-        Ok(())
-    });
-    let acceptor = acceptor.build();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let handle = thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
-        let mut tls = acceptor.accept(stream).unwrap();
-        let mut received = Vec::new();
-        tls.read_to_end(&mut received).ok();
-        ObservedEch {
-            received,
-            saw_ech_ext: saw_ech.load(Ordering::Acquire),
-        }
-    });
-    (port, handle)
-}
-
 #[tokio::test]
-async fn unsupported_ech_config_sends_grease_in_chrome_mode() {
-    use tokio::io::AsyncWriteExt;
-
-    if crate::bootstrap::run_global_test_in_child(
-        "tls::ech_tests::unsupported_ech_config_sends_grease_in_chrome_mode",
-    ) {
-        return;
-    }
-
+async fn an_ech_config_without_supported_parameters_refuses_to_connect() {
+    let supported = encode_ech_contents(0x0020, &[7u8; 32], &[0, 1, 0, 1], b"ech.example", &[]);
     let cases = [
         (
             "unknown-version",
             encode_ech_config_list(&[encode_ech_config(0xfe0e, b"\x01\x02\x03")]),
+            None,
+            "no entry this client supports",
         ),
         (
             "unsupported-kem",
@@ -325,31 +275,28 @@ async fn unsupported_ech_config_sends_grease_in_chrome_mode() {
                 0xfe0d,
                 &encode_ech_contents(0x9999, &[7u8; 32], &[0, 1, 0, 1], b"ech.example", &[]),
             )]),
+            None,
+            "no entry this client supports",
+        ),
+        (
+            "tls-1.2",
+            encode_ech_config_list(&[encode_ech_config(0xfe0d, &supported)]),
+            Some("1.2"),
+            "ECH needs TLS 1.3",
         ),
     ];
-
-    for (label, list) in cases {
-        let encoded = general_purpose::STANDARD.encode(&list);
-        for chrome in [true, false] {
-            let mut node = test_node();
-            let tls = node.tls_mut().unwrap();
-            tls.ech_enabled = true;
-            tls.ech_config = Some(encoded.clone());
-
-            let (cert, key) = server_cert();
-            let (port, server) = spawn_ech_ext_server(&cert, &key);
-            let mut stream = loopback_connect(&node, chrome, port)
-                .await
-                .unwrap_or_else(|e| panic!("{label} chrome={chrome}: {e:?}"));
-            assert!(!stream.ssl().ech_accepted(), "{label} chrome={chrome}");
-            stream.write_all(b"ok").await.unwrap();
-            stream.shutdown().await.unwrap();
-            let observed = server.join().unwrap();
-            assert_eq!(observed.received, b"ok", "{label} chrome={chrome}");
-            assert_eq!(
-                observed.saw_ech_ext, chrome,
-                "{label} chrome={chrome}: unexpected ECH GREASE presence"
-            );
+    for (label, list, max_version, message) in cases {
+        let mut node = test_node();
+        let tls = node.tls_mut().unwrap();
+        tls.ech_enabled = true;
+        tls.ech_config = Some(general_purpose::STANDARD.encode(&list));
+        tls.max_version = max_version.map(Into::into);
+        // Connecting builds this configuration before it writes any byte.
+        let error = match build_connector(&node) {
+            Ok(connector) => connector.connect_configuration("localhost").await.err(),
+            Err(error) => Some(error),
         }
+        .unwrap_or_else(|| panic!("{label}: accepted"));
+        assert!(error.to_string().contains(message), "{label}: {error:#}");
     }
 }

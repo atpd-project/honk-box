@@ -483,8 +483,8 @@ replaces PKI.
   classic X25519 shares, Chrome-derived sigalgs/curves/ciphers, brotli
   certificate compression, ALPS-h2, and ECH GREASE. This is protocol emulation,
   not a claim of complete Chrome identity. Per-node ECH uses `ech_config` /
-  `ech_config_path`. Discovery uses DNS HTTPS records and remains best-effort
-  and fail-open; an explicit server ECH rejection fails closed.
+  `ech_config_path`. Discovery uses DNS HTTPS records. Missing or unusable ECH
+  parameters and an explicit server ECH rejection all fail closed.
   `build_reality_connector(chrome)` replaces PKI with post-handshake ed25519
   authentication in `reality.rs`, permits TLS 1.3 only, and never offers REALITY
   resumption. REALITY necessarily adds ed25519 to the signature list, another
@@ -511,9 +511,7 @@ emulation profile process-wide. It configures:
 - Chrome-derived signature algorithms, curves, cipher set, and ALPN;
 - brotli certificate compression;
 - ALPS for h2 using `0x44cd` when `utls_imitate` specifies Chrome 133 or later (`chrome_133`+), and `0x4469` for `chrome_auto` or older Chrome profiles; and
-- ECH GREASE enabled orthogonally (BoringSSL sends GREASE whenever no real
-  ECHConfig is selected, including when a valid `ECHConfigList` offers no
-  supported parameters).
+- ECH GREASE on nodes without ECH.
 
 Other `utls_imitate` names warn and use this profile. `tls_implementation = "tls"`
 keeps the ordinary BoringSSL ClientHello. Neither setting promises complete
@@ -539,11 +537,13 @@ and QUIC with `node.tls_server_name()`), the connector queries DNS HTTPS
 records at connect time through the bootstrap path. Positive results are
 structurally validated before caching under a bounded record TTL; malformed
 HTTPS RR `ech` payloads are ignored at `DEBUG` and negatively cached for five
-minutes, matching lookup misses. Discovery is best-effort and fail-open: a
-lookup failure or malformed record means no real ECH for that connection. In
-Chrome (`utls`) mode, both TCP TLS and QUIC enable ECH GREASE orthogonally to
-`set_ech_config_list`, so BoringSSL still sends GREASE when discovery yields
-nothing or a valid `ECHConfigList` offers no supported parameters.
+minutes, matching lookup misses. In both cases the connection is refused.
+
+BoringSSL ignores a valid list without a supported entry and would show the real
+server name. TCP TLS and QUIC therefore call `ech_config_list_is_usable`, which
+follows `ssl_select_ech_config`, and refuse before the ClientHello. TCP TLS also
+refuses ECH when `max_version` is below TLS 1.3. In Chrome (`utls`) mode, a node
+without ECH sends ECH GREASE.
 
 `pinSHA256` (`tls_pin_sha256`) compares the SHA-256 digest of the leaf certificate and replaces
 both PKI chain validation and hostname validation. An invalid pin fails closed.

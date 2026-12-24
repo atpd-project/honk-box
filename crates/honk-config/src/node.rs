@@ -12,7 +12,8 @@ pub(crate) mod wire;
 mod xhttp;
 
 pub use ech::{
-    MAX_ECH_CONFIG_BASE64_LEN, decode_and_validate_ech_config_list, validate_ech_config_list,
+    MAX_ECH_CONFIG_BASE64_LEN, decode_and_validate_ech_config_list, ech_config_list_is_usable,
+    validate_ech_config_list,
 };
 pub use protocol::*;
 pub use validation::{
