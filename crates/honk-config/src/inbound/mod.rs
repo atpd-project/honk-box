@@ -137,6 +137,7 @@ impl InboundType {
 
 /// A named user credential entry for multi-user inbounds (modeled after sing-box `users`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InboundUser {
     #[serde(alias = "username")]
     pub name: String,
@@ -158,6 +159,7 @@ impl fmt::Debug for InboundUser {
 
 /// A TUIC v5 user entry carrying both UUID and password (matches sing-box `tuic` `users`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TuicUser {
     #[serde(default)]
     pub name: String,
