@@ -371,6 +371,7 @@ fn public_route(method: &Method, path: &str) -> bool {
     }
 }
 
+/// Marks a request admitted without any credential.
 #[derive(Clone, Copy)]
 pub(super) struct AnonymousCaller;
 
@@ -429,9 +430,10 @@ pub(super) async fn boundary(
                         && !mcp_has_secret;
                     // Anonymous native callers are read-only, including MCP tool calls.
                     if is_anonymous {
-                        if on_mcp {
-                            request.extensions_mut().insert(AnonymousCaller);
-                        } else if !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
+                        request.extensions_mut().insert(AnonymousCaller);
+                        if !on_mcp
+                            && !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS)
+                        {
                             tracing::warn!(
                                 status = 403u64,
                                 domain = request.uri().path(),

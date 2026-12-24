@@ -231,8 +231,11 @@ pub(super) fn routes() -> Router<Arc<NativeState>> {
             "/api/v1/x-honk/tailscale",
             resource(
                 get(
-                    |State(state): App, Extension(id): Id, uri: Uri| async move {
-                        respond(tailscale_status(&state, &uri, &id), id)
+                    |State(state): App,
+                     Extension(id): Id,
+                     anonymous: Option<Extension<security::AnonymousCaller>>,
+                     uri: Uri| async move {
+                        respond(tailscale_status(&state, &uri, anonymous.is_some(), &id), id)
                     },
                 ),
                 &["GET"],
@@ -797,10 +800,24 @@ async fn unsupported(Extension(id): Id) -> Response {
     .into_response()
 }
 
-fn tailscale_status(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Response, ApiError> {
+/// The login URL lets whoever opens it bind this device to a tailnet; the rest maps that tailnet.
+fn withhold_tailnet(instance: &mut serde_json::Value) {
+    if instance["auth_url"].is_string() {
+        instance["auth_url"] = "<redacted>".into();
+    }
+    instance["observed_endpoints"] = serde_json::json!([]);
+    instance["peers"] = serde_json::json!([]);
+}
+
+fn tailscale_status(
+    state: &NativeState,
+    uri: &Uri,
+    anonymous: bool,
+    id: &RequestId,
+) -> Result<Response, ApiError> {
     parse_query(uri, &[], id)?;
     #[cfg(feature = "tailscale")]
-    let instances: Vec<serde_json::Value> = state
+    let mut instances: Vec<serde_json::Value> = state
         .tailscale_manager
         .as_ref()
         .map(|manager| {
@@ -812,10 +829,13 @@ fn tailscale_status(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Re
         })
         .unwrap_or_default();
     #[cfg(not(feature = "tailscale"))]
-    let instances: Vec<serde_json::Value> = {
+    let mut instances: Vec<serde_json::Value> = {
         let _ = state;
         Vec::new()
     };
+    if anonymous {
+        instances.iter_mut().for_each(withhold_tailnet);
+    }
     Ok(Json(serde_json::json!({ "instances": instances })).into_response())
 }
 
@@ -974,4 +994,28 @@ async fn tailscale_reauth(
         "Capability is not supported",
         id,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn anonymous_callers_see_no_login_url_or_tailnet_map() {
+        let mut instance = json!({
+            "name": "ts0", "ready": false, "auth_url": "https://login.example/a/MARK",
+            "observed_endpoints": ["203.0.113.9:1"], "peers": [{"name": "MARK"}]
+        });
+        super::withhold_tailnet(&mut instance);
+        assert_eq!(
+            instance,
+            json!({
+                "name": "ts0", "ready": false, "auth_url": "<redacted>",
+                "observed_endpoints": [], "peers": []
+            })
+        );
+        let mut ready = json!({"auth_url": null});
+        super::withhold_tailnet(&mut ready);
+        assert!(ready["auth_url"].is_null());
+    }
 }
