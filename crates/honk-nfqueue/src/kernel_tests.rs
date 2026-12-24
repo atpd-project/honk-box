@@ -261,6 +261,15 @@ fn exercise_kernel_contract(runtime: &tokio::runtime::Runtime) {
         ),
         "the exercised kernel path must not report a fatal listener or verdict error"
     );
+    let socket = netlink::open_socket(false).unwrap();
+    assert!(
+        socket2::SockRef::from(&socket)
+            .read_timeout()
+            .unwrap()
+            .is_some(),
+        "a lost acknowledgement must not block forever"
+    );
+    drop(socket);
     let failed = with_no_new_files(|| service.rebind());
     assert!(matches!(failed, Err(StartError::Queue(_))));
     assert!(
