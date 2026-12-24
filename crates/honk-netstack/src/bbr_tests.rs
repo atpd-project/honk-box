@@ -81,6 +81,8 @@ impl Link {
             state: self.state,
             pace_next: self.pace_next,
             app_limited: self.app_limited != 0,
+            cwnd_limited: false,
+            sack: true,
         }
     }
 
@@ -410,6 +412,8 @@ fn a_connection_made_late_on_the_clock_stays_in_startup_without_an_rtt() {
         state: CaState::Open,
         pace_next: now,
         app_limited: false,
+        cwnd_limited: false,
+        sack: true,
     };
     bbr.on_ack(&flow, &mut window, &RateSample::default());
     assert_eq!(bbr.mode, Mode::Startup);

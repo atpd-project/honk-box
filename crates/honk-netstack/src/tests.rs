@@ -708,6 +708,29 @@ async fn bbr_paces_frames_the_device_segments_through_loss() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn bbr3_moves_bulk_both_ways_and_closes() {
+    transfer_with(Link::with_congestion(0, 0, Congestion::Bbr3), 3 << 20).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn bbr3_survives_loss_and_reordering() {
+    transfer_with(Link::with_congestion(20, 20, Congestion::Bbr3), 1 << 20).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn bbr3_survives_heavy_loss() {
+    transfer_with(Link::with_congestion(100, 0, Congestion::Bbr3), 256 << 10).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn bbr3_paces_frames_the_device_segments_through_loss() {
+    let mut link = Link::with_congestion(20, 20, Congestion::Bbr3);
+    link.to_server.segment_limit = 64 << 10;
+    link.to_client.segment_limit = 64 << 10;
+    transfer_with(link, 2 << 20).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn segments_for_no_connection_get_a_reset() {
     let mut link = Link::new(0, 0);
     let (client_addr, server_addr) = addrs();

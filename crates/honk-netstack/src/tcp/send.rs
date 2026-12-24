@@ -221,6 +221,9 @@ impl Tcb {
     /// if one is owed. A turn that used the last slot goes behind other blocked connections.
     pub fn output(&mut self, now: u64, state: &mut SharedState, egress: &mut dyn Egress) -> Output {
         self.sync_direct_tx(state, now);
+        if self.cc.judges_losses() {
+            self.restart_cwnd_limited();
+        }
         let mut on_full = Output::Blocked;
         let done = self.output_inner(now, state, egress, &mut on_full);
         self.sync_sent(state);
@@ -294,11 +297,12 @@ impl Tcb {
         if self.snd_una == self.snd_nxt {
             self.tx_start(now);
         }
-        let stamp = self.stamp(now);
+        let mut stamp = self.stamp(now);
         let mut from = self.snd_nxt;
         while direct_end.gt(from) {
             let chunk = direct_end.since(from).min(room);
             let to = from + chunk;
+            stamp = stamp.with(chunk);
             self.sent.push_back(Sent {
                 start: from,
                 end: to,
@@ -475,7 +479,7 @@ impl Tcb {
         }
         let len = end.since(seg.start);
         self.advance_pacing(now, len, 1);
-        let stamp = self.stamp(now);
+        let stamp = self.stamp(now).with(len);
         if let Some(stored) = self.sent.get_mut(index) {
             stored.end = end;
             stored.fin = fin;
@@ -568,13 +572,14 @@ impl Tcb {
             }
             *on_full = Output::Spent;
             self.advance_pacing(now, len, u64::from(len.div_ceil(room).max(1)));
-            let stamp = self.stamp(now);
+            let mut stamp = self.stamp(now);
             let start = self.snd_nxt;
             let end = start + len + u32::from(fin);
             let mut from = start;
             loop {
                 let to = from + room.min(len - from.since(start));
                 let last = to == start + len;
+                stamp = stamp.with(to.since(from));
                 self.sent.push_back(Sent {
                     start: from,
                     end: if last { end } else { to },

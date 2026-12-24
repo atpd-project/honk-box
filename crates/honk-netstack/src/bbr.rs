@@ -63,6 +63,9 @@ pub(crate) struct RateSample {
     pub prior_inflight: u32,
     pub losses: u32,
     pub acked_sacked: u32,
+    /// The flight right after the sampled segment was sent, and the bytes lost since.
+    pub tx_in_flight: u32,
+    pub lost: u32,
 }
 
 impl Default for RateSample {
@@ -77,6 +80,8 @@ impl Default for RateSample {
             prior_inflight: 0,
             losses: 0,
             acked_sacked: 0,
+            tx_in_flight: 0,
+            lost: 0,
         }
     }
 }
@@ -95,6 +100,8 @@ pub(crate) struct Flow {
     pub state: CaState,
     pub pace_next: u64,
     pub app_limited: bool,
+    pub cwnd_limited: bool,
+    pub sack: bool,
 }
 
 pub(crate) struct Window {
