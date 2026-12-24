@@ -245,7 +245,9 @@ impl DomainMatcher {
             domain
         };
         (!self.exact.is_empty() && self.exact.contains(domain_lower))
-            || self.patterns.is_match_bounded::<BOUNDED>(domain, deadline)
+            || self
+                .patterns
+                .is_match_bounded::<BOUNDED>(domain_lower, deadline)
             || (!self.suffixes.is_empty() && self.suffixes.contains_dot_suffix(domain_lower))
             || bounded_any::<BOUNDED, _>(&self.keywords, deadline, |keyword| {
                 domain_lower.contains(keyword.as_ref())

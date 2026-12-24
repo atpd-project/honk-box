@@ -618,6 +618,9 @@ fn test_domain_regex_route() {
     conn.domain = Some("mail.google.com".into());
     assert_eq!(router.route(&conn), "proxy");
 
+    conn.domain = Some("MAIL.GOOGLE.COM".into());
+    assert_eq!(router.route(&conn), "proxy");
+
     conn.domain = Some("google.com".into());
     assert_eq!(router.route(&conn), "direct");
 }
