@@ -117,7 +117,7 @@ pub fn sum_slices(mut sum: u64, slices: &[std::io::IoSlice<'_>]) -> u64 {
 
 /// Copies `src` into `dst` (must have the same length) while accumulating its
 /// one's-complement sum in native endianness without `unsafe`.
-pub fn copy_and_sum_bytes(sum: u64, dst: &mut [u8], src: &[u8]) -> u64 {
+fn copy_and_sum_bytes_scalar(sum: u64, dst: &mut [u8], src: &[u8]) -> u64 {
     let mut s0 = 0u128;
     let mut s1 = 0u128;
     let mut s2 = 0u128;
@@ -162,6 +162,119 @@ pub fn copy_and_sum_bytes(sum: u64, dst: &mut [u8], src: &[u8]) -> u64 {
     });
     let (added, carry) = sum.overflowing_add(chunk_be);
     added + u64::from(carry)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn has_avx2() -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static CACHED: AtomicU8 = AtomicU8::new(0);
+    match CACHED.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let detected = std::is_x86_feature_detected!("avx2");
+            CACHED.store(if detected { 2 } else { 1 }, Ordering::Relaxed);
+            detected
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(
+    unsafe_code,
+    reason = "AVX2 fused 64B copy+checksum gated by runtime is_x86_feature_detected!(\"avx2\")"
+)]
+#[target_feature(enable = "avx2")]
+unsafe fn copy_and_sum_bytes_avx2(mut sum: u64, dst: &mut [u8], src: &[u8]) -> u64 {
+    use std::arch::x86_64::{
+        __m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_setzero_si256, _mm256_storeu_si256,
+        _mm256_unpackhi_epi16, _mm256_unpacklo_epi16,
+    };
+
+    let len = src.len().min(dst.len());
+    const BLOCK_BYTES: usize = 1024 * 1024;
+    let zero = _mm256_setzero_si256();
+    let mut off = 0usize;
+
+    while off + 32 <= len {
+        let block_end = (off + BLOCK_BYTES).min(len);
+        let mut acc0 = zero;
+        let mut acc1 = zero;
+        let mut acc2 = zero;
+        let mut acc3 = zero;
+
+        while off + 64 <= block_end {
+            // SAFETY: off + 64 <= len <= src.len() and dst.len().
+            unsafe {
+                let s_ptr = src.as_ptr().add(off);
+                let d_ptr = dst.as_mut_ptr().add(off);
+                let v0 = _mm256_loadu_si256(s_ptr.cast::<__m256i>());
+                let v1 = _mm256_loadu_si256(s_ptr.add(32).cast::<__m256i>());
+                _mm256_storeu_si256(d_ptr.cast::<__m256i>(), v0);
+                _mm256_storeu_si256(d_ptr.add(32).cast::<__m256i>(), v1);
+                acc0 = _mm256_add_epi32(acc0, _mm256_unpacklo_epi16(v0, zero));
+                acc1 = _mm256_add_epi32(acc1, _mm256_unpackhi_epi16(v0, zero));
+                acc2 = _mm256_add_epi32(acc2, _mm256_unpacklo_epi16(v1, zero));
+                acc3 = _mm256_add_epi32(acc3, _mm256_unpackhi_epi16(v1, zero));
+            }
+            off += 64;
+        }
+        while off + 32 <= block_end {
+            // SAFETY: off + 32 <= len <= src.len() and dst.len().
+            unsafe {
+                let v0 = _mm256_loadu_si256(src.as_ptr().add(off).cast::<__m256i>());
+                _mm256_storeu_si256(dst.as_mut_ptr().add(off).cast::<__m256i>(), v0);
+                acc0 = _mm256_add_epi32(acc0, _mm256_unpacklo_epi16(v0, zero));
+                acc1 = _mm256_add_epi32(acc1, _mm256_unpackhi_epi16(v0, zero));
+            }
+            off += 32;
+        }
+
+        let mut lanes0 = [0u32; 8];
+        let mut lanes1 = [0u32; 8];
+        let mut lanes2 = [0u32; 8];
+        let mut lanes3 = [0u32; 8];
+        // SAFETY: lanes0..3 are 32-byte arrays; unaligned store is always valid.
+        unsafe {
+            _mm256_storeu_si256(lanes0.as_mut_ptr().cast::<__m256i>(), acc0);
+            _mm256_storeu_si256(lanes1.as_mut_ptr().cast::<__m256i>(), acc1);
+            _mm256_storeu_si256(lanes2.as_mut_ptr().cast::<__m256i>(), acc2);
+            _mm256_storeu_si256(lanes3.as_mut_ptr().cast::<__m256i>(), acc3);
+        }
+        let mut total = 0u64;
+        for &v in lanes0.iter().chain(&lanes1).chain(&lanes2).chain(&lanes3) {
+            total += u64::from(v);
+        }
+        let folded = fold(total);
+        let chunk_be = u64::from(folded.swap_bytes());
+        let (added, carry) = sum.overflowing_add(chunk_be);
+        sum = added + u64::from(carry);
+    }
+
+    if off < len
+        && let (Some(d_rem), Some(s_rem)) = (dst.get_mut(off..len), src.get(off..len))
+    {
+        sum = copy_and_sum_bytes_scalar(sum, d_rem, s_rem);
+    }
+    sum
+}
+
+/// Copies `src` into `dst` (must have the same length) while accumulating its
+/// one's-complement sum in a single pass.
+pub fn copy_and_sum_bytes(sum: u64, dst: &mut [u8], src: &[u8]) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if src.len() >= 64 && has_avx2() {
+            #[allow(
+                unsafe_code,
+                reason = "AVX2 availability verified by runtime is_x86_feature_detected!"
+            )]
+            // SAFETY: `has_avx2()` confirmed AVX2 support on this CPU.
+            return unsafe { copy_and_sum_bytes_avx2(sum, dst, src) };
+        }
+    }
+    copy_and_sum_bytes_scalar(sum, dst, src)
 }
 
 /// Copies `slices` contiguously into `dst` while computing their one's-complement sum
@@ -1349,5 +1462,30 @@ mod tests {
         // Jumbogram (payload_len == 0) must be rejected as Unsupported, not truncated.
         pkt[4..6].copy_from_slice(&0u16.to_be_bytes());
         assert_eq!(parse_ip(&pkt).unwrap_err(), DropReason::Unsupported);
+    }
+
+    #[test]
+    fn copy_and_sum_bytes_matches_scalar_across_lengths_and_patterns() {
+        for &len in &[
+            0usize, 1, 7, 15, 31, 32, 33, 63, 64, 65, 127, 128, 1460, 8960, 16385,
+        ] {
+            let src: Vec<u8> = (0..len)
+                .map(|i| ((i.wrapping_mul(131)).wrapping_add(17)) as u8)
+                .collect();
+            let mut dst_fast = vec![0u8; len];
+            let mut dst_scalar = vec![0u8; len];
+            let s_fast = finish(copy_and_sum_bytes(0x1234, &mut dst_fast, &src));
+            let s_scalar = finish(copy_and_sum_bytes_scalar(0x1234, &mut dst_scalar, &src));
+            assert_eq!(dst_fast, src, "copy mismatch at len={len}");
+            assert_eq!(s_fast, s_scalar, "checksum mismatch at len={len}");
+        }
+        let ones = vec![0xFFu8; 8960];
+        let mut dst_fast = vec![0u8; ones.len()];
+        let mut dst_scalar = vec![0u8; ones.len()];
+        assert_eq!(
+            finish(copy_and_sum_bytes(0, &mut dst_fast, &ones)),
+            finish(copy_and_sum_bytes_scalar(0, &mut dst_scalar, &ones))
+        );
+        assert_eq!(dst_fast, ones);
     }
 }
