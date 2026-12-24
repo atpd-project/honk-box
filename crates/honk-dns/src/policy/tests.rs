@@ -264,6 +264,27 @@ fn hosts_lookup_does_not_change_upstream_cache_identity() {
 }
 
 #[test]
+fn hosts_and_rcode_server_contents_change_identity() {
+    let id = |server: serde_json::Value| {
+        let config: DnsConfig =
+            serde_json::from_value(serde_json::json!({ "servers": [server] })).unwrap();
+        PolicyId::from_config(&config).expect("server without an endpoint")
+    };
+    assert_ne!(
+        id(
+            serde_json::json!({ "type": "hosts", "tag": "s", "predefined": { "a.test": "192.0.2.1" } })
+        ),
+        id(
+            serde_json::json!({ "type": "hosts", "tag": "s", "predefined": { "a.test": "192.0.2.2" } })
+        ),
+    );
+    assert_ne!(
+        id(serde_json::json!({ "type": "rcode", "tag": "s", "code": "REFUSED" })),
+        id(serde_json::json!({ "type": "rcode", "tag": "s", "code": "NXDOMAIN" })),
+    );
+}
+
+#[test]
 fn request_and_response_rule_order_change_identity() {
     // Given
     let mut base = representative_config();

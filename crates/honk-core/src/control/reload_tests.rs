@@ -3290,6 +3290,37 @@ async fn changed_hosts_file_rebuilds_reload_snapshot() {
 }
 
 #[tokio::test]
+async fn changed_hosts_server_file_rebuilds_reload_snapshot() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("hosts");
+    std::fs::write(&path, "192.0.2.1 reload.invalid\n").unwrap();
+    let cp = test_cp().await;
+    let mut config = Config::default();
+    config.dns.servers.push(honk_config::dns::DnsServer::Hosts(
+        honk_config::dns::HostsDnsServer {
+            tag: "table".into(),
+            path: vec![path.to_string_lossy().into_owned()],
+            ..Default::default()
+        },
+    ));
+
+    assert!(
+        cp.apply_runtime_config(config.clone(), Default::default(), &DrainTracker::new())
+            .await
+            .accepted()
+    );
+    let first = cp.dns_controller.forwarder().policy_id().unwrap();
+
+    std::fs::write(&path, "192.0.2.2 reload.invalid\n").unwrap();
+    assert!(
+        cp.apply_runtime_config(config, Default::default(), &DrainTracker::new())
+            .await
+            .accepted()
+    );
+    assert_ne!(first, cp.dns_controller.forwarder().policy_id().unwrap());
+}
+
+#[tokio::test]
 async fn client_subnet_reload_injects_upstream_query() {
     let upstream = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let cp = test_cp().await;

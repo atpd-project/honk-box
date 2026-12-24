@@ -301,7 +301,9 @@ fn default_port(protocol: DnsProtocol) -> u16 {
         | DnsProtocol::Local
         | DnsProtocol::Resolved
         | DnsProtocol::Dhcp
-        | DnsProtocol::Group => 53,
+        | DnsProtocol::Group
+        | DnsProtocol::Hosts
+        | DnsProtocol::Rcode => 53,
         DnsProtocol::Mdns => 5353,
         DnsProtocol::Tls | DnsProtocol::Quic => 853,
         DnsProtocol::Https | DnsProtocol::H3 => 443,

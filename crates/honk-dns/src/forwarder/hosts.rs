@@ -29,6 +29,8 @@ use super::response::{append_edns, make_address_response, response_prefix};
 use super::{DnsForwardError, DnsForwarder, ResolveMode, ResolveOptions};
 
 const HOSTS_TTL_SECS: u32 = 60;
+/// Fingerprint marker of a `hosts` server's file; `use_host` files use 0 and 1.
+const HOSTS_SERVER_SOURCE: u8 = 2;
 /// Maximum followed aliases; loops are rejected separately.
 const MAX_ALIAS_DEPTH: usize = 8;
 
@@ -114,6 +116,12 @@ impl HostsSourceSet {
             update_hash(&mut hash, &Sha256::digest(contents.as_bytes()));
             sources.push((rules, contents));
         }
+        // The upstream pool parses these; here they only partition the cache.
+        for source in config.server_hosts_paths() {
+            let contents = read(&source)?;
+            update_hash(&mut hash, &[HOSTS_SERVER_SOURCE]);
+            update_hash(&mut hash, &Sha256::digest(contents.as_bytes()));
+        }
         Ok(Self {
             fingerprint: hash.finalize().into(),
             sources,
@@ -129,6 +137,14 @@ impl HostsSourceSet {
                 .map_err(anyhow::Error::new)
                 .with_context(|| format!("failed to load DNS hosts file {}", path.display()))?;
             update_hash(&mut hash, &[u8::from(rules)]);
+            update_hash(&mut hash, &digest);
+        }
+        for source in config.server_hosts_paths() {
+            let path = honk_config::paths::resolve_dependency_path(&source);
+            let digest = digest_file(&path)
+                .map_err(anyhow::Error::new)
+                .with_context(|| format!("failed to load DNS hosts file {}", path.display()))?;
+            update_hash(&mut hash, &[HOSTS_SERVER_SOURCE]);
             update_hash(&mut hash, &digest);
         }
         Ok(hash.finalize().into())

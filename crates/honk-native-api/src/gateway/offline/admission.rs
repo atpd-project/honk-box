@@ -115,7 +115,15 @@ impl ValidatedConfig {
                 }
             }
         }
-        for (index, path) in self.config.dns.hosts.iter().enumerate() {
+        let server_hosts = self.config.dns.server_hosts_paths();
+        for (index, path) in self
+            .config
+            .dns
+            .hosts
+            .iter()
+            .chain(&server_hosts)
+            .enumerate()
+        {
             capture.text(path, DependencyReader::Hosts(index, path.clone()))?;
         }
         for (index, path) in self.ech_paths.iter().enumerate() {

@@ -689,9 +689,8 @@ impl UserspaceRouter {
     ) -> io::Result<Vec<SocketAddr>> {
         match state.dns_resolver.resolve_for_source(host, src_addr).await {
             Ok(resolved) => Ok(resolved
-                .ipv4
+                .into_addrs()
                 .into_iter()
-                .chain(resolved.ipv6)
                 .map(|ip| SocketAddr::new(ip, port))
                 .collect()),
             // `as_is` asks for the client's own resolver, here the OS one.
@@ -2105,8 +2104,10 @@ mod tests {
         .await;
         assert!(refused.is_err(), "{refused:?}");
 
-        // No server is left to ask, but the rule still holds.
-        let hosts = serde_json::json!([{ "tag": "h", "type": "hosts" }]);
+        // The rule holds before the hosts server is asked.
+        let hosts = serde_json::json!([
+            { "tag": "h", "type": "hosts", "predefined": { "localhost": "127.0.0.1" } }
+        ]);
         let refused = lookup(serde_json::json!({
             "servers": hosts, "rules": [{ "domain": ["localhost"], "action": "reject" }]
         }))

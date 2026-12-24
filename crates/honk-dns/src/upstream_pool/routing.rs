@@ -109,7 +109,9 @@ pub(super) fn target_context(entry: &UpstreamEntry, target: SocketAddr) -> Score
         | DnsProtocol::Resolved
         | DnsProtocol::Dhcp
         | DnsProtocol::Mdns
-        | DnsProtocol::Group => (SelectionNetwork::Tcp, ProbeDomain::Tcp),
+        | DnsProtocol::Group
+        | DnsProtocol::Hosts
+        | DnsProtocol::Rcode => (SelectionNetwork::Tcp, ProbeDomain::Tcp),
         DnsProtocol::Quic | DnsProtocol::H3 => (SelectionNetwork::Udp, ProbeDomain::DataUdp),
         DnsProtocol::Tcp | DnsProtocol::Tls | DnsProtocol::Https => {
             (SelectionNetwork::Tcp, ProbeDomain::Tcp)
@@ -326,7 +328,9 @@ impl UpstreamPool {
             | DnsProtocol::Resolved
             | DnsProtocol::Dhcp
             | DnsProtocol::Mdns
-            | DnsProtocol::Group => "udp",
+            | DnsProtocol::Group
+            | DnsProtocol::Hosts
+            | DnsProtocol::Rcode => "udp",
             DnsProtocol::Tcp | DnsProtocol::Tls | DnsProtocol::Https => "tcp",
         };
         let connection = ConnectionInfo {

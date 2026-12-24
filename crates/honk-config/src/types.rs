@@ -162,6 +162,10 @@ pub enum DnsProtocol {
     Mdns,
     /// Multi-upstream DNS strategy group (`group`: fallback/parallel/round_robin)
     Group,
+    /// Static hosts table (`hosts`); the address is the server as JSON
+    Hosts,
+    /// Fixed response code (`rcode`); the address is the code's name
+    Rcode,
 }
 
 /// Serde `default = "..."` helper for boolean fields that default to true.

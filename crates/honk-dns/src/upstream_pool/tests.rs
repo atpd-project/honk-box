@@ -1,4 +1,5 @@
 mod bootstrap_cache;
+mod fixed;
 mod group;
 mod pressure;
 mod query;

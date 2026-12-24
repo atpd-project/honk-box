@@ -454,10 +454,12 @@ impl Capture {
         if let Ok(path) = fs::canonicalize(&data_dir) {
             roots.push(path);
         }
+        let server_hosts = active.dns.server_hosts_paths();
         let explicitly_allowed = active
             .dns
             .hosts
             .iter()
+            .chain(&server_hosts)
             .map(String::as_str)
             .chain(active.nodes().filter_map(|node| {
                 if !node.uses_tls() {

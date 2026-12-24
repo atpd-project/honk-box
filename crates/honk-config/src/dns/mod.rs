@@ -240,11 +240,20 @@ impl DnsConfig {
             .collect()
     }
 
-    /// Return whether any non-synthetic DNS upstream server is configured.
     pub fn has_upstreams(&self) -> bool {
+        !self.servers.is_empty()
+    }
+
+    /// Files read by `hosts` servers, in server order.
+    pub fn server_hosts_paths(&self) -> Vec<String> {
         self.servers
             .iter()
-            .any(|s| !matches!(s, DnsServer::Rcode(_) | DnsServer::Hosts(_)))
+            .filter_map(|server| match server {
+                DnsServer::Hosts(hosts) => Some(hosts.source_paths()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
     }
 
     /// Replace all DNS servers with the given upstreams.
