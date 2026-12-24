@@ -207,16 +207,19 @@ impl Client {
         }
     }
 
-    /// Execute one GET; the caller owns redirects and the whole-body deadline.
+    /// Execute one GET whose headers arrive within `timeout`; the caller owns
+    /// redirects and the body's deadline.
     pub async fn get(
         &self,
         url: &url::Url,
         headers: &http::HeaderMap,
         timeout: Duration,
     ) -> anyhow::Result<Response> {
-        send(self.prepare(url, headers, timeout).await?)
-            .await
-            .map_err(Into::into)
+        tokio::time::timeout(timeout, async {
+            anyhow::Ok(send(self.prepare(url, headers, timeout).await?).await?)
+        })
+        .await
+        .map_err(|_| Error::timeout())?
     }
 
     /// Execute one JSON request (`POST`/`PATCH`/`PUT`) over the same BoringSSL
@@ -560,6 +563,46 @@ pub async fn read(
 /// request here is a bodiless GET, so 303 and 301/302 need no method change.
 pub fn followed_redirect(status: http::StatusCode) -> bool {
     matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
+}
+
+/// A hostname that resolves to a private address is not detected here; this
+/// only refuses a destination the redirect states outright.
+pub(crate) fn has_private_literal_host(url: &url::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    // Canonicalized first: an IPv4-mapped literal such as `::ffff:127.0.0.1`
+    // otherwise takes the IPv6 branch, where it is neither loopback nor local.
+    match host.parse::<std::net::IpAddr>().map(|ip| ip.to_canonical()) {
+        Ok(std::net::IpAddr::V4(address)) => {
+            address.is_loopback()
+                || address.is_private()
+                || address.is_link_local()
+                || address.is_unspecified()
+        }
+        Ok(std::net::IpAddr::V6(address)) => {
+            address.is_loopback()
+                || address.is_unique_local()
+                || address.is_unicast_link_local()
+                || address.is_unspecified()
+        }
+        Err(_) => false,
+    }
+}
+
+/// Why a download configured as `original` must not follow a redirect to `next`.
+pub fn redirect_refusal(original: &url::Url, next: &url::Url) -> Option<&'static str> {
+    if original.scheme() == "https" && next.scheme() != "https" {
+        Some("redirected from https to plaintext")
+    } else if has_private_literal_host(next) && !has_private_literal_host(original) {
+        Some("redirected to a private address")
+    } else {
+        None
+    }
 }
 
 /// Move initial URL credentials into headers before a caller follows redirects.

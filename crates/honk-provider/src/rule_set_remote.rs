@@ -26,16 +26,18 @@ use honk_config::Config;
 use honk_config::routing::RuleSetConfig;
 use honk_router::srs::SrsRuleSet;
 use http::StatusCode;
-use http::header::{ETAG, IF_NONE_MATCH, LOCATION};
+use http::header::IF_NONE_MATCH;
 use tracing::{debug, info, warn};
 
 #[cfg(unix)]
 use crate::download_route::{self, Detour, SharedOutbounds};
 use crate::marked_http;
+use crate::rule_set::sha256_hex;
 
 const MAX_REMOTE_RULE_SET_BYTES: usize = 64 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+const BODY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const DEFAULT_UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 #[cfg(unix)]
 const MIN_UPDATE_INTERVAL: Duration = Duration::from_secs(60);
@@ -104,7 +106,7 @@ pub async fn prepare_remote_rule_sets(config: &mut Config) -> Result<()> {
             match seed_from_initial_path(seed_path, &cache_path, &rs.format) {
                 Ok(()) => {
                     if !raw_url.is_empty() {
-                        let _ = write_atomic(&url_sidecar_path(&cache_path), raw_url.as_bytes());
+                        save_url(&cache_path, &raw_url);
                     }
                     info!(tag = %tag, initial_path = %seed_path.display(), cache_path = %cache_path.display(), "seeded remote rule-set from initial_path");
                     ready = true;
@@ -169,11 +171,11 @@ pub async fn fetch_remote_rule_set(
     if raw_url.is_empty() {
         bail!("remote rule-set '{tag}' has an empty url");
     }
-    let mut current_url = url::Url::parse(&raw_url)
-        .with_context(|| format!("invalid remote rule-set URL '{raw_url}'"))?;
+    let original_url = url::Url::parse(&raw_url)
+        .with_context(|| format!("remote rule-set '{tag}' has an invalid url"))?;
+    let mut current_url = original_url.clone();
 
     let etag_path = etag_sidecar_path(cache_path);
-    let url_path = url_sidecar_path(cache_path);
     let url_matches = cache_matches_url(cache_path, &raw_url);
     let saved_etag = if cache_path.is_file() && url_matches {
         std::fs::read_to_string(&etag_path)
@@ -191,38 +193,41 @@ pub async fn fetch_remote_rule_set(
         {
             headers.insert(IF_NONE_MATCH, val);
         }
+        let host = current_url.host_str().unwrap_or_default().to_owned();
         let response = client
             .get(&current_url, &headers, FETCH_TIMEOUT)
             .await
-            .with_context(|| format!("GET {current_url}"))?;
-        let status = response.status();
+            .with_context(|| format!("GET remote rule-set '{tag}' from {host}"))?;
+        // A slow link may finish a large list; a stalled one may not hold startup.
+        let now = tokio::time::Instant::now();
+        let reply = marked_http::read(
+            response,
+            |status, _| status == StatusCode::OK,
+            marked_http::Deadline {
+                headers: now,
+                idle: Some((FETCH_TIMEOUT, now + BODY_TIMEOUT)),
+            },
+            MAX_REMOTE_RULE_SET_BYTES,
+        )
+        .await
+        .with_context(|| format!("read remote rule-set '{tag}' from {host}"))?;
+        let status = reply.status;
 
-        if matches!(
-            status,
-            StatusCode::MOVED_PERMANENTLY
-                | StatusCode::FOUND
-                | StatusCode::SEE_OTHER
-                | StatusCode::TEMPORARY_REDIRECT
-                | StatusCode::PERMANENT_REDIRECT
-        ) {
+        if marked_http::followed_redirect(status) {
             if hop == MAX_REDIRECTS {
                 bail!("too many redirects fetching remote rule-set '{tag}'");
             }
-            let loc = response
-                .headers()
-                .get(LOCATION)
+            let loc = reply
+                .location
+                .as_ref()
                 .and_then(|v| v.to_str().ok())
                 .ok_or_else(|| anyhow::anyhow!("redirect missing Location header"))?;
-            current_url = current_url
-                .join(loc)
-                .with_context(|| format!("invalid redirect Location '{loc}'"))?;
+            current_url = redirect_target(&original_url, &current_url, loc, tag)?;
             continue;
         }
 
         if status == StatusCode::NOT_MODIFIED {
-            if !url_path.exists() {
-                let _ = write_atomic(&url_path, raw_url.as_bytes());
-            }
+            save_url(cache_path, &raw_url);
             info!(tag = %tag, "remote rule-set not modified (304)");
             return Ok(false);
         }
@@ -231,27 +236,19 @@ pub async fn fetch_remote_rule_set(
             bail!("unexpected HTTP status {status} for remote rule-set '{tag}'");
         }
 
-        let new_etag = response
-            .headers()
-            .get(ETAG)
+        let new_etag = reply
+            .etag
+            .as_ref()
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-
-        let mut body = response.into_body();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = body.chunk().await.context("read remote rule-set body")? {
-            if bytes.len().saturating_add(chunk.len()) > MAX_REMOTE_RULE_SET_BYTES {
-                bail!("remote rule-set '{tag}' exceeds {MAX_REMOTE_RULE_SET_BYTES} bytes");
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = reply.body;
 
         validate_bytes(&bytes, &rs.format)
             .with_context(|| format!("decode remote rule-set '{tag}'"))?;
         write_atomic(cache_path, &bytes)?;
-        let _ = write_atomic(&url_path, raw_url.as_bytes());
+        save_url(cache_path, &raw_url);
         if let Some(etag) = new_etag {
             let _ = write_atomic(&etag_path, etag.as_bytes());
         } else {
@@ -278,11 +275,11 @@ pub async fn fetch_remote_rule_set_routed(
     if raw_url.is_empty() {
         bail!("remote rule-set '{tag}' has an empty url");
     }
-    let mut current_url = url::Url::parse(&raw_url)
-        .with_context(|| format!("invalid remote rule-set URL '{raw_url}'"))?;
+    let original_url = url::Url::parse(&raw_url)
+        .with_context(|| format!("remote rule-set '{tag}' has an invalid url"))?;
+    let mut current_url = original_url.clone();
 
     let etag_path = etag_sidecar_path(cache_path);
-    let url_path = url_sidecar_path(cache_path);
     let url_matches = cache_matches_url(cache_path, &raw_url);
     let saved_etag = if cache_path.is_file() && url_matches {
         std::fs::read_to_string(&etag_path)
@@ -358,16 +355,12 @@ pub async fn fetch_remote_rule_set_routed(
                 .as_ref()
                 .and_then(|v| v.to_str().ok())
                 .ok_or_else(|| anyhow::anyhow!("redirect missing Location header"))?;
-            current_url = current_url
-                .join(loc)
-                .with_context(|| format!("invalid redirect Location '{loc}'"))?;
+            current_url = redirect_target(&original_url, &current_url, loc, tag)?;
             continue;
         }
 
         if reply.status == StatusCode::NOT_MODIFIED {
-            if !url_path.exists() {
-                let _ = write_atomic(&url_path, raw_url.as_bytes());
-            }
+            save_url(cache_path, &raw_url);
             debug!(tag = %tag, "remote rule-set not modified (304)");
             return Ok(false);
         }
@@ -382,7 +375,7 @@ pub async fn fetch_remote_rule_set_routed(
         validate_bytes(&reply.body, &rs.format)
             .with_context(|| format!("decode remote rule-set '{tag}'"))?;
         write_atomic(cache_path, &reply.body)?;
-        let _ = write_atomic(&url_path, raw_url.as_bytes());
+        save_url(cache_path, &raw_url);
         if let Some(etag) = reply
             .etag
             .as_ref()
@@ -657,9 +650,33 @@ fn url_sidecar_path(cache_path: &Path) -> PathBuf {
 fn cache_matches_url(cache_path: &Path, raw_url: &str) -> bool {
     let url_path = url_sidecar_path(cache_path);
     match std::fs::read_to_string(&url_path) {
-        Ok(saved) => saved.trim() == raw_url,
+        // Releases before v0.1.0-beta.21 stored the URL itself.
+        Ok(saved) => saved.trim() == sha256_hex(raw_url) || saved.trim() == raw_url,
         Err(_) => true,
     }
+}
+
+/// Records which URL the cache came from by hash: the URL may hold a token.
+fn save_url(cache_path: &Path, raw_url: &str) {
+    let _ = write_atomic(
+        &url_sidecar_path(cache_path),
+        sha256_hex(raw_url).as_bytes(),
+    );
+}
+
+fn redirect_target(
+    original: &url::Url,
+    current: &url::Url,
+    location: &str,
+    tag: &str,
+) -> Result<url::Url> {
+    let next = current
+        .join(location)
+        .with_context(|| format!("remote rule-set '{tag}': invalid redirect Location"))?;
+    if let Some(reason) = marked_http::redirect_refusal(original, &next) {
+        bail!("remote rule-set '{tag}' {reason}");
+    }
+    Ok(next)
 }
 
 fn validate_bytes(bytes: &[u8], format: &str) -> Result<()> {
@@ -698,13 +715,20 @@ fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = dest.as_os_str().to_os_string();
     tmp.push(format!(".tmp.{}", std::process::id()));
     let tmp_path = PathBuf::from(tmp);
-    std::fs::write(&tmp_path, bytes)
-        .with_context(|| format!("write temp file {}", tmp_path.display()))?;
-    if let Err(err) = std::fs::rename(&tmp_path, dest) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err).with_context(|| format!("rename temp file to {}", dest.display()));
-    }
-    Ok(())
+    // Left behind by an interrupted write; a link here must not be followed either.
+    let _ = std::fs::remove_file(&tmp_path);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(&tmp_path)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+        .and_then(|()| std::fs::rename(&tmp_path, dest))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp_path);
+        })
+        .with_context(|| format!("write {}", dest.display()))
 }
 
 #[cfg(test)]
@@ -819,5 +843,69 @@ mod tests {
         // the new (unreachable) URL and clears the stale ETag sidecar.
         assert!(prepare_remote_rule_sets(&mut cfg).await.is_err());
         assert!(!etag_sidecar_path(&cache_path).exists());
+    }
+
+    #[test]
+    fn the_cache_records_its_url_without_exposing_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = dir.path().join("list.srs");
+        let url = "https://lists.example/list.srs?token=private";
+        save_url(&cache, url);
+        let saved = std::fs::read_to_string(url_sidecar_path(&cache)).unwrap();
+        assert!(!saved.contains("private"), "{saved}");
+        assert!(cache_matches_url(&cache, url));
+        assert!(!cache_matches_url(&cache, "https://lists.example/other"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(url_sidecar_path(&cache))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn a_redirect_keeps_encryption_and_stays_off_private_addresses() {
+        let original: url::Url = "https://lists.example/a?token=private".parse().unwrap();
+        let next = |location| redirect_target(&original, &original, location, "geo");
+        assert_eq!(
+            next("https://cdn.example/a").unwrap().as_str(),
+            "https://cdn.example/a"
+        );
+        for refused in ["http://lists.example/a", "https://192.168.1.1/a"] {
+            let error = format!("{:#}", next(refused).unwrap_err());
+            assert!(!error.contains("token"), "{error}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_server_ends_the_download() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rule_set = RuleSetConfig {
+            tag: "geo".into(),
+            kind: "remote".into(),
+            format: "binary".into(),
+            url: format!(
+                "http://{}/geo.srs?token=private",
+                listener.local_addr().unwrap()
+            ),
+            ..Default::default()
+        };
+        let error = tokio::time::timeout(
+            FETCH_TIMEOUT * 4,
+            fetch_remote_rule_set(
+                &marked_http::Client::plain(),
+                &rule_set,
+                "geo",
+                &dir.path().join("geo.srs"),
+            ),
+        )
+        .await
+        .expect("the download gives up by itself")
+        .unwrap_err();
+        assert!(!format!("{error:#}").contains("token"), "{error:#}");
     }
 }
