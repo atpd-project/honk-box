@@ -144,7 +144,7 @@ eBPF 資料路徑和使用者空間判斷的是同一個模式：透過 Clash AP
 
 ## 規則結構
 
-一條規則是 `route.rules[]` 中的一個物件：matcher 欄位、`outbound` 目標，以及可選的 `"must": true`（`direct` 還可帶策略路由 `mark`，見[策略路由 mark](#策略路由-mark)）。`route.final` 是沒有規則做出最終決定時使用的回退出口；省略時取 `outbounds` 中第一個群組、`direct` 或 `block` 項目，並給出 `implicit-route-final` warning；沒有這樣的項目時為 `direct`。
+一條規則是 `route.rules[]` 中的一個物件：matcher 欄位、`outbound` 目標，以及可選的 `"must": true`（`direct` 還可帶策略路由 `mark`，見[策略路由 mark](#策略路由-mark)）。`route.final` 是沒有規則做出最終決定時使用的回退出口；省略時解析為 `outbounds` 中第一個群組、`direct` 或 `block` 項目（普通節點項目跳過），沒有這樣的項目時為 `direct`；只有解析結果不是 `direct` 時才給出 `implicit-route-final` warning，明確寫 `route.final` 可消除該 warning。
 
 - 規則按陣列順序求值；JSON 載入器按該順序分配內部模型的 `priority` 值 `0, 1, ...`。honk 不會自行插入本地介面路由規則。
 - 同一欄位內列出的值互為備選。一條規則裡每個非空欄位都必須匹配。
