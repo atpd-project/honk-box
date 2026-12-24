@@ -284,10 +284,23 @@ impl ControlPlaneHandle {
                     }
                 }
 
-                let sniff_result = if skip_sniff {
-                    sniffing::SniffResult::unknown()
+                let mode = self.mode_snapshot();
+                let mut conn_info = build_connection_info(
+                    None,
+                    original_dst,
+                    client_addr,
+                    "tcp",
+                    handoff.as_ref(),
+                    mode.as_ref().map_or(0, |mode| mode.mode_id),
+                );
+                let sniff_plan = if skip_sniff {
+                    None
                 } else {
-                    sniffing::sniff_tcp(flow.stream_mut()).await
+                    self.sniff_plan(&conn_info, handoff.as_ref(), None).await
+                };
+                let sniff_result = match &sniff_plan {
+                    Some(plan) => sniffing::sniff_tcp(flow.stream_mut(), plan).await,
+                    None => sniffing::SniffResult::unknown(),
                 };
                 let sniffed_domain = sniff_result.domain.clone();
                 if let Some(ref domain) = sniffed_domain {
@@ -303,26 +316,22 @@ impl ControlPlaneHandle {
                     )
                     .await;
 
-                if !skip_sniff && let Some(ref ho) = handoff {
-                    let cache_key = (client_addr.ip(), original_dst, ho.outbound);
-                    let now = std::time::Instant::now();
-                    if domain.is_some() {
-                        self.tcp_sniff_neg_cache.clear_sniff_negative(&cache_key);
-                    } else if sniff_result.traffic_type == sniffing::TrafficType::Unknown {
-                        self.tcp_sniff_neg_cache.note_sniff_failure(cache_key, now);
-                    }
+                // A protocol the rule did not ask for looks unknown but is no failure.
+                if let (Some(plan), Some(ho)) = (&sniff_plan, &handoff)
+                    && plan.wants_all()
+                {
+                    self.tcp_sniff_neg_cache.record(
+                        (client_addr.ip(), original_dst, ho.outbound),
+                        sniff_result.traffic_type,
+                        domain.is_some(),
+                        std::time::Instant::now(),
+                    );
                 }
 
-                let mode = self.mode_snapshot();
-                let mut conn_info = build_connection_info(
-                    domain.clone(),
-                    original_dst,
-                    client_addr,
-                    "tcp",
-                    handoff.as_ref(),
-                    mode.as_ref().map_or(0, |mode| mode.mode_id),
-                );
+                conn_info.domain = domain.clone();
+                conn_info.sniffed_protocol = sniff_result.traffic_type.protocol();
                 conn_info.domain_is_ech = sniff_result.has_ech;
+                conn_info.sniffed_by_rule = sniff_plan.is_some_and(|plan| plan.by_rule);
                 #[cfg(feature = "native_api")]
                 let mut pinned_native = pinned_dns_route
                     .as_ref()
@@ -362,6 +371,7 @@ impl ControlPlaneHandle {
                     && Self::should_write_sniffed_domain_bitmap(
                         handoff.as_ref(),
                         reroute_by_sniffed_domain,
+                        sniff_plan.as_ref(),
                     )
                 {
                     self.push_sniffed_domain_bitmap(domain, original_dst.ip())

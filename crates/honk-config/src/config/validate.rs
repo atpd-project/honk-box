@@ -321,9 +321,9 @@ impl Config {
                 .iter()
                 .any(|name| clash_mode_id(&modes, name).is_none())
         };
-        for (index, rule) in self.routing.rules.iter().enumerate() {
+        for (number, condition) in self.routing.numbered_conditions() {
             let mut has_unknown = false;
-            rule.condition.visit_conditions(&mut |cond| {
+            condition.visit_conditions(&mut |cond| {
                 if unknown(&cond.clash_mode) || unknown(&cond.not.clash_mode) {
                     has_unknown = true;
                 }
@@ -331,7 +331,7 @@ impl Config {
             if has_unknown {
                 return Err(config_validation_error(
                     source,
-                    SettingPath::new("routing").field("rules").index(index + 1),
+                    SettingPath::new("routing").field("rules").index(number),
                     "unknown-clash-mode",
                     "clash_mode() names a mode that is neither built in nor in mode_list",
                 ));
@@ -779,9 +779,9 @@ impl Config {
                 ));
             }
         }
-        for (index, rule) in self.routing.rules.iter().enumerate() {
+        for (number, condition) in self.routing.numbered_conditions() {
             let mut missing_rule_set = false;
-            rule.condition.visit_conditions(&mut |cond| {
+            condition.visit_conditions(&mut |cond| {
                 for tag in cond.rule_set.iter().chain(cond.not.rule_set.iter()) {
                     if !seen_rule_sets.contains(tag.as_str()) {
                         missing_rule_set = true;
@@ -793,7 +793,7 @@ impl Config {
                     source,
                     SettingPath::new("route")
                         .field("rules")
-                        .index(index + 1)
+                        .index(number)
                         .field("rule_set"),
                     "unknown-rule-set",
                     "route rule references an undeclared rule_set tag",

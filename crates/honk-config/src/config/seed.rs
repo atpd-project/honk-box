@@ -340,6 +340,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             }
         }
         resolve_builtin_tags(&mut config, builtin_tags);
+        record_inactive_sniff_rules(&config, self.diagnostics, &self.source);
         Ok(config)
     }
 
@@ -389,8 +390,34 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         )
         .map_err(A::Error::custom)?;
         resolve_builtin_tags(&mut config, builtin_tags);
+        record_inactive_sniff_rules(&config, self.diagnostics, &self.source);
         Ok(config)
     }
+}
+
+fn record_inactive_sniff_rules(
+    config: &Config,
+    diagnostics: &mut Vec<DetailedDiagnostic>,
+    source: &SourceRef,
+) {
+    let message = if config.routing.sniff_rules.is_empty() {
+        return;
+    } else if !config.has_ebpf_inbound() {
+        "route rule action 'sniff' has no effect here: honk-box sniffs only traffic that an \
+         ebpf inbound intercepts, and this configuration has no such inbound"
+    } else if config.ebpf_inbound().dial_mode == "ip" {
+        "route rule action 'sniff' has no effect: the ebpf inbound's dial_mode 'ip' turns \
+         sniffing off"
+    } else {
+        return;
+    };
+    diagnostics.push(DetailedDiagnostic::warning(
+        "inactive-sniff-rule",
+        source.clone(),
+        SettingPath::new("route").field("rules"),
+        crate::diagnostic::SafeValue::Redacted,
+        message,
+    ));
 }
 
 fn record_dropped_action_only_rules(
@@ -400,11 +427,6 @@ fn record_dropped_action_only_rules(
 ) {
     for (index, action) in &routing.dropped_action_only_rules {
         let message = match *action {
-            "sniff" => {
-                "route rule action 'sniff' is ignored: honk-box sniffs TCP TLS/HTTP by \
-                 default before domain routing, so a bare sniff rule has no separate \
-                 effect and its match conditions do not gate sniffing"
-            }
             "resolve" => {
                 "route rule action 'resolve' is ignored: honk-box does not resolve the \
                  destination domain before later rules, so IP rules after it match the \

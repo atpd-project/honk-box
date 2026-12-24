@@ -237,6 +237,19 @@ impl ControlPlaneHandle {
         });
         observation.handoff(handoff.as_ref(), raw_dns_route.is_none());
         let routing_dial_mode = dial_mode;
+        let handoff_group = handoff
+            .as_ref()
+            .and(original_group.as_ref())
+            .map(|owner| owner.name());
+        let mode = self.mode_snapshot();
+        let mut conn_info = build_udp_connection_info(
+            None,
+            None,
+            original_dst,
+            client_addr,
+            handoff.as_ref(),
+            mode.as_ref().map_or(0, |mode| mode.mode_id),
+        );
         let skip_sniff = matches!(dial_mode, DialMode::Ip)
             || handoff.as_ref().is_some_and(|ho| {
                 ho.must != 0
@@ -247,13 +260,25 @@ impl ControlPlaneHandle {
                             || x == OutboundIndex::MustRules as u8
                     )
             });
+        let sniff_plan = if skip_sniff {
+            None
+        } else {
+            self.sniff_plan(&conn_info, handoff.as_ref(), handoff_group)
+                .await
+        };
         let UdpSniffResult {
             domain: quic_domain,
             protocol: sniffed_protocol,
             follower_rx,
             followers: sniffed_followers,
         } = self
-            .sniff_udp_first_datagram(skip_sniff, client_addr, original_dst, &data, Some(&lease))
+            .sniff_udp_first_datagram(
+                sniff_plan.as_ref(),
+                client_addr,
+                original_dst,
+                &data,
+                Some(&lease),
+            )
             .await;
         observation.udp_sniffed(quic_domain.as_deref(), handoff.as_ref());
         let (quic_domain, domain_verified, domain_verification) = self
@@ -262,13 +287,8 @@ impl ControlPlaneHandle {
 
         let route_started_at = std::time::Instant::now();
         observation.routing_started();
-        let handoff_group = handoff
-            .as_ref()
-            .and(original_group.as_ref())
-            .map(|owner| owner.name());
         let group_owner =
             handoff_group.is_some() || matches!(&raw_dns_route, Some(RawDnsRoute::Group(_)));
-        let mode = self.mode_snapshot();
         let mut route = if let Some(raw_dns_route) = &raw_dns_route {
             let (outbound, mark) = match raw_dns_route {
                 RawDnsRoute::Group(name) => (name.to_string(), None),
@@ -287,14 +307,10 @@ impl ControlPlaneHandle {
                 native_route: None,
             }
         } else {
-            let conn_info = build_udp_connection_info(
-                quic_domain.clone(),
-                sniffed_protocol.map(crate::control::packet_sniffer::UdpSniffProtocol::as_str),
-                original_dst,
-                client_addr,
-                handoff.as_ref(),
-                mode.as_ref().map_or(0, |mode| mode.mode_id),
-            );
+            conn_info.domain = quic_domain.clone();
+            conn_info.sniffed_protocol =
+                sniffed_protocol.map(crate::control::packet_sniffer::UdpSniffProtocol::as_str);
+            conn_info.sniffed_by_rule = sniff_plan.is_some_and(|plan| plan.by_rule);
             self.prepare_routing(
                 routing_dial_mode,
                 &conn_info,
@@ -367,6 +383,7 @@ impl ControlPlaneHandle {
                         && Self::should_write_sniffed_domain_bitmap(
                             handoff.as_ref(),
                             reroute_by_sniffed_domain,
+                            sniff_plan.as_ref(),
                         )
                     {
                         self.push_sniffed_domain_bitmap(domain, original_dst.ip())
@@ -951,7 +968,7 @@ impl ControlPlaneHandle {
         Ok(())
     }
 
-    /// Sniff the first UDP datagram on the data plane when sniffing is enabled.
+    /// Sniff the first UDP datagram on the data plane for what `plan` asks.
     ///
     /// Runs `detect_udp_protocol` for coarse L7 classification (STUN/DTLS/NTP/
     /// BitTorrent/QUIC/DNS), attempts QUIC Initial SNI extraction (collecting
@@ -960,24 +977,27 @@ impl ControlPlaneHandle {
     /// to the same `(src_ip, dst_ip, dst_port)`.
     pub(super) async fn sniff_udp_first_datagram(
         &self,
-        skip_sniff: bool,
+        plan: Option<&honk_router::SniffPlan>,
         client_addr: SocketAddr,
         original_dst: SocketAddr,
         data: &[u8],
         lease: Option<&UdpInitLease>,
     ) -> UdpSniffResult {
-        if skip_sniff {
+        let Some(plan) = plan else {
             return UdpSniffResult::default();
-        }
+        };
         use crate::control::packet_sniffer::{
             PacketSnifferKey, QuicSniffOutcome, UdpSniffProtocol, detect_udp_protocol,
         };
-        let detected = detect_udp_protocol(data);
+        let detected = detect_udp_protocol(data).filter(|found| plan.wants(found.as_str()));
         if !matches!(detected, None | Some(UdpSniffProtocol::Quic)) {
             return UdpSniffResult {
                 protocol: detected,
                 ..Default::default()
             };
+        }
+        if !plan.wants("quic") {
+            return UdpSniffResult::default();
         }
         let mut follower_rx = None;
         let mut followers = Vec::new();
@@ -988,7 +1008,9 @@ impl ControlPlaneHandle {
         if matches!(outcome, QuicSniffOutcome::Incomplete) {
             follower_rx = lease.and_then(UdpInitLease::take_queue_receiver);
             if let Some(rx) = follower_rx.as_mut() {
-                (outcome, followers) = self.collect_initial_fragments(sniffer_key, rx).await;
+                (outcome, followers) = self
+                    .collect_initial_fragments(sniffer_key, rx, plan.timeout)
+                    .await;
             }
         }
         match outcome {
@@ -1053,17 +1075,17 @@ impl ControlPlaneHandle {
         &self,
         sniffer_key: crate::control::packet_sniffer::PacketSnifferKey,
         rx: &mut tokio::sync::mpsc::Receiver<crate::control::udp_endpoint::QueuedDatagram>,
+        timeout: Option<Duration>,
     ) -> (
         crate::control::packet_sniffer::QuicSniffOutcome,
         Vec<crate::control::udp_endpoint::QueuedDatagram>,
     ) {
-        use crate::control::packet_sniffer::QuicSniffOutcome;
-        const MAX_FRAGMENTS: u32 = 8;
-        const MAX_WAIT: Duration = Duration::from_millis(250);
-        let deadline = tokio::time::Instant::now() + MAX_WAIT;
+        use crate::control::packet_sniffer::{MAX_INITIAL_SNIFF_PACKETS, QuicSniffOutcome};
+        let deadline =
+            tokio::time::Instant::now() + timeout.unwrap_or(crate::sniffing::DEFAULT_SNIFF_TIMEOUT);
         let mut outcome = QuicSniffOutcome::Incomplete;
-        let mut collected = Vec::with_capacity(MAX_FRAGMENTS as usize);
-        for _ in 0..MAX_FRAGMENTS {
+        let mut collected = Vec::new();
+        for _ in 0..MAX_INITIAL_SNIFF_PACKETS {
             match tokio::time::timeout_at(deadline, rx.recv()).await {
                 Ok(Some(datagram)) => {
                     outcome = self

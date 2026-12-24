@@ -8,6 +8,15 @@ pub(crate) const ROUTE_ACTION_REQUIRES_OUTBOUND: &str =
 pub(crate) const ROUTE_RULE_REQUIRES_OUTBOUND_OR_ACTION: &str =
     "route rule requires outbound or action";
 
+pub(crate) const SNIFF_OVERRIDE_DESTINATION: &str = "route rule action 'sniff' cannot override the destination: \
+     honk-box decides that globally with the ebpf inbound's dial_mode; remove the option";
+pub(crate) const SNIFF_MUST_OR_MARK: &str =
+    "route rule action 'sniff' cannot be combined with must or mark";
+pub(crate) const SNIFF_UNKNOWN_SNIFFER: &str = "route rule action 'sniff' has an unknown sniffer: use quic, dns, stun, dtls, ntp, \
+     bittorrent, tls, http, ssh or rdp";
+pub(crate) const SNIFF_TIMEOUT: &str =
+    "route rule action 'sniff' needs a timeout between 1ms and 10s, for example \"300ms\"";
+
 pub(crate) fn action_option_reason(action: &str) -> &'static str {
     match action {
         "sniff" => {
@@ -63,6 +72,10 @@ pub(crate) fn action_rule_reason(reason: &str) -> Option<&'static str> {
         UNSUPPORTED_ROUTE_ACTION,
         ROUTE_ACTION_REQUIRES_OUTBOUND,
         ROUTE_RULE_REQUIRES_OUTBOUND_OR_ACTION,
+        SNIFF_OVERRIDE_DESTINATION,
+        SNIFF_MUST_OR_MARK,
+        SNIFF_UNKNOWN_SNIFFER,
+        SNIFF_TIMEOUT,
     ]
     .into_iter()
     .chain(ACTIONS.iter().copied().map(action_option_reason))

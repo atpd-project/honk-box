@@ -1,7 +1,7 @@
 //! Routing engine: compiles rules and determines outbound for connections.
 
 use honk_adapter::DirectMark;
-use honk_config::routing::{RoutingConfig, RoutingRule};
+use honk_config::routing::{RoutingConfig, RoutingRule, SNIFFED_PROTOCOLS, SniffRule};
 pub use honk_ebpf_common::DomainRouting;
 use honk_ebpf_common::ROUTING_FACT_CAPACITY;
 use std::{net::IpAddr, sync::Arc};
@@ -94,6 +94,47 @@ impl CompiledRoute {
     }
 }
 
+/// What a gateway flow has to be sniffed for before it can be routed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SniffPlan {
+    protocols: u16,
+    /// `None` leaves the wait to the sniffer's default.
+    pub timeout: Option<std::time::Duration>,
+    /// A `sniff` rule asked for it, so rules above that rule must not see the result.
+    pub by_rule: bool,
+    /// A domain condition sits above the sniff rule. The kernel may have matched
+    /// it from DNS facts, which the sniffed name must neither replace nor feed.
+    pub after_domain_rules: bool,
+}
+
+impl SniffPlan {
+    /// Every protocol, not tied to a rule: what `dial_mode` alone asks for.
+    pub const ALL: Self = Self {
+        protocols: u16::MAX,
+        timeout: None,
+        by_rule: false,
+        after_domain_rules: false,
+    };
+
+    pub fn wants(&self, protocol: &str) -> bool {
+        sniffed_protocol_bit(protocol).is_some_and(|bit| bit & self.protocols != 0)
+    }
+
+    pub fn wants_all(&self) -> bool {
+        self.protocols == u16::MAX
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CompiledSniff {
+    /// Index of the first compiled route evaluated after it.
+    position: usize,
+    conditions: Vec<CompiledCondition>,
+    invert: bool,
+    protocols: u16,
+    timeout: Option<std::time::Duration>,
+}
+
 // The untimed production specialization has no clock reads or per-alternative budget branch.
 fn bounded_any<const BOUNDED: bool, T>(
     values: &[T],
@@ -115,6 +156,9 @@ pub struct ConnectionInfo {
     pub src_port: u16,
     pub protocol: &'static str,
     pub sniffed_protocol: Option<&'static str>,
+    /// The sniffed facts (domain, protocol, ECH, client) came from a `sniff`
+    /// rule: rules above it are evaluated without them.
+    pub sniffed_by_rule: bool,
     pub process_name: Option<String>,
     pub mac: Option<String>,
     pub dscp: Option<u8>,
@@ -143,6 +187,7 @@ impl Default for ConnectionInfo {
             src_port: 0,
             protocol: "tcp",
             sniffed_protocol: None,
+            sniffed_by_rule: false,
             process_name: None,
             mac: None,
             dscp: None,
@@ -206,6 +251,8 @@ fn conn_log_id(conn: &ConnectionInfo) -> String {
 #[derive(Debug, Clone)]
 pub struct Router {
     routes: Arc<[CompiledRoute]>,
+    /// In evaluation order.
+    sniffs: Arc<[CompiledSniff]>,
     fallback: RouteAction,
     domain_matchers: Arc<[DomainMatcher]>,
     direct_marks: Arc<[u32]>,
@@ -218,6 +265,7 @@ impl Router {
     pub fn new(rules: &[RoutingRule], plain_fallback: &str) -> anyhow::Result<Self> {
         Self::build(
             rules,
+            &[],
             &std::collections::HashMap::new(),
             [0u8; 32],
             RouteAction {
@@ -259,6 +307,7 @@ impl Router {
         let rule_set_fingerprint = rule_set_files_fingerprint(&routing.rule_set);
         Self::build(
             &routing.rules,
+            &routing.sniff_rules,
             &rule_sets,
             rule_set_fingerprint,
             fallback,
@@ -267,8 +316,10 @@ impl Router {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build(
         rules: &[RoutingRule],
+        sniff_rules: &[SniffRule],
         rule_sets: &std::collections::HashMap<String, Arc<srs::SrsRuleSet>>,
         rule_set_fingerprint: [u8; 32],
         mut fallback: RouteAction,
@@ -352,6 +403,48 @@ impl Router {
             route.expression = native::join_expressions(route.condition_expressions.iter());
         }
 
+        let mut sniffs = Vec::with_capacity(sniff_rules.len());
+        for rule in sniff_rules {
+            let mut conditions = Vec::new();
+            compile_condition_into(
+                &mut conditions,
+                &rule.condition,
+                modes,
+                rule_sets,
+                &mut registry,
+                shared,
+                0,
+            )?;
+            anyhow::ensure!(
+                !conditions.is_empty() || !rule.condition.invert,
+                "a route rule with action \"sniff\" has \"invert\" but no conditions"
+            );
+            let position = compiled
+                .iter()
+                .filter(|route| {
+                    route.priority < rule.priority
+                        || route.priority == rule.priority && (route.id as usize) < rule.position
+                })
+                .count();
+            let protocols = if rule.sniffer.is_empty() {
+                u16::MAX
+            } else {
+                protocol_masks(&rule.sniffer)?.1
+            };
+            sniffs.push((
+                rule.priority,
+                CompiledSniff {
+                    position,
+                    conditions,
+                    invert: rule.condition.invert,
+                    protocols,
+                    timeout: rule.timeout_ms.map(std::time::Duration::from_millis),
+                },
+            ));
+        }
+        sniffs.sort_by_key(|(priority, _)| *priority);
+        let sniffs: Vec<_> = sniffs.into_iter().map(|(_, sniff)| sniff).collect();
+
         // `sort_by_key` is stable, so equal priorities retain source order.
         compiled.sort_by_key(|route| route.priority);
         for (id, route) in compiled.iter_mut().enumerate() {
@@ -385,10 +478,16 @@ impl Router {
         }
         index_for(&mut fallback);
 
-        let policy_fingerprint =
-            fingerprint::policy(&compiled, &registry.keys, &fallback, rule_set_fingerprint);
+        let policy_fingerprint = fingerprint::policy(
+            &compiled,
+            &sniffs,
+            &registry.keys,
+            &fallback,
+            rule_set_fingerprint,
+        );
         Ok(Self {
             routes: compiled.into(),
+            sniffs: sniffs.into(),
             fallback,
             domain_matchers: registry.matchers.into(),
             direct_marks: direct_marks.into(),
@@ -432,12 +531,54 @@ impl Router {
                 _ => false,
             }
         }
-        self.routes.iter().any(|route| {
-            route
-                .conditions
+        self.routes
+            .iter()
+            .map(|route| &route.conditions)
+            .chain(self.sniffs.iter().map(|sniff| &sniff.conditions))
+            .flatten()
+            .any(|condition| predicate_uses_process_name(&condition.predicate))
+    }
+
+    /// What to sniff `conn` for, given that nothing is sniffed yet. `None` when
+    /// the policy has `sniff` rules and `conn` is routed before reaching one.
+    pub fn sniff_plan(&self, conn: &ConnectionInfo) -> Option<SniffPlan> {
+        if self.sniffs.is_empty() {
+            return Some(SniffPlan::ALL);
+        }
+        let routed_at = self
+            .routes
+            .iter()
+            .position(|route| self.matches_route(route, conn, None, |_, _| {}))
+            .unwrap_or(usize::MAX);
+        let mut plan: Option<SniffPlan> = None;
+        for sniff in self
+            .sniffs
+            .iter()
+            .take_while(|sniff| sniff.position <= routed_at)
+            .filter(|sniff| self.reaches_sniff(sniff, conn))
+        {
+            let plan = plan.get_or_insert(SniffPlan {
+                protocols: 0,
+                timeout: sniff.timeout,
+                by_rule: true,
+                after_domain_rules: false,
+            });
+            // One read serves every sniff rule on the way, so it waits for the longest.
+            plan.protocols |= sniff.protocols;
+            plan.timeout = match (plan.timeout, sniff.timeout) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                _ => None,
+            };
+            plan.after_domain_rules = self.routes[..sniff.position]
                 .iter()
-                .any(|condition| predicate_uses_process_name(&condition.predicate))
-        })
+                .any(CompiledRoute::has_domain_conditions);
+        }
+        plan
+    }
+
+    fn reaches_sniff(&self, sniff: &CompiledSniff, conn: &ConnectionInfo) -> bool {
+        sniff.conditions.is_empty()
+            || self.matches_conditions(&sniff.conditions, sniff.invert, conn, None, |_, _| {})
     }
 
     pub fn policy_fingerprint(&self) -> [u8; 32] {
@@ -503,7 +644,28 @@ impl Router {
         domain_bitmap: Option<&DomainRouting>,
         mut observe: impl FnMut(usize, Option<usize>, bool),
     ) -> Option<RouteMatch<'a>> {
+        let unsniffed = conn.sniffed_by_rule.then(|| ConnectionInfo {
+            domain: None,
+            sniffed_protocol: None,
+            domain_is_ech: false,
+            client: None,
+            ..conn.clone()
+        });
+        let sniffed_from = unsniffed.as_ref().map_or(0, |unsniffed| {
+            conn.sniffed_protocol
+                .and_then(sniffed_protocol_bit)
+                .and_then(|bit| {
+                    self.sniffs.iter().find(|sniff| {
+                        sniff.protocols & bit != 0 && self.reaches_sniff(sniff, unsniffed)
+                    })
+                })
+                .map_or(usize::MAX, |sniff| sniff.position)
+        });
         self.routes.iter().enumerate().find_map(|(index, route)| {
+            let (conn, domain_bitmap) = match &unsniffed {
+                Some(unsniffed) if index < sniffed_from => (unsniffed, None),
+                _ => (conn, domain_bitmap),
+            };
             let matched = self.matches_route(route, conn, domain_bitmap, |condition, matched| {
                 observe(index, Some(condition), matched);
             });
@@ -534,6 +696,23 @@ impl Router {
         route: &CompiledRoute,
         conn: &ConnectionInfo,
         domain_bitmap: Option<&DomainRouting>,
+        observe: impl FnMut(usize, bool),
+    ) -> bool {
+        self.matches_conditions(
+            &route.conditions,
+            route.invert,
+            conn,
+            domain_bitmap,
+            observe,
+        )
+    }
+
+    fn matches_conditions(
+        &self,
+        conditions: &[CompiledCondition],
+        invert: bool,
+        conn: &ConnectionInfo,
+        domain_bitmap: Option<&DomainRouting>,
         mut observe: impl FnMut(usize, bool),
     ) -> bool {
         let input = PredicateInput {
@@ -560,26 +739,17 @@ impl Router {
             user: conn.user.as_deref(),
             client: conn.client.as_deref(),
         };
-        let matched = !route.conditions.is_empty()
-            && route
-                .conditions
-                .iter()
-                .enumerate()
-                .all(|(index, condition)| {
-                    // Production absence is a miss before negation; simulations retain unknown.
-                    let matched = self
-                        .evaluate_predicate::<false>(
-                            &condition.predicate,
-                            input,
-                            domain_bitmap,
-                            None,
-                        )
-                        .unwrap_or(false);
-                    let matched = if condition.not { !matched } else { matched };
-                    observe(index, matched);
-                    matched
-                });
-        if route.invert { !matched } else { matched }
+        let matched = !conditions.is_empty()
+            && conditions.iter().enumerate().all(|(index, condition)| {
+                // Production absence is a miss before negation; simulations retain unknown.
+                let matched = self
+                    .evaluate_predicate::<false>(&condition.predicate, input, domain_bitmap, None)
+                    .unwrap_or(false);
+                let matched = if condition.not { !matched } else { matched };
+                observe(index, matched);
+                matched
+            });
+        if invert { !matched } else { matched }
     }
 
     fn evaluate_predicate<const BOUNDED: bool>(
@@ -1243,28 +1413,17 @@ fn append_conditions(
     Ok(())
 }
 
-fn sniffed_protocol_bit(protocol: &str) -> Option<u8> {
-    if protocol.eq_ignore_ascii_case("quic") {
-        Some(1 << 0)
-    } else if protocol.eq_ignore_ascii_case("dns") {
-        Some(1 << 1)
-    } else if protocol.eq_ignore_ascii_case("stun") {
-        Some(1 << 2)
-    } else if protocol.eq_ignore_ascii_case("dtls") {
-        Some(1 << 3)
-    } else if protocol.eq_ignore_ascii_case("ntp") {
-        Some(1 << 4)
-    } else if protocol.eq_ignore_ascii_case("bittorrent") {
-        Some(1 << 5)
-    } else {
-        None
-    }
+fn sniffed_protocol_bit(protocol: &str) -> Option<u16> {
+    SNIFFED_PROTOCOLS
+        .iter()
+        .position(|known| protocol.eq_ignore_ascii_case(known))
+        .map(|index| 1 << index)
 }
 
-fn protocol_masks(protocols: &[String]) -> anyhow::Result<(u8, u8)> {
+fn protocol_masks(protocols: &[String]) -> anyhow::Result<(u8, u16)> {
     protocols
         .iter()
-        .try_fold((0u8, 0u8), |(l4_mask, l7_mask), protocol| {
+        .try_fold((0u8, 0u16), |(l4_mask, l7_mask), protocol| {
             if protocol.eq_ignore_ascii_case("tcp") {
                 Ok((l4_mask | 1, l7_mask))
             } else if protocol.eq_ignore_ascii_case("udp") {
@@ -1273,7 +1432,7 @@ fn protocol_masks(protocols: &[String]) -> anyhow::Result<(u8, u8)> {
                 Ok((l4_mask, l7_mask | bit))
             } else {
                 anyhow::bail!(
-                    "unsupported routing protocol/network matcher {protocol:?}: supported values are L4 \"tcp\"/\"udp\" and sniffed UDP L7 \"quic\"/\"dns\"/\"stun\"/\"dtls\"/\"ntp\"/\"bittorrent\""
+                    "unsupported routing protocol/network matcher {protocol:?}: supported values are L4 \"tcp\"/\"udp\" and sniffed L7 \"quic\"/\"dns\"/\"stun\"/\"dtls\"/\"ntp\"/\"bittorrent\"/\"tls\"/\"http\"/\"ssh\"/\"rdp\""
                 )
             }
         })
