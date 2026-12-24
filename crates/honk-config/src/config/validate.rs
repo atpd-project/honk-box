@@ -645,12 +645,12 @@ impl Config {
         }
         let mut seen_endpoints = std::collections::HashSet::new();
         for (index, ep) in self.endpoints.iter().enumerate() {
-            if ep.validate().is_err() {
+            if let Err(message) = ep.validate() {
                 return Err(config_validation_error(
                     source,
                     SettingPath::new("endpoints").index(index + 1),
                     "invalid-endpoint",
-                    "invalid endpoint configuration",
+                    message,
                 ));
             }
             if !seen_endpoints.insert(ep.tag()) {

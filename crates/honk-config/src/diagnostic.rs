@@ -1,4 +1,5 @@
 use parking_lot::RwLock;
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -173,7 +174,7 @@ pub struct DetailedDiagnostic {
     pub byte_column: Option<usize>,
     pub setting: SettingPath,
     pub value: SafeValue,
-    pub message: &'static str,
+    pub message: Cow<'static, str>,
     pub entry_index: Option<usize>,
     pub related_indices: Vec<usize>,
     pub terminal: bool,
@@ -185,7 +186,7 @@ impl DetailedDiagnostic {
         source: SourceRef,
         setting: SettingPath,
         value: SafeValue,
-        message: &'static str,
+        message: impl Into<Cow<'static, str>>,
     ) -> Self {
         Self {
             code,
@@ -196,7 +197,7 @@ impl DetailedDiagnostic {
             byte_column: None,
             setting,
             value,
-            message,
+            message: message.into(),
             entry_index: None,
             related_indices: Vec::new(),
             terminal: false,
@@ -207,7 +208,7 @@ impl DetailedDiagnostic {
         ConfigDiagnostic {
             setting: self.setting.to_string(),
             value: self.value.to_string(),
-            message: self.message.to_owned(),
+            message: self.message.as_ref().to_owned(),
         }
     }
 }

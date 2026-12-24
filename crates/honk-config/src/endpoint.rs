@@ -430,7 +430,7 @@ impl MasqueEndpointConfig {
             }
             server_nets.push(net);
         }
-        let mut advertises_default_route = self.advertise_routes.is_empty();
+        let mut parsed_advertise_routes = Vec::with_capacity(self.advertise_routes.len());
         for route in &self.advertise_routes {
             let net = route.parse::<ipnet::IpNet>().map_err(|_| {
                 format!(
@@ -438,10 +438,10 @@ impl MasqueEndpointConfig {
                     self.tag
                 )
             })?;
-            if net.prefix_len() == 0 {
-                advertises_default_route = true;
-            }
+            parsed_advertise_routes.push(net);
         }
+        let advertises_default_route = self.advertise_routes.is_empty()
+            || advertise_routes_cover_full_space(&parsed_advertise_routes);
         let has_top_level_auth = self.username.is_some() || self.password.is_some();
         if has_top_level_auth {
             let u = self.username.as_deref().unwrap_or("");
@@ -582,6 +582,64 @@ impl MasqueEndpointConfig {
         }
         Ok(())
     }
+}
+
+fn advertise_routes_cover_full_space(routes: &[ipnet::IpNet]) -> bool {
+    let mut v4 = Vec::new();
+    let mut v6 = Vec::new();
+    for net in routes {
+        match net {
+            ipnet::IpNet::V4(n) => v4.push((u32::from(n.network()), u32::from(n.broadcast()))),
+            ipnet::IpNet::V6(n) => v6.push((u128::from(n.network()), u128::from(n.broadcast()))),
+        }
+    }
+    covers_full_space_u32(v4) || covers_full_space_u128(v6)
+}
+
+fn covers_full_space_u32(mut ranges: Vec<(u32, u32)>) -> bool {
+    if ranges.is_empty() {
+        return false;
+    }
+    ranges.sort_unstable_by_key(|&(start, _)| start);
+    if ranges[0].0 != 0 {
+        return false;
+    }
+    let mut covered_end = ranges[0].1;
+    for (start, end) in ranges.into_iter().skip(1) {
+        if covered_end == u32::MAX {
+            return true;
+        }
+        if start > covered_end + 1 {
+            return false;
+        }
+        if end > covered_end {
+            covered_end = end;
+        }
+    }
+    covered_end == u32::MAX
+}
+
+fn covers_full_space_u128(mut ranges: Vec<(u128, u128)>) -> bool {
+    if ranges.is_empty() {
+        return false;
+    }
+    ranges.sort_unstable_by_key(|&(start, _)| start);
+    if ranges[0].0 != 0 {
+        return false;
+    }
+    let mut covered_end = ranges[0].1;
+    for (start, end) in ranges.into_iter().skip(1) {
+        if covered_end == u128::MAX {
+            return true;
+        }
+        if start > covered_end + 1 {
+            return false;
+        }
+        if end > covered_end {
+            covered_end = end;
+        }
+    }
+    covered_end == u128::MAX
 }
 
 fn server_pool_host_ip(net: ipnet::IpNet) -> IpAddr {
@@ -910,6 +968,16 @@ mod tests {
             r#"{"tag":"mq_anon","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"advertise_routes":["::/0"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
             // Mixed specific + default route with no auth.
             r#"{"tag":"mq_anon","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"advertise_routes":["10.0.0.0/8","0.0.0.0/0"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
+            // Split-default IPv4 /1 union covering full space with no auth.
+            r#"{"tag":"mq_anon","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"advertise_routes":["0.0.0.0/1","128.0.0.0/1"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
+            // Split-default IPv6 /1 union covering full space with no auth.
+            r#"{"tag":"mq_anon","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"advertise_routes":["::/1","8000::/1"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
+            // Unsorted multi-prefix IPv4 union covering full space with no auth.
+            r#"{"tag":"mq_anon","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"advertise_routes":["192.0.0.0/2","0.0.0.0/1","128.0.0.0/2"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
+            // Unsorted multi-prefix IPv6 union covering full space with no auth.
+            r#"{"tag":"mq_anon","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"advertise_routes":["c000::/2","::/1","8000::/2"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
+            // Split-default IPv4 /1s with non-zero host bits.
+            r#"{"tag":"mq_anon","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"advertise_routes":["1.2.3.4/1","200.0.0.1/1"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
         ];
         for raw in rejected {
             let ep: EndpointConfig = serde_json::from_str(raw).expect("deserialize");
@@ -925,6 +993,10 @@ mod tests {
         let accepted = [
             // Anonymous with restricted advertise_routes.
             r#"{"tag":"mq_lan","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"advertise_routes":["10.0.0.0/8","fd00::/8"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
+            // Anonymous with partial /1 + /2 coverage (still excludes 192.0.0.0/2).
+            r#"{"tag":"mq_partial","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"advertise_routes":["0.0.0.0/1","128.0.0.0/2"],"tls":{"certificate_path":"c","key_path":"k"}}"#,
+            // Authenticated with split-default /1 routes.
+            r#"{"tag":"mq_split_auth","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"advertise_routes":["0.0.0.0/1","128.0.0.0/1"],"tls":{"certificate_path":"c","key_path":"k"},"username":"u1","password":"p1"}"#,
             // Authenticated via users with default advertise_routes.
             r#"{"tag":"mq_users","type":"masque","listen":"0.0.0.0:443","address":["172.16.0.1/24"],"tls":{"certificate_path":"c","key_path":"k"},"users":[{"username":"u1","password":"p1"}]}"#,
             // Authenticated via top-level username/password with explicit full routes.

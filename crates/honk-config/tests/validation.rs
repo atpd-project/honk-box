@@ -1158,3 +1158,51 @@ mod parse_only_options {
         load_and_validate(&bare).expect("omitted options must load and validate");
     }
 }
+
+#[test]
+fn endpoint_validation_error_preserves_tag_reason_and_index() {
+    let config = Config::from_json_str(
+        r#"{
+            "endpoints": [
+                {
+                    "tag": "mq_ok",
+                    "type": "masque",
+                    "listen": "0.0.0.0:443",
+                    "address": ["172.16.0.1/24"],
+                    "advertise_routes": ["10.0.0.0/8"],
+                    "tls": {"certificate_path": "c", "key_path": "k"}
+                },
+                {
+                    "tag": "mq_split_anon",
+                    "type": "masque",
+                    "listen": "0.0.0.0:8443",
+                    "address": ["172.16.1.1/24"],
+                    "advertise_routes": ["0.0.0.0/1", "128.0.0.0/1"],
+                    "tls": {"certificate_path": "c", "key_path": "k"}
+                }
+            ]
+        }"#,
+    )
+    .expect("deserialize config with endpoints");
+
+    let error = config.validate_detailed().unwrap_err();
+    assert_eq!(error.diagnostic.code, "invalid-endpoint");
+    assert_eq!(error.diagnostic.setting.to_string(), "endpoints[2]");
+    assert!(
+        error.diagnostic.message.contains("mq_split_anon"),
+        "diagnostic message must preserve endpoint tag: {}",
+        error.diagnostic.message
+    );
+    assert!(
+        error.diagnostic.message.contains("anonymous"),
+        "diagnostic message must preserve inner reason: {}",
+        error.diagnostic.message
+    );
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains("endpoints[2]")
+            && rendered.contains("mq_split_anon")
+            && rendered.contains("anonymous"),
+        "operator-facing error must contain path, tag, and reason: {rendered}"
+    );
+}

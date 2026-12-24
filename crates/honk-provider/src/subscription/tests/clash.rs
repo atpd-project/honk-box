@@ -176,7 +176,7 @@ fn clash_mtu_discovery_checks_protocol_and_boolean_aliases() {
             ([node], []) => Ok(node.quic().map(|quic| quic.disable_mtu_discovery)),
             ([], [error]) => {
                 assert_eq!(error.entry_index, Some(1));
-                Err((error.code, error.message))
+                Err((error.code, error.message.to_string()))
             }
             _ => panic!("{body}: {diagnostics:?}"),
         }
@@ -198,7 +198,7 @@ fn clash_mtu_discovery_checks_protocol_and_boolean_aliases() {
                     result,
                     Err((
                         "unsupported-subscription-entry",
-                        "QUIC MTU discovery options are unsupported for this protocol"
+                        "QUIC MTU discovery options are unsupported for this protocol".to_string()
                     ))
                 );
             }

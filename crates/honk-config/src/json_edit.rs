@@ -47,6 +47,13 @@ impl GroupField {
     }
 }
 
+fn static_message(message: std::borrow::Cow<'static, str>) -> Option<&'static str> {
+    match message {
+        std::borrow::Cow::Borrowed(msg) => Some(msg),
+        std::borrow::Cow::Owned(_) => None,
+    }
+}
+
 #[derive(Debug, Default, thiserror::Error)]
 #[error("source cannot represent the requested edit")]
 pub struct SourceEditError {
@@ -154,7 +161,7 @@ pub fn append_node_source(
     let mut diagnostics = Vec::new();
     let mut node = Node::from_share_link_with_detailed_diagnostics(link, &mut diagnostics)
         .map_err(|err| SourceEditError {
-            reason: Some(err.diagnostic.message),
+            reason: static_message(err.diagnostic.message),
         })?;
     if node.chain_hops().is_some() {
         return Err(SourceEditError::default());
@@ -168,7 +175,7 @@ pub fn append_node_source(
     };
     if let Err(err) = validation_cfg.validate_detailed() {
         return Err(SourceEditError {
-            reason: Some(err.diagnostic.message),
+            reason: static_message(err.diagnostic.message),
         });
     }
 
@@ -309,7 +316,7 @@ pub fn append_subscription_source(
     };
     if let Err(err) = validation_cfg.validate_detailed() {
         return Err(SourceEditError {
-            reason: Some(err.diagnostic.message),
+            reason: static_message(err.diagnostic.message),
         });
     }
 

@@ -63,7 +63,7 @@ impl DetailedConfigError {
         code: &'static str,
         source: crate::diagnostic::SourceRef,
         setting: crate::diagnostic::SettingPath,
-        message: &'static str,
+        message: impl Into<std::borrow::Cow<'static, str>>,
     ) -> Self {
         let mut diagnostic = crate::diagnostic::DetailedDiagnostic::warning(
             code,

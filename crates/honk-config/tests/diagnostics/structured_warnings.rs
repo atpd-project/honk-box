@@ -254,7 +254,7 @@ fn action_only_rules_warn_bare_but_fail_closed_with_options_or_outbound() {
     let messages: Vec<&str> = diagnostics
         .iter()
         .filter(|d| d.code == "ignored-action-only-rule")
-        .map(|d| d.message)
+        .map(|d| d.message.as_ref())
         .collect();
     assert_eq!(messages.len(), 3, "{diagnostics:?}");
     assert!(messages[0].contains("does not resolve the destination domain"));
@@ -397,7 +397,7 @@ fn sniff_rules_warn_only_where_nothing_sniffs() {
         diagnostics
             .iter()
             .filter(|d| d.code == "inactive-sniff-rule")
-            .map(|d| d.message)
+            .map(|d| d.message.clone())
             .collect::<Vec<_>>()
     };
     assert!(warned(r#"{"type":"ebpf","tag":"gw"}"#).is_empty());
