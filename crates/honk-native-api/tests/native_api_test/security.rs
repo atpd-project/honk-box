@@ -696,6 +696,7 @@ async fn anonymous_mcp_callers_cannot_send_dns_queries_or_use_shared_quotas() {
         ("query_dns", json!({"domain":"a.example"}), true),
         ("run_diagnostics", json!({"probe_domain":"a.example"}), true),
         ("trace_route", json!({"domain":"a.example"}), true),
+        ("validate_config", json!({"content":"{}"}), true),
         ("run_diagnostics", json!({}), false),
         ("get_status", json!({}), false),
     ] {
@@ -711,6 +712,7 @@ async fn anonymous_mcp_callers_cannot_send_dns_queries_or_use_shared_quotas() {
     let tools = rpc("tools/list", json!({})).await.to_string();
     assert!(!tools.contains("\"query_dns\""));
     assert!(!tools.contains("\"trace_route\""));
+    assert!(!tools.contains("\"validate_config\""));
     assert!(tools.contains("\"run_diagnostics\""));
     app.shutdown().await;
 }
