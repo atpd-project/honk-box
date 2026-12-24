@@ -1022,6 +1022,18 @@ async fn unchanged_reload_keeps_the_revision_of_a_write_with_captured_dependenci
     let reload = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
     assert_eq!(fixture.terminal(&reload).await["status"], "succeeded");
     assert_eq!(fixture.get(CONFIG).await["revision"], written["revision"]);
+
+    let dependencies = || {
+        let accepted = fixture.service.sources.accepted.read();
+        accepted.as_ref().unwrap().update.dependencies.len()
+    };
+    let captured = dependencies();
+    assert!(captured > 0);
+    // A dependency that cannot be read must not end capture for later reloads.
+    std::fs::remove_file(fixture.path("hosts.rules")).unwrap();
+    let reload = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
+    fixture.terminal(&reload).await;
+    assert_eq!(dependencies(), captured);
     fixture.shutdown().await;
 }
 

@@ -185,6 +185,12 @@ impl NativeState {
                 );
             }
         }
+        if settings.credentialed() && !listen.ip().to_canonical().is_loopback() {
+            tracing::warn!(
+                %listen,
+                "native API credentials cross the network unencrypted: keep the listener on a trusted network, or on 127.0.0.1 behind a TLS proxy"
+            );
+        }
         // Password mode needs its record before the listener answers anything.
         let auth = if settings.password_auth {
             let db = control.state_db();

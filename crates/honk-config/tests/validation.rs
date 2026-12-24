@@ -706,7 +706,7 @@ mod native_api {
             serde_json::json!({"enabled":true,"allow_anonymous_loopback":true}),
             serde_json::json!({"enabled":true,"listen":"[::1]:9080","allow_anonymous_loopback":true}),
             serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","allow_anonymous":true}),
-            serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","secret":"PRIVATE"}),
+            serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","secret":"PRIVATE-TOKEN"}),
         ] {
             let config: Config =
                 serde_json::from_value(serde_json::json!({"experimental":{"native_api":native}}))

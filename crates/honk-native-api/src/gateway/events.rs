@@ -465,7 +465,8 @@ impl EventHub {
     }
 
     pub(super) fn snapshot_logs(&self, max_level: u8, limit: usize) -> Vec<serde_json::Value> {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        state.prune(Instant::now());
         let mut out: Vec<serde_json::Value> = state
             .records
             .iter()

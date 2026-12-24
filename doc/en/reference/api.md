@@ -1208,7 +1208,7 @@ A main source changed on disk after it was read returns `409 state_conflict`. Ed
 
 These synchronous actions serialize with source PUT, Group PATCH and SIGHUP. They fence accepted revision, disk bytes and dependencies, but do not lock out arbitrary external editors. Safe failure details include `stage`, `written`, `durability_confirmed` and `committed`. These synchronous writes always carry `stage`, and `durability_confirmed` appears only when `written` is true.
 
-An unknown completion state is null, not false. Lifecycle and operational failures use 503 with Retry-After. POST name conflicts use 409, and a source changed on disk during the write returns `409 state_conflict`, since the request carries no precondition.
+An unknown completion state is null, not false. A change still running after 30 seconds returns stage `timeout` with null `written` and `committed`, and no Retry-After; read `GET /config` before you retry. Lifecycle and operational failures use 503 with Retry-After. POST name conflicts use 409, and a source changed on disk during the write returns `409 state_conflict`, since the request carries no precondition.
 
 DELETE still maps other validation failures to 503. A durable write followed by rejected activation reports written true and committed false. With `--store db` nothing is written before activation, so rejection reports written false.
 

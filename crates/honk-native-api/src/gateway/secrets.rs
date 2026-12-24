@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 /// Shorter secrets are not masked: a one-byte value would erase every
 /// occurrence of that byte from every response.
-pub(crate) const MIN_MASKED_SECRET: usize = 8;
+pub(crate) const MIN_MASKED_SECRET: usize = honk_config::experimental::MIN_LISTENER_SECRET;
 
 /// The listener secret values a response must not carry. Building one parses every source that
 /// holds an API secret, so `ConfigService` keeps the set for the accepted sources and rebuilds it

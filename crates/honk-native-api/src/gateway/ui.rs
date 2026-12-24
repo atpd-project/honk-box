@@ -116,7 +116,8 @@ impl Ui {
         if decoded.starts_with('/')
             || decoded.contains('\\')
             || decoded.chars().any(char::is_control)
-            || decoded.split('/').any(|part| matches!(part, "." | ".."))
+            // Also `.` and `..`: a hidden file such as `.env` is never part of the UI.
+            || decoded.split('/').any(|part| part.starts_with('.'))
         {
             return StatusCode::NOT_FOUND.into_response();
         }

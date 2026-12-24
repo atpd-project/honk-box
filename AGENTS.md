@@ -270,7 +270,7 @@ Behaviour that looks like a defect but is deliberate. Reviewers skip these unles
 | A group exit needs no independent direct probe; confirmed faults still gate the affected proxy or path | an exit may be reachable only through a front | [Exit liveness](doc/en/reference/groups.md#exit-liveness) |
 | Real LAN self-protection only warns; it rejects no configuration and synthesizes no rules | advisory, not a connectivity guarantee | `.agents/rules/configuration.md` (Interface modes) |
 | Native probes, geodata and shared downloads have no address or port allowlist | whoever writes the configuration or controls subscription content decides those targets; provider content is trusted configuration | `.agents/rules/configuration.md`, `.agents/rules/security.md` |
-| Listener-secret values shorter than eight bytes are neither masked nor refused | not recorded | `.agents/rules/security.md` (Native source writes) |
+| Listener-secret values shorter than eight bytes are not masked, nor refused in source writes; the Native API and MCP accept them on loopback only | not recorded | `.agents/rules/security.md` (Native source writes) |
 | A partial multi-asset geodata replacement is reported, not rolled back | after rename the new bytes are visible, so no rollback is claimed | `.agents/rules/security.md` (Native entry management) |
 | `MALLOC_CONF` has no effect; `_RJEM_MALLOC_CONF` tunes jemalloc | the crate prefixes jemalloc symbols and the variable | Technology stack |
 | Default logs silence `quinn::endpoint` | its driver-death ERROR duplicates the failure honk reports with context | `.agents/rules/native-api.md` (Logs) |

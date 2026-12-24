@@ -635,3 +635,22 @@ async fn provider_urls_share_links_and_passwords_never_enter_sse_payloads() {
         assert!(!frame.contains(withheld));
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn log_snapshots_leave_out_expired_records() {
+    let hub = Arc::new(EventHub::with_kind("instance-a".into(), StreamKind::Logs));
+    let publish = || {
+        hub.publish_log(
+            3,
+            "honk_core",
+            Bytes::from_static(b"{}"),
+            hub.capture_epoch(),
+        )
+    };
+    publish();
+    assert_eq!(hub.snapshot_logs(5, 10).len(), 1);
+    tokio::time::advance(RETENTION).await;
+    assert!(hub.snapshot_logs(5, 10).is_empty());
+    publish();
+    assert_eq!(hub.snapshot_logs(5, 10).len(), 1);
+}

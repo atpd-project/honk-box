@@ -76,7 +76,7 @@
 
 支持 HTTP MCP 的客户端可直接连接 `http://<host>:9080/mcp`，并携带请求头 `Authorization: Bearer <your-mcp-token>`。
 
-MCP 的 `secret` 只能访问 MCP 路径，Native API 的其余部分会拒绝它。Native API 的凭据（其 `secret` 或密码登录会话）也能访问 MCP 路径。未设置 MCP `secret` 时，只接受该凭据。两者都未设置时，端点遵循 [`native_api`](./experimental.md#native_api) 的匿名访问设置。
+MCP 的 `secret` 只能访问 MCP 路径，Native API 的其余部分会拒绝它。它并不是权限更低的凭据：除非 `read_only` 为 `true`，否则可以通过工具修改配置。Native API 的凭据（其 `secret` 或密码登录会话）也能访问 MCP 路径。未设置 MCP `secret` 时，只接受该凭据。两者都未设置时，端点遵循 [`native_api`](./experimental.md#native_api) 的匿名访问设置。
 
 设置 `listen`（例如 `"127.0.0.1:9081"`）可让 MCP 使用独立地址，凭据规则相同。MCP 服务的 `deny_public` 与 `allow_tailscale` 只对该地址生效；共用监听地址时，以 `native_api` 的设置为准。该地址只提供 MCP。在 Windows 和用户态引擎中，只有当它是 loopback 地址时，才允许不带任何凭据的访问。
 

@@ -76,7 +76,7 @@
 
 支援 HTTP MCP 的用戶端可直接連線 `http://<host>:9080/mcp`，並攜帶標頭 `Authorization: Bearer <your-mcp-token>`。
 
-MCP 的 `secret` 只能存取 MCP 路徑，Native API 的其餘部分會拒絕它。Native API 的憑證（其 `secret` 或密碼登入工作階段）也能存取 MCP 路徑。未設定 MCP `secret` 時，只接受該憑證。兩者都未設定時，端點遵循 [`native_api`](./experimental.md#native_api) 的匿名存取設定。
+MCP 的 `secret` 只能存取 MCP 路徑，Native API 的其餘部分會拒絕它。它並不是權限較低的憑證：除非 `read_only` 為 `true`，否則可以透過工具修改設定。Native API 的憑證（其 `secret` 或密碼登入工作階段）也能存取 MCP 路徑。未設定 MCP `secret` 時，只接受該憑證。兩者都未設定時，端點遵循 [`native_api`](./experimental.md#native_api) 的匿名存取設定。
 
 設定 `listen`（例如 `"127.0.0.1:9081"`）可讓 MCP 使用獨立位址，憑證規則相同。MCP 服務的 `deny_public` 與 `allow_tailscale` 只對該位址生效；共用監聽位址時，以 `native_api` 的設定為準。該位址只提供 MCP。在 Windows 與使用者態引擎中，只有當它是 loopback 位址時，才允許不帶任何憑證的存取。
 

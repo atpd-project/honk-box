@@ -76,7 +76,7 @@ Enable the `mcp` service alongside Native API in `honk`'s JSON config:
 
 Point an HTTP-capable MCP client at `http://<host>:9080/mcp` with header `Authorization: Bearer <your-mcp-token>`.
 
-The MCP `secret` opens only the MCP path; the rest of the Native API refuses it. The Native API credential (its `secret`, or a password-login session) opens the MCP path too. Without an MCP `secret`, only that credential does. Without either, the endpoint follows the anonymous settings of [`native_api`](./experimental.md#native_api).
+The MCP `secret` opens only the MCP path; the rest of the Native API refuses it. It is not a weaker credential: through the tools it can change the configuration, unless `read_only` is `true`. The Native API credential (its `secret`, or a password-login session) opens the MCP path too. Without an MCP `secret`, only that credential does. Without either, the endpoint follows the anonymous settings of [`native_api`](./experimental.md#native_api).
 
 Set `listen` (for example `"127.0.0.1:9081"`) to serve MCP on its own address, with the same credentials. The `deny_public` and `allow_tailscale` settings of the MCP service apply only to that address; on the shared listener those of `native_api` apply. That address serves nothing but MCP. On Windows and in the userspace engine it admits callers without any credential only on a loopback address.
 
