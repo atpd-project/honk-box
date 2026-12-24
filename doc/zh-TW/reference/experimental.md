@@ -51,7 +51,7 @@
 | --- | --- | --- |
 | `data_dir` | `"/var/lib/honk"`（Linux），`"/data/adb/honk"`（Android） | 產生的狀態和相對執行階段資源的根目錄。 |
 | `store_subscribe` | `true` | 將取得的訂閱內容持久化到 `data_dir/state/honk.db`，用於啟動復原。 |
-| `fallback_resolver` | `"8.8.8.8:53"` | 後備 DNS 解析器位址（`ip:port`）。 |
+| `fallback_resolver` | `"8.8.8.8:53"` | 保留的相容欄位；目前執行階段不生效（非預設值會在啟動時記錄警告）。 |
 | `tcp_check_url` | `["https://www.gstatic.com/generate_204"]` | TCP/HTTP 健康檢查使用的 URL。 |
 | `tcp_check_http_method` | `"HEAD"` | TCP/HTTP 健康檢查使用的 HTTP 方法。 |
 | `udp_check_dns` | 省略（預設為 `["dns.google:53", "8.8.8.8", "2001:4860:4860::8888"]`） | UDP 健康檢查與路由 UDP 復原的明確 DNS 目標。 |
@@ -59,7 +59,7 @@
 | `check_tolerance_ms` | `50` | URLTest 切換成員前的延遲改善閾值（毫秒）。 |
 | `connect_timeout_ms` | `3000` | TCP 連線和協定交握逾時（毫秒）。 |
 | `dns_resolve_timeout_ms` | `2000` | 控制面 DNS 解析逾時（毫秒）。 |
-| `relay_idle_timeout_secs` | `300` | 轉送閒置逾時（秒，`0` 表示停用）。 |
+| `relay_idle_timeout_secs` | `300` | 保留的相容欄位；已建立的中繼沒有使用者態閒置逾時（非預設值會在啟動時記錄警告，見[長連線與保活](../operations/long-connections.md)）。 |
 | `preconnect_node_count` | `auto`（`min(nodes, 8)`） | 啟動時裸 TCP 預熱節點數（`0` 表示停用）。 |
 | `udp_warm_node_count` | `0` | 每個群組的 UDP 預熱候選節點數（`0` 表示停用）。 |
 | `max_concurrent_dials` | `64` | 行程層級實體代理連線和協定交握並行上限。 |
