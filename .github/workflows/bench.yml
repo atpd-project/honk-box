@@ -45,11 +45,6 @@ on:
         required: false
         type: string
         default: ""
-      tun_pin_cores:
-        description: Compare core placements of honk-box and sing-box in the Windows TUN benchmark
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -415,19 +410,16 @@ jobs:
 
       - name: Run Windows real TUN (--tun) E2E & Compare (honk vs sing-box Go stack)
         shell: pwsh
-        env:
-          TUN_PIN_CORES: ${{ inputs.tun_pin_cores }}
         run: |
           New-Item -ItemType Directory -Force -Path target\bench-win-client | Out-Null
           $binDir = ".\target\${{ inputs.build_profile || 'release-perf' }}"
           Copy-Item "$env:HONK_WINTUN_DLL" "$binDir\wintun.dll" -Force
-          $tunArgs = @()
+          $baselineArgs = @()
           if ($env:BASELINE_EXE) {
-            $tunArgs += @("--baseline-exe", $env:BASELINE_EXE)
+            $baselineArgs += @("--baseline-exe", $env:BASELINE_EXE)
             Get-FileHash "$binDir\honk-box.exe", $env:BASELINE_EXE | Format-List Hash, Path
           }
-          if ($env:TUN_PIN_CORES -eq "true") { $tunArgs += @("--pin-cores", "--rounds", "12") }
-          python ci/windows-tun-e2e.py "$binDir\honk-box.exe" @tunArgs `
+          python ci/windows-tun-e2e.py "$binDir\honk-box.exe" @baselineArgs `
             --sing-box "$env:SING_BOX_EXE" `
             --bench `
             --md-out target\bench-win-client\tun-compare.md `
@@ -473,8 +465,8 @@ jobs:
 
       - name: Archive windows benchmark report to bench branch
         # Filtered protocol runs carry partial tables; full and tun_only runs are archived.
-        # A run with a baseline or pinned cores is an experiment, not a record of this branch.
-        if: success() && !inputs.protocols && !inputs.tun_baseline && !inputs.tun_pin_cores
+        # A run with a baseline is an experiment, not a record of this branch.
+        if: success() && !inputs.protocols && !inputs.tun_baseline
         shell: bash
         run: |
           set -euo pipefail
