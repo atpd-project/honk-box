@@ -74,7 +74,10 @@ fn private_literal_hosts_are_recognized_by_address_not_name() {
         "http://[::]/sub",
     ] {
         let url = reqwest::Url::parse(url).unwrap();
-        assert!(has_private_literal_host(&url), "{url} should be private");
+        assert!(
+            crate::marked_http::has_private_literal_host(&url),
+            "{url} should be private"
+        );
     }
     for url in [
         "https://example.com/sub",
@@ -85,7 +88,7 @@ fn private_literal_hosts_are_recognized_by_address_not_name() {
     ] {
         let url = reqwest::Url::parse(url).unwrap();
         assert!(
-            !has_private_literal_host(&url),
+            !crate::marked_http::has_private_literal_host(&url),
             "{url} should not be private"
         );
     }

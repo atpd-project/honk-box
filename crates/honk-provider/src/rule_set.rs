@@ -57,7 +57,7 @@ pub fn parse_rule_set_bytes(format: RuleSetFormat, bytes: &[u8]) -> Result<SrsRu
     }
 }
 
-fn sha256_hex(input: &str) -> String {
+pub(crate) fn sha256_hex(input: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = Sha256::digest(input.as_bytes());
     let mut out = String::with_capacity(digest.len() * 2);
@@ -111,10 +111,10 @@ async fn fetch_remote_bytes(
     etag: Option<&str>,
     timeout: Duration,
 ) -> Result<RemoteFetchOutcome> {
-    let mut current = url::Url::parse(raw_url)
-        .with_context(|| format!("invalid remote rule-set URL '{raw_url}'"))?;
+    let mut current = url::Url::parse(raw_url).context("invalid remote rule-set URL")?;
     let mut base_headers = http::HeaderMap::new();
     marked_http::normalize_url(&mut current, &mut base_headers)?;
+    let original = current.clone();
     if let Some(tag_val) = etag
         && !tag_val.trim().is_empty()
         && let Ok(hv) = http::HeaderValue::from_str(tag_val.trim())
@@ -128,13 +128,11 @@ async fn fetch_remote_bytes(
         if remaining.is_zero() {
             bail!("remote rule-set download timed out");
         }
-        let prepared = client
-            .prepare(&current, &base_headers, remaining)
+        let host = current.host_str().unwrap_or_default().to_owned();
+        let response = client
+            .get(&current, &base_headers, remaining)
             .await
-            .with_context(|| format!("prepare GET for remote rule-set ({current})"))?;
-        let response = marked_http::send(prepared)
-            .await
-            .with_context(|| format!("send GET for remote rule-set ({current})"))?;
+            .with_context(|| format!("GET remote rule-set from {host}"))?;
         let reply = marked_http::read(
             response,
             |status, _| status == http::StatusCode::OK,
@@ -142,7 +140,7 @@ async fn fetch_remote_bytes(
             MAX_RULE_SET_BYTES,
         )
         .await
-        .with_context(|| format!("read response for remote rule-set ({current})"))?;
+        .with_context(|| format!("read remote rule-set from {host}"))?;
 
         if reply.status == http::StatusCode::NOT_MODIFIED {
             return Ok(RemoteFetchOutcome::NotModified);
@@ -166,7 +164,10 @@ async fn fetch_remote_bytes(
             }
             let next = current
                 .join(loc)
-                .with_context(|| format!("invalid redirect location '{loc}'"))?;
+                .context("remote rule-set: invalid redirect location")?;
+            if let Some(reason) = marked_http::redirect_refusal(&original, &next) {
+                bail!("remote rule-set {reason}");
+            }
             if next.origin() != current.origin() {
                 base_headers.remove(http::header::AUTHORIZATION);
             }

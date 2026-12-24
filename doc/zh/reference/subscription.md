@@ -124,8 +124,8 @@
 | 重定向状态码 | 仅跟随 301、302、303、307、308，最多 5 次。 |
 | 重定向目标 | 不允许从 HTTPS 转到 HTTP，也不允许从公网地址转到私有字面地址。前一张表的重定向限制同样适用。 |
 | URL userinfo | URL 中的 userinfo 以基本认证发送。 |
-| 协议、主机或端口变化 | 协议、主机或端口一变，honk 就去掉 `Authorization`、`Cookie`、`Cookie2`、`WWW-Authenticate`、`Proxy-Authorization` 和配置的 `Host`。 |
-| Referer | Referer 设为上一跳 URL，并去掉 userinfo 和 fragment。 |
+| 协议、主机或端口变化 | 协议、主机或端口一变，honk 就去掉所有配置的 header 和认证信息，只保留 `User-Agent`。 |
+| Referer | Referer 设为上一跳 URL，并去掉 userinfo 和 fragment；协议、主机或端口变化后，只含上一跳的 origin。 |
 
 未启用 `native-api` 的构建使用相同的订阅拉取路由规则。
 

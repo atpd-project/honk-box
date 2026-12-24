@@ -600,7 +600,9 @@ async fn a_redirect_to_another_origin_drops_credentials() {
         !second.contains("authorization") && !second.contains("cookie"),
         "{second}"
     );
-    assert!(second.contains("x-token: abc"), "other headers stay");
+    assert!(first.contains("x-token: abc"), "{first}");
+    assert!(!second.contains("x-token"), "{second}");
+    assert!(second.contains("user-agent: "), "{second}");
 }
 
 #[tokio::test]
@@ -693,8 +695,16 @@ fn a_redirect_from_https_to_http_sends_no_referer() {
         None
     );
     assert_eq!(
-        referer("https://u:p@a.example/sub#part", "https://b.example/next").unwrap(),
-        "https://a.example/sub"
+        referer(
+            "https://u:p@a.example/token?key=1#part",
+            "https://b.example/next"
+        )
+        .unwrap(),
+        "https://a.example/"
+    );
+    assert_eq!(
+        referer("https://a.example/sub?key=1", "https://a.example/next").unwrap(),
+        "https://a.example/sub?key=1"
     );
 }
 

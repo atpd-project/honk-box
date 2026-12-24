@@ -320,49 +320,10 @@ impl<'a> AdmissionOwner<'a> {
     }
 }
 
-/// A hostname that resolves to a private address is not detected here; this
-/// only refuses a destination the redirect states outright.
-fn has_private_literal_host(url: &url::Url) -> bool {
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let host = host
-        .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
-        .unwrap_or(host);
-    // Canonicalized first: an IPv4-mapped literal such as `::ffff:127.0.0.1`
-    // otherwise takes the IPv6 branch, where it is neither loopback nor local.
-    match host.parse::<std::net::IpAddr>().map(|ip| ip.to_canonical()) {
-        Ok(std::net::IpAddr::V4(address)) => {
-            address.is_loopback()
-                || address.is_private()
-                || address.is_link_local()
-                || address.is_unspecified()
-        }
-        Ok(std::net::IpAddr::V6(address)) => {
-            address.is_loopback()
-                || address.is_unique_local()
-                || address.is_unicast_link_local()
-                || address.is_unspecified()
-        }
-        Err(_) => false,
-    }
-}
-
-fn subscription_redirect_error(previous: &url::Url, next: &url::Url) -> Option<&'static str> {
-    if previous.scheme() == "https" && next.scheme() != "https" {
-        Some("subscription redirected from https to plaintext")
-    } else if has_private_literal_host(next) && !has_private_literal_host(previous) {
-        Some("subscription redirected to a private address")
-    } else {
-        None
-    }
-}
-
 /// Carries the request headers over a followed redirect, on the direct and
-/// the routed fetch alike. Leaving the previous origin drops credentials and
-/// a configured Host; the previous URL becomes the Referer unless the hop
-/// goes from https to http.
+/// the routed fetch alike. Leaving the previous origin keeps only the
+/// User-Agent, since any configured header or the URL itself may hold a token:
+/// the Referer then names the origin alone. A hop from https to http has none.
 fn follow_subscription_redirect(
     previous: &url::Url,
     next: &url::Url,
@@ -370,26 +331,21 @@ fn follow_subscription_redirect(
 ) {
     use http::header;
 
-    if previous.host_str() != next.host_str()
-        || previous.port_or_known_default() != next.port_or_known_default()
-        || previous.scheme() != next.scheme()
-    {
-        for name in [
-            header::AUTHORIZATION,
-            header::COOKIE,
-            header::HeaderName::from_static("cookie2"),
-            header::WWW_AUTHENTICATE,
-            header::PROXY_AUTHORIZATION,
-            header::HOST,
-        ] {
-            headers.remove(name);
-        }
+    let same_origin = previous.origin() == next.origin();
+    if !same_origin {
+        let agent = headers.remove(header::USER_AGENT);
+        headers.clear();
+        headers.extend(agent.map(|agent| (header::USER_AGENT, agent)));
     }
     if previous.scheme() != "https" || next.scheme() == "https" {
         let mut referer = previous.clone();
         let _ = referer.set_username("");
         let _ = referer.set_password(None);
         referer.set_fragment(None);
+        if !same_origin {
+            referer.set_path("/");
+            referer.set_query(None);
+        }
         if let Ok(value) = header::HeaderValue::from_str(referer.as_str()) {
             headers.insert(header::REFERER, value);
         }
@@ -489,8 +445,8 @@ async fn fetch_following(
             // Redirect userinfo must not restore credentials after an origin change.
             let _ = next.set_username("");
             let _ = next.set_password(None);
-            if let Some(reason) = subscription_redirect_error(&origin, &next) {
-                anyhow::bail!(reason);
+            if let Some(reason) = crate::marked_http::redirect_refusal(&origin, &next) {
+                anyhow::bail!("subscription {reason}");
             }
             follow_subscription_redirect(&url, &next, &mut headers);
             url = next;

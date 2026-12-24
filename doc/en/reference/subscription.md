@@ -124,8 +124,8 @@ Routed requests share route decisions and tunnels with geodata and external UI d
 | Redirect status | Only 301, 302, 303, 307 and 308; at most 5 hops. |
 | Redirect destination | Never HTTPS to HTTP, or a public address to a private literal address. The redirect restrictions in the preceding table also apply. |
 | URL userinfo | Sent as basic authentication. |
-| Change of scheme, host or port | Drop `Authorization`, `Cookie`, `Cookie2`, `WWW-Authenticate`, `Proxy-Authorization` and a configured `Host`. |
-| Referer | Set to the previous URL without userinfo or fragment. |
+| Change of scheme, host or port | Drop every configured header and credential; only `User-Agent` stays. |
+| Referer | Set to the previous URL without userinfo or fragment; after a change of scheme, host or port, to that URL's origin alone. |
 
 Builds without `native-api` fetch subscriptions over the same route.
 
