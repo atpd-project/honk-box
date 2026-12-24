@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use honk_adapter::{InboundRouter, PacketTransport};
@@ -37,6 +37,134 @@ const MAX_CAPSULE_PAYLOAD: u64 = 65_536;
 const PEER_TX_QUEUE: usize = 256;
 const MAX_MASQUE_SESSIONS: usize = 256;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const AUTH_FAILURE_THRESHOLD: u32 = 5;
+const AUTH_WINDOW: Duration = Duration::from_secs(60);
+const AUTH_BASE_LOCKOUT: Duration = Duration::from_secs(15);
+const AUTH_MAX_LOCKOUT: Duration = Duration::from_secs(300);
+const AUTH_LOG_INTERVAL: Duration = Duration::from_secs(30);
+const MAX_AUTH_TRACKED_IPS: usize = 1024;
+
+#[derive(Debug, Clone)]
+struct AuthPeerEntry {
+    failures: u32,
+    window_start: Instant,
+    last_seen: Instant,
+    blocked_until: Option<Instant>,
+    lockout_level: u32,
+    last_logged: Option<Instant>,
+    suppressed_logs: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AuthThrottleOutcome {
+    failures: u32,
+    locked_out_secs: u64,
+    should_log: bool,
+    suppressed: u32,
+}
+
+#[derive(Debug, Default)]
+struct AuthRateLimiter {
+    entries: Mutex<HashMap<IpAddr, AuthPeerEntry>>,
+}
+
+impl AuthRateLimiter {
+    fn check_at(&self, ip: IpAddr, now: Instant) -> Result<(), AuthThrottleOutcome> {
+        let mut entries = self.entries.lock();
+        let Some(entry) = entries.get_mut(&ip) else {
+            return Ok(());
+        };
+        let Some(until) = entry.blocked_until else {
+            return Ok(());
+        };
+        if now >= until {
+            return Ok(());
+        }
+        entry.last_seen = now;
+        let remaining = until.saturating_duration_since(now).as_secs().max(1);
+        let (should_log, suppressed) = Self::consume_log_budget(entry, now);
+        Err(AuthThrottleOutcome {
+            failures: entry.failures,
+            locked_out_secs: remaining,
+            should_log,
+            suppressed,
+        })
+    }
+
+    fn record_failure_at(&self, ip: IpAddr, now: Instant) -> AuthThrottleOutcome {
+        let mut entries = self.entries.lock();
+        if !entries.contains_key(&ip) && entries.len() >= MAX_AUTH_TRACKED_IPS {
+            entries.retain(|_, e| {
+                e.blocked_until.is_some_and(|u| now < u)
+                    || now.saturating_duration_since(e.last_seen) < AUTH_WINDOW
+            });
+            if entries.len() >= MAX_AUTH_TRACKED_IPS {
+                let oldest_ip = entries
+                    .iter()
+                    .min_by_key(|(_, e)| e.last_seen)
+                    .map(|(&ip, _)| ip);
+                if let Some(oldest_ip) = oldest_ip {
+                    entries.remove(&oldest_ip);
+                }
+            }
+        }
+        let entry = entries.entry(ip).or_insert_with(|| AuthPeerEntry {
+            failures: 0,
+            window_start: now,
+            last_seen: now,
+            blocked_until: None,
+            lockout_level: 0,
+            last_logged: None,
+            suppressed_logs: 0,
+        });
+        if entry.blocked_until.is_none_or(|u| now >= u)
+            && now.saturating_duration_since(entry.window_start) >= AUTH_WINDOW
+        {
+            entry.failures = 0;
+            entry.window_start = now;
+            entry.blocked_until = None;
+            entry.lockout_level = 0;
+        }
+        entry.failures = entry.failures.saturating_add(1);
+        entry.last_seen = now;
+        let mut locked_out_secs = 0;
+        if entry.failures >= AUTH_FAILURE_THRESHOLD {
+            let shift = entry.lockout_level.min(5);
+            let lockout = AUTH_BASE_LOCKOUT
+                .saturating_mul(1u32 << shift)
+                .min(AUTH_MAX_LOCKOUT);
+            entry.blocked_until = Some(now + lockout);
+            entry.lockout_level = entry.lockout_level.saturating_add(1);
+            locked_out_secs = lockout.as_secs();
+        }
+        let (should_log, suppressed) = Self::consume_log_budget(entry, now);
+        AuthThrottleOutcome {
+            failures: entry.failures,
+            locked_out_secs,
+            should_log,
+            suppressed,
+        }
+    }
+
+    fn record_success(&self, ip: IpAddr) {
+        self.entries.lock().remove(&ip);
+    }
+
+    fn consume_log_budget(entry: &mut AuthPeerEntry, now: Instant) -> (bool, u32) {
+        if entry
+            .last_logged
+            .is_none_or(|t| now.saturating_duration_since(t) >= AUTH_LOG_INTERVAL)
+        {
+            let suppressed = entry.suppressed_logs;
+            entry.suppressed_logs = 0;
+            entry.last_logged = Some(now);
+            (true, suppressed)
+        } else {
+            entry.suppressed_logs = entry.suppressed_logs.saturating_add(1);
+            (false, 0)
+        }
+    }
+}
 
 type PeerTable = Arc<Mutex<HashMap<IpAddr, mpsc::Sender<Vec<u8>>>>>;
 
@@ -164,6 +292,7 @@ impl Endpoint for MasqueEndpoint {
                 let pool =
                     Arc::new(MasqueServerPool::from_config(&self.cfg).map_err(anyhow::Error::msg)?);
                 let peers: PeerTable = Arc::new(Mutex::new(HashMap::new()));
+                let auth_limiter = Arc::new(AuthRateLimiter::default());
                 let conn_limit = Arc::new(Semaphore::new(MAX_MASQUE_SESSIONS));
                 let (cancel_tx, cancel_rx) = watch::channel(false);
                 let endpoint = QuicEndpoint::server(server_cfg, listen)?;
@@ -185,6 +314,7 @@ impl Endpoint for MasqueEndpoint {
                         let cfg = Arc::clone(&cfg);
                         let pool = Arc::clone(&pool);
                         let peers = Arc::clone(&peers);
+                        let auth_limiter = Arc::clone(&auth_limiter);
                         let router = Arc::clone(&router);
                         let cancel_rx = cancel_rx.clone();
                         tokio::spawn(async move {
@@ -192,7 +322,16 @@ impl Endpoint for MasqueEndpoint {
                             if let Ok(Ok(conn)) =
                                 tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming).await
                             {
-                                handle_masque_conn(conn, cfg, pool, peers, router, cancel_rx).await;
+                                handle_masque_conn(
+                                    conn,
+                                    cfg,
+                                    pool,
+                                    peers,
+                                    auth_limiter,
+                                    router,
+                                    cancel_rx,
+                                )
+                                .await;
                             }
                         });
                     }
@@ -270,6 +409,7 @@ async fn handle_masque_conn(
     cfg: Arc<MasqueEndpointConfig>,
     pool: Arc<MasqueServerPool>,
     peers: PeerTable,
+    auth_limiter: Arc<AuthRateLimiter>,
     router: Arc<dyn InboundRouter>,
     mut cancel_rx: watch::Receiver<bool>,
 ) {
@@ -328,15 +468,45 @@ async fn handle_masque_conn(
                 let method_ok = get(":method") == Some("CONNECT")
                     && get(":protocol") == Some("connect-ip")
                     && path_ok;
+                let peer_ip = conn.remote_address().ip();
+                if pool.requires_auth()
+                    && let Err(throttled) = auth_limiter.check_at(peer_ip, Instant::now())
+                {
+                    if throttled.should_log {
+                        warn!(
+                            endpoint = %cfg.tag,
+                            peer = %conn.remote_address(),
+                            failures = throttled.failures,
+                            retry_after_secs = throttled.locked_out_secs,
+                            suppressed = throttled.suppressed,
+                            "masque authentication throttled"
+                        );
+                    }
+                    let retry_after = throttled.locked_out_secs.to_string();
+                    let sec = qpack_encode_response_fields(&[
+                        (":status", "429"),
+                        ("retry-after", retry_after.as_str()),
+                    ]);
+                    let _ = send.write_all(&h3_headers_frame(&sec)).await;
+                    let _ = send.finish();
+                    uni_task.abort();
+                    return;
+                }
                 let auth_res = pool.authenticate(get("authorization"));
 
                 if !method_ok || auth_res.is_err() {
                     if auth_res.is_err() {
-                        warn!(
-                            endpoint = %cfg.tag,
-                            peer = %conn.remote_address(),
-                            "masque authentication failed"
-                        );
+                        let outcome = auth_limiter.record_failure_at(peer_ip, Instant::now());
+                        if outcome.should_log {
+                            warn!(
+                                endpoint = %cfg.tag,
+                                peer = %conn.remote_address(),
+                                failures = outcome.failures,
+                                locked_out_secs = outcome.locked_out_secs,
+                                suppressed = outcome.suppressed,
+                                "masque authentication failed"
+                            );
+                        }
                     }
                     let fields: Vec<(&str, &str)> = if auth_res.is_err() {
                         vec![
@@ -351,6 +521,9 @@ async fn handle_masque_conn(
                     let _ = send.finish();
                     uni_task.abort();
                     return;
+                }
+                if pool.requires_auth() {
+                    auth_limiter.record_success(peer_ip);
                 }
                 let username = auth_res.ok().flatten();
                 let lease = if cfg.address.is_empty() {
@@ -569,4 +742,72 @@ fn decode_h3_datagram(mut buf: &[u8]) -> Option<(u64, u64, &[u8])> {
         return None;
     }
     Some((qsid, ctx, buf))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn auth_rate_limiter_locks_out_and_backs_off_per_ip() {
+        let limiter = AuthRateLimiter::default();
+        let ip1 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
+        let ip2 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 11));
+        let t0 = Instant::now();
+
+        for i in 1..AUTH_FAILURE_THRESHOLD {
+            assert!(limiter.check_at(ip1, t0).is_ok());
+            let out = limiter.record_failure_at(ip1, t0);
+            assert_eq!(out.failures, i);
+            assert_eq!(out.locked_out_secs, 0);
+            assert_eq!(out.should_log, i == 1);
+        }
+
+        // Hitting threshold activates base lockout.
+        let trip = limiter.record_failure_at(ip1, t0);
+        assert_eq!(trip.failures, AUTH_FAILURE_THRESHOLD);
+        assert_eq!(trip.locked_out_secs, AUTH_BASE_LOCKOUT.as_secs());
+        assert!(!trip.should_log);
+
+        // Locked out during window, while other IPs remain unaffected.
+        let blocked = limiter
+            .check_at(ip1, t0 + Duration::from_secs(5))
+            .expect_err("ip1 must be locked out");
+        assert!(blocked.locked_out_secs > 0);
+        assert!(limiter.check_at(ip2, t0 + Duration::from_secs(5)).is_ok());
+
+        // After base lockout expires, another failure escalates lockout (2x).
+        let t_after = t0 + AUTH_BASE_LOCKOUT + Duration::from_secs(1);
+        assert!(limiter.check_at(ip1, t_after).is_ok());
+        let escalated = limiter.record_failure_at(ip1, t_after);
+        assert_eq!(escalated.locked_out_secs, AUTH_BASE_LOCKOUT.as_secs() * 2);
+
+        // Log throttling releases after AUTH_LOG_INTERVAL with suppressed count.
+        let t_log = t0 + AUTH_LOG_INTERVAL + Duration::from_secs(1);
+        let logged = limiter
+            .check_at(ip1, t_log)
+            .expect_err("still in escalated lockout");
+        assert!(logged.should_log);
+        assert!(logged.suppressed >= 1);
+
+        // Successful auth clears lockout and failure streak.
+        limiter.record_success(ip1);
+        assert!(limiter.check_at(ip1, t_log).is_ok());
+        let fresh = limiter.record_failure_at(ip1, t_log);
+        assert_eq!(fresh.failures, 1);
+        assert_eq!(fresh.locked_out_secs, 0);
+        assert!(fresh.should_log);
+    }
+
+    #[test]
+    fn auth_rate_limiter_bounds_tracked_ip_memory() {
+        let limiter = AuthRateLimiter::default();
+        let t0 = Instant::now();
+        for idx in 0..(MAX_AUTH_TRACKED_IPS + 64) {
+            let ip = IpAddr::V4(Ipv4Addr::from(0x0a00_0000u32 + idx as u32));
+            let _ = limiter.record_failure_at(ip, t0 + Duration::from_millis(idx as u64));
+        }
+        assert!(limiter.entries.lock().len() <= MAX_AUTH_TRACKED_IPS);
+    }
 }
