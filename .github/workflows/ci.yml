@@ -1546,18 +1546,19 @@ jobs:
             ci/fetch-doona.sh "$doona_dir"
           fi
           echo "HONK_DOONA_DIR=$doona_dir" >> "$GITHUB_ENV"
+      # The `test` lane runs the whole suite with every feature on. Each build here
+      # runs only the case that its own feature set changes.
       - name: Test independent native API
         run: |
           set -euo pipefail
-          test_name=security::authentication_precedes_capability_and_query_validation
-          test "$(cargo test -p honk-native-api --no-default-features --features gateway --test native_api_test "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-          env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY cargo test -p honk-native-api --no-default-features --features gateway --test native_api_test
-          test_name=security::native_and_clash_tokens_do_not_cross_authorize
-          test "$(cargo test -p honk-native-api --no-default-features --features gateway,clash_api --test native_api_test "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-          env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY cargo test -p honk-native-api --no-default-features --features gateway,clash_api --test native_api_test "$test_name" -- --exact
-          test_name=ui::embedded_ui_preserves_assets_head_and_safe_navigation
-          test "$(cargo test -p honk-native-api --no-default-features --features native_ui --test native_api_test "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-          env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY cargo test -p honk-native-api --no-default-features --features native_ui --test native_api_test ui::
+          run_one() {
+            local features=$1 test_name=$2
+            test "$(cargo test -p honk-native-api --no-default-features --features "$features" --test native_api_test "$test_name" -- --exact --list --format terse)" = "$test_name: test"
+            env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY cargo test -p honk-native-api --no-default-features --features "$features" --test native_api_test "$test_name" -- --exact
+          }
+          run_one gateway ui::ui_without_available_assets_rejects_startup
+          run_one gateway,clash_api security::native_and_clash_tokens_do_not_cross_authorize
+          run_one native_ui ui::embedded_ui_preserves_assets_head_and_safe_navigation
 
   features-boundaries:
     name: Independent feature sets (rprx & dns-syslog)
