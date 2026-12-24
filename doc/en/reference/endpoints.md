@@ -49,9 +49,9 @@ RFC 9484 `CONNECT-IP` HTTP/3 server endpoint supporting hub-and-spoke networking
 | `type` | `masque` or `masque-server`. |
 | `listen` / `listen_port` | UDP listen address and port. |
 | `address` | At most one IPv4 prefix and one IPv6 prefix. The server reserves the configured host IP (or first host when a network address is given); clients receive pinned or dynamic leases released on disconnect. |
-| `advertise_routes` | CIDR prefixes advertised via `ROUTE_ADVERTISEMENT` and enforced on inbound client packets. Defaults to `0.0.0.0/0` and `::/0`. |
+| `advertise_routes` | CIDR prefixes advertised via `ROUTE_ADVERTISEMENT` and enforced on inbound client packets. Defaults to `0.0.0.0/0` and `::/0` when authentication is configured; anonymous servers (no `users` and no `username`/`password`) must explicitly restrict `advertise_routes` to non-default prefixes. |
 | `allow_peer_forward` | Allow hub-and-spoke L3 forwarding between connected clients (default `true`). Set `false` to isolate clients. |
 | `path` | Optional HTTP `:path` constraint for `CONNECT-IP` requests. |
 | `tls.certificate_path` / `tls.key_path` | Required PEM certificate and private key for HTTP/3. |
-| `users[]` | Optional Basic auth users (`username`, `password`, optional pinned `address[]` inside `address`, and optional `allowed_routes[]` authorizing non-overlapping client-advertised routes). When both `users` and top-level `username`/`password` are empty, anonymous connections are allowed — **always configure `users` before exposing the listener publicly**. |
+| `users[]` | Basic auth users (non-empty `username` without `:`, non-empty `password`, optional non-overlapping pinned `address[]` inside `address` excluding server/network/broadcast IPs, and optional `allowed_routes[]` authorizing non-overlapping client-advertised routes). Repeated failed Basic auth attempts are rate-limited per source IP (`429` + `Retry-After`). Anonymous mode is rejected when default/full routes (`0.0.0.0/0` or `::/0`) are advertised. |
 | `mtu` | Tunnel MTU (`1280..=9000`, default `1280`). |
