@@ -33,7 +33,7 @@ env:
 
 jobs:
   changes:
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -242,7 +242,7 @@ jobs:
   docs:
     needs: [changes]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_docs == 'true') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -256,7 +256,7 @@ jobs:
     name: scripts (actionlint + shellcheck + python)
     needs: [changes]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_scripts == 'true') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -344,7 +344,7 @@ jobs:
     needs: [changes]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') }}
     name: fmt + clippy
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -438,7 +438,7 @@ jobs:
     needs: [changes]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') }}
     name: cargo nextest (workspace)
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 25
     env:
       WORKSPACE_FEATURES: honk-native-api/native_ui,honk-core/dns_syslog,honk-core/server
@@ -652,7 +652,7 @@ jobs:
     name: DNS smoke (release honk-core)
     needs: [changes]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -793,7 +793,7 @@ jobs:
     name: Build shared eBPF objects
     needs: [changes]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf_object == 'true') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -907,7 +907,7 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true') }}
     name: eBPF object + real VM kernel tests
     # These tests attach TC/cgroup programs and therefore cannot run in a job container.
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1150,7 +1150,7 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf_recent == 'true') && (needs.ebpf.result == 'success' || needs.ebpf.result == 'skipped') }}
     name: eBPF real VM tests (recent kernel)
     # These tests attach TC/cgroup programs and therefore cannot run in a job container.
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1383,7 +1383,7 @@ jobs:
     needs: [changes]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
     name: cargo nextest (aarch64)
-    runs-on: blacksmith-4vcpu-ubuntu-2404-arm
+    runs-on: blacksmith-16vcpu-ubuntu-2404-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1493,7 +1493,7 @@ jobs:
     name: Independent feature sets & eBPF compile checks
     needs: [changes, build-ebpf]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true' || needs.changes.outputs.run_heavy == 'true') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1555,7 +1555,7 @@ jobs:
     name: Independent feature sets (native API tests)
     needs: [changes]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1616,7 +1616,7 @@ jobs:
     name: Independent feature sets (rprx & dns-syslog)
     needs: [changes]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1689,7 +1689,7 @@ jobs:
     name: Windows clippy & unit tests
     needs: [changes]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_windows == 'true') }}
-    runs-on: blacksmith-4vcpu-windows-2025
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1741,7 +1741,7 @@ jobs:
     name: Android clippy gate (arm64 + eBPF)
     needs: [changes, build-ebpf]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_android == 'true') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 20
     env:
       ANDROID_NDK_VERSION: 29.0.14206865
@@ -1833,7 +1833,7 @@ jobs:
       - windows-lint
       - android-lint
     if: ${{ always() }}
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
@@ -1855,5 +1855,4 @@ jobs:
             exit 1
           fi
           echo "ci-ok: all selected lanes passed" | tee -a "${GITHUB_STEP_SUMMARY}"
-# Runs on Blacksmith runners
 

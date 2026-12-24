@@ -25,7 +25,7 @@ concurrency:
 jobs:
   gc:
     name: Prune stale Actions caches
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Run cache GC
