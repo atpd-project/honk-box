@@ -62,7 +62,7 @@ jobs:
   e2e-and-stress:
     name: Linux E2E & Stress Compare (honk vs sing-box / shoes / concord)
     if: ${{ inputs.platform == 'both' || inputs.platform == 'linux' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -305,7 +305,7 @@ jobs:
   windows-client-compare:
     name: Windows Client Compare (honk vs sing-box vs concord)
     if: ${{ inputs.platform == 'both' || inputs.platform == 'windows' }}
-    runs-on: blacksmith-4vcpu-windows-2025
+    runs-on: windows-latest
     timeout-minutes: 45
     env:
       # Without a generator, cmake-rs drops /O2 and /DNDEBUG from BoringSSL.
