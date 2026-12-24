@@ -315,7 +315,7 @@ impl ControlPlaneHandle {
                 }
 
                 let mode = self.mode_snapshot();
-                let conn_info = build_connection_info(
+                let mut conn_info = build_connection_info(
                     domain.clone(),
                     original_dst,
                     client_addr,
@@ -323,6 +323,7 @@ impl ControlPlaneHandle {
                     handoff.as_ref(),
                     mode.as_ref().map_or(0, |mode| mode.mode_id),
                 );
+                conn_info.domain_is_ech = sniff_result.has_ech;
                 #[cfg(feature = "native_api")]
                 let mut pinned_native = pinned_dns_route
                     .as_ref()

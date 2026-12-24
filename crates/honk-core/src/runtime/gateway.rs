@@ -241,6 +241,26 @@ async fn prepare_startup_subscriptions(
         config.group_count(),
         config.routing.rules.len()
     );
+    if let Some(strategy) = config.routing.default_domain_match_strategy.as_deref() {
+        warn!(
+            strategy,
+            "route.default_domain_match_strategy is parsed for compatibility but not yet enforced at runtime (#64)"
+        );
+    }
+    let default_config = honk_config::Config::default();
+    let default_runtime = default_config.runtime();
+    if config.runtime().fallback_resolver != default_runtime.fallback_resolver {
+        warn!(
+            fallback_resolver = %config.runtime().fallback_resolver,
+            "runtime.fallback_resolver is deprecated and has no runtime effect (#74)"
+        );
+    }
+    if config.runtime().relay_idle_timeout_secs != default_runtime.relay_idle_timeout_secs {
+        warn!(
+            relay_idle_timeout_secs = config.runtime().relay_idle_timeout_secs,
+            "runtime.relay_idle_timeout_secs is deprecated and has no runtime effect; see long-connections docs (#74)"
+        );
+    }
     Ok((supervisor, diagnostics))
 }
 
