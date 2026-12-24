@@ -338,6 +338,35 @@ pub trait InboundRouter: Send + Sync + 'static {
         target: &TargetAddr,
     ) -> io::Result<Arc<dyn PacketTransport>>;
 
+    /// Optionally sniff initial bytes from `stream` before opening the outbound TCP connection.
+    ///
+    /// Returns `(upstream, buffered_prefix)` where `buffered_prefix` holds any bytes consumed
+    /// during sniffing that the caller must write to `upstream` before relaying the remainder
+    /// of `stream`. Default skips sniffing and delegates directly to [`open_tcp`](Self::open_tcp).
+    async fn open_tcp_with_sniff(
+        &self,
+        meta: &InboundMeta,
+        target: &TargetAddr,
+        _stream: &mut (dyn AsyncRead + Unpin + Send),
+    ) -> io::Result<(Box<dyn AsyncReadWrite>, Vec<u8>)> {
+        Ok((self.open_tcp(meta, target).await?, Vec::new()))
+    }
+
+    /// Optionally sniff the flow's first packets before opening the outbound UDP transport.
+    ///
+    /// `held` starts with the first packet. A router that needs more to decide moves them there
+    /// from `more`; the caller sends all of `held`, in order, on the returned transport.
+    /// Default skips sniffing and delegates directly to [`open_udp`](Self::open_udp).
+    async fn open_udp_with_sniff(
+        &self,
+        meta: &InboundMeta,
+        target: &TargetAddr,
+        _held: &mut Vec<Vec<u8>>,
+        _more: Option<&mut tokio::sync::mpsc::Receiver<Vec<u8>>>,
+    ) -> io::Result<Arc<dyn PacketTransport>> {
+        self.open_udp(meta, target).await
+    }
+
     /// Whether [`handle_udp_dns`](Self::handle_udp_dns) is wired to a live DNS resolver.
     fn supports_udp_dns(&self) -> bool {
         false

@@ -7,6 +7,7 @@ use super::{Config, OutboundItem};
 use crate::diagnostic::{
     DetailedDiagnostic, DiagnosticSources, SettingPath, SourceRef, report_detailed_diagnostics,
 };
+use crate::inbound::InboundType;
 use crate::node::{Group, Node, RawNodeSeed};
 
 pub(crate) const CONFIG_FIELDS: &[&str] = &[
@@ -400,11 +401,19 @@ fn record_inactive_sniff_rules(
     diagnostics: &mut Vec<DetailedDiagnostic>,
     source: &SourceRef,
 ) {
-    let message = if config.routing.sniff_rules.is_empty() {
+    // `honk-box run --tun` on Windows has an adapter that is not in the configuration.
+    let sniffs_in_userspace = cfg!(windows)
+        || config.inbounds.iter().any(|inbound| {
+            matches!(
+                inbound.kind(),
+                InboundType::Tun | InboundType::TProxy | InboundType::Redirect
+            )
+        });
+    let message = if config.routing.sniff_rules.is_empty() || sniffs_in_userspace {
         return;
     } else if !config.has_ebpf_inbound() {
-        "route rule action 'sniff' has no effect here: honk-box sniffs only traffic that an \
-         ebpf inbound intercepts, and this configuration has no such inbound"
+        "route rule action 'sniff' has no effect here: honk-box sniffs only traffic of an \
+         ebpf, tun, tproxy or redirect inbound, and this configuration has no such inbound"
     } else if config.ebpf_inbound().dial_mode == "ip" {
         "route rule action 'sniff' has no effect: the ebpf inbound's dial_mode 'ip' turns \
          sniffing off"

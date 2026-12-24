@@ -26,7 +26,7 @@ pub use ir::{CompiledCondition, CompiledLogicalChild, CompiledPredicate, IpMatch
 pub use lpm::BinaryLpmTrie;
 pub use rule_set_handle::{RuleSetFormat, RuleSetHandle, RuleSetKind, RuleSetUpdateCallback};
 use sniff::{CompiledSniff, protocol_masks, sniffed_protocol_bit};
-pub use sniff::{SniffPlan, sniffed_protocol_l4};
+pub use sniff::{SniffPlan, Sniffed, sniffed_protocol_l4};
 pub use srs::RuleSetMetadata;
 pub use srs_mmap::{MmapRuleSet, write_srsm};
 const KERNEL_COMM_VISIBLE_LEN: usize = honk_ebpf_common::TASK_COMM_LEN - 1;

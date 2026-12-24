@@ -401,6 +401,7 @@ fn sniff_rules_warn_only_where_nothing_sniffs() {
             .collect::<Vec<_>>()
     };
     assert!(warned(r#"{"type":"ebpf","tag":"gw"}"#).is_empty());
+    assert!(warned(r#"{"type":"tun","tag":"tun","address":["172.19.0.1/30"]}"#).is_empty());
     let off = warned(r#"{"type":"ebpf","tag":"gw","dial_mode":"ip"}"#);
     assert!(
         off.len() == 1 && off[0].contains("dial_mode 'ip'"),

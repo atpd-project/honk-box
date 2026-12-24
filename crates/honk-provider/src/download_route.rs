@@ -27,7 +27,7 @@ use tokio::time::{Instant, timeout_at};
 use tracing::debug;
 
 use crate::marked_http::{self, Deadline, Reply};
-use honk_router::{CompiledPredicate, ConnectionInfo, Router};
+use honk_router::{CompiledPredicate, ConnectionInfo, Router, SniffPlan, Sniffed};
 
 /// What a download needs to be routed like user traffic.
 #[derive(Clone, Copy)]
@@ -136,6 +136,28 @@ pub struct InboundRoutingContext<'a> {
     pub auth_user: Option<&'a str>,
     pub src_addr: SocketAddr,
     pub protocol: &'static str,
+    pub sniffed: Sniffed,
+}
+
+impl InboundRoutingContext<'_> {
+    fn connection(&self, domain: Option<String>, dst: SocketAddr) -> ConnectionInfo {
+        ConnectionInfo {
+            domain: domain.or_else(|| self.sniffed.domain.clone()),
+            dst_ip: dst.ip(),
+            dst_port: dst.port(),
+            src_ip: self.src_addr.ip(),
+            src_port: self.src_addr.port(),
+            protocol: self.protocol,
+            sniffed_protocol: self.sniffed.protocol,
+            sniffed_by_rule: self.sniffed.by_rule,
+            domain_is_ech: self.sniffed.is_ech,
+            clash_mode: honk_adapter::published_mode_id(),
+            inbound: Some(self.inbound.to_owned()),
+            inbound_type: Some(self.inbound_type.to_owned()),
+            auth_user: self.auth_user.map(str::to_owned),
+            ..Default::default()
+        }
+    }
 }
 
 fn parse_host_ip(host: &str) -> Option<IpAddr> {
@@ -198,6 +220,17 @@ impl Outbounds<'_> {
         .await
     }
 
+    /// What to sniff a flow to `dst` for before [`Self::decide_inbound`].
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    pub async fn inbound_sniff_plan(
+        &self,
+        inbound_ctx: &InboundRoutingContext<'_>,
+        dst: SocketAddr,
+    ) -> Option<SniffPlan> {
+        let router = self.router.read().await;
+        router.userspace_sniff_plan(&inbound_ctx.connection(None, dst))
+    }
+
     #[cfg_attr(not(feature = "server"), allow(dead_code))]
     pub async fn decide_inbound(
         &self,
@@ -250,39 +283,18 @@ impl Outbounds<'_> {
         let dst_ip = resolved_ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         let domain = host_ip.is_none().then(|| host.to_string());
         let has_inbound_ctx = inbound_ctx.is_some();
-        let (src_ip, src_port, protocol, inbound, inbound_type, auth_user) = match inbound_ctx {
-            Some(ctx) => (
-                ctx.src_addr.ip(),
-                ctx.src_addr.port(),
-                ctx.protocol,
-                Some(ctx.inbound.to_owned()),
-                Some(ctx.inbound_type.to_owned()),
-                ctx.auth_user.map(str::to_owned),
-            ),
-            None => (
-                IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-                0,
-                "tcp",
-                None,
-                None,
-                None,
-            ),
-        };
-        let info = ConnectionInfo {
-            domain: domain.clone(),
-            dst_ip,
-            dst_port: port,
-            src_ip,
-            src_port,
-            protocol,
-            process_name: None,
-            mac: None,
-            dscp: None,
-            clash_mode: honk_adapter::published_mode_id(),
-            inbound,
-            inbound_type,
-            auth_user,
-            ..Default::default()
+        let info = match &inbound_ctx {
+            Some(ctx) => ctx.connection(domain.clone(), SocketAddr::new(dst_ip, port)),
+            None => ConnectionInfo {
+                domain: domain.clone(),
+                dst_ip,
+                dst_port: port,
+                src_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                src_port: 0,
+                protocol: "tcp",
+                clash_mode: honk_adapter::published_mode_id(),
+                ..Default::default()
+            },
         };
         // Reload publishes router, config, groups and runtimes under these locks, in this order.
         let router = self.router.read().await;
@@ -319,7 +331,7 @@ impl Outbounds<'_> {
                 .any(|group| group.name == outbound)
                 .then(|| outbound.clone());
             if group.is_some() {
-                let (network, probe_domain) = if protocol == "udp" {
+                let (network, probe_domain) = if info.protocol == "udp" {
                     (SelectionNetwork::Udp, ProbeDomain::DataUdp)
                 } else {
                     (SelectionNetwork::Tcp, ProbeDomain::Tcp)

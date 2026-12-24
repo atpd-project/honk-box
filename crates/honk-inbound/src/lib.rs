@@ -60,6 +60,7 @@ pub use honk_adapter::{InboundMeta, InboundRouter, TargetAddr};
 use honk_config::inbound::InboundConfig;
 use parking_lot::Mutex;
 pub use relay::relay_bidirectional;
+pub(crate) use relay::send_sniffed;
 #[cfg(feature = "server_inbounds")]
 pub(crate) use relay::{HeadBuf, copy_one_way_adaptive, relay_bidirectional_with_reply_prefix};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};

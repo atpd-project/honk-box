@@ -2313,3 +2313,30 @@ fn inline_rule_set_contents_change_the_policy_fingerprint() {
     assert_eq!(fingerprint("a.test"), fingerprint("a.test"));
     assert_ne!(fingerprint("a.test"), fingerprint("b.test"));
 }
+
+#[test]
+fn a_userspace_flow_is_sniffed_only_when_a_rule_it_can_match_needs_it() {
+    let quic = serde_json::json!({ "protocol": "quic", "outbound": "a" });
+    let elsewhere = serde_json::json!({
+        "domain_suffix": ["example.com"], "port": [8443], "outbound": "a"
+    });
+    let not_tls = serde_json::json!({ "protocol": "tls", "invert": true, "outbound": "a" });
+    let by_port = serde_json::json!({ "port": [443], "outbound": "a" });
+    let name = serde_json::json!({ "domain_suffix": ["example.com"], "outbound": "a" });
+    for (rules, protocol, sniffed) in [
+        (serde_json::json!([quic]), "udp", true),
+        (serde_json::json!([quic]), "tcp", false),
+        (serde_json::json!([elsewhere]), "tcp", false),
+        (serde_json::json!([not_tls]), "tcp", true),
+        (serde_json::json!([by_port, name]), "tcp", false),
+        (serde_json::json!([name, by_port]), "tcp", true),
+    ] {
+        let conn = ConnectionInfo {
+            dst_port: 443,
+            protocol,
+            ..Default::default()
+        };
+        let plan = sniff_router(rules.clone()).userspace_sniff_plan(&conn);
+        assert_eq!(plan.is_some(), sniffed, "{protocol} {rules}");
+    }
+}

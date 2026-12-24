@@ -112,9 +112,18 @@ fn check_udp_send_error(transport: &dyn PacketTransport, error: io::Error) -> io
 async fn send_udp_packets(
     transport: &dyn PacketTransport,
     state: &UdpSessionState,
+    held: Vec<Vec<u8>>,
     mut packets: mpsc::Receiver<Vec<u8>>,
 ) -> io::Result<()> {
-    while let Some(payload) = packets.recv().await {
+    let mut held = held.into_iter();
+    loop {
+        let payload = match held.next() {
+            Some(payload) => payload,
+            None => match packets.recv().await {
+                Some(payload) => payload,
+                None => return Ok(()),
+            },
+        };
         let timeout = transport.send_timeout().max(Duration::from_millis(1));
         let sent = tokio::time::timeout(timeout, transport.send_packet(&payload))
             .await
@@ -124,7 +133,6 @@ async fn send_udp_packets(
         }
         state.queued.fetch_sub(1, Ordering::Release);
     }
-    Ok(())
 }
 
 async fn receive_udp_packets(
@@ -147,10 +155,17 @@ async fn run_udp_session(
     meta: &InboundMeta,
     dst: SocketAddr,
     state: &UdpSessionState,
-    packets: mpsc::Receiver<Vec<u8>>,
+    mut packets: mpsc::Receiver<Vec<u8>>,
     reply: &dyn UdpReply,
 ) {
-    let transport = match router.open_udp(meta, &TargetAddr::Ip(dst)).await {
+    let Some(first) = packets.recv().await else {
+        return;
+    };
+    let mut held = vec![first];
+    let transport = match router
+        .open_udp_with_sniff(meta, &TargetAddr::Ip(dst), &mut held, Some(&mut packets))
+        .await
+    {
         Ok(transport) => transport,
         Err(err) => {
             debug!(inbound = %meta.inbound_name, dst = %dst, error = %err, "tun UDP dial failed");
@@ -159,7 +174,7 @@ async fn run_udp_session(
     };
     let _ = state.transport.set(Arc::clone(&transport));
     let result = tokio::select! {
-        result = send_udp_packets(&*transport, state, packets) => result,
+        result = send_udp_packets(&*transport, state, held, packets) => result,
         result = receive_udp_packets(&*transport, state, reply) => result,
     };
     if let Err(err) = result {
@@ -457,7 +472,7 @@ async fn relay_tun_tcp(
 }
 
 impl FlowSink for RouterFlowSink {
-    fn tcp(&self, flow: FlowKey, stream: BoxStream) {
+    fn tcp(&self, flow: FlowKey, mut stream: BoxStream) {
         let router = Arc::clone(&self.router);
         let name = self.inbound_name.clone();
         tokio::spawn(async move {
@@ -469,8 +484,17 @@ impl FlowSink for RouterFlowSink {
                 src_addr: flow.src,
             };
             let target = TargetAddr::Ip(flow.dst);
-            match router.open_tcp(&meta, &target).await {
-                Ok(upstream) => relay_tun_tcp(stream, upstream, &name).await,
+            match router
+                .open_tcp_with_sniff(&meta, &target, &mut stream)
+                .await
+            {
+                Ok((mut upstream, buffered)) => {
+                    if let Err(err) = crate::send_sniffed(&mut upstream, &buffered).await {
+                        debug!(inbound = %name, dst = %flow.dst, error = %err, "tun TCP prefix write failed");
+                        return;
+                    }
+                    relay_tun_tcp(stream, upstream, &name).await;
+                }
                 Err(err) => {
                     debug!(inbound = %name, dst = %flow.dst, error = %err, "tun TCP dial failed");
                 }
@@ -1186,6 +1210,18 @@ mod tests {
         assert!(sink.udp_sessions.lock().is_empty());
         assert_eq!(router.dials.load(Ordering::Relaxed), 1);
         assert_eq!(Arc::strong_count(&router.opened.lock()[0]), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_packet_does_not_overtake_the_first_one_while_it_is_sent() {
+        let router = MockRouter::new(1, 0);
+        let sink = sink(&router);
+        send(&sink, b"a");
+        settle().await;
+        send(&sink, b"b");
+        router.send_gate.add_permits(1);
+        settle().await;
+        assert_eq!(*router.last_opened().sent.lock(), [b"a", b"b"]);
     }
 
     #[tokio::test(start_paused = true)]

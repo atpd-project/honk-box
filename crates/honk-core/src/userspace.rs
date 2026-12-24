@@ -29,12 +29,13 @@ use honk_outbound::proxy::{
     UdpSocketTransport, dial_failure_scope,
 };
 use honk_outbound::runtime::OutboundRuntimeRegistry;
-use honk_router::{CompiledPredicate, ConnectionInfo, Router, SharedMatchers};
+use honk_router::{CompiledPredicate, ConnectionInfo, Router, SharedMatchers, SniffPlan, Sniffed};
 #[cfg(not(target_os = "windows"))]
 use tokio::net::TcpStream;
 use tokio::net::UdpSocket;
 
 use crate::connection_tracker::ConnectionTracker;
+use crate::flow_sniff::FlowSniffer;
 use crate::mode::{ModeState, SharedModeState};
 use crate::stats::StatsManager;
 use honk_dns::DnsResolver;
@@ -383,6 +384,7 @@ pub struct UserspaceRouter {
     mode: SharedModeState,
     tracker: Arc<ConnectionTracker>,
     stats: Arc<StatsManager>,
+    sniffer: FlowSniffer,
 }
 
 impl UserspaceRouter {
@@ -429,6 +431,7 @@ impl UserspaceRouter {
             mode,
             tracker: Arc::new(ConnectionTracker::new()),
             stats: Arc::new(StatsManager::new()),
+            sniffer: FlowSniffer::default(),
         };
         router.warn_unusable_references(&router.state());
         router.interrupt_flows_on_change(&router.groups());
@@ -657,17 +660,6 @@ impl UserspaceRouter {
         self.state().rule_summaries.clone()
     }
 
-    /// Rules with a domain condition. A TUN flow carries only addresses, so
-    /// that condition is always a miss for it, before negation.
-    pub fn domain_rule_count(&self) -> usize {
-        self.state()
-            .router
-            .compiled_routes()
-            .iter()
-            .filter(|route| route.has_domain_conditions())
-            .count()
-    }
-
     /// The lookup copies the whole OS connection table, so it runs off the async workers.
     async fn process_name(&self, src: SocketAddr, is_udp: bool) -> io::Result<Option<String>> {
         let Some(lookup) = self.process_lookup.clone() else {
@@ -724,8 +716,48 @@ impl UserspaceRouter {
             protocol,
             process_name,
             None,
+            &Sniffed::default(),
         )
         .0
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_conn_info(
+        domain: Option<&str>,
+        dst_ip: Option<IpAddr>,
+        dst_port: u16,
+        src_addr: SocketAddr,
+        protocol: &'static str,
+        process_name: Option<&str>,
+        meta: Option<&InboundMeta>,
+        mode_id: u8,
+        sniff: &Sniffed,
+    ) -> ConnectionInfo {
+        let (inbound, inbound_type, auth_user) = match meta {
+            Some(m) => (
+                Some(m.inbound_name.clone()),
+                Some(m.inbound_type.to_owned()),
+                m.auth_user.clone(),
+            ),
+            None => (None, None, None),
+        };
+        ConnectionInfo {
+            domain: domain.map(str::to_owned).or_else(|| sniff.domain.clone()),
+            dst_ip: dst_ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+            dst_port,
+            src_ip: src_addr.ip(),
+            src_port: src_addr.port(),
+            protocol,
+            sniffed_protocol: sniff.protocol,
+            sniffed_by_rule: sniff.by_rule,
+            domain_is_ech: sniff.is_ech,
+            process_name: process_name.map(|name| name.trim().to_owned()),
+            clash_mode: mode_id,
+            inbound,
+            inbound_type,
+            auth_user,
+            ..Default::default()
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -738,30 +770,20 @@ impl UserspaceRouter {
         protocol: &'static str,
         process_name: Option<&str>,
         meta: Option<&InboundMeta>,
+        sniff: &Sniffed,
     ) -> (RouteDecision, String, Vec<String>) {
         let mode_snapshot = self.mode.read().clone();
-        let (inbound, inbound_type, auth_user) = match meta {
-            Some(m) => (
-                Some(m.inbound_name.clone()),
-                Some(m.inbound_type.to_owned()),
-                m.auth_user.clone(),
-            ),
-            None => (None, None, None),
-        };
-        let info = ConnectionInfo {
-            domain: domain.map(str::to_owned),
-            dst_ip: dst_ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+        let info = Self::build_conn_info(
+            domain,
+            dst_ip,
             dst_port,
-            src_ip: src_addr.ip(),
-            src_port: src_addr.port(),
+            src_addr,
             protocol,
-            process_name: process_name.map(|name| name.trim().to_owned()),
-            clash_mode: mode_snapshot.mode_id,
-            inbound,
-            inbound_type,
-            auth_user,
-            ..Default::default()
-        };
+            process_name,
+            meta,
+            mode_snapshot.mode_id,
+            sniff,
+        );
         let state = self.state();
         let (action, matched) = state.router.route_action(&info);
         let rule_desc = matched
@@ -989,8 +1011,9 @@ impl UserspaceRouter {
         &self,
         meta: &InboundMeta,
         target: &TargetAddr,
+        pname: Option<String>,
+        sniff: &Sniffed,
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
-        let pname = self.process_name(meta.src_addr, false).await?;
         let state = self.state();
         let effective_target = target;
         let (domain, dst_ip) = match effective_target {
@@ -1005,6 +1028,7 @@ impl UserspaceRouter {
             "tcp",
             pname.as_deref(),
             Some(meta),
+            sniff,
         );
         let target = match decision {
             RouteDecision::Direct => {
@@ -1140,24 +1164,45 @@ impl UserspaceRouter {
     }
 }
 
-#[async_trait]
-impl InboundRouter for UserspaceRouter {
-    async fn open_tcp(
+impl UserspaceRouter {
+    async fn within_setup_limit<T>(
         &self,
-        meta: &InboundMeta,
-        target: &TargetAddr,
-    ) -> io::Result<Box<dyn AsyncReadWrite>> {
+        connect: impl Future<Output = io::Result<T>>,
+    ) -> io::Result<T> {
         // The gateway's budget for one connection, here also covering lookups.
         let limit = (self.state().connect_timeout * 4).max(Duration::from_secs(10));
-        tokio::time::timeout(limit, self.connect_tcp(meta, target))
+        tokio::time::timeout(limit, connect)
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connection setup timed out"))?
     }
 
-    async fn open_udp(
+    fn sniff_plan(
+        &self,
+        meta: &InboundMeta,
+        dst: SocketAddr,
+        protocol: &'static str,
+        process_name: Option<&str>,
+    ) -> Option<SniffPlan> {
+        let info = Self::build_conn_info(
+            None,
+            Some(dst.ip()),
+            dst.port(),
+            meta.src_addr,
+            protocol,
+            process_name,
+            Some(meta),
+            self.mode.read().mode_id,
+            &Sniffed::default(),
+        );
+        self.state().router.userspace_sniff_plan(&info)
+    }
+
+    async fn open_udp_internal(
         &self,
         meta: &InboundMeta,
         target: &TargetAddr,
+        held: &mut Vec<Vec<u8>>,
+        more: Option<&mut tokio::sync::mpsc::Receiver<Vec<u8>>>,
     ) -> io::Result<Arc<dyn PacketTransport>> {
         let state = self.state();
         let effective_target = target;
@@ -1172,6 +1217,15 @@ impl InboundRouter for UserspaceRouter {
             }
         };
         let pname = self.process_name(meta.src_addr, true).await?;
+        let sniff = match target {
+            TargetAddr::Ip(dst) => {
+                let plan = self.sniff_plan(meta, *dst, "udp", pname.as_deref());
+                self.sniffer
+                    .udp(plan, meta.src_addr, *dst, held, more)
+                    .await
+            }
+            TargetAddr::Domain(..) => Sniffed::default(),
+        };
         // A reload may have finished during the awaits above.
         let state = self.state();
         let (decision, rule, groups) = self.decide_with_meta(
@@ -1182,6 +1236,7 @@ impl InboundRouter for UserspaceRouter {
             "udp",
             pname.as_deref(),
             Some(meta),
+            &sniff,
         );
         let target = match decision {
             RouteDecision::Direct => {
@@ -1254,9 +1309,68 @@ impl InboundRouter for UserspaceRouter {
     }
 }
 
+#[async_trait]
+impl InboundRouter for UserspaceRouter {
+    async fn open_tcp(
+        &self,
+        meta: &InboundMeta,
+        target: &TargetAddr,
+    ) -> io::Result<Box<dyn AsyncReadWrite>> {
+        self.within_setup_limit(async {
+            let pname = self.process_name(meta.src_addr, false).await?;
+            self.connect_tcp(meta, target, pname, &Sniffed::default())
+                .await
+        })
+        .await
+    }
+
+    async fn open_tcp_with_sniff(
+        &self,
+        meta: &InboundMeta,
+        target: &TargetAddr,
+        stream: &mut (dyn tokio::io::AsyncRead + Unpin + Send),
+    ) -> io::Result<(Box<dyn AsyncReadWrite>, Vec<u8>)> {
+        let pname = self
+            .within_setup_limit(self.process_name(meta.src_addr, false))
+            .await?;
+        // Sniffing has its own timeout, so a silent client does not use up the dial's.
+        let (sniff, buffered) = match target {
+            TargetAddr::Ip(dst) => {
+                let plan = self.sniff_plan(meta, *dst, "tcp", pname.as_deref());
+                self.sniffer.tcp(plan, meta.src_addr, *dst, stream).await
+            }
+            TargetAddr::Domain(..) => Default::default(),
+        };
+        let upstream = self
+            .within_setup_limit(self.connect_tcp(meta, target, pname, &sniff))
+            .await?;
+        Ok((upstream, buffered))
+    }
+
+    async fn open_udp(
+        &self,
+        meta: &InboundMeta,
+        target: &TargetAddr,
+    ) -> io::Result<Arc<dyn PacketTransport>> {
+        self.open_udp_internal(meta, target, &mut Vec::new(), None)
+            .await
+    }
+
+    async fn open_udp_with_sniff(
+        &self,
+        meta: &InboundMeta,
+        target: &TargetAddr,
+        held: &mut Vec<Vec<u8>>,
+        more: Option<&mut tokio::sync::mpsc::Receiver<Vec<u8>>>,
+    ) -> io::Result<Arc<dyn PacketTransport>> {
+        self.open_udp_internal(meta, target, held, more).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flow_sniff::test_packets::{ECH, quic_hello, tls_hello};
 
     #[test]
     fn raw_health_has_no_address_for_a_detoured_node() {
@@ -1976,27 +2090,6 @@ mod tests {
     }
 
     #[test]
-    fn domain_rules_are_counted_for_the_tun_warning() {
-        let router = json_router(serde_json::json!({
-            "route": {
-                "rule_set": [
-                    { "tag": "names", "type": "inline", "rules": [{ "domain_suffix": ["a.example"] }] },
-                    { "tag": "nets", "type": "inline", "rules": [{ "ip_cidr": ["192.0.2.0/24"] }] }
-                ],
-                "rules": [
-                    { "domain_suffix": ["b.example"], "outbound": "block" },
-                    { "domain": ["c.example"], "invert": true, "port": [443], "outbound": "block" },
-                    { "rule_set": ["names"], "outbound": "block" },
-                    { "rule_set": ["nets"], "outbound": "block" },
-                    { "port": [80], "outbound": "block" }
-                ]
-            }
-        }))
-        .unwrap();
-        assert_eq!(router.domain_rule_count(), 3);
-    }
-
-    #[test]
     fn rules_that_do_not_compile_are_refused_and_keep_the_active_state() {
         let config = |tag: &str, path: &str| {
             serde_json::json!({
@@ -2205,6 +2298,148 @@ mod tests {
             assert_eq!(addrs, ["192.0.2.1:443".parse().unwrap()]);
             assert!(entry.count() > crossed, "{detour} was not used");
             assert!(lookup("x.ads.example").await.is_err());
+        }
+    }
+
+    fn sniffing_router(rules: serde_json::Value, last: &str) -> UserspaceRouter {
+        json_router(serde_json::json!({ "route": { "rules": rules, "final": last } })).unwrap()
+    }
+
+    fn tun_meta() -> InboundMeta {
+        InboundMeta {
+            inbound_name: "tun-in".to_owned(),
+            inbound_type: "tun",
+            protocol: "tun",
+            auth_user: None,
+            src_addr: local_src(),
+        }
+    }
+
+    /// Opens one TCP flow that starts with `data`; `None` when a rule blocks it.
+    async fn sniffed_tcp(
+        router: &UserspaceRouter,
+        listener: &tokio::net::TcpListener,
+        data: &[u8],
+    ) -> Option<Vec<u8>> {
+        use tokio::io::AsyncWriteExt;
+        let target = TargetAddr::Ip(listener.local_addr().unwrap());
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        client.write_all(data).await.unwrap();
+        match router
+            .open_tcp_with_sniff(&tun_meta(), &target, &mut server)
+            .await
+        {
+            Ok((_, buffered)) => Some(buffered),
+            Err(error) => {
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+                None
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn tcp_is_routed_by_what_its_first_bytes_show() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let plain = tls_hello("www.example.com", &[]);
+        let ech = tls_hello("www.example.com", ECH);
+        for (rule, data, blocked) in [
+            (serde_json::json!({ "protocol": "tls" }), &plain, true),
+            (
+                serde_json::json!({ "protocol": "tls", "invert": true }),
+                &plain,
+                false,
+            ),
+            (
+                serde_json::json!({ "domain_suffix": ["example.com"] }),
+                &plain,
+                true,
+            ),
+            (serde_json::json!({ "domain_is_ech": true }), &plain, false),
+            (serde_json::json!({ "domain_is_ech": true }), &ech, true),
+        ] {
+            let mut full = rule.clone();
+            full["outbound"] = "block".into();
+            let router = sniffing_router(serde_json::json!([full]), "direct");
+            let expected = (!blocked).then(|| data.clone());
+            assert_eq!(
+                sniffed_tcp(&router, &listener, data).await,
+                expected,
+                "{rule}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_flow_whose_rule_needs_no_sniffing_is_not_read() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let router = sniffing_router(
+            serde_json::json!([
+                { "ip_cidr": ["127.0.0.0/8"], "outbound": "direct" },
+                { "protocol": "tls", "outbound": "block" }
+            ]),
+            "block",
+        );
+        let hello = tls_hello("www.example.com", &[]);
+        let opened = sniffed_tcp(&router, &listener, &hello).await;
+        assert_eq!(opened, Some(Vec::new()));
+    }
+
+    #[tokio::test]
+    async fn protocols_a_sniff_rule_does_not_ask_for_do_not_turn_sniffing_off() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let router = sniffing_router(
+            serde_json::json!([
+                { "action": "sniff", "sniffer": "tls" },
+                { "protocol": "tls", "outbound": "block" }
+            ]),
+            "direct",
+        );
+        for _ in 0..4 {
+            let opened = sniffed_tcp(&router, &listener, b"SSH-2.0-client\r\n").await;
+            assert!(opened.is_some());
+        }
+        let hello = tls_hello("www.example.com", &[]);
+        assert_eq!(sniffed_tcp(&router, &listener, &hello).await, None);
+    }
+
+    #[tokio::test]
+    async fn udp_is_routed_by_what_its_first_packets_show() {
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target = TargetAddr::Ip(peer.local_addr().unwrap());
+        let mut stun = vec![0; 20];
+        stun[1] = 1;
+        stun[4..8].copy_from_slice(&[0x21, 0x12, 0xa4, 0x42]);
+        let plain = quic_hello("www.example.com", &[]).to_vec();
+        let ech = quic_hello("www.example.com", ECH).to_vec();
+        for (rule, packets, blocked) in [
+            (serde_json::json!({ "protocol": "stun" }), vec![stun], true),
+            (
+                serde_json::json!({ "domain_suffix": ["example.com"] }),
+                plain.clone(),
+                true,
+            ),
+            // The rest of the ClientHello never comes: the flow goes on without a name.
+            (
+                serde_json::json!({ "domain_suffix": ["example.com"] }),
+                plain[..1].to_vec(),
+                false,
+            ),
+            (serde_json::json!({ "domain_is_ech": true }), plain, false),
+            (serde_json::json!({ "domain_is_ech": true }), ech, true),
+        ] {
+            let mut full = rule.clone();
+            full["outbound"] = "block".into();
+            let router = sniffing_router(serde_json::json!([full]), "direct");
+            let (sender, mut more) = tokio::sync::mpsc::channel(4);
+            let mut held = vec![packets[0].clone()];
+            for packet in &packets[1..] {
+                sender.send(packet.clone()).await.unwrap();
+            }
+            let opened = router
+                .open_udp_with_sniff(&tun_meta(), &target, &mut held, Some(&mut more))
+                .await;
+            assert_eq!(opened.is_err(), blocked, "{rule}");
+            assert_eq!(held, packets, "{rule}");
         }
     }
 }

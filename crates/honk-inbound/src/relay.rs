@@ -157,6 +157,20 @@ async fn relay_vless_plain_then_fast(
     }
 }
 
+/// Sends the bytes that sniffing took from the client. The flush matters: the relay
+/// flushes only after its own writes, and the client may be waiting for an answer.
+pub(crate) async fn send_sniffed(
+    upstream: &mut (impl tokio::io::AsyncWrite + Unpin),
+    sniffed: &[u8],
+) -> io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    if sniffed.is_empty() {
+        return Ok(());
+    }
+    upstream.write_all(sniffed).await?;
+    upstream.flush().await
+}
+
 pub async fn relay_bidirectional<A, B>(a: A, b: B, label: &str)
 where
     A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
@@ -905,5 +919,22 @@ mod relay_downcast_tests {
         assert!((*boxed).as_any().is::<TcpStream>());
         let tcp = boxed.into_any().downcast::<TcpStream>();
         assert!(tcp.is_ok());
+    }
+
+    #[tokio::test]
+    async fn sniffed_bytes_reach_the_server_before_the_client_sends_more() {
+        use tokio::io::AsyncReadExt;
+        let (client, mut server) = tokio::io::duplex(64);
+        let mut upstream = tokio::io::BufWriter::new(client);
+        send_sniffed(&mut upstream, b"hello").await.unwrap();
+        let mut hello = [0; 5];
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            server.read_exact(&mut hello),
+        )
+        .await
+        .expect("the bytes were flushed")
+        .unwrap();
+        assert_eq!(&hello, b"hello");
     }
 }

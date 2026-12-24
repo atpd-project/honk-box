@@ -14,7 +14,9 @@ use honk_outbound::runtime::EphemeralRuntimeGuard;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::UdpSocket;
 
-use honk_provider::download_route::{Route, SharedOutbounds};
+use crate::flow_sniff::FlowSniffer;
+use honk_provider::download_route::{InboundRoutingContext, Route, SharedOutbounds};
+use honk_router::Sniffed;
 
 /// Routes accepted inbound connections through `honk-core`'s `Router`,
 /// `GroupManager`, `EndpointManager`, `ConnectionTracker`, and `ProxyRegistry`.
@@ -26,6 +28,22 @@ pub struct CoreInboundRouter {
     #[cfg_attr(not(feature = "native_api"), allow(dead_code))]
     native: Option<Arc<crate::observe::Observation>>,
     connect_timeout: Duration,
+    sniffer: FlowSniffer,
+}
+
+fn routing_context<'a>(
+    meta: &'a InboundMeta,
+    protocol: &'static str,
+    sniffed: Sniffed,
+) -> InboundRoutingContext<'a> {
+    InboundRoutingContext {
+        inbound: &meta.inbound_name,
+        inbound_type: meta.inbound_type,
+        auth_user: meta.auth_user.as_deref(),
+        src_addr: meta.src_addr,
+        protocol,
+        sniffed,
+    }
 }
 
 impl CoreInboundRouter {
@@ -37,6 +55,7 @@ impl CoreInboundRouter {
             tracker: None,
             native: None,
             connect_timeout: Duration::from_secs(10),
+            sniffer: FlowSniffer::default(),
         }
     }
 
@@ -161,12 +180,24 @@ impl AsyncWrite for GuardedStream {
     }
 }
 
-#[async_trait]
-impl InboundRouter for CoreInboundRouter {
-    async fn open_tcp(
+impl CoreInboundRouter {
+    async fn sniff_plan(
+        &self,
+        meta: &InboundMeta,
+        protocol: &'static str,
+        dst: SocketAddr,
+    ) -> Option<honk_router::SniffPlan> {
+        self.outbounds
+            .outbounds()
+            .inbound_sniff_plan(&routing_context(meta, protocol, Sniffed::default()), dst)
+            .await
+    }
+
+    async fn connect_tcp(
         &self,
         meta: &InboundMeta,
         target: &TargetAddr,
+        sniffed: Sniffed,
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
         let effective_target = target;
         let host = effective_target.host_string();
@@ -174,16 +205,7 @@ impl InboundRouter for CoreInboundRouter {
         let decision = self
             .outbounds
             .outbounds()
-            .decide_inbound(
-                honk_provider::download_route::InboundRoutingContext {
-                    inbound: &meta.inbound_name,
-                    inbound_type: meta.inbound_type,
-                    auth_user: meta.auth_user.as_deref(),
-                    src_addr: meta.src_addr,
-                    protocol: "tcp",
-                },
-                (&host, port),
-            )
+            .decide_inbound(routing_context(meta, "tcp", sniffed), (&host, port))
             .await
             .map_err(io::Error::other)?;
         let groups = self.group_ids(&decision.selection_chain).await;
@@ -303,10 +325,11 @@ impl InboundRouter for CoreInboundRouter {
         }
     }
 
-    async fn open_udp(
+    async fn connect_udp(
         &self,
         meta: &InboundMeta,
         target: &TargetAddr,
+        sniffed: Sniffed,
     ) -> io::Result<Arc<dyn PacketTransport>> {
         let effective_target = target;
         let host = effective_target.host_string();
@@ -314,16 +337,7 @@ impl InboundRouter for CoreInboundRouter {
         let decision = self
             .outbounds
             .outbounds()
-            .decide_inbound(
-                honk_provider::download_route::InboundRoutingContext {
-                    inbound: &meta.inbound_name,
-                    inbound_type: meta.inbound_type,
-                    auth_user: meta.auth_user.as_deref(),
-                    src_addr: meta.src_addr,
-                    protocol: "udp",
-                },
-                (&host, port),
-            )
+            .decide_inbound(routing_context(meta, "udp", sniffed), (&host, port))
             .await
             .map_err(io::Error::other)?;
         let groups = self.group_ids(&decision.selection_chain).await;
@@ -418,6 +432,60 @@ impl InboundRouter for CoreInboundRouter {
             }
         }
     }
+}
+
+#[async_trait]
+impl InboundRouter for CoreInboundRouter {
+    async fn open_tcp(
+        &self,
+        meta: &InboundMeta,
+        target: &TargetAddr,
+    ) -> io::Result<Box<dyn AsyncReadWrite>> {
+        self.connect_tcp(meta, target, Sniffed::default()).await
+    }
+
+    async fn open_udp(
+        &self,
+        meta: &InboundMeta,
+        target: &TargetAddr,
+    ) -> io::Result<Arc<dyn PacketTransport>> {
+        self.connect_udp(meta, target, Sniffed::default()).await
+    }
+
+    async fn open_tcp_with_sniff(
+        &self,
+        meta: &InboundMeta,
+        target: &TargetAddr,
+        stream: &mut (dyn AsyncRead + Unpin + Send),
+    ) -> io::Result<(Box<dyn AsyncReadWrite>, Vec<u8>)> {
+        let (sniffed, buffered) = match target {
+            TargetAddr::Ip(dst) => {
+                let plan = self.sniff_plan(meta, "tcp", *dst).await;
+                self.sniffer.tcp(plan, meta.src_addr, *dst, stream).await
+            }
+            TargetAddr::Domain(..) => Default::default(),
+        };
+        Ok((self.connect_tcp(meta, target, sniffed).await?, buffered))
+    }
+
+    async fn open_udp_with_sniff(
+        &self,
+        meta: &InboundMeta,
+        target: &TargetAddr,
+        held: &mut Vec<Vec<u8>>,
+        more: Option<&mut tokio::sync::mpsc::Receiver<Vec<u8>>>,
+    ) -> io::Result<Arc<dyn PacketTransport>> {
+        let sniffed = match target {
+            TargetAddr::Ip(dst) => {
+                let plan = self.sniff_plan(meta, "udp", *dst).await;
+                self.sniffer
+                    .udp(plan, meta.src_addr, *dst, held, more)
+                    .await
+            }
+            TargetAddr::Domain(..) => Sniffed::default(),
+        };
+        self.connect_udp(meta, target, sniffed).await
+    }
 
     fn supports_udp_dns(&self) -> bool {
         self.dns_service.is_some()
@@ -436,10 +504,12 @@ impl InboundRouter for CoreInboundRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flow_sniff::test_packets::{quic_hello, tls_hello};
     use crate::test_support::routed_udp::{PASSWORD, Peer, dns_reply, front, trojan_peer};
     use honk_config::{Config, group::Group, node::Node};
     use honk_group::group::GroupManager;
     use honk_outbound::{proxy::ProxyRegistry, runtime::OutboundRuntimeRegistry};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     /// UDP accepted by a server inbound leaves through every hop of its outbound.
@@ -539,6 +609,66 @@ mod tests {
         }
     }
 
+    fn shared_outbounds(config: Config) -> SharedOutbounds {
+        SharedOutbounds {
+            router: Arc::new(tokio::sync::RwLock::new(
+                honk_router::Router::from_config(&config.routing).unwrap(),
+            )),
+            group_manager: Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
+                &[],
+                &[],
+            )))),
+            runtime_registry: Arc::new(parking_lot::RwLock::new(Arc::new(
+                OutboundRuntimeRegistry::build(&[]).unwrap(),
+            ))),
+            config: Arc::new(tokio::sync::RwLock::new(Arc::new(config))),
+            proxy_registry: Arc::new(ProxyRegistry::default_resolver().unwrap()),
+        }
+    }
+
+    #[tokio::test]
+    async fn tun_flows_are_routed_by_the_name_they_start_with() {
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let meta = InboundMeta {
+            inbound_name: "tun-in".into(),
+            inbound_type: "tun",
+            protocol: "tun",
+            auth_user: None,
+            src_addr: "127.0.0.1:50000".parse().unwrap(),
+        };
+        for (name, blocked) in [("www.blocked.example", true), ("www.other.example", false)] {
+            let config = Config::from_json_str(
+                r#"{"route":{"rules":[{"domain_suffix":["blocked.example"],"outbound":"block"}],"final":"direct"}}"#,
+            )
+            .unwrap();
+            let router = CoreInboundRouter::new(shared_outbounds(config));
+
+            let hello = tls_hello(name, &[]);
+            let (mut client, mut server) = tokio::io::duplex(4096);
+            client.write_all(&hello).await.unwrap();
+            let target = TargetAddr::Ip(tcp.local_addr().unwrap());
+            match router
+                .open_tcp_with_sniff(&meta, &target, &mut server)
+                .await
+            {
+                Ok((_, buffered)) => assert!(!blocked && buffered == hello, "{name}"),
+                Err(error) => assert!(blocked, "{name}: {error}"),
+            }
+
+            let [first, second] = quic_hello(name, &[]);
+            let (sender, mut more) = tokio::sync::mpsc::channel(1);
+            sender.send(second.clone()).await.unwrap();
+            let mut held = vec![first.clone()];
+            let target = TargetAddr::Ip(udp.local_addr().unwrap());
+            let opened = router
+                .open_udp_with_sniff(&meta, &target, &mut held, Some(&mut more))
+                .await;
+            assert_eq!(opened.is_err(), blocked, "{name}");
+            assert_eq!(held, [first, second], "{name}");
+        }
+    }
+
     /// A name that resolves nowhere must not slip past the IP rules to `direct`.
     #[tokio::test]
     async fn an_unresolved_domain_goes_direct_only_when_no_ip_rule_was_skipped() {
@@ -556,20 +686,7 @@ mod tests {
                 &serde_json::json!({ "route": { "rules": rules, "final": "direct" } }).to_string(),
             )
             .unwrap();
-            let outbounds = SharedOutbounds {
-                router: Arc::new(tokio::sync::RwLock::new(
-                    honk_router::Router::from_config(&config.routing).unwrap(),
-                )),
-                group_manager: Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
-                    &[],
-                    &[],
-                )))),
-                runtime_registry: Arc::new(parking_lot::RwLock::new(Arc::new(
-                    OutboundRuntimeRegistry::build(&[]).unwrap(),
-                ))),
-                config: Arc::new(tokio::sync::RwLock::new(Arc::new(config))),
-                proxy_registry: Arc::new(ProxyRegistry::default_resolver().unwrap()),
-            };
+            let outbounds = shared_outbounds(config);
             let decision = outbounds
                 .outbounds()
                 .decide_inbound(
@@ -579,6 +696,7 @@ mod tests {
                         auth_user: None,
                         src_addr: "127.0.0.1:50000".parse().unwrap(),
                         protocol: "tcp",
+                        sniffed: Sniffed::default(),
                     },
                     (host, 443),
                 )
