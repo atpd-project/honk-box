@@ -48,18 +48,6 @@ pub(super) async fn lookup(
             #[cfg(feature = "native_api")]
             crate::observe::flows::dns::cache_entry(entry_id.as_deref());
             let response = crate::response::build_dns_error_response(context.raw_query, rcode);
-            let response = context
-                .forwarder
-                .apply_prefer_strategy(
-                    context.raw_query,
-                    context.prepared.query(),
-                    context.prepared.qtype(),
-                    response.into(),
-                    context.metadata,
-                    context.mode,
-                    context.options,
-                )
-                .await?;
             return context
                 .forwarder
                 .outcome_from_wire(
@@ -122,18 +110,6 @@ pub(super) async fn lookup(
         );
     }
     let response = entry.response;
-    let response = context
-        .forwarder
-        .apply_prefer_strategy(
-            context.raw_query,
-            context.prepared.query(),
-            context.prepared.qtype(),
-            response,
-            context.metadata,
-            context.mode,
-            context.options,
-        )
-        .await?;
     context
         .forwarder
         .outcome_from_wire(
@@ -143,7 +119,6 @@ pub(super) async fn lookup(
             None,
             OutcomeStatus::Accepted,
             Provenance::Cache,
-            // Preferred-family probes must not extend the entry's expiry.
             // An entry kept past expiry by `disable_expire` replays its
             // original TTL instead of a zero lifetime for the projection.
             EffectiveExpiry::cacheable(nonzero_lifetime(

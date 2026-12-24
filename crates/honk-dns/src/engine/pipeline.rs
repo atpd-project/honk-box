@@ -283,14 +283,7 @@ pub async fn resolve_with_owner(
     let flight_key = if options.cache == CacheAccess::Refresh {
         FlightKey::Refresh(context.cache_key.with_operation(OperationKind::Refresh))
     } else {
-        FlightKey::resolve(
-            context.cache_key.clone(),
-            mode,
-            &forwarder.strategy,
-            qtype,
-            metadata,
-            options.forced_upstream.as_ref(),
-        )
+        FlightKey::resolve(context.cache_key.clone(), mode)
     };
     let flights = forwarder.singleflight();
     loop {

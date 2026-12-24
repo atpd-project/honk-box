@@ -266,8 +266,9 @@ fn hosts_lookup_does_not_change_upstream_cache_identity() {
 #[test]
 fn hosts_and_rcode_server_contents_change_identity() {
     let id = |server: serde_json::Value| {
-        let config: DnsConfig =
+        let mut config: DnsConfig =
             serde_json::from_value(serde_json::json!({ "servers": [server] })).unwrap();
+        config.normalize();
         PolicyId::from_config(&config).expect("server without an endpoint")
     };
     assert_ne!(

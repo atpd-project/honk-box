@@ -78,7 +78,7 @@ hosts、快取、請求和回應策略，以及投影。
 
 [TCP handoff 與 UDP 逐封包 admission](./control-plane.md#透明代理入口)由控制面負責，包括兩者不同的路由 generation 要求。
 
-過期快取重新整理與偏好位址族的附加查詢保留發起者的 `DnsRequestMeta`。為流執行的 DNS 解析依用戶端來源處理，但沒有被攔截的目的位址；策略選擇 `asis` 時會 fail-closed。
+過期快取重新整理保留發起者的 `DnsRequestMeta`。為流執行的 DNS 解析依用戶端來源處理，但沒有被攔截的目的位址；策略選擇 `asis` 時會 fail-closed。
 
 獨立 listener 具有以下生命週期與 admission 不變量：
 
@@ -138,7 +138,7 @@ Honk 的獨立 bind 可以是 `:53530`、其他空閒埠，或者關閉；它不
 | 5. 重用 | 符合資格的請求先查詢精確身份的正/負快取；未命中時共用一次 singleflight 交換。不符合資格的請求繞過兩者。 |
 | 6. 交換 | 請求 scope 選擇攔截所得目的位址或某個 `UpstreamPool` transport。 |
 | 7. 回應規劃 | 策略使用每個上游回應前，都會嚴格核對其與查詢是否匹配。回應規則執行 accept、reject 或經命名上游重新查詢；遍歷無迴圈且最多包含三個上游。 |
-| 8. 發布與渲染 | 只有嚴格驗證後的最終 wire 回應才能進入快取或發布給 singleflight waiter。偏好位址族壓制在儲存已驗證、可重用的應答後，才套用於呼叫方渲染。 |
+| 8. 發布與渲染 | 只有嚴格驗證後的最終 wire 回應才能進入快取或發布給 singleflight waiter。`ipv4only`/`ipv6only` 在儲存應答前隱藏另一位址族的 HTTPS/SVCB 位址提示。 |
 | 9. 結果與投影 | forwarder 傳回型別化結果。`DnsController` 使用固定 generation 的投影快照提交該結果，隨後入口 adapter 寫應答。 |
 
 每個 generation 有兩個互相獨立的 2,048 上限：controller 查詢的生命週期，以及活躍的 singleflight key。UDP 用戶端 admission 和一般 UDP 初始化是分開的，啟動時以 `min(1536, MemTotal / 4 / 256 KiB)` 為上限。`DnsController` 持有這份行程級 UDP 預算，活躍和退役的 generation 共用；reload 不補發額度，permit 保留到應答完成。每查詢 256 KiB 是容量估算，不是強制的 RSS 上限；共享的 2,048 查詢上限也不是給 TCP 專用預留的。每個 flight 最多接受 256 個 follower。flight 飽和時直接拒絕，不會開啟無限上游交換；controller 把這個過載渲染成 `REFUSED`。發布結果時，刪除 flight 和向已加入的 follower 廣播結果是原子完成的，之後的快取未命中請求可以開新 flight。已完成的失敗保留原始原因，但不進入快取，所以已加入的 follower 不會各自重複那次失敗的交換。leader 丟棄未發布的結果時會刪除 flight 並喚醒 follower 重新競爭所有權；取消屬於這種情況，缺少已驗證的 response template、只被 compatibility mode 接受的成功結果也一樣。
@@ -169,12 +169,12 @@ Bootstrap hook 透過別名或選中的 `subtag()` 規則接管原始網域。�
 | 策略 | 轉送與結果語意 |
 | --- | --- |
 | `both` | 內部/應用 A+AAAA 名稱解析同時啟動兩個符合資格的位址族查詢，並保留兩者的可用記錄。呼叫方的單條 DNS 查詢不會被壓制。 |
-| `preferipv4` | A+AAAA 名稱解析同時啟動兩者，但以 IPv4 作為偏好結果集。對一般 AAAA 請求，forwarder 透過正常管線發起 A sibling；僅當 sibling 含可用 IPv4 記錄時才傳回 NODATA。 |
-| `preferipv6` | 與 `preferipv4` 對稱：僅當 AAAA sibling 含可用 IPv6 記錄時才壓制 A 回應。 |
+| `preferipv4` | 與 `both` 相同，IPv4 位址在前。 |
+| `preferipv6` | 與 `both` 相同，IPv6 位址在前。 |
 | `ipv4only` | 只有 A 符合資格。AAAA 不執行上游 I/O，直接應答 NODATA。 |
 | `ipv6only` | 只有 AAAA 符合資格。A 不執行上游 I/O，直接應答 NODATA。 |
 
-偏好位址族的 sibling 查詢只改第一個問題的 QTYPE。交易 ID、flags、QCLASS、EDNS 資料、入口 profile、邏輯用戶端來源、原始目的位址，以及其餘 wire profile 都不變。Sibling 一般失敗或傳回 NODATA，不會壓制可用的非偏好回應；typed local packet refusal 則用原始原因結束呼叫方的解析。內部和應用主機名解析時，bootstrap fallback 只在所有符合資格的位址族都不可用時執行一次，之後用同一套位址族資格過濾 fallback 位址。
+內部和應用主機名解析時，任一位址族遇到 typed local packet refusal，都以原始原因結束解析。bootstrap fallback 只在所有符合資格的位址族都不可用時執行一次，之後用同一套位址族資格過濾 fallback 位址。
 
 這個策略也控制上游 bootstrap 查詢與撥號順序：單族模式只查詢對應位址族，雙棧模式維持偏好位址族在前且只在同族內提升最近一次成功的位址（見[上游 bootstrap 解析與快取](#上游-bootstrap-解析與快取)）。stream 和 QUIC transport 會依次嘗試候選位址。直連 UDP 保持現有的兩次嘗試上限：首個候選失敗後，唯一的一次重試先換另一個位址族，再考慮同族其他位址，並快取成功的 socket。
 
@@ -184,7 +184,7 @@ DoH3/DoQ 和代理 reusable-session 初始化，給 builder 和每個 waiter 保
 route、bootstrap 或 system-DNS 嘗試。health 和 URLTest 的 resolver hook 會把這個
 錯誤保留到最終消費者，所以被拒絕的 lookup 不會降低節點 health，也不會替換預設的
 UDP check target。獨立允許的 probe 和設定裡的 literal fallback IP 仍然可用。
-Typed refusal 不會變成 stale-cache 應答，也不會變成成功的非偏好位址族應答；一般
+Typed refusal 不會變成 stale-cache 應答；一般
 失敗、空 response 和已接受的 SERVFAIL 仍按文件規定的 fallback 行為處理。這條規則
 同樣涵蓋經代理 TCP session 承載的 `udp://` 冷啟動和快取路徑：收到拒絕後不再繼續
 解析重試位址，最後一次嘗試被拒時也保留型別化原因，而不是只剩一段顯示文字。QUIC
@@ -217,7 +217,7 @@ canonical query wire (TXID zeroed)
 
 wire 身份保留 flags、精確的 question 編碼、QCLASS 和 EDNS 內容。UDP 宣告的大小仍屬於入口 profile。邏輯 request scope 在請求路由之後確定，它區分命名上游和 `asis` 目的位址；policy identity 防止跨語意 reload 重用。
 
-用戶端 IP 不進快取身份，也不進持久化身份。不同來源選中同一個命名上游時，共享這份與來源無關的應答；選中不同上游時，scope 會自然隔離，`asis` 仍按原始目的位址隔離。前景的 `FlightKey::Resolve` 包含 resolve 的 `CacheKey`，始終額外區分 strict 和 compatibility mode；只有 preference-sensitive 的 sibling 查詢可能改變發布應答時，才加入 `DnsRequestMeta`。其他前景 flight 仍可跨用戶端合併。背景的 `FlightKey::Refresh` 只包含 refresh 的 `CacheKey`，發起方 metadata 和 mode 由 leader 捕獲。正快取、負快取和 stale 命中，都會用目前呼叫方的 metadata 重新做偏好位址族渲染。
+用戶端 IP 不進快取身份，也不進持久化身份。不同來源選中同一個命名上游時，共享這份與來源無關的應答；選中不同上游時，scope 會自然隔離，`asis` 仍按原始目的位址隔離。前景的 `FlightKey::Resolve` 包含 resolve 的 `CacheKey`，並區分 strict 和 compatibility mode，因此前景 flight 可跨用戶端合併。背景的 `FlightKey::Refresh` 只包含 refresh 的 `CacheKey`，發起方 metadata 和 mode 由 leader 捕獲。
 
 只被 compatibility mode 接受的回應鏈，不會進入共享記憶體快取，也不會持久化。例如終止於回應路由迴圈或深度上限的鏈，或者沒通過 strict response-template 驗證的鏈。所以後續的 strict 查詢不會繼承 compatibility-only 的接受結果。HDNS v2 不存執行模式來源，因此還原的條目在目前行程完成一次上游交換並替換它們之前，只有 compatibility mode 能用；持久化 codec 仍是 v2。
 
@@ -236,7 +236,7 @@ wire 身份保留 flags、精確的 question 編碼、QCLASS 和 EDNS 內容。U
 | Stale 處理 | 過期正應答在一小時內仍可用於 serve-stale。一般上游交換失敗或已接受的 SERVFAIL 可傳回該應答；typed local packet refusal 不可。`optimistic_stale_reply_ttl` 預設為 30 秒；非零值替換每個非 OPT RR 的 TTL，並設定 outcome TTL。`0` 保留快取中已按策略改寫的 TTL，而不是權威 TTL；此時 outcome TTL 由該 wire 的 `extract_min_ttl` 得出，不存在正 TTL 時回退為 60 秒。接近過期的命中會啟動去重的 stale-while-revalidate refresh。 |
 | Flush fence | publication epoch 防止 flush 前開始的前景或背景工作在 flush barrier 後重新填充記憶體或持久化。 |
 
-正、負快取命中的 outcome，在等待偏好位址族時保留條目原來的過期時刻，不用取整後的 TTL 中繼資料重算生命週期。
+正、負快取命中的 outcome 保留條目原來的過期時刻，不用取整後的 TTL 中繼資料重算生命週期。
 
 背景重新整理命中正快取時，會一併讀出 `Resolve` 快取槽的發布版本號，即 `revision`。每次已接受的精確 key 發布都會推進版本號，包括負快取合併和持久化還原。發布時在分片鎖內檢查：版本號必須一致，正快取也必須還在。版本號不符、快取槽只剩負快取，或槽已被淘汰時，重新整理結果直接丟棄；已淘汰的槽不會因為重新整理完成而被重新寫入。
 
@@ -376,7 +376,7 @@ DNS 診斷用一組互相獨立、單調遞增的 atomic counter。涵蓋的類�
 
 ### 原生診斷、精確失效與用戶端歷史
 
-`/api/v1/dns/query` 把 cache access 和選用的強制設定 upstream 作為只作用於該次請求的選項，貫穿 planning、preferred-family sibling 和 exchange；一次請求固定同一個 DNS generation。強制 upstream 會替換一般請求路由，但保留 hosts/strategy 和回應側 requery，hosts 命中時也不會虛構一次 upstream exchange。`bypass` 不讀正、負、stale 答案，不寫快取，不加入一般 singleflight/refresh，也不啟動背景 refresher；一般生產請求不帶 override 時語意不變。最多 8 個不同 type，共享 10 秒請求 deadline、262144 位元組的完整 JSON 預算，以及每分鐘 30 次的 principal/global 限額。
+`/api/v1/dns/query` 把 cache access 和選用的強制設定 upstream 作為只作用於該次請求的選項，貫穿 planning 和 exchange；一次請求固定同一個 DNS generation。強制 upstream 會替換一般請求路由，但保留 hosts/strategy 和回應側 requery，hosts 命中時也不會虛構一次 upstream exchange。`bypass` 不讀正、負、stale 答案，不寫快取，不加入一般 singleflight/refresh，也不啟動背景 refresher；一般生產請求不帶 override 時語意不變。最多 8 個不同 type，共享 10 秒請求 deadline、262144 位元組的完整 JSON 預算，以及每分鐘 30 次的 principal/global 限額。
 
 Cache list 的 opaque ID 對應 exact-key 的一個 incarnation，檢查它不會觸發 LRU promotion，也不計入 hit 統計；`persistent:false` 明確表示只涵蓋執行時記錄。分頁固定 filters 和 instance，最多 8 個 snapshot、30 秒、合計 8 MiB；底層淘汰不會釋放仍由 snapshot 持有的預算。按 ID 刪除只影響那個 incarnation；按完整 name/type 刪除可以涵蓋不同的 exact 變體。原生和 Clash 的失效共用 DNS/cache owner 的 publication→shard 順序，並等待持久化刪除以及此前 queued put 的確認；舊的 foreground/refresh 復活不了已經確認失效的記錄。Flush 只清答案快取並將網域上游的 bootstrap 快取標為待重新整理（保留 stale 回退），不清網域路由投影；持久化失敗不能假報成功。
 

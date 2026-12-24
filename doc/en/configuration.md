@@ -210,7 +210,7 @@ See the [routing reference](./reference/routing.md).
 
 ## DNS setup
 
-Declare upstreams in `dns.servers` with a `type` (`udp`, `tcp`, `tls`, `https`, `quic`, `h3`, `local`, or `rcode`), `tag`, and `server`/`server_port` where applicable. Set `detour` to a node or group tag to force the dial path. Request rules in `dns.rules` choose a server by tag or an `action` such as `reject`; `dns.final` is the fallback server:
+Declare upstreams in `dns.servers` with a `type` (`udp`, `tcp`, `tls`, `https`, `quic`, `h3`, `local`, `hosts`, or `rcode`), `tag`, and `server`/`server_port` where applicable. Set `detour` to a node or group tag to force the dial path. Request rules in `dns.rules` choose a server by tag or an `action` such as `reject`; `dns.final` is the fallback server:
 
 ```json
 {

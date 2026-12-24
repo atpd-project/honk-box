@@ -15,6 +15,21 @@ pub struct ResolvedAddr {
     pub ipv4: Vec<IpAddr>,
     pub ipv6: Vec<IpAddr>,
     pub min_ttl: u32,
+    /// `dns.strategy` is `prefer_ipv6`.
+    pub ipv6_first: bool,
+}
+
+impl ResolvedAddr {
+    /// Every address, the preferred family first.
+    pub fn into_addrs(self) -> Vec<IpAddr> {
+        let (mut first, second) = if self.ipv6_first {
+            (self.ipv6, self.ipv4)
+        } else {
+            (self.ipv4, self.ipv6)
+        };
+        first.extend(second);
+        first
+    }
 }
 
 pub struct DnsResolver {

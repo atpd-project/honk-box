@@ -118,11 +118,11 @@ fn service(strategy: DnsStrategy, pool: Arc<dyn DnsUpstreamPool>) -> DnsService 
 }
 
 #[tokio::test]
-async fn strategies_issue_exact_eligible_branches_and_preserve_prefer_semantics() {
+async fn strategies_issue_exact_eligible_branches_and_order_both_families() {
     for (strategy, expected, expected_lengths) in [
         (DnsStrategy::Both, [1, 1], [1, 1]),
-        (DnsStrategy::PreferIpv4, [1, 1], [1, 0]),
-        (DnsStrategy::PreferIpv6, [1, 1], [0, 1]),
+        (DnsStrategy::PreferIpv4, [1, 1], [1, 1]),
+        (DnsStrategy::PreferIpv6, [1, 1], [1, 1]),
         (DnsStrategy::Ipv4Only, [1, 0], [1, 0]),
         (DnsStrategy::Ipv6Only, [0, 1], [0, 1]),
     ] {
@@ -136,6 +136,10 @@ async fn strategies_issue_exact_eligible_branches_and_preserve_prefer_semantics(
         assert_eq!(
             resolved.min_ttl,
             if expected_lengths[1] == 1 { 90 } else { 300 }
+        );
+        assert_eq!(
+            resolved.into_addrs()[0].is_ipv6(),
+            matches!(strategy, DnsStrategy::PreferIpv6 | DnsStrategy::Ipv6Only)
         );
     }
 }
@@ -641,8 +645,6 @@ async fn claimed_node_host_keeps_both_families_under_a_prefer_strategy() {
         .await
         .expect("node host lookup")
         .expect("claimed");
-    // The claimed lookup orders families itself; an uncached sibling probe
-    // would be a third exchange that could empty the other family.
     assert!(
         addresses[0].is_ipv4() && addresses[1].is_ipv6(),
         "{addresses:?}"

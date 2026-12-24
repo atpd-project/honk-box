@@ -68,7 +68,7 @@ The control plane owns [TCP handoff and UDP per-packet admission](./control-plan
 
 `DnsRequestMeta { source_ip, original_dst }` carries the logical client source and intercepted destination as one immutable value. Both transparent and standalone adapters set `source_ip` from the socket peer; only transparent interception sets `original_dst`. IPv4-mapped IPv6 peers normalize to IPv4. Flow-associated TCP/UDP lookups use the admitted flow's client address and have no intercepted DNS destination. Internal, bootstrap, prefetch, and Clash API queries have neither value.
 
-Stale refresh and preferred-family siblings retain the initiating `DnsRequestMeta`. Source-aware flow resolution without an intercepted destination fails closed when policy selects `asis`.
+Stale refresh retains the initiating `DnsRequestMeta`. Source-aware flow resolution without an intercepted destination fails closed when policy selects `asis`.
 
 The standalone listener has these lifecycle and admission invariants:
 
@@ -128,7 +128,7 @@ The production path is ordered as follows:
 | 5. Reuse | Eligible requests look up the exact-identity positive/negative cache, then share one singleflight exchange on a miss. Ineligible requests bypass both. |
 | 6. Exchange | The request scope selects the intercepted destination or an `UpstreamPool` transport. |
 | 7. Response planning | Every upstream response is strictly matched to the query before policy uses it. Response rules accept, reject, or re-query through a named upstream; traversal is acyclic and contains at most three upstreams. |
-| 8. Publication and rendering | Only a strictly validated final wire response can enter the cache or be published to singleflight waiters. Prefer-family suppression is applied to caller rendering after the validated reusable answer is stored. |
+| 8. Publication and rendering | Only a strictly validated final wire response can enter the cache or be published to singleflight waiters. `ipv4only`/`ipv6only` hide the other family's HTTPS/SVCB address hints before the answer is stored. |
 | 9. Outcome and projection | The forwarder returns a typed outcome. `DnsController` submits that outcome with the pinned generation's projection snapshot, then the ingress adapter writes the reply. |
 
 Each generation has two independent 2,048 limits: controller query lifecycles and active singleflight keys. UDP client admission is separate from generic UDP initialization and is capped at `min(1536, MemTotal / 4 / 256 KiB)` at startup. `DnsController` owns this process-wide UDP budget across active and retired generations. Reload does not replenish it, and permits remain held through reply completion. The 256 KiB/query value is a sizing allowance, not an enforced RSS bound, and the shared 2,048-query ceiling is not a reserved TCP quota.
@@ -159,12 +159,12 @@ The bootstrap hook claims an original hostname through an alias or a selected `s
 | Strategy | Forwarding and result semantics |
 | --- | --- |
 | `both` | Internal/application A+AAAA name resolution starts both eligible family queries concurrently and retains usable records from both. A caller's individual DNS query is not suppressed. |
-| `preferipv4` | A+AAAA name resolution starts both concurrently but returns IPv4 as the preferred result set. For an ordinary AAAA request, the forwarder issues an A sibling through the normal pipeline; it returns NODATA only when that sibling contains usable IPv4 records. |
-| `preferipv6` | Symmetric to `preferipv4`: an A response is suppressed only when the AAAA sibling contains usable IPv6 records. |
+| `preferipv4` | As `both`, with IPv4 addresses first. |
+| `preferipv6` | As `both`, with IPv6 addresses first. |
 | `ipv4only` | Only A is eligible. AAAA is answered NODATA without upstream I/O. |
 | `ipv6only` | Only AAAA is eligible. A is answered NODATA without upstream I/O. |
 
-A prefer-family sibling query changes only the first question's QTYPE. Transaction ID, flags, QCLASS, EDNS data, ingress profile, logical client source, original destination, and the rest of the wire profile remain unchanged. Ordinary sibling failure or NODATA does not suppress a usable non-preferred response; a typed local packet refusal instead terminates the caller's resolution with that cause. For internal/application hostname resolution, the bootstrap fallback runs once only when every eligible family is unusable, then filters fallback addresses through the same family eligibility.
+For internal/application hostname resolution, a typed local packet refusal in either family terminates the resolution with that cause. The bootstrap fallback runs once only when every eligible family is unusable, then filters fallback addresses through the same family eligibility.
 
 The strategy also controls upstream bootstrap queries and dial order: single-family modes query only that family, while dual-stack modes keep the preferred family first and promote the most recently succeeded address only within its own family ([upstream bootstrap resolution and caching](#upstream-bootstrap-resolution-and-caching)). Stream and QUIC transports walk the ordered candidates. Direct UDP keeps the existing two-attempt bound: after the first candidate fails, its retry selects the other family before another address of the same family and caches the winner.
 
@@ -175,9 +175,8 @@ name-family aggregation do not turn that cause into another route, bootstrap,
 or system-DNS attempt. Health and URLTest resolver hooks preserve it to the
 final consumer, so denied lookups neither demote nodes nor substitute the
 default UDP check target. Independently permitted probes and configured literal
-fallback IPs remain usable. A typed refusal cannot become a stale-cache answer
-or a successful non-preferred-family answer. Ordinary failures, empty responses,
-and accepted SERVFAIL retain the documented fallback behavior.
+fallback IPs remain usable. A typed refusal cannot become a stale-cache
+answer. Ordinary failures, empty responses, and accepted SERVFAIL retain the documented fallback behavior.
 This also covers cold and cached `udp://` attempts carried over a proxy TCP
 session: a refusal stops before resolving a retry, and a refusal on the final
 attempt retains its typed cause instead of becoming a display-only error.
@@ -211,7 +210,7 @@ canonical query wire (TXID zeroed)
 
 The wire identity retains flags, exact question encoding, QCLASS, and EDNS material. UDP advertised size remains part of the ingress profile. The logical request scope is materialized after request routing: it distinguishes named upstreams from `asis` destinations, while policy identity prevents reuse across semantic reloads.
 
-Client IP is not part of cache or persistence identity. Different sources selecting the same named upstream share its source-neutral answer; sources selecting different upstreams partition naturally, and `asis` remains partitioned by original destination. A foreground `FlightKey::Resolve` wraps the resolve `CacheKey`, always adds strict/compatibility mode, and adds `DnsRequestMeta` only when a preference-sensitive sibling query can change the published response. Other foreground flights still coalesce across clients. A background `FlightKey::Refresh` contains only the refresh `CacheKey`; its leader captures the initiating metadata and mode. Positive, negative, and stale cache hits rerun preference rendering with the current caller's metadata.
+Client IP is not part of cache or persistence identity. Different sources selecting the same named upstream share its source-neutral answer; sources selecting different upstreams partition naturally, and `asis` remains partitioned by original destination. A foreground `FlightKey::Resolve` wraps the resolve `CacheKey`, and adds strict/compatibility mode, so foreground flights coalesce across clients. A background `FlightKey::Refresh` contains only the refresh `CacheKey`; its leader captures the initiating metadata and mode.
 
 A response chain accepted only by compatibility mode (for example, one ending at a response-routing cycle/depth limit or failing strict response-template validation) is not admitted to shared memory cache or persistence. A later strict lookup therefore cannot inherit compatibility-only acceptance. Because HDNS v2 stores no execution-mode provenance, restored entries remain compatibility-only until a current-process exchange replaces them; the persistence codec stays at v2.
 
@@ -230,7 +229,7 @@ Configured ECS is a generation-pinned named-upstream transport policy, not ingre
 | Stale handling | Expired positive answers remain eligible for serve-stale for one hour. An ordinary upstream exchange error or accepted SERVFAIL may return one; typed local packet refusals never do. `optimistic_stale_reply_ttl` defaults to 30 seconds; a non-zero value replaces every non-OPT RR TTL and sets the outcome TTL. `0` preserves cached policy-rewritten TTLs, not authoritative TTLs; the outcome TTL then comes from `extract_min_ttl` of that wire, falling back to 60 seconds when no positive TTL exists. Near-expiry hits start a deduplicated stale-while-revalidate refresh. |
 | Invalidation fence | Exact-ID, name/type and full invalidation serialize at the cache owner. A publication epoch fences older foreground/refresh work; acknowledged persistent deletion also fences queued puts, so selected entries cannot reappear after success. |
 
-Positive and negative cache-hit outcomes retain the stored expiry across preferred-family waits; rounded TTL metadata never restarts that lifetime.
+Positive and negative cache-hit outcomes retain the stored expiry; rounded TTL metadata never restarts that lifetime.
 
 A background refresh captures the Resolve slot's publication revision with its positive lookup. Every accepted exact publication, including a negative merge or restore, advances that revision. Publication requires the same revision and a retained positive under the shard lock. A matching cacheable NXDOMAIN removes the refreshed positive before storing the negative; a cacheable positive or NODATA replaces the slot. NXDOMAIN, NODATA, or a zero-TTL positive without a usable lifetime removes the whole slot instead, including any negative value. SERVFAIL without eligible stale fallback retains the positive and merges the negative. A newer publication, a negative-only slot, or eviction discards the refresh result; eviction does not allow re-admission without an owner.
 
