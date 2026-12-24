@@ -266,16 +266,16 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                             self.source.clone(),
                             SettingPath::new("dns").field("reverse_mapping"),
                             crate::diagnostic::SafeValue::Redacted,
-                            "dns.reverse_mapping is not implemented by honk-box yet; this key is ignored",
+                            "dns.reverse_mapping is not implemented by honk-box; this key is ignored",
                         ));
                     }
-                    if dns.timeout.is_some() {
+                    if dns.independent_cache {
                         self.diagnostics.push(DetailedDiagnostic::warning(
                             "ignored-dns-field",
                             self.source.clone(),
-                            SettingPath::new("dns").field("timeout"),
+                            SettingPath::new("dns").field("independent_cache"),
                             crate::diagnostic::SafeValue::Redacted,
-                            "dns.timeout is not implemented by honk-box yet; queries use the built-in 5s timeout",
+                            "dns.independent_cache is deprecated and has no effect; honk-box always caches per DNS server",
                         ));
                     }
                     config.dns = dns;
@@ -472,6 +472,12 @@ impl<'de> DeserializeSeed<'de> for DnsSeed<'_> {
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         let mut dns_val = serde_json::Value::deserialize(deserializer)?;
+        if dns_val["servers"]
+            .as_array()
+            .is_some_and(|servers| servers.iter().any(|server| server["type"] == "fakeip"))
+        {
+            return Err(D::Error::custom(crate::dns::FAKEIP_UNSUPPORTED));
+        }
         strip_compat_dns_fields(&mut dns_val, self.diagnostics, self.source);
         serde_json::from_value(dns_val).map_err(D::Error::custom)
     }
@@ -585,22 +591,19 @@ fn strip_compat_dns_fields(
         if let Some(tls_obj) = server_obj
             .get_mut("tls")
             .and_then(serde_json::Value::as_object_mut)
+            && tls_obj.remove("utls").is_some()
         {
-            for key in ["insecure", "alpn", "utls"] {
-                if tls_obj.remove(key).is_some() {
-                    diagnostics.push(DetailedDiagnostic::warning(
-                        "ignored-dns-server-field",
-                        source.clone(),
-                        SettingPath::new("dns")
-                            .field("servers")
-                            .index(index)
-                            .field("tls")
-                            .field(key),
-                        crate::diagnostic::SafeValue::Redacted,
-                        "sing-box dns server tls setting is accepted for compatibility but not implemented by honk-box; it has no effect",
-                    ));
-                }
-            }
+            diagnostics.push(DetailedDiagnostic::warning(
+                "ignored-dns-server-field",
+                source.clone(),
+                SettingPath::new("dns")
+                    .field("servers")
+                    .index(index)
+                    .field("tls")
+                    .field("utls"),
+                crate::diagnostic::SafeValue::Redacted,
+                "sing-box dns server tls setting is accepted for compatibility but not implemented by honk-box; it has no effect",
+            ));
         }
     }
 }
@@ -1462,8 +1465,11 @@ mod tests {
             }
         }"#;
         let mut diagnostics = Vec::new();
-        Config::from_json_str_with_detailed_diagnostics(input, &mut diagnostics)
+        let config = Config::from_json_str_with_detailed_diagnostics(input, &mut diagnostics)
             .expect("sing-box compat fields should parse with warnings");
+        let doh = &config.dns.upstreams()[0];
+        assert!(doh.tls_insecure);
+        assert_eq!(doh.tls_alpn, ["h2"]);
 
         let by_code = |code: &str| {
             diagnostics
@@ -1485,10 +1491,34 @@ mod tests {
                 "dns.servers[1].bind_interface",
                 "dns.servers[1].routing_mark",
                 "dns.servers[1].connect_timeout",
-                "dns.servers[1].tls.insecure",
-                "dns.servers[1].tls.alpn",
                 "dns.servers[1].tls.utls",
             ]
+        );
+    }
+
+    #[test]
+    fn dns_settings_honk_lacks_are_named() {
+        let mut diagnostics = Vec::new();
+        Config::from_json_str_with_detailed_diagnostics(
+            r#"{"dns":{"independent_cache":true,"reverse_mapping":true,"timeout":"3s"}}"#,
+            &mut diagnostics,
+        )
+        .unwrap();
+        let mut named: Vec<_> = diagnostics
+            .iter()
+            .filter(|d| d.code == "ignored-dns-field")
+            .map(|d| d.setting.to_string())
+            .collect();
+        named.sort();
+        assert_eq!(named, ["dns.independent_cache", "dns.reverse_mapping"]);
+
+        let error = Config::from_json_str(
+            r#"{"dns":{"servers":[{"tag":"f","type":"fakeip","inet4_range":"198.18.0.0/15"}]}}"#,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains(crate::dns::FAKEIP_UNSUPPORTED),
+            "{error}"
         );
     }
 

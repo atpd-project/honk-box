@@ -28,7 +28,7 @@ pub(crate) use upstream::MANAGED_DOH_HEADERS;
 pub use upstream::{DnsUpstream, DohMethod};
 
 use routing::default_dns_request_fallback;
-pub(crate) use routing::{DNS_CONDITION_KEYS, DNS_RULE_REASONS};
+pub(crate) use routing::{DNS_CONDITION_KEYS, DNS_RULE_REASONS, FAKEIP_UNSUPPORTED};
 #[cfg(test)]
 pub(crate) use routing::{EMPTY_DNS_RULE, MIXED_DNS_RULE, UNKNOWN_DNS_RULE_KEY};
 
