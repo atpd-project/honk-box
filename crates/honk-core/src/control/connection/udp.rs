@@ -247,7 +247,12 @@ impl ControlPlaneHandle {
                             || x == OutboundIndex::MustRules as u8
                     )
             });
-        let (quic_domain, sniffed_protocol, mut follower_rx, sniffed_followers) = self
+        let UdpSniffResult {
+            domain: quic_domain,
+            protocol: sniffed_protocol,
+            mut follower_rx,
+            followers: sniffed_followers,
+        } = self
             .sniff_udp_first_datagram(
                 skip_sniff,
                 client_addr,
@@ -966,24 +971,22 @@ impl ControlPlaneHandle {
         original_dst: SocketAddr,
         data: &[u8],
         lease: Option<&mut UdpInitLease>,
-    ) -> (
-        Option<String>,
-        Option<crate::control::packet_sniffer::UdpSniffProtocol>,
-        Option<tokio::sync::mpsc::Receiver<crate::control::udp_endpoint::QueuedDatagram>>,
-        Vec<crate::control::udp_endpoint::QueuedDatagram>,
-    ) {
+    ) -> UdpSniffResult {
         if skip_sniff {
-            return (None, None, None, Vec::new());
+            return UdpSniffResult::default();
         }
         use crate::control::packet_sniffer::{
             PacketSnifferKey, QuicSniffOutcome, UdpSniffProtocol, detect_udp_protocol,
         };
         let detected = detect_udp_protocol(data);
         if !matches!(detected, None | Some(UdpSniffProtocol::Quic)) {
-            return (None, detected, None, Vec::new());
+            return UdpSniffResult {
+                protocol: detected,
+                ..Default::default()
+            };
         }
         let mut follower_rx = None;
-        let mut sniffed_followers = Vec::new();
+        let mut followers = Vec::new();
         let sniffer_key = PacketSnifferKey::new(client_addr, original_dst);
         let mut outcome = self.sniffer_pool.feed_quic_initial(sniffer_key, data);
         // A fragmented ClientHello: collect the rest of the Initial
@@ -991,23 +994,22 @@ impl ControlPlaneHandle {
         if matches!(outcome, QuicSniffOutcome::Incomplete) {
             follower_rx = lease.and_then(UdpInitLease::take_queue_receiver);
             if let Some(rx) = follower_rx.as_mut() {
-                (outcome, sniffed_followers) =
-                    self.collect_initial_fragments(sniffer_key, rx).await;
+                (outcome, followers) = self.collect_initial_fragments(sniffer_key, rx).await;
             }
         }
         match outcome {
-            QuicSniffOutcome::Domain(domain) => (
-                Some(domain),
-                Some(UdpSniffProtocol::Quic),
+            QuicSniffOutcome::Domain(domain) => UdpSniffResult {
+                domain: Some(domain),
+                protocol: Some(UdpSniffProtocol::Quic),
                 follower_rx,
-                sniffed_followers,
-            ),
-            QuicSniffOutcome::CompleteNoDomain => (
-                None,
-                Some(UdpSniffProtocol::Quic),
+                followers,
+            },
+            QuicSniffOutcome::CompleteNoDomain => UdpSniffResult {
+                domain: None,
+                protocol: Some(UdpSniffProtocol::Quic),
                 follower_rx,
-                sniffed_followers,
-            ),
+                followers,
+            },
             QuicSniffOutcome::Incomplete => {
                 debug!(
                     "QUIC ClientHello unresolved within budget; forwarding buffered packets without domain {} -> {}",
@@ -1016,23 +1018,33 @@ impl ControlPlaneHandle {
                 let cached = self
                     .sniffer_pool
                     .lookup_positive_domain(client_addr, original_dst);
-                let proto = if cached.is_some() {
+                let protocol = if cached.is_some() {
                     Some(UdpSniffProtocol::Quic)
                 } else {
                     detected
                 };
-                (cached, proto, follower_rx, sniffed_followers)
+                UdpSniffResult {
+                    domain: cached,
+                    protocol,
+                    follower_rx,
+                    followers,
+                }
             }
             QuicSniffOutcome::NotQuic => {
                 let cached = self
                     .sniffer_pool
                     .lookup_positive_domain(client_addr, original_dst);
-                let proto = if cached.is_some() {
+                let protocol = if cached.is_some() {
                     Some(UdpSniffProtocol::Quic)
                 } else {
                     detected
                 };
-                (cached, proto, follower_rx, sniffed_followers)
+                UdpSniffResult {
+                    domain: cached,
+                    protocol,
+                    follower_rx,
+                    followers,
+                }
             }
         }
     }
@@ -1073,6 +1085,15 @@ impl ControlPlaneHandle {
         }
         (outcome, collected)
     }
+}
+
+#[derive(Default)]
+pub(super) struct UdpSniffResult {
+    pub(super) domain: Option<String>,
+    pub(super) protocol: Option<crate::control::packet_sniffer::UdpSniffProtocol>,
+    pub(super) follower_rx:
+        Option<tokio::sync::mpsc::Receiver<crate::control::udp_endpoint::QueuedDatagram>>,
+    pub(super) followers: Vec<crate::control::udp_endpoint::QueuedDatagram>,
 }
 
 #[cfg(test)]
