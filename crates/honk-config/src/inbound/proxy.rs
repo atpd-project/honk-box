@@ -32,6 +32,20 @@ pub struct MixedInboundConfig {
     pub udp: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls: Option<InboundTlsConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind_interface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_mark: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reuse_addr: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_timeout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detour: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub proxy_protocol: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub proxy_protocol_accept_no_header: bool,
 }
 
 impl Default for MixedInboundConfig {
@@ -45,6 +59,13 @@ impl Default for MixedInboundConfig {
             users: Vec::new(),
             udp: default_udp(),
             tls: None,
+            bind_interface: None,
+            routing_mark: None,
+            reuse_addr: false,
+            udp_timeout: None,
+            detour: None,
+            proxy_protocol: false,
+            proxy_protocol_accept_no_header: false,
         }
     }
 }

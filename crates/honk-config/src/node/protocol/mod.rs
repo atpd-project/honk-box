@@ -27,13 +27,34 @@ pub struct DialerOptions {
     pub tcp_fast_open: bool,
     pub tcp_multi_path: bool,
     pub udp_fragment: Option<bool>,
+    /// Per-outbound DNS resolver (`sing-box` `DialerOptions.domain_resolver`).
+    pub domain_resolver: Option<crate::routing::DomainResolverConfig>,
+    pub reuse_addr: bool,
+    pub disable_tcp_keep_alive: bool,
+    pub tcp_keep_alive: Option<String>,
+    pub tcp_keep_alive_interval: Option<String>,
+    pub network_strategy: Option<String>,
+    pub network_type: Vec<String>,
+    pub fallback_network_type: Vec<String>,
+    pub fallback_delay: Option<String>,
     /// Upstream detour chain IDs resolved during snapshot assembly (entry first).
     pub resolved_detour: Option<Arc<[uuid::Uuid]>>,
 }
 
 impl DialerOptions {
     pub fn is_empty(&self) -> bool {
-        self.uses_plain_socket() && self.connect_timeout.is_none() && self.udp_fragment.is_none()
+        self.uses_plain_socket()
+            && self.connect_timeout.is_none()
+            && self.udp_fragment.is_none()
+            && self.domain_resolver.is_none()
+            && !self.reuse_addr
+            && !self.disable_tcp_keep_alive
+            && self.tcp_keep_alive.is_none()
+            && self.tcp_keep_alive_interval.is_none()
+            && self.network_strategy.is_none()
+            && self.network_type.is_empty()
+            && self.fallback_network_type.is_empty()
+            && self.fallback_delay.is_none()
     }
 
     pub fn uses_plain_socket(&self) -> bool {

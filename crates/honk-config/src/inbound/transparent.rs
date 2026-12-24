@@ -151,6 +151,23 @@ pub struct TunInboundConfig {
     pub max_tcp_flows: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fd: Option<i32>,
+    /// Optional Linux network namespace (`sing-box` `tun.netns`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netns: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub exclude_mptcp: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub loopback_address: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_mapping: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_filtering: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_nat_max: Option<u32>,
     /// Legacy sing-box `inet4_address` (normalized into `address`).
     #[serde(default, skip_serializing, deserialize_with = "deser_listable_strings")]
     pub inet4_address: Vec<String>,
@@ -354,6 +371,20 @@ pub struct RedirectInboundConfig {
     pub listen: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind_interface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_mark: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reuse_addr: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_timeout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detour: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub proxy_protocol: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub proxy_protocol_accept_no_header: bool,
 }
 
 impl RedirectInboundConfig {
@@ -384,6 +415,20 @@ pub struct TProxyInboundConfig {
         deserialize_with = "deser_listable_strings"
     )]
     pub network: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind_interface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_mark: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reuse_addr: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_timeout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detour: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub proxy_protocol: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub proxy_protocol_accept_no_header: bool,
 }
 
 impl TProxyInboundConfig {
@@ -426,6 +471,20 @@ pub struct DirectInboundConfig {
     pub override_address: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind_interface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_mark: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reuse_addr: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_timeout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detour: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub proxy_protocol: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub proxy_protocol_accept_no_header: bool,
 }
 
 impl DirectInboundConfig {

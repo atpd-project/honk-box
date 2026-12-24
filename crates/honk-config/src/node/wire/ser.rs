@@ -53,6 +53,24 @@ macro_rules! outbound_ser_struct {
             tcp_multi_path: bool,
             #[serde(skip_serializing_if = "Option::is_none")]
             udp_fragment: Option<bool>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            domain_resolver: Option<&'a crate::routing::DomainResolverConfig>,
+            #[serde(skip_serializing_if = "is_false")]
+            reuse_addr: bool,
+            #[serde(skip_serializing_if = "is_false")]
+            disable_tcp_keep_alive: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            tcp_keep_alive: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            tcp_keep_alive_interval: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            network_strategy: Option<&'a str>,
+            #[serde(skip_serializing_if = "slice_is_empty")]
+            network_type: &'a [String],
+            #[serde(skip_serializing_if = "slice_is_empty")]
+            fallback_network_type: &'a [String],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            fallback_delay: Option<&'a str>,
             #[serde(skip_serializing_if = "slice_is_empty")]
             tags: &'a [String],
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -83,6 +101,15 @@ macro_rules! ser_outbound {
             tcp_fast_open: $node.dialer.tcp_fast_open,
             tcp_multi_path: $node.dialer.tcp_multi_path,
             udp_fragment: $node.dialer.udp_fragment,
+            domain_resolver: $node.dialer.domain_resolver.as_ref(),
+            reuse_addr: $node.dialer.reuse_addr,
+            disable_tcp_keep_alive: $node.dialer.disable_tcp_keep_alive,
+            tcp_keep_alive: $node.dialer.tcp_keep_alive.as_deref(),
+            tcp_keep_alive_interval: $node.dialer.tcp_keep_alive_interval.as_deref(),
+            network_strategy: $node.dialer.network_strategy.as_deref(),
+            network_type: &$node.dialer.network_type,
+            fallback_network_type: &$node.dialer.fallback_network_type,
+            fallback_delay: $node.dialer.fallback_delay.as_deref(),
             tags: &$node.tags,
             subscription_id: $node.subscription_id,
             group_id: $node.group_id,

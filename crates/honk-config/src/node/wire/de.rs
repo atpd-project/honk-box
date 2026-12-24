@@ -731,6 +731,17 @@ impl OutboundWireDe {
             tcp_fast_open: meta.tcp_fast_open,
             tcp_multi_path: meta.tcp_multi_path,
             udp_fragment: meta.udp_fragment,
+            domain_resolver: meta.domain_resolver,
+            reuse_addr: meta.reuse_addr,
+            disable_tcp_keep_alive: meta.disable_tcp_keep_alive,
+            tcp_keep_alive: meta.tcp_keep_alive.filter(|s| !s.trim().is_empty()),
+            tcp_keep_alive_interval: meta
+                .tcp_keep_alive_interval
+                .filter(|s| !s.trim().is_empty()),
+            network_strategy: meta.network_strategy.filter(|s| !s.trim().is_empty()),
+            network_type: meta.network_type,
+            fallback_network_type: meta.fallback_network_type,
+            fallback_delay: meta.fallback_delay.filter(|s| !s.trim().is_empty()),
             resolved_detour: None,
         };
 
