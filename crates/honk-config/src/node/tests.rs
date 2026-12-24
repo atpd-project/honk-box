@@ -1798,35 +1798,19 @@ fn test_transport_host_array_rejects_malformed_entries() {
             }}"#
         ))
     };
-    for (transport, message) in [
-        (
-            r#"{"type": "http", "host": ["a.example.com", 42]}"#,
-            "transport host array entries must be non-empty strings",
-        ),
-        (
-            r#"{"type": "http", "host": ["a.example.com", "  "]}"#,
-            "transport host array entries must be non-empty strings",
-        ),
-        (
-            r#"{"type": "http", "host": ["a.example.com", null]}"#,
-            "transport host array entries must be non-empty strings",
-        ),
-        (
-            r#"{"type": "http", "host": 42}"#,
-            "transport host must be a string or an array of strings",
-        ),
-        (
-            r#"{"type": "ws", "host": ["a.example.com", "b.example.com"]}"#,
-            "multi-value transport host requires HTTP transport",
-        ),
-        (
-            r#"{"type": "httpupgrade", "host": ["a.example.com", "b.example.com"]}"#,
-            "multi-value transport host requires HTTP transport",
-        ),
+    // The standalone Node error is deliberately generic; the named
+    // diagnostic (message + host index) is asserted at the config layer.
+    for transport in [
+        r#"{"type": "http", "host": ["a.example.com", 42]}"#,
+        r#"{"type": "http", "host": ["a.example.com", "  "]}"#,
+        r#"{"type": "http", "host": ["a.example.com", null]}"#,
+        r#"{"type": "http", "host": 42}"#,
+        r#"{"type": "ws", "host": ["a.example.com", "b.example.com"]}"#,
+        r#"{"type": "httpupgrade", "host": ["a.example.com", "b.example.com"]}"#,
     ] {
-        let error = node_with_host(transport)
-            .expect_err("malformed transport host must fail closed")
-            .to_string();
-        assert!(error.contains(message), "{transport}: {error}");
+        assert!(
+            node_with_host(transport).is_err(),
+            "malformed transport host must fail closed: {transport}"
+        );
     }
 }

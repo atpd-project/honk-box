@@ -316,3 +316,26 @@ fn action_only_rules_warn_bare_but_fail_closed_with_options_or_outbound() {
         assert!(error.contains(message), "{rule}: {error}");
     }
 }
+
+#[test]
+fn malformed_transport_host_names_the_entry() {
+    let mut diagnostics = Vec::new();
+    let result = Config::from_json_str_with_detailed_diagnostics(
+        r#"{"outbounds":[{
+            "tag":"vless-host","type":"vless","server":"127.0.0.1","server_port":80,
+            "uuid":"00000000-0000-4000-8000-000000000001",
+            "transport":{"type":"http","host":["a.example.com",42]}
+        }],"route":{"final":"direct"}}"#,
+        &mut diagnostics,
+    );
+    assert!(result.is_err(), "malformed host entry must fail load");
+    let diagnostic = diagnostics
+        .iter()
+        .find(|d| d.message.contains("transport host array entries"))
+        .expect("named transport host diagnostic");
+    assert_eq!(
+        diagnostic.setting.to_string(),
+        "outbounds[0].transport.host[1]"
+    );
+    assert!(diagnostic.terminal);
+}
