@@ -55,7 +55,7 @@ honk works with two kinds of web UI:
 
 ![doona lite Nodes page](https://daeuniverse.org/doona/images/lite-nodes-light.webp)
 
-For doona, enable `experimental.native_api` and set `ui: 'embedded'` in a `native-ui` build, or `ui: 'embedded-lite'` for doona lite; the [doona quick start](https://daeuniverse.org/doona/quick-start) walks through it. A `native-api` build can serve a separately [installed doona](https://daeuniverse.org/doona/install) from its directory instead. For a Clash dashboard, set `experimental.clash_api`; honk downloads zashboard on first start. The [experimental settings](doc/en/reference/experimental.md) list every field of both.
+For doona, enable `experimental.native_api` and set `ui: 'embedded'` in a `native_ui` build, or `ui: 'embedded-lite'` for doona lite; the [doona quick start](https://daeuniverse.org/doona/quick-start) walks through it. A `native_api` build can serve a separately [installed doona](https://daeuniverse.org/doona/install) from its directory instead. For a Clash dashboard, set `experimental.clash_api`; honk downloads zashboard on first start. The [experimental settings](doc/en/reference/experimental.md) list every field of both.
 
 ## Documentation
 

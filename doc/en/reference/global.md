@@ -51,7 +51,7 @@ The legacy `.dae` DSL parser has been removed; configuration is JSON (see the [c
 | `output` | `""` | Append-only log file path. Relative paths resolve below `experimental.runtime.data_dir`. |
 | `timestamp` | `true` | Include timestamps in log lines. |
 | `syslog_addr` | `""` | TCP syslog destination (`ip:port`). Required when `syslog_dns_enabled` is `true`. |
-| `syslog_dns_enabled` | `false` | Enable client DNS audit over RFC 5424 syslog (requires the `dns-syslog` feature; see [DNS audit](../design/dns-syslog.md)). |
+| `syslog_dns_enabled` | `false` | Enable client DNS audit over RFC 5424 syslog (requires the `dns_syslog` feature; see [DNS audit](../design/dns-syslog.md)). |
 | `syslog_cee_enabled` | `false` | Prefix the syslog JSON body with `@cee: `. |
 | `syslog_hostname` | `""` | RFC 5424 sender hostname (empty reads system hostname once at startup). |
 | `syslog_app_name` | `"honk"` | RFC 5424 APP-NAME (`1–48` printable ASCII bytes without spaces). |

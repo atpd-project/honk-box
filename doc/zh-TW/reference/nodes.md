@@ -63,6 +63,12 @@ Node 模型包含下列欄位。分享連結會從協定方案、userinfo、位�
 | `hy2_disable_mtu_discovery` | bool? | `null` | Hysteria2 專用的 `quic_disable_mtu_discovery` 相容別名。兩個布林值衝突時，honk 會拒絕該節點。值為 `true` 時輸出兩個鍵。值為 `false` 時，JSON 和 YAML 只輸出值為 `null` 的舊鍵，TOML 省略兩個鍵。 |
 | `quic_disable_mtu_discovery` | bool | `false`（輸出時省略） | 停用 Hysteria2 和 TUIC 的 QUIC 路徑 MTU 探索。 |
 | `quic_mtu` | u16? | `null` | 來自 `mtu` 的 QUIC UDP 酬載大小。見 [`quic_mtu`](#quic_mtu)。 |
+| `tls_key_exchange_groups` | string[] | `[]` | 依序排列的 TLS / QUIC 金鑰交換群組名稱（`X25519MLKEM768`、`SecP256r1MLKEM768`、`X25519`、`SecP256r1`/`P-256`、`SecP384r1`/`P-384`）；僅含混合群組的清單不能與 VLESS Vision 併用。 |
+| `snell_quic_proxy` | bool | `false`（輸出時省略） | 啟用 Snell v5/v6 的 QUIC proxy 傳輸（僅限 `version` 5 或 6）。 |
+| `wg_private_key` / `wg_public_key` / `wg_preshared_key` | string? | `null` | 獨立 `wireguard` 出站的 Base64 編碼 32 位元組本機私鑰、對端公鑰與可選預先共用金鑰。 |
+| `wg_local_address` / `wg_mtu` / `wg_reserved` / `wg_persistent_keepalive` | string[] / u16? / `[u8; 3]?` / u16? | `[]` / `null` | WireGuard 通道介面 IP/CIDR 清單、介面 MTU（`>= 576`）、可選的 3 位元組 client-ID 標頭欄位與 keepalive 秒數。 |
+| `masque_local_address` / `masque_path` / `masque_headers` | string[] / string? / object | `[]` / `null` / `{}` | 可選的 `masque` 通道本機 IP/CIDR 請求清單、CONNECT-IP URI 範本路徑（預設 `/.well-known/masque/ip/*/*/`）與自訂 HTTP 請求標頭。 |
+| `masque_version` / `masque_disable_version_fallback` / `masque_mtu` / `masque_congestion` | u8? / bool / u16? / string? | `null`（`3`）/ `false` / `null`（`1280`）/ `null` | MASQUE 首選 HTTP 版本（`1`、`2`、`3`）、是否停用 H3 -> H2 -> H1 回退、通道 MTU（`1280..=9000`）與 H3 QUIC 壅塞控制（`cubic`、`bbr`、`new_reno`）。 |
 | `tls_pin_sha256` | string? | `null` | 來自 `pinSHA256` 或 `pin_sha256` 的葉憑證 SHA-256 pin。見 [`tls_pin_sha256`](#tls_pin_sha256)。 |
 | `tuic_uuid` / `tuic_password` | string? | `null` | TUIC 憑據；扁平欄位須與 `username` / `password` 一致。 |
 | `tuic_congestion` / `tuic_alpn` | string? | `null` | TUIC `congestion_control` 與逗號分隔的 `alpn`；見 [TUIC](#tuic)。 |
@@ -74,6 +80,12 @@ Node 模型包含下列欄位。分享連結會從協定方案、userinfo、位�
 | `anytls_idle_session_timeout` | u64? | `null` | 來自 `idle_session_timeout` 的空閒驅逐；有效預設值 30 秒。 |
 | `anytls_padding_scheme` / `anytls_disable_reuse` | string? / bool | 省略 | 可選的 AnyTLS 自訂初始 padding 方案（`stop=...`）與單連線不複用模式（`disable_reuse`）。 |
 | `hops` | string[] | 省略 | 鏈式節點從入口到出口的各跳節點名稱。其他協定帶有非空清單時，honk 會移除該清單並發出警告。 |
+| `snell_psk` | string? | `null` | Snell 預先共用金鑰；`password` 的扁平別名。 |
+| `snell_version` | u8? | `null` | Snell 協定版本 3–6；有效預設值 4（v5 使用 v4 TCP 線路格式）。支援透過 TCP 轉送 UDP；`network` 如 AnyTLS 一樣控制 UDP 能力。 |
+| `snell_mode` | string? | `null` | Snell v6 記錄分框 `default`、`unshaped` 或 `unsafe-raw`；僅在版本 6 時有效，有效預設值 `default`。 |
+| `snell_reuse` | bool? | `null` | 針對 TCP 的 CommandConnectV2 連線重複使用，僅限 v4+；每個節點保留閒置連線（最多 10 個，閒置 15 秒，v6 為 60 秒）；UDP 一律使用新建連線。 |
+| `snell_obfs` | string? | `null` | simple-obfs 模式 `http` 或 `tls`，包裝每條 TCP 連線；僅限 v3–v5。Surge 官方 `snell-server` 不接受 honk 及其他開源用戶端（mihomo、opensnell）的 `tls` 模式，請改用 `http`。 |
+| `snell_obfs_host` | string? | `null` | obfs 的 HTTP `Host` 標頭或 TLS SNI；須同時設定 `snell_obfs`，預設使用伺服器位址。 |
 | `snell_cipher` / `snell_userkey` / `snell_obfs_uri` | string? | 省略 | Snell v3 加密方式（`aes-128-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305`）、可選每使用者 key（1–255 位元組）與 `obfs = http` 請求路徑（`/` 開頭）。 |
 | `mark` | u32? | `null` | 結構化模型中的出站 `SO_MARK`；不是分享連結查詢參數。 |
 | `tags` | string[] | `[]` | 分類後設資料；不是分享連結查詢參數。 |
@@ -207,6 +219,7 @@ honk 會在移除不相容欄位前比對以下扁平欄位別名。
 | Hysteria2 | `hy2_auth` / `password`，`hy2_disable_mtu_discovery` / `quic_disable_mtu_discovery` |
 | TUIC | `tuic_uuid` / `username`；`tuic_password` / `password` |
 | AnyTLS | `password` / `anytls_password` |
+| Snell | `password` / `snell_psk` |
 
 缺失或 null 表示未提供。已提供的字串須逐位元組一致，空字串和首尾空格也參與比較。空憑據仍須滿足對應協定的要求。扁平憑據欄位仍須使用字串；數字轉換僅適用於訂閱匯入。
 
@@ -252,6 +265,12 @@ VMess JSON 使用 `net: "ws"` 時，缺失或為空的 `host` 會讓 WebSocket �
 分享連結的名稱依序取非空的解碼後片段、非空的 `remark` 查詢值、`{scheme}-{host}`。VMess JSON 的 `ps` 備註缺失或為空時，節點先以 `vmess-{host}` 通過驗證。
 
 解析器依以下規則處理無效條目：
+
+| 輸入 | 結果 |
+| --- | --- |
+| scheme 可辨識但格式錯誤的連結 | 捨棄該條目並產生 warning。已知的無效欄位會給出具體且安全的原因和 schema 路徑；未知的解析失敗使用 `invalid-node-entry`。 |
+| 未知 scheme，或已移除的 VLESS `vless_mode` | 靜態條目拒絕整份設定；訂閱條目捨棄該條目。 |
+| 單獨的 `mux:` 或 `mux=` 行 | 拒絕設定。VLESS 的封包與 carrier 選擇請使用連結中準確的 `packetEncoding=`、`mux=` 和 `udp=` 查詢參數。 |
 
 診斷會保留原始節點條目的序號和來源位置，但不含原始連結、值或節點名稱。回傳資料的介面只把診斷交給呼叫方，不寫日誌；一般介面只報告一次。
 
@@ -314,6 +333,7 @@ Auto、native、XUDP、Mux.Cool 與關閉 UDP 的節點 ID 不變。直接選擇
 | --- | --- | --- | --- | --- |
 | `ss` | `shadowsocks`，僅限 Clash 與 sing-box `type` | 是 | 是 | AEAD 與 Shadowsocks 2022 |
 | `trojan` | — | 是 | 是* | TLS；TCP/WS/gRPC/XHTTP 傳輸 |
+| `snell` | Clash 訂閱中的 `snell` | 是 | 是* | Snell v3–v6；可選 simple-obfs，v4+ 支援 TCP 連線重複使用 |
 | `vmess` | — | 是 | 可設定* | AEAD，可明確啟用 UoT v2；TCP/WS/gRPC/XHTTP 與 REALITY；handler 需要 `rprx` |
 | `vless` | — | 是 | 可設定* | 原生 UDP、UoT v2、H2MUX、XUDP、Mux.Cool、Encryption、REALITY 與 Vision；handler 需要 `rprx` |
 | `socks5` | — | 是 | 是 | CONNECT 與 UDP ASSOCIATE |
@@ -324,6 +344,7 @@ Auto、native、XUDP、Mux.Cool 與關閉 UDP 的節點 ID 不變。直接選擇
 | `naive` | `naive+https` | 是 | 可設定 | 複用 H2 CONNECT、Chrome TLS、Variant 1 填充與可選 UoT v2 |
 | `shadowtls` | `shadow-tls` | 是 | 否 | ShadowTLS v3 TLSv1.3 載體封裝與鏈式前序跳 |
 | `wireguard` | `wg` | 是 | 是* | 使用者態 Noise + netstack WireGuard 節點（需 `tailscale` feature） |
+| `masque` | `masque://` | 是 | 是* | 標準 RFC 9484 `CONNECT-IP` 用戶端（H3 QUIC Datagram/Capsule 回退 -> H2 -> H1，使用者態 netstack，需 `tailscale` feature）；支援匯入 sing-box `masque-client` endpoint |
 | `direct` | — | 是 | 是 | 保留的內建直連出站；沒有分享連結協定方案 |
 | `block` | — | 否 | 否 | 保留的內建拒絕出站；沒有分享連結協定方案 |
 | `chain` | — | 是 | 需要符合條件的前序跳點與出口 | 依序經過兩至四個節點撥號。見[鏈式節點](#鏈式節點)。 |
@@ -882,15 +903,6 @@ QUIC 與 AnyTLS 節點即使 `tls` 為 `false`，也與一般非 REALITY TCP TLS
 honk 像連線到其他節點一樣連線到入口的伺服器。之後每一跳都在前面各跳建立的串流裡完成自己的握手，最後由出口連線到目的地。鏈式節點是一般節點：群組可以把它列為成員或 `final`，路由規則透過這樣的群組到達它，API 列出它時協定為 `chain`（Clash 類型為 `Chain`）。
 
 鏈式節點按上例以 JSON 宣告；舊 `.dae` 條目語法已移除（見[方言參考](./dialect.md) stub）。
-
-| 輸入 | 處理結果 |
-| --- | --- |
-| 引號外的 `->` | 鏈式節點。`->` 兩側的空格可以省略。 |
-| 跳名含 `->`、`://` 或空白之後的 `#` | 給該跳加引號：`front -> 'a->b'`。不加引號時，`->` 會拆開該跳，`://` 讓整個值成為分享連結，` #` 開始註解。跳名中的 `:` 和空格不需要引號。 |
-| 值中有引號外的 `://` | 依[分享連結規則](#分享連結-scheme)處理，例如 `land: trojan://…#hk->jp` 會解析為 Trojan 節點。 |
-| 整個值加引號，`via: 'front -> land'` | 依分享連結解析。這個值不符合連結格式，條目會被略過並產生 `invalid-node-entry`。 |
-| 引號外沒有 `->`，`via: front` | 同樣依分享連結解析，此條目會被略過並產生 `invalid-node-entry`。 |
-| 沒有標籤、多於四跳、某跳為空、以鏈式節點自己的名字為跳 | 拒絕設定。與格式錯誤的分享連結不同，無效的鏈式節點條目不會被略過。 |
 
 靜態節點與訂閱節點組裝完成後，各跳依名稱解析。設定、reload 或訂閱重新整理未通過以下任一檢查時會被拒絕，正在執行的設定保持不變：
 

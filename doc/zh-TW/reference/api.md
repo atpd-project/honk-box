@@ -4,13 +4,14 @@
 
 ## 原生 API
 
-原生 API 不是預設功能，建置時要明確啟用 `native-api` feature：加上 `--features native-api`，或改用 `native-ui`。不需要 Clash API 時，用 `--no-default-features --features native-api` 單獨建置。發行產物依包含的介面區分：
+原生 API 不是預設功能，建置時要明確啟用 `native_api` feature：加上 `--features native_api`，或改用 `native_ui`。不需要 Clash API 時，用 `--no-default-features --features native_api` 單獨建置。各發行產物包含的介面不同：
 
 | 發行產物 | 原生 API | 內嵌 UI | Clash API |
 | --- | --- | --- | --- |
-| Full | 有 | 有（`native-ui`） | 有 |
-| `-native-api` | 有 | 無 | 無 |
-| `-clash-api` | 無 | 無 | 有 |
+| `honk-box-linux-*`（閘道器）、`honk-box-android-arm64` | 有 | 無 | 有 |
+| `honk-box-server-linux-*`、`honk-box-windows-x86_64` | 無 | 無 | 無 |
+
+發行產物都不內嵌 UI。請用 `native_ui` 自行建置，或把 `ui` 指向已安裝的 doona 目錄。
 
 listener 預設關閉，需要在設定裡明確啟用 [`experimental.native_api`](./experimental.md#native_api)。設定格式是 JSON。取得寫入授權後，原生 API 可以讀取並替換 `-c` 指定的已接受原始檔；也可以加上 `--store db`，把修訂記錄存進 SQLite 設定資料庫，見[設定資料庫](#設定資料庫--store-db)。
 
@@ -225,7 +226,7 @@ HTTP 傳輸邊界：Hyper 可能在應用處理之前就以 400/414/431 或斷�
 
 設定 `ui` 後，`/` 與 `/ui` 都重新導向到 `/ui/`。外部 UI 目錄託管會保留無副檔名的 SPA fallback。靜態資產、fonts/icons、manifest 或 service worker 缺少時回傳 404，不回傳 HTML。
 
-建置時加上 `--features native-ui`，完整發行產物已經包含這個 feature。再設定 `ui: embedded`，就能直接提供固定的 doona 正式發行版，不解壓到磁碟，也不連網。`ui: embedded-lite` 選用更輕的 doona lite 預覽版，同樣需要 `native-ui`。兩個版本都連線與頁面同源的原生 API。
+建置時加上 `--features native_ui`，完整發行產物已經包含這個 feature。再設定 `ui: embedded`，就能直接提供固定的 doona 正式發行版，不解壓到磁碟，也不連網。`ui: embedded-lite` 選用更輕的 doona lite 預覽版，同樣需要 `native_ui`。兩個版本都連線與頁面同源的原生 API。
 
 內嵌 UI 的 hash router 使用 `/ui/#/...`。其他合法的內嵌導覽路徑都重新導向回 `/ui/`，這樣相對資產與 service worker 的路徑才會正確。內嵌 UI 以預先壓縮的形式儲存，瀏覽器接受時以 brotli 或 gzip 傳輸。
 
@@ -1335,7 +1336,7 @@ geodata owner 存在時，`GET /geodata` 還會報告下面這些欄位：
 
 ### 內嵌 doona 來源
 
-預設關閉的 `native-ui` 隱含啟用 `native-api`。建置時內嵌以下兩個版本：
+預設關閉的 `native_ui` 隱含啟用 `native_api`。建置時內嵌以下兩個版本：
 
 | 版本 | 資產絕對目錄 |
 | --- | --- |
@@ -1360,11 +1361,11 @@ geodata owner 存在時，`GET /geodata` 還會報告下面這些欄位：
 
 未設定該變數時，`just lint` 與 `just test-ci` 自動執行指令碼。
 
-完整發行產物包含內嵌 UI，精簡的 `-clash-api` 與 `-native-api` 產物不包含。二進位檔中內嵌兩個版本各自的宣告；每個完整發行壓縮檔也會在 `doona/` 與 `doona-lite/` 目錄中附帶這些檔案。lite 版使用系統字型。
+發行產物不含內嵌 UI。`native_ui` 建置的二進位檔中內嵌兩個版本各自的宣告。lite 版使用系統字型。
 
-兩個版本共用的 GPL-3.0-only 原始碼，是 doona 標籤 [`v0.1.0-rc.7`](https://github.com/Zakkaus/doona/tree/v0.1.0-rc.7)。發行流程會把 `doona-source-0.1.0-rc.7.tar.gz` 附加到正式標籤發行與滾動 Debug 發行上。這個包由 `ci/fetch-doona.sh --source` 產生：先確認標籤仍指向固定的提交，再執行 `git archive --format=tar --prefix=doona/ v0.1.0-rc.7 | gzip -n`，使用 GNU gzip。
+兩個版本共用的 GPL-3.0-only 原始碼，是 doona 標籤 [`v0.1.0-rc.7`](https://github.com/Zakkaus/doona/tree/v0.1.0-rc.7)。對應原始碼包 `doona-source-0.1.0-rc.7.tar.gz` 由 `ci/fetch-doona.sh --source` 產生：先確認標籤仍指向固定的提交，再執行 `git archive --format=tar --prefix=doona/ v0.1.0-rc.7 | gzip -n`，使用 GNU gzip。
 
-再散布 `native-ui` 二進位檔時，要保留宣告，並依 GPL-3.0 第 6 條允許的方式提供對應的原始碼。
+再散布 `native_ui` 二進位檔時，要保留宣告，並依 GPL-3.0 第 6 條允許的方式提供對應的原始碼。
 
 重現時，把原始碼包解壓到獨立目錄，使用符合 `^22.13.0 || ^24.0.0 || >=26.0.0` 的 Node 與 `pnpm@11.15.1`。在解壓後的原始碼目錄中依序執行：
 
@@ -1412,7 +1413,7 @@ Global 繫結的是穩定身分：目標消失後，新流量依 fail-closed 處
 
 正常的 no-op 接受也會觸發重設，provider 與網路更新則不觸發。
 
-`GET /datapath` 與執行時中的資料面摘要都使用後端的程式、掛接、路由與 admission 觀測，不依設定的介面去猜。Mock 回報 `disabled` 與 `none`。真實觀測是 `partial`，沒有驗證過的事實保留未知值或 `null`，路由 generation 的身分獨立於執行時 generation。已知對映容量不代表知道佔用量。hook 只是掛上了，不代表 admission 已經開啟，也不宣告 `full_transparency`。
+`GET /datapath` 與執行時中的資料面摘要都使用後端的程式、掛接、路由與 admission 觀測，不依設定的介面去猜。Mock 回報 `disabled` 與 `none`。真實觀測是 `partial`，沒有驗證過的事實保留未知值或 `null`，路由 generation 的身分獨立於執行時 generation。設定了 VPN 伺服器端繞行時，`vpn_server_bypass` 回報 `{"enabled": bool, "ready": bool, "interface": string|null}`（就緒時為候選介面名稱，未就緒時為 null；未設定時省略）。已知對映容量不代表知道佔用量。hook 只是掛上了，不代表 admission 已經開啟，也不宣告 `full_transparency`。
 
 `GET /datapath` 回傳 `{observed_at,kind,state,visibility,ebpf,errors}`。`kind` 不是 `ebpf` 時 `ebpf` 為 `null`。`detail=full` 增加 `ebpf.attachments` 與 `ebpf.maps`，預設的 `summary` 省略二者。
 
@@ -1439,7 +1440,7 @@ Global 繫結的是穩定身分：目標消失後，新流量依 fail-closed 處
 
 ## 啟用與認證
 
-只有 `experimental.clash_api.external_controller` 非空，且二進位檔包含預設啟用的 `clash-api` feature 時，API 服務才會啟動。控制器位址必須是 `127.0.0.1:9090` 或 `[::1]:9090` 這樣的數字 socket 位址，不能寫 DNS 主機名稱。寫成 `:port` 會繫結到 `0.0.0.0:port`。
+只有 `experimental.clash_api.external_controller` 非空，且二進位檔包含 `clash_api` feature 時，API 服務才會啟動。控制器位址必須是 `127.0.0.1:9090` 或 `[::1]:9090` 這樣的數字 socket 位址，不能寫 DNS 主機名稱。寫成 `:port` 會繫結到 `0.0.0.0:port`。
 
 無效位址只會寫入日誌，不會停止引擎。
 

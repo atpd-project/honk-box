@@ -87,7 +87,7 @@ honk-box --mock-ebpf
 honk-box --store db --data-dir /var/lib/honk
 ```
 
-`db` 從 `<data-dir>/state/honk.db` 裡的修訂版本載入設定，資料庫為空時匯入 `-c`。建置時需要包含 `native-api`。見[設定資料庫](./api.md#設定資料庫--store-db)。
+`db` 從 `<data-dir>/state/honk.db` 裡的修訂版本載入設定，資料庫為空時匯入 `-c`。建置時需要包含 `native_api`。見[設定資料庫](./api.md#設定資料庫--store-db)。
 
 ### --data-dir
 
@@ -135,7 +135,7 @@ honk-box --store db --data-dir /var/lib/honk
 | `admin reset` | 從狀態資料庫刪除密碼模式管理員。見 [`admin reset`](#admin-reset)。 |
 | `delay` | 測量到節點的直連 TCP 耗時。見 [`delay`](#delay)。 |
 
-用 `--store db` 時，`proxy` 和 `delay` 讀目前修訂版本，建置時需要包含 `native-api`；`mode` 會拒絕執行。
+用 `--store db` 時，`proxy` 和 `delay` 讀目前修訂版本，建置時需要包含 `native_api`；`mode` 會拒絕執行。
 
 #### android-check
 
@@ -208,7 +208,7 @@ honk-box proxy <group> <node>
 honk-box config export --out PATH [--without-secrets]
 ```
 
-建置時需要包含 `native-api`。把設定資料庫目前的修訂版本寫成一份 JSON 檔案；沒給 `--without-secrets` 時，把 listener secret 補回去。
+建置時需要包含 `native_api`。把設定資料庫目前的修訂版本寫成一份 JSON 檔案；沒給 `--without-secrets` 時，把 listener secret 補回去。
 
 不論常駐程式是否正在執行，都會透過一個以讀寫方式開啟的 query-only 連線讀取資料庫。關閉這個連線不會執行檢查點，也不會刪除 `honk.db-wal`；除了 SQLite 可能建立的 `-shm` 索引，唯一可能的寫入是回滾崩潰遺留的日誌。
 
@@ -260,7 +260,7 @@ honk-box delay <node> [-u|--url HOST:PORT]
 HONK_UI_DOWNLOAD_URL=https://example.org/dashboard.zip honk-box
 ```
 
-啟用 `clash-api` 時優先順序最高的 dashboard ZIP URL。設定的外部 UI 目錄需要下載時，它會覆寫 `assets.ui.url`。
+啟用 `clash_api` 時優先順序最高的 dashboard ZIP URL。設定的外部 UI 目錄需要下載時，它會覆寫 `assets.ui.url`。
 
 ### HONK_POOL_DISABLE
 

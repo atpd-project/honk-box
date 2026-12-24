@@ -71,7 +71,7 @@ CONFIG_NETFILTER_NETLINK_QUEUE=y|m
 2. 未设置覆盖路径时，读取 `/sys/kernel/btf/vmlinux`。
 3. 前一默认路径不可读时，读取 `/usr/lib/debug/boot/vmlinux`。OpenWrt 的 `vmlinux-btf` 包将文件安装在此处。
 
-只有可选的 `native-api` UDP 接收追踪回退会挂接 fentry/fexit 程序，用于 UDP 接收优先级辅助元数据不可用的情况。它需要内核自带 BTF 和 ftrace，`HONK_VMLINUX_BTF` 替代不了内核自带 BTF；缺了就降级运行：
+只有可选的 `native_api` UDP 接收追踪回退会挂接 fentry/fexit 程序，用于 UDP 接收优先级辅助元数据不可用的情况。它需要内核自带 BTF 和 ftrace，`HONK_VMLINUX_BTF` 替代不了内核自带 BTF；缺了就降级运行：
 
 ```text
 CONFIG_DEBUG_INFO_BTF=y
@@ -215,7 +215,7 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 
 readelf -S crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
   | grep -q '\.BTF'
-cargo build --release -p honk-box --features core,ebpf,native-api,clash-api,rprx,jemalloc,server
+cargo build --release -p honk-box --features core,ebpf,native_api,clash_api,rprx,jemalloc,server
 sudo install -m 0755 target/release/honk-box /usr/local/bin/honk-box
 ```
 
@@ -264,10 +264,10 @@ honk 不提供 OpenRC 服务脚本。OpenRC 主机用这条前台命令完成首
 
 日志出现 `honk-core is running` 后，先用真实 LAN 客户端确认能上网，再添加节点、订阅、代理组、路由和 DNS。按下面几步换成最小代理配置：
 
-1. 保留仅直连配置的 `global` 小节。
-2. 添加示例中的 `node` 和 `group` 小节。
-3. 将整个 `routing { fallback: direct }` 小节替换为 `routing { fallback: proxy }`。不要追加第二个 `routing` 小节。
-4. 将示例地址和凭据替换为真实节点的信息。
+1. 保留仅直连配置的 `inbounds`。
+2. 用下面示例中的 `outbounds` 替换原来的 `outbounds`。
+3. 把 `route.final` 从 `direct` 改为 `proxy`。
+4. 把示例地址替换为真实节点的地址。
 
 ```json
 {
@@ -289,7 +289,7 @@ honk 不提供 OpenRC 服务脚本。OpenRC 主机用这条前台命令完成首
 }
 ```
 
-代理服务器使用域名时，应在 `global` 中配置独立 bootstrap resolver，避免 DNS 自拦截：
+代理服务器使用域名时，应在 ebpf inbound 中配置独立的 `bootstrap_resolver`，避免 DNS 自拦截：
 
 ```json
 {
@@ -299,7 +299,7 @@ honk 不提供 OpenRC 服务脚本。OpenRC 主机用这条前台命令完成首
 }
 ```
 
-完整配置方法见[中文配置指南](configuration.md)。仓库中的 `config.json`、`config.min.json` 和 `example.json` 包含示例接口或节点，部署前必须按实际网络修改。
+完整配置方法见[中文配置指南](configuration.md)。仓库中的 `config.json` 和 `config.min.json` 包含示例接口或节点，部署前必须按实际网络修改。
 
 ### 独立 LAN 接口的旁路由
 
@@ -373,7 +373,7 @@ OpenWrt 上改为在 LAN 区域开启 IP 动态伪装。以上 iptables 规则�
 
 把下面任意一种配置加入配置文件，然后重启 honk。这些示例只监听本机地址；其他字段和反向代理要求见 [experimental 参考](reference/experimental.md)。
 
-doona 通过原生 API 提供。下例使用内嵌界面的 `full` 发布版本；构建时启用 `native-api` 的版本也可以用单独安装的 doona 目录，把 `ui` 设为该目录的路径即可。
+doona 通过原生 API 提供。下例需要用 `native_ui` 构建的版本，界面已内嵌；构建时启用 `native_api` 的版本也可以用单独安装的 doona 目录，把 `ui` 设为该目录的路径即可。
 
 ```json
 {
@@ -412,7 +412,7 @@ doona lite 是更轻量的预览版，构建要求、访问地址和登录步骤
 }
 ```
 
-Clash 面板要通过 Clash API 访问。使用启用了 `clash-api` 的构建，例如 `full` 或 `clash-api` 发布版本，并把 secret 换成一个足够长的随机字符串：
+Clash 面板要通过 Clash API 访问。使用启用了 `clash_api` 的构建，例如 Linux 发布版本，并把 secret 换成一个足够长的随机字符串：
 
 ```json
 {
@@ -428,7 +428,7 @@ Clash 面板要通过 Clash API 访问。使用启用了 `clash-api` 的构建�
 
 `external_controller` 启用 Clash listener，`external_ui` 指定面板目录。首次启动时如果目录不存在或为空，honk 会下载 zashboard。打开 `http://127.0.0.1:9090/ui/`，在面板里填入配置的 `secret` 连接 API。API 用它认证，静态界面文件不需要认证就能访问。
 
-同时包含两种 API feature 的构建可以一起运行，例如 `full`。把 `native_api` 和 `clash_api` 并排写在同一个 `experimental` 小节里，各自使用不同的监听端口。
+构建同时包含两种 API feature 时，两者可以一起运行，例如 Linux 网关发布版本。把 `native_api` 和 `clash_api` 并排写在同一个 `experimental` 小节里，各自使用不同的监听端口。
 
 ### 域名和 IP 列表的规则集
 
@@ -539,14 +539,15 @@ sysupgrade -l
 
 ## 使用 Docker 运行
 
-[GitHub Container Registry](https://github.com/atpd-project/honk-box/pkgs/container/honk) 上的镜像 `ghcr.io/atpd-project/honk-box` 包含 musl `full` 发布版二进制，以及仓库固定版本的 GeoIP 和 Geosite 文件，构建时对每个下载文件做 SHA-256 校验。镜像标签是去掉 `v` 的版本号，例如 `ghcr.io/atpd-project/honk-box:0.1.0-beta.4`；`latest` 只指向正式版，不含预发布版。镜像有 linux/amd64 和 linux/arm64 两种架构，拉取不需要登录。
+仓库的 `Dockerfile` 把已发布的 Linux musl 归档（[Releases](https://github.com/atpd-project/honk-box/releases) 中的 `honk-box-linux-<arch>-musl.tar.gz`）和仓库固定版本的 GeoIP、Geosite 文件一起打包成镜像，每个下载文件都做 SHA-256 校验。Compose 文件把本地构建的镜像标记为 `ghcr.io/atpd-project/honk-box:<去掉 v 的版本号>`。
 
 honk 要加载并挂接 eBPF 程序、创建 `dae0` 和 `daens` 命名空间、修改 sysctl，还要在宿主机的 bpffs 上固定 map，所以容器以特权模式运行，并共享宿主机的网络和 PID 命名空间。它对宿主机的改动和直接安装一样，没有任何隔离。宿主机必须满足[内核要求](#linux-内核要求)，包括 Linux 6.12+ 和已挂载的 bpffs。
 
 按[最小配置](#最小配置)准备 `/etc/honk/config.json` 和 `/var/lib/honk`，然后在 `.env` 中写入发布版本号，再启动仓库中的 `docker-compose.yml`：
 
 ```shell
-curl -fLO https://raw.githubusercontent.com/atpd-project/honk-box/main/docker-compose.yml
+git clone https://github.com/atpd-project/honk-box
+cd honk-box
 echo 'HONK_VERSION=<version>' > .env   # 例如 0.1.0-beta.4
 sudo touch /run/honk-core.lock
 sudo docker compose up -d
@@ -583,11 +584,9 @@ services:
 升级时修改 `.env` 中的 `HONK_VERSION`，然后重新创建容器：
 
 ```shell
-sudo docker compose pull
-sudo docker compose up -d
+git pull
+sudo docker compose up -d --build
 ```
-
-在仓库检出目录里执行 `sudo docker compose build`，可以直接用已发布的版本构建同一个镜像，不必拉取。
 
 ## 读取服务日志
 

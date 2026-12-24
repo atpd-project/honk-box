@@ -80,6 +80,12 @@ Flat structured input requires `name`, `protocol`, `address` and `port`, even wh
 | `anytls_idle_session_timeout` | u64? | `null` | Idle eviction from `idle_session_timeout`; effective default 30 s. |
 | `anytls_padding_scheme` / `anytls_disable_reuse` | string? / bool | omitted | Optional custom AnyTLS initial padding scheme (`stop=...`) and single-use session mode (`disable_reuse`). |
 | `hops` | string[] | omitted | Chain hop node names from entry to exit. Other protocols discard the field and warn if the list is nonempty. |
+| `snell_psk` | string? | `null` | Snell pre-shared key; flat alias of `password`. |
+| `snell_version` | u8? | `null` | Snell protocol version 3–6; effective default 4 (v5 uses the v4 TCP wire format). UDP is relayed over TCP; `network` controls the UDP capability as it does for AnyTLS. |
+| `snell_mode` | string? | `null` | Snell v6 record framing `default`, `unshaped` or `unsafe-raw`; valid only with version 6, effective default `default`. |
+| `snell_reuse` | bool? | `null` | CommandConnectV2 connection reuse for TCP, v4+ only. Each node keeps up to 10 idle connections for 15 s (60 s on v6); UDP always opens a new connection. |
+| `snell_obfs` | string? | `null` | simple-obfs mode `http` or `tls` around every TCP connection; v3–v5 only. Surge's official `snell-server` does not accept the `tls` mode of honk and other open-source clients (mihomo, opensnell); use `http`. |
+| `snell_obfs_host` | string? | `null` | HTTP `Host` header or TLS SNI for obfs; requires `snell_obfs` and defaults to the server address. |
 | `snell_cipher` / `snell_userkey` / `snell_obfs_uri` | string? | omitted | Snell v3 cipher (`aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`), optional per-user client key (1–255 bytes), and HTTP simple-obfs request path (`/`-prefixed). |
 | `mark` | u32? | `null` | Structured-model outbound `SO_MARK`; not a share-link query. |
 | `tags` | string[] | `[]` | Classification metadata; not a share-link query. |
@@ -213,6 +219,7 @@ honk compares these flat aliases before stripping incompatible fields.
 | Hysteria2 | `hy2_auth` / `password`, `hy2_disable_mtu_discovery` / `quic_disable_mtu_discovery` |
 | TUIC | `tuic_uuid` / `username`; `tuic_password` / `password` |
 | AnyTLS | `password` / `anytls_password` |
+| Snell | `password` / `snell_psk` |
 
 Missing or null claims are absent. Supplied strings must agree byte for byte, including empty strings and surrounding spaces. An empty credential remains subject to its protocol's requirements. Flat credential fields remain strings; numeric coercion applies only to subscription feeds.
 

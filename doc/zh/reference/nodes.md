@@ -63,6 +63,10 @@ Node 模型包含下列字段。分享链接会从协议方案、userinfo、地�
 | `hy2_disable_mtu_discovery` | bool? | `null` | Hysteria2 专用的 `quic_disable_mtu_discovery` 兼容别名。两个布尔值冲突时，honk 拒绝该节点。值为 `true` 时输出两个键。值为 `false` 时，JSON 和 YAML 只输出值为 `null` 的旧键，TOML 省略两个键。 |
 | `quic_disable_mtu_discovery` | bool | `false`（输出时省略） | 关闭 Hysteria2 和 TUIC 的 QUIC 路径 MTU 发现。 |
 | `quic_mtu` | u16? | `null` | 来自 `mtu` 的 QUIC UDP 载荷大小。见 [`quic_mtu`](#quic_mtu)。 |
+| `tls_key_exchange_groups` | string[] | `[]` | 按顺序排列的 TLS / QUIC 密钥交换组名（`X25519MLKEM768`、`SecP256r1MLKEM768`、`X25519`、`SecP256r1`/`P-256`、`SecP384r1`/`P-384`）；仅含混合组的列表不能与 VLESS Vision 同用。 |
+| `snell_quic_proxy` | bool | `false`（输出时省略） | 启用 Snell v5/v6 的 QUIC proxy 传输（仅限 `version` 5 或 6）。 |
+| `wg_private_key` / `wg_public_key` / `wg_preshared_key` | string? | `null` | 独立 `wireguard` 出站的 Base64 编码 32 字节本地私钥、对端公钥与可选预共享密钥。 |
+| `wg_local_address` / `wg_mtu` / `wg_reserved` / `wg_persistent_keepalive` | string[] / u16? / `[u8; 3]?` / u16? | `[]` / `null` | WireGuard 隧道接口 IP/CIDR 列表、接口 MTU（`>= 576`）、可选的 3 字节 client-ID 头字段与 keepalive 秒数。 |
 | `tls_pin_sha256` | string? | `null` | 来自 `pinSHA256` 或 `pin_sha256` 的叶证书 SHA-256 pin。见 [`tls_pin_sha256`](#tls_pin_sha256)。 |
 | `tuic_uuid` / `tuic_password` | string? | `null` | TUIC 凭据；扁平字段须与 `username` / `password` 一致。 |
 | `tuic_congestion` / `tuic_alpn` | string? | `null` | TUIC `congestion_control` 与逗号分隔的 `alpn`；见 [TUIC](#tuic)。 |
@@ -264,6 +268,12 @@ VMess JSON 使用 `net: "ws"` 时，缺失或为空的 `host` 会让 WebSocket �
 分享链接的名称依次取非空的解码后片段、非空的 `remark` 查询值、`{scheme}-{host}`。VMess JSON 的 `ps` 备注缺失或为空时，节点先以 `vmess-{host}` 通过校验。
 
 解析器按以下规则处理无效条目：
+
+| 输入 | 结果 |
+| --- | --- |
+| scheme 可识别但格式错误的链接 | 丢弃该条目并产生 warning。已知的无效字段会给出具体且安全的原因和 schema 路径；未知的解析失败使用 `invalid-node-entry`。 |
+| 未知 scheme，或已移除的 VLESS `vless_mode` | 静态条目拒绝整份配置；订阅条目丢弃该条目。 |
+| 单独的 `mux:` 或 `mux=` 行 | 拒绝配置。VLESS 的数据包与 carrier 选择请使用链接中准确的 `packetEncoding=`、`mux=` 和 `udp=` 查询参数。 |
 
 诊断会保留原始节点条目的序号和来源位置，但不含原始链接、值或节点名称。返回数据的接口只把诊断交给调用方，不写日志；普通接口只报告一次。
 
@@ -896,15 +906,6 @@ QUIC 与 AnyTLS 节点即使 `tls` 为 `false`，也与普通非 REALITY TCP TLS
 honk 像连接其他节点一样连接入口的服务器。之后每一跳都在前面各跳建立的流里完成自己的握手，最后由出口连接目的地。链式节点是普通节点：组可以把它列为成员或 `final`，路由规则通过这样的组到达它，API 列出它时协议为 `chain`（Clash 类型为 `Chain`）。
 
 链式节点按上例以 JSON 声明；旧 `.dae` 条目语法已移除（见[方言参考](./dialect.md) stub）。
-
-| 输入 | 处理结果 |
-| --- | --- |
-| 引号外的 `->` | 链式节点。`->` 两侧的空格可以省略。 |
-| 跳名含 `->`、`://` 或空白之后的 `#` | 给该跳加引号：`front -> 'a->b'`。不加引号时，`->` 会拆开该跳，`://` 让整个值成为分享链接，` #` 开始注释。跳名中的 `:` 和空格不需要引号。 |
-| 值中有引号外的 `://` | 按[分享链接规则](#分享链接-scheme)处理，例如 `land: trojan://…#hk->jp` 会解析为 Trojan 节点。 |
-| 整个值加引号，`via: 'front -> land'` | 按分享链接解析。这个值不符合链接格式，条目被跳过并产生 `invalid-node-entry`。 |
-| 引号外没有 `->`，`via: front` | 同样按分享链接解析，此条目被跳过并产生 `invalid-node-entry`。 |
-| 没有标签、多于四跳、某跳为空、以链式节点自己的名字为跳 | 拒绝配置。与格式错误的分享链接不同，无效的链式节点条目不会被跳过。 |
 
 静态节点与订阅节点组装完成后，各跳按名称解析。配置、重载或订阅刷新未通过以下任一检查时会被拒绝，正在运行的配置保持不变：
 

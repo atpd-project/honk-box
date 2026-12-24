@@ -1,12 +1,12 @@
 # 用戶端 DNS TCP syslog 稽核
 
-`dns-syslog` 是選用的 feature，可以和原有的 eBPF/API 編譯選項組合，建置時明確開啟：
+`dns_syslog` 是選用的 feature，可以和原有的 eBPF/API 編譯選項組合，建置時明確開啟：
 
 ```sh
-cargo build --release -p honk-box --features dns-syslog
+cargo build --release -p honk-box --features dns_syslog
 ```
 
-這個 feature 預設關閉，`native-api` 和 `native-ui` 都不會自動帶上它。如果二進位檔
+這個 feature 預設關閉，`native_api` 和 `native_ui` 都不會自動帶上它。如果二進位檔
 沒編入這個 feature，又開啟了 DNS 稽核，啟動會報錯；稽核入口是空實作，不建立佇列，
 也不建立傳送任務。釋出版的 feature 清單保持不變，要用 DNS 稽核，得換成明確啟用
 該 feature 的建置。
@@ -44,7 +44,7 @@ DNS 控制器和獨立 `dns.bind` 的 UDP/TCP 入口，會擷取實際用戶端�
 記為 `result: "cancelled"`、`rcode: null`。無法投影的查詢計數後略過。起始時間取
 稽核入口開始處理的時間，不是核心收到封包的時間。
 
-稽核和 `native-api`、UI、`record_dns_log`、512 筆歷史記錄、日誌等級都無關。診斷
+稽核和 `native_api`、UI、`record_dns_log`、512 筆歷史記錄、日誌等級都無關。診斷
 呼叫、背景重新整理和引擎內部解析不記錄。只有原樣 direct/group TCP/UDP 中繼、沒有經過
 DNS 控制器的 53 埠流量不在涵蓋範圍內，原有路由策略也不變。
 
@@ -178,4 +178,4 @@ syslog](https://docs.victoriametrics.com/victorialogs/data-ingestion/syslog/#cee
 `syslog_dns_template` 和 `syslog_dns_json` 已經移除。dae 設定和結構化設定只要出
 現舊 key 就拒絕，空字串、false 和 null 也不能保留。如果要保持上一版固定的 CEE 輸
 出，請明確設定 `syslog_cee_enabled: true`；否則預設傳送一般 JSON。開啟稽核之前，還
-要確認二進位檔已經編入 `dns-syslog` feature。
+要確認二進位檔已經編入 `dns_syslog` feature。

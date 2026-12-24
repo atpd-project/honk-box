@@ -348,6 +348,8 @@ VMess TCP 流和 UoT 关联的每个方向最多可用 65,536 个 AES-GCM 记录
 
 #### XHTTP carrier 与逻辑流所有权
 
+`proxy/transport/xhttp.rs` 把 XHTTP carrier 适配到现有的流契约。默认用 H2/H2C；显式选择或 ALPN 协商后用 HTTP/1.1；`alpn: ["h3"]` 且 TLS 不是 REALITY 时，经 `h3`/`h3-quinn` 使用 HTTP/3。它遵守 `xmux` 的池上限与请求上限、`hKeepAlivePeriod` ping 和 `xPaddingObfsMode` 的 header 位置。`proxy/mux/` 提供 Shadowsocks、Trojan（支持内层 `ss-opts` AEAD）和 VMess 共用的 `h2mux`/`smux`/`yamux` session 池（`MuxRuntime`）。Shadowsocks 与 SOCKS5 也共用 `StreamUotTransport` 来承载 SagerNet UoT v2。REALITY 在握手后校验 ML-DSA-65 X.509 扩展签名（`pqv`）和 `cipher_suites`。
+
 `proxy/transport/xhttp.rs` 把原始 H2 body 适配成已有的 stream 契约，并持有节点级 `SessionPool`。它不是新的代理协议，也不是 loopback relay。开启下载后会多一个 peer：它有自己的 pool 和拨号节点，只承载 GET。调用方传入的 socket 始终属于上传 peer。winner commit 在同一次 lifecycle 锁内同时持有两个 pool 锁，先校验两侧的 private carrier，再发布；任何一侧的 carrier 已经断开，两侧都不会发布。每个 pool 最多保留两条可复用物理 carrier。draining carrier 可以在既有的进程 FD/VLESS-carrier gate 下与 replacement 短暂重叠。物理 driver 拥有 socket、观测和 carrier permit；HTTP 请求和逻辑代理流使用独立的 reservation。对端公布的并发 stream 上限保持权威，包括零、一和后续的缩小。
 
 每条 carrier 最多保留 2048 个本地 reset 请求，相当于 16 个 admission 窗口。它使用 h2 默认的一秒在途 frame 宽限期，也保留 h2 默认的终身协议错误 reset 预算：最多 1024 次。持续的短流 churn 会在旧 reset 状态过期前取消多个 admission 窗口，所以保留数量必须高于活跃请求上限。
