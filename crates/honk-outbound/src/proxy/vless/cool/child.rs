@@ -97,10 +97,13 @@ impl AsyncRead for VlessCoolStream {
                 self.current = Some(data);
                 self.poll_read(cx, output)
             }
-            Poll::Ready(None) => self.failure.lock().as_ref().map_or_else(
-                || Poll::Ready(Ok(())),
-                |failure| Poll::Ready(Err(failure.io())),
-            ),
+            Poll::Ready(None) => self
+                .failure
+                .lock()
+                .as_ref()
+                .map_or(Poll::Ready(Ok(())), |failure| {
+                    Poll::Ready(Err(failure.io()))
+                }),
         }
     }
 }
