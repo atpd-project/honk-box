@@ -6,7 +6,7 @@ use super::super::effective_expiry;
 use super::ExecutionContext;
 use crate::cache::{CacheKey, ExactLookup, OperationKind};
 use crate::forwarder::{
-    CacheAccess, DnsForwardError, ResolveMode, extract_min_ttl, extract_min_ttl_including_zero,
+    CacheAccess, DnsForwardError, ResolveMode, extract_min_ttl_including_zero,
     extract_soa_negative_ttl, rewrite_answer_ttls,
 };
 use crate::outcome::{DnsOutcome, EffectiveExpiry, OutcomeStatus, Provenance, ResponseClass};
@@ -168,8 +168,8 @@ pub(super) async fn store(
     }
     // Rejection rewrites the reply to NOERROR, not the upstream TTL policy.
     let rcode = lifetime_wire.get(3).copied().unwrap_or_default() & 0x0f;
-    let negative = matches!(class, ResponseClass::Nxdomain | ResponseClass::Servfail);
-    let expiry = if negative {
+    let failed = rcode != 0;
+    let expiry = if failed {
         let soa_ttl = extract_soa_negative_ttl(lifetime_wire);
         let ttl = if class == ResponseClass::Nxdomain {
             soa_ttl.unwrap_or(0).min(300)
@@ -177,7 +177,7 @@ pub(super) async fn store(
             soa_ttl.unwrap_or(60).clamp(1, 300)
         };
         effective_expiry(None, 0, ttl)
-    } else if class == ResponseClass::Nodata && rcode == 0 {
+    } else if class == ResponseClass::Nodata {
         let ttl = fixed_ttl.unwrap_or_else(|| {
             extract_soa_negative_ttl(lifetime_wire)
                 .unwrap_or(0)
@@ -185,11 +185,7 @@ pub(super) async fn store(
         });
         effective_expiry(None, 0, ttl)
     } else {
-        let answer_ttl = if class == ResponseClass::Positive && rcode == 0 {
-            extract_min_ttl_including_zero(lifetime_wire)
-        } else {
-            extract_min_ttl(lifetime_wire)
-        };
+        let answer_ttl = extract_min_ttl_including_zero(lifetime_wire);
         effective_expiry(fixed_ttl, context.forwarder.cache_ttl, answer_ttl)
     };
     let mut revision = None;
@@ -203,7 +199,7 @@ pub(super) async fn store(
             );
         } else {
             let cache_ttl = expiry.ttl().as_secs().min(u64::from(u32::MAX)) as u32;
-            if negative {
+            if failed && rejected_wire.is_none() {
                 revision = cache.put_negative_if_current(
                     context.publication_epoch,
                     cache_key.clone(),

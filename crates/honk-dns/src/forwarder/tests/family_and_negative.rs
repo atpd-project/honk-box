@@ -793,21 +793,29 @@ async fn nodata_response_policy_reject_caches_synthetic_for_rejected_soa_lifetim
 }
 
 #[tokio::test]
-async fn empty_refused_response_keeps_optimistic_cache_lifetime() {
+async fn failure_responses_never_get_the_positive_cache_lifetime() {
     let query = make_a_query();
-    let mut response = query.clone();
-    response[2] = 0x81;
-    response[3] = 0x85;
-    let upstream = Arc::new(MockUpstream::new(response));
-    let forwarder = DnsForwarder::new(Arc::clone(&upstream) as _, test_cache(), test_router())
-        .with_cache_ttl(600);
-    let first = forwarder.resolve_outcome(&query).await.unwrap();
-    assert_eq!(first.expiry().ttl(), Duration::from_secs(600));
-    assert_eq!(first.rendered()[3] & 0x0f, 5);
-    let cached = forwarder.resolve_outcome(&query).await.unwrap();
-    assert_eq!(cached.provenance(), Provenance::Cache);
-    assert_eq!(cached.rendered()[3] & 0x0f, 5);
-    assert_eq!(upstream.call_count.load(Ordering::SeqCst), 1);
+    // FORMERR, NOTIMP and REFUSED, with and without answer records.
+    for rcode in [1, 4, 5] {
+        for mut response in [
+            nodata_response("example.com", 1, None),
+            make_a_response([192, 0, 2, 1], 300),
+        ] {
+            response[3] = 0x80 | rcode;
+            let upstream = Arc::new(MockUpstream::new(response));
+            let forwarder =
+                DnsForwarder::new(Arc::clone(&upstream) as _, test_cache(), test_router())
+                    .with_cache_ttl(600);
+            let first = forwarder.resolve_outcome(&query).await.unwrap();
+            assert_eq!(first.expiry().ttl(), Duration::from_secs(60));
+            assert_eq!(first.rendered()[3] & 0x0f, rcode);
+            let cached = forwarder.resolve_outcome(&query).await.unwrap();
+            assert_eq!(cached.provenance(), Provenance::Cache);
+            assert_eq!(cached.rendered()[3] & 0x0f, rcode);
+            assert_eq!(answer_count(cached.rendered()), 0);
+            assert_eq!(upstream.call_count.load(Ordering::SeqCst), 1);
+        }
+    }
 }
 
 #[tokio::test]
@@ -831,7 +839,7 @@ async fn zero_ttl_answer_is_not_cached_when_upstream_ttls_are_kept() {
 }
 
 #[tokio::test]
-async fn refused_zero_ttl_answer_keeps_legacy_cache_lifetime() {
+async fn refused_zero_ttl_answer_keeps_failure_cache_lifetime() {
     let query = make_a_query();
     let mut refused = make_a_response([192, 0, 2, 1], 0);
     refused[3] = 0x85;
@@ -887,7 +895,7 @@ async fn rejected_failure_responses_keep_failure_cache_lifetimes() {
         ..Default::default()
     };
     for (mut response, configured_ttl, expected_ttl) in [
-        (nodata_response("example.com", 1, None), 600, 600),
+        (nodata_response("example.com", 1, None), 600, 60),
         (make_a_response([192, 0, 2, 1], 0), 0, 60),
     ] {
         response[3] = 0x85;
