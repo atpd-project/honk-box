@@ -145,6 +145,11 @@ pub fn create_dae0_link() -> anyhow::Result<(Dae0Guard, Dae0Setup)> {
     let link_kind = nl
         .add_link_pair_in("dae0", "dae0peer", Some(daens))
         .map_err(|e| anyhow::anyhow!("failed to add dae0 link pair: {e}"))?;
+    // Recorded before anything else can fail: cleanup deletes only this index.
+    guard.ifindex = nl
+        .get_link("dae0")
+        .map_err(|e| anyhow::anyhow!("read dae0: {e}"))?
+        .0;
     info!(kind = ?link_kind, "Created dae0/dae0peer link pair");
 
     let setup = Dae0Setup::read_split(&mut nl, Some(link_kind))?;
@@ -168,8 +173,6 @@ pub fn create_dae0_link() -> anyhow::Result<(Dae0Guard, Dae0Setup)> {
     // Enable IPv6 on dae0 for the daens IPv6 reply path.
     let _ = set_sysctl("net.ipv6.conf.dae0.disable_ipv6", "0");
     let _ = set_sysctl("net.ipv6.conf.dae0.forwarding", "1");
-
-    guard.ifindex = dae0_idx;
 
     // Assign a link-local /32 address to the host-side dae0.  Link-local
     // addressing eliminates the need for iptables MASQUERADE and TCP MSS
@@ -727,8 +730,11 @@ fn cleanup_dae0_interface(recorded_ifindex: Option<u32>) {
     {
         warn!("remove compat daens target failed: {error}");
     }
-    // Same ownership rule for the parent tmpfs (child must go first).
-    if PARENT_TMPFS_MOUNTED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+    // Same ownership rule for the parent tmpfs (child must go first). Namespaces
+    // other tools registered in it since then keep it mounted.
+    if PARENT_TMPFS_MOUNTED.swap(false, std::sync::atomic::Ordering::Relaxed)
+        && is_empty_dir("/run/netns")
+    {
         let _ = nix::mount::umount2("/run/netns", nix::mount::MntFlags::MNT_DETACH);
     }
     DAENS_READY.store(false, std::sync::atomic::Ordering::Release);
@@ -739,13 +745,10 @@ fn cleanup_dae0_interface(recorded_ifindex: Option<u32>) {
     };
     // Delete dae0 only when it is still the device this instance created:
     // the recorded ifindex must still match the name — an outsider's
-    // same-named recreation is left alone.
-    let victim = match recorded_ifindex {
-        Some(idx) if netlink::ifindex_of("dae0").ok() == Some(idx) => Some(idx),
-        Some(_) => None,
-        None => netlink::ifindex_of("dae0").ok(),
-    };
-    if let Some(idx) = victim {
+    // same-named recreation is left alone, also when this instance created none.
+    if let Some(idx) = recorded_ifindex
+        && netlink::ifindex_of("dae0").ok() == Some(idx)
+    {
         let _ = nl.del_link(idx);
     }
     // Policy-routing rules for daens live inside the daens namespace and
@@ -796,6 +799,12 @@ fn is_mountpoint(path: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// An unreadable directory counts as occupied.
+#[cfg(feature = "ebpf")]
+fn is_empty_dir(path: impl AsRef<std::path::Path>) -> bool {
+    std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
+}
+
 /// Fixture for production-load tests: a real `dae0`/`dae0peer` pair in the
 /// caller's (disposable) network namespace, validated as at startup. Dropping the guard deletes the pair.
 #[cfg(all(any(test, feature = "test_support"), feature = "ebpf"))]
@@ -818,6 +827,15 @@ pub fn create_test_dae0_pair() -> anyhow::Result<(Dae0Guard, Dae0Setup)> {
 #[cfg(all(test, feature = "ebpf"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_empty_registry_directory_may_be_unmounted() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(is_empty_dir(dir.path()));
+        std::fs::write(dir.path().join("other-tool"), b"").unwrap();
+        assert!(!is_empty_dir(dir.path()));
+        assert!(!is_empty_dir(dir.path().join("missing")));
+    }
 
     #[test]
     fn setup_rejects_zero_ifindex_and_zero_mac() {
