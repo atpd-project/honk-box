@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
 use crate::attach::{Handle, PendingAttachment, Socket};
-use crate::buffer::{ByteQueue, ChunkPool};
+use crate::buffer::{ByteQueue, ChunkPool, ChunkSlice};
 use crate::direct_tx::{DirectTx, try_direct_send};
 
 const DIRECT_SLICES: usize = 8;
@@ -440,29 +440,48 @@ impl DirectIo for NetStream {
         socket: &TcpStream,
     ) -> Poll<io::Result<usize>> {
         let shared = &self.closing.0;
-        let mut state = shared.lock();
-        if state.recv.is_empty() {
-            if let Some(kind) = state.error {
-                return Poll::Ready(Err(io::Error::from(kind)));
+        let mut snap: [ChunkSlice; DIRECT_SLICES] = std::array::from_fn(|_| ChunkSlice::default());
+        let count = {
+            let mut state = shared.lock();
+            if state.recv.is_empty() {
+                if let Some(kind) = state.error {
+                    return Poll::Ready(Err(io::Error::from(kind)));
+                }
+                if state.recv_eof {
+                    return Poll::Ready(Ok(0));
+                }
+                state.read_waker = Some(cx.waker().clone());
+                return Poll::Pending;
             }
-            if state.recv_eof {
-                return Poll::Ready(Ok(0));
-            }
-            state.read_waker = Some(cx.waker().clone());
-            return Poll::Pending;
-        }
+            state.recv.snapshot_front(&mut snap)
+        };
         let written = loop {
             ready!(socket.poll_write_ready(cx))?;
             let mut slices = [IoSlice::new(&[]); DIRECT_SLICES];
-            let count = state.recv.front_slices(&mut slices);
-            match socket.try_write_vectored(slices.get(..count).unwrap_or_default()) {
+            let mut valid = 0usize;
+            for (dst, slot) in slices.iter_mut().zip(snap.iter().take(count)) {
+                if let Some(bytes) = slot
+                    .chunk
+                    .as_deref()
+                    .and_then(|b| b.get(slot.start..slot.end))
+                {
+                    *dst = IoSlice::new(bytes);
+                    valid += 1;
+                }
+            }
+            match socket.try_write_vectored(slices.get(..valid).unwrap_or_default()) {
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
                 result => break result?,
             }
         };
-        state.consume_recv(&shared.pool, written);
-        let notify = state.window_update_due();
-        drop(state);
+        for slot in &mut snap {
+            slot.chunk = None;
+        }
+        let notify = {
+            let mut state = shared.lock();
+            state.consume_recv(&shared.pool, written);
+            state.window_update_due()
+        };
         if notify {
             shared.notify();
         }

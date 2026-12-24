@@ -52,10 +52,7 @@ pub(crate) fn put32(out: &mut [u8], at: usize, value: u32) -> Option<()> {
     put(out, at, &value.to_be_bytes())
 }
 
-/// The one's-complement sum of `data` added to `sum`, not yet folded.
-/// Uses four independent `u128` accumulators with native-endian loads to avoid
-/// per-word byte swaps on little-endian CPUs (e.g. MTU 9000 packets) without `unsafe`.
-pub fn sum_bytes(sum: u64, data: &[u8]) -> u64 {
+fn sum_bytes_scalar(sum: u64, data: &[u8]) -> u64 {
     let mut s0 = 0u128;
     let mut s1 = 0u128;
     let mut s2 = 0u128;
@@ -93,6 +90,98 @@ pub fn sum_bytes(sum: u64, data: &[u8]) -> u64 {
     });
     let (added, carry) = sum.overflowing_add(chunk_be);
     added + u64::from(carry)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(
+    unsafe_code,
+    reason = "AVX2 64B checksum gated by runtime is_x86_feature_detected!(\"avx2\")"
+)]
+#[target_feature(enable = "avx2")]
+unsafe fn sum_bytes_avx2(mut sum: u64, data: &[u8]) -> u64 {
+    use std::arch::x86_64::{
+        __m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_setzero_si256, _mm256_storeu_si256,
+        _mm256_unpackhi_epi16, _mm256_unpacklo_epi16,
+    };
+
+    let len = data.len();
+    const BLOCK_BYTES: usize = 1024 * 1024;
+    let zero = _mm256_setzero_si256();
+    let mut off = 0usize;
+
+    while off + 32 <= len {
+        let block_end = (off + BLOCK_BYTES).min(len);
+        let mut acc0 = zero;
+        let mut acc1 = zero;
+        let mut acc2 = zero;
+        let mut acc3 = zero;
+
+        while off + 64 <= block_end {
+            // SAFETY: off + 64 <= len <= data.len().
+            unsafe {
+                let ptr = data.as_ptr().add(off);
+                let v0 = _mm256_loadu_si256(ptr.cast::<__m256i>());
+                let v1 = _mm256_loadu_si256(ptr.add(32).cast::<__m256i>());
+                acc0 = _mm256_add_epi32(acc0, _mm256_unpacklo_epi16(v0, zero));
+                acc1 = _mm256_add_epi32(acc1, _mm256_unpackhi_epi16(v0, zero));
+                acc2 = _mm256_add_epi32(acc2, _mm256_unpacklo_epi16(v1, zero));
+                acc3 = _mm256_add_epi32(acc3, _mm256_unpackhi_epi16(v1, zero));
+            }
+            off += 64;
+        }
+        while off + 32 <= block_end {
+            // SAFETY: off + 32 <= len <= data.len().
+            unsafe {
+                let v0 = _mm256_loadu_si256(data.as_ptr().add(off).cast::<__m256i>());
+                acc0 = _mm256_add_epi32(acc0, _mm256_unpacklo_epi16(v0, zero));
+                acc1 = _mm256_add_epi32(acc1, _mm256_unpackhi_epi16(v0, zero));
+            }
+            off += 32;
+        }
+
+        let mut lanes0 = [0u32; 8];
+        let mut lanes1 = [0u32; 8];
+        let mut lanes2 = [0u32; 8];
+        let mut lanes3 = [0u32; 8];
+        // SAFETY: lanes0..3 are 32-byte arrays; unaligned store is always valid.
+        unsafe {
+            _mm256_storeu_si256(lanes0.as_mut_ptr().cast::<__m256i>(), acc0);
+            _mm256_storeu_si256(lanes1.as_mut_ptr().cast::<__m256i>(), acc1);
+            _mm256_storeu_si256(lanes2.as_mut_ptr().cast::<__m256i>(), acc2);
+            _mm256_storeu_si256(lanes3.as_mut_ptr().cast::<__m256i>(), acc3);
+        }
+        let mut total = 0u64;
+        for &v in lanes0.iter().chain(&lanes1).chain(&lanes2).chain(&lanes3) {
+            total += u64::from(v);
+        }
+        let folded = fold(total);
+        let chunk_be = u64::from(folded.swap_bytes());
+        let (added, carry) = sum.overflowing_add(chunk_be);
+        sum = added + u64::from(carry);
+    }
+
+    if off < len
+        && let Some(rem) = data.get(off..len)
+    {
+        sum = sum_bytes_scalar(sum, rem);
+    }
+    sum
+}
+
+/// The one's-complement sum of `data` added to `sum`, not yet folded.
+pub fn sum_bytes(sum: u64, data: &[u8]) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if data.len() >= 64 && has_avx2() {
+            #[allow(
+                unsafe_code,
+                reason = "AVX2 availability verified by runtime is_x86_feature_detected!"
+            )]
+            // SAFETY: `has_avx2()` confirmed AVX2 support on this CPU.
+            return unsafe { sum_bytes_avx2(sum, data) };
+        }
+    }
+    sum_bytes_scalar(sum, data)
 }
 
 /// The one's-complement sum of `slices` added to `sum`, preserving odd-byte alignment across slices.
@@ -1478,6 +1567,11 @@ mod tests {
             let s_scalar = finish(copy_and_sum_bytes_scalar(0x1234, &mut dst_scalar, &src));
             assert_eq!(dst_fast, src, "copy mismatch at len={len}");
             assert_eq!(s_fast, s_scalar, "checksum mismatch at len={len}");
+            assert_eq!(
+                finish(sum_bytes(0x1234, &src)),
+                finish(sum_bytes_scalar(0x1234, &src)),
+                "sum_bytes mismatch at len={len}"
+            );
         }
         let ones = vec![0xFFu8; 8960];
         let mut dst_fast = vec![0u8; ones.len()];

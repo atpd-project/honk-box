@@ -253,6 +253,29 @@ impl ByteQueue {
         }
     }
 
+    /// Snapshots leading readable slices as owned `Arc<[u8]>` handles so callers can
+    /// perform `try_write_vectored` after dropping `shared.lock()`.
+    pub fn snapshot_front(&self, out: &mut [ChunkSlice]) -> usize {
+        let end = self.head + self.len;
+        let mut pos = self.head;
+        let mut count = 0;
+        for slot in out.iter_mut() {
+            let (index, within) = (pos / CHUNK, pos % CHUNK);
+            let take = (CHUNK - within).min(end - pos);
+            let Some(chunk) = self.chunks.get(index).filter(|_| take > 0) else {
+                break;
+            };
+            *slot = ChunkSlice {
+                chunk: Some(Arc::clone(chunk)),
+                start: within,
+                end: within + take,
+            };
+            count += 1;
+            pos += take;
+        }
+        count
+    }
+
     pub fn front_slices<'a>(&'a self, out: &mut [IoSlice<'a>]) -> usize {
         let end = self.head + self.len;
         let mut pos = self.head;

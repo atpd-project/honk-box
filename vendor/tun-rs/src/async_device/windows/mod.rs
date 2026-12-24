@@ -125,12 +125,14 @@ impl AsyncDevice {
             }
         };
         loop {
-            if !tun.with_read_event(|event| wait.arm(event))? {
-                std::task::ready!(wait.poll_signaled(cx))?;
-            }
+            // Fast path: drain already-buffered Wintun packets in userspace before
+            // paying the kernel NtAssociateWaitCompletionPacket arm syscall.
             match try_recv() {
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 rs => return Poll::Ready(rs),
+            }
+            if !tun.with_read_event(|event| wait.arm(event))? {
+                std::task::ready!(wait.poll_signaled(cx))?;
             }
         }
     }
