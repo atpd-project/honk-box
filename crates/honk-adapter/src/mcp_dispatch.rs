@@ -335,7 +335,10 @@ pub async fn dispatch<A: McpApi>(api: &A, name: &str, args: &Value) -> Result<Va
         "list_rule_sets" => ApiRequest::get("/api/v1/rule-sets"),
         "list_dns_rules" => ApiRequest::get("/api/v1/dns/rules"),
         "query_dns" => {
-            let mut query = json!({ "domain": required_str(args, "domain")? });
+            let mut query = json!({
+                "domain": required_str(args, "domain")?,
+                "cache_mode": "bypass",
+            });
             if let Some(types) = args.get("types").filter(|types| types.is_array()) {
                 query["type"] = types.clone();
             }
@@ -391,8 +394,10 @@ async fn run_diagnostics<A: McpApi>(api: &A, args: &Value) -> Value {
     let dns_rules = api.call(ApiRequest::get("/api/v1/dns/rules")).await;
     let tailscale = api.call(ApiRequest::get("/api/v1/x-honk/tailscale")).await;
     let dns_probe = if let Some(domain) = trimmed(args, "probe_domain") {
-        let query =
-            ApiRequest::post("/api/v1/dns/query?detail=full").body(json!({ "domain": domain }));
+        let query = ApiRequest::post("/api/v1/dns/query?detail=full").body(json!({
+            "domain": domain,
+            "cache_mode": "bypass",
+        }));
         Some((domain.to_owned(), api.call(query).await))
     } else {
         None
@@ -551,5 +556,58 @@ mod tests {
                 ],
             })
         );
+    }
+
+    #[test]
+    fn query_dns_and_diagnostics_probe_bypass_dns_cache() {
+        use std::pin::pin;
+        use std::sync::Mutex;
+        use std::task::{Context, Poll, Waker};
+
+        struct RecordingApi(Mutex<Vec<(String, Option<Value>)>>);
+        impl McpApi for RecordingApi {
+            async fn call(&self, request: ApiRequest) -> Result<Value, String> {
+                self.0.lock().unwrap().push((request.path, request.body));
+                Ok(json!({}))
+            }
+
+            async fn watch_events(&self, _watch: EventWatch) -> Result<Value, String> {
+                Ok(json!({}))
+            }
+        }
+
+        fn block_ready<F: Future>(fut: F) -> F::Output {
+            let mut fut = pin!(fut);
+            let mut cx = Context::from_waker(Waker::noop());
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(out) => out,
+                Poll::Pending => panic!("stub McpApi future should complete immediately"),
+            }
+        }
+
+        let api = RecordingApi(Mutex::new(Vec::new()));
+        block_ready(dispatch(
+            &api,
+            "query_dns",
+            &json!({ "domain": "example.com", "types": ["A"] }),
+        ))
+        .unwrap();
+        block_ready(dispatch(
+            &api,
+            "run_diagnostics",
+            &json!({ "probe_domain": "probe.example" }),
+        ))
+        .unwrap();
+
+        let recorded = api.0.lock().unwrap();
+        let dns_posts: Vec<_> = recorded
+            .iter()
+            .filter(|(path, _)| path.starts_with("/api/v1/dns/query"))
+            .collect();
+        assert_eq!(dns_posts.len(), 2);
+        for (path, body) in dns_posts {
+            let body = body.as_ref().expect("dns query should carry JSON body");
+            assert_eq!(body["cache_mode"], "bypass", "path={path} body={body}");
+        }
     }
 }
