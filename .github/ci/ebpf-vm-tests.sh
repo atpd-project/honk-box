@@ -35,9 +35,18 @@ mkdir -p "$log_dir"
   ps -eo pid,ppid,stat,wchan:32,etime,args > "$log_dir/hang-ps.txt"
 ) </dev/null >/dev/null 2>&1 &
 watchdog=$!
-# vng waits for the console to close, so the watchdog and its sleep must not
-# hold it or outlive the gate.
-trap 'pkill -P "$watchdog" 2>/dev/null || true; kill "$watchdog" 2>/dev/null || true' EXIT
+# A request on the 9p workspace share sometimes loses its wake-up, and whoever
+# waits for it (often a test binary being paged in) sleeps until the next request
+# arrives. Send one regularly, each from its own process so none blocks the next.
+(
+  while sleep 5; do
+    touch "$log_dir/share-heartbeat" &
+  done
+) </dev/null >/dev/null 2>&1 &
+heartbeat=$!
+# vng waits for the console to close, so the background jobs and their sleeps
+# must not hold it or outlive the gate.
+trap 'for job in "$watchdog" "$heartbeat"; do pkill -P "$job" 2>/dev/null || true; kill "$job" 2>/dev/null || true; done' EXIT
 
 if test "$HONK_CI_VM_LANE" = android66-full; then
   bash "$repo/.github/ci/check-socket-probe-ablation.sh" \
