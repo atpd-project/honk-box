@@ -26,7 +26,16 @@ use honk_config::Config;
 /// - `Run(args)`: hand off `args` (with `-D` already applied and `-c`/`-C` merged) to the runtime.
 pub enum Dispatch {
     Handled(Result<()>),
-    Run(Vec<String>),
+    Run(Vec<String>, Option<MergedConfig>),
+}
+
+/// The temporary file holding a merged configuration, secrets included; deleted on drop.
+pub struct MergedConfig(PathBuf);
+
+impl Drop for MergedConfig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 #[derive(Default, Debug)]
@@ -138,7 +147,7 @@ fn dispatch_args(args: &[String]) -> Dispatch {
         Some("api") => Dispatch::Handled(api::run_api(&rest)),
         Some("tools") => Dispatch::Handled(api::run_tools(&rest)),
         Some("run") | None => match build_run_args(&program, &global, &rest) {
-            Ok(run_args) => Dispatch::Run(run_args),
+            Ok((run_args, merged)) => Dispatch::Run(run_args, merged),
             Err(err) => Dispatch::Handled(Err(err)),
         },
         Some(_) => unreachable!(),
@@ -204,7 +213,12 @@ fn parse_jsonc_value(raw: &str, label: &Path) -> Result<serde_json::Value> {
     serde_json::from_str(&cleaned).with_context(|| format!("parse JSON {}", label.display()))
 }
 
-fn build_run_args(program: &str, global: &GlobalOpts, rest: &[String]) -> Result<Vec<String>> {
+fn build_run_args(
+    program: &str,
+    global: &GlobalOpts,
+    rest: &[String],
+) -> Result<(Vec<String>, Option<MergedConfig>)> {
+    let mut temporary = None;
     let mut out = Vec::with_capacity(rest.len() + 4);
     out.push(program.to_owned());
     let total_sources = global.config_paths.len() + global.config_dirs.len();
@@ -219,16 +233,17 @@ fn build_run_args(program: &str, global: &GlobalOpts, rest: &[String]) -> Result
         let rendered = serde_json::to_string_pretty(&merged)?;
         let merged_path = write_merged_temp_config(&rendered)?;
         out.push("-c".to_owned());
-        out.push(merged_path.to_string_lossy().into_owned());
+        out.push(merged_path.0.to_string_lossy().into_owned());
+        temporary = Some(merged_path);
     } else if global.directory.is_some() {
         out.push("-c".to_owned());
         out.push("config.json".to_owned());
     }
     out.extend(rest.iter().cloned());
-    Ok(out)
+    Ok((out, temporary))
 }
 
-fn write_merged_temp_config(rendered: &str) -> Result<PathBuf> {
+fn write_merged_temp_config(rendered: &str) -> Result<MergedConfig> {
     use std::io::Write as _;
 
     let merged_path =
@@ -243,11 +258,13 @@ fn write_merged_temp_config(rendered: &str) -> Result<PathBuf> {
     let mut file = opts
         .open(&merged_path)
         .with_context(|| format!("create merged config {}", merged_path.display()))?;
+    let merged = MergedConfig(merged_path);
+    let merged_path = &merged.0;
     file.write_all(rendered.as_bytes())
         .with_context(|| format!("write merged config {}", merged_path.display()))?;
     file.flush()
         .with_context(|| format!("flush merged config {}", merged_path.display()))?;
-    Ok(merged_path)
+    Ok(merged)
 }
 
 fn collect_config_files(paths: &[PathBuf], dirs: &[PathBuf]) -> Result<Vec<PathBuf>> {
@@ -557,15 +574,17 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn write_merged_temp_config_uses_0600_and_unpredictable_name() {
+    fn merged_temp_config_is_private_and_deleted_with_its_owner() {
         use std::os::unix::fs::PermissionsExt as _;
 
         let first = write_merged_temp_config(r#"{"log":{}}"#).unwrap();
         let second = write_merged_temp_config(r#"{"log":{}}"#).unwrap();
-        assert_ne!(first, second);
-        let mode = std::fs::metadata(&first).unwrap().permissions().mode() & 0o777;
+        assert_ne!(first.0, second.0);
+        let mode = std::fs::metadata(&first.0).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        let _ = std::fs::remove_file(first);
-        let _ = std::fs::remove_file(second);
+        let path = first.0.clone();
+        drop(first);
+        assert!(!path.exists());
+        assert!(second.0.exists());
     }
 }

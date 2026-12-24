@@ -67,7 +67,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn main() -> anyhow::Result<()> {
     match cli::dispatch_from_env() {
         cli::Dispatch::Handled(res) => res,
-        cli::Dispatch::Run(args) => core_entry::run_with_args(args),
+        // `_merged` lives until the run ends: a reload reads that file again.
+        cli::Dispatch::Run(args, _merged) => core_entry::run_with_args(args),
     }
 }
 
@@ -252,14 +253,10 @@ mod userspace_entry {
                 check_timeout,
             )));
         }
-        if !cfg.subscriptions.is_empty() {
-            box_rt.register_component(Arc::new(
-                honk_core::box_runtime::SubscriptionRefreshComponent::new(
-                    cfg.clone(),
-                    Arc::clone(&userspace),
-                ),
-            ));
-        }
+        // Also without subscriptions: a reload can add some.
+        box_rt.register_component(Arc::new(
+            honk_core::box_runtime::SubscriptionRefreshComponent::new(Arc::clone(&userspace)),
+        ));
         #[cfg(feature = "clash_api")]
         if let Some(clash_api) =
             honk_clash_api::UserspaceClashApiComponent::from_config(&cfg, Arc::clone(&userspace))
@@ -320,9 +317,12 @@ mod userspace_entry {
         {
             let mut sighup =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+            let mut sigterm =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
             loop {
                 tokio::select! {
                     _ = tokio::signal::ctrl_c() => break,
+                    _ = sigterm.recv() => break,
                     _ = sighup.recv() => {
                         match honk_config::Config::from_file(cli.config.to_str().unwrap()) {
                             Ok(mut new_cfg) => {
@@ -348,7 +348,9 @@ mod userspace_entry {
         tokio::signal::ctrl_c().await?;
         info!("Shutting down honk-box...");
 
-        let _ = box_rt.close().await;
+        if let Err(error) = box_rt.close().await {
+            tracing::warn!(%error, "shutdown was incomplete");
+        }
         Ok(())
     }
 
@@ -371,6 +373,7 @@ mod userspace_entry {
 fn main() -> anyhow::Result<()> {
     match cli::dispatch_from_env() {
         cli::Dispatch::Handled(res) => res,
-        cli::Dispatch::Run(args) => userspace_entry::run_with_args(args),
+        // `_merged` lives until the run ends: a reload reads that file again.
+        cli::Dispatch::Run(args, _merged) => userspace_entry::run_with_args(args),
     }
 }

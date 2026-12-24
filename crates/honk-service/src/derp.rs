@@ -9,7 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use crypto_box::aead::Aead as _;
 use crypto_box::{Nonce, PublicKey, SalsaBox, SecretKey};
-use honk_adapter::{Service, StartStage};
+use honk_adapter::{Service, StartStage, stop_task};
 use parking_lot::{Mutex, RwLock};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedReadHalf;
@@ -462,8 +462,9 @@ impl Service for DerpService {
 
     async fn close(&self) -> anyhow::Result<()> {
         self.ready.store(false, Ordering::Release);
-        for task in self.tasks.lock().drain(..) {
-            task.abort();
+        let tasks = std::mem::take(&mut *self.tasks.lock());
+        for task in tasks {
+            stop_task(Some(task)).await;
         }
         self.peers.write().clear();
         Ok(())

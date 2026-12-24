@@ -312,11 +312,67 @@ fn build_dns(
     Ok((resolver, pool))
 }
 
+/// What the active state is built from.
+#[derive(Clone)]
+struct Sources {
+    config: Config,
+    /// Nodes fetched last, by subscription name.
+    subscribed: HashMap<String, Vec<Node>>,
+}
+
+impl Sources {
+    /// The configuration plus the nodes of its enabled subscriptions; a name
+    /// already taken wins over a fetched node.
+    fn merged(&self) -> (Config, usize) {
+        let mut merged = self.config.clone();
+        let mut names: std::collections::HashSet<String> =
+            merged.nodes().map(|node| node.name.clone()).collect();
+        let mut added = 0;
+        let fetched = self
+            .config
+            .subscriptions
+            .iter()
+            .filter(|subscription| subscription.enabled)
+            .filter_map(|subscription| self.subscribed.get(&subscription.name))
+            .flatten();
+        for node in fetched {
+            if names.insert(node.name.clone()) {
+                merged.push_node(node.clone());
+                added += 1;
+            }
+        }
+        (merged, added)
+    }
+}
+
+/// Sections of `new` a reload does not apply: their listeners and services were
+/// started from `started`.
+fn restart_sections(started: &Config, new: &Config) -> Vec<&'static str> {
+    [
+        ("log", started.log != new.log),
+        ("inbounds", started.inbounds != new.inbounds),
+        ("endpoints", started.endpoints != new.endpoints),
+        ("experimental", started.experimental != new.experimental),
+        ("http_clients", started.http_clients != new.http_clients),
+        ("services", started.services != new.services),
+        (
+            "certificate_providers",
+            started.certificate_providers != new.certificate_providers,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(section, changed)| changed.then_some(section))
+    .collect()
+}
+
 /// Unified cross-platform userspace router (`honk-router` + `GroupManager` +
 /// `OutboundRuntimeRegistry` + `EndpointManager` + `DnsResolver` +
 /// `AliveDialerSet` + `SharedModeState`).
 pub struct UserspaceRouter {
     state: parking_lot::RwLock<Arc<UserspaceState>>,
+    /// Held while a new state is built, so reloads and refreshes apply in turn.
+    sources: parking_lot::Mutex<Sources>,
+    started: Config,
     alive: Arc<AliveDialerSet>,
     endpoints: Arc<EndpointManager>,
     outbound_override: Option<String>,
@@ -358,6 +414,11 @@ impl UserspaceRouter {
         )));
         let router = Self {
             state: parking_lot::RwLock::new(initial_state),
+            sources: parking_lot::Mutex::new(Sources {
+                config: cfg.clone(),
+                subscribed: HashMap::new(),
+            }),
+            started: cfg.clone(),
             alive,
             endpoints,
             outbound_override: outbound_override.map(str::to_owned),
@@ -466,8 +527,55 @@ impl UserspaceRouter {
     /// Atomically reload routing rules, groups, nodes, runtimes, and DNS resolver.
     ///
     /// Fail-closed: if building the new state fails, the active configuration remains
-    /// intact and the error is returned to the caller.
+    /// intact and the error is returned to the caller. Nodes fetched for a
+    /// subscription that `cfg` keeps stay in use.
     pub fn reload(&self, cfg: &Config) -> anyhow::Result<()> {
+        let mut sources = self.sources.lock();
+        let next = Sources {
+            config: cfg.clone(),
+            subscribed: sources.subscribed.clone(),
+        };
+        self.apply(&next.merged().0)?;
+        *sources = next;
+        drop(sources);
+        let restart = restart_sections(&self.started, cfg);
+        if !restart.is_empty() {
+            tracing::warn!(
+                sections = restart.join(", "),
+                "configuration reloaded, except for sections that only a restart applies"
+            );
+        }
+        Ok(())
+    }
+
+    /// Enabled subscriptions of the configuration loaded last.
+    pub fn subscriptions(&self) -> Vec<honk_config::subscription::Subscription> {
+        let sources = self.sources.lock();
+        let all = sources.config.subscriptions.iter();
+        all.filter(|subscription| subscription.enabled)
+            .cloned()
+            .collect()
+    }
+
+    /// Replaces the nodes of the subscriptions in `fetched`; the others keep
+    /// theirs. Returns how many fetched nodes are in use.
+    pub fn set_subscription_nodes(
+        &self,
+        fetched: HashMap<String, Vec<Node>>,
+    ) -> anyhow::Result<usize> {
+        let mut sources = self.sources.lock();
+        if fetched.is_empty() {
+            return Ok(sources.merged().1);
+        }
+        let mut next = sources.clone();
+        next.subscribed.extend(fetched);
+        let (merged, added) = next.merged();
+        self.apply(&merged)?;
+        *sources = next;
+        Ok(added)
+    }
+
+    fn apply(&self, cfg: &Config) -> anyhow::Result<()> {
         // The mode list is fixed for the process; its ids must match `self.mode`.
         let modes = self.mode.read().modes().to_vec();
         let new_state = UserspaceState::build(cfg, &self.alive, &self.registry, &modes)?;
@@ -1667,6 +1775,51 @@ mod tests {
             router.decide(Some("other.example"), None, 443, src, "tcp", None),
             RouteDecision::Block
         ));
+    }
+
+    #[test]
+    fn a_reload_keeps_fetched_nodes_and_a_refresh_keeps_the_reload() {
+        let config = |final_outbound: &str, sections: serde_json::Value| {
+            let mut value = serde_json::json!({
+                "providers": [{ "type": "remote", "tag": "sub", "url": "https://example.com/s" }],
+                "outbounds": [
+                    { "tag": "own", "type": "socks", "server": "192.0.2.1", "server_port": 1080 }
+                ],
+                "route": { "final": final_outbound }
+            });
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(sections.as_object().unwrap().clone());
+            Config::from_json_str(&value.to_string()).unwrap()
+        };
+        let started = config("own", serde_json::json!({}));
+        let router = UserspaceRouter::from_config(&started, None, None).unwrap();
+        let provider = config(
+            "own",
+            serde_json::json!({ "outbounds": [
+                { "tag": "own", "type": "socks", "server": "192.0.2.2", "server_port": 1080 }
+            ] }),
+        );
+        let mut fetched = provider.nodes().next().unwrap().clone();
+        fetched.name = "fetched".into();
+        let nodes = || HashMap::from([("sub".to_owned(), vec![fetched.clone()])]);
+        assert_eq!(router.set_subscription_nodes(nodes()).unwrap(), 1);
+
+        let reloaded = config("direct", serde_json::json!({}));
+        router.reload(&reloaded).unwrap();
+        assert!(router.nodes().contains_key("fetched"));
+        router.set_subscription_nodes(nodes()).unwrap();
+        assert_eq!(router.config().routing.default_outbound.as_str(), "direct");
+
+        assert!(restart_sections(&started, &reloaded).is_empty());
+        let listener = serde_json::json!({
+            "inbounds": [{ "type": "socks", "listen": "127.0.0.1", "listen_port": 1080 }]
+        });
+        assert_eq!(
+            restart_sections(&started, &config("own", listener)),
+            ["inbounds"]
+        );
     }
 
     fn local_src() -> SocketAddr {

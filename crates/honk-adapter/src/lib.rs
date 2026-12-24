@@ -230,6 +230,25 @@ pub trait Lifecycle: Send + Sync {
     async fn close(&self) -> anyhow::Result<()>;
 }
 
+/// Collects one component's close result: the others still close, and none is forgotten.
+pub fn record_close(name: &str, closed: anyhow::Result<()>, result: &mut anyhow::Result<()>) {
+    if let Err(error) = closed {
+        let error = match std::mem::replace(result, Ok(())) {
+            Ok(()) => anyhow::anyhow!("closing '{name}' failed: {error:#}"),
+            Err(earlier) => anyhow::anyhow!("{earlier:#}; closing '{name}' failed: {error:#}"),
+        };
+        *result = Err(error);
+    }
+}
+
+/// Aborts `task` and waits until it has released what it owns.
+pub async fn stop_task(task: Option<tokio::task::JoinHandle<()>>) {
+    if let Some(task) = task {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
 /// Named HTTP client configuration entry (`http_clients[]` in `sing-box`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpClientSpec {
@@ -357,12 +376,13 @@ impl CertificateProviderManager {
     }
 
     pub async fn close_all(&self) -> anyhow::Result<()> {
+        let mut result = Ok(());
         for tag in self.order.iter().rev() {
             if let Some(p) = self.by_tag.get(tag) {
-                let _ = p.close().await;
+                record_close(tag, p.close().await, &mut result);
             }
         }
-        Ok(())
+        result
     }
 }
 
@@ -435,12 +455,13 @@ impl ProviderManager {
     }
 
     pub async fn close_all(&self) -> anyhow::Result<()> {
+        let mut result = Ok(());
         for tag in self.order.iter().rev() {
             if let Some(p) = self.by_tag.get(tag) {
-                let _ = p.close().await;
+                record_close(tag, p.close().await, &mut result);
             }
         }
-        Ok(())
+        result
     }
 }
 
@@ -510,12 +531,13 @@ impl ServiceManager {
     }
 
     pub async fn close_all(&self) -> anyhow::Result<()> {
+        let mut result = Ok(());
         for tag in self.order.iter().rev() {
             if let Some(svc) = self.by_tag.get(tag) {
-                let _ = svc.close().await;
+                record_close(tag, svc.close().await, &mut result);
             }
         }
-        Ok(())
+        result
     }
 }
 

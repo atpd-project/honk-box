@@ -293,7 +293,7 @@ impl Endpoint for WireGuardEndpoint {
         self.ready.store(false, Ordering::Release);
         let state = self.running.lock().take();
         if let Some(state) = state {
-            state.task.abort();
+            honk_adapter::stop_task(Some(state.task)).await;
             state.netstack.shutdown().await;
         }
         Ok(())
