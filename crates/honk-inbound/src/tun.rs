@@ -19,6 +19,7 @@ use honk_tun::{
     Congestion, DeviceSource, FlowSink, IdRange, Prefix, TunDeps, TunOptions, TunRunner,
 };
 use parking_lot::Mutex;
+use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -173,9 +174,12 @@ pub struct RouterFlowSink {
     router: Arc<dyn InboundRouter>,
     udp_timeout: Duration,
     udp_sessions: Arc<Mutex<UdpSessions>>,
+    /// Where flows are dialled and proxied. On Windows the stack runs on a runtime of its own.
+    runtime: Handle,
 }
 
 impl RouterFlowSink {
+    /// Runs flows on the runtime this is called from. Panics outside one.
     pub fn new(
         inbound_name: String,
         router: Arc<dyn InboundRouter>,
@@ -186,6 +190,7 @@ impl RouterFlowSink {
             router,
             udp_timeout,
             udp_sessions: Arc::new(Mutex::new(HashMap::new())),
+            runtime: Handle::current(),
         }
     }
 
@@ -221,7 +226,7 @@ impl RouterFlowSink {
         let udp_timeout = self.udp_timeout;
         let task_sessions = Arc::clone(&self.udp_sessions);
         let task_state = Arc::clone(&state);
-        let task = tokio::spawn(async move {
+        let task = self.runtime.spawn(async move {
             tokio::select! {
                 () = run_udp_session(&*router, &meta, flow.dst, &task_state, packets, &*reply) => {
                     close_udp_session(&mut task_sessions.lock(), &key, &task_state);
@@ -330,45 +335,69 @@ async fn relay_tun_direct_io(
     (up_bytes, down_bytes)
 }
 
+/// Moves a socket to `runtime`, whose thread then gets its readiness.
+#[cfg(any(test, not(any(target_os = "linux", target_os = "android"))))]
+fn move_to_runtime(
+    tcp: tokio::net::TcpStream,
+    runtime: &Handle,
+) -> io::Result<tokio::net::TcpStream> {
+    let tcp = tcp.into_std()?;
+    let _entered = runtime.enter();
+    tokio::net::TcpStream::from_std(tcp)
+}
+
+/// A plain TCP upstream is relayed on `stack`, the runtime of the TUN stack: both ends of the
+/// flow then run on one thread, without a relay buffer. Anything that encrypts stays here.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 async fn relay_tun_tcp(
     mut stream: BoxStream,
     upstream: Box<dyn honk_adapter::AsyncReadWrite>,
     label: &str,
+    stack: &Handle,
 ) {
-    // Keep Windows Wintun (no GSO) on caller-driven async tasks (not driver-inlined
-    // `attach_owned`) so multi-core DirectTx runs concurrently with the RX ACK loop,
-    // while using `DirectIo::poll_recv_from` / `poll_send_to` to eliminate the extra
-    // 288 KiB intermediate relay buffer copy on plain TCP upstreams.
-    if stream.as_direct_io().is_some() {
-        if (*upstream).as_any().is::<honk_adapter::GuardedPlainTcp>() {
-            let guarded = upstream
-                .into_any()
-                .downcast::<honk_adapter::GuardedPlainTcp>()
-                .ok();
-            if let Some(mut guarded) = guarded {
-                let (up, down) = relay_tun_direct_io(&mut stream, &mut guarded.stream, label).await;
-                if up > 0 {
-                    guarded.upload.fetch_add(up, Ordering::Relaxed);
-                }
-                if down > 0 {
-                    guarded.download.fetch_add(down, Ordering::Relaxed);
-                }
-            }
+    if stream.as_direct_io().is_none() {
+        relay_bidirectional(stream, upstream, label).await;
+        return;
+    }
+    let (tcp, guard, counters) = if (*upstream).as_any().is::<honk_adapter::GuardedPlainTcp>() {
+        let Ok(guarded) = upstream
+            .into_any()
+            .downcast::<honk_adapter::GuardedPlainTcp>()
+        else {
             return;
-        }
+        };
+        let honk_adapter::GuardedPlainTcp {
+            stream: tcp,
+            guard,
+            upload,
+            download,
+        } = *guarded;
+        (tcp, Some(guard), Some((upload, download)))
+    } else {
         match honk_outbound::proxy::try_unwrap_plain_tcp(upstream) {
-            Ok((mut tcp, _guard)) => {
-                let _ = relay_tun_direct_io(&mut stream, &mut tcp, label).await;
-                return;
-            }
+            Ok((tcp, guard)) => (tcp, guard, None),
             Err(upstream) => {
                 relay_bidirectional(stream, upstream, label).await;
                 return;
             }
         }
-    }
-    relay_bidirectional(stream, upstream, label).await;
+    };
+    let mut tcp = match move_to_runtime(tcp, stack) {
+        Ok(tcp) => tcp,
+        Err(err) => {
+            debug!(inbound = label, error = %err, "tun TCP upstream could not join the stack's runtime");
+            return;
+        }
+    };
+    let label = label.to_owned();
+    stack.spawn(async move {
+        let _guard = guard;
+        let (up, down) = relay_tun_direct_io(&mut stream, &mut tcp, &label).await;
+        if let Some((upload, download)) = counters {
+            upload.fetch_add(up, Ordering::Relaxed);
+            download.fetch_add(down, Ordering::Relaxed);
+        }
+    });
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -440,7 +469,9 @@ impl FlowSink for RouterFlowSink {
     fn tcp(&self, flow: FlowKey, stream: BoxStream) {
         let router = Arc::clone(&self.router);
         let name = self.inbound_name.clone();
-        tokio::spawn(async move {
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let stack = Handle::current();
+        self.runtime.spawn(async move {
             let meta = InboundMeta {
                 inbound_name: name.clone(),
                 inbound_type: "tun",
@@ -450,7 +481,10 @@ impl FlowSink for RouterFlowSink {
             };
             let target = TargetAddr::Ip(flow.dst);
             match router.open_tcp(&meta, &target).await {
+                #[cfg(any(target_os = "linux", target_os = "android"))]
                 Ok(upstream) => relay_tun_tcp(stream, upstream, &name).await,
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
+                Ok(upstream) => relay_tun_tcp(stream, upstream, &name, &stack).await,
                 Err(err) => {
                     debug!(inbound = %name, dst = %flow.dst, error = %err, "tun TCP dial failed");
                 }
@@ -936,6 +970,58 @@ mod tests {
     /// Paused time advances only once every task is waiting.
     async fn settle() {
         tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn flows_run_where_the_sink_was_made_not_where_the_stack_runs() {
+        let (home, stack) = (runtime(), runtime());
+        let router = MockRouter::new(1, 1);
+        let sink = {
+            let _entered = home.enter();
+            sink(&router)
+        };
+        {
+            let _entered = stack.enter();
+            send(&sink, b"a");
+        }
+        home.block_on(settle());
+        assert_eq!(router.dials.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_moved_socket_no_longer_needs_the_runtime_that_dialled_it() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let (home, stack) = (runtime(), runtime());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp = home
+            .block_on(tokio::net::TcpStream::connect(
+                listener.local_addr().unwrap(),
+            ))
+            .unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let mut tcp = {
+            let _entered = home.enter();
+            move_to_runtime(tcp, stack.handle()).unwrap()
+        };
+        drop(home);
+        io::Write::write_all(&mut peer, b"down").unwrap();
+        stack.block_on(async {
+            let mut got = [0; 4];
+            tcp.read_exact(&mut got).await.unwrap();
+            assert_eq!(&got, b"down");
+            tcp.write_all(b"up").await.unwrap();
+        });
+        let mut got = [0; 2];
+        io::Read::read_exact(&mut peer, &mut got).unwrap();
+        assert_eq!(&got, b"up");
     }
 
     #[tokio::test(start_paused = true)]

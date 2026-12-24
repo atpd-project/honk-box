@@ -69,6 +69,15 @@ impl Tasks {
         }
     }
 
+    /// The same tracker and stop, spawning on `handle` instead.
+    #[cfg(windows)]
+    pub(crate) fn on(&self, handle: Handle) -> Self {
+        Tasks {
+            handle,
+            ..self.clone()
+        }
+    }
+
     /// Creates a child `Tasks` watching `stop` whose tasks are tracked by the parent
     /// `TaskTracker`, any existing outer child scopes, and the returned per-scope `TaskTracker`.
     pub fn child_scope(&self, stop: CancellationToken) -> (Self, TaskTracker) {

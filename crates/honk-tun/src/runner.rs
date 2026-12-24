@@ -246,6 +246,31 @@ where
     Starting { finished, result }
 }
 
+/// The one-thread runtime every stack runs on. A stack and the plain TCP relays it feeds share
+/// each connection's state, so a flow split across threads pays for the traffic between cores.
+#[cfg(windows)]
+fn stack_runtime() -> io::Result<tokio::runtime::Handle> {
+    use crate::compat::sync::lock;
+
+    static RUNTIME: std::sync::Mutex<Option<tokio::runtime::Handle>> = std::sync::Mutex::new(None);
+    let mut running = lock(&RUNTIME);
+    if let Some(handle) = running.as_ref() {
+        return Ok(handle.clone());
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        // Tokio looks for socket events every 61 polls while tasks stay ready, and one poll of
+        // the stack may handle 64 packets.
+        .event_interval(8)
+        .build()?;
+    let handle = runtime.handle().clone();
+    std::thread::Builder::new()
+        .name("honk-tun".into())
+        .spawn(move || runtime.block_on(std::future::pending::<()>()))?;
+    *running = Some(handle.clone());
+    Ok(handle)
+}
+
 struct Generation {
     stop: CancellationToken,
     stack: Option<JoinHandle<Option<io::Result<()>>>>,
@@ -359,6 +384,11 @@ async fn bring_up<D: Device>(
     };
     let stack_ended = CancellationToken::new();
     let ended = stack_ended.clone().drop_guard();
+    #[cfg(windows)]
+    let tasks = match stack_runtime() {
+        Ok(handle) => tasks.on(handle),
+        Err(err) => return Err(failed(StartStep::Device, &err)),
+    };
     generation.stack = Some(tasks.spawn_returning(async move {
         let _ended = ended;
         work.await
