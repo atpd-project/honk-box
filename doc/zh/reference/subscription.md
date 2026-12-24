@@ -57,14 +57,14 @@
 
 每个订阅是一个 `providers[]` 对象：`tag` 是名称，`type` 为 `"remote"`，`url` 是 HTTP(S) 拉取 URL。`file://`、`http-file://` 与 `https-file://` URL 仍不受支持。旧 `.dae` 条目语法（裸写或带引号的 URL、`(UA)` 后缀、内嵌标签）已移除；[方言参考](./dialect.md) 现在是 stub，指向 JSON 配置文档。
 
-名称唯一性不强制：两个 provider 共用同一 `tag` 时，共享同一条 `subtag('<tag>')` filter 字符串，选中两个订阅的节点。
+名称唯一性不强制：两个 provider 共用同一 `tag` 时，组的 `providers` 写该 tag 会同时选中两个订阅的节点。
 
 ## 内部模型
 
 | 字段 | 类型 | 默认值 | JSON 字段 | 含义 |
 | --- | --- | --- | --- | --- |
 | `id` | UUID | 随机 UUID | 否 | 运行时订阅身份。SIGHUP 时，如果拉取身份与已有订阅匹配，就保留这个值；拉取身份由 URL、配置的 `ua` 和 header 组成。结构化配置设置 `id` 时，值不能为 nil，并且要在所有条目中唯一。 |
-| `name` | string | `""` | `tag` | 显示标签，也是代理组 `subtag('...')` filter 字符串和 DNS `subtag(...)` 规则用的值。 |
+| `name` | string | `""` | `tag` | 显示标签，也是代理组 `providers` 和 DNS `subtag(...)` 规则用的值。 |
 | `url` | string | `""` | `url` | HTTP(S) 拉取 URL。 |
 | `sub_type` | enum | `simple` | 否 | 正文解析器：`simple`、`clash`、`sip008` 或 `custom`。 |
 | `update_interval` | u64 | `86400` | `update_interval` | 定期刷新间隔，单位为秒；`0` 禁用定期刷新。 |
@@ -165,7 +165,7 @@ SIGHUP 时，拉取身份相同的订阅保留运行时 ID；拉取身份由 URL
 {
   "outbounds": [
     { "type": "socks", "tag": "bootstrap", "server": "192.168.1.2", "server_port": 1080 },
-    { "type": "selector", "tag": "Bootstrap", "filters": ["name('bootstrap')"] }
+    { "type": "selector", "tag": "Bootstrap", "outbounds": ["bootstrap"] }
   ],
   "providers": [
     { "tag": "provider", "type": "remote", "url": "https://example.com/sub", "download_detour": "Bootstrap" }

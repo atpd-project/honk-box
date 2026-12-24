@@ -24,7 +24,7 @@ English / [简体中文](README.zh.md)
 - DNS: UDP, TCP, DoT, DoH, DoQ, and DoH3 upstreams, optionally through a node or group, with routing and caching.
 - Configuration and control: canonical `honk` JSON & `sing-box` JSON configs, subscriptions, reload, a Clash-compatible REST/WebSocket API, and the `honk-box` management CLI (`run`, `check`, `format`, `merge`, `schema`, `rule-set`, `generate`, `geoip`, `geosite`, `api`, `tools`).
 
-A FakeIP DNS server (`"type": "fakeip"` with `inet4_range`/`inet6_range`, persistent mappings and reverse lookup) is available; there is no full mihomo parity and no macOS datapath or release build. Windows uses a userspace TUN datapath, not eBPF.
+There is no FakeIP DNS server, no full mihomo parity and no macOS datapath or release build. Windows uses a userspace TUN datapath, not eBPF.
 
 ## Install
 

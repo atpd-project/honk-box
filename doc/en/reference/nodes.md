@@ -376,7 +376,7 @@ For protocols that own `network`, flat structured input accepts comma-separated 
 
 VMess and VLESS nodes still parse without the `rprx` Cargo feature, but no handler is registered and dialing fails with `No handler for protocol`. Normal feature-off builds do not allocate VLESS pools or carrier semaphores. `honk-box` (the sole binary; `honk-core` is a library crate) enables `rprx` by default.
 
-The honk-box engine injects `direct` and `block` at startup and reload with fixed reserved IDs. User nodes may use neither those names nor those protocols. Groups do not draw them from the pool: only a `filters` entry spelled exactly `"name('direct')"` or `"name('block')"` admits one; see the [group reference](./groups.md#filter-resolution).
+The honk-box engine injects `direct` and `block` at startup and reload with fixed reserved IDs. User nodes may use neither those names nor those protocols. Groups do not draw them from the pool: only a group that names `direct` or `block` in `outbounds` has it as a member; see the [group reference](./groups.md#filter-resolution).
 
 ## Protocol parameters
 
@@ -907,7 +907,7 @@ A chain node reaches its destination through other nodes in turn. List its hop t
 }
 ```
 
-honk connects to the entry's server as for any other proxy. Each later hop runs its handshake inside the stream opened by the preceding hops, and the exit connects to the destination. Groups select a chain through the group's `filters` or `final`, and routing rules reach it through a group.
+honk connects to the entry's server as for any other proxy. Each later hop runs its handshake inside the stream opened by the preceding hops, and the exit connects to the destination. Groups select a chain through the group's members or `final`, and routing rules reach it through a group.
 
 Chains are declared in JSON as above; the legacy `.dae` entry syntax has been removed (see the [dialect reference](./dialect.md) stub).
 
@@ -939,7 +939,7 @@ A chain has no server endpoint, credential, or share-link scheme. JSON, YAML, an
 - A tunneled VLESS exit uses native UDP even under `auto`, for every permitted port. Each flow opens its own transport, with replies limited to its destination peer.
 - A configured chain with a Trojan or eligible VMess UoT v2 exit can share one association and receiver across destinations of the same client source, within the same chain runtime and reply-address mode. A synthesized multi-hop group route uses one transport per flow. A route that collapses to one node uses that node's ordinary UDP transport.
 - A chain has no pool or preconnect of its own. Each dial opens a logical entry stream and repeats every later handshake. The physical first-hop runtime can reuse a suitable session.
-- A group with neither `filters` nor subgroups includes both the chain and its physical hops. Use `filters` to exclude an exit that cannot be reached directly.
+- A group that selects no members includes both the chain and its physical hops. Use `outbounds` or `exclude_filter` to leave out an exit that cannot be reached directly.
 - If either snapshot contains a chain, a subscription refresh rebinds an explicit, unfiltered member list and removes vanished members without adding unrelated nodes. Between two chain-free snapshots, an unfiltered group without subgroups keeps its legacy behavior: it also takes new ordinary nodes. That refresh does not declare a wildcard for a later chain.
 - TCP dial results and ordinary TCP health use the chain's own ID. Score retains the chain as the selected leaf when the policy selects it. With an HTTP check target, TCP health probes dial through the whole chain. With `tcp_check_url` empty, raw TCP health checks are inapplicable to a chain and leave its TCP health alone. Ordinary nodes, including flat nodes with an empty `address`, keep the existing raw probe behavior. Successful TCP traffic that still reaches a dead chain can revive its TCP health. Two consecutive successful manual Clash delay checks can restore its TCP IPv4 health. A reload that rekeys the chain starts a new live health registration. See [native probes](./api.md#bounded-probes), [Clash delay](./api.md#delay-measurement), and [CLI delay](./cli.md#delay).
 - Routed UDP health follows the bound physical hops and ordered prefixes. A delivered UDP reply can confirm the path. See [Exit liveness](./groups.md#exit-liveness) for scoped failure handling and recovery.

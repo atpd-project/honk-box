@@ -10,7 +10,7 @@ The TC datapath derives from dae. Configuration is JSON (canonical `honk` JSON a
 
 - Intercept Linux/Android LAN-forwarded and host-originated traffic with an eBPF transparent-proxy datapath, and Windows traffic through a Windows userspace TUN datapath.
 - Use JSON configuration (canonical `honk` JSON and native `sing-box` JSON) as the only documented configuration format.
-- Provide multi-protocol outbounds and inbounds, Selector/URLTest/LoadBalance/Fallback/Score groups, health checks, a FakeIP DNS server, and Clash-compatible and native control APIs.
+- Provide multi-protocol outbounds and inbounds, Selector/URLTest/LoadBalance/Fallback/Score groups, health checks, and Clash-compatible and native control APIs.
 - Ship one `honk-box` binary (gateway, userspace server, endpoint, and management CLI) rather than a separate GraphQL service; optionally embed the pinned doona client with `native-ui`.
 
 ### Non-goals

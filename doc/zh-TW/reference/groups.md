@@ -2,7 +2,7 @@
 
 代理群組是頂層 `outbounds` 陣列中的一個條目，其 `type` 是群組策略（`selector`、`urltest`、`loadbalance`、`fallback` 或 `score`），帶 `tag`、經 `filters` 選擇成員（巢狀群組經 `groups`），以及可選的 `final`。每份設定最多可定義 250 個頂層使用者群組；更高的路由序號由 ABI 保留。
 
-經核實的群組條目 JSON key 有 `tag`、`type`、`filters`、`groups` 和 `final`。本文其餘欄位（`default`、`exit`、`check_url`、`tolerance`、`idle_timeout`、`interrupt_connections`、`icon`）保留內部模型欄位名；其確切 JSON 拼寫尚未對照 schema 核實。
+JSON key 以下表為準。其他 key 會被 `honk-box check` 拒絕，而 `honk-box run` 會忽略它們：成員寫在未知 key 裡的群組會改為接收全部節點。
 
 ```json
 {
@@ -10,21 +10,19 @@
     {
       "tag": "hk",
       "type": "urltest",
-      "filters": [
-        "subtag('airport') && name(keyword: 'HK')",
-        "name(regex: '^Hong Kong ')"
-      ],
-      "check_url": "https://probe.example:8443/check,192.0.2.10,2001:db8::10",
+      "providers": ["airport"],
+      "filter": "HK|^Hong Kong ",
+      "url": "https://probe.example:8443/check,192.0.2.10,2001:db8::10",
       "icon": "https://example.com/icon.svg",
       "tolerance": 50,
       "idle_timeout": 1800,
-      "interrupt_connections": true,
+      "interrupt_exist_connections": true,
       "final": "direct"
     },
     {
       "tag": "proxy",
       "type": "selector",
-      "filters": ["group('hk')", "name('backup')"],
+      "outbounds": ["hk", "backup"],
       "default": "hk",
       "final": "direct"
     }
@@ -37,21 +35,23 @@
 | Key | 預設值 | 含義 |
 | --- | --- | --- |
 | `tag` | 必填 | 在路由和 API 中用作出站的群組 tag；內部欄位為 `name`。 |
-| `type` | `selector` | 成員選擇策略；接受的取值見[策略](#策略)。 |
+| `type` | 必填 | 成員選擇策略；接受的取值見[策略](#策略)。 |
 | `strategy` | `round-robin` | `loadbalance` 群組的負載平衡策略：`round-robin`（預設；別名 `round_robin`）或 `consistent-hashing`（別名 `consistent_hashing`，對目標的可註冊網域或 IP 執行 FNV-1a 64 + Jump Consistent Hash）。其他策略忽略此欄位。 |
-| `filters[]`：`name(...)` | `[]` | 依節點名稱選擇節點；結果存入 `filters` 和 `nodes`，符合的項目解析為節點 UUID。 |
-| `filters[]`：`subtag(...)` | `[]` | 依產生節點的訂閱目前的 tag 選擇節點；結果存入 `filters` 和 `nodes`，tag 來自訂閱項目，見[內部模型](./subscription.md#內部模型)。 |
-| `filters[]`：`group(...)`，或 `groups[]` | `[]` | 把巢狀群組 tag 加入 `groups`；`group(...)` 接受逗號分隔的引數和豎線分隔的 tag。 |
-| `default` | `null` | `selector` 的初始或備援成員 tag（內部模型欄位名）。 |
+| `outbounds` | `[]` | 依順序列出的節點名稱和群組名稱。明確的空陣列會被拒絕，除非其他 key 提供了成員。 |
+| `filter`（別名 `include`） | `null` | [正規表示式](https://docs.rs/regex/latest/regex/#syntax)；加入名稱相符的全部節點。 |
+| `exclude_filter`（別名 `exclude`） | `null` | 正規表示式；排除名稱相符的節點，不影響 `outbounds` 中寫明的名稱。 |
+| `providers` | `[]` | 訂閱 tag；加入這些訂閱的節點。 |
+| `use_all_providers` | `false` | 加入所有訂閱的節點。 |
+| `groups` | `[]` | 巢狀群組名稱；與寫在 `outbounds` 中相同。 |
+| `default` | `null` | `selector` 的初始或備援成員 tag。 |
 | `final` | `null` | 群組策略沒有合格選擇時使用的目標，見 [`final`](#final)。 |
 | `exit` | `null` | 實驗性。在選定路徑的末端加入一個[支援隧道撥號的代理節點](./nodes.md#鏈式節點)。該跳不支援 VLESS 的 TCP 多工或依網域名稱探索 ECH 設定。見[多跳 UDP 路徑要求](#經出口的-udp)。明確指定的 `block` 仍是終止動作。 |
-| `check_url` | `null` | 給非 Selector 策略用的依群組 TCP 健康檢查目標，見 [`check_url`](#check_url)。 |
+| `url` | `null` | 給非 Selector 策略用的依群組 TCP 健康檢查目標，見 [`url`](#url)。 |
 | `tolerance` | `50` | URLTest 切換門檻，單位為毫秒，見 [`tolerance`](#tolerance)。 |
 | `idle_timeout` | `null` | 群組連續多少秒沒有被選用後暫停成員探測，見 [`idle_timeout`](#idle_timeout)。 |
-| `interrupt_connections` | `false` | 選擇變化時關閉受影響的使用者態傳輸，見 [`interrupt_connections`](#interrupt_connections)。 |
+| `interrupt_exist_connections` | `false` | 選擇變化時關閉受影響的使用者態傳輸，見 [`interrupt_exist_connections`](#interrupt_exist_connections)。 |
 | `icon` | `null` | 原生群組讀取傳回的群組圖示，見 [`icon`](#icon)。 |
-| —（`check_interval`，僅內部模型） | `null` | 依群組的間隔欄位，單位為秒。目前的執行時不讀取該欄位，而使用全域間隔。 |
-| —（`id`，僅內部模型） | 隨機 UUID | 欄位缺少時產生的內部群組識別碼。 |
+| `interval` | `null` | 接受但給出 warning，且不使用；健康檢查採用全域間隔。 |
 
 本文區分三個詞：健康檢查是代理群組週期性執行的檢查；延遲測試是透過 API 或介面按需觸發的測試；探測是一次測量，前兩者都由探測組成。
 
@@ -71,12 +71,12 @@
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "selector", "filters": ["name('HK')"], "final": "direct" }
+    { "tag": "hk", "type": "selector", "filter": "HK", "final": "direct" }
   ]
 }
 ```
 
-### check_url
+### url
 
 給非 Selector 策略用的依群組 TCP 健康檢查目標。
 
@@ -89,8 +89,8 @@
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "urltest", "filters": ["name('HK')"],
-      "check_url": "https://probe.example:8443/check,192.0.2.10,2001:db8::10" }
+    { "tag": "hk", "type": "urltest", "filter": "HK",
+      "url": "https://probe.example:8443/check,192.0.2.10,2001:db8::10" }
   ]
 }
 ```
@@ -101,14 +101,14 @@
 
 該值寫成純 JSON 整數毫秒：`"tolerance": 50`，不能寫 `"50ms"`。有效下限為 1 ms。
 
-預設 `50`；URLTest 群組未明確設定時，繼承全域 `check_tolerance` 設定（內部模型欄位名）。
+預設 `50`；URLTest 群組未明確設定時，繼承全域 `check_tolerance` 設定。
 
 URLTest 群組會保留目前成員，直到另一個成員的延遲比它低出 `max(tolerance, 1 ms)`。目前成員沒有新的測量值，或近期有失敗時，不享有這份保留。
 
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "urltest", "filters": ["name('HK')"], "tolerance": 50 }
+    { "tag": "hk", "type": "urltest", "filter": "HK", "tolerance": 50 }
   ]
 }
 ```
@@ -117,21 +117,21 @@ URLTest 群組會保留目前成員，直到另一個成員的延遲比它低出
 
 群組連續多少秒沒有被選用後暫停成員探測；作用類似 Clash 的 `lazy`。
 
-該值寫成純 JSON 整數秒：`"idle_timeout": 1800`，不能寫 `"30m"`。`"idle_timeout": 0` 讓群組在兩次選擇之間保持閒置且不會觸發逐次選路喚醒探測，它不是連線逾時。
+該值是秒數，或 `"30m"` 這樣的時長字串。`"idle_timeout": 0` 讓群組在兩次選擇之間保持閒置且不會觸發逐次選路喚醒探測，它不是連線逾時。
 
 預設 `null`，此時使用 1800 秒。
 
-自動策略群組在第一次被選中之前保持閒置，之後只要連續 `idle_timeout` 秒沒有流量選中它，就再次轉入閒置。閒置期間暫停直接成員的週期探測，下一次未固定選擇時恢復（實際遍歷到的自動子群組按需喚醒）。活躍的 `Selector` 或對應網路已手動固定的自動群組絕不喚醒未選中的直接成員或未選中的子群組；僅 Selector 目前選中的節點（TCP 與 UDP 選擇）、自動群組中手動固定的成員（含該群組的自訂 `check_url`）以及非內建 `final` 節點在所屬群組閒置時保持週期探測，選擇或固定切換到被暫停的節點時會立即探測該節點。當節點所屬的全部自動群組均閒置且沒有任何群組固定持有該節點時，其週期探測暫停；在完整週期之間，僅當所屬閒置自動群組在 TCP、資料 UDP 或自訂 `check_url` 上已無任何存活成員時，才對被暫停節點執行恢復探測。
+自動策略群組在第一次被選中之前保持閒置，之後只要連續 `idle_timeout` 秒沒有流量選中它，就再次轉入閒置。閒置期間暫停直接成員的週期探測，下一次未固定選擇時恢復（實際遍歷到的自動子群組按需喚醒）。活躍的 `Selector` 或對應網路已手動固定的自動群組絕不喚醒未選中的直接成員或未選中的子群組；僅 Selector 目前選中的節點（TCP 與 UDP 選擇）、自動群組中手動固定的成員（含該群組的自訂 `url`）以及非內建 `final` 節點在所屬群組閒置時保持週期探測，選擇或固定切換到被暫停的節點時會立即探測該節點。當節點所屬的全部自動群組均閒置且沒有任何群組固定持有該節點時，其週期探測暫停；在完整週期之間，僅當所屬閒置自動群組在 TCP、資料 UDP 或自訂 `url` 上已無任何存活成員時，才對被暫停節點執行恢復探測。
 
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "urltest", "filters": ["name('HK')"], "idle_timeout": 1800 }
+    { "tag": "hk", "type": "urltest", "filter": "HK", "idle_timeout": 1800 }
   ]
 }
 ```
 
-### interrupt_connections
+### interrupt_exist_connections
 
 選擇變化時，依擷取的群組身分和網路關閉受影響的使用者態傳輸。
 
@@ -139,13 +139,13 @@ URLTest 群組會保留目前成員，直到另一個成員的延遲比它低出
 
 預設 `false`。
 
-這會退役傳輸，而不只是移除追蹤記錄；共享 UDP carrier 保留未受影響的檢視。LoadBalance 輪換從不關閉連線。只有真正發生選擇變化的網路受影響，並依既有流量擷取的群組路徑比對，不用目前的葉節點清單倒推。使用者態路由器（Windows 與 `tun`）和伺服端入站只關閉 TCP 連線；那裡的 UDP 工作階段沒有追蹤記錄，會保持開啟。
+這會退役傳輸，而不只是移除追蹤記錄；共享 UDP carrier 保留未受影響的檢視。LoadBalance 輪換從不關閉連線。只有真正發生選擇變化的網路受影響，並依既有流量擷取的群組路徑比對，不用目前的葉節點清單倒推。使用者態路由器（Windows 與 `tun`）和伺服端入站會關閉 TCP 連線和 UDP 工作階段；被關閉的 UDP 工作階段在下一個封包到來時重新建立。
 
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "selector", "filters": ["name('HK')"],
-      "interrupt_connections": true }
+    { "tag": "hk", "type": "selector", "filter": "HK",
+      "interrupt_exist_connections": true }
   ]
 }
 ```
@@ -163,7 +163,7 @@ URLTest 群組會保留目前成員，直到另一個成員的延遲比它低出
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "selector", "filters": ["name('HK')"],
+    { "tag": "hk", "type": "selector", "filter": "HK",
       "icon": "https://example.com/icon.svg" }
   ]
 }
@@ -171,32 +171,31 @@ URLTest 群組會保留目前成員，直到另一個成員的延遲比它低出
 
 ## 策略
 
-| `type` 取值 | 舊版/內部拼寫 | 行為 |
-| ------ | --------------- | ---- |
-| `selector` | `selector`、`select`、`fixed`、`fixed(0)` | TCP 和 UDP 各自維護執行時選擇：先看對應網路的選擇，再看 `default`，最後取第一個現存成員，全部在健康過濾之前決定。健康狀態不會把有效選擇換成兄弟成員；選擇可以是直接節點，也可以是巢狀群組 tag。 |
-| `urltest` | `urltest`、`min_moving_avg`、`min_avg10`、`min_last_delay` | 選擇減半移動平均 `(prev + sample) / 2` 最低的存活成員；近期失敗尚未恢復的成員排在其他成員之後。`tolerance` 限制切換。TCP 與 UDP 選擇相互獨立。 |
-| `loadbalance` | `loadbalance`、`roundrobin`、`round_robin`、`balance` | 在存活成員間分發流量。預設 `strategy: "round-robin"` 時，每個群組以及 TCP/UDP 網路各有獨立計數器輪詢（連向同一目標的相鄰連線會從不同節點出去，可能導致綁定用戶端 IP 的 session 失效；需要穩定出口時改用 `consistent-hashing`、`urltest` 或 `score`）。`strategy: "consistent-hashing"` 時，對目標的可註冊網域或 IP 執行 Jump Consistent Hash，使同一主網域下的子網域盡量落到同一後端；缺少目標上下文時退回輪詢。 |
-| `fallback` | `fallback` | 分別為 TCP 和 UDP 依成員順序固定第一個存活成員；更靠前的成員恢復後不會立即切回。 |
-| `score` | `score` | 依實際可靠性、新鮮的目標品質與有界驗證選擇一個存活成員；TCP/UDP 和目標 IPv4/IPv6 證據各自隔離。 |
+| `type` 取值 | 行為 |
+| --- | --- |
+| `selector` | TCP 和 UDP 各自維護執行時選擇：先看對應網路的選擇，再看 `default`，最後取第一個現存成員，全部在健康過濾之前決定。健康狀態不會把有效選擇換成兄弟成員；選擇可以是直接節點，也可以是巢狀群組 tag。 |
+| `urltest` | 選擇減半移動平均 `(prev + sample) / 2` 最低的存活成員；近期失敗尚未恢復的成員排在其他成員之後。`tolerance` 限制切換。TCP 與 UDP 選擇相互獨立。 |
+| `loadbalance` | 在存活成員間分發流量。預設 `strategy: "round-robin"` 時，每個群組以及 TCP/UDP 網路各有獨立計數器輪詢（連向同一目標的相鄰連線會從不同節點出去，可能導致綁定用戶端 IP 的 session 失效；需要穩定出口時改用 `consistent-hashing`、`urltest` 或 `score`）。`strategy: "consistent-hashing"` 時，對目標的可註冊網域或 IP 執行 Jump Consistent Hash，使同一主網域下的子網域盡量落到同一後端；缺少目標上下文時退回輪詢。 |
+| `fallback` | 分別為 TCP 和 UDP 依成員順序固定第一個存活成員；更靠前的成員恢復後不會立即切回。 |
+| `score` | 依實際可靠性、新鮮的目標品質與有界驗證選擇一個存活成員；TCP/UDP 和目標 IPv4/IPv6 證據各自隔離。 |
 
-JSON 中使用上表的規範 `type` 取值。中間一欄的舊拼寫是內部模型接受的別名；JSON 載入器是否接受每個別名尚未核實。內部模型的策略名稱比對不區分 ASCII 大小寫，並忽略括號字尾（所以 `fixed(0)` 按 `fixed` 讀）。無法辨識的策略會當作 `selector` 處理，診斷資訊會註明群組名稱；舊策略名 `honk` 明確無效，必須改用 `score`。
+`type` 取值用小寫。`loadbalance` 也可寫成 `roundrobin`。其他取值會當作節點協定解析，因此未知策略會報錯。
 
-直接成員的順序來自節點清單，與 `filters` 條目和引數順序無關：`"name(backup, primary)"` 不會把 `backup` 排到前面。巢狀群組排在全部直接成員之後，依 tag 的書寫順序排列。這個順序決定 Selector 的首個成員、Fallback 優先順序和 LoadBalance 輪換順序。
+直接成員在前：先是 `outbounds` 中的名稱，依書寫順序；再是 `filter`、`providers` 或 `use_all_providers` 加入的節點，依節點清單順序。巢狀群組排在全部直接成員之後，依書寫順序排列。這個順序決定 Selector 的首個成員、Fallback 優先順序和 LoadBalance 輪換順序。
 
-要明確指定 Fallback 優先順序，把每個節點放進單獨的子群組，再依序列出這些子群組：
+要固定節點的優先順序，就依順序寫在 `outbounds` 中。要讓群組排在節點之前，把該節點放進單獨的群組：
 
 ```json
 {
   "outbounds": [
-    { "tag": "primary-only", "type": "selector", "filters": ["name('primary')"] },
-    { "tag": "backup-only", "type": "selector", "filters": ["name('backup')"] },
-    { "tag": "preferred", "type": "fallback",
-      "filters": ["group('primary-only', 'backup-only')"] }
+    { "tag": "hk", "type": "urltest", "filter": "HK" },
+    { "tag": "backup-only", "type": "selector", "outbounds": ["backup"] },
+    { "tag": "preferred", "type": "fallback", "outbounds": ["hk", "backup-only"] }
   ]
 }
 ```
 
-TCP 依 TCP 探測延遲排序；設定了 `check_url` 時，依該群組的 `check_url` 探測排序。UDP 先依資料 UDP 探測延遲排序，其次依 DNS UDP；沒有 UDP 測量值的成員排在最後，不會借用它的 TCP 延遲。`check_url` 不影響 UDP。在任何成員產生 UDP 測量值之前，UDP 沿用該群組的 TCP 選擇。
+TCP 依 TCP 探測延遲排序；設定了 `url` 時，依該群組的 `url` 探測排序。UDP 先依資料 UDP 探測延遲排序，其次依 DNS UDP；沒有 UDP 測量值的成員排在最後，不會借用它的 TCP 延遲。`url` 不影響 UDP。在任何成員產生 UDP 測量值之前，UDP 沿用該群組的 TCP 選擇。
 
 選擇缺少，或者選中的成員已不屬於該群組時，才退回 `default` 或宣告順序裡的第一個成員。選中的成員沒有合格葉節點時，TCP 和 UDP 都不會改選兄弟成員：只能繼續執行明確設定的 `final`，或下述針對同一葉節點的 TCP 最後嘗試。選中的巢狀群組仍執行自己的策略，因此 URLTest 可以在該子群組內部挑另一個葉節點。
 
@@ -212,7 +211,7 @@ UDP 選擇及 Score 比較要求路徑合格且健康狀態相符。僅啟用 TC
 
 原生 `PUT /api/v1/groups/{groupId}/selection` 用直接成員的 `member_id` 更新選擇，`network: "tcp"|"udp"|"both"` 必填。`both` 會一起驗證、原子發布，TCP 寫入不會連帶改變 UDP。Clash 寫入對映為 `both`，`now` 明確顯示 TCP 選擇。兩者共用 `control/reload` owner、依網路分開的持久化和預熱回呼。依網路的選擇在 reload 和持久化後仍然保留，中斷只在真正關閉後確認。自動代理群組可以在執行時固定成員；下次設定啟用，或透過 DELETE 請求清除固定成員時，固定失效。
 
-群組 PATCH 依記錄的來源位置，改寫可寫 JSON 檔案裡群組的 `type`、`default`、`final`、`tolerance`、`idle_timeout`、`interrupt_connections` 和 `check_url`。其他原文字元組保持不變。改動會走完整驗證、持久寫入和真實 reload，不只停留在記憶體。請求必須帶針對群組 ETag 的強 `If-Match`，並獨立於來源檔案 hash 驗證。寫入後啟用被拒絕時，磁碟內容不會復原。`icon` 可以在設定或來源編輯器裡改，不屬於受限 PATCH 欄位；`tag` 與 `filters` 同樣不受支援。詳見[原生群組控制](./api.md#節點與代理群組)。
+群組 PATCH 依記錄的來源位置，改寫可寫 JSON 檔案裡群組的 `type`、`default`、`final`、`tolerance`、`idle_timeout`、`interrupt_exist_connections` 和 `url`。其他原文字元組保持不變。改動會走完整驗證、持久寫入和真實 reload，不只停留在記憶體。請求必須帶針對群組 ETag 的強 `If-Match`，並獨立於來源檔案 hash 驗證。寫入後啟用被拒絕時，磁碟內容不會復原。`icon` 可以在設定或來源編輯器裡改，不屬於受限 PATCH 欄位；`tag` 與 `filters` 同樣不受支援。詳見[原生群組控制](./api.md#節點與代理群組)。
 
 ### URLTest 冷啟動
 
@@ -275,38 +274,26 @@ TCP 建立失敗且可重試時，Score 群組處理的請求最多再依序試�
 
 每個群組是一個帶群組 `type` 的 `outbounds[]` 條目。在內部模型中，同名宣告不會合併，以最後一份為準。不要在另一個設定片段裡重複宣告同一個群組 tag 來擴充它。
 
-`filters` 條目累加。其他 key 都以最後一次出現的值為準，較早的無效值不會被檢查。
-
 ## 過濾解析
 
-1. 單獨的 `"group('tag')"` 過濾條目——或 `groups[]` 中列出的 tag——把巢狀 tag 加入 `groups`，不作為節點述詞求值。巢狀 tag 可以貢獻該群組目前策略選出的葉節點。包含其他述詞或尾隨文字的 `group(...)` 條目會被忽略並回報診斷資訊；如果群組內只有這一條過濾器，該群組的成員為空。
-2. `name(...)` 比對 `Node.name`。`subtag(...)` 把 `Node.subscription_id` 對映到目前訂閱 tag 並比對該 tag。普通引數是精確比對，`keyword:` 是子字串比對，`regex:` 使用 [Rust regex 語法](https://docs.rs/regex/latest/regex/#syntax)。比對區分大小寫；同一述詞中的多個引數互為替代選項。正規表示式無效時，honk 忽略該過濾條目；其他過濾條目仍可提供成員。
-3. 同一個過濾字串中由 `&&` 連接的述詞依 AND 求值。在述詞前加 `!` 會對其取反。不同的 `name(...)` 與 `subtag(...)` 過濾條目之間依 OR 求值；單獨的 `group(...)` 條目只加入巢狀候選。
-4. 每次訂閱重新整理後都會重建過濾後的成員關係。因此訂閱來源變化後，即使節點 UUID 沒變，舊的成員關係也不會留下。
-5. 既沒有節點過濾器也沒有巢狀群組的群組會接收目前全部節點。明確的 `group()`、空過濾器、空巢狀群組或訂閱重新整理後變空的過濾器均不選擇節點。這些空結果在 JSON 序列化、重新解析和重新整理後仍然保留；有效的同層過濾器繼續依 OR 提供候選，`final` 保持獨立。
+1. `outbounds` 加入其中寫明的節點和巢狀群組。`direct` 與 `block` 只有寫在這裡才會成為成員。找不到的名稱會被拒絕，見[嚴格成員選擇器驗證](#嚴格成員選擇器驗證)。
+2. `providers` 把其餘節點限定為所列訂閱的節點，`use_all_providers` 則限定為任一訂閱的節點。設定 `providers` 後，`use_all_providers` 不起作用。
+3. 在這些節點中，`filter` 保留名稱相符的節點，`exclude_filter` 去掉名稱相符的節點。沒有 `providers` 或 `use_all_providers` 時，兩者作用於全部節點，包括寫在設定中的節點。
+4. 第 2、3 步的結果與 `outbounds` 中的節點合併；同一節點只算一個成員。
+5. 以上 key 都沒有、也沒有巢狀群組的群組會接收全部節點。`filter` 沒有比對到節點時，群組沒有成員，`final` 仍然有效。
 
-honk 會忽略無法解析的過濾器，並在診斷中註明它在群組內節點過濾器中的序號；只有非空的獨立 `group(...)` 條目不參與計數，混合述詞條目仍參與計數。`group()` 會產生 `empty-subgroup` warning。需要全部節點時請刪除過濾器；明確的 `group()` 目前不選擇任何節點。注入的 `direct` 與 `block` 是出站，不是節點池成員：無過濾器的群組、`keyword:`、`regex:` 和 `subtag(...)` 都不會選中它們，只有依名稱寫出的過濾器才會收入，例如 `"name(direct)"`。
+每次訂閱重新整理後都會重建成員關係。表示式區分大小寫，比對名稱中的任意位置；用 `^` 和 `$` 比對完整名稱，用 `(?i)` 忽略大小寫。
 
 ```json
 {
   "outbounds": [
     { "tag": "paid-nodes", "type": "selector",
-      "filters": ["subtag(paid, regex: '^premium-') && !name(keyword: 'Expired')"] },
-    { "tag": "named-nodes", "type": "selector",
-      "filters": ["name('primary', 'backup')"] },
-    { "tag": "literal-names", "type": "selector",
-      "filters": ["name('a&&b', 'a,b', 'keyword: HK')"] },
-    { "tag": "provider-only", "type": "selector",
-      "filters": ["subtag('paid') && !subtag('expired-provider')"] }
+      "providers": ["paid"], "filter": "^premium-", "exclude_filter": "Expired" },
+    { "tag": "named-nodes", "type": "selector", "outbounds": ["primary", "backup"] },
+    { "tag": "all-subscriptions", "type": "selector", "use_all_providers": true }
   ]
 }
 ```
-
-值含 `&&` 或 `,` 時應加引號，例如 `name('a&&b')`。`name(keyword: 'HK')` 比對子字串，`name('keyword: HK')` 則只比對名稱恰好為 `keyword: HK` 的節點。
-
-內嵌節點等沒有目前訂閱 tag 的節點永遠不比對 `subtag(...)`，因此會比對 `!subtag(...)`。只允許訂閱節點時，再加一個正向 `subtag(...)`。
-
-巢狀群組建議在 `filters` 中寫成 `"group('hk', 'jp')"`，或把 tag 列在 `groups[]` 中；`"group(hk|jp)"` 也可以。引號在這裡不保護 `|` 和 `,`：`"group('hk|jp')"` 仍會加入兩個群組。重複的 tag 會被去掉。
 
 ## 巢狀代理群組
 
@@ -346,7 +333,7 @@ honk 會忽略無法解析的過濾器，並在診斷中註明它在群組內節
 
 TCP 復原檢查會經獲准的路由連線到既有的 HTTP 健康檢查目標。同一健康位址族的有效回應，可以復原該路由實際依序通過的故障前綴。只送出請求、取得串流卻未收到回應、換用其他前置節點或使用舊設定的結果，都不符合條件。若沒有獲准的檢查，前綴會維持關閉，直到符合條件的流量提供上述證據。
 
-主動 UDP 復原需要明確設定 [`udp_check_dns`](./global.md#udp_check_dns)（內部模型欄位名）。省略這個設定或提供空清單時，系統不會送出路由復原探測流量。復原探測透過同一條獲准的鏈或路由送出 UDP DNS 查詢，目的地必須已設定，且與失敗的健康位址族相同。有效回應必須來自預期的對端位址和連接埠，且 DNS 交易 ID 和問題相符。授權這次檢查的設定與 Selector 選擇必須仍然有效。回應只能復原已驗證的故障範圍。一般節點探測繼續使用其生效的預設值。
+主動 UDP 復原需要明確設定 [`udp_check_dns`](./global.md#udp_check_dns)。省略這個設定或提供空清單時，系統不會送出路由復原探測流量。復原探測透過同一條獲准的鏈或路由送出 UDP DNS 查詢，目的地必須已設定，且與失敗的健康位址族相同。有效回應必須來自預期的對端位址和連接埠，且 DNS 交易 ID 和問題相符。授權這次檢查的設定與 Selector 選擇必須仍然有效。回應只能復原已驗證的故障範圍。一般節點探測繼續使用其生效的預設值。
 
 移除原有的鏈或路由時，該路徑的主動 UDP 復原便會結束。經過其他前置節點的回應不算是該路徑的復原證據。
 

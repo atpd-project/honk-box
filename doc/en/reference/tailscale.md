@@ -90,7 +90,7 @@ All Tailscale endpoint fields are **restart-required** on reload (`SIGHUP` or Na
 
 - Each Tailscale endpoint registers a reserved synthetic outbound sharing its `tag` (for example `ts-home`).
 - The `tag` must not duplicate any node, group, `direct`, `block`, or another Tailscale endpoint.
-- Route rules (`"outbound": "ts-home"`) and explicit group filters (`name('ts-home')`) can target it directly; wildcard/unfiltered groups do not sweep it in.
+- Route rules (`"outbound": "ts-home"`) and groups that name it in `outbounds` can target it directly; wildcard/unfiltered groups do not sweep it in.
 - **Fail-closed startup**: control registration runs asynchronously so non-Tailscale traffic starts immediately, while dials and probes targeting `ts-home` fail closed until `SelfNode` and peer `MapResponse` state are installed. A dropped control connection does not stop the tailnet: established peers stay usable while honk reconnects, and dials fail closed again only when control refuses the node's registration.
 - **Socket mark isolation**: all TS2021, DERP, STUN, and WireGuard transport sockets carry honk's `bypass_mark()` (`global.so_mark_from_dae`) so eBPF never re-captures tailnet underlay packets.
 - **Identity persistence & key rotation**: persistent machine, node, and Disco X25519 keys are stored in `<data_dir>/state/honk.db` (`tailscale_state`). When the coordination server reports `NodeKeyExpired` or approaches `SelfNode.KeyExpiry` (and on manual `reauth`), honk rotates `NodeKey`, submits `OldNodeKey` during TS2021 re-registration, updates active WireGuard/DERP sessions, and persists the rotated identity when `!ephemeral`.

@@ -144,7 +144,7 @@ The eBPF datapath and userspace evaluate the same mode: a mode switch through th
 
 ## Rule structure
 
-A rule is one object in `route.rules[]`: matcher fields, an `outbound` target, and optionally `"must": true` (and, for `direct`, a policy-routing `mark`; see [Policy-routing marks](#policy-routing-marks)). `route.final` names the fallback outbound used when no rule finalizes; it defaults to `direct` when omitted.
+A rule is one object in `route.rules[]`: matcher fields, an `outbound` target, and optionally `"must": true` (and, for `direct`, a policy-routing `mark`; see [Policy-routing marks](#policy-routing-marks)). `route.final` names the fallback outbound used when no rule finalizes; when omitted, it is the first entry of `outbounds` that is a group, `direct` or `block`, with an `implicit-route-final` warning, or `direct` when there is none.
 
 - Rules are evaluated in array order; the JSON loader assigns the internal model's `priority` values `0, 1, ...` in that order. honk inserts no local-interface routing rules of its own.
 - Listed values within one field are alternatives. Every populated field on a rule must match.
@@ -175,7 +175,7 @@ A rule is one object in `route.rules[]`: matcher fields, an `outbound` target, a
 | `block` | Built-in blocking outbound |
 | Group name | Resolve through that outbound group and its policy |
 
-`Config::validate` rejects a bare node name as an outbound target. Wrap the node in a group, for example `"filters": ["name('node')"]`, and reference the group. A group and a node may not share a name. A configuration may define at most 250 top-level user groups; higher routing ordinals are reserved by the ABI.
+`Config::validate` rejects a bare node name as an outbound target. Wrap the node in a group, for example `"outbounds": ["node"]`, and reference the group. A group and a node may not share a name. A configuration may define at most 250 top-level user groups; higher routing ordinals are reserved by the ABI.
 
 A `direct` or `block` entry in `outbounds[]` may carry its own tag, such as `{ "type": "block", "tag": "REJECT" }`. Rules, `route.final`, a DNS server's `detour` and a group's `outbounds`, `default` and `final` may use that tag for the built-in outbound.
 

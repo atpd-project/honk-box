@@ -80,7 +80,7 @@ Replace `eth0` and the example node address before deployment. The comments give
 
 ## Fuller configuration
 
-This example combines a subscription, a static backup, a `subtag` filter, geo routing, proxied DoH, the Clash API, and persistent state.
+This example combines a subscription, a static backup, a group over both, geo routing, proxied DoH, the Clash API, and persistent state.
 
 ```json
 {
@@ -100,7 +100,7 @@ This example combines a subscription, a static backup, a `subtag` filter, geo ro
   ],
   "outbounds": [
     { "type": "socks", "tag": "backup", "server": "192.0.2.2", "server_port": 1080 },
-    { "type": "fallback", "tag": "proxy", "filters": ["subtag('paid')", "name('backup')"] },
+    { "type": "fallback", "tag": "proxy", "outbounds": ["backup"], "providers": ["paid"] },
     { "type": "direct", "tag": "direct" },
     { "type": "block", "tag": "block" }
   ],
@@ -117,8 +117,7 @@ This example combines a subscription, a static backup, a `subtag` filter, geo ro
   "dns": {
     "servers": [
       { "tag": "direct_dns", "type": "udp", "server": "1.1.1.1", "server_port": 53 },
-      { "tag": "proxy_doh", "type": "https", "server": "dns.google", "path": "/dns-query", "detour": "proxy" },
-      { "tag": "fakeip", "type": "fakeip", "inet4_range": "198.18.0.0/15" }
+      { "tag": "proxy_doh", "type": "https", "server": "dns.google", "path": "/dns-query", "detour": "proxy" }
     ],
     "rules": [
       { "rule_set": ["geosite-cn"], "server": "direct_dns" }
@@ -174,8 +173,8 @@ See the [node reference](./reference/nodes.md).
 
 Build a group in this order:
 
-1. Select members with the group's `filters` array: `name(...)` for static names, `subtag(...)` for subscription provenance, or `group(...)` for nested groups.
-2. Combine predicates with `&&` for AND and `!` to negate one predicate; separate filter entries mean OR.
+1. Name members in `outbounds`: nodes and other groups.
+2. Add nodes by subscription with `providers`, and by name with the regular expressions `filter` and `exclude_filter`.
 3. Choose the group `type`: `selector`, `urltest`, `loadbalance`, `fallback`, or `score`.
 
 Group tags are JSON strings and may contain spaces:
@@ -183,8 +182,8 @@ Group tags are JSON strings and may contain spaces:
 ```json
 {
   "outbounds": [
-    { "type": "selector", "tag": "Hong Kong", "filters": ["name(regex: '^edge\\.example$')"] },
-    { "type": "selector", "tag": "proxy", "filters": ["group('Hong Kong')", "name('edge')"] }
+    { "type": "selector", "tag": "Hong Kong", "filter": "^edge\\.example$" },
+    { "type": "selector", "tag": "proxy", "outbounds": ["Hong Kong", "edge"] }
   ],
   "route": {
     "rules": [
@@ -203,7 +202,7 @@ See the [group reference](./reference/groups.md).
 
 ## Writing routing rules
 
-Rules in `route.rules` are evaluated in order. Targets are `direct`, `block`, a group, or a node tag in the `outbound` field. A rule with `"must": true` is final: sniffing is skipped, and Clash Global/Direct mode never overrides `must` or `block`. Use `geoip` and `geosite` rule fields for GeoIP/geosite data, and `route.final` for the fallback outbound.
+Rules in `route.rules` are evaluated in order. Targets are `direct`, `block`, a group, or a node tag in the `outbound` field. A rule with `"must": true` is final: sniffing is skipped, and Clash Global/Direct mode never overrides `must` or `block`. Use `rule_set` for GeoIP/geosite data, and `route.final` for the fallback outbound.
 
 For gateway management and private-DNS bypass, use the [explicit local-rule migration](./reference/routing.md#explicit-local-rules); honk does not synthesize interface rules. Dead outbounds normally fail closed: honk drops new flows instead of leaking them through `direct`. A TCP group with exactly one unique leaf and no `final` may retry that same proxy, but only within current Selector member paths. UDP groups and all-dead multi-leaf groups remain fail-closed. Point an internet `fallback` at a multi-member group with `policy: fallback` and an explicit fail-closed `final`. Keep at least one DNS upstream forced through `direct`.
 
@@ -211,7 +210,7 @@ See the [routing reference](./reference/routing.md).
 
 ## DNS setup
 
-Declare upstreams in `dns.servers` with a `type` (`udp`, `tcp`, `tls`, `https`, `quic`, `h3`, `local`, `rcode`, or `fakeip`), `tag`, and `server`/`server_port` where applicable. Set `detour` to a node or group tag to force the dial path. Request rules in `dns.rules` choose a server by tag or an `action` such as `reject` or `fakeip`; `dns.final` is the fallback server:
+Declare upstreams in `dns.servers` with a `type` (`udp`, `tcp`, `tls`, `https`, `quic`, `h3`, `local`, or `rcode`), `tag`, and `server`/`server_port` where applicable. Set `detour` to a node or group tag to force the dial path. Request rules in `dns.rules` choose a server by tag or an `action` such as `reject`; `dns.final` is the fallback server:
 
 ```json
 {
@@ -238,7 +237,7 @@ See the [DNS reference](./reference/dns.md).
 
 ## Subscriptions
 
-Declare each source as a `providers` entry with `tag`, `type: "remote"`, and `url`; `subtag(...)` matches that tag.
+Declare each source as a `providers` entry with `tag`, `type: "remote"`, and `url`; a group's `providers` names that tag.
 
 - Shared defaults: `assets.subscription` supplies `ua`, `interval` and `cache`; `assets.route` supplies the download route unless the entry overrides it.
 - Request identity: requests use `honk/<version>` unless the entry or `assets.subscription` sets `ua`. The cache key includes the configured override, so distinct request identities keep distinct stored bodies.

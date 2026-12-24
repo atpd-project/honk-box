@@ -57,14 +57,14 @@
 
 每個訂閱是一個 `providers[]` 物件：`tag` 是名稱，`type` 為 `"remote"`，`url` 是 HTTP(S) 抓取 URL。`file://`、`http-file://` 與 `https-file://` URL 仍不受支援。舊 `.dae` 條目語法（裸寫或帶引號的 URL、`(UA)` 字尾、內嵌標籤）已移除；[方言參考](./dialect.md) 現在是 stub，指向 JSON 設定文件。
 
-名稱唯一性不強制：兩個 provider 共用同一 `tag` 時，共享同一條 `subtag('<tag>')` filter 字串，選中兩個訂閱的節點。
+名稱唯一性不強制：兩個 provider 共用同一 `tag` 時，群組的 `providers` 寫該 tag 會同時選中兩個訂閱的節點。
 
 ## 內部模型
 
 | 欄位 | 型別 | 預設值 | JSON 欄位 | 意義 |
 | --- | --- | --- | --- | --- |
 | `id` | UUID | 隨機 UUID | 否 | 執行時訂閱身分。SIGHUP 時，如果抓取身分與已有訂閱匹配，就保留這個值；抓取身分由 URL、設定的 `ua` 和 header 組成。結構化設定 `id` 時，值不能為 nil，並且要在所有條目中唯一。 |
-| `name` | string | `""` | `tag` | 顯示標籤，也是代理群組 `subtag(...)` 過濾條件和 DNS `subtag(...)` 規則用的值。 |
+| `name` | string | `""` | `tag` | 顯示標籤，也是代理群組 `providers` 和 DNS `subtag(...)` 規則用的值。 |
 | `url` | string | `""` | `url` | HTTP(S) 抓取 URL。 |
 | `sub_type` | enum | `simple` | 否 | 正文解析器：`simple`、`clash`、`sip008` 或 `custom`。 |
 | `update_interval` | u64 | `86400` | `update_interval` | 定期重新整理間隔，單位為秒；`0` 停用定期重新整理。 |
@@ -165,7 +165,7 @@ SIGHUP 時，抓取身分相同的訂閱保留執行時 ID；抓取身分由 URL
 {
   "outbounds": [
     { "type": "socks", "tag": "bootstrap", "server": "192.168.1.2", "server_port": 1080 },
-    { "type": "selector", "tag": "Bootstrap", "filters": ["name('bootstrap')"] }
+    { "type": "selector", "tag": "Bootstrap", "outbounds": ["bootstrap"] }
   ],
   "providers": [
     { "tag": "provider", "type": "remote", "url": "https://example.com/sub", "download_detour": "Bootstrap" }

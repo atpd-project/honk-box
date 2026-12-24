@@ -80,7 +80,7 @@ Geo 資源另外依一般檔案尋找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`
 
 ## 完整設定
 
-本例組合了訂閱、靜態後備節點、`subtag` 過濾、Geo 路由、經代理的 DoH、Clash API 與持久化狀態。
+本例組合了訂閱、靜態後備節點、包含兩者的群組、Geo 路由、經代理的 DoH、Clash API 與持久化狀態。
 
 ```json
 {
@@ -100,7 +100,7 @@ Geo 資源另外依一般檔案尋找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`
   ],
   "outbounds": [
     { "type": "socks", "tag": "backup", "server": "192.0.2.2", "server_port": 1080 },
-    { "type": "fallback", "tag": "proxy", "filters": ["subtag('paid')", "name('backup')"] },
+    { "type": "fallback", "tag": "proxy", "outbounds": ["backup"], "providers": ["paid"] },
     { "type": "direct", "tag": "direct" },
     { "type": "block", "tag": "block" }
   ],
@@ -117,8 +117,7 @@ Geo 資源另外依一般檔案尋找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`
   "dns": {
     "servers": [
       { "tag": "direct_dns", "type": "udp", "server": "1.1.1.1", "server_port": 53 },
-      { "tag": "proxy_doh", "type": "https", "server": "dns.google", "path": "/dns-query", "detour": "proxy" },
-      { "tag": "fakeip", "type": "fakeip", "inet4_range": "198.18.0.0/15" }
+      { "tag": "proxy_doh", "type": "https", "server": "dns.google", "path": "/dns-query", "detour": "proxy" }
     ],
     "rules": [
       { "rule_set": ["geosite-cn"], "server": "direct_dns" }
@@ -174,8 +173,8 @@ Geo 資源另外依一般檔案尋找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`
 
 依下列順序建置群組：
 
-1. 用組的 `filters` 陣列選擇成員：靜態名稱 `name(...)`、訂閱來源 `subtag(...)`、巢狀組 `group(...)`。
-2. 謂詞用 `&&` 表示 AND、用 `!` 對單個謂詞取反；不同 filter 條目之間是 OR。
+1. 在 `outbounds` 中寫明成員：節點和其他群組。
+2. 用 `providers` 依訂閱加入節點，用正規表示式 `filter` 和 `exclude_filter` 依名稱篩選。
 3. 選擇組 `type`：`selector`、`urltest`、`loadbalance`、`fallback` 或 `score`。
 
 組 tag 是 JSON 字串，可以含空格：
@@ -183,8 +182,8 @@ Geo 資源另外依一般檔案尋找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`
 ```json
 {
   "outbounds": [
-    { "type": "selector", "tag": "Hong Kong", "filters": ["name(regex: '^edge\\.example$')"] },
-    { "type": "selector", "tag": "proxy", "filters": ["group('Hong Kong')", "name('edge')"] }
+    { "type": "selector", "tag": "Hong Kong", "filter": "^edge\\.example$" },
+    { "type": "selector", "tag": "proxy", "outbounds": ["Hong Kong", "edge"] }
   ],
   "route": {
     "rules": [
@@ -203,7 +202,7 @@ Selector 的 TCP 和 UDP 都跟隨已選成員，不會因健康狀態切換到�
 
 ## 撰寫路由規則
 
-`route.rules` 中的規則按順序求值。目標寫在 `outbound` 欄位：`direct`、`block`、組名或節點 tag。帶 `"must": true` 的規則是最終結果：跳過嗅探，Clash Global/Direct 模式也覆蓋不了 `must` 或 `block`。GeoIP/geosite 用規則的 `geoip`/`geosite` 欄位，兜底出站用 `route.final`。
+`route.rules` 中的規則按順序求值。目標寫在 `outbound` 欄位：`direct`、`block`、組名或節點 tag。帶 `"must": true` 的規則是最終結果：跳過嗅探，Clash Global/Direct 模式也覆蓋不了 `must` 或 `block`。GeoIP/geosite 資料用 `rule_set`，兜底出站用 `route.final`。
 
 閘道器管理存取和私網 DNS 繞過依[顯式本機路由遷移](./reference/routing.md#顯式本地路由)設定；honk 不會自動產生介面規則。
 
@@ -213,7 +212,7 @@ Selector 的 TCP 和 UDP 都跟隨已選成員，不會因健康狀態切換到�
 
 ## DNS 設定
 
-上游在 `dns.servers` 中宣告，帶 `type`（`udp`、`tcp`、`tls`、`https`、`quic`、`h3`、`local`、`rcode` 或 `fakeip`）、`tag`，以及適用的 `server`/`server_port`。把 `detour` 設為節點或組 tag 可強制撥號路徑。請求規則在 `dns.rules` 中按 tag 選擇伺服器，或用 `reject`/`fakeip` 等 `action`；`dns.final` 是兜底伺服器：
+上游在 `dns.servers` 中宣告，帶 `type`（`udp`、`tcp`、`tls`、`https`、`quic`、`h3`、`local` 或 `rcode`）、`tag`，以及適用的 `server`/`server_port`。把 `detour` 設為節點或組 tag 可強制撥號路徑。請求規則在 `dns.rules` 中按 tag 選擇伺服器，或用 `reject` 等 `action`；`dns.final` 是兜底伺服器：
 
 ```json
 {
@@ -242,7 +241,7 @@ Selector 的 TCP 和 UDP 都跟隨已選成員，不會因健康狀態切換到�
 
 ## 訂閱
 
-每個來源寫成 `tag: 'url'`，`subtag(...)` 會比對該標籤。要單獨覆蓋 `ua`、`interval`、`cache` 或 `route`，在帶引號的 URL 後接一個區塊。
+每個來源是一個 `providers` 項目，帶 `tag`、`type: "remote"` 和 `url`；群組的 `providers` 引用該 tag。
 
 - 共用預設值：`assets.subscription` 提供 `ua`、`interval` 和 `cache`；未單獨設定下載出口時使用 `assets.route`。
 - 請求身分：請求預設使用 `honk/<version>`，條目或 `assets.subscription` 設定的 `ua` 會蓋過它。快取 key 包含設定中的覆蓋值，因此不同的請求身分會使用不同的已存內容。

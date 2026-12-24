@@ -2,7 +2,7 @@
 
 A group is an entry in the top-level `outbounds` array whose `type` is a group policy (`selector`, `urltest`, `loadbalance`, `fallback` or `score`), with a `tag`, member selection through `filters` (and nested groups through `groups`), and an optional `final`. A configuration may define at most 250 top-level user groups; higher routing ordinals are reserved by the ABI.
 
-Verified JSON keys on a group entry are `tag`, `type`, `filters`, `groups` and `final`. The remaining fields on this page (`default`, `exit`, `check_url`, `tolerance`, `idle_timeout`, `interrupt_connections`, `icon`) keep their internal-model field names; their exact JSON spelling is not yet verified against the schema.
+The JSON keys are the ones in the table below. `honk-box check` rejects any other key; `honk-box run` ignores it, so a group that names its members in an unknown key takes every node instead.
 
 ```json
 {
@@ -10,21 +10,19 @@ Verified JSON keys on a group entry are `tag`, `type`, `filters`, `groups` and `
     {
       "tag": "hk",
       "type": "urltest",
-      "filters": [
-        "subtag('airport') && name(keyword: 'HK')",
-        "name(regex: '^Hong Kong ')"
-      ],
-      "check_url": "https://probe.example:8443/check,192.0.2.10,2001:db8::10",
+      "providers": ["airport"],
+      "filter": "HK|^Hong Kong ",
+      "url": "https://probe.example:8443/check,192.0.2.10,2001:db8::10",
       "icon": "https://example.com/icon.svg",
       "tolerance": 50,
       "idle_timeout": 1800,
-      "interrupt_connections": true,
+      "interrupt_exist_connections": true,
       "final": "direct"
     },
     {
       "tag": "proxy",
       "type": "selector",
-      "filters": ["group('hk')", "name('backup')"],
+      "outbounds": ["hk", "backup"],
       "default": "hk",
       "final": "direct"
     }
@@ -37,21 +35,23 @@ Verified JSON keys on a group entry are `tag`, `type`, `filters`, `groups` and `
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `tag` | required | Group tag used as an outbound in routing and APIs; the internal field is `name`. |
-| `type` | `selector` | Member-selection policy; accepted values are in [Policies](#policies). |
+| `type` | required | Member-selection policy; accepted values are in [Policies](#policies). |
 | `strategy` | `round-robin` | Load-balance selection strategy for `loadbalance` groups: `round-robin` (default; alias `round_robin`) or `consistent-hashing` (alias `consistent_hashing`, hashes the target's registrable domain or IP via FNV-1a 64 + Jump Consistent Hash). Ignored by other policies. |
-| `filters[]`: `name(...)` | `[]` | Select nodes by node name; stored in `filters` and `nodes`, with matches resolved to node UUIDs. |
-| `filters[]`: `subtag(...)` | `[]` | Select nodes by the current tag of the subscription that produced them; stored in `filters` and `nodes`. The tag comes from the subscription entry; see [Internal model](./subscription.md#internal-model). |
-| `filters[]`: `group(...)`, or `groups[]` | `[]` | Add nested group tags to `groups`; `group(...)` accepts comma-separated arguments and pipe-separated tags. |
-| `default` | `null` | Initial or fallback member tag for `selector` (internal-model field name). |
+| `outbounds` | `[]` | Names of nodes and groups, in order. An explicit empty array is rejected unless another key supplies members. |
+| `filter` (alias `include`) | `null` | [Regular expression](https://docs.rs/regex/latest/regex/#syntax); adds every node whose name matches. |
+| `exclude_filter` (alias `exclude`) | `null` | Regular expression; leaves out nodes whose name matches. Does not affect names listed in `outbounds`. |
+| `providers` | `[]` | Subscription tags; adds the nodes of these subscriptions. |
+| `use_all_providers` | `false` | Adds the nodes of every subscription. |
+| `groups` | `[]` | Names of nested groups; the same as naming them in `outbounds`. |
+| `default` | `null` | Initial or fallback member tag for `selector`. |
 | `final` | `null` | Target used when the policy has no eligible selection; see [`final`](#final). |
 | `exit` | `null` | Experimental. Append one [supported proxy hop](./nodes.md#proxy-chains) to the selected path. VLESS TCP multiplexing and hostname-based ECH discovery are unavailable on that hop. See [UDP path requirements](#udp-through-an-exit). An explicit `block` remains terminal. |
-| `check_url` | `null` | Per-group TCP health-check target for non-Selector policies; see [`check_url`](#check_url). |
+| `url` | `null` | Per-group TCP health-check target for non-Selector policies; see [`url`](#url). |
 | `tolerance` | `50` | URLTest switch threshold in milliseconds; see [`tolerance`](#tolerance). |
 | `idle_timeout` | `null` | Seconds without a selection after which a group pauses member probes; see [`idle_timeout`](#idle_timeout). |
-| `interrupt_connections` | `false` | Closes affected live transports when the selection changes; see [`interrupt_connections`](#interrupt_connections). |
+| `interrupt_exist_connections` | `false` | Closes affected live transports when the selection changes; see [`interrupt_exist_connections`](#interrupt_exist_connections). |
 | `icon` | `null` | Group icon served by native group reads; see [`icon`](#icon). |
-| — (`check_interval`, internal only) | `null` | Per-group interval field in seconds. The current runtime does not consult it and uses the global interval. |
-| — (`id`, internal only) | random UUID | Internal group identity generated when the field is absent. |
+| `interval` | `null` | Accepted with a warning and not used; health checks run at the global interval. |
 
 This page distinguishes three terms: a health check is the check a proxy group performs periodically; a delay test is triggered on demand through an API or the UI; a probe is a single measurement, and health checks and delay tests both consist of probes.
 
@@ -71,12 +71,12 @@ An unknown target rejects the configuration at startup or reload with `invalid-g
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "selector", "filters": ["name('HK')"], "final": "direct" }
+    { "tag": "hk", "type": "selector", "filter": "HK", "final": "direct" }
   ]
 }
 ```
 
-### check_url
+### url
 
 Per-group TCP health-check target for non-Selector policies.
 
@@ -89,8 +89,8 @@ Do not set it on a Selector: honk logs a warning and never probes the URL. The S
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "urltest", "filters": ["name('HK')"],
-      "check_url": "https://probe.example:8443/check,192.0.2.10,2001:db8::10" }
+    { "tag": "hk", "type": "urltest", "filter": "HK",
+      "url": "https://probe.example:8443/check,192.0.2.10,2001:db8::10" }
   ]
 }
 ```
@@ -101,14 +101,14 @@ Milliseconds by which another URLTest member must be faster before the group swi
 
 The value is a plain JSON integer number of milliseconds: write `"tolerance": 50`, not `"50ms"`. The effective minimum is 1 ms.
 
-The default is `50`: without an explicit value, a URLTest group inherits the global `check_tolerance` setting (internal-model field name).
+The default is `50`: without an explicit value, a URLTest group inherits the global `check_tolerance` setting.
 
 A URLTest group keeps its current member until another member is faster by more than `max(tolerance, 1 ms)`. A current member without a fresh measurement or with recent failures gets no such hold.
 
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "urltest", "filters": ["name('HK')"], "tolerance": 50 }
+    { "tag": "hk", "type": "urltest", "filter": "HK", "tolerance": 50 }
   ]
 }
 ```
@@ -117,21 +117,21 @@ A URLTest group keeps its current member until another member is faster by more 
 
 Seconds without a selection after which a group pauses member probes. The behavior corresponds to Clash's `lazy`.
 
-The value is a plain JSON integer number of seconds: write `"idle_timeout": 1800`, not `"30m"`. `"idle_timeout": 0` keeps the group idle between selections without triggering per-selection wake-up probes; it does not time out connections.
+The value is a number of seconds or a duration string such as `"30m"`. `"idle_timeout": 0` keeps the group idle between selections without triggering per-selection wake-up probes; it does not time out connections.
 
 The default is `null`, and honk then uses 1800 seconds.
 
-An automatic group is idle until its first selection and again after `idle_timeout` seconds without one. Periodic probes of its direct members pause while it is idle and resume on the next unpinned selection (traversed automatic subgroups wake on use). An active `Selector` or a manually pinned automatic group (on its pinned network) never wakes unselected direct members or unselected subgroups; only a Selector's current TCP and UDP picks, a manually pinned automatic-group member (including its custom `check_url`), and a non-builtin `final` node keep periodic probes while their groups are idle, and changing a selection or pin onto a suspended node probes it immediately. A node pauses periodic probes whenever every automatic group owning it is idle and no group holds it fixed; between full cycles, suspended nodes are recovered only when an owning idle automatic group has no alive member left on TCP, data UDP, or its custom `check_url`.
+An automatic group is idle until its first selection and again after `idle_timeout` seconds without one. Periodic probes of its direct members pause while it is idle and resume on the next unpinned selection (traversed automatic subgroups wake on use). An active `Selector` or a manually pinned automatic group (on its pinned network) never wakes unselected direct members or unselected subgroups; only a Selector's current TCP and UDP picks, a manually pinned automatic-group member (including its custom `url`), and a non-builtin `final` node keep periodic probes while their groups are idle, and changing a selection or pin onto a suspended node probes it immediately. A node pauses periodic probes whenever every automatic group owning it is idle and no group holds it fixed; between full cycles, suspended nodes are recovered only when an owning idle automatic group has no alive member left on TCP, data UDP, or its custom `url`.
 
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "urltest", "filters": ["name('HK')"], "idle_timeout": 1800 }
+    { "tag": "hk", "type": "urltest", "filter": "HK", "idle_timeout": 1800 }
   ]
 }
 ```
 
-### interrupt_connections
+### interrupt_exist_connections
 
 Selection changes close affected live userspace transports, using captured group identities and network.
 
@@ -139,13 +139,13 @@ The value is a JSON boolean, `true` or `false`.
 
 The default is `false`.
 
-Interruption retires transports rather than removing tracking, and shared UDP carriers keep unaffected views. LoadBalance rotation never closes connections. Only networks whose selection actually changed are interrupted, matched by the group path captured from existing traffic rather than inferred from the current leaf list. In the userspace router (Windows and `tun`) and for server inbounds, this covers TCP connections; UDP sessions there are not tracked and stay open.
+Interruption retires transports rather than removing tracking, and shared UDP carriers keep unaffected views. LoadBalance rotation never closes connections. Only networks whose selection actually changed are interrupted, matched by the group path captured from existing traffic rather than inferred from the current leaf list. In the userspace router (Windows and `tun`) and for server inbounds, this covers TCP connections and UDP sessions; the next packet of a closed UDP session opens a new one.
 
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "selector", "filters": ["name('HK')"],
-      "interrupt_connections": true }
+    { "tag": "hk", "type": "selector", "filter": "HK",
+      "interrupt_exist_connections": true }
   ]
 }
 ```
@@ -163,7 +163,7 @@ A value outside this form rejects the configuration. Native group reads mask lis
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "selector", "filters": ["name('HK')"],
+    { "tag": "hk", "type": "selector", "filter": "HK",
       "icon": "https://example.com/icon.svg" }
   ]
 }
@@ -171,32 +171,31 @@ A value outside this form rejects the configuration. Native group reads mask lis
 
 ## Policies
 
-| `type` value | Legacy/internal spellings | Behavior |
-| -------------- | ---------------------- | -------- |
-| `selector` | `selector`, `select`, `fixed`, `fixed(0)` | For TCP and UDP independently, the group uses that network's runtime choice, then `default`, then the first existing member before health filtering. Health never replaces a valid choice with a sibling. The choice may be a direct node or nested group. |
-| `urltest` | `urltest`, `min_moving_avg`, `min_avg10`, `min_last_delay` | Selects the alive member with the lowest halving moving average `(prev + sample) / 2`; members with recent unrecovered failures rank after all others. `tolerance` limits switching. TCP and UDP selections are independent. |
-| `loadbalance` | `loadbalance`, `roundrobin`, `round_robin`, `balance` | Distributes across alive members in member order. With the default `strategy: "round-robin"`, it rotates using independent counters per group and TCP/UDP network (consecutive connections to one destination leave through different nodes, which can break session-pinned services; use `consistent-hashing`, `urltest` or `score` when sessions must persist). With `strategy: "consistent-hashing"`, it maps the target's registrable domain or IP via Jump Consistent Hash so subdomains share a backend when available, falling back to round-robin if no target context is present. |
-| `fallback` | `fallback` | Pins the first alive member in member order independently for TCP and UDP; recovery of an earlier member does not immediately fail back. |
-| `score` | `score` | Always compiled; chooses one alive member using observed reliability, fresh target quality and bounded validation. TCP/UDP and target IPv4/IPv6 evidence remain separate. |
+| `type` value | Behavior |
+| --- | --- |
+| `selector` | For TCP and UDP independently, the group uses that network's runtime choice, then `default`, then the first existing member before health filtering. Health never replaces a valid choice with a sibling. The choice may be a direct node or nested group. |
+| `urltest` | Selects the alive member with the lowest halving moving average `(prev + sample) / 2`; members with recent unrecovered failures rank after all others. `tolerance` limits switching. TCP and UDP selections are independent. |
+| `loadbalance` | Distributes across alive members in member order. With the default `strategy: "round-robin"`, it rotates using independent counters per group and TCP/UDP network (consecutive connections to one destination leave through different nodes, which can break session-pinned services; use `consistent-hashing`, `urltest` or `score` when sessions must persist). With `strategy: "consistent-hashing"`, it maps the target's registrable domain or IP via Jump Consistent Hash so subdomains share a backend when available, falling back to round-robin if no target context is present. |
+| `fallback` | Pins the first alive member in member order independently for TCP and UDP; recovery of an earlier member does not immediately fail back. |
+| `score` | Always compiled; chooses one alive member using observed reliability, fresh target quality and bounded validation. TCP/UDP and target IPv4/IPv6 evidence remain separate. |
 
-Use the canonical `type` values above in JSON. The legacy spellings in the middle column are the internal model's accepted aliases; whether the JSON loader accepts every alias is not yet verified. Policy matching in the internal model is ASCII case-insensitive and ignores a parenthesized suffix (so `fixed(0)` reads as `fixed`). honk maps an unrecognized policy to `selector` and emits a diagnostic naming the group. Legacy `honk` is invalid; use `score`.
+Write the `type` value in lowercase. `roundrobin` is accepted for `loadbalance`. Any other value is read as a node protocol, so an unknown policy is an error.
 
-Direct members keep the order of the node list, not the order of `filters` entries or arguments: `"name(backup, primary)"` does not put `backup` first. Nested groups follow all direct members, in the order their tags were written. This order decides the Selector's first member, Fallback preference and LoadBalance rotation.
+Direct members come first: the names in `outbounds` in the order written, then the nodes added by `filter`, `providers` or `use_all_providers` in the order of the node list. Nested groups follow all direct members, in the order written. This order decides the Selector's first member, Fallback preference and LoadBalance rotation.
 
-To set a Fallback preference explicitly, put each node in its own subgroup and list the subgroups in order:
+To prefer nodes in a fixed order, list them in `outbounds`. To put a group before a node, wrap the node in its own group:
 
 ```json
 {
   "outbounds": [
-    { "tag": "primary-only", "type": "selector", "filters": ["name('primary')"] },
-    { "tag": "backup-only", "type": "selector", "filters": ["name('backup')"] },
-    { "tag": "preferred", "type": "fallback",
-      "filters": ["group('primary-only', 'backup-only')"] }
+    { "tag": "hk", "type": "urltest", "filter": "HK" },
+    { "tag": "backup-only", "type": "selector", "outbounds": ["backup"] },
+    { "tag": "preferred", "type": "fallback", "outbounds": ["hk", "backup-only"] }
   ]
 }
 ```
 
-TCP ranks by TCP probe latency, or by the group's `check_url` probes when set. UDP ranks by data UDP probe latency, then DNS UDP; a member without UDP measurements ranks last instead of borrowing its TCP latency. `check_url` does not affect UDP. Until any member has a UDP measurement, UDP reuses the group's TCP choice.
+TCP ranks by TCP probe latency, or by the group's `url` probes when set. UDP ranks by data UDP probe latency, then DNS UDP; a member without UDP measurements ranks last instead of borrowing its TCP latency. `url` does not affect UDP. Until any member has a UDP measurement, UDP reuses the group's TCP choice.
 
 Only missing or no-longer-member choices fall through to `default` or the first declared member. An existing chosen member without an eligible leaf does not fall back to a sibling, on either TCP or UDP: the only continuations are an explicit `final` or the same-leaf TCP last-resort rule below. A chosen nested group still applies its own policy, so URLTest may select another leaf inside that group.
 
@@ -276,38 +275,26 @@ Each challenger's pair with the selection is judged on its own shared blocks; th
 
 Each group is one `outbounds[]` entry with a group `type`. In the internal model, declarations with the same tag do not merge: the last one wins. Do not repeat a group tag to extend a definition from another configuration fragment.
 
-`filters` entries accumulate. Every other key keeps its last occurrence, and honk does not validate earlier occurrences.
-
 ## Filter resolution
 
-1. A standalone `"group('tag')"` filter entry — or a tag listed in `groups[]` — adds nested tags to `groups`. It is not evaluated as a node predicate. A nested tag may contribute the leaf selected by that group's current policy. A `group(...)` entry containing another predicate or trailing text is reported as a diagnostic and ignored. A group whose only filter is such an entry remains empty.
-2. `name(...)` matches `Node.name`. `subtag(...)` maps `Node.subscription_id` to the current subscription tag and matches that tag. Plain arguments are exact matches, `keyword:` is a substring match, and `regex:` uses [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax). Matching is case-sensitive; multiple arguments in one predicate are alternatives. An invalid regex makes honk ignore that filter entry; other filter entries still contribute members.
-3. `&&` combines predicates inside one filter string with AND. Prefixing a predicate with `!` negates it. Separate `name(...)` and `subtag(...)` filter entries combine with OR; standalone `group(...)` entries add nested candidates.
-4. Filter-derived membership is rebuilt after every subscription refresh. Stable node UUIDs therefore do not retain stale membership after their subscription provenance changes.
-5. A group with neither node filters nor nested groups selects all current nodes. Explicit `group()`, an empty filter, an empty nested group, or a filter emptied by subscription refresh selects nothing. Empty contributions remain explicit through JSON round-trips and refresh; valid sibling filters still contribute by OR, and `final` remains independent.
+1. `outbounds` adds each named node and nested group. `direct` and `block` are members only when named here. A name that matches nothing is rejected; see [Strict member selector validation](#strict-member-selector-validation).
+2. `providers` limits the other nodes to those of the named subscriptions, and `use_all_providers` to those of any subscription. With `providers` set, `use_all_providers` has no effect.
+3. From those nodes, `filter` keeps the names it matches and `exclude_filter` drops the names it matches. Without `providers` or `use_all_providers`, both apply to every node, including nodes written in the configuration.
+4. The result of steps 2 and 3 is added to the nodes from `outbounds`; a node is a member once.
+5. A group with none of these keys and no nested group takes every node. A `filter` that matches nothing gives a group without members; `final` still applies.
 
-A filter honk cannot parse is ignored. Its diagnostic reports the ordinal among the group's node filters, counting mixed entries but excluding nonempty standalone `group(...)` entries. `group()` emits `empty-subgroup`. To include all nodes, remove the filter, because an explicit `group()` now selects none. The injected `direct` and `block` are outbounds, not pool members. An unfiltered group, `keyword:`, `regex:` and `subtag(...)` never select them, and only a filter that spells the name exactly (`"name(direct)"`) admits one.
+Membership is rebuilt after every subscription refresh. The expressions are case-sensitive and match anywhere in the name; use `^` and `$` for a whole name and `(?i)` to ignore case.
 
 ```json
 {
   "outbounds": [
     { "tag": "paid-nodes", "type": "selector",
-      "filters": ["subtag(paid, regex: '^premium-') && !name(keyword: 'Expired')"] },
-    { "tag": "named-nodes", "type": "selector",
-      "filters": ["name('primary', 'backup')"] },
-    { "tag": "literal-names", "type": "selector",
-      "filters": ["name('a&&b', 'a,b', 'keyword: HK')"] },
-    { "tag": "provider-only", "type": "selector",
-      "filters": ["subtag('paid') && !subtag('expired-provider')"] }
+      "providers": ["paid"], "filter": "^premium-", "exclude_filter": "Expired" },
+    { "tag": "named-nodes", "type": "selector", "outbounds": ["primary", "backup"] },
+    { "tag": "all-subscriptions", "type": "selector", "use_all_providers": true }
   ]
 }
 ```
-
-Quote values that contain `&&` or `,`, as in `name('a&&b')`. `name(keyword: 'HK')` matches a substring, but `name('keyword: HK')` matches a node named exactly `keyword: HK`.
-
-A node without a current subscription tag, such as an inline node, never matches `subtag(...)`, so it does match `!subtag(...)`. Add a positive `subtag(...)` when only subscription nodes should qualify.
-
-For nested groups, prefer `"group('hk', 'jp')"` in `filters`, or list the tags in `groups[]`; `"group(hk|jp)"` also works. Quotes do not protect `|` or `,` here: `"group('hk|jp')"` still adds two groups. Repeated tags are dropped.
 
 ## Nested groups
 
@@ -347,7 +334,7 @@ An exit does not need to accept a direct connection from honk. If front `A` repe
 
 TCP recovery checks use an existing HTTP health target through the authorized route. A valid response on the same health address family can reopen a failed prefix if the route traversed that prefix in order. Writes, a stream without a response, a different front and checks from a retired configuration do not qualify. Without an authorized check, the prefix stays closed until eligible traffic supplies that evidence.
 
-Active UDP recovery requires explicitly configured [`udp_check_dns`](./global.md#udp_check_dns) (internal-model field name). An omitted or empty list authorizes no routed recovery traffic. Recovery sends a UDP DNS query through the same admitted chain or route to a configured destination in the failed health address family. A valid answer must come from the expected peer address and port and match the DNS transaction ID and question. The configuration and any Selector choice used to authorize the check must still be current. The answer can reopen only the witnessed fault scope. Ordinary node checks continue to use their effective defaults.
+Active UDP recovery requires explicitly configured [`udp_check_dns`](./global.md#udp_check_dns). An omitted or empty list authorizes no routed recovery traffic. Recovery sends a UDP DNS query through the same admitted chain or route to a configured destination in the failed health address family. A valid answer must come from the expected peer address and port and match the DNS transaction ID and question. The configuration and any Selector choice used to authorize the check must still be current. The answer can reopen only the witnessed fault scope. Ordinary node checks continue to use their effective defaults.
 
 Removing the original chain or route ends its active UDP recovery. A reply through a different front provides no recovery evidence for that path.
 

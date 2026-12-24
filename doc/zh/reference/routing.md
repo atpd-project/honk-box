@@ -144,7 +144,7 @@ eBPF 数据路径和用户态判断的是同一个模式：通过 Clash API 切�
 
 ## 规则结构
 
-一条规则是 `route.rules[]` 中的一个对象：matcher 字段、`outbound` 目标，以及可选的 `"must": true`（`direct` 还可带策略路由 `mark`，见[策略路由 mark](#策略路由-mark)）。`route.final` 是没有规则最终确定结果时使用的回退出口；省略时默认 `direct`。
+一条规则是 `route.rules[]` 中的一个对象：matcher 字段、`outbound` 目标，以及可选的 `"must": true`（`direct` 还可带策略路由 `mark`，见[策略路由 mark](#策略路由-mark)）。`route.final` 是没有规则最终确定结果时使用的回退出口；省略时取 `outbounds` 中第一个组、`direct` 或 `block` 条目，并给出 `implicit-route-final` warning；没有这样的条目时为 `direct`。
 
 - 规则按数组顺序求值；JSON 加载器按该顺序分配内部模型的 `priority` 值 `0, 1, ...`。honk 不会自行插入本地接口路由规则。
 - 同一字段内列出的值互为备选。一条规则里每个非空字段都必须匹配。
@@ -175,7 +175,7 @@ eBPF 数据路径和用户态判断的是同一个模式：通过 Clash API 切�
 | `block` | 内置阻断出站 |
 | 代理组名 | 按该出站组及其策略解析 |
 
-`Config::validate` 拒绝裸节点名作出站目标。先把节点加入组，例如用 `"filters": ["name('node')"]` 建一个组，再引用组名。组与节点也不允许同名。每份配置最多可定义 250 个顶层用户组；更高的路由序号由 ABI 保留。
+`Config::validate` 拒绝裸节点名作出站目标。先把节点加入组，例如用 `"outbounds": ["node"]` 建一个组，再引用组名。组与节点也不允许同名。每份配置最多可定义 250 个顶层用户组；更高的路由序号由 ABI 保留。
 
 `outbounds[]` 中的 `direct` 或 `block` 条目可以使用自己的 tag，例如 `{ "type": "block", "tag": "REJECT" }`。规则、`route.final`、DNS 服务器的 `detour` 以及组的 `outbounds`、`default` 和 `final` 可用该 tag 引用对应的内置出站。
 

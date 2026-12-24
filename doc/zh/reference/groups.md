@@ -2,7 +2,7 @@
 
 代理组是顶层 `outbounds` 数组中的一个条目，其 `type` 是组策略（`selector`、`urltest`、`loadbalance`、`fallback` 或 `score`），带 `tag`、经 `filters` 选择成员（嵌套组经 `groups`），以及可选的 `final`。每份配置最多可定义 250 个顶层用户组；更高的路由序号由 ABI 保留。
 
-经核实的组条目 JSON key 有 `tag`、`type`、`filters`、`groups` 和 `final`。本文其余字段（`default`、`exit`、`check_url`、`tolerance`、`idle_timeout`、`interrupt_connections`、`icon`）保留内部模型字段名；其确切 JSON 拼写尚未对照 schema 核实。
+JSON key 以下表为准。其他 key 会被 `honk-box check` 拒绝，而 `honk-box run` 会忽略它们：成员写在未知 key 里的组会改为接收全部节点。
 
 ```json
 {
@@ -10,21 +10,19 @@
     {
       "tag": "hk",
       "type": "urltest",
-      "filters": [
-        "subtag('airport') && name(keyword: 'HK')",
-        "name(regex: '^Hong Kong ')"
-      ],
-      "check_url": "https://probe.example:8443/check,192.0.2.10,2001:db8::10",
+      "providers": ["airport"],
+      "filter": "HK|^Hong Kong ",
+      "url": "https://probe.example:8443/check,192.0.2.10,2001:db8::10",
       "icon": "https://example.com/icon.svg",
       "tolerance": 50,
       "idle_timeout": 1800,
-      "interrupt_connections": true,
+      "interrupt_exist_connections": true,
       "final": "direct"
     },
     {
       "tag": "proxy",
       "type": "selector",
-      "filters": ["group('hk')", "name('backup')"],
+      "outbounds": ["hk", "backup"],
       "default": "hk",
       "final": "direct"
     }
@@ -37,21 +35,23 @@
 | Key | 默认值 | 含义 |
 | --- | --- | --- |
 | `tag` | 必填 | 在路由和 API 中用作出站的组 tag；内部字段为 `name`。 |
-| `type` | `selector` | 成员选择策略；接受的取值见[策略](#策略)。 |
+| `type` | 必填 | 成员选择策略；接受的取值见[策略](#策略)。 |
 | `strategy` | `round-robin` | `loadbalance` 组的负载均衡策略：`round-robin`（默认；别名 `round_robin`）或 `consistent-hashing`（别名 `consistent_hashing`，对目标的可注册域名或 IP 执行 FNV-1a 64 + Jump Consistent Hash）。其他策略忽略此字段。 |
-| `filters[]`：`name(...)` | `[]` | 按节点名选择节点；结果存入 `filters` 和 `nodes`，匹配项解析为节点 UUID。 |
-| `filters[]`：`subtag(...)` | `[]` | 按产生节点的订阅的当前 tag 选择节点；结果存入 `filters` 和 `nodes`，tag 来自订阅条目，见[内部模型](./subscription.md#内部模型)。 |
-| `filters[]`：`group(...)`，或 `groups[]` | `[]` | 把嵌套组 tag 加入 `groups`；`group(...)` 接受逗号分隔的参数和竖线分隔的 tag。 |
-| `default` | `null` | `selector` 的初始或回退成员 tag（内部模型字段名）。 |
+| `outbounds` | `[]` | 按顺序列出的节点名和组名。显式空数组会被拒绝，除非其他 key 提供了成员。 |
+| `filter`（别名 `include`） | `null` | [正则表达式](https://docs.rs/regex/latest/regex/#syntax)；加入名称匹配的全部节点。 |
+| `exclude_filter`（别名 `exclude`） | `null` | 正则表达式；排除名称匹配的节点，不影响 `outbounds` 中写明的名称。 |
+| `providers` | `[]` | 订阅 tag；加入这些订阅的节点。 |
+| `use_all_providers` | `false` | 加入所有订阅的节点。 |
+| `groups` | `[]` | 嵌套组名；与写在 `outbounds` 中相同。 |
+| `default` | `null` | `selector` 的初始或回退成员 tag。 |
 | `final` | `null` | 组策略没有合格选择时使用的目标，见 [`final`](#final)。 |
 | `exit` | `null` | 实验性。在选中的路径末尾追加一个[支持隧道拨号的代理节点](./nodes.md#链式节点)。该跳不支持 VLESS 的 TCP 多路复用或按域名发现 ECH 配置。见[多跳 UDP 路径要求](#经出口的-udp)。显式 `block` 仍是终止动作。 |
-| `check_url` | `null` | 给非 Selector 策略用的按组 TCP 健康检查目标，见 [`check_url`](#check_url)。 |
+| `url` | `null` | 给非 Selector 策略用的按组 TCP 健康检查目标，见 [`url`](#url)。 |
 | `tolerance` | `50` | URLTest 切换阈值，单位为毫秒，见 [`tolerance`](#tolerance)。 |
 | `idle_timeout` | `null` | 组连续多少秒没有被选用后暂停成员探测，见 [`idle_timeout`](#idle_timeout)。 |
-| `interrupt_connections` | `false` | 选择变化时关闭受影响的用户态传输，见 [`interrupt_connections`](#interrupt_connections)。 |
+| `interrupt_exist_connections` | `false` | 选择变化时关闭受影响的用户态传输，见 [`interrupt_exist_connections`](#interrupt_exist_connections)。 |
 | `icon` | `null` | 原生组读取返回的组图标，见 [`icon`](#icon)。 |
-| —（`check_interval`，仅内部模型） | `null` | 按组间隔字段，单位为秒。当前运行时不读取该字段，而使用全局间隔。 |
-| —（`id`，仅内部模型） | 随机 UUID | 字段缺失时生成的内部组标识。 |
+| `interval` | `null` | 接受但给出 warning，且不使用；健康检查采用全局间隔。 |
 
 本文区分三个词：健康检查是代理组周期性执行的检查；延迟测试是通过 API 或界面按需触发的测试；探测是一次测量，前两者都由探测组成。
 
@@ -71,12 +71,12 @@
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "selector", "filters": ["name('HK')"], "final": "direct" }
+    { "tag": "hk", "type": "selector", "filter": "HK", "final": "direct" }
   ]
 }
 ```
 
-### check_url
+### url
 
 给非 Selector 策略用的按组 TCP 健康检查目标。
 
@@ -89,8 +89,8 @@
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "urltest", "filters": ["name('HK')"],
-      "check_url": "https://probe.example:8443/check,192.0.2.10,2001:db8::10" }
+    { "tag": "hk", "type": "urltest", "filter": "HK",
+      "url": "https://probe.example:8443/check,192.0.2.10,2001:db8::10" }
   ]
 }
 ```
@@ -101,14 +101,14 @@
 
 该值写成纯 JSON 整数毫秒：`"tolerance": 50`，不能写 `"50ms"`。有效下限为 1 ms。
 
-默认 `50`；URLTest 组未显式设置时继承全局 `check_tolerance` 设置（内部模型字段名）。
+默认 `50`；URLTest 组未显式设置时继承全局 `check_tolerance` 设置。
 
 URLTest 组会保留当前成员，直到另一个成员的延迟比它低出 `max(tolerance, 1 ms)`。当前成员没有新测量值，或近期有失败时，不享受这份保留。
 
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "urltest", "filters": ["name('HK')"], "tolerance": 50 }
+    { "tag": "hk", "type": "urltest", "filter": "HK", "tolerance": 50 }
   ]
 }
 ```
@@ -117,21 +117,21 @@ URLTest 组会保留当前成员，直到另一个成员的延迟比它低出 `m
 
 组连续多少秒没有被选用后暂停成员探测；作用类似 Clash 的 `lazy`。
 
-该值写成纯 JSON 整数秒：`"idle_timeout": 1800`，不能写 `"30m"`。`"idle_timeout": 0` 让组在两次选择之间保持空闲且不会触发逐次选路唤醒探测，它不是连接超时。
+该值是秒数，或 `"30m"` 这样的时长字符串。`"idle_timeout": 0` 让组在两次选择之间保持空闲且不会触发逐次选路唤醒探测，它不是连接超时。
 
 默认 `null`，此时使用 1800 秒。
 
-自动策略组在第一次被选中之前保持空闲，之后只要连续 `idle_timeout` 秒没有流量选中它，就再次转入空闲。空闲期间暂停直接成员的周期探测，下一次未固定选择时恢复（实际遍历到的自动子组按需唤醒）。活跃的 `Selector` 或对应网络已手动固定的自动组绝不唤醒未选中的直接成员或未选中的子组；仅 Selector 当前选中的节点（TCP 和 UDP 选择）、自动组中手动固定的成员（含该组的自定义 `check_url`）以及非内置 `final` 节点在所属组空闲时保持周期探测，选择或固定切换到被暂停的节点时会立即探测该节点。当节点所属的全部自动组均空闲且没有任何组固定持有该节点时，其周期探测暂停；在完整周期之间，仅当所属空闲自动组在 TCP、数据 UDP 或自定义 `check_url` 上已无任何存活成员时，才对被暂停节点执行恢复探测。
+自动策略组在第一次被选中之前保持空闲，之后只要连续 `idle_timeout` 秒没有流量选中它，就再次转入空闲。空闲期间暂停直接成员的周期探测，下一次未固定选择时恢复（实际遍历到的自动子组按需唤醒）。活跃的 `Selector` 或对应网络已手动固定的自动组绝不唤醒未选中的直接成员或未选中的子组；仅 Selector 当前选中的节点（TCP 和 UDP 选择）、自动组中手动固定的成员（含该组的自定义 `url`）以及非内置 `final` 节点在所属组空闲时保持周期探测，选择或固定切换到被暂停的节点时会立即探测该节点。当节点所属的全部自动组均空闲且没有任何组固定持有该节点时，其周期探测暂停；在完整周期之间，仅当所属空闲自动组在 TCP、数据 UDP 或自定义 `url` 上已无任何存活成员时，才对被暂停节点执行恢复探测。
 
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "urltest", "filters": ["name('HK')"], "idle_timeout": 1800 }
+    { "tag": "hk", "type": "urltest", "filter": "HK", "idle_timeout": 1800 }
   ]
 }
 ```
 
-### interrupt_connections
+### interrupt_exist_connections
 
 选择变化时，按捕获的组身份和网络关闭受影响的用户态传输。
 
@@ -139,13 +139,13 @@ URLTest 组会保留当前成员，直到另一个成员的延迟比它低出 `m
 
 默认 `false`。
 
-这会退役传输，而不只是移除追踪记录；共享 UDP carrier 保留未受影响的视图。LoadBalance 轮换从不关闭连接。只有真正发生选择变化的网络受影响，并按既有流量捕获的组路径匹配，不用当前叶节点列表倒推。用户态路由器（Windows 与 `tun`）和服务端入站只关闭 TCP 连接；那里的 UDP 会话没有追踪记录，会保持打开。
+这会退役传输，而不只是移除追踪记录；共享 UDP carrier 保留未受影响的视图。LoadBalance 轮换从不关闭连接。只有真正发生选择变化的网络受影响，并按既有流量捕获的组路径匹配，不用当前叶节点列表倒推。用户态路由器（Windows 与 `tun`）和服务端入站会关闭 TCP 连接和 UDP 会话；被关闭的 UDP 会话在下一个数据包到来时重新建立。
 
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "selector", "filters": ["name('HK')"],
-      "interrupt_connections": true }
+    { "tag": "hk", "type": "selector", "filter": "HK",
+      "interrupt_exist_connections": true }
   ]
 }
 ```
@@ -163,7 +163,7 @@ URLTest 组会保留当前成员，直到另一个成员的延迟比它低出 `m
 ```json
 {
   "outbounds": [
-    { "tag": "hk", "type": "selector", "filters": ["name('HK')"],
+    { "tag": "hk", "type": "selector", "filter": "HK",
       "icon": "https://example.com/icon.svg" }
   ]
 }
@@ -171,32 +171,31 @@ URLTest 组会保留当前成员，直到另一个成员的延迟比它低出 `m
 
 ## 策略
 
-| `type` 取值 | 旧版/内部拼写 | 行为 |
-| ------ | --------------- | ---- |
-| `selector` | `selector`、`select`、`fixed`、`fixed(0)` | TCP 和 UDP 各自维护运行时选择：先看对应网络的选择，再看 `default`，最后取第一个现存成员，全部在健康过滤之前决定。健康状态不会把有效选择换成兄弟成员；选择可以是直接节点，也可以是嵌套组 tag。 |
-| `urltest` | `urltest`、`min_moving_avg`、`min_avg10`、`min_last_delay` | 选择减半移动平均 `(prev + sample) / 2` 最低的存活成员；近期失败尚未恢复的成员排在其他成员之后。`tolerance` 限制切换。TCP 与 UDP 选择相互独立。 |
-| `loadbalance` | `loadbalance`、`roundrobin`、`round_robin`、`balance` | 在存活成员间分发流量。默认 `strategy: "round-robin"` 时，每个组以及 TCP/UDP 网络各有独立计数器轮询（连向同一目标的相邻连接会从不同节点出去，可能导致绑定客户端 IP 的会话失效；需要稳定出口时改用 `consistent-hashing`、`urltest` 或 `score`）。`strategy: "consistent-hashing"` 时，对目标的可注册域名或 IP 执行 Jump Consistent Hash，使同一主域下的子域名尽量落到同一后端；缺少目标上下文时回退到轮询。 |
-| `fallback` | `fallback` | 分别为 TCP 和 UDP 按成员顺序固定第一个存活成员；更靠前的成员恢复后不会立即切回。 |
-| `score` | `score` | 根据实际可靠性、新鲜目标质量与有界验证选择一个存活成员；TCP/UDP 和目标 IPv4/IPv6 证据各自隔离。 |
+| `type` 取值 | 行为 |
+| --- | --- |
+| `selector` | TCP 和 UDP 各自维护运行时选择：先看对应网络的选择，再看 `default`，最后取第一个现存成员，全部在健康过滤之前决定。健康状态不会把有效选择换成兄弟成员；选择可以是直接节点，也可以是嵌套组 tag。 |
+| `urltest` | 选择减半移动平均 `(prev + sample) / 2` 最低的存活成员；近期失败尚未恢复的成员排在其他成员之后。`tolerance` 限制切换。TCP 与 UDP 选择相互独立。 |
+| `loadbalance` | 在存活成员间分发流量。默认 `strategy: "round-robin"` 时，每个组以及 TCP/UDP 网络各有独立计数器轮询（连向同一目标的相邻连接会从不同节点出去，可能导致绑定客户端 IP 的会话失效；需要稳定出口时改用 `consistent-hashing`、`urltest` 或 `score`）。`strategy: "consistent-hashing"` 时，对目标的可注册域名或 IP 执行 Jump Consistent Hash，使同一主域下的子域名尽量落到同一后端；缺少目标上下文时回退到轮询。 |
+| `fallback` | 分别为 TCP 和 UDP 按成员顺序固定第一个存活成员；更靠前的成员恢复后不会立即切回。 |
+| `score` | 根据实际可靠性、新鲜目标质量与有界验证选择一个存活成员；TCP/UDP 和目标 IPv4/IPv6 证据各自隔离。 |
 
-JSON 中使用上表的规范 `type` 取值。中间一列的旧拼写是内部模型接受的别名；JSON 加载器是否接受每个别名尚未核实。内部模型的策略名匹配不区分 ASCII 大小写，并忽略括号后缀（所以 `fixed(0)` 按 `fixed` 读）。无法识别的策略会当作 `selector` 处理，诊断信息里会注明组名；旧策略名 `honk` 明确无效，必须改用 `score`。
+`type` 取值用小写。`loadbalance` 也可写作 `roundrobin`。其他取值按节点协议解析，因此未知策略会报错。
 
-直接成员的顺序来自节点列表，跟 `filters` 条目和参数顺序无关：`"name(backup, primary)"` 不会把 `backup` 排到前面。嵌套组排在全部直接成员之后，按 tag 的书写顺序排列。这个顺序决定 Selector 的首个成员、Fallback 优先级和 LoadBalance 轮换顺序。
+直接成员在前：先是 `outbounds` 中的名称，按书写顺序；再是 `filter`、`providers` 或 `use_all_providers` 加入的节点，按节点列表顺序。嵌套组排在全部直接成员之后，按书写顺序排列。这个顺序决定 Selector 的首个成员、Fallback 优先级和 LoadBalance 轮换顺序。
 
-要显式指定 Fallback 优先级，把每个节点放进单独的子组，再按顺序列出这些子组：
+要固定节点的优先顺序，就按顺序写在 `outbounds` 中。要让组排在节点之前，把该节点放进单独的组：
 
 ```json
 {
   "outbounds": [
-    { "tag": "primary-only", "type": "selector", "filters": ["name('primary')"] },
-    { "tag": "backup-only", "type": "selector", "filters": ["name('backup')"] },
-    { "tag": "preferred", "type": "fallback",
-      "filters": ["group('primary-only', 'backup-only')"] }
+    { "tag": "hk", "type": "urltest", "filter": "HK" },
+    { "tag": "backup-only", "type": "selector", "outbounds": ["backup"] },
+    { "tag": "preferred", "type": "fallback", "outbounds": ["hk", "backup-only"] }
   ]
 }
 ```
 
-TCP 按 TCP 探测延迟排序；设置了 `check_url` 时，按该组的 `check_url` 探测排序。UDP 先按数据 UDP 探测延迟排序，其次按 DNS UDP；没有 UDP 测量值的成员排在最后，不会借用它的 TCP 延迟。`check_url` 不影响 UDP。在任何成员产生 UDP 测量值之前，UDP 沿用该组的 TCP 选择。
+TCP 按 TCP 探测延迟排序；设置了 `url` 时，按该组的 `url` 探测排序。UDP 先按数据 UDP 探测延迟排序，其次按 DNS UDP；没有 UDP 测量值的成员排在最后，不会借用它的 TCP 延迟。`url` 不影响 UDP。在任何成员产生 UDP 测量值之前，UDP 沿用该组的 TCP 选择。
 
 选择缺失，或者选中的成员已不属于该组时，才回落到 `default` 或声明顺序里的第一个成员。选中的成员没有合格叶节点时，TCP 和 UDP 都不会改选兄弟成员：只能继续执行显式配置的 `final`，或下述针对同一叶节点的 TCP 最后尝试。选中的嵌套组仍执行自己的策略，因此 URLTest 可以在该子组内部挑另一个叶节点。
 
@@ -212,7 +211,7 @@ UDP 选择及 Score 比较要求路径合格且健康状态匹配。仅启用 TC
 
 原生 `PUT /api/v1/groups/{groupId}/selection` 用直接成员的 `member_id` 更新选择，`network: "tcp"|"udp"|"both"` 必填。`both` 会一起校验、原子发布，TCP 写入不会连带改变 UDP。Clash 写入映射为 `both`，`now` 明确显示 TCP 选择。两者共用 `control/reload` owner、按网络分开的持久化和预热回调。按网络的选择在 reload 和持久化后仍然保留，中断只在真正关闭后确认。自动代理组可以在运行时固定成员；下次配置激活，或通过 DELETE 请求清除固定成员时，固定失效。
 
-组 PATCH 按记录的来源位置，改写可写 JSON 文件里组的 `type`、`default`、`final`、`tolerance`、`idle_timeout`、`interrupt_connections` 和 `check_url`。其他原文字节保持不变。改动会走完整校验、持久写入和真实 reload，不只停留在内存。请求必须带针对组 ETag 的强 `If-Match`，并独立于源文件 hash 校验。写入后激活被拒绝时，磁盘内容不回滚。`icon` 可以在配置或源编辑器里改，不属于受限 PATCH 字段；`tag` 与 `filters` 同样不受支持。详见[原生组控制](./api.md#节点与代理组)。
+组 PATCH 按记录的来源位置，改写可写 JSON 文件里组的 `type`、`default`、`final`、`tolerance`、`idle_timeout`、`interrupt_exist_connections` 和 `url`。其他原文字节保持不变。改动会走完整校验、持久写入和真实 reload，不只停留在内存。请求必须带针对组 ETag 的强 `If-Match`，并独立于源文件 hash 校验。写入后激活被拒绝时，磁盘内容不回滚。`icon` 可以在配置或源编辑器里改，不属于受限 PATCH 字段；`tag` 与 `filters` 同样不受支持。详见[原生组控制](./api.md#节点与代理组)。
 
 ### URLTest 冷启动
 
@@ -275,38 +274,26 @@ TCP 建立失败且可重试时，Score 组处理的请求最多再顺序试一�
 
 每个组是一个带组 `type` 的 `outbounds[]` 条目。在内部模型中，同名声明不会合并，以最后一份为准。不要在另一个配置片段里重复声明同一个组 tag 来扩展它。
 
-`filters` 条目累加。其他 key 都以最后一次出现的值为准，较早的无效值不会被检查。
-
 ## 过滤解析
 
-1. 单独的 `"group('tag')"` 过滤条目——或 `groups[]` 中列出的 tag——把嵌套 tag 加入 `groups`，不作为节点谓词求值。嵌套 tag 可以贡献该组当前策略选出的叶节点。包含其他谓词或尾随文本的 `group(...)` 条目会被忽略并报告诊断信息；如果组内只有这一条过滤器，该组的成员为空。
-2. `name(...)` 匹配 `Node.name`。`subtag(...)` 把 `Node.subscription_id` 映射到当前订阅 tag 并匹配该 tag。普通参数是精确匹配，`keyword:` 是子串匹配，`regex:` 使用 [Rust regex 语法](https://docs.rs/regex/latest/regex/#syntax)。匹配区分大小写；同一谓词中的多个参数互为候选。正则表达式无效时，honk 忽略该过滤条目；其他过滤条目仍可提供成员。
-3. 同一个过滤字符串中由 `&&` 连接的谓词按 AND 求值。在谓词前加 `!` 会对其取反。不同的 `name(...)` 与 `subtag(...)` 过滤条目之间按 OR 求值；单独的 `group(...)` 条目只加入嵌套候选。
-4. 每次订阅刷新后都会重建过滤后的成员关系。因此订阅来源变化后，即使节点 UUID 没变，旧的成员关系也不会留下。
-5. 既没有节点过滤器也没有嵌套组的组会接收当前全部节点。显式 `group()`、空过滤器、空嵌套组或订阅刷新后变空的过滤器均不选择节点。这些空结果在 JSON 序列化、重新解析和刷新后仍然保留；有效的同级过滤器继续按 OR 提供候选，`final` 保持独立。
+1. `outbounds` 加入其中写明的节点和嵌套组。`direct` 与 `block` 只有写在这里才会成为成员。找不到的名称会被拒绝，见[严格成员选择器校验](#严格成员选择器校验)。
+2. `providers` 把其余节点限定为所列订阅的节点，`use_all_providers` 则限定为任一订阅的节点。设置 `providers` 后，`use_all_providers` 不起作用。
+3. 在这些节点中，`filter` 保留名称匹配的节点，`exclude_filter` 去掉名称匹配的节点。没有 `providers` 或 `use_all_providers` 时，两者作用于全部节点，包括写在配置中的节点。
+4. 第 2、3 步的结果与 `outbounds` 中的节点合并；同一节点只算一个成员。
+5. 以上 key 都没有、也没有嵌套组的组会接收全部节点。`filter` 没有匹配到节点时，组没有成员，`final` 仍然有效。
 
-honk 会忽略无法解析的过滤器，并在诊断中注明它在组内节点过滤器中的序号；只有非空的独立 `group(...)` 条目不参与计数，混合谓词条目仍参与计数。`group()` 会产生 `empty-subgroup` warning。需要全部节点时请删除过滤器；显式 `group()` 现在不选择任何节点。注入的 `direct` 与 `block` 是出站，不是节点池成员：无过滤器的组、`keyword:`、`regex:` 和 `subtag(...)` 都不会选中它们，只有按名字写出的过滤器才会收入，例如 `"name(direct)"`。
+每次订阅刷新后都会重建成员关系。表达式区分大小写，匹配名称中的任意位置；用 `^` 和 `$` 匹配完整名称，用 `(?i)` 忽略大小写。
 
 ```json
 {
   "outbounds": [
     { "tag": "paid-nodes", "type": "selector",
-      "filters": ["subtag(paid, regex: '^premium-') && !name(keyword: 'Expired')"] },
-    { "tag": "named-nodes", "type": "selector",
-      "filters": ["name('primary', 'backup')"] },
-    { "tag": "literal-names", "type": "selector",
-      "filters": ["name('a&&b', 'a,b', 'keyword: HK')"] },
-    { "tag": "provider-only", "type": "selector",
-      "filters": ["subtag('paid') && !subtag('expired-provider')"] }
+      "providers": ["paid"], "filter": "^premium-", "exclude_filter": "Expired" },
+    { "tag": "named-nodes", "type": "selector", "outbounds": ["primary", "backup"] },
+    { "tag": "all-subscriptions", "type": "selector", "use_all_providers": true }
   ]
 }
 ```
-
-值含 `&&` 或 `,` 时应加引号，例如 `name('a&&b')`。`name(keyword: 'HK')` 匹配子串，`name('keyword: HK')` 则只匹配名字恰好为 `keyword: HK` 的节点。
-
-内联节点等没有当前订阅 tag 的节点永远不匹配 `subtag(...)`，因此会匹配 `!subtag(...)`。只允许订阅节点时，再加一个正向 `subtag(...)`。
-
-嵌套组建议在 `filters` 中写成 `"group('hk', 'jp')"`，或把 tag 列在 `groups[]` 中；`"group(hk|jp)"` 也可以。引号在这里不保护 `|` 和 `,`：`"group('hk|jp')"` 仍会加入两个组。重复的 tag 会被去掉。
 
 ## 嵌套代理组
 
@@ -346,7 +333,7 @@ honk 会忽略无法解析的过滤器，并在诊断中注明它在组内节点
 
 TCP 恢复检查经获准路由访问已有的 HTTP 健康检查目标。同一健康地址族上的有效响应，可以恢复该路由实际依次经过的故障前缀。仅写出请求、取得流但没有响应、换用其他前置节点或使用旧配置的结果都不符合条件。没有获准的检查时，前缀保持关闭，直到符合条件的业务提供上述证据。
 
-主动 UDP 恢复要求显式配置 [`udp_check_dns`](./global.md#udp_check_dns)（内部模型字段名）。省略该项或提供空列表时，不会发出路由恢复探测流量。恢复探测经同一条获准的链或路由发送 UDP DNS 查询，目标必须已配置且与失败的健康地址族相同。有效响应必须来自预期的对端地址和端口，且 DNS 事务 ID 和问题相符。授权本次检查的配置和 Selector 选择必须仍然有效。响应只能恢复已验证的故障范围。普通节点探测继续使用其生效的默认值。
+主动 UDP 恢复要求显式配置 [`udp_check_dns`](./global.md#udp_check_dns)。省略该项或提供空列表时，不会发出路由恢复探测流量。恢复探测经同一条获准的链或路由发送 UDP DNS 查询，目标必须已配置且与失败的健康地址族相同。有效响应必须来自预期的对端地址和端口，且 DNS 事务 ID 和问题相符。授权本次检查的配置和 Selector 选择必须仍然有效。响应只能恢复已验证的故障范围。普通节点探测继续使用其生效的默认值。
 
 移除原有链或路由时，该路径的主动 UDP 恢复结束。经过其他前置节点的响应不计为该路径的恢复证据。
 
