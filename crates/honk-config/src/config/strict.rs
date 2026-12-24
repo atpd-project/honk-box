@@ -162,6 +162,7 @@ const GROUP: &[&str] = &[
     "exclude_filter",
     "exclude",
     "providers",
+    "use_all_providers",
     "groups",
     "default",
     "final",

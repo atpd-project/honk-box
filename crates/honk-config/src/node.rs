@@ -769,6 +769,8 @@ pub struct Group {
     pub exclude_filter: Option<String>,
     /// Optional subscription/provider tags to include nodes from.
     pub providers: Vec<String>,
+    /// Include nodes from all configured subscriptions/providers (`sing-box` `use_all_providers`).
+    pub use_all_providers: bool,
     /// Tags of nested sub-groups (sing-box style nested outbounds): each
     /// tag names another group whose current selection becomes a member
     /// candidate of this group. Cycles are broken at GroupManager
@@ -822,6 +824,7 @@ impl Default for Group {
             filter: None,
             exclude_filter: None,
             providers: Vec::new(),
+            use_all_providers: false,
             groups: Vec::new(),
             default: None,
             final_outbound: None,
@@ -870,6 +873,8 @@ impl Serialize for Group {
             exclude_filter: Option<&'a str>,
             #[serde(skip_serializing_if = "<[String]>::is_empty")]
             providers: &'a [String],
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            use_all_providers: bool,
             #[serde(skip_serializing_if = "<[String]>::is_empty")]
             groups: &'a [String],
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -904,6 +909,7 @@ impl Serialize for Group {
             filter: self.filter.as_deref(),
             exclude_filter: self.exclude_filter.as_deref(),
             providers: &self.providers,
+            use_all_providers: self.use_all_providers,
             groups: &self.groups,
             default: self.default.as_deref(),
             final_outbound: self.final_outbound.as_deref(),
@@ -946,6 +952,8 @@ impl<'de> Deserialize<'de> for Group {
             exclude_filter: Option<String>,
             #[serde(default)]
             providers: Vec<String>,
+            #[serde(default)]
+            use_all_providers: bool,
             #[serde(default, deserialize_with = "deserialize_group_tags")]
             groups: Vec<String>,
             #[serde(default)]
@@ -983,6 +991,7 @@ impl<'de> Deserialize<'de> for Group {
             filter: wire.filter,
             exclude_filter: wire.exclude_filter,
             providers: wire.providers,
+            use_all_providers: wire.use_all_providers,
             groups: wire.groups,
             default: wire.default,
             final_outbound: wire.final_outbound,

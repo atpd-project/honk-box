@@ -117,6 +117,7 @@ fn test_group(
         filter: None,
         exclude_filter: None,
         providers: vec![],
+        use_all_providers: false,
         groups: vec![],
         default: None,
         final_outbound: None,

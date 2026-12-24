@@ -66,7 +66,8 @@ const MAX_SUBSCRIPTION_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SUBSCRIPTION_REDIRECTS: usize = 5;
 
 /// How long a whole subscription fetch, its redirects included, may take.
-const SUBSCRIPTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Aligned with sing-box remote provider 60s timeout (#79 P2-10).
+const SUBSCRIPTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// One source entry retained only until the common admission pass consumes it.
 #[derive(Debug)]

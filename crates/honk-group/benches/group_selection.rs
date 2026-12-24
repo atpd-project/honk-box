@@ -27,6 +27,7 @@ fn group(name: &str, policy: GroupPolicy, nodes: &[Node]) -> Group {
         filter: None,
         exclude_filter: None,
         providers: Vec::new(),
+        use_all_providers: false,
         groups: Vec::new(),
         default: None,
         final_outbound: None,

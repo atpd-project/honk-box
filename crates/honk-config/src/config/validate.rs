@@ -439,6 +439,7 @@ impl Config {
                 && group.filter.is_none()
                 && group.exclude_filter.is_none()
                 && group.providers.is_empty()
+                && !group.use_all_providers
                 && (!group.outbounds.is_empty()
                     || !group.groups.is_empty()
                     || !group.nodes.is_empty())

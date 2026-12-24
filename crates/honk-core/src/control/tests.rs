@@ -4361,6 +4361,7 @@ fn preconnect_test_group(name: &str, policy: GroupPolicy, ids: Vec<uuid::Uuid>) 
         filter: None,
         exclude_filter: None,
         providers: vec![],
+        use_all_providers: false,
         groups: vec![],
         default: None,
         final_outbound: None,
