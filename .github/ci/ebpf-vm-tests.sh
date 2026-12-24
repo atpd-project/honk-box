@@ -150,6 +150,7 @@ for kernel_test in \
   control::tests::bond_binding::netns_bond_inactive_member_respects_receive_admission \
   control::tests::bond_binding::netns_bond_bridge_port_keeps_native_udp_reverse_path \
   control::tests::bond_binding::netns_bond_non_lacp_modes_proxy_tcp_udp \
+  control::tests::netns_failed_nfqueue_rebind_keeps_the_service_for_shutdown \
   control::tests::tcp_binding::netns_tcp_accepted_fd_proves_original_syn \
   control::tests::tcp_tuple_reuse::netns_tcp_reuses_tuple_during_daens_time_wait \
   control::tests::udp_fullcone::netns_udp_full_cone_source_contract \

@@ -5405,6 +5405,54 @@ fn nfqueue_runtime_fixture(
     }
 }
 
+#[cfg(all(feature = "ebpf", target_os = "linux"))]
+#[test]
+#[ignore = "requires root and nftables"]
+fn netns_failed_nfqueue_rebind_keeps_the_service_for_shutdown() {
+    std::thread::spawn(|| {
+        nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (stop, _) = tokio::sync::watch::channel(false);
+            let mut fixture = nfqueue_runtime_fixture(
+                stop_waiting_task(&stop),
+                stop_waiting_task(&stop),
+                stop_waiting_task(&stop),
+                stop,
+            );
+            let (service, _fatal) =
+                honk_nfqueue::NfqueueService::start(Arc::new(|_, _| {})).unwrap();
+            fixture.runtime.service = Some(service);
+
+            let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+            assert_eq!(
+                unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+                0
+            );
+            let none = libc::rlimit {
+                rlim_cur: 0,
+                ..limit
+            };
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &none) }, 0);
+            let rebound = fixture.runtime.hard_rebind_service().await;
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+
+            let error = rebound.unwrap_err().to_string();
+            assert!(error.contains("hard rebind NFQUEUE"), "{error}");
+            let service = fixture.runtime.service.take();
+            service
+                .expect("shutdown still owns the nftables table")
+                .shutdown()
+                .unwrap();
+        });
+    })
+    .join()
+    .unwrap();
+}
+
 #[cfg(feature = "ebpf")]
 #[tokio::test]
 async fn nfqueue_watchdog_exit_completes_shutdown_without_double_join() {

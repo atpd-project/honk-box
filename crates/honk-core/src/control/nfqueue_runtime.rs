@@ -377,7 +377,7 @@ impl NfqueueRuntime {
         observer_result?;
         service_result
     }
-    async fn hard_rebind_service(&mut self) -> anyhow::Result<()> {
+    pub(super) async fn hard_rebind_service(&mut self) -> anyhow::Result<()> {
         self.check_startup_health()
             .await
             .map_err(anyhow::Error::new)?;

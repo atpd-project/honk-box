@@ -108,6 +108,48 @@ fn private_netns(test: impl FnOnce() + Send + 'static) {
     .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
 
+#[test]
+#[ignore = "requires root; run via just test-netns"]
+fn cleanup_leaves_what_this_instance_does_not_own() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    use crate::daens::{PARENT_TMPFS_MOUNTED, cleanup_dae0_interface};
+
+    private_netns(|| {
+        let registry = Path::new("/run/netns");
+        let mounted = || {
+            std::fs::metadata(registry).unwrap().dev() != std::fs::metadata("/run").unwrap().dev()
+        };
+        std::fs::create_dir(registry).unwrap();
+        nix::mount::mount(
+            Some("tmpfs"),
+            registry,
+            Some("tmpfs"),
+            nix::mount::MsFlags::empty(),
+            None::<&str>,
+        )
+        .unwrap();
+        let other = registry.join("other-tool");
+        std::fs::write(&other, b"").unwrap();
+        let mut netlink = crate::netlink::NlSock::new().unwrap();
+        netlink.add_link_pair("dae0", "dae0peer").unwrap();
+        let (dae0, _) = netlink.get_link("dae0").unwrap();
+
+        for recorded in [None, Some(dae0 + 100)] {
+            PARENT_TMPFS_MOUNTED.store(true, std::sync::atomic::Ordering::Relaxed);
+            cleanup_dae0_interface(recorded);
+            assert_eq!(netlink.get_link("dae0").unwrap().0, dae0, "{recorded:?}");
+            assert!(mounted() && other.exists());
+        }
+
+        std::fs::remove_file(&other).unwrap();
+        PARENT_TMPFS_MOUNTED.store(true, std::sync::atomic::Ordering::Relaxed);
+        cleanup_dae0_interface(Some(dae0));
+        assert!(netlink.get_link("dae0").is_err());
+        assert!(!mounted());
+    });
+}
+
 pub(crate) fn fresh_netns() -> std::os::fd::OwnedFd {
     std::thread::spawn(|| {
         nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET).unwrap();

@@ -491,7 +491,7 @@ static DAENS_FD: std::sync::OnceLock<std::os::unix::io::OwnedFd> = std::sync::On
 /// bind-mount's parent). Tracked separately from [`COMPAT_MOUNTED`]:
 /// cleanup unmounts the parent only when it is ours.
 #[cfg(feature = "ebpf")]
-static PARENT_TMPFS_MOUNTED: std::sync::atomic::AtomicBool =
+pub(crate) static PARENT_TMPFS_MOUNTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// Create the daens network namespace without iproute2: a throwaway thread
@@ -718,7 +718,7 @@ pub fn with_daens_netns<R>(op: &str, f: impl FnOnce() -> anyhow::Result<R>) -> a
 }
 
 #[cfg(feature = "ebpf")]
-fn cleanup_dae0_interface(recorded_ifindex: Option<u32>) {
+pub(crate) fn cleanup_dae0_interface(recorded_ifindex: Option<u32>) {
     // Unmount the compat bind-mount only when THIS instance mounted it —
     // a same-named mount from another tool is never ours to tear down.
     if COMPAT_MOUNTED.swap(false, std::sync::atomic::Ordering::Relaxed) {
@@ -735,7 +735,8 @@ fn cleanup_dae0_interface(recorded_ifindex: Option<u32>) {
     if PARENT_TMPFS_MOUNTED.swap(false, std::sync::atomic::Ordering::Relaxed)
         && is_empty_dir("/run/netns")
     {
-        let _ = nix::mount::umount2("/run/netns", nix::mount::MntFlags::MNT_DETACH);
+        // Not detached: a namespace registered since the check must refuse the unmount.
+        let _ = nix::mount::umount2("/run/netns", nix::mount::MntFlags::empty());
     }
     DAENS_READY.store(false, std::sync::atomic::Ordering::Release);
     // The FD-owned namespace dies with the process (dae0peer goes with it).
