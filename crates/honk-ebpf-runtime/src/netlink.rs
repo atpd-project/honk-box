@@ -277,7 +277,10 @@ impl NlSock {
     /// silently drop its truncated remainder and make the next datagram
     /// look like the retry. EINTR is retried, oversize is a hard error.
     fn recv_one(&self, buf: &mut Vec<u8>) -> io::Result<usize> {
-        const MAX_BUF: usize = 1 << 20;
+        self.recv_bounded(buf, 1 << 20)
+    }
+
+    fn recv_bounded(&self, buf: &mut Vec<u8>, max: usize) -> io::Result<usize> {
         loop {
             let needed = match recv(
                 self.fd.as_raw_fd(),
@@ -288,10 +291,12 @@ impl NlSock {
                 Err(nix::errno::Errno::EINTR) => continue,
                 Err(error) => return Err(io::Error::from(error)),
             };
-            if needed > MAX_BUF {
+            if needed > max {
+                // Consume it: a datagram left queued would fail every later request.
+                let _ = recv(self.fd.as_raw_fd(), &mut [0u8; 1], MsgFlags::empty());
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "netlink message exceeds 1 MiB",
+                    format!("netlink message exceeds {max} bytes"),
                 ));
             }
             if needed > buf.len() {
