@@ -130,17 +130,36 @@ fn derive_subkey(master: &[u8], salt: &[u8], out: &mut [u8]) {
         .expect("valid HKDF-SHA1 length");
 }
 
+/// The users an inbound tells apart: every entry of `users`, plus `password` beside them.
+/// `None` means one shared password.
+fn user_handle(cfg: &SsInboundConfig) -> Option<Arc<ManagedShadowsocksHandle>> {
+    if !cfg.managed && cfg.users.is_empty() {
+        return None;
+    }
+    let mut users: Vec<(String, String)> = cfg
+        .effective_users()
+        .into_iter()
+        .map(|u| (u.name, u.credential))
+        .collect();
+    if !cfg.managed
+        && let Some(password) = cfg.password.as_deref().filter(|p| !p.is_empty())
+    {
+        users.push(("default".to_owned(), password.to_owned()));
+    }
+    let handle = Arc::new(ManagedShadowsocksHandle::new(users));
+    if cfg.managed {
+        crate::ss_managed::managed_registry().register(cfg.tag.clone(), Arc::clone(&handle));
+    }
+    Some(handle)
+}
+
 pub async fn spawn(
     cfg: SsInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<Vec<JoinHandle<()>>> {
     let kind = CipherKind::from_method(cfg.method.as_deref().unwrap_or(""))?;
-    let password = cfg
-        .password
-        .as_deref()
-        .or_else(|| cfg.users.first().map(|u| u.credential.as_str()))
-        .unwrap_or("");
+    let password = cfg.password.as_deref().unwrap_or("");
     let master_key = Arc::new(evp_bytes_to_key(password, kind.key_len()));
     let mux_enabled = cfg.multiplex.as_ref().is_some_and(|m| m.enabled);
     let server_transport = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
@@ -154,18 +173,7 @@ pub async fn spawn(
         None
     };
 
-    let managed_handle = if cfg.managed {
-        let initial: Vec<(String, String)> = cfg
-            .effective_users()
-            .into_iter()
-            .map(|u| (u.name, u.credential))
-            .collect();
-        let handle = Arc::new(ManagedShadowsocksHandle::new(initial));
-        crate::ss_managed::managed_registry().register(cfg.tag.clone(), Arc::clone(&handle));
-        Some(handle)
-    } else {
-        None
-    };
+    let managed_handle = user_handle(&cfg);
     let mut tasks = Vec::new();
 
     // TCP listener
@@ -1118,6 +1126,30 @@ mod tests {
         ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
             Ok(Arc::new(DummyUdpTransport))
         }
+    }
+
+    #[test]
+    fn every_configured_user_is_accepted() {
+        let user = |name: &str| honk_config::inbound::InboundUser {
+            name: name.to_owned(),
+            credential: format!("{name}-pw"),
+            flow: None,
+        };
+        let names = |cfg: &SsInboundConfig| {
+            user_handle(cfg).map(|handle| {
+                let users = handle.users().into_iter();
+                users.map(|(name, _)| name).collect::<Vec<_>>()
+            })
+        };
+        let mut cfg = SsInboundConfig {
+            password: Some("shared".into()),
+            ..Default::default()
+        };
+        assert_eq!(names(&cfg), None);
+        cfg.users = vec![user("a"), user("b")];
+        assert_eq!(names(&cfg).unwrap(), ["a", "b", "default"]);
+        cfg.password = None;
+        assert_eq!(names(&cfg).unwrap(), ["a", "b"]);
     }
 
     #[tokio::test]
