@@ -1161,7 +1161,7 @@ mod parse_only_options {
 
 #[test]
 fn endpoint_validation_error_preserves_tag_reason_and_index() {
-    let config = Config::from_json_str(
+    let config = honk_config::Config::from_json_str(
         r#"{
             "endpoints": [
                 {
