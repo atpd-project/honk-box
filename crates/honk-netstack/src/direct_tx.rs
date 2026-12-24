@@ -1,7 +1,7 @@
 use std::io::{self, IoSlice};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use crate::buffer::ChunkSlice;
 use crate::seq::Seq;
@@ -44,8 +44,9 @@ pub(crate) struct DirectTx {
     ready: AtomicBool,
     blocked: AtomicBool,
     snd_wnd_end: AtomicU32,
-    rcv_nxt: AtomicU32,
-    rcv_wnd: AtomicU32,
+    /// `rcv_nxt` above `rcv_wnd`: read apart, a new `rcv_nxt` with an old window would
+    /// offer the peer more than the receive buffer holds.
+    rcv: AtomicU64,
     mss: AtomicU32,
     ts_ok: AtomicBool,
     ts_recent: AtomicU32,
@@ -84,8 +85,7 @@ impl DirectTx {
             ready: AtomicBool::new(false),
             blocked: AtomicBool::new(false),
             snd_wnd_end: AtomicU32::new(0),
-            rcv_nxt: AtomicU32::new(0),
-            rcv_wnd: AtomicU32::new(0),
+            rcv: AtomicU64::new(0),
             mss: AtomicU32::new(0),
             ts_ok: AtomicBool::new(false),
             ts_recent: AtomicU32::new(0),
@@ -106,9 +106,10 @@ impl DirectTx {
     pub(crate) fn publish(&self, params: DirectTxParams) {
         self.snd_wnd_end
             .store(params.snd_wnd_end, Ordering::Relaxed);
-        self.rcv_nxt.store(params.rcv_nxt, Ordering::Relaxed);
-        self.rcv_wnd
-            .store(u32::from(params.rcv_wnd), Ordering::Relaxed);
+        self.rcv.store(
+            (u64::from(params.rcv_nxt) << 32) | u64::from(params.rcv_wnd),
+            Ordering::Relaxed,
+        );
         self.mss.store(params.mss, Ordering::Relaxed);
         self.ts_ok.store(params.ts_ok, Ordering::Relaxed);
         self.ts_recent.store(params.ts_recent, Ordering::Relaxed);
@@ -212,8 +213,8 @@ pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) -> bool {
         // Re-read driver-published window/ACK snapshot each batch so ACKs processed
         // concurrently while the previous batch wrote to Wintun immediately open room.
         let snd_wnd_end = Seq(direct.snd_wnd_end.load(Ordering::Relaxed));
-        let rcv_nxt = direct.rcv_nxt.load(Ordering::Relaxed);
-        let rcv_wnd = direct.rcv_wnd.load(Ordering::Relaxed).min(u16::MAX as u32) as u16;
+        let rcv = direct.rcv.load(Ordering::Relaxed);
+        let (rcv_nxt, rcv_wnd) = ((rcv >> 32) as u32, rcv as u16);
         let ts_recent = direct.ts_recent.load(Ordering::Relaxed);
         let ts_val = direct.ts_val.load(Ordering::Relaxed);
 
@@ -258,6 +259,7 @@ pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) -> bool {
                 // transmit lock-free reconciles cleanly in `Tcb::input`.
                 state.transmitted = offset + len;
                 state.direct_pending = true;
+                state.direct_ack = Seq(rcv_nxt);
                 batch_count += 1;
             }
             if state.send.len() <= state.transmitted {
@@ -378,6 +380,8 @@ pub(crate) fn try_direct_send(shared: &Shared, direct: &DirectTx) -> bool {
                 return false;
             };
             let mut state = shared.lock();
+            // The driver may have counted these bytes as sent while the device refused them.
+            state.direct_refused = Some(rollback_seq);
             let base = Seq(state.send_base);
             if rollback_seq.gt(base) {
                 let kept = (rollback_seq.since(base) as usize).min(state.send.len());
