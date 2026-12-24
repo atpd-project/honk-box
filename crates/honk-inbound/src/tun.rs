@@ -619,6 +619,7 @@ pub fn build_tun_options(
         .map(|s| s.trim().to_ascii_lowercase())
     {
         Some(ref s) if s == "bbr" => Congestion::Bbr,
+        Some(ref s) if s == "bbr3" => Congestion::Bbr3,
         Some(ref s) if s == "reno" => Congestion::Reno,
         Some(ref s) if s == "cubic" => Congestion::Cubic,
         None => Congestion::Bbr,
@@ -889,6 +890,19 @@ mod tests {
         assert_eq!(opts.udp_timeout, Duration::from_secs(120));
         assert!(opts.disable_icmp_forwarding);
         assert_eq!(cc, Congestion::Bbr);
+    }
+
+    #[test]
+    fn bbr3_runs_only_when_the_configuration_names_it() {
+        for (name, expected) in [(None, Congestion::Bbr), (Some("bbr3"), Congestion::Bbr3)] {
+            let tun = TunInboundConfig {
+                address: vec!["172.19.0.1/30".into()],
+                congestion: name.map(Into::into),
+                ..Default::default()
+            };
+            let (_, congestion) = build_tun_options("tun-in", &tun).expect("valid tun options");
+            assert_eq!(congestion, expected);
+        }
     }
 
     #[test]

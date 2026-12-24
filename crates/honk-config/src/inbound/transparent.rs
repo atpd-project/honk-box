@@ -277,11 +277,11 @@ impl TunInboundConfig {
         if let Some(congestion) = &self.congestion
             && !matches!(
                 congestion.trim().to_ascii_lowercase().as_str(),
-                "cubic" | "reno" | "bbr"
+                "cubic" | "reno" | "bbr" | "bbr3"
             )
         {
             return Err(format!(
-                "inbound '{}': invalid tun.congestion '{congestion}' (expected cubic|reno|bbr)",
+                "inbound '{}': invalid tun.congestion '{congestion}' (expected cubic|reno|bbr|bbr3)",
                 self.tag
             ));
         }
