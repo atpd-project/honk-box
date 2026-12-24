@@ -196,7 +196,7 @@ impl DnsController {
             return Ok(addresses);
         }
         let resolved = self.dns_service.resolve_name(domain).await?;
-        Ok(resolved.ipv4.into_iter().chain(resolved.ipv6).collect())
+        Ok(resolved.into_addrs())
     }
 
     pub(crate) fn runtime_provider(&self) -> Arc<honk_dns::runtime::DnsServiceProvider> {

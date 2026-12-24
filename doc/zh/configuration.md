@@ -212,7 +212,7 @@ Selector 的 TCP 和 UDP 都跟随已选成员，不会因健康状态切到同�
 
 ## DNS 设置
 
-上游在 `dns.servers` 中声明，带 `type`（`udp`、`tcp`、`tls`、`https`、`quic`、`h3`、`local` 或 `rcode`）、`tag`，以及适用的 `server`/`server_port`。把 `detour` 设为节点或组 tag 可强制拨号路径。请求规则在 `dns.rules` 中按 tag 选择服务器，或用 `reject` 等 `action`；`dns.final` 是兜底服务器：
+上游在 `dns.servers` 中声明，带 `type`（`udp`、`tcp`、`tls`、`https`、`quic`、`h3`、`local`、`hosts` 或 `rcode`）、`tag`，以及适用的 `server`/`server_port`。把 `detour` 设为节点或组 tag 可强制拨号路径。请求规则在 `dns.rules` 中按 tag 选择服务器，或用 `reject` 等 `action`；`dns.final` 是兜底服务器：
 
 ```json
 {

@@ -75,7 +75,7 @@ JSON 設定頂層的 `dns` 物件設定 DNS：命名伺服器（`dns.servers[]`�
 
 SIGHUP reload 會把 `bind` 的主機、埠或傳輸集合變化當作需重啟項並拒絕；見 [`bind`](#獨立-listenerbind)。
 
-使用者態路由器（Windows、`tun` 與伺服端入站）透過這些伺服器解析網域。沒有 `dns` 設定時，預設伺服器失敗後會退回作業系統解析器。一旦設定了 `dns`，查詢失敗、結果為空或被拒絕都會使該連線失敗。如需使用作業系統解析器，請設定 `"type": "local"` 伺服器；`as_is` 也會使用它，因為網域查詢沒有原始 DNS 目的位址。`servers` 只含 `hosts` 或 `rcode` 項目時，規則仍然生效，其他網域交給作業系統解析；這些項目本身不會被使用。`tailscale` 伺服器以及指向 endpoint 的 `detour` 在此不可用：honk 啟動時記錄警告，相應查詢失敗。honk 未實作 `tun` 入站的 `dns_hijack` 設定：記錄警告並忽略它。
+使用者態路由器（Windows、`tun` 與伺服端入站）透過這些伺服器解析網域。沒有 `dns` 設定時，預設伺服器失敗後會退回作業系統解析器。一旦設定了 `dns`，查詢失敗、結果為空或被拒絕都會使該連線失敗。如需使用作業系統解析器，請設定 `"type": "local"` 伺服器；`as_is` 也會使用它，因為網域查詢沒有原始 DNS 目的位址。`tailscale` 伺服器以及指向 endpoint 的 `detour` 在此不可用：honk 啟動時記錄警告，相應查詢失敗。honk 未實作 `tun` 入站的 `dns_hijack` 設定：記錄警告並忽略它。
 
 ## 獨立 listener（`bind`）
 
@@ -193,7 +193,9 @@ ECS 會把近似的用戶端網路告訴上游權威伺服器。只有 CDN 本�
 | `h3` | DNS over HTTP/3（DoH3）；`path` 設定請求路徑 | `443`，path 為 `/dns-query` |
 | `quic` | DNS over QUIC（DoQ） | `853` |
 | `tailscale` | 記憶體 Tailscale MagicDNS（A/AAAA/PTR 與搜尋字尾）；`server` 寫實例名；參見 [Tailscale 參考](./tailscale.md#magicdns) | — |
-| `local`、`rcode` | 載入器接受，但不產生上游條目（內部模型）；不要把它們當作命名上游依賴。 | — |
+| `local` | 作業系統解析器 | — |
+| `hosts` | hosts 檔案和 `predefined` 中的名稱，不存取網路；見 [`hosts` 與 `rcode` 伺服器](#hosts-與-rcode-伺服器) | — |
+| `rcode` | 固定的回應碼，不存取網路 | — |
 
 `server` 是不帶方括號和埠的主機名或 IP 字面量；埠寫在 `server_port`。IPv6 字面量不需要方括號：
 
@@ -225,6 +227,36 @@ ECS 會把近似的用戶端網路告訴上游權威伺服器。只有 CDN 本�
 `tls.server_name` 只改 SNI 和憑證驗證，所以 IP 字面量形式的 DoH 伺服器仍必須接受把這個 IP 當作 HTTP authority；HTTP authority 是 endpoint 的主機和埠。
 
 DoH 和 DoH3 預設以 `application/dns-message` 傳送 `POST` 請求，同時也支援設定 `"method": "GET"`（按 `?dns=<base64url>` 攜帶查詢）以及自訂 HTTP `headers`（受限於統一 header 數量與位元組上限；禁止覆寫 `host`、`content-type`、`content-length`、`accept` 等協定託管/逐跳標頭）。
+
+### `hosts` 與 `rcode` 伺服器
+
+```json
+{
+  "dns": {
+    "servers": [
+      { "tag": "remote", "type": "https", "server": "1.1.1.1" },
+      { "tag": "lan", "type": "hosts", "path": "/etc/honk/lan.hosts",
+        "predefined": { "nas.lan": "192.168.1.10", "www.lan": "nas.lan" } },
+      { "tag": "blocked", "type": "rcode", "code": "REFUSED" }
+    ],
+    "rules": [
+      { "domain_suffix": "lan", "server": "lan" },
+      { "domain_suffix": "ads.example", "server": "blocked" }
+    ],
+    "final": "remote"
+  }
+}
+```
+
+`hosts` 伺服器回應 A 和 AAAA 查詢，TTL 為 600 秒。未知名稱和其他查詢類型得到 `NXDOMAIN`。名稱只有另一位址族的位址時，得到不帶記錄的成功應答。
+
+- `path` 是一個檔案或陣列，使用標準的 `IP 名稱...` 語法。省略 `path` 時，讀取系統 hosts 檔案（如果存在）。列出的檔案無法讀取時，啟動或 reload 失敗。reload 會讀取改動後的檔案。
+- `predefined` 把名稱對應到一個位址、一個位址陣列，或同一張表中的另一個名稱（honk 擴充），並優先於檔案。出現迴圈或超過八級的鏈時，啟動或 reload 失敗。
+- [`use_host`](#hosts-快照use_host) 不同：它先於請求規則應答，並放行未知名稱。
+
+`rcode` 伺服器對所有查詢以 `code` 應答，不帶記錄。`code` 接受 [Request 動作](#request-動作)列出的名稱，或 sing-box 的 `success`、`format_error`、`server_failure`、`name_error`、`not_implemented` 和 `refused`，預設為 `NOERROR`。
+
+在伺服器群組中，`NOERROR` 和 `NXDOMAIN` 就是最終回應，因此不會再查詢排在這類 `hosts` 或 `rcode` 伺服器之後的成員。
 
 ### 出站選擇
 
@@ -381,9 +413,9 @@ Request 規則帶 matcher 欄位，外加 `server`（伺服器 tag）或 `action
 
 | `strategy` | 內部策略 | 行為 |
 | --- | --- | --- |
-| 省略或 `"both"` | `both` | 並發執行符合條件的 A 和 AAAA 查詢，不壓制任何位址族。 |
-| `"prefer_ipv4"` | `prefer_ipv4` | 偏好 IPv4，同時保留 IPv6 回退。 |
-| `"prefer_ipv6"` | `prefer_ipv6` | 偏好 IPv6，同時保留 IPv4 回退。 |
+| 省略、`"both"` 或 `"as_is"` | `both` | 查詢兩個位址族，IPv4 在前。 |
+| `"prefer_ipv4"` | `prefer_ipv4` | 查詢兩個位址族，先嘗試 IPv4。 |
+| `"prefer_ipv6"` | `prefer_ipv6` | 查詢兩個位址族，先嘗試 IPv6。 |
 | `"ipv4_only"` | `ipv4_only` | 對上游主機名只查詢並撥號 IPv4；查詢按硬位址族過濾。 |
 | `"ipv6_only"` | `ipv6_only` | 對上游主機名只查詢並撥號 IPv6；查詢按硬位址族過濾。 |
 
@@ -393,9 +425,11 @@ Request 規則帶 matcher 欄位，外加 `server`（伺服器 tag）或 `action
 { "dns": { "strategy": "prefer_ipv4" } }
 ```
 
-### 偏好族查詢
+### 對用戶端查詢的影響
 
-偏好模式下，兩個位址族仍可查詢。收到非偏好族的 A/AAAA 請求時，honk 會讓偏好族的 sibling query 走同一條管線，並保留呼叫方的邏輯來源、原始目的位址、入口 profile，以及除 QTYPE 外的 wire profile。偏好族有位址時，honk 把非偏好族應答壓制為 NODATA；偏好族沒有位址，或者 sibling 遇到普通的可用性失敗時，就返回非偏好族的應答。typed local packet refusal 會按原始原因終止解析，carrier Capacity 也算在內，honk 不會拿過期快取應答替換它。相關快取未命中時，這樣做會多出一次上游查詢。
+`prefer_ipv4` 和 `prefer_ipv6` 只決定 honk 自身查詢和撥號的位址順序，與 sing-box 一致。用戶端的 A 或 AAAA 查詢總是得到上游的應答。
+
+`ipv4_only` 和 `ipv6_only` 對另一位址族的查詢傳回不帶記錄的應答，並隱藏 HTTPS 和 SVCB 應答中該位址族的位址提示（`ipv6hint` 或 `ipv4hint`）：提示變成清零的私有參數，用戶端會忽略它。
 
 ### bootstrap 撥號順序
 
@@ -458,7 +492,7 @@ Request 規則帶 matcher 欄位，外加 `server`（伺服器 tag）或 `action
 
 ### 快取條目與過期
 
-Request 路由在快取查詢之前執行。查詢除交易 ID 外完全相同，走同一類入口，又選中相同的 DNS 策略和相同的上游或 `as_is` 目的位址時，用戶端才共享快取條目；原始用戶端來源不參與快取 key。偏好位址族的渲染仍保留來源中繼資料，所以依賴來源的 sibling 策略不會經由 foreground singleflight 洩漏。
+Request 路由在快取查詢之前執行。查詢除交易 ID 外完全相同，走同一類入口，又選中相同的 DNS 策略和相同的上游或 `as_is` 目的位址時，用戶端才共享快取條目；原始用戶端來源不參與快取 key。
 
 設了 `"cache": {"ttl": 0}`，又沒有 `fixed_domain_ttl` 覆寫時，`NOERROR` 正應答取 answer、authority 和 additional 段裡所有非 OPT 記錄的最小 TTL。快取這份應答時，honk 把每個非 OPT 記錄的 TTL 改寫成這個最小值。只要有一條記錄的 TTL 為零，honk 就不快取該應答，並移除精確快取槽，避免舊位址或更早的負應答再次返回。非零的設定 TTL 或固定 TTL 仍能覆寫零值。
 

@@ -75,7 +75,7 @@ JSON 配置顶层的 `dns` 对象配置 DNS：命名服务器（`dns.servers[]`�
 
 SIGHUP reload 会把 `bind` 的主机、端口或传输集合变化当作需重启项并拒绝；见 [`bind`](#独立-listenerbind)。
 
-用户态路由器（Windows、`tun` 与服务端入站）通过这些服务器解析域名。没有 `dns` 设置时，默认服务器失败后会回退到操作系统解析器。一旦配置了 `dns`，查询失败、结果为空或被拒绝都会使该连接失败。如需使用操作系统解析器，请配置 `"type": "local"` 服务器；`as_is` 也会使用它，因为域名查询没有原始 DNS 目的地址。`servers` 只含 `hosts` 或 `rcode` 条目时，规则仍然生效，其他域名交给操作系统解析；这些条目本身不会被使用。`tailscale` 服务器以及指向 endpoint 的 `detour` 在此不可用：honk 启动时记录警告，相应查询失败。honk 未实现 `tun` 入站的 `dns_hijack` 设置：记录警告并忽略它。
+用户态路由器（Windows、`tun` 与服务端入站）通过这些服务器解析域名。没有 `dns` 设置时，默认服务器失败后会回退到操作系统解析器。一旦配置了 `dns`，查询失败、结果为空或被拒绝都会使该连接失败。如需使用操作系统解析器，请配置 `"type": "local"` 服务器；`as_is` 也会使用它，因为域名查询没有原始 DNS 目的地址。`tailscale` 服务器以及指向 endpoint 的 `detour` 在此不可用：honk 启动时记录警告，相应查询失败。honk 未实现 `tun` 入站的 `dns_hijack` 设置：记录警告并忽略它。
 
 ## 独立 listener（`bind`）
 
@@ -193,7 +193,9 @@ ECS 会把近似的客户端网络告诉上游权威服务器。只有 CDN 本�
 | `h3` | DNS over HTTP/3（DoH3）；`path` 设置请求路径 | `443`，path 为 `/dns-query` |
 | `quic` | DNS over QUIC（DoQ） | `853` |
 | `tailscale` | 内存 Tailscale MagicDNS（A/AAAA/PTR 与搜索后缀）；`server` 写实例名；参见 [Tailscale 参考](./tailscale.md#magicdns) | — |
-| `local`、`rcode` | 加载器接受，但不产生上游条目（内部模型）；不要把它们当作命名上游依赖。 | — |
+| `local` | 操作系统解析器 | — |
+| `hosts` | hosts 文件和 `predefined` 中的名称，不访问网络；见 [`hosts` 与 `rcode` 服务器](#hosts-与-rcode-服务器) | — |
+| `rcode` | 固定的响应码，不访问网络 | — |
 
 `server` 是不带方括号和端口的主机名或 IP 字面量；端口写在 `server_port`。IPv6 字面量不需要方括号：
 
@@ -225,6 +227,36 @@ ECS 会把近似的客户端网络告诉上游权威服务器。只有 CDN 本�
 `tls.server_name` 只改 SNI 和证书校验，所以 IP 字面量形式的 DoH 服务器仍必须接受把这个 IP 当作 HTTP authority；HTTP authority 是 endpoint 的主机和端口。
 
 DoH 和 DoH3 默认以 `application/dns-message` 发送 `POST` 请求，同时也支持设置 `"method": "GET"`（按 `?dns=<base64url>` 携带查询）以及自定义 HTTP `headers`（受限于统一 header 数量与字节上限；禁止覆盖 `host`、`content-type`、`content-length`、`accept` 等协议托管/逐跳头）。
+
+### `hosts` 与 `rcode` 服务器
+
+```json
+{
+  "dns": {
+    "servers": [
+      { "tag": "remote", "type": "https", "server": "1.1.1.1" },
+      { "tag": "lan", "type": "hosts", "path": "/etc/honk/lan.hosts",
+        "predefined": { "nas.lan": "192.168.1.10", "www.lan": "nas.lan" } },
+      { "tag": "blocked", "type": "rcode", "code": "REFUSED" }
+    ],
+    "rules": [
+      { "domain_suffix": "lan", "server": "lan" },
+      { "domain_suffix": "ads.example", "server": "blocked" }
+    ],
+    "final": "remote"
+  }
+}
+```
+
+`hosts` 服务器应答 A 和 AAAA 查询，TTL 为 600 秒。未知名称和其他查询类型得到 `NXDOMAIN`。名称只有另一地址族的地址时，得到不带记录的成功应答。
+
+- `path` 是一个文件或数组，使用标准的 `IP 名称...` 语法。省略 `path` 时，读取系统 hosts 文件（如果存在）。列出的文件无法读取时，启动或 reload 失败。reload 会读取改动后的文件。
+- `predefined` 把名称映射到一个地址、一个地址数组，或同一张表中的另一个名称（honk 扩展），并优先于文件。出现循环或超过八级的链时，启动或 reload 失败。
+- [`use_host`](#hosts-快照use_host) 不同：它先于请求规则应答，并放行未知名称。
+
+`rcode` 服务器对所有查询以 `code` 应答，不带记录。`code` 接受 [Request 动作](#request-动作)列出的名称，或 sing-box 的 `success`、`format_error`、`server_failure`、`name_error`、`not_implemented` 和 `refused`，默认为 `NOERROR`。
+
+在服务器组中，`NOERROR` 和 `NXDOMAIN` 就是最终应答，因此不会再查询排在这类 `hosts` 或 `rcode` 服务器之后的成员。
 
 ### 出站选择
 
@@ -381,9 +413,9 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 
 | `strategy` | 内部策略 | 行为 |
 | --- | --- | --- |
-| 省略或 `"both"` | `both` | 并发执行符合条件的 A 和 AAAA 查询，不压制任何地址族。 |
-| `"prefer_ipv4"` | `prefer_ipv4` | 偏好 IPv4，同时保留 IPv6 回退。 |
-| `"prefer_ipv6"` | `prefer_ipv6` | 偏好 IPv6，同时保留 IPv4 回退。 |
+| 省略、`"both"` 或 `"as_is"` | `both` | 查询两个地址族，IPv4 在前。 |
+| `"prefer_ipv4"` | `prefer_ipv4` | 查询两个地址族，先尝试 IPv4。 |
+| `"prefer_ipv6"` | `prefer_ipv6` | 查询两个地址族，先尝试 IPv6。 |
 | `"ipv4_only"` | `ipv4_only` | 对上游主机名只查询并拨号 IPv4；查询按硬地址族过滤。 |
 | `"ipv6_only"` | `ipv6_only` | 对上游主机名只查询并拨号 IPv6；查询按硬地址族过滤。 |
 
@@ -393,9 +425,11 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 { "dns": { "strategy": "prefer_ipv4" } }
 ```
 
-### 偏好族查询
+### 对客户端查询的影响
 
-偏好模式下，两个地址族仍可查询。收到非偏好族的 A/AAAA 请求时，honk 会让偏好族的 sibling query 走同一条管线，并保留调用方的逻辑来源、原始目的地址、入口 profile，以及除 QTYPE 外的 wire profile。偏好族有地址时，honk 把非偏好族应答压制为 NODATA；偏好族没有地址，或者 sibling 遇到普通的可用性失败时，就返回非偏好族的应答。typed local packet refusal 会按原始原因终止解析，carrier Capacity 也算在内，honk 不会拿过期缓存应答替换它。相关缓存未命中时，这样做会多出一次上游查询。
+`prefer_ipv4` 和 `prefer_ipv6` 只决定 honk 自身查询和拨号的地址顺序，与 sing-box 一致。客户端的 A 或 AAAA 查询总是得到上游的应答。
+
+`ipv4_only` 和 `ipv6_only` 对另一地址族的查询返回不带记录的应答，并隐藏 HTTPS 和 SVCB 应答中该地址族的地址提示（`ipv6hint` 或 `ipv4hint`）：提示变成清零的私有参数，客户端会忽略它。
 
 ### bootstrap 拨号顺序
 
@@ -458,7 +492,7 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 
 ### 缓存条目与过期
 
-Request 路由在缓存查询之前执行。查询除事务 ID 外完全相同，走同一类入口，又选中相同的 DNS 策略和相同的上游或 `as_is` 目的地址时，客户端才共享缓存条目；原始客户端来源不参与缓存 key。偏好地址族的渲染仍保留来源元数据，所以依赖来源的 sibling 策略不会经由 foreground singleflight 泄漏。
+Request 路由在缓存查询之前执行。查询除事务 ID 外完全相同，走同一类入口，又选中相同的 DNS 策略和相同的上游或 `as_is` 目的地址时，客户端才共享缓存条目；原始客户端来源不参与缓存 key。
 
 设了 `"cache": {"ttl": 0}`，又没有 `fixed_domain_ttl` 覆盖时，`NOERROR` 正应答取 answer、authority 和 additional 段里所有非 OPT 记录的最小 TTL。缓存这份应答时，honk 把每个非 OPT 记录的 TTL 改写成这个最小值。只要有一条记录的 TTL 为零，honk 就不缓存该应答，并移除精确缓存槽，避免旧地址或更早的负应答再次返回。非零的配置 TTL 或固定 TTL 仍能覆盖零值。
 

@@ -132,53 +132,6 @@ async fn diagnostic_force_precedes_reject_and_bypass_preserves_cached_answer() {
 }
 
 #[tokio::test]
-async fn diagnostic_bypass_and_force_propagate_to_preferred_sibling() {
-    let (address, worker, mut calls) = loopback_dns().await;
-    let mut config = config_for(address);
-    config.strategy = DnsStrategy::PreferIpv4;
-    let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
-    let pool = Arc::new(UpstreamPool::new(&config.upstreams(), Arc::clone(&router)).unwrap());
-    let forwarder = Arc::new(
-        DnsForwarder::new(pool, test_cache(), router)
-            .with_strategy(config.strategy)
-            .with_configured_upstreams(&config),
-    );
-    let service = crate::DnsService::with_forwarder(Arc::clone(&forwarder));
-    let options = ResolveOptions {
-        cache: CacheAccess::Bypass,
-        forced_upstream: Some(UpstreamTag::new("unreferenced").unwrap()),
-        ..Default::default()
-    };
-    let answer = service
-        .diagnostic(
-            "example.com.",
-            &[28],
-            &options,
-            tokio::time::Instant::now() + Duration::from_secs(2),
-        )
-        .await
-        .unwrap()
-        .pop()
-        .unwrap()
-        .outcome
-        .unwrap();
-    assert!(
-        answer.answer_ips().is_empty(),
-        "real preferred A suppresses AAAA"
-    );
-    assert_eq!(
-        [calls.try_recv().unwrap(), calls.try_recv().unwrap()],
-        [28, 1]
-    );
-    assert_eq!(forwarder.cache_service().await.len(), 0);
-    assert_eq!(forwarder.active_flights(), 0);
-    assert_eq!(forwarder.refresh_task_count(), 0);
-    worker.abort();
-    let _ = worker.await;
-    forwarder.shutdown_background_tasks().await;
-}
-
-#[tokio::test]
 async fn source_resolution_logs_real_ipv6_client_but_diagnostic_does_not() {
     let (address, worker, _calls) = loopback_dns().await;
     let mut config = config_for(address);
@@ -247,14 +200,7 @@ async fn diagnostic_bypass_ignores_negative_without_replacing_it_or_joining_flig
     let revision = cache
         .put_negative_if_current(cache.publication_epoch(), key.clone(), 60, 3, None)
         .unwrap();
-    let flight = crate::singleflight::FlightKey::resolve(
-        key.clone(),
-        ResolveMode::Strict,
-        &DnsStrategy::Both,
-        1,
-        DnsRequestMeta::EMPTY,
-        Some(&tag),
-    );
+    let flight = crate::singleflight::FlightKey::resolve(key.clone(), ResolveMode::Strict);
     let crate::singleflight::FlightRole::Leader(_held) = forwarder.singleflight().acquire(flight)
     else {
         panic!("flight leader");

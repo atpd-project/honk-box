@@ -5,7 +5,8 @@ use tracing::debug;
 use super::{ExecutionContext, cache};
 use crate::engine::ResponseDirective;
 use crate::forwarder::{
-    DnsForwardError, ResolveMode, extract_min_ttl, make_empty_response, traversal_strings,
+    DnsForwardError, ResolveMode, extract_min_ttl, hide_filtered_address_hints,
+    make_empty_response, traversal_strings,
 };
 use crate::outcome::{DnsOutcome, EffectiveExpiry, OutcomeStatus, Provenance, ResponseClass};
 use crate::planner::{ResponseTraversal, UpstreamTag};
@@ -78,6 +79,11 @@ pub(super) async fn run(context: &ExecutionContext<'_>) -> Result<DnsOutcome, Dn
                 }
                 let wire_len = analyzed.wire.len();
                 response = analyzed.wire;
+                hide_filtered_address_hints(
+                    &context.forwarder.strategy,
+                    context.prepared.qtype(),
+                    &mut response,
+                );
                 traversal = accepted;
                 break (
                     OutcomeStatus::Accepted,
@@ -148,18 +154,6 @@ pub(super) async fn run(context: &ExecutionContext<'_>) -> Result<DnsOutcome, Dn
         bytes = response.len(),
         "DNS forwarder: resolved query"
     );
-    let response = context
-        .forwarder
-        .apply_prefer_strategy(
-            context.raw_query,
-            context.prepared.query(),
-            context.prepared.qtype(),
-            response.into(),
-            context.metadata,
-            context.mode,
-            context.options,
-        )
-        .await?;
     let outcome = context.forwarder.outcome_from_wire(
         context.engine,
         context.prepared,
@@ -202,18 +196,6 @@ async fn stale_outcome(
     };
     #[cfg(feature = "native_api")]
     crate::observe::flows::dns::cache_entry(entry_id.as_deref());
-    let stale = context
-        .forwarder
-        .apply_prefer_strategy(
-            context.raw_query,
-            context.prepared.query(),
-            context.prepared.qtype(),
-            stale.into(),
-            context.metadata,
-            context.mode,
-            context.options,
-        )
-        .await?;
     let ttl = if context.forwarder.stale_reply_ttl == 0 {
         extract_min_ttl(&stale)
     } else {

@@ -163,11 +163,11 @@ async fn parallel_strategies_enter_both_families_before_either_is_released() {
         (
             honk_config::dns::DnsStrategy::PreferIpv4,
             vec![ipv4],
-            Vec::new(),
+            vec![ipv6],
         ),
         (
             honk_config::dns::DnsStrategy::PreferIpv6,
-            Vec::new(),
+            vec![ipv4],
             vec![ipv6],
         ),
     ] {

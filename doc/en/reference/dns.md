@@ -75,7 +75,7 @@ All keys are optional. `omitted` in the Default column marks a key you may leave
 
 A SIGHUP reload rejects a change to the `bind` host, port or transport set as restart-required; see [`bind`](#standalone-listener-bind).
 
-The userspace router (Windows, `tun` and server inbounds) resolves names through these servers. With no `dns` settings it falls back to the operating system's resolver when the default server fails. Once `dns` is configured, a failed, empty or rejected lookup fails the connection instead. Use a `"type": "local"` server to ask the operating system on purpose; `as_is` does so too, because a name lookup has no original DNS destination. When `servers` lists only `hosts` or `rcode` entries, rules still apply and other names go to the operating system; the entries themselves are not used. A `tailscale` server, or a `detour` naming an endpoint, does not work here: honk warns at startup and those lookups fail. honk does not implement the `dns_hijack` setting of a `tun` inbound: it logs a warning and ignores it.
+The userspace router (Windows, `tun` and server inbounds) resolves names through these servers. With no `dns` settings it falls back to the operating system's resolver when the default server fails. Once `dns` is configured, a failed, empty or rejected lookup fails the connection instead. Use a `"type": "local"` server to ask the operating system on purpose; `as_is` does so too, because a name lookup has no original DNS destination. A `tailscale` server, or a `detour` naming an endpoint, does not work here: honk warns at startup and those lookups fail. honk does not implement the `dns_hijack` setting of a `tun` inbound: it logs a warning and ignores it.
 
 ## Standalone listener (`bind`)
 
@@ -193,7 +193,9 @@ Whole-config validation checks every effective named request and response rule o
 | `h3` | DNS over HTTP/3 (DoH3); `path` sets the request path | `443`, path `/dns-query` |
 | `quic` | DNS over QUIC (DoQ) | `853` |
 | `tailscale` | In-memory Tailscale MagicDNS (A/AAAA/PTR/search suffix); `server` names the instance; see [Tailscale reference](./tailscale.md#magicdns) | — |
-| `local`, `rcode` | Accepted by the loader but produce no upstream entry (internal model); do not rely on them as named upstreams. | — |
+| `local` | The operating system's resolver | — |
+| `hosts` | Names from hosts files and `predefined`, without a network; see [`hosts` and `rcode` servers](#hosts-and-rcode-servers) | — |
+| `rcode` | A fixed response code, without a network | — |
 
 `server` is a hostname or IP literal without brackets or a port; the port goes in `server_port`. An IPv6 literal needs no brackets:
 
@@ -225,6 +227,36 @@ For TLS-based types (`tls`, `https`, `h3`, `quic`), `tls.server_name` sets SNI a
 `tls.server_name` changes only SNI and certificate validation, so an IP-literal DoH server must still accept the IP as HTTP authority; the HTTP authority is the endpoint's host and port.
 
 DoH and DoH3 default to `POST` requests with `application/dns-message`, and also support `"method": "GET"` (sending `?dns=<base64url>` queries) and custom HTTP `headers` (within the bounded header map contract; protocol-managed headers such as `host`, `content-type`, `content-length`, `accept`, and hop-by-hop headers are rejected).
+
+### `hosts` and `rcode` servers
+
+```json
+{
+  "dns": {
+    "servers": [
+      { "tag": "remote", "type": "https", "server": "1.1.1.1" },
+      { "tag": "lan", "type": "hosts", "path": "/etc/honk/lan.hosts",
+        "predefined": { "nas.lan": "192.168.1.10", "www.lan": "nas.lan" } },
+      { "tag": "blocked", "type": "rcode", "code": "REFUSED" }
+    ],
+    "rules": [
+      { "domain_suffix": "lan", "server": "lan" },
+      { "domain_suffix": "ads.example", "server": "blocked" }
+    ],
+    "final": "remote"
+  }
+}
+```
+
+A `hosts` server answers A and AAAA queries with a TTL of 600 seconds. A name it does not know, and any other query type, gets `NXDOMAIN`. A name that has only addresses of the other family gets an empty successful answer.
+
+- `path` is one file or an array, in standard `IP name...` syntax. Without `path`, the system hosts file is read if it exists. A listed file that cannot be read fails the start or reload. A reload picks up changed files.
+- `predefined` maps a name to one address, an array of addresses, or another name in the same table (a honk extension). It wins over the files. A loop, or a chain of more than eight names, fails the start or reload.
+- [`use_host`](#hosts-snapshot-use_host) differs: it answers before the request rules and passes unknown names on.
+
+An `rcode` server answers every query with `code` and no records. `code` takes the names listed under [Request actions](#request-actions) or sing-box's `success`, `format_error`, `server_failure`, `name_error`, `not_implemented` and `refused`. It defaults to `NOERROR`.
+
+In a server group, `NOERROR` and `NXDOMAIN` settle the query, so members after such a `hosts` or `rcode` server are not asked.
 
 ### Outbound selection
 
@@ -381,9 +413,9 @@ A response traversal allows at most three upstreams, including the initial upstr
 
 | `strategy` | Internal strategy | Behavior |
 | --- | --- | --- |
-| omitted or `"both"` | `both` | Run eligible A and AAAA work concurrently; suppress neither family. |
-| `"prefer_ipv4"` | `prefer_ipv4` | Prefer IPv4 while retaining IPv6 fallback. |
-| `"prefer_ipv6"` | `prefer_ipv6` | Prefer IPv6 while retaining IPv4 fallback. |
+| omitted, `"both"` or `"as_is"` | `both` | Look up both families, IPv4 first. |
+| `"prefer_ipv4"` | `prefer_ipv4` | Look up both families and try IPv4 first. |
+| `"prefer_ipv6"` | `prefer_ipv6` | Look up both families and try IPv6 first. |
 | `"ipv4_only"` | `ipv4_only` | Query and dial only IPv4 for upstream hostnames; hard family filtering for lookups. |
 | `"ipv6_only"` | `ipv6_only` | Query and dial only IPv6 for upstream hostnames; hard family filtering for lookups. |
 
@@ -393,9 +425,11 @@ The default is `both`. The spellings `preferipv4`, `preferipv6`, `ipv4only` and 
 { "dns": { "strategy": "prefer_ipv4" } }
 ```
 
-### Preferred-family lookups
+### Effect on client queries
 
-In a preference mode, both families remain queryable. For a non-preferred A/AAAA request, honk issues the preferred-family sibling query through the same pipeline. It preserves the caller's logical source, original destination, ingress profile, and wire profile except QTYPE. If the preferred family has an address, the non-preferred answer is suppressed as NODATA. If it has none, or the sibling has an ordinary availability failure, the non-preferred answer is returned. A typed local packet refusal, including carrier Capacity, instead terminates resolution with that cause and cannot be replaced by a stale answer. This adds one upstream query on a relevant cache miss.
+`prefer_ipv4` and `prefer_ipv6` only order the addresses of honk's own lookups and dials, as in sing-box. A client's A or AAAA query always gets the upstream's answer.
+
+`ipv4_only` and `ipv6_only` answer queries for the other family without records. They also hide that family's address hints (`ipv6hint` or `ipv4hint`) in HTTPS and SVCB answers: the hint becomes a zeroed private-use parameter, which clients ignore.
 
 ### Bootstrap dial order
 
@@ -458,7 +492,7 @@ Each fixed TTL is an unsigned 32-bit JSON number of seconds, including `0` and `
 
 ### Cache entries and expiry
 
-Request routing runs before cache lookup. Clients share a cache entry only when their queries are identical apart from the transaction ID. The queries must also arrive through the same ingress type and select the same DNS policy and the same upstream or `as_is` destination. The raw client source is not part of the key. Preferred-family rendering still retains source metadata, so source-dependent sibling policy cannot leak through foreground singleflight.
+Request routing runs before cache lookup. Clients share a cache entry only when their queries are identical apart from the transaction ID. The queries must also arrive through the same ingress type and select the same DNS policy and the same upstream or `as_is` destination. The raw client source is not part of the key.
 
 With `"cache": {"ttl": 0}` and no `fixed_domain_ttl` override, a positive NOERROR answer uses the minimum TTL across all non-OPT answer, authority, and additional records. A cached answer has every non-OPT record TTL rewritten to that minimum. If any such TTL is zero, honk does not cache the response and supersedes the exact cache slot. That prevents either an old address or an older negative from returning. A nonzero configured or fixed TTL still overrides that zero.
 

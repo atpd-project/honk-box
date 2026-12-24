@@ -267,9 +267,8 @@ impl ControlPlane {
                 Box::pin(async move {
                     let resolved = service.resolve_name_without_fallback(&host).await?;
                     Ok(resolved
-                        .ipv4
+                        .into_addrs()
                         .into_iter()
-                        .chain(resolved.ipv6)
                         .map(|ip| SocketAddr::new(ip, port))
                         .collect())
                 })

@@ -18,14 +18,7 @@ fn cache_key(index: u16) -> CacheKey {
 }
 
 fn key(index: u16) -> FlightKey {
-    FlightKey::resolve(
-        cache_key(index),
-        ResolveMode::Strict,
-        &honk_config::dns::DnsStrategy::Both,
-        1,
-        DnsRequestMeta::EMPTY,
-        None,
-    )
+    FlightKey::resolve(cache_key(index), ResolveMode::Strict)
 }
 
 fn template(rcode: u8) -> Arc<FlightAnswer> {
@@ -107,71 +100,17 @@ async fn waiter_retries_when_leader_is_cancelled() {
 fn strict_and_compatibility_resolves_do_not_share_a_flight() {
     let flights = Singleflight::default();
     let cache_key = cache_key(4);
-    let FlightRole::Leader(_strict) = flights.acquire(FlightKey::resolve(
-        cache_key.clone(),
-        ResolveMode::Strict,
-        &honk_config::dns::DnsStrategy::Both,
-        1,
-        DnsRequestMeta::EMPTY,
-        None,
-    )) else {
+    let FlightRole::Leader(_strict) =
+        flights.acquire(FlightKey::resolve(cache_key.clone(), ResolveMode::Strict))
+    else {
         panic!("strict leader");
     };
-    let FlightRole::Leader(_compatibility) = flights.acquire(FlightKey::resolve(
-        cache_key,
-        ResolveMode::Compatibility,
-        &honk_config::dns::DnsStrategy::Both,
-        1,
-        DnsRequestMeta::EMPTY,
-        None,
-    )) else {
+    let FlightRole::Leader(_compatibility) =
+        flights.acquire(FlightKey::resolve(cache_key, ResolveMode::Compatibility))
+    else {
         panic!("compatibility leader");
     };
     assert_eq!(flights.active_len(), 2);
-}
-
-#[test]
-fn preference_sensitive_sources_do_not_share_a_flight() {
-    let flights = Singleflight::default();
-    let cache_key = cache_key(5);
-    let mut leaders = Vec::new();
-    for source in ["192.0.2.1", "192.0.2.2"] {
-        let FlightRole::Leader(leader) = flights.acquire(FlightKey::resolve(
-            cache_key.clone(),
-            ResolveMode::Strict,
-            &honk_config::dns::DnsStrategy::PreferIpv4,
-            28,
-            DnsRequestMeta::new(Some(source.parse().expect("source")), None),
-            None,
-        )) else {
-            panic!("source leader");
-        };
-        leaders.push(leader);
-    }
-    assert_eq!(flights.active_len(), 2);
-}
-
-#[test]
-fn preference_irrelevant_sources_share_a_flight() {
-    let flights = Singleflight::default();
-    let cache_key = cache_key(6);
-    let key_for = |source: &str| {
-        FlightKey::resolve(
-            cache_key.clone(),
-            ResolveMode::Strict,
-            &honk_config::dns::DnsStrategy::Both,
-            28,
-            DnsRequestMeta::new(Some(source.parse().expect("source")), None),
-            None,
-        )
-    };
-    let FlightRole::Leader(_leader) = flights.acquire(key_for("192.0.2.1")) else {
-        panic!("leader");
-    };
-    assert!(matches!(
-        flights.acquire(key_for("192.0.2.2")),
-        FlightRole::Waiter(_)
-    ));
 }
 
 #[test]

@@ -36,6 +36,7 @@ struct FamilyResponses<T = Vec<u8>> {
     ipv6: Option<anyhow::Result<T>>,
     ipv4_eligible: bool,
     ipv6_eligible: bool,
+    ipv6_first: bool,
 }
 
 impl<T> FamilyResponses<T> {
@@ -115,6 +116,7 @@ impl PinnedNameResolver {
         let mut responses = FamilyResponses {
             ipv4_eligible: self.forwarder.strategy != DnsStrategy::Ipv6Only,
             ipv6_eligible: self.forwarder.strategy != DnsStrategy::Ipv4Only,
+            ipv6_first: self.forwarder.strategy == DnsStrategy::PreferIpv6,
             ipv4: None,
             ipv6: None,
         };
@@ -131,7 +133,12 @@ impl PinnedNameResolver {
             .chain(&responses.ipv6)
             .any(Result::is_ok);
         let mut addresses = Vec::new();
-        for outcome in responses.ipv4.into_iter().chain(responses.ipv6).flatten() {
+        let (first, second) = if responses.ipv6_first {
+            (responses.ipv6, responses.ipv4)
+        } else {
+            (responses.ipv4, responses.ipv6)
+        };
+        for outcome in first.into_iter().chain(second).flatten() {
             addresses.extend_from_slice(outcome.answer_ips());
         }
         if !answered {
@@ -553,13 +560,7 @@ async fn resolve_claimed(
         .into_iter()
         .find_map(|response| response.take_if(|response| response.is_err())?.err())
         .inspect(|error| debug!(error_kind = "lookup_failed", "{error:#}"));
-    let resolved = resolved_from_responses(responses);
-    let (first, second) = if forwarder.strategy == DnsStrategy::PreferIpv6 {
-        (resolved.ipv6, resolved.ipv4)
-    } else {
-        (resolved.ipv4, resolved.ipv6)
-    };
-    let addresses: Vec<IpAddr> = first.into_iter().chain(second).collect();
+    let addresses = resolved_from_responses(responses).into_addrs();
     if addresses.is_empty() {
         return Err(failure.unwrap_or_else(|| {
             NameResolutionError::NoAddresses {
@@ -622,6 +623,7 @@ async fn exchange_families(
                 ipv6: Some(ipv6),
                 ipv4_eligible: true,
                 ipv6_eligible: true,
+                ipv6_first: forwarder.strategy == DnsStrategy::PreferIpv6,
             }
         }
         DnsStrategy::Ipv4Only => FamilyResponses {
@@ -629,12 +631,14 @@ async fn exchange_families(
             ipv6: None,
             ipv4_eligible: true,
             ipv6_eligible: false,
+            ipv6_first: false,
         },
         DnsStrategy::Ipv6Only => FamilyResponses {
             ipv4: None,
             ipv6: Some(resolve_family(service, forwarder, &ipv6_query, metadata, options).await),
             ipv4_eligible: false,
             ipv6_eligible: true,
+            ipv6_first: false,
         },
     }
 }
@@ -724,11 +728,13 @@ fn literal(ip: IpAddr) -> ResolvedAddr {
             ipv4: vec![ip],
             ipv6: Vec::new(),
             min_ttl: 3600,
+            ipv6_first: false,
         },
         IpAddr::V6(_) => ResolvedAddr {
             ipv4: Vec::new(),
             ipv6: vec![ip],
             min_ttl: 3600,
+            ipv6_first: false,
         },
     }
 }
@@ -740,6 +746,7 @@ fn resolved_from_responses(responses: FamilyResponses) -> ResolvedAddr {
         ipv4,
         ipv6,
         min_ttl: ipv4_ttl.into_iter().chain(ipv6_ttl).min().unwrap_or(60),
+        ipv6_first: responses.ipv6_first,
     }
 }
 

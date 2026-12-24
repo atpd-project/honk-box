@@ -2,14 +2,11 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use honk_config::dns::DnsStrategy;
-
 use tokio::sync::broadcast;
 
 use super::cache::{CacheKey, OperationKind};
 use super::forwarder::{DnsForwardError, ResolveMode};
 use super::outcome::Provenance;
-use super::query::DnsRequestMeta;
 use super::response::ResponseTemplate;
 
 pub const MAX_ACTIVE_FLIGHTS: usize = 2048;
@@ -20,32 +17,13 @@ pub enum FlightKey {
     Resolve {
         cache_key: CacheKey,
         mode: ResolveMode,
-        prefer_meta: Option<DnsRequestMeta>,
-        prefer_forced: Option<super::planner::UpstreamTag>,
     },
     Refresh(CacheKey),
 }
 
 impl FlightKey {
-    pub fn resolve(
-        cache_key: CacheKey,
-        mode: ResolveMode,
-        strategy: &DnsStrategy,
-        qtype: u16,
-        metadata: DnsRequestMeta,
-        forced: Option<&super::planner::UpstreamTag>,
-    ) -> Self {
-        let prefer_meta = matches!(
-            (strategy, qtype),
-            (DnsStrategy::PreferIpv4, 28) | (DnsStrategy::PreferIpv6, 1)
-        )
-        .then_some(metadata);
-        Self::Resolve {
-            cache_key,
-            mode,
-            prefer_meta,
-            prefer_forced: prefer_meta.and(forced.cloned()),
-        }
+    pub fn resolve(cache_key: CacheKey, mode: ResolveMode) -> Self {
+        Self::Resolve { cache_key, mode }
     }
 
     fn operation(&self) -> OperationKind {

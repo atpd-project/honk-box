@@ -113,25 +113,10 @@ pub struct ResolveOptions {
     pub forced_upstream: Option<super::planner::UpstreamTag>,
     /// A node server host lookup on the dial path. It skips response rules,
     /// which may requery through a proxy whose own dial would need this very
-    /// lookup, and family preference, which its caller applies itself.
+    /// lookup.
     pub node_host: bool,
     /// Return [`DnsForwardError::LocalMiss`] before issuing any upstream network I/O.
     pub local_only: bool,
-}
-
-impl ResolveOptions {
-    fn sibling(&self) -> Self {
-        Self {
-            cache: if self.cache == CacheAccess::Refresh {
-                CacheAccess::Normal
-            } else {
-                self.cache
-            },
-            forced_upstream: self.forced_upstream.clone(),
-            node_host: self.node_host,
-            local_only: self.local_only,
-        }
-    }
 }
 
 /// DNS query pipeline: strategy and request routing, exact-identity cache,
@@ -512,30 +497,19 @@ mod resolution;
 pub mod response {
     use std::net::IpAddr;
 
-    use super::message::extract_answer_ips;
     use crate::query::QueryContext;
     use crate::response::dns_error_flags;
     use honk_config::dns::{DnsRcode, DnsStrategy};
 
     /// Return `true` if the given query type is hard-filtered at request time.
-    /// Only the `*_only` strategies filter here; prefer strategies forward both
-    /// families and suppress at response time instead.
+    /// Only the `*_only` strategies filter; prefer strategies order the
+    /// addresses of honk's own lookups and leave client queries alone.
     pub fn is_filtered_qtype(qtype: u16, strategy: &DnsStrategy) -> bool {
         match strategy {
             DnsStrategy::Ipv4Only => qtype == 28, // AAAA
             DnsStrategy::Ipv6Only => qtype == 1,  // A
             DnsStrategy::PreferIpv4 | DnsStrategy::PreferIpv6 | DnsStrategy::Both => false,
         }
-    }
-
-    /// Whether a wire-format response contains at least one address record of
-    /// the given family (qtype 1 = A, 28 = AAAA).
-    pub(super) fn response_has_family_ips(response: &[u8], qtype: u16) -> bool {
-        extract_answer_ips(response).iter().any(|ip| match qtype {
-            1 => ip.is_ipv4(),
-            28 => ip.is_ipv6(),
-            _ => false,
-        })
     }
 
     /// Build a NODATA response while preserving the exact question bytes.
@@ -643,113 +617,7 @@ pub mod response {
         response.extend_from_slice(address);
     }
 }
-mod strategy {
-    use anyhow::Context;
-    use bytes::Bytes;
-
-    use tracing::debug;
-
-    use crate::query::{DnsRequestMeta, QueryContext};
-    use honk_config::dns::DnsStrategy;
-
-    use super::response::{make_empty_response, response_has_family_ips};
-    use super::{DnsForwarder, ResolveMode, ResolveOptions};
-    use honk_transport::bootstrap::qtype_name;
-
-    impl DnsForwarder {
-        /// Prefer-mode strategy (sing-box / dae `ipversion_prefer` semantics):
-        /// when the preferred family has answers for the same name, suppress the
-        /// non-preferred family's response with NODATA; otherwise return it
-        /// unchanged. Only-modes are handled earlier at request time.
-        #[allow(clippy::too_many_arguments)]
-        pub async fn apply_prefer_strategy(
-            &self,
-            raw_query: &[u8],
-            query: &QueryContext,
-            qtype: u16,
-            response: Bytes,
-            metadata: DnsRequestMeta,
-            mode: ResolveMode,
-            options: &ResolveOptions,
-        ) -> anyhow::Result<Bytes> {
-            let preferred = match (&self.strategy, qtype) {
-                // A node host lookup orders both families itself; its uncached
-                // sibling probe would be an extra exchange that could empty one.
-                _ if options.node_host => return Ok(response),
-                (DnsStrategy::PreferIpv4, 28) => 1u16,
-                (DnsStrategy::PreferIpv6, 1) => 28u16,
-                _ => return Ok(response),
-            };
-            if self
-                .preferred_family_has_answers(raw_query, query, preferred, metadata, mode, options)
-                .await?
-            {
-                debug!(
-                    qtype = qtype_name(qtype),
-                    preferred_qtype = qtype_name(preferred),
-                    "DNS forwarder suppressed non-preferred address family"
-                );
-                return Ok(make_empty_response(raw_query, query).into());
-            }
-            Ok(response)
-        }
-
-        /// Whether the preferred address family has answers for the same query,
-        /// issuing a sibling query through the normal pipeline. Only the first
-        /// question's QTYPE changes, preserving the caller's complete wire profile.
-        async fn preferred_family_has_answers(
-            &self,
-            raw_query: &[u8],
-            query: &QueryContext,
-            preferred_qtype: u16,
-            metadata: DnsRequestMeta,
-            mode: ResolveMode,
-            options: &ResolveOptions,
-        ) -> anyhow::Result<bool> {
-            let offsets = query
-                .question_offsets()
-                .context("preferred-family probe is missing question offsets")?;
-            let qtype_start = offsets
-                .end()
-                .checked_sub(4)
-                .context("preferred-family question offsets are invalid")?;
-            let qtype_end = qtype_start + 2;
-            let mut sibling_query = raw_query.to_vec();
-            sibling_query
-                .get_mut(qtype_start..qtype_end)
-                .context("preferred-family QTYPE lies outside the query")?
-                .copy_from_slice(&preferred_qtype.to_be_bytes());
-
-            // Boxed: breaks the async recursion cycle through resolve_with_context
-            // (the sibling uses the preferred qtype, so it never re-enters here).
-            let sibling_options = options.sibling();
-            let sibling = Box::pin(self.resolve_inner(
-                &sibling_query,
-                metadata,
-                query.ingress(),
-                &sibling_options,
-                mode,
-                None,
-            ));
-            crate::observe::scope_pin!(sibling);
-            let sibling = crate::observe::flows::dns::scope_purpose("family_preference", sibling);
-            let sibling = sibling.await.map_err(anyhow::Error::from);
-            Ok(match sibling {
-                Ok(outcome) => response_has_family_ips(outcome.rendered(), preferred_qtype),
-                Err(error) if honk_outbound::proxy::is_packet_rejection(&error) => {
-                    return Err(error);
-                }
-                Err(_) => {
-                    debug!(
-                        error_kind = "preferred_family_probe_failed",
-                        preferred_qtype, "DNS forwarder preferred-family probe failed"
-                    );
-                    false
-                }
-            })
-        }
-    }
-}
+mod svcb;
 mod ttl;
 
 #[cfg(test)]
@@ -757,6 +625,7 @@ use message::new_asis_socket_with_mark;
 pub use message::{build_dns_query, extract_answer_ips, parse_dns_question};
 pub use response::make_address_response;
 pub use response::{is_filtered_qtype, make_empty_response, make_rcode_response};
+pub(crate) use svcb::hide_filtered_address_hints;
 pub use ttl::{
     extract_min_ttl, extract_min_ttl_including_zero, extract_soa_negative_ttl, rewrite_answer_ttls,
     traversal_strings,
