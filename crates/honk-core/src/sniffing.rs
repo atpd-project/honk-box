@@ -48,6 +48,9 @@ const MAX_CLIENT_HELLO_SIZE: usize = 16 * 1024;
 pub enum TrafficType {
     Tls,
     Http,
+    Ssh,
+    Rdp,
+    BitTorrent,
     Unknown,
 }
 
@@ -151,12 +154,41 @@ pub async fn sniff_tcp(stream: &mut (impl AsyncRead + Unpin)) -> SniffResult {
             buffered: data,
         };
     }
+    if let Some(protocol) = detect_non_domain_stream_protocol(&data) {
+        return SniffResult {
+            traffic_type: protocol,
+            domain: None,
+            has_ech: false,
+            buffered: data,
+        };
+    }
     SniffResult {
         traffic_type: TrafficType::Unknown,
         domain: None,
         has_ech: false,
         buffered: data,
     }
+}
+
+/// Detect non-domain stream protocols (SSH, RDP, BitTorrent) so sniffing
+/// classifies them immediately without polluting negative caches (#64 P1-6).
+fn detect_non_domain_stream_protocol(data: &[u8]) -> Option<TrafficType> {
+    if data.starts_with(b"SSH-2.0-") || data.starts_with(b"SSH-1.99-") {
+        return Some(TrafficType::Ssh);
+    }
+    // TPKT header (version 3, reserved 0, length >= 11) + COTP Connection Request (0xe0).
+    if data.len() >= 6
+        && data[0] == 0x03
+        && data[1] == 0x00
+        && u16::from_be_bytes([data[2], data[3]]) >= 11
+        && data[5] == 0xe0
+    {
+        return Some(TrafficType::Rdp);
+    }
+    if data.starts_with(b"\x13BitTorrent protocol") {
+        return Some(TrafficType::BitTorrent);
+    }
+    None
 }
 
 /// Return the prefix length needed to make a bounded sniffing decision.
@@ -213,6 +245,15 @@ fn sniff_required_len(data: &[u8]) -> usize {
         } else {
             MAX_CLIENT_HELLO_SIZE
         };
+    }
+    if b"SSH-2.0-".starts_with(data) || b"SSH-1.99-".starts_with(data) {
+        return 9;
+    }
+    if data[0] == 0x03 && (data.len() < 2 || data[1] == 0x00) {
+        return 6;
+    }
+    if b"\x13BitTorrent protocol".starts_with(data) {
+        return 20;
     }
     5
 }
@@ -875,5 +916,22 @@ mod tests {
             Some("split.example.org".to_string())
         );
         assert_eq!(sniff_required_len(&two_records), two_records.len());
+    }
+
+    #[test]
+    fn detect_ssh_rdp_and_bittorrent_stream_protocols() {
+        assert_eq!(
+            detect_non_domain_stream_protocol(b"SSH-2.0-OpenSSH_9.6\r\n"),
+            Some(TrafficType::Ssh)
+        );
+        assert_eq!(
+            detect_non_domain_stream_protocol(&[0x03, 0x00, 0x00, 0x13, 0x0e, 0xe0, 0x00]),
+            Some(TrafficType::Rdp)
+        );
+        assert_eq!(
+            detect_non_domain_stream_protocol(b"\x13BitTorrent protocol\x00\x00"),
+            Some(TrafficType::BitTorrent)
+        );
+        assert_eq!(detect_non_domain_stream_protocol(b"HELLO"), None);
     }
 }

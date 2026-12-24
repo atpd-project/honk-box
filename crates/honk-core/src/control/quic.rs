@@ -34,11 +34,18 @@ use honk_outbound::quic::hkdf_expand_label;
 use sha2::Sha256;
 use std::collections::BTreeMap;
 
+/// QUIC draft-29 (legacy deployments, #64 P1-10).
+pub(crate) const QUIC_VERSION_DRAFT_29: u32 = 0xff00_001d;
 /// QUIC version 1 (RFC 9000).
 pub(crate) const QUIC_VERSION_1: u32 = 0x0000_0001;
 /// QUIC version 2 (RFC 9369).
 pub(crate) const QUIC_VERSION_2: u32 = 0x6b33_43cf;
 
+/// QUIC draft-29 initial salt.
+const INITIAL_SALT_DRAFT_29: [u8; 20] = [
+    0xaf, 0xbf, 0xec, 0x28, 0x99, 0x93, 0xd2, 0x4c, 0x9e, 0x97, 0x86, 0xf1, 0x9c, 0x61, 0x11, 0xe0,
+    0x43, 0x90, 0xa8, 0x99,
+];
 /// RFC 9001 §5.2 initial salt (QUIC v1).
 const INITIAL_SALT_V1: [u8; 20] = [
     0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17, 0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad,
@@ -83,6 +90,7 @@ impl InitialKeys {
     fn derive(dcid: &[u8], version: u32, secret_label: &[u8]) -> Option<Self> {
         // QUIC v2 uses its own salt *and* its own HKDF labels (RFC 9369 §3.3).
         let (salt, key_label, iv_label, hp_label): (&[u8], &[u8], &[u8], &[u8]) = match version {
+            QUIC_VERSION_DRAFT_29 => (&INITIAL_SALT_DRAFT_29, b"quic key", b"quic iv", b"quic hp"),
             QUIC_VERSION_1 => (&INITIAL_SALT_V1, b"quic key", b"quic iv", b"quic hp"),
             QUIC_VERSION_2 => (&INITIAL_SALT_V2, b"quicv2 key", b"quicv2 iv", b"quicv2 hp"),
             _ => return None,
@@ -135,10 +143,10 @@ fn parse_long_header(packet: &[u8]) -> Option<LongHeader<'_>> {
         return None;
     }
     let version = u32::from_be_bytes(packet[1..5].try_into().ok()?);
-    // Initial packet type: 0b00 for v1 (RFC 9000 §17.2.2), 0b01 for v2
+    // Initial packet type: 0b00 for draft-29/v1 (RFC 9000 §17.2.2), 0b01 for v2
     // (RFC 9369 §3.1).
     let initial_type = match version {
-        QUIC_VERSION_1 => 0,
+        QUIC_VERSION_DRAFT_29 | QUIC_VERSION_1 => 0,
         QUIC_VERSION_2 => 1,
         _ => return None,
     };
