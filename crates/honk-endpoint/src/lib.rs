@@ -115,12 +115,13 @@ impl EndpointManager {
     }
 
     pub async fn close_all(&self) -> anyhow::Result<()> {
+        let mut result = Ok(());
         for tag in self.order.iter().rev() {
             if let Some(ep) = self.by_tag.get(tag) {
-                let _ = ep.close().await;
+                honk_adapter::record_close(tag, ep.close().await, &mut result);
             }
         }
-        Ok(())
+        result
     }
 }
 

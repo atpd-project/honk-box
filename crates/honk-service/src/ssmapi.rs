@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use honk_adapter::{Service, StartStage, constant_time_eq};
+use honk_adapter::{Service, StartStage, constant_time_eq, stop_task};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::json;
@@ -347,9 +347,8 @@ impl Service for SsmApiService {
 
     async fn close(&self) -> anyhow::Result<()> {
         self.ready.store(false, Ordering::Release);
-        if let Some(handle) = self.task.lock().take() {
-            handle.abort();
-        }
+        let task = self.task.lock().take();
+        stop_task(task).await;
         Ok(())
     }
 }

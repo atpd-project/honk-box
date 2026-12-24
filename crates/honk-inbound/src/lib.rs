@@ -403,6 +403,11 @@ impl InboundServer {
     pub fn shutdown(mut self) {
         self.stop_all();
     }
+
+    /// Stops every listener and returns once their sockets are closed.
+    pub async fn close(mut self) {
+        self.abort_and_drain().await;
+    }
 }
 
 impl Drop for InboundServer {

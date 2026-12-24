@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use honk_adapter::{Service, StartStage};
+use honk_adapter::{Service, StartStage, stop_task};
 use honk_netstack::buffer::ChunkPool;
 use honk_netstack::compat::pressure::{MemoryPressure, PressurePublisher};
 use parking_lot::Mutex;
@@ -197,9 +197,8 @@ impl Service for OomKillerService {
     async fn close(&self) -> anyhow::Result<()> {
         self.ready.store(false, Ordering::Release);
         self.pressure.set(MemoryPressure::None);
-        if let Some(handle) = self.task.lock().take() {
-            handle.abort();
-        }
+        let task = self.task.lock().take();
+        stop_task(task).await;
         Ok(())
     }
 }

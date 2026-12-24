@@ -439,9 +439,8 @@ impl CertificateProvider for LocalCertificateProvider {
     }
 
     async fn close(&self) -> anyhow::Result<()> {
-        if let Some(handle) = self.watcher.lock().take() {
-            handle.abort();
-        }
+        let watcher = self.watcher.lock().take();
+        honk_adapter::stop_task(watcher).await;
         *self.pair.write() = None;
         self.http01_challenges.write().clear();
         Ok(())

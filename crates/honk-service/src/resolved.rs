@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use honk_adapter::{Service, StartStage};
+use honk_adapter::{Service, StartStage, stop_task};
 use honk_config::experimental::is_non_public_ip;
 use parking_lot::Mutex;
 use tokio::net::UdpSocket;
@@ -114,9 +114,8 @@ impl Service for ResolvedService {
 
     async fn close(&self) -> anyhow::Result<()> {
         self.ready.store(false, Ordering::Release);
-        if let Some(handle) = self.task.lock().take() {
-            handle.abort();
-        }
+        let task = self.task.lock().take();
+        stop_task(task).await;
         Ok(())
     }
 }

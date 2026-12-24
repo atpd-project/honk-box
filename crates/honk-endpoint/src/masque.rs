@@ -212,9 +212,8 @@ impl Endpoint for MasqueEndpoint {
         if let Some(cancel) = self.cancel.lock().take() {
             let _ = cancel.send(true);
         }
-        if let Some(task) = self.task.lock().take() {
-            task.abort();
-        }
+        let task = self.task.lock().take();
+        honk_adapter::stop_task(task).await;
         Ok(())
     }
 

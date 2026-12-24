@@ -128,7 +128,9 @@ impl BoxRuntime {
     pub async fn start(&self) -> anyhow::Result<()> {
         for stage in StartStage::ALL {
             if let Err(err) = self.start_stage(stage).await {
-                let _ = self.close().await;
+                if let Err(error) = self.close().await {
+                    tracing::warn!(%error, "startup rollback was incomplete");
+                }
                 return Err(err);
             }
         }
@@ -150,15 +152,36 @@ impl BoxRuntime {
     }
 
     /// Shut down all components and managers in reverse registration order.
+    ///
+    /// Every one of them is closed, even after another failed or hung; the error
+    /// names each that did not close.
     pub async fn close(&self) -> anyhow::Result<()> {
+        let mut result = Ok(());
         for component in self.components.iter().rev() {
-            let _ = component.close().await;
+            close_within_limit(component.name(), component.close(), &mut result).await;
         }
-        let _ = self.services.close_all().await;
-        let _ = self.providers.close_all().await;
-        let _ = self.certificate_providers.close_all().await;
-        Ok(())
+        close_within_limit("services", self.services.close_all(), &mut result).await;
+        close_within_limit("providers", self.providers.close_all(), &mut result).await;
+        close_within_limit(
+            "certificate_providers",
+            self.certificate_providers.close_all(),
+            &mut result,
+        )
+        .await;
+        result
     }
+}
+
+async fn close_within_limit(
+    name: &str,
+    close: impl Future<Output = anyhow::Result<()>>,
+    result: &mut anyhow::Result<()>,
+) {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+    let closed = tokio::time::timeout(LIMIT, close)
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("timed out")));
+    honk_adapter::record_close(name, closed, result);
 }
 
 /// [`Lifecycle`] adapter hosting `honk_inbound::InboundServer` inside [`BoxRuntime`].
@@ -218,8 +241,9 @@ impl Lifecycle for InboundComponent {
     }
 
     async fn close(&self) -> anyhow::Result<()> {
-        if let Some(srv) = self.server.lock().take() {
-            srv.shutdown();
+        let server = self.server.lock().take();
+        if let Some(server) = server {
+            server.close().await;
         }
         Ok(())
     }
@@ -310,9 +334,8 @@ impl Lifecycle for HealthCheckComponent {
     }
 
     async fn close(&self) -> anyhow::Result<()> {
-        if let Some(handle) = self.task.lock().take() {
-            handle.abort();
-        }
+        let task = self.task.lock().take();
+        honk_adapter::stop_task(task).await;
         Ok(())
     }
 }
@@ -369,49 +392,38 @@ impl Lifecycle for TailscaleComponent {
 /// Cross-platform subscription fetch & periodic refresh lifecycle component.
 #[cfg(feature = "userspace")]
 pub struct SubscriptionRefreshComponent {
-    base_config: Config,
     userspace: Arc<crate::userspace::UserspaceRouter>,
     task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 #[cfg(feature = "userspace")]
 impl SubscriptionRefreshComponent {
-    pub fn new(base_config: Config, userspace: Arc<crate::userspace::UserspaceRouter>) -> Self {
+    pub fn new(userspace: Arc<crate::userspace::UserspaceRouter>) -> Self {
         Self {
-            base_config,
             userspace,
             task: parking_lot::Mutex::new(None),
         }
     }
 
-    async fn refresh_once(
-        base_config: &Config,
-        userspace: &crate::userspace::UserspaceRouter,
-    ) -> anyhow::Result<usize> {
+    /// Fetches the subscriptions of the configuration loaded last.
+    async fn refresh_once(userspace: &crate::userspace::UserspaceRouter) -> anyhow::Result<usize> {
+        let subscriptions = userspace.subscriptions();
+        if subscriptions.is_empty() {
+            return Ok(0);
+        }
         let mgr = honk_provider::subscription::SubscriptionManager::new()?;
-        let mut merged = base_config.clone();
-        let mut existing_names: std::collections::HashSet<String> =
-            merged.nodes().map(|n| n.name.clone()).collect();
-        let mut added = 0usize;
-        for sub in base_config.subscriptions.iter().filter(|s| s.enabled) {
-            match mgr.fetch(sub).await {
+        let mut fetched = std::collections::HashMap::new();
+        for sub in subscriptions {
+            match mgr.fetch(&sub).await {
                 Ok(nodes) => {
-                    for node in nodes {
-                        if existing_names.insert(node.name.clone()) {
-                            merged.push_node(node);
-                            added += 1;
-                        }
-                    }
+                    fetched.insert(sub.name, nodes);
                 }
                 Err(err) => {
                     tracing::warn!(subscription = %sub.name, error = %err, "subscription fetch failed");
                 }
             }
         }
-        if added > 0 {
-            userspace.reload(&merged)?;
-        }
-        Ok(added)
+        userspace.set_subscription_nodes(fetched)
     }
 }
 
@@ -424,7 +436,7 @@ impl Lifecycle for SubscriptionRefreshComponent {
 
     async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
         if stage == StartStage::Initialize {
-            match Self::refresh_once(&self.base_config, &self.userspace).await {
+            match Self::refresh_once(&self.userspace).await {
                 Ok(added) if added > 0 => {
                     tracing::info!(added, "initial cross-platform subscription nodes loaded");
                 }
@@ -434,38 +446,36 @@ impl Lifecycle for SubscriptionRefreshComponent {
                 }
             }
         } else if stage == StartStage::Started {
-            let min_interval = self
-                .base_config
-                .subscriptions
-                .iter()
-                .filter(|s| s.enabled && s.update_interval > 0)
-                .map(|s| s.update_interval)
-                .min();
-            if let Some(secs) = min_interval {
-                let period = std::time::Duration::from_secs(secs.max(60));
-                let base_config = self.base_config.clone();
-                let userspace = Arc::clone(&self.userspace);
-                let handle = tokio::spawn(async move {
-                    let mut ticker = tokio::time::interval(period);
-                    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                    ticker.tick().await;
-                    loop {
-                        ticker.tick().await;
-                        if let Err(err) = Self::refresh_once(&base_config, &userspace).await {
-                            tracing::warn!(error = %err, "periodic subscription refresh failed");
-                        }
+            let userspace = Arc::clone(&self.userspace);
+            let handle = tokio::spawn(async move {
+                let mut waited = 0u64;
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    waited += 60;
+                    // Read every time: a reload may have changed the subscriptions.
+                    let interval = userspace
+                        .subscriptions()
+                        .iter()
+                        .filter(|s| s.update_interval > 0)
+                        .map(|s| s.update_interval)
+                        .min();
+                    if interval.is_none_or(|interval| waited < interval) {
+                        continue;
                     }
-                });
-                *self.task.lock() = Some(handle);
-            }
+                    waited = 0;
+                    if let Err(err) = Self::refresh_once(&userspace).await {
+                        tracing::warn!(error = %err, "periodic subscription refresh failed");
+                    }
+                }
+            });
+            *self.task.lock() = Some(handle);
         }
         Ok(())
     }
 
     async fn close(&self) -> anyhow::Result<()> {
-        if let Some(handle) = self.task.lock().take() {
-            handle.abort();
-        }
+        let task = self.task.lock().take();
+        honk_adapter::stop_task(task).await;
         Ok(())
     }
 }
@@ -478,6 +488,7 @@ mod tests {
     struct RecordingComponent {
         name: String,
         fail_on: Option<StartStage>,
+        fail_close: bool,
         log: Arc<Mutex<Vec<(String, &'static str)>>>,
     }
 
@@ -503,6 +514,7 @@ mod tests {
 
         async fn close(&self) -> anyhow::Result<()> {
             self.log.lock().push((self.name.clone(), "close"));
+            anyhow::ensure!(!self.fail_close, "stuck");
             Ok(())
         }
     }
@@ -514,11 +526,13 @@ mod tests {
         rt.register_component(Arc::new(RecordingComponent {
             name: "dns".into(),
             fail_on: None,
+            fail_close: false,
             log: Arc::clone(&log),
         }));
         rt.register_component(Arc::new(RecordingComponent {
             name: "datapath".into(),
             fail_on: None,
+            fail_close: false,
             log: Arc::clone(&log),
         }));
 
@@ -549,11 +563,13 @@ mod tests {
         rt.register_component(Arc::new(RecordingComponent {
             name: "a".into(),
             fail_on: None,
+            fail_close: false,
             log: Arc::clone(&log),
         }));
         rt.register_component(Arc::new(RecordingComponent {
             name: "b".into(),
             fail_on: Some(StartStage::PostStart),
+            fail_close: false,
             log: Arc::clone(&log),
         }));
 
@@ -561,6 +577,26 @@ mod tests {
         let events = log.lock().clone();
         assert!(events.contains(&("a".into(), "close")));
         assert!(events.contains(&("b".into(), "close")));
+    }
+
+    #[tokio::test]
+    async fn close_reports_a_failure_and_still_closes_the_rest() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut rt = BoxRuntime::new();
+        for (name, fail_close) in [("first", false), ("second", true)] {
+            rt.register_component(Arc::new(RecordingComponent {
+                name: name.into(),
+                fail_on: None,
+                fail_close,
+                log: Arc::clone(&log),
+            }));
+        }
+        let error = rt.close().await.unwrap_err().to_string();
+        assert!(error.contains("'second'") && !error.contains("'first'"));
+        assert_eq!(
+            *log.lock(),
+            vec![("second".into(), "close"), ("first".into(), "close")]
+        );
     }
 
     #[test]
