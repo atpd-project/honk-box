@@ -269,15 +269,6 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                             "dns.reverse_mapping is not implemented by honk-box yet; this key is ignored",
                         ));
                     }
-                    if dns.disable_expire {
-                        self.diagnostics.push(DetailedDiagnostic::warning(
-                            "ignored-dns-field",
-                            self.source.clone(),
-                            SettingPath::new("dns").field("disable_expire"),
-                            crate::diagnostic::SafeValue::Redacted,
-                            "dns.disable_expire is not implemented by honk-box yet; this key is ignored",
-                        ));
-                    }
                     if dns.timeout.is_some() {
                         self.diagnostics.push(DetailedDiagnostic::warning(
                             "ignored-dns-field",
