@@ -114,6 +114,42 @@ pub(crate) struct ChunkSlice {
     pub end: usize,
 }
 
+const SPARE_CHUNKS: usize = 8;
+
+/// Chunks taken by [`ByteQueue::detach_spare`] to be filled without holding the queue.
+pub(crate) struct SpareChunks {
+    chunks: [Option<Arc<[u8]>>; SPARE_CHUNKS],
+    /// Offset of the first byte in the first chunk, the same as the queue's tail in its own.
+    start: usize,
+    room: usize,
+}
+
+impl SpareChunks {
+    /// Runs `fill` on the free space, in order.
+    pub fn fill<T>(&mut self, fill: impl FnOnce(&mut [IoSliceMut<'_>]) -> T) -> T {
+        let mut slices: [IoSliceMut<'_>; SPARE_CHUNKS] =
+            std::array::from_fn(|_| IoSliceMut::new(&mut []));
+        let (mut start, mut left, mut count) = (self.start, self.room, 0);
+        for (slot, chunk) in slices.iter_mut().zip(self.chunks.iter_mut().flatten()) {
+            let take = (CHUNK - start).min(left);
+            let Some(bytes) = Arc::make_mut(chunk).get_mut(start..start + take) else {
+                break;
+            };
+            *slot = IoSliceMut::new(bytes);
+            count += 1;
+            left -= take;
+            start = 0;
+        }
+        fill(slices.get_mut(..count).unwrap_or_default())
+    }
+
+    pub fn release(self, pool: &ChunkPool) {
+        for chunk in self.chunks.into_iter().flatten() {
+            pool.give(chunk);
+        }
+    }
+}
+
 impl ByteQueue {
     pub fn len(&self) -> usize {
         self.len
@@ -308,6 +344,42 @@ impl ByteQueue {
             pos += take;
         }
         count
+    }
+
+    /// Room for up to `max` more bytes, owned by the caller. The queue may be read and consumed
+    /// meanwhile, but not appended to before [`Self::append_spare`] or [`SpareChunks::release`].
+    pub fn detach_spare(&mut self, pool: &ChunkPool, max: usize) -> SpareChunks {
+        let start = (self.head + self.len) % CHUNK;
+        let count = (start + max).div_ceil(CHUNK).min(SPARE_CHUNKS);
+        SpareChunks {
+            chunks: std::array::from_fn(|index| (index < count).then(|| self.take_chunk(pool))),
+            start,
+            room: (count * CHUNK - start).min(max),
+        }
+    }
+
+    /// Appends the first `n` bytes of `spare`. Only those that complete a partly filled tail
+    /// chunk are copied.
+    pub fn append_spare(&mut self, pool: &ChunkPool, spare: SpareChunks, n: usize) {
+        let (mut start, mut left) = (spare.start, n.min(spare.room));
+        if self.len == 0 && left > 0 {
+            // `consume` moved an emptied queue's tail back to 0; the bytes stay where they are.
+            self.head = start;
+        }
+        for chunk in spare.chunks.into_iter().flatten() {
+            let take = (CHUNK - start).min(left);
+            if take == 0 {
+                pool.give(chunk);
+            } else if start > 0 && self.len > 0 {
+                self.push(pool, chunk.get(start..start + take).unwrap_or_default());
+                pool.give(chunk);
+            } else {
+                self.chunks.push_back(chunk);
+                self.len += take;
+            }
+            left -= take;
+            start = 0;
+        }
     }
 
     pub fn commit(&mut self, pool: &ChunkPool, n: usize) {
@@ -509,6 +581,63 @@ mod tests {
         let mut out = [0u8; 5];
         assert_eq!(queue.read(&pool, &mut out), 5);
         assert_eq!(&out, b"again");
+    }
+
+    #[test]
+    fn bytes_read_into_detached_space_follow_the_queue_whatever_was_consumed_meanwhile() {
+        let pattern = |len: usize| (0..len).map(|i| (i % 251) as u8).collect::<Vec<u8>>();
+        for queued in [0, 100, CHUNK, CHUNK + 100] {
+            for consumed in [0, queued / 2, queued] {
+                for read in [0, 50, CHUNK, 3 * CHUNK] {
+                    let pool = ChunkPool::default();
+                    let mut queue = ByteQueue::default();
+                    let data = pattern(queued + read);
+                    let (before, after) = data.split_at(queued);
+                    queue.push(&pool, before);
+                    let mut spare = queue.detach_spare(&pool, 4 * CHUNK);
+                    let filled = spare.fill(|slices| {
+                        let mut left = after;
+                        for slice in slices {
+                            let (now, rest) = left.split_at(slice.len().min(left.len()));
+                            slice.get_mut(..now.len()).unwrap().copy_from_slice(now);
+                            left = rest;
+                        }
+                        read - left.len()
+                    });
+                    assert_eq!(filled, read);
+                    queue.consume(&pool, consumed);
+                    queue.append_spare(&pool, spare, filled);
+                    queue.push(&pool, b"tail");
+                    let mut out = vec![0; data.len() - consumed + 4];
+                    assert_eq!(queue.len(), out.len());
+                    assert!(queue.copy_at(0, &mut out));
+                    let case = (queued, consumed, read);
+                    assert_eq!(
+                        out.get(..data.len() - consumed),
+                        data.get(consumed..),
+                        "{case:?}"
+                    );
+                    assert!(out.ends_with(b"tail"), "{case:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn detached_space_is_bounded_by_the_room_and_goes_back_to_the_pool() {
+        let pool = ChunkPool::default();
+        let mut queue = ByteQueue::default();
+        queue.push(&pool, &[7; 100]);
+        for (max, room) in [(1, 1), (CHUNK, CHUNK), (100 * CHUNK, 8 * CHUNK - 100)] {
+            let mut spare = queue.detach_spare(&pool, max);
+            assert_eq!(
+                spare.fill(|s| s.iter().map(|s| s.len()).sum::<usize>()),
+                room
+            );
+            spare.release(&pool);
+        }
+        assert_eq!(pool.cached(), 8);
+        assert_eq!(queue.len(), 100);
     }
 
     #[test]

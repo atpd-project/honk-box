@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
 use crate::attach::{Handle, PendingAttachment, Socket};
-use crate::buffer::{ByteQueue, ChunkPool};
+use crate::buffer::{ByteQueue, ChunkPool, SpareChunks};
 use crate::direct_tx::{DirectTx, try_direct_send};
 
 const DIRECT_SLICES: usize = 8;
@@ -433,6 +433,39 @@ impl AsyncWrite for NetWriteHalf {
     }
 }
 
+fn check_writable(state: &SharedState) -> io::Result<()> {
+    if let Some(kind) = state.error {
+        return Err(kind.into());
+    }
+    if state.write_closed {
+        return Err(io::ErrorKind::BrokenPipe.into());
+    }
+    Ok(())
+}
+
+/// Appends what `read` puts into `spare` to the send queue and returns its length, and whether
+/// sent bytes still wait for an ACK. The connection stays unlocked during `read`, so a long
+/// socket copy does not hold up the driver, which serves every connection.
+fn read_to_send(
+    shared: &Shared,
+    mut spare: SpareChunks,
+    read: impl FnOnce(&mut [IoSliceMut<'_>]) -> io::Result<usize>,
+) -> io::Result<(usize, bool)> {
+    let result = spare.fill(read);
+    let mut state = shared.lock();
+    match result.and_then(|n| check_writable(&state).map(|()| n)) {
+        Ok(n) => {
+            state.send.append_spare(&shared.pool, spare, n);
+            Ok((n, state.transmitted > 0))
+        }
+        Err(err) => {
+            drop(state);
+            spare.release(&shared.pool);
+            Err(err)
+        }
+    }
+}
+
 impl DirectIo for NetStream {
     fn poll_send_to(
         &mut self,
@@ -475,39 +508,23 @@ impl DirectIo for NetStream {
         socket: &TcpStream,
     ) -> Poll<io::Result<usize>> {
         let shared = &self.closing.0;
-        let mut state = shared.lock();
-        if let Some(kind) = state.error {
-            return Poll::Ready(Err(io::Error::from(kind)));
-        }
-        if state.write_closed {
-            return Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)));
-        }
-        let room = state.send_room();
-        if room == 0 {
-            state.write_waker = Some(cx.waker().clone());
-            return Poll::Pending;
-        }
-        let read = loop {
-            ready!(socket.poll_read_ready(cx))?;
-            let mut slices: [IoSliceMut<'_>; DIRECT_SLICES] =
-                std::array::from_fn(|_| IoSliceMut::new(&mut []));
-            let count = state.send.spare_slices(&shared.pool, room, &mut slices);
-            let result = socket.try_read_vectored(slices.get_mut(..count).unwrap_or_default());
-            match result {
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                    state.send.trim(&shared.pool);
-                    continue;
+        let (read, had_inflight) = loop {
+            let spare = {
+                let mut state = shared.lock();
+                check_writable(&state)?;
+                let room = state.send_room();
+                if room == 0 {
+                    state.write_waker = Some(cx.waker().clone());
+                    return Poll::Pending;
                 }
-                Err(err) => {
-                    state.send.trim(&shared.pool);
-                    return Poll::Ready(Err(err));
-                }
-                Ok(n) => break n,
+                ready!(socket.poll_read_ready(cx))?;
+                state.send.detach_spare(&shared.pool, room)
+            };
+            match read_to_send(shared, spare, |slices| socket.try_read_vectored(slices)) {
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
+                result => break result?,
             }
         };
-        let had_inflight = state.transmitted > 0;
-        state.send.commit(&shared.pool, read);
-        drop(state);
         if read > 0 {
             let mut need_notify = true;
             if let Some(direct) = shared.direct_tx.as_ref()
@@ -537,5 +554,59 @@ impl DirectIo for NetStream {
             link,
             shared: Arc::clone(shared),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared() -> Shared {
+        let id = ConnId {
+            index: 0,
+            generation: 0,
+        };
+        Shared::new(id, Arc::default(), Arc::default(), 1 << 20, 0, None)
+    }
+
+    fn write(slices: &mut [IoSliceMut<'_>], data: &[u8]) -> io::Result<usize> {
+        let first = slices.first_mut().unwrap();
+        first.get_mut(..data.len()).unwrap().copy_from_slice(data);
+        Ok(data.len())
+    }
+
+    #[test]
+    fn the_driver_can_take_an_ack_while_the_socket_is_read() {
+        let shared = shared();
+        let spare = {
+            let mut state = shared.lock();
+            state.send.push(&shared.pool, b"old new");
+            state.transmitted = 7;
+            state.send.detach_spare(&shared.pool, 1000)
+        };
+        let (read, had_inflight) = read_to_send(&shared, spare, |slices| {
+            let mut state = shared.try_lock().expect("the socket read holds the lock");
+            state.send.consume(&shared.pool, 4);
+            state.transmitted = 3;
+            write(slices, b" newest")
+        })
+        .unwrap();
+        assert_eq!((read, had_inflight), (7, true));
+        let mut out = [0; 10];
+        assert!(shared.lock().send.copy_at(0, &mut out));
+        assert_eq!(&out, b"new newest");
+    }
+
+    #[test]
+    fn bytes_read_while_the_connection_failed_are_not_queued() {
+        let shared = shared();
+        let spare = shared.lock().send.detach_spare(&shared.pool, 1000);
+        let result = read_to_send(&shared, spare, |slices| {
+            shared.lock().fail(io::ErrorKind::ConnectionReset);
+            write(slices, b"late")
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
+        assert!(shared.lock().send.is_empty());
+        assert_eq!(shared.pool.cached(), 1);
     }
 }
