@@ -7,7 +7,7 @@ use dashmap::DashMap;
 use honk_adapter::normalize_ip;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use std::net::{IpAddr, SocketAddr};
 use tokio::sync::watch;
@@ -86,6 +86,10 @@ impl CloseSignal {
     }
 }
 
+/// A close that has not finished by then is reported as unconfirmed. Teardown
+/// aborts the tasks that own such connections right after this wait.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// A dropped owner is not an acknowledgement of transport/backend cleanup.
 pub(crate) struct CloseCompletion(pub(crate) Arc<CloseSignal>);
 
@@ -133,7 +137,9 @@ impl CloseRequest {
     pub(crate) async fn wait(self) -> CloseOutcome {
         match self {
             Self::Immediate(outcome) => outcome,
-            Self::Pending(signal) => signal.completed().await,
+            Self::Pending(signal) => tokio::time::timeout(CLOSE_TIMEOUT, signal.completed())
+                .await
+                .unwrap_or(CloseOutcome::Failed),
         }
     }
 }
@@ -894,5 +900,26 @@ mod tests {
         );
         drop(stream_b);
         assert!(tracker.snapshot().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_close_nobody_finishes_is_reported_failed() {
+        use super::{CloseAction, CloseOutcome, CloseSignal, ConnectionEntry, ConnectionOwner};
+
+        let tracker = ConnectionTracker::new();
+        let id = tracker.register_owned(
+            ConnectionEntry::default(),
+            ConnectionOwner {
+                signal: CloseSignal::new(),
+                action: CloseAction::Tcp,
+                groups: Vec::new(),
+            },
+        );
+        let bounded = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            assert_eq!(tracker.close_id(&id).await, CloseOutcome::Failed);
+            let summary = tracker.close_matching(None, None, 1).await.unwrap();
+            assert!(summary.failed);
+        });
+        bounded.await.expect("the wait has a limit");
     }
 }
