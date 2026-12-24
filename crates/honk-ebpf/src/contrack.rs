@@ -18,7 +18,7 @@ use aya_ebpf_bindings::helpers::{bpf_ktime_get_ns, bpf_spin_lock, bpf_spin_unloc
 use honk_ebpf_common::{
     RoutingMeta, TASK_COMM_LEN,
     conn::{
-        ConnState, FLOW_INCARNATION_MAX, TCP_CONN_STATE_CLOSING_TIMEOUT_NS, TcpState,
+        FLOW_INCARNATION_MAX, TCP_CONN_STATE_CLOSING_TIMEOUT_NS, TcpState,
         UDP_CONN_STATE_TIMEOUT_NS, UdpDecisionState,
     },
     redirect_need::TuplesKey,

@@ -6,7 +6,7 @@ use super::wire::{
 };
 use super::*;
 use crate::quic::{recv_read_exact as read_exact, testutil};
-use quinn::{AsyncUdpSocket, Endpoint, EndpointConfig, UdpPoller};
+use quinn::{AsyncUdpSocket, Endpoint, EndpointConfig};
 use std::io::IoSliceMut;
 use std::time::Instant;
 

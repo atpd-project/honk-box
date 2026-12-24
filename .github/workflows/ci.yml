@@ -398,7 +398,7 @@ jobs:
           fi
           echo "HONK_DOONA_DIR=$doona_dir" >> "$GITHUB_ENV"
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked --all --all-targets --features honk-native-api/native_ui,honk-core/dns_syslog,honk-core/udp_bench,honk-core/dns_bench,honk-core/server -- -D warnings
+      - run: cargo clippy --locked --all --all-targets --features honk-box/native_ui,honk-core/dns_syslog,honk-core/udp_bench,honk-core/dns_bench,honk-core/server -- -D warnings
       - name: Write lint CI report
         if: always()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
