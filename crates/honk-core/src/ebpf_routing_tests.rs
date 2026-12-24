@@ -11,6 +11,7 @@ mod predicate_semantics;
 mod publication;
 mod readiness;
 mod shared_facts;
+mod undecided_rules;
 mod verifier_budget;
 use honk_config::types::DialMode;
 use honk_ebpf_runtime::routing_matcher::RoutingPushPlan;

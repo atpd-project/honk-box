@@ -377,6 +377,13 @@ impl EbpfBackend for MockEbpfBackend {
         Ok(self.active_slot)
     }
 
+    fn domain_ip_bitmap(&self, ip_key: &LpmKey) -> anyhow::Result<Option<DomainRouting>> {
+        Ok(self
+            .routing_generation
+            .as_ref()
+            .and_then(|generation| generation.domain.get(&ip_key.data).copied()))
+    }
+
     fn add_domain_ip_bitmap(
         &mut self,
         ip_key: &LpmKey,

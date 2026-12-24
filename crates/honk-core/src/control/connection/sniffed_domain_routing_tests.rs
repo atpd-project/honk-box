@@ -119,8 +119,24 @@ async fn sniff_rule_handle(rules: serde_json::Value) -> ControlPlaneHandle {
     handle
 }
 
+async fn learn_domain(handle: &ControlPlaneHandle, dst_ip: std::net::IpAddr, domain: &str) {
+    let router = handle.router.read().await;
+    let mut ebpf = handle.ebpf.write().await;
+    let ids = [("direct", 0), ("block", 1), ("proxy", 2), ("other", 3)]
+        .map(|(name, id)| (name.to_owned(), id));
+    let plan = honk_ebpf_runtime::routing_matcher::RoutingPushPlan::compile(
+        &router,
+        &ids.into(),
+        DialMode::Domain,
+    )
+    .unwrap();
+    let key = honk_ebpf_runtime::ebpf::maps::ip_addr_to_lpm_key(dst_ip);
+    let facts = router.domain_bitmap(domain).unwrap();
+    ebpf.publish_routing_plan(&plan, &[(key, facts)]).unwrap();
+}
+
 #[tokio::test]
-async fn a_kernel_domain_match_above_the_sniff_rule_is_kept() {
+async fn a_dns_fact_matched_above_the_sniff_rule_skips_sniffing() {
     let handle = sniff_rule_handle(serde_json::json!([
         { "domain": "a.example", "outbound": "other" },
         { "action": "sniff" }
@@ -132,26 +148,59 @@ async fn a_kernel_domain_match_above_the_sniff_rule_is_kept() {
         protocol: "tcp",
         ..Default::default()
     };
-    let plan = |outbound: u8| {
-        let (handle, conn) = (handle.clone(), conn.clone());
-        async move {
-            let handoff = handoff(outbound, 0);
-            handle.sniff_plan(&conn, Some(&handoff), None).await
-        }
-    };
-    let base = OutboundIndex::UserBase as u8;
-    assert!(plan(base).await.is_some(), "fell through to the sniff rule");
-    assert!(plan(base + 1).await.is_none(), "matched above it from DNS");
-    let undecided = plan(OutboundIndex::ControlPlaneRouting as u8)
-        .await
-        .unwrap();
-    assert!(undecided.after_domain_rules);
+    learn_domain(&handle, "192.0.2.1".parse().unwrap(), "b.example").await;
+    let plan = handle.sniff_plan(&conn).await.expect("reaches the sniff");
+    assert!(plan.after_domain_rules);
+    learn_domain(&handle, "192.0.2.1".parse().unwrap(), "a.example").await;
+    assert!(handle.sniff_plan(&conn).await.is_none());
 
     // Published facts would let the kernel match the domain rule above the sniff.
     let write = |plan| ControlPlaneHandle::should_write_sniffed_domain_bitmap(None, true, plan);
-    assert!(!write(Some(&undecided)));
+    assert!(!write(Some(&plan)));
     assert!(write(Some(&SniffPlan::ALL)));
     assert!(write(None));
+}
+
+#[tokio::test]
+async fn a_flow_the_kernel_could_not_decide_still_matches_domain_rules_from_dns() {
+    let handle = sniff_rule_handle(serde_json::json!([
+        { "type": "logical", "mode": "or",
+          "rules": [{ "port": 1 }, { "port": 2 }], "outbound": "direct" },
+        { "domain": "a.example", "outbound": "other" }
+    ]))
+    .await;
+    let route = |domain: Option<&str>| {
+        let conn = ConnectionInfo {
+            dst_ip: "192.0.2.1".parse().unwrap(),
+            dst_port: 443,
+            protocol: "tcp",
+            domain: domain.map(Into::into),
+            ..Default::default()
+        };
+        let handle = handle.clone();
+        async move {
+            let handoff = handoff(OutboundIndex::ControlPlaneRouting as u8, 0);
+            handle
+                .prepare_routing(
+                    DialMode::Domain,
+                    &conn,
+                    true,
+                    Some(&handoff),
+                    None,
+                    #[cfg(feature = "native_api")]
+                    false,
+                )
+                .await
+                .outbound
+        }
+    };
+    learn_domain(&handle, "192.0.2.1".parse().unwrap(), "a.example").await;
+    assert_eq!(route(None).await, "other");
+    assert_eq!(
+        route(Some("b.example")).await,
+        "proxy",
+        "the sniffed name wins over what DNS said about the address"
+    );
 }
 
 #[test]

@@ -263,8 +263,7 @@ impl ControlPlaneHandle {
         let sniff_plan = if skip_sniff {
             None
         } else {
-            self.sniff_plan(&conn_info, handoff.as_ref(), handoff_group)
-                .await
+            self.sniff_plan(&conn_info).await
         };
         let UdpSniffResult {
             domain: quic_domain,

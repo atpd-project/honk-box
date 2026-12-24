@@ -1,8 +1,10 @@
 //! Domain predicate matchers and their build-local interner.
 
 use super::bounded_any;
+use super::srs::{SrsMatchInput, SrsRuleSet};
 use honk_ebpf_common::ROUTING_FACT_CAPACITY;
 use regex::Regex;
+use std::sync::Arc;
 
 /// Sorted, deduplicated UTF-8 byte arena for exact/suffix domain lookup.
 ///
@@ -140,16 +142,30 @@ fn without_root_dot(domain: &str) -> &str {
 
 pub(super) type DomainMatcherKey = Vec<(u8, String)>;
 
-/// One `domain(...)` call. Every entry is an alternative.
-#[derive(Debug, Clone)]
+/// One `domain(...)` call, or the domain-only rule sets of one `rule_set`
+/// field. Every entry is an alternative.
+#[derive(Debug, Clone, Default)]
 pub(super) struct DomainMatcher {
     exact: CompactDomainSet,
     patterns: CompiledRegexSet,
     suffixes: CompactDomainSet,
     keywords: Box<[Box<str>]>,
+    rule_sets: Box<[Arc<SrsRuleSet>]>,
 }
 
 impl DomainMatcher {
+    /// The key names the tags only: the policy fingerprint covers set contents.
+    pub(super) fn from_rule_sets(sets: &[(String, Arc<SrsRuleSet>)]) -> (DomainMatcherKey, Self) {
+        let mut key: Vec<_> = sets.iter().map(|(tag, _)| (3, tag.clone())).collect();
+        key.sort();
+        key.dedup();
+        let matcher = Self {
+            rule_sets: sets.iter().map(|(_, set)| Arc::clone(set)).collect(),
+            ..Default::default()
+        };
+        (key, matcher)
+    }
+
     pub(super) fn new(
         domains: &[String],
         suffixes: &[String],
@@ -206,6 +222,7 @@ impl DomainMatcher {
                 patterns,
                 suffixes: CompactDomainSet::from_vec(normalized_suffixes),
                 keywords: normalized_keywords,
+                rule_sets: Box::default(),
             },
         ))
     }
@@ -232,6 +249,12 @@ impl DomainMatcher {
             || (!self.suffixes.is_empty() && self.suffixes.contains_dot_suffix(domain_lower))
             || bounded_any::<BOUNDED, _>(&self.keywords, deadline, |keyword| {
                 domain_lower.contains(keyword.as_ref())
+            })
+            || bounded_any::<BOUNDED, _>(&self.rule_sets, deadline, |set| {
+                set.matches(&SrsMatchInput {
+                    domain: Some(domain_lower),
+                    ..Default::default()
+                })
             })
     }
 }

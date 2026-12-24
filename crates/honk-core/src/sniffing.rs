@@ -770,7 +770,7 @@ mod tests {
             .unwrap();
         honk_router::Router::from_config(&config)
             .unwrap()
-            .sniff_plan(&Default::default())
+            .sniff_plan(&Default::default(), None)
             .unwrap()
     }
 

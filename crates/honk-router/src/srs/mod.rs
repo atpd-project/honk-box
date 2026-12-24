@@ -242,6 +242,16 @@ impl SrsRuleSet {
         if out.is_empty() { None } else { Some(out) }
     }
 
+    /// Whether the outcome depends on the flow's domain alone, so one bit per
+    /// domain can stand for the whole set.
+    pub fn is_pure_domain(&self) -> bool {
+        !self.rules.is_empty()
+            && self
+                .rules
+                .iter()
+                .all(|rule| matches!(rule, SrsHeadlessRule::Default(rule) if rule.is_pure_domain()))
+    }
+
     /// Whether any rule matches on `process_name`; paths and package names do not count.
     pub fn uses_process_name(&self) -> bool {
         self.rules.iter().any(SrsHeadlessRule::uses_process_name)
@@ -371,13 +381,24 @@ impl SrsLogicalRule {
 
 impl SrsDefaultRule {
     fn is_pure_dst_ip(&self) -> bool {
+        self.ip_set.is_some() && !self.has_domain_matcher() && self.has_only_domain_or_dst_ip()
+    }
+
+    fn is_pure_domain(&self) -> bool {
+        self.ip_set.is_none() && self.has_domain_matcher() && self.has_only_domain_or_dst_ip()
+    }
+
+    fn has_domain_matcher(&self) -> bool {
+        self.domain.is_some()
+            || !self.domain_keyword.is_empty()
+            || !self.domain_regex.is_empty()
+            || self.adguard_domain.is_some()
+    }
+
+    fn has_only_domain_or_dst_ip(&self) -> bool {
         !self.invert
-            && self.ip_set.is_some()
             && self.query_type.is_empty()
             && self.network.is_empty()
-            && self.domain.is_none()
-            && self.domain_keyword.is_empty()
-            && self.domain_regex.is_empty()
             && self.source_ip_set.is_none()
             && self.source_port.is_empty()
             && self.source_port_range.is_empty()
@@ -390,7 +411,6 @@ impl SrsDefaultRule {
             && self.package_name_regex.is_empty()
             && self.wifi_ssid.is_empty()
             && self.wifi_bssid.is_empty()
-            && self.adguard_domain.is_none()
             && self.network_type.is_empty()
             && !self.network_is_expensive
             && !self.network_is_constrained
@@ -440,11 +460,7 @@ impl SrsDefaultRule {
             }
         }
 
-        let has_domain_pred = self.domain.is_some()
-            || !self.domain_keyword.is_empty()
-            || !self.domain_regex.is_empty()
-            || self.adguard_domain.is_some();
-        if has_domain_pred {
+        if self.has_domain_matcher() {
             has_any = true;
             let Some(raw_domain) = input.domain else {
                 return false;
