@@ -17,6 +17,15 @@ pub(super) fn skip_verify_node() -> Node {
     node
 }
 
+/// The key `client_config` gives a `skip_verify_node` that offers only `h3`.
+fn h3_ticket_key(node: &Node) -> String {
+    let fingerprint = node.tls().unwrap().utls_fingerprint.as_deref();
+    let utls = crate::tls::effective_utls_profile(fingerprint).unwrap();
+    let flags = [1, 0, u8::from(utls.is_enabled())];
+    let key = crate::quic::ticket_key(node, b"\x02h3", &[&flags, &[], &[], &[], &[], &[], &[]]);
+    format!("{key}|skip_cert_verify=true")
+}
+
 /// Echo server: relays every accepted bi stream back to its peer.
 fn spawn_echo_server(alpn: &[&[u8]]) -> std::net::SocketAddr {
     let (endpoint, addr) = crate::quic::testutil::server_endpoint(alpn, true).unwrap();
@@ -199,12 +208,7 @@ async fn rejected_ticket_is_evicted() {
         address: "127.0.0.1:0".to_string(),
         ..skip_verify_node()
     };
-    let ticket_key = format!(
-        "{}|{}|{}|h3|skip_cert_verify=true",
-        node.host(),
-        node.port,
-        node.host()
-    );
+    let ticket_key = h3_ticket_key(&node);
     // Prime the cache under the first client config (SSL_CTX #1).
     let cfg1 = crate::quic::client_config(&node, &[b"h3"], Default::default())
         .await
@@ -259,12 +263,7 @@ async fn session_resumption_reuses_ticket() {
         address: "127.0.0.1:11".to_string(),
         ..skip_verify_node()
     };
-    let ticket_key = format!(
-        "{}|{}|{}|h3|skip_cert_verify=true",
-        node.host(),
-        node.port,
-        node.host()
-    );
+    let ticket_key = h3_ticket_key(&node);
     let cfg = crate::quic::client_config(&node, &[b"h3"], Default::default())
         .await
         .unwrap();
@@ -772,10 +771,7 @@ async fn session_resumption_with_max_early_data_supplies_transport_parameters() 
         port: addr.port(),
         ..skip_verify_node()
     };
-    let ticket_key = format!(
-        "127.0.0.1|{}|127.0.0.1|h3|skip_cert_verify=true",
-        addr.port()
-    );
+    let ticket_key = h3_ticket_key(&node);
     let cfg = crate::quic::client_config(&node, &[b"h3"], Default::default())
         .await
         .unwrap();

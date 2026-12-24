@@ -390,3 +390,51 @@ async fn try_into_direct_inner_fails_closed_until_both_halves_are_direct_and_flu
     assert_eq!(&down, b"raw-down");
     server.await.unwrap();
 }
+
+/// A client whose server ran `after` on the raw connection once the handshake was done.
+async fn record13_client(
+    after: impl FnOnce(&mut std::net::TcpStream) + Send + 'static,
+) -> super::FastTlsStream<ObservedTcp> {
+    let acceptor = test_acceptor(SslVersion::TLS1_3);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut tls = acceptor.accept(stream).unwrap();
+        after(tls.get_mut());
+    });
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let (fast, _alpn) = build_connector(&test_node())
+        .unwrap()
+        .connect_fast("localhost", ObservedTcp::new(tcp))
+        .await
+        .unwrap();
+    assert!(fast.is_record13());
+    fast
+}
+
+#[tokio::test]
+async fn an_injected_plaintext_close_or_a_cut_record_is_not_a_clean_end() {
+    let plaintext_close_notify: &[u8] = &[21, 3, 3, 0, 2, 1, 0];
+    let cut_record: &[u8] = &[23, 3, 3, 0, 100, 1, 2, 3];
+    for bytes in [plaintext_close_notify, cut_record] {
+        let mut fast = record13_client(move |tcp| tcp.write_all(bytes).unwrap()).await;
+        let mut buf = [0; 16];
+        assert!(fast.read(&mut buf).await.is_err(), "{bytes:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_update_flood_is_refused() {
+    let fast = record13_client(|_| {}).await;
+    let super::FastTlsStream::Record13(mut stream) = fast else {
+        unreachable!("checked by the helper");
+    };
+    let key_update = [super::HANDSHAKE_KEY_UPDATE, 0, 0, 1, 1];
+    for _ in 0..32 {
+        stream.handle_post_handshake(&key_update).unwrap();
+    }
+    assert!(stream.handle_post_handshake(&key_update).is_err());
+}

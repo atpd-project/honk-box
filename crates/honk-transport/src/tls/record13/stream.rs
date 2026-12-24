@@ -18,6 +18,9 @@ use super::{
     TLS_AEAD_TAG_LEN, TLS_MAX_CIPHERTEXT_LEN, TLS_RECORD_HDR_LEN, TLS_RECORD_MAX_PLAIN,
 };
 
+/// KeyUpdates accepted between two records of data, as in BoringSSL: each may queue a reply.
+const MAX_KEY_UPDATES: u8 = 32;
+
 /// Pure-Rust TLS 1.3 record stream over an arbitrary `AsyncRead + AsyncWrite`,
 /// using BoringSSL `EVP_AEAD` directly with zero BIO callbacks or `Waker::clone`.
 pub struct Tls13RecordStream<S> {
@@ -39,6 +42,7 @@ pub struct Tls13RecordStream<S> {
     pub(super) plain_off: usize,
     pub(super) plain_end: usize,
     post_hs_buf: Vec<u8>,
+    key_updates: u8,
     pub(super) eof: bool,
     pub(super) pending_rx_err: Option<io::Error>,
     pub(super) close_notify_queued: bool,
@@ -89,6 +93,7 @@ impl<S> Tls13RecordStream<S> {
             plain_off: 0,
             plain_end: 0,
             post_hs_buf: Vec::new(),
+            key_updates: 0,
             eof: false,
             pending_rx_err: None,
             close_notify_queued: false,
@@ -368,7 +373,7 @@ impl<S> Tls13RecordStream<S> {
         }
     }
 
-    fn handle_post_handshake(&mut self, payload: &[u8]) -> io::Result<()> {
+    pub(super) fn handle_post_handshake(&mut self, payload: &[u8]) -> io::Result<()> {
         const MAX_POST_HANDSHAKE_BUF: usize = 64 * 1024;
         if payload.is_empty() {
             return Ok(());
@@ -435,6 +440,13 @@ impl<S> Tls13RecordStream<S> {
                         "malformed TLS 1.3 KeyUpdate",
                     ));
                 }
+                self.key_updates += 1;
+                if self.key_updates > MAX_KEY_UPDATES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "too many TLS 1.3 KeyUpdates without data",
+                    ));
+                }
                 self.rekey_rx()?;
                 if body[0] == 1 && !self.direct_tx {
                     self.queue_key_update_and_rekey_tx()?;
@@ -487,11 +499,8 @@ impl<S> Tls13RecordStream<S> {
                     continue;
                 }
                 CONTENT_ALERT => {
-                    // Unencrypted fatal/close alert from peer.
-                    if rec_len >= 2 && self.recv_buf[body_start + 1] == 0 {
-                        self.eof = true;
-                        return Ok(true);
-                    }
+                    // Not from the peer, whose alerts are encrypted by now: accepting a
+                    // close_notify here would let anyone on the path cut the stream unnoticed.
                     return Err(io::Error::new(
                         io::ErrorKind::ConnectionReset,
                         "received unencrypted TLS alert",
@@ -570,6 +579,7 @@ impl<S> Tls13RecordStream<S> {
                         if plain_len == 0 {
                             continue;
                         }
+                        self.key_updates = 0;
                         // SAFETY: `ct_len >= plain_len` bytes at the front of
                         // `out.unfilled_mut()` were initialized above.
                         unsafe {
@@ -638,6 +648,7 @@ impl<S> Tls13RecordStream<S> {
                     if plain_len == 0 {
                         continue;
                     }
+                    self.key_updates = 0;
                     let take = plain_len.min(out.remaining());
                     out.put_slice(&self.recv_buf[body_start..body_start + take]);
                     if take < plain_len {

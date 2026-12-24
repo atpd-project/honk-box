@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use bytes::{BufMut, Bytes, BytesMut};
 use futures_util::task::AtomicWaker;
@@ -12,6 +12,8 @@ use tokio::sync::{Notify, mpsc};
 
 const MAX_DATA_CHUNK: usize = 32 * 1024;
 const MUX_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+/// Data all streams of one session may have waiting for the carrier.
+const MAX_QUEUED: usize = 1024 * 1024;
 const YAMUX_INITIAL_WINDOW: u32 = 256 * 1024;
 const YAMUX_WINDOW_REFRESH: u32 = YAMUX_INITIAL_WINDOW / 2;
 
@@ -47,6 +49,15 @@ enum OutboundCmd {
     Close { sid: u32, reset: bool },
 }
 
+impl OutboundCmd {
+    fn data_len(&self) -> usize {
+        match self {
+            Self::Data { data, .. } => data.len(),
+            _ => 0,
+        }
+    }
+}
+
 struct StreamState {
     rx_tx: Mutex<Option<mpsc::Sender<io::Result<Bytes>>>>,
     send_window: AtomicU32,
@@ -60,6 +71,9 @@ pub(super) struct FrameMuxCore {
     next_sid: AtomicU32,
     streams: Mutex<HashMap<u32, Arc<StreamState>>>,
     writer_tx: mpsc::UnboundedSender<OutboundCmd>,
+    queued: AtomicUsize,
+    /// The peer takes no new streams; the open ones continue.
+    draining: AtomicBool,
     closed: AtomicBool,
     failure: super::CarrierFailure,
     driver: Mutex<Vec<tokio::task::AbortHandle>>,
@@ -97,6 +111,8 @@ impl FrameMuxCore {
             next_sid: AtomicU32::new(1),
             streams: Mutex::new(HashMap::new()),
             writer_tx,
+            queued: AtomicUsize::new(0),
+            draining: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             failure,
             driver: Mutex::new(Vec::new()),
@@ -139,13 +155,23 @@ impl FrameMuxCore {
         mpsc::Receiver<io::Result<Bytes>>,
         FrameRecvCredit,
     )> {
-        if self.closed.load(Ordering::Acquire) {
+        if self.closed.load(Ordering::Acquire) || self.draining.load(Ordering::Acquire) {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "mux session closed",
             ));
         }
-        let sid = self.next_sid.fetch_add(2, Ordering::AcqRel);
+        let next = |sid: u32| sid.checked_add(2);
+        let Ok(sid) = self
+            .next_sid
+            .try_update(Ordering::AcqRel, Ordering::Acquire, next)
+        else {
+            self.drain();
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "mux session has no stream identifiers left",
+            ));
+        };
         let (tx, rx) = mpsc::channel(64);
         let window_notify = Arc::new(Notify::new());
         let state = Arc::new(StreamState {
@@ -181,13 +207,44 @@ impl FrameMuxCore {
         Ok((send, rx, credit))
     }
 
+    fn drain(&self) {
+        self.draining.store(true, Ordering::Release);
+        (self.on_drain)();
+    }
+
+    fn queue_data(&self, sid: u32, data: Bytes) -> io::Result<()> {
+        self.queued.fetch_add(data.len(), Ordering::AcqRel);
+        self.writer_tx
+            .send(OutboundCmd::Data { sid, data })
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "mux writer closed"))
+    }
+
+    fn queue_full(&self) -> bool {
+        self.queued.load(Ordering::Acquire) >= MAX_QUEUED
+    }
+
+    /// Senders stop at `MAX_QUEUED` and resume at half of it, so they do not wake for every batch.
+    fn data_written(&self, bytes: usize) {
+        let before = self.queued.fetch_sub(bytes, Ordering::AcqRel);
+        if before >= MAX_QUEUED / 2 && before - bytes < MAX_QUEUED / 2 {
+            for stream in self.streams.lock().values() {
+                stream.window_notify.notify_waiters();
+                stream.write_waker.wake();
+            }
+        }
+    }
+
     fn fail_carrier(&self, error: io::Error) {
-        if self.closed.swap(true, Ordering::AcqRel) {
+        if self.closed.load(Ordering::Acquire) {
             return;
         }
+        // Set before `closed`, so a sender that sees the end also finds its cause.
         let shared = self.failure.get_or_init(|| {
             crate::SharedError::fanout(crate::error::NodeFailure(error.into()).into())
         });
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let mut streams = self.streams.lock();
         for (_, stream) in streams.drain() {
             stream.peer_reset.store(true, Ordering::Release);
@@ -221,10 +278,12 @@ impl FrameMuxCore {
                 }
             };
             let mut batch = BytesMut::with_capacity(256);
+            let mut data = cmd.data_len();
             self.encode_cmd(&mut batch, cmd);
             while batch.len() < MAX_DATA_CHUNK
                 && let Ok(next) = rx.try_recv()
             {
+                data += next.data_len();
                 self.encode_cmd(&mut batch, next);
             }
             if let Err(error) = wr.write_all(&batch).await {
@@ -234,6 +293,9 @@ impl FrameMuxCore {
             if let Err(error) = wr.flush().await {
                 self.fail_carrier(error);
                 return;
+            }
+            if data > 0 {
+                self.data_written(data);
             }
         }
     }
@@ -359,6 +421,9 @@ impl FrameMuxCore {
     async fn read_yamux_loop<R: AsyncRead + Unpin>(&self, rd: &mut R) -> io::Result<()> {
         let mut hdr = [0u8; 12];
         loop {
+            if self.draining.load(Ordering::Acquire) && self.streams.lock().is_empty() {
+                return Ok(());
+            }
             match rd.read_exact(&mut hdr).await {
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
@@ -403,8 +468,7 @@ impl FrameMuxCore {
                             format!("yamux GOAWAY error code {length}"),
                         ));
                     }
-                    (self.on_drain)();
-                    return Ok(());
+                    self.drain();
                 }
                 YAMUX_TYPE_DATA => {
                     let tx = self
@@ -423,7 +487,12 @@ impl FrameMuxCore {
                     if length > 0
                         && let Some(stream) = self.streams.lock().get(&sid).map(Arc::clone)
                     {
-                        stream.send_window.fetch_add(length, Ordering::AcqRel);
+                        let grow = |window: u32| Some(window.saturating_add(length));
+                        let _ = stream.send_window.try_update(
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                            grow,
+                        );
                         stream.window_notify.notify_waiters();
                         stream.write_waker.wake();
                     }
@@ -519,7 +588,16 @@ impl FrameSendHalf {
                     shared.clone(),
                 ));
             }
-            let max_chunk = if self.core.proto == FrameProto::Yamux {
+            if self.core.closed.load(Ordering::Acquire) {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "mux session closed",
+                ));
+            }
+            let max_chunk = if self.core.queue_full() {
+                self.wait_until(|half| !half.core.queue_full()).await;
+                continue;
+            } else if self.core.proto == FrameProto::Yamux {
                 loop {
                     let cur = self.state.send_window.load(Ordering::Acquire);
                     if cur > 0 {
@@ -541,22 +619,32 @@ impl FrameSendHalf {
                                 "mux stream closed",
                             ));
                         }
-                        self.state.window_notify.notified().await;
+                        self.wait_until(|half| half.state.send_window.load(Ordering::Acquire) > 0)
+                            .await;
                     }
                 }
             } else {
                 data.len().min(MAX_DATA_CHUNK)
             };
             let chunk = data.split_to(max_chunk);
-            self.core
-                .writer_tx
-                .send(OutboundCmd::Data {
-                    sid: self.sid,
-                    data: chunk,
-                })
-                .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "mux writer closed"))?;
+            self.core.queue_data(self.sid, chunk)?;
         }
         Ok(())
+    }
+
+    /// Waits for `ready`, or for a wakeup that may mean the stream has ended.
+    async fn wait_until(&self, ready: impl Fn(&Self) -> bool) {
+        let notified = self.state.window_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if ready(self) || self.ended() {
+            return;
+        }
+        notified.await;
+    }
+
+    fn ended(&self) -> bool {
+        self.state.peer_reset.load(Ordering::Acquire) || self.core.closed.load(Ordering::Acquire)
     }
 
     pub(super) fn try_write(
@@ -576,8 +664,21 @@ impl FrameSendHalf {
                 shared.clone(),
             )));
         }
+        if self.core.closed.load(Ordering::Acquire) {
+            return Some(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "mux session closed",
+            )));
+        }
         if data.is_empty() {
             return Some(Ok(0));
+        }
+        if self.core.queue_full() {
+            self.state.write_waker.register(cx.waker());
+            if !self.core.queue_full() || self.ended() {
+                cx.waker().wake_by_ref();
+            }
+            return None;
         }
         let take = if self.core.proto == FrameProto::Yamux {
             let mut available = self.state.send_window.load(Ordering::Acquire);
@@ -618,21 +719,7 @@ impl FrameSendHalf {
             data.len().min(MAX_DATA_CHUNK)
         };
         let chunk = Bytes::copy_from_slice(&data[..take]);
-        if self
-            .core
-            .writer_tx
-            .send(OutboundCmd::Data {
-                sid: self.sid,
-                data: chunk,
-            })
-            .is_err()
-        {
-            return Some(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "mux writer closed",
-            )));
-        }
-        Some(Ok(take))
+        Some(self.core.queue_data(self.sid, chunk).map(|()| take))
     }
 
     pub(super) fn finish(&mut self) {
@@ -658,5 +745,108 @@ impl Drop for FrameSendHalf {
                 reset: true,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
+
+    fn session(
+        proto: FrameProto,
+        buffer: usize,
+    ) -> (Arc<FrameMuxCore>, tokio::io::DuplexStream, Arc<AtomicBool>) {
+        let (client, server) = tokio::io::duplex(buffer);
+        let drained = Arc::new(AtomicBool::new(false));
+        let on_drain = Arc::clone(&drained);
+        let core = FrameMuxCore::spawn(
+            proto,
+            Box::new(client),
+            Default::default(),
+            move || on_drain.store(true, Ordering::Release),
+            || {},
+        );
+        (core, server, drained)
+    }
+
+    fn yamux(frame_type: u8, sid: u32, length: u32, payload: &[u8]) -> BytesMut {
+        let mut out = BytesMut::new();
+        push_yamux_header(&mut out, frame_type, 0, sid, length);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    async fn soon<T>(future: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(5), future)
+            .await
+            .expect("within 5 seconds")
+    }
+
+    #[tokio::test]
+    async fn a_graceful_goaway_keeps_open_streams() {
+        let (core, mut server, drained) = session(FrameProto::Yamux, 64 * 1024);
+        let (mut send, mut received, _credit) = core.open_stream().unwrap();
+        for frame in [
+            yamux(YAMUX_TYPE_GOAWAY, 0, 0, b""),
+            // A window that would overflow if it were added as is.
+            yamux(YAMUX_TYPE_WINDOW_UPDATE, 1, u32::MAX, b""),
+            yamux(YAMUX_TYPE_DATA, 1, 4, b"late"),
+        ] {
+            server.write_all(&frame).await.unwrap();
+        }
+        assert_eq!(soon(received.recv()).await.unwrap().unwrap(), "late");
+        assert_eq!(send.state.send_window.load(Ordering::Acquire), u32::MAX);
+        assert!(drained.load(Ordering::Acquire));
+        assert!(core.open_stream().is_err());
+        soon(send.send_all(Bytes::from_static(b"up")))
+            .await
+            .unwrap();
+        core.abort_tasks();
+    }
+
+    #[tokio::test]
+    async fn a_carrier_that_does_not_drain_stops_the_senders() {
+        let (core, mut server, _) = session(FrameProto::Smux, 1024);
+        let (mut send, _received, _credit) = core.open_stream().unwrap();
+        let chunk = [0u8; MAX_DATA_CHUNK];
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut accepted = 0;
+        while let Some(result) = send.try_write(&mut cx, &chunk) {
+            accepted += result.unwrap();
+            assert!(accepted <= MAX_QUEUED + MAX_DATA_CHUNK);
+        }
+
+        let reader = tokio::spawn(async move {
+            let mut sink = vec![0; 64 * 1024];
+            while matches!(server.read(&mut sink).await, Ok(1..)) {}
+        });
+        soon(std::future::poll_fn(|cx| {
+            send.try_write(cx, &chunk)
+                .map_or(Poll::Pending, Poll::Ready)
+        }))
+        .await
+        .unwrap();
+        soon(send.send_all(vec![0; 2 * MAX_QUEUED].into()))
+            .await
+            .unwrap();
+        core.abort_tasks();
+        reader.abort();
+    }
+
+    #[tokio::test]
+    async fn writes_fail_once_the_peer_closed_the_carrier() {
+        let (core, server, _) = session(FrameProto::Smux, 1024);
+        let (mut send, mut received, _credit) = core.open_stream().unwrap();
+        drop(server);
+        while soon(received.recv()).await.is_some() {}
+        assert!(
+            soon(send.send_all(Bytes::from_static(b"lost")))
+                .await
+                .is_err()
+        );
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(send.try_write(&mut cx, b"lost"), Some(Err(_))));
     }
 }
