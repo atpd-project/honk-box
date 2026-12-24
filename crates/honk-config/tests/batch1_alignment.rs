@@ -82,7 +82,7 @@ fn invalid_log_level_is_rejected() {
 }
 
 #[test]
-fn dns_duplicate_tags_hosts_rcode_and_predefined_are_rejected() {
+fn dns_duplicate_tags_unknown_rcode_and_predefined_without_rcode_are_checked() {
     assert!(
         Config::from_json_str(
             r#"{
@@ -102,13 +102,13 @@ fn dns_duplicate_tags_hosts_rcode_and_predefined_are_rejected() {
         Config::from_json_str(
             r#"{
                 "dns": {
-                    "servers": [{ "type": "hosts", "tag": "h", "predefined": { "a.test": "1.2.3.4" } }]
+                    "servers": [{ "type": "rcode", "tag": "r", "code": "BADVERS" }]
                 }
             }"#
         )
         .and_then(|c| c.validate().map(|_| c))
         .is_err(),
-        "hosts DNS server must fail closed until implemented"
+        "an rcode DNS server needs a code honk can answer"
     );
     assert!(
         Config::from_json_str(

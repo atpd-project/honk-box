@@ -36,28 +36,19 @@ impl DnsConfig {
                 error.diagnostic.entry_index = Some(index + 1);
                 return Err(error);
             }
-            if matches!(
-                server,
-                super::DnsServer::Hosts(_) | super::DnsServer::Rcode(_)
-            ) {
-                let message = match server {
-                    super::DnsServer::Hosts(_) => {
-                        "DNS server type 'hosts' is not implemented as a runtime upstream in honk-box; remove it or use a supported upstream type"
-                    }
-                    super::DnsServer::Rcode(_) => {
-                        "DNS server type 'rcode' is not implemented as a runtime upstream in honk-box; remove it or use a supported upstream type"
-                    }
-                    _ => unreachable!(),
-                };
+            if let super::DnsServer::Rcode(rcode) = server
+                && let Some(code) = &rcode.code
+                && super::DnsRcode::from_name(code).is_none()
+            {
                 let mut error = DetailedConfigError::new(
                     ErrorCategory::Validation,
-                    "unsupported-dns-server-type",
+                    "invalid-config-value",
                     source.clone(),
                     SettingPath::new("dns")
                         .field("servers")
                         .index(index + 1)
-                        .field("type"),
-                    message,
+                        .field("code"),
+                    super::routing::UNKNOWN_DNS_RCODE,
                 );
                 error.diagnostic.entry_index = Some(index + 1);
                 return Err(error);

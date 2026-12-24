@@ -205,6 +205,30 @@ define_dns_server! {
     }
 }
 
+impl HostsDnsServer {
+    /// The files to read. As in sing-box, no `path` means the system hosts
+    /// file, which may be absent.
+    pub fn source_paths(&self) -> Vec<String> {
+        if !self.path.is_empty() {
+            return self.path.clone();
+        }
+        let system = system_hosts_path();
+        if std::path::Path::new(&system).is_file() {
+            vec![system]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+fn system_hosts_path() -> String {
+    #[cfg(windows)]
+    if let Ok(root) = std::env::var("SystemRoot") {
+        return format!(r"{root}\System32\drivers\etc\hosts");
+    }
+    super::SYSTEM_HOSTS_PATH.to_owned()
+}
+
 /// Typed `sing-box` 1.12+ DNS server entry (`dns.servers[]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -423,6 +447,14 @@ impl DnsServer {
                     strategy: (strategy != "fallback").then(|| strategy.to_owned()),
                 })
             }
+            DnsProtocol::Hosts => DnsServer::Hosts(HostsDnsServer {
+                tag: u.name.clone(),
+                ..serde_json::from_str(&u.address).unwrap_or_default()
+            }),
+            DnsProtocol::Rcode => DnsServer::Rcode(RcodeDnsServer {
+                tag: u.name.clone(),
+                code: Some(u.address.clone()),
+            }),
         }
     }
 
@@ -442,7 +474,18 @@ impl DnsServer {
 
     pub fn to_upstream(&self) -> Option<DnsUpstream> {
         match self {
-            DnsServer::Rcode(_) | DnsServer::Hosts(_) => None,
+            DnsServer::Hosts(w) => Some(DnsUpstream {
+                name: w.tag.clone(),
+                address: serde_json::to_string(w).ok()?,
+                protocol: DnsProtocol::Hosts,
+                ..Default::default()
+            }),
+            DnsServer::Rcode(w) => Some(DnsUpstream {
+                name: w.tag.clone(),
+                address: w.code.clone().unwrap_or_else(|| "NOERROR".to_owned()),
+                protocol: DnsProtocol::Rcode,
+                ..Default::default()
+            }),
             DnsServer::Local(w) => Some(DnsUpstream {
                 name: if w.tag.trim().is_empty() {
                     "local".to_owned()

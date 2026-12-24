@@ -126,6 +126,10 @@ pub(super) fn encode(config: &DnsConfig) -> Result<Vec<u8>, PolicyError> {
     for upstream in &upstreams {
         writer.string(&exact(&upstream.name, "upstream name")?)?;
         writer.byte(protocol(upstream.protocol));
+        if matches!(upstream.protocol, DnsProtocol::Hosts | DnsProtocol::Rcode) {
+            writer.string(&upstream.address)?;
+            continue;
+        }
         let endpoint = DnsEndpoint::parse(
             &upstream.address,
             upstream.protocol,
@@ -430,5 +434,7 @@ fn protocol(value: DnsProtocol) -> u8 {
         DnsProtocol::Dhcp => 9,
         DnsProtocol::Mdns => 10,
         DnsProtocol::Group => 11,
+        DnsProtocol::Hosts => 12,
+        DnsProtocol::Rcode => 13,
     }
 }

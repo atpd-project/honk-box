@@ -258,7 +258,9 @@ impl UpstreamPool {
             | DnsProtocol::Resolved
             | DnsProtocol::Dhcp
             | DnsProtocol::Mdns
-            | DnsProtocol::Group => {
+            | DnsProtocol::Group
+            | DnsProtocol::Hosts
+            | DnsProtocol::Rcode => {
                 anyhow::bail!(
                     "{:?} upstream must be dispatched via its dedicated exchange",
                     entry.protocol

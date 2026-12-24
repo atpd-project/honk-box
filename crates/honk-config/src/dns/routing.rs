@@ -102,6 +102,26 @@ impl DnsRcode {
     pub const fn code(self) -> u8 {
         self.0
     }
+
+    /// Parse a DNS name such as `NXDOMAIN` or the sing-box `rcode://` spelling
+    /// such as `name_error`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        const SING_BOX_NAMES: [&str; 6] = [
+            "success",
+            "format_error",
+            "server_failure",
+            "name_error",
+            "not_implemented",
+            "refused",
+        ];
+        let name = name.trim();
+        (0u8..)
+            .zip(Self::NAMES.into_iter().zip(SING_BOX_NAMES))
+            .find(|(_, (dns, sing_box))| {
+                name.eq_ignore_ascii_case(dns) || name.eq_ignore_ascii_case(sing_box)
+            })
+            .map(|(code, _)| Self(code))
+    }
 }
 
 impl Serialize for DnsRcode {
@@ -113,11 +133,7 @@ impl Serialize for DnsRcode {
 impl<'de> Deserialize<'de> for DnsRcode {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let name = String::deserialize(deserializer)?;
-        (0u8..)
-            .zip(Self::NAMES)
-            .find(|(_, known)| name.trim().eq_ignore_ascii_case(known))
-            .map(|(code, _)| Self(code))
-            .ok_or_else(|| serde::de::Error::custom(UNKNOWN_DNS_RCODE))
+        Self::from_name(&name).ok_or_else(|| serde::de::Error::custom(UNKNOWN_DNS_RCODE))
     }
 }
 

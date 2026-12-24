@@ -155,6 +155,7 @@ mod admission {
 mod addr_cache;
 mod entries {
     use super::MAX_UDP_SHARDS;
+    use anyhow::Context as _;
     use std::collections::HashMap;
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -232,6 +233,8 @@ mod entries {
         pub(super) udp_creation: [tokio::sync::Mutex<()>; 2],
         pub(super) group_cursor: std::sync::atomic::AtomicUsize,
         addr_cache: UpstreamAddrCache,
+        /// Set for `hosts` and `rcode` servers, which answer without a network.
+        pub(super) fixed: Option<crate::hosts::FixedAnswers>,
     }
 
     impl UpstreamEntry {
@@ -333,7 +336,9 @@ mod entries {
                 | honk_config::types::DnsProtocol::Resolved
                 | honk_config::types::DnsProtocol::Dhcp
                 | honk_config::types::DnsProtocol::Mdns
-                | honk_config::types::DnsProtocol::Group => "127.0.0.1:53",
+                | honk_config::types::DnsProtocol::Group
+                | honk_config::types::DnsProtocol::Hosts
+                | honk_config::types::DnsProtocol::Rcode => "127.0.0.1:53",
                 _ => upstream.address.as_str(),
             };
             let endpoint = DnsEndpoint::parse_with_resolver(
@@ -368,6 +373,8 @@ mod entries {
                     udp_creation: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
                     group_cursor: std::sync::atomic::AtomicUsize::new(0),
                     addr_cache: UpstreamAddrCache::default(),
+                    fixed: crate::hosts::FixedAnswers::from_upstream(upstream)
+                        .with_context(|| format!("invalid DNS server '{}'", upstream.name))?,
                 },
             );
         }

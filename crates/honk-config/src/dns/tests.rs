@@ -269,9 +269,10 @@ fn dns_server_typed_and_reject_unknown_fields() {
     )
     .unwrap();
     let typed_upstreams = typed.upstreams();
-    assert_eq!(typed_upstreams.len(), 2);
+    assert_eq!(typed_upstreams.len(), 3);
     assert_eq!(typed_upstreams[0].protocol, DnsProtocol::Https);
     assert_eq!(typed_upstreams[1].protocol, DnsProtocol::Local);
+    assert_eq!(typed_upstreams[2].protocol, DnsProtocol::Rcode);
 
     let cfg = crate::Config::from_json_str(
         r#"{"dns":{"servers":[
@@ -327,7 +328,10 @@ fn hosts_server_roundtrip_and_deserialization() {
         ]
     }"#;
     let cfg: DnsConfig = serde_json::from_str(json).expect("parse hosts dns config");
-    assert!(!cfg.has_upstreams());
+    assert!(cfg.has_upstreams());
+    let upstream = &cfg.upstreams()[0];
+    assert_eq!(upstream.protocol, DnsProtocol::Hosts);
+    assert_eq!(DnsServer::from_upstream(upstream), cfg.servers[0]);
     let rt: DnsConfig = serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
     assert_eq!(rt, cfg);
 

@@ -5,13 +5,23 @@ use std::fs;
 use std::io;
 use std::net::IpAddr;
 
-use honk_config::dns::{HostsDnsPredefinedValue, HostsDnsServer};
+use anyhow::Context as _;
+use honk_config::dns::{DnsRcode, DnsUpstream, HostsDnsPredefinedValue, HostsDnsServer};
+use honk_config::types::DnsProtocol;
+
+use crate::forwarder::response::{
+    append_edns, make_address_response, make_rcode_response, response_prefix,
+};
+use crate::query::QueryContext;
 
 /// Maximum number of alias hops followed in a single lookup.
 pub const MAX_ALIAS_DEPTH: usize = 8;
 
 const QTYPE_A: u16 = 1;
 const QTYPE_AAAA: u16 = 28;
+const NXDOMAIN: u8 = 3;
+/// sing-box's default DNS TTL.
+const HOSTS_TTL_SECS: u32 = 600;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum HostsEntry {
@@ -35,7 +45,6 @@ pub enum HostsError {
 
 /// Static hosts lookup table built from [`HostsDnsServer`].
 ///
-/// `predefined` entries take precedence over entries loaded from `path`.
 #[derive(Debug, Default, Clone)]
 pub struct HostsTable {
     predefined: HashMap<String, HostsEntry>,
@@ -46,8 +55,8 @@ impl HostsTable {
     /// Build a [`HostsTable`] from a [`HostsDnsServer`] config.
     pub fn from_config(server: &HostsDnsServer) -> Result<Self, HostsError> {
         let mut table = Self::default();
-        for raw_path in &server.path {
-            let path = honk_config::paths::resolve_dependency_path(raw_path);
+        for raw_path in server.source_paths() {
+            let path = honk_config::paths::resolve_dependency_path(&raw_path);
             let content = fs::read_to_string(&path).map_err(|source| HostsError::Io {
                 path: path.display().to_string(),
                 source,
@@ -80,48 +89,84 @@ impl HostsTable {
     fn validate_aliases(&self) -> Result<(), HostsError> {
         for (domain, entry) in &self.predefined {
             if matches!(entry, HostsEntry::Alias(_)) {
-                let _ = self.lookup(domain, None)?;
+                self.lookup(domain)?;
             }
         }
         Ok(())
     }
 
-    /// Resolve `domain` against `predefined` (taking precedence) and loaded hosts files.
-    ///
-    /// When `qtype` is `Some(1)` (`A`) or `Some(28)` (`AAAA`), results are filtered to
-    /// IPv4 or IPv6 respectively. Other explicit query types return an empty list.
-    /// When `qtype` is `None`, all matching addresses are returned.
-    pub fn lookup(&self, domain: &str, qtype: Option<u16>) -> Result<Vec<IpAddr>, HostsError> {
+    /// Addresses of `domain`, `None` when no entry names it. `predefined`
+    /// entries win over the files.
+    pub fn lookup(&self, domain: &str) -> Result<Option<&[IpAddr]>, HostsError> {
         let mut current = normalize_domain(domain);
-        if current.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut visited = Vec::with_capacity(MAX_ALIAS_DEPTH + 1);
-        visited.push(current.clone());
-
+        let mut visited = vec![current.clone()];
         for depth in 0..=MAX_ALIAS_DEPTH {
             match self.predefined.get(&current) {
-                Some(HostsEntry::Addresses(addrs)) => return Ok(filter_by_qtype(addrs, qtype)),
+                Some(HostsEntry::Addresses(addrs)) => return Ok(Some(addrs)),
                 Some(HostsEntry::Alias(target)) => {
-                    if visited.iter().any(|seen| seen == target) {
+                    if visited.contains(target) {
                         return Err(HostsError::AliasCycle(target.clone()));
                     }
                     if depth == MAX_ALIAS_DEPTH {
                         return Err(HostsError::AliasDepthExceeded(current));
                     }
                     visited.push(target.clone());
-                    current = target.clone();
+                    current.clone_from(target);
                 }
-                None => {
-                    return Ok(self
-                        .file_entries
-                        .get(&current)
-                        .map_or_else(Vec::new, |addrs| filter_by_qtype(addrs, qtype)));
-                }
+                None => return Ok(self.file_entries.get(&current).map(Vec::as_slice)),
             }
         }
-
         Err(HostsError::AliasDepthExceeded(current))
+    }
+}
+
+/// Answers of a DNS server that needs no network.
+#[derive(Debug)]
+pub enum FixedAnswers {
+    Hosts(HostsTable),
+    Rcode(DnsRcode),
+}
+
+impl FixedAnswers {
+    /// `None` for a server that forwards queries.
+    pub fn from_upstream(upstream: &DnsUpstream) -> anyhow::Result<Option<Self>> {
+        Ok(Some(match upstream.protocol {
+            DnsProtocol::Hosts => Self::Hosts(HostsTable::from_config(&serde_json::from_str(
+                &upstream.address,
+            )?)?),
+            DnsProtocol::Rcode => Self::Rcode(
+                DnsRcode::from_name(&upstream.address)
+                    .with_context(|| format!("unknown rcode '{}'", upstream.address))?,
+            ),
+            _ => return Ok(None),
+        }))
+    }
+
+    /// As in sing-box, a hosts server has A and AAAA records only: any other
+    /// type, like an unknown name, is NXDOMAIN.
+    pub fn answer(&self, raw_query: &[u8]) -> anyhow::Result<Vec<u8>> {
+        let query = QueryContext::parse(raw_query)?;
+        let table = match self {
+            Self::Rcode(rcode) => return Ok(make_rcode_response(raw_query, &query, *rcode)),
+            Self::Hosts(table) => table,
+        };
+        let is_address = matches!(
+            query.qtype().map(|qtype| qtype.get()),
+            Some(QTYPE_A | QTYPE_AAAA)
+        );
+        let name = query.qname().and_then(|name| name.to_domain_name());
+        let found = match name {
+            Some(name) if is_address => table.lookup(&name)?,
+            _ => None,
+        };
+        Ok(match found {
+            Some(addresses) => make_address_response(raw_query, &query, addresses, HOSTS_TTL_SECS),
+            None => {
+                let (mut response, _) = response_prefix(raw_query, &query, NXDOMAIN, 0);
+                append_edns(&mut response, &query, u16::from(NXDOMAIN));
+                response
+            }
+        })
     }
 }
 
@@ -129,15 +174,6 @@ fn normalize_domain(domain: &str) -> String {
     let mut name = domain.trim_end_matches('.').to_owned();
     name.make_ascii_lowercase();
     name
-}
-
-fn filter_by_qtype(addrs: &[IpAddr], qtype: Option<u16>) -> Vec<IpAddr> {
-    match qtype {
-        None => addrs.to_vec(),
-        Some(QTYPE_A) => addrs.iter().copied().filter(IpAddr::is_ipv4).collect(),
-        Some(QTYPE_AAAA) => addrs.iter().copied().filter(IpAddr::is_ipv6).collect(),
-        Some(_) => Vec::new(),
-    }
 }
 
 fn parse_hosts_content(entries: &mut HashMap<String, Vec<IpAddr>>, content: &str) {
@@ -179,16 +215,17 @@ mod tests {
             .collect::<BTreeMap<_, _>>();
         HostsTable::from_config(&HostsDnsServer {
             predefined,
+            path: vec!["/dev/null".to_owned()],
             ..Default::default()
         })
     }
 
-    fn look(t: &HostsTable, name: &str, q: Option<u16>) -> Vec<IpAddr> {
-        t.lookup(name, q).unwrap()
+    fn look(t: &HostsTable, name: &str) -> Vec<IpAddr> {
+        t.lookup(name).unwrap().unwrap_or_default().to_vec()
     }
 
     #[test]
-    fn predefined_single_multi_and_qtype_filter() {
+    fn predefined_single_and_multiple_addresses() {
         let t = build([
             ("One.Example.COM.", Val::Address(ip("10.0.0.1"))),
             (
@@ -197,16 +234,11 @@ mod tests {
             ),
         ])
         .unwrap();
-        assert_eq!(look(&t, "one.example.com", None), [ip("10.0.0.1")]);
+        assert_eq!(look(&t, "one.example.com"), [ip("10.0.0.1")]);
         assert_eq!(
-            look(&t, "DUAL.EXAMPLE.COM.", Some(QTYPE_A)),
-            [ip("10.0.0.2")]
+            look(&t, "DUAL.EXAMPLE.COM."),
+            [ip("10.0.0.2"), ip("2001:db8::2")]
         );
-        assert_eq!(
-            look(&t, "dual.example.com", Some(QTYPE_AAAA)),
-            [ip("2001:db8::2")]
-        );
-        assert!(look(&t, "dual.example.com", Some(16)).is_empty());
     }
 
     #[test]
@@ -217,7 +249,7 @@ mod tests {
         ])
         .unwrap();
         t.load_hosts_content("192.0.2.9 c.example\n");
-        assert_eq!(look(&t, "a.example", Some(QTYPE_A)), [ip("192.0.2.9")]);
+        assert_eq!(look(&t, "a.example"), [ip("192.0.2.9")]);
 
         let err = build([
             ("x.example", Val::Domain("y.example".into())),
@@ -237,11 +269,8 @@ mod tests {
              not-an-ip ignored.local\n\
              127.0.0.1 localhost\n",
         );
-        assert_eq!(look(&t, "localhost.", None), [ip("127.0.0.1"), ip("::1")]);
-        assert_eq!(
-            look(&t, "override.local", Some(QTYPE_A)),
-            [ip("127.0.0.99")]
-        );
-        assert!(look(&t, "ignored.local", None).is_empty());
+        assert_eq!(look(&t, "localhost."), [ip("127.0.0.1"), ip("::1")]);
+        assert_eq!(look(&t, "override.local"), [ip("127.0.0.99")]);
+        assert!(t.lookup("ignored.local").unwrap().is_none());
     }
 }

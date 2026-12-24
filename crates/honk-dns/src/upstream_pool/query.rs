@@ -783,6 +783,9 @@ impl UpstreamPool {
             .entries
             .get(upstream_name)
             .ok_or_else(|| anyhow::anyhow!("unknown upstream: {upstream_name}"))?;
+        if let Some(fixed) = &entry.fixed {
+            return fixed.answer(raw_query);
+        }
         #[cfg(feature = "tailscale")]
         if entry.protocol == DnsProtocol::Tailscale {
             return self.query_tailscale(entry, raw_query).await;

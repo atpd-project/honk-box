@@ -735,7 +735,11 @@ impl Config {
                 .parse::<std::net::SocketAddr>()
                 .is_ok();
             let exists = !server.is_empty()
-                && (is_direct_addr || self.dns.upstreams().iter().any(|u| u.name == server));
+                && (is_direct_addr
+                    || self.dns.upstreams().iter().any(|u| {
+                        u.name == server
+                            && !matches!(u.protocol, DnsProtocol::Hosts | DnsProtocol::Rcode)
+                    }));
             if !exists {
                 return Err(config_validation_error(
                     source,
