@@ -1381,38 +1381,17 @@ jobs:
           echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
 
-      # routing::tests::test_geosite_* need geo assets (locally found at
-      # /etc/dae/geosite.dat; the runner has none).
-      - name: Read geo cache key
-        id: geo-pins
+      # Only crates with architecture-dependent code (CPU detection, SIMD, kernel or
+      # C ABI); the x86_64 `test` lane runs the rest. The features are the ones a
+      # workspace build turns on, so no gated test drops out.
+      - name: Run architecture-sensitive tests
         run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          echo "key=$GEOSITE_SHA256-$GEOIP_SHA256" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/geo-assets
-          key: geo-${{ steps.geo-pins.outputs.key }}
-      - name: Install geo assets for the geosite tests
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          geo_dir="$RUNNER_TEMP/geo-assets"
-          mkdir -p "$geo_dir"
-          if ! test -f "$geo_dir/geosite.dat"; then
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$geo_dir/geosite.dat" \
-              "https://github.com/v2fly/domain-list-community/releases/download/$GEOSITE_TAG/dlc.dat"
-          fi
-          if ! test -f "$geo_dir/geoip.dat"; then
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$geo_dir/geoip.dat" \
-              "https://github.com/v2fly/geoip/releases/download/$GEOIP_TAG/geoip.dat"
-          fi
-          echo "$GEOSITE_SHA256  $geo_dir/geosite.dat" | sha256sum -c -
-          echo "$GEOIP_SHA256  $geo_dir/geoip.dat" | sha256sum -c -
-          sudo install -D -m 0644 "$geo_dir/geosite.dat" /etc/dae/geosite.dat
-          sudo install -D -m 0644 "$geo_dir/geoip.dat" /etc/dae/geoip.dat
-      - run: cargo nextest run --workspace --profile ci
-      - name: Upload workspace JUnit
+          cargo nextest run --profile ci \
+            -p honk-ebpf-common -p honk-netstack -p honk-nfqueue -p honk-platform \
+            -p honk-transport -p honk-tun -p honk-proto-shadowsocks \
+            -p honk-proto-shadowtls -p honk-proto-vless -p honk-proto-vmess \
+            --features honk-netstack/sharded,honk-transport/rprx,honk-transport/flow_observation,honk-transport/owned_tasks,honk-transport/test_util,honk-proto-shadowtls/test_util,honk-proto-vless/test_util,honk-proto-vmess/test_util
+      - name: Upload aarch64 JUnit
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
