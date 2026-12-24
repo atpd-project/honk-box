@@ -323,6 +323,13 @@ impl TxPipeline {
         if st.shutdown_done {
             return Poll::Ready(Ok(()));
         }
+        // The writer task ends on its first error, which an earlier call may have taken.
+        if st.closed {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "TX pipeline closed",
+            )));
+        }
         st.shutdown_requested = true;
         st.prod_waker = Some(cx.waker().clone());
         if let Some(w) = st.cons_waker.take() {
@@ -413,5 +420,22 @@ mod tests {
 
         let got = reader.await.unwrap();
         assert_eq!(got, expected);
+    }
+
+    #[tokio::test]
+    async fn shutdown_after_a_reported_write_error_does_not_hang() {
+        let (tx, rx) = tokio::io::duplex(16);
+        drop(rx);
+        ACTIVE_PIPELINES.fetch_add(1, Ordering::AcqRel);
+        let pipe = TxPipeline::spawn_with_writer(tx, ActiveSlotGuard);
+        pipe.push(vec![0; 64]);
+        std::future::poll_fn(|cx| pipe.poll_flush(cx))
+            .await
+            .unwrap_err();
+        let shutdown = std::future::poll_fn(|cx| pipe.poll_shutdown(cx));
+        tokio::time::timeout(std::time::Duration::from_secs(5), shutdown)
+            .await
+            .expect("shutdown hung")
+            .unwrap_err();
     }
 }
