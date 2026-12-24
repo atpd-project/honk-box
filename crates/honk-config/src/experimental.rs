@@ -237,6 +237,20 @@ impl McpServiceConfig {
                 "MCP path must start with '/' and contain no whitespace, query, fragment, or braces",
             ));
         }
+        // axum panics on such segments, and on a second route for an API path.
+        if self.path == "/api"
+            || self.path == "/api/v1"
+            || self.path.starts_with("/api/v1/")
+            || self
+                .path
+                .split('/')
+                .any(|segment| segment.starts_with([':', '*']))
+        {
+            return Err(err(
+                "path",
+                "MCP path must not be /api or below /api/v1, and no segment may start with ':' or '*'",
+            ));
+        }
         if !self.secret.is_empty() && !valid_native_bearer_token(&self.secret) {
             return Err(err(
                 "secret",
@@ -997,6 +1011,11 @@ mod tests {
             ("/mcp", "two words", false),
             ("/mcp", "a,b", false),
             ("/mcp/{id}", "token", false),
+            ("/api/mcp", "token", true),
+            ("/api", "token", false),
+            ("/api/v1/runtime", "token", false),
+            ("/mcp/:id", "token", false),
+            ("/*mcp", "token", false),
         ] {
             let config = McpServiceConfig {
                 enabled: true,
