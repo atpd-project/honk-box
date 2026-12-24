@@ -1,8 +1,8 @@
 # 代理群組參考
 
-代理群組是頂層 `outbounds` 陣列中的一個條目，其 `type` 是群組策略（`selector`、`urltest`、`loadbalance`、`fallback` 或 `score`），帶 `tag`、經 `filters` 選擇成員（巢狀群組經 `groups`），以及可選的 `final`。每份設定最多可定義 250 個頂層使用者群組；更高的路由序號由 ABI 保留。
+代理群組是頂層 `outbounds` 陣列中的一個條目，其 `type` 是群組策略（`selector`、`urltest`、`loadbalance`、`fallback` 或 `score`），帶 `tag`、成員（見[過濾解析](#過濾解析)），以及可選的 `final`。每份設定最多可定義 250 個頂層使用者群組；更高的路由序號由 ABI 保留。
 
-JSON key 以下表為準。其他 key 會被 `honk-box check` 拒絕，而 `honk-box run` 會忽略它們：成員寫在未知 key 裡的群組會改為接收全部節點。
+JSON key 以下表為準。其他 key 會被 `honk-box check` 拒絕，而 `honk-box run` 會忽略它們：成員寫在未知 key 裡的群組沒有成員。群組既沒有成員也沒有 `final` 時，honk 記錄警告。
 
 ```json
 {
@@ -280,7 +280,7 @@ TCP 建立失敗且可重試時，Score 群組處理的請求最多再依序試�
 2. `providers` 把其餘節點限定為所列訂閱的節點，`use_all_providers` 則限定為任一訂閱的節點。設定 `providers` 後，`use_all_providers` 不起作用。
 3. 在這些節點中，`filter` 保留名稱相符的節點，`exclude_filter` 去掉名稱相符的節點。沒有 `providers` 或 `use_all_providers` 時，兩者作用於全部節點，包括寫在設定中的節點。
 4. 第 2、3 步的結果與 `outbounds` 中的節點合併；同一節點只算一個成員。
-5. 以上 key 都沒有、也沒有巢狀群組的群組會接收全部節點。`filter` 沒有比對到節點時，群組沒有成員，`final` 仍然有效。
+5. 以上 key 都沒有、也沒有巢狀群組的群組沒有成員；`filter` 沒有比對到節點時也一樣。送往這種群組的流量走 `final`，沒有 `final` 時捨棄。如需全部節點，使用 `"filter": ".*"`。
 
 每次訂閱重新整理後都會重建成員關係。表示式區分大小寫，比對名稱中的任意位置；用 `^` 和 `$` 比對完整名稱，用 `(?i)` 忽略大小寫。
 

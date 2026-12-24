@@ -1,8 +1,8 @@
 # Group reference
 
-A group is an entry in the top-level `outbounds` array whose `type` is a group policy (`selector`, `urltest`, `loadbalance`, `fallback` or `score`), with a `tag`, member selection through `filters` (and nested groups through `groups`), and an optional `final`. A configuration may define at most 250 top-level user groups; higher routing ordinals are reserved by the ABI.
+A group is an entry in the top-level `outbounds` array whose `type` is a group policy (`selector`, `urltest`, `loadbalance`, `fallback` or `score`), with a `tag`, members (see [Filter resolution](#filter-resolution)), and an optional `final`. A configuration may define at most 250 top-level user groups; higher routing ordinals are reserved by the ABI.
 
-The JSON keys are the ones in the table below. `honk-box check` rejects any other key; `honk-box run` ignores it, so a group that names its members in an unknown key takes every node instead.
+The JSON keys are the ones in the table below. `honk-box check` rejects any other key; `honk-box run` ignores it, so a group that names its members in an unknown key has no members. honk logs a warning when a group has no members and no `final`.
 
 ```json
 {
@@ -281,7 +281,7 @@ Each group is one `outbounds[]` entry with a group `type`. In the internal model
 2. `providers` limits the other nodes to those of the named subscriptions, and `use_all_providers` to those of any subscription. With `providers` set, `use_all_providers` has no effect.
 3. From those nodes, `filter` keeps the names it matches and `exclude_filter` drops the names it matches. Without `providers` or `use_all_providers`, both apply to every node, including nodes written in the configuration.
 4. The result of steps 2 and 3 is added to the nodes from `outbounds`; a node is a member once.
-5. A group with none of these keys and no nested group takes every node. A `filter` that matches nothing gives a group without members; `final` still applies.
+5. A group with none of these keys and no nested group has no members, and so does one whose `filter` matches nothing. Traffic sent to such a group goes to its `final`, or is dropped without one. To take every node, use `"filter": ".*"`.
 
 Membership is rebuilt after every subscription refresh. The expressions are case-sensitive and match anywhere in the name; use `^` and `$` for a whole name and `(?i)` to ignore case.
 

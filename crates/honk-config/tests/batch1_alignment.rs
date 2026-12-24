@@ -215,3 +215,23 @@ fn empty_group_and_dangling_member_fail_closed() {
         );
     }
 }
+
+#[test]
+fn group_without_members_warns_unless_final_covers_it() {
+    let mut diagnostics = Vec::new();
+    Config::from_json_str_with_detailed_diagnostics(
+        r#"{"outbounds": [
+            { "type": "selector", "tag": "misspelled", "filters": [".*"] },
+            { "type": "selector", "tag": "all", "filter": ".*" },
+            { "type": "fallback", "tag": "quarantine", "final": "block" }
+        ]}"#,
+        &mut diagnostics,
+    )
+    .unwrap();
+    let warned: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == "group-without-members")
+        .map(|d| d.setting.to_string())
+        .collect();
+    assert_eq!(warned, ["outbounds[1]"]);
+}
