@@ -259,3 +259,87 @@ fn test_zero_max_size_clamped() {
     );
     assert!(cache.get("dns.com:1").is_some());
 }
+
+fn expired_negative_key(byte: u8) -> CacheKey {
+    CacheKey::for_test(
+        vec![0, 0, byte],
+        IngressProfile::Internal,
+        RequestScope::Upstream(UpstreamTag::new("default").expect("scope")),
+        OperationKind::Resolve,
+    )
+}
+
+#[test]
+fn disable_expire_keeps_positive_past_ttl_and_purge() {
+    // Same construction the gateway uses (`with_disable_expire` from config).
+    let mut cache = DnsCache::new(10).with_disable_expire(true);
+    cache.insert_expired_for_test(
+        "example.com:1".into(),
+        make_test_response([93, 184, 216, 34], 60),
+        60,
+    );
+    assert!(cache.get("example.com:1").is_some(), "expired hit survives");
+    cache.purge_expired();
+    assert_eq!(cache.len(), 1, "purge must not drop disable_expire entries");
+    assert!(cache.get("example.com:1").is_some());
+}
+
+#[test]
+fn without_disable_expire_positive_expires_and_purges() {
+    let mut cache = DnsCache::new(10).with_disable_expire(false);
+    cache.insert_expired_for_test(
+        "example.com:1".into(),
+        make_test_response([93, 184, 216, 34], 60),
+        60,
+    );
+    assert!(cache.get("example.com:1").is_none());
+    cache.purge_expired();
+    assert_eq!(cache.len(), 0);
+}
+
+#[test]
+fn disable_expire_negative_only_definitive_rcodes_survive() {
+    let cache = DnsCache::new(100).with_disable_expire(true);
+    let service = cache.service();
+    // NOERROR (0) and NXDOMAIN (3) are definitive; SERVFAIL (2) and
+    // REFUSED (5) are transient and must still expire.
+    for (byte, rcode) in [(1, 0), (2, 3), (3, 2), (4, 5)] {
+        service.insert_expired_negative_exact_for_test(expired_negative_key(byte), rcode);
+    }
+    service.purge_expired();
+    for (byte, rcode, survives) in [(1, 0, true), (2, 3, true), (3, 2, false), (4, 5, false)] {
+        let key = expired_negative_key(byte);
+        let hit = service.negative_hit_exact(&key);
+        assert_eq!(hit.is_some(), survives, "rcode {rcode}");
+        if survives {
+            assert_eq!(hit.expect("hit").rcode, rcode);
+            assert_eq!(
+                hit.expect("hit").remaining_ttl,
+                Duration::from_secs(60),
+                "expired definitive negative replays its original TTL, not zero"
+            );
+            assert!(matches!(
+                service.lookup_exact(&key, true),
+                ExactLookup::Negative { rcode: found, ttl: 60, .. } if found == rcode
+            ));
+        } else {
+            assert!(matches!(
+                service.lookup_exact(&key, true),
+                ExactLookup::Miss
+            ));
+        }
+    }
+}
+
+#[test]
+fn without_disable_expire_definitive_negative_expires() {
+    let cache = DnsCache::new(100).with_disable_expire(false);
+    let service = cache.service();
+    let key = expired_negative_key(9);
+    service.insert_expired_negative_exact_for_test(key.clone(), 3);
+    assert!(service.negative_hit_exact(&key).is_none());
+    assert!(matches!(
+        service.lookup_exact(&key, true),
+        ExactLookup::Miss
+    ));
+}

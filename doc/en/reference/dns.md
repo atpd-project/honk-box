@@ -63,7 +63,7 @@ The top-level `dns` object in the JSON configuration configures DNS: named serve
 | `cache.max_size` | omitted (`10000`) | Maximum number of cache entries, at most 100,000; it also sets the per-shard byte budget. See [`cache.max_size`](#cachemax_size). |
 | `fixed_domain_ttl` | omitted (empty object) | Per-domain positive and NODATA TTL overrides as a `{domain: seconds}` object; `0` disables caching for every response code. See [`fixed_domain_ttl`](#fixed_domain_ttl). |
 | `disable_cache` | omitted (`false`) | `sing-box` option to disable DNS caching. |
-| `disable_expire` | omitted (`false`) | `sing-box` option to disable DNS cache TTL expiration. |
+| `disable_expire` | omitted (`false`) | `sing-box` option to disable DNS cache TTL expiration. Positive and definitive negative (NOERROR/NXDOMAIN) entries are kept past their TTL; transient negative responses (SERVFAIL, REFUSED, ...) still expire. |
 | `optimistic` | omitted (`false`) | `sing-box` option to enable serve-stale responses (sets `cache.stale_reply_ttl` to `30` when zero; cannot be combined with `disable_cache` or `disable_expire`). |
 | `independent_cache` | omitted (`false`) | `sing-box` option to keep an independent DNS cache per upstream server. |
 | `cache_capacity` | omitted (`None`) | Optional `sing-box` DNS cache capacity (`u32`). |

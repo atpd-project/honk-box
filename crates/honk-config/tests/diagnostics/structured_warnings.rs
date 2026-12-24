@@ -218,3 +218,20 @@ fn include_key_is_not_an_unknown_field() {
     .expect("include key parses");
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
+
+#[test]
+fn disable_expire_is_implemented_and_does_not_warn_as_ignored() {
+    let mut diagnostics = Vec::new();
+    let config = Config::from_json_str_with_detailed_diagnostics(
+        r#"{"dns":{"disable_expire":true,"servers":[{"tag":"u","type":"udp","server":"1.1.1.1"}]}}"#,
+        &mut diagnostics,
+    )
+    .expect("disable_expire parses");
+    assert!(config.dns.disable_expire);
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|d| d.setting.to_string() == "dns.disable_expire"),
+        "stale ignored-field warning must stay deleted: {diagnostics:?}"
+    );
+}

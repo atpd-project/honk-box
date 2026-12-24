@@ -772,3 +772,39 @@ async fn refresh_servfail_keeps_the_stale_positive() {
         &[IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1))]
     );
 }
+
+/// An expired entry kept by `disable_expire` is a normal cache hit: it must
+/// not spawn a background refresh on every query, and its outcome must not
+/// advertise a zero lifetime to the DNS projection.
+#[tokio::test]
+async fn disable_expire_expired_hit_skips_refresh_and_zero_lifetime() {
+    let mock = Arc::new(MockUpstream::new(make_a_response([93, 184, 216, 34], 1)));
+    let cache = Arc::new(Mutex::new(DnsCache::new(100).with_disable_expire(true)));
+    let forwarder = DnsForwarder::new(Arc::clone(&mock) as _, cache, test_router());
+    let query = make_a_query();
+
+    forwarder.resolve(&query).await.expect("initial resolve");
+    assert_eq!(mock.call_count.load(Ordering::SeqCst), 1);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+
+    for _ in 0..3 {
+        let hit = forwarder
+            .resolve_outcome(&query)
+            .await
+            .expect("expired disable_expire hit");
+        assert_eq!(hit.provenance(), Provenance::Cache);
+        assert!(hit.expiry().is_cacheable());
+        assert_eq!(
+            hit.expiry().ttl(),
+            Duration::from_secs(1),
+            "original TTL replayed instead of Duration::ZERO"
+        );
+    }
+    // Give any (incorrectly) spawned refresh a chance to reach upstream.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        mock.call_count.load(Ordering::SeqCst),
+        1,
+        "expired disable_expire hits must not refresh-storm upstream"
+    );
+}
