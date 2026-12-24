@@ -51,7 +51,7 @@ impl Tcb {
                 break;
             };
             if !seg.sacked && !seg.lost && seg.payload() > self.mss as usize {
-                self.mark_lost_at(index);
+                self.mark_lost_at(index, None);
                 lost = true;
             }
         }

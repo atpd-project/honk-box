@@ -1,6 +1,7 @@
 use crate::compat::CONGESTION_CONTROLLERS;
 
 use crate::bbr::{Bbr, Flow, RateSample, Window};
+use crate::bbr3::{Bbr3, Lost};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Congestion {
@@ -8,17 +9,21 @@ pub enum Congestion {
     Cubic,
     Reno,
     Bbr,
+    /// Loses far less than BBR v1 where buffers are shallow, but gives up most of the bandwidth on a
+    /// path that loses 2 % or more for other reasons.
+    Bbr3,
 }
 
 impl Congestion {
     pub const NAMES: &'static [&'static str] = &CONGESTION_CONTROLLERS;
 
-    /// `bbr3` is not implemented; it runs as CUBIC and reports `false`, as any unknown name does.
+    /// An unknown name runs as CUBIC and reports `false`.
     pub fn parse(name: &str) -> (Self, bool) {
         match name.trim().to_ascii_lowercase().as_str() {
             "" | "cubic" => (Congestion::Cubic, true),
             "reno" => (Congestion::Reno, true),
             "bbr" => (Congestion::Bbr, true),
+            "bbr3" => (Congestion::Bbr3, true),
             _ => (Congestion::Cubic, false),
         }
     }
@@ -26,7 +31,7 @@ impl Congestion {
 
 const CUBIC_C: f64 = 0.4;
 const CUBIC_BETA: f64 = 0.7;
-const MAX_CWND: u32 = 4 << 20;
+pub(crate) const MAX_CWND: u32 = 4 << 20;
 
 /// RFC 6928's initial window (10 segments), allowing jumbo MTUs to open a full
 /// 10-segment window capped at 128 KiB instead of clamping at 2 segments.
@@ -43,6 +48,12 @@ struct Cubic {
     w_est: f64,
 }
 
+/// A controller that models the path: it sets the window and the pacing rate itself.
+enum Model {
+    Bbr(Box<Bbr>),
+    Bbr3(Box<Bbr3>),
+}
+
 /// Window growth and reduction. For CUBIC and Reno, loss detection and the window during
 /// recovery live in the connection, and this only answers how much to grow on delivery and where
 /// to cut on loss. BBR sets the window and the pacing rate itself on every ACK.
@@ -53,7 +64,7 @@ pub(crate) struct Controller {
     mss: u32,
     carry: u64,
     cubic: Cubic,
-    bbr: Option<Box<Bbr>>,
+    model: Option<Model>,
 }
 
 impl Controller {
@@ -66,31 +77,55 @@ impl Controller {
             mss,
             carry: 0,
             cubic: Cubic::default(),
-            bbr: (kind == Congestion::Bbr).then(|| Box::new(Bbr::new(cwnd, seed, now))),
+            model: match kind {
+                Congestion::Cubic | Congestion::Reno => None,
+                Congestion::Bbr => Some(Model::Bbr(Box::new(Bbr::new(cwnd, seed, now)))),
+                Congestion::Bbr3 => Some(Model::Bbr3(Box::new(Bbr3::new(cwnd, mss, seed, now)))),
+            },
         }
     }
 
     /// Whether the controller owns the window and paces the sends: BBR.
     pub fn paced(&self) -> bool {
-        self.bbr.is_some()
+        self.model.is_some()
+    }
+
+    /// Whether the controller judges every lost transmission, retransmissions included: BBRv3.
+    pub fn judges_losses(&self) -> bool {
+        matches!(self.model, Some(Model::Bbr3(_)))
     }
 
     /// Bytes per second, under BBR.
     pub fn pacing_rate(&self) -> Option<u64> {
-        self.bbr.as_deref().map(Bbr::pacing_rate)
+        self.model.as_ref().map(|model| match model {
+            Model::Bbr(bbr) => bbr.pacing_rate(),
+            Model::Bbr3(bbr) => bbr.pacing_rate(),
+        })
     }
 
     pub fn min_tso_segments(&self) -> u32 {
-        self.bbr.as_deref().map_or(1, Bbr::min_tso_segments)
+        match &self.model {
+            None => 1,
+            Some(Model::Bbr(bbr)) => bbr.min_tso_segments(),
+            Some(Model::Bbr3(_)) => 2,
+        }
     }
 
-    fn with_bbr<R>(&mut self, run: impl FnOnce(&mut Bbr, &mut Window) -> R) -> Option<R> {
-        let bbr = self.bbr.as_deref_mut()?;
+    #[cfg(test)]
+    pub fn bbr3(&self) -> Option<&Bbr3> {
+        match &self.model {
+            Some(Model::Bbr3(bbr)) => Some(bbr),
+            _ => None,
+        }
+    }
+
+    fn with_model<R>(&mut self, run: impl FnOnce(&mut Model, &mut Window) -> R) -> Option<R> {
+        let model = self.model.as_mut()?;
         let mut window = Window {
             cwnd: self.cwnd,
             ssthresh: self.ssthresh,
         };
-        let result = run(bbr, &mut window);
+        let result = run(model, &mut window);
         self.cwnd = window.cwnd.min(MAX_CWND);
         self.ssthresh = window.ssthresh;
         Some(result)
@@ -98,25 +133,44 @@ impl Controller {
 
     /// BBR's model update on an ACK. Returns the delivered count to mark application-limited.
     pub fn on_rate_sample(&mut self, flow: &Flow, sample: &RateSample) -> Option<u64> {
-        self.with_bbr(|bbr, window| bbr.on_ack(flow, window, sample))
-            .flatten()
+        self.with_model(|model, window| match model {
+            Model::Bbr(bbr) => bbr.on_ack(flow, window, sample),
+            Model::Bbr3(bbr) => bbr.on_ack(flow, window, sample),
+        })
+        .flatten()
     }
 
     pub fn on_tx_start(&mut self, flow: &Flow) {
-        self.with_bbr(|bbr, window| bbr.on_tx_start(flow, window));
+        self.with_model(|model, window| match model {
+            Model::Bbr(bbr) => bbr.on_tx_start(flow, window),
+            Model::Bbr3(bbr) => bbr.on_tx_start(flow, window),
+        });
+    }
+
+    /// One transmission was declared lost; only BBRv3 judges each by the flight it was sent in.
+    pub fn on_segment_lost(&mut self, now: u64, delivered: u64, loss: &Lost) {
+        self.with_model(|model, window| {
+            if let Model::Bbr3(bbr) = model {
+                bbr.on_segment_lost(now, delivered, window, loss);
+            }
+        });
     }
 
     /// The window on leaving fast recovery; BBR restores its own on the next ACK.
     pub fn end_recovery(&mut self) {
-        if self.bbr.is_none() {
+        if self.model.is_none() {
             self.cwnd = self.ssthresh.max(self.mss);
         }
     }
 
     /// A tail-loss probe repaired a real loss: reduce once, as on entering CWR.
-    pub fn on_probe_loss(&mut self) {
+    pub fn on_probe_loss(&mut self, delivered: u64) {
+        if let Some(Model::Bbr3(bbr)) = &mut self.model {
+            bbr.on_probe_loss(delivered);
+            return;
+        }
         let ssthresh = self.on_loss();
-        if self.bbr.is_none() {
+        if self.model.is_none() {
             self.cwnd = ssthresh;
         }
     }
@@ -148,7 +202,7 @@ impl Controller {
         }
         match self.kind {
             Congestion::Reno => self.reno(acked),
-            Congestion::Cubic | Congestion::Bbr => self.cubic(acked, now, srtt),
+            Congestion::Cubic | Congestion::Bbr | Congestion::Bbr3 => self.cubic(acked, now, srtt),
         }
         self.cwnd = self.cwnd.min(MAX_CWND);
     }
@@ -204,14 +258,20 @@ impl Controller {
     /// Sets `ssthresh` for a loss in the current window and returns it. BBR keeps `ssthresh` and
     /// notes the window to restore after recovery.
     pub fn on_loss(&mut self) -> u32 {
-        if let Some(ssthresh) = self.with_bbr(|bbr, window| bbr.on_loss(window)) {
+        if let Some(ssthresh) = self.with_model(|model, window| match model {
+            Model::Bbr(bbr) => bbr.on_loss(window),
+            Model::Bbr3(bbr) => {
+                bbr.on_loss(window);
+                window.ssthresh
+            }
+        }) {
             return ssthresh;
         }
         let floor = 2 * self.mss;
         self.carry = 0;
         let ssthresh = match self.kind {
             Congestion::Reno => self.cwnd / 2,
-            Congestion::Cubic | Congestion::Bbr => {
+            Congestion::Cubic | Congestion::Bbr | Congestion::Bbr3 => {
                 let cwnd = f64::from(self.cwnd) / f64::from(self.mss);
                 let state = &mut self.cubic;
                 state.w_max = if cwnd < state.w_max {
@@ -233,8 +293,10 @@ impl Controller {
             self.on_loss();
         }
         self.cwnd = self.mss;
-        if let Some(bbr) = self.bbr.as_deref_mut() {
-            bbr.on_rto(flow);
+        match &mut self.model {
+            None => {}
+            Some(Model::Bbr(bbr)) => bbr.on_rto(flow),
+            Some(Model::Bbr3(bbr)) => bbr.on_rto(),
         }
     }
 

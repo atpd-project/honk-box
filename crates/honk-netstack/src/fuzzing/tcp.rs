@@ -211,6 +211,7 @@ impl Run {
         let congestion = match setup >> 3 & 3 {
             1 => Congestion::Reno,
             2 => Congestion::Bbr,
+            3 => Congestion::Bbr3,
             _ => Congestion::Cubic,
         };
         let mut peers = [Peer::default(); TUPLES];

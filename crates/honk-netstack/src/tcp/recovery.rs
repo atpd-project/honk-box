@@ -116,7 +116,7 @@ impl Tcb {
         {
             self.probe = None;
             if probe.retrans && !dsack && self.phase == Phase::Open {
-                self.cc.on_probe_loss();
+                self.probe_lost();
             }
         }
         self.detect_losses(now, advanced);
@@ -138,8 +138,10 @@ impl Tcb {
             _ => {}
         }
         self.on_delivery(delivered, prior_inflight, &acked, now);
-        self.cwnd_blocked = false;
-        self.max_inflight = self.inflight();
+        // BBRv3 asks on every ACK, and one device read can bring several before the next send.
+        if !self.cc.judges_losses() {
+            self.restart_cwnd_limited();
+        }
         if advanced || delivered > 0 {
             wakes.add(state.wake_writer());
         }
@@ -201,7 +203,13 @@ impl Tcb {
         }
     }
 
-    fn cwnd_limited(&self) -> bool {
+    /// Forgets whether the window held sending back; the sends from here on tell.
+    pub(super) fn restart_cwnd_limited(&mut self) {
+        self.cwnd_blocked = false;
+        self.max_inflight = self.inflight();
+    }
+
+    pub(super) fn cwnd_limited(&self) -> bool {
         if self.cwnd_blocked {
             return true;
         }
@@ -362,7 +370,8 @@ impl Tcb {
         (u64::from(self.rack.reo_mult) * min_rtt / 4).min(self.rtt.smoothed())
     }
 
-    pub(super) fn mark_lost_at(&mut self, index: usize) {
+    /// `now` is absent when the path refused the segment for its size, not for congestion.
+    pub(super) fn mark_lost_at(&mut self, index: usize, now: Option<u64>) {
         let Some(seg) = self.sent.get_mut(index) else {
             return;
         };
@@ -370,6 +379,7 @@ impl Tcb {
             return;
         }
         let len = seg.len();
+        let lost = *seg;
         if seg.retrans {
             seg.retrans = false;
             self.retrans_bytes -= len;
@@ -377,9 +387,11 @@ impl Tcb {
         if !seg.lost {
             seg.lost = true;
             self.lost_bytes += len;
-            if self.cc.paced() {
-                self.count_lost(len);
-            }
+        } else if !self.cc.judges_losses() {
+            return;
+        }
+        if self.cc.paced() {
+            self.count_lost(&lost, now);
         }
     }
 
@@ -389,7 +401,7 @@ impl Tcb {
             let partial_ack =
                 advanced && self.phase == Phase::Recovery && self.snd_una.lt(self.recover);
             if third_dupack || partial_ack {
-                self.mark_lost_at(0);
+                self.mark_lost_at(0, Some(now));
             }
             return;
         }
@@ -424,7 +436,7 @@ impl Tcb {
             }
         }
         for i in lost {
-            self.mark_lost_at(i);
+            self.mark_lost_at(i, Some(now));
         }
         if let Some(wait) = wait {
             self.reorder_at = Some(now + wait.max(CLOCK_GRANULARITY));

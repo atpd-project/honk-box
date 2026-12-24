@@ -154,7 +154,7 @@ impl Tcb {
             if self.emit(egress, state, start, len as usize, FLAG_ACK, now) {
                 self.rto_at = Some(now + self.rto());
                 self.advance_pacing(now, len, 1);
-                let stamp = self.stamp(now);
+                let stamp = self.stamp(now).with(len);
                 self.sent.push_back(Sent {
                     start,
                     end: start + len,
@@ -235,7 +235,7 @@ impl Tcb {
         }
         let first = self.phase != Phase::Loss;
         for i in 0..self.sent.len() {
-            self.mark_lost_at(i);
+            self.mark_lost_at(i, Some(now));
         }
         self.phase = Phase::Loss;
         let flow = self.flow(now);

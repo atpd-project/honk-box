@@ -9,7 +9,7 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, Interest, ReadBuf};
 use tokio::net::TcpStream;
 
-pub const CONGESTION_CONTROLLERS: [&str; 3] = ["cubic", "reno", "bbr"];
+pub const CONGESTION_CONTROLLERS: [&str; 4] = ["cubic", "reno", "bbr", "bbr3"];
 
 pub mod sync {
     use std::sync::{Mutex, MutexGuard, PoisonError};
