@@ -230,6 +230,13 @@ async fn test_auth_open_when_no_secret() {
     let app = spawn_app("", "").await;
     let resp = http_client().get(app.url("/proxies")).send().await.unwrap();
     assert_eq!(resp.status(), 200);
+    let resp = http_client()
+        .get(app.url("/proxies"))
+        .header("origin", "https://site.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 403);
 }
 
 #[tokio::test]

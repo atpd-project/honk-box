@@ -112,6 +112,13 @@ impl Lifecycle for UserspaceClashApiComponent {
 }
 
 async fn auth_middleware(State(state): State<Arc<ApiState>>, req: Request, next: Next) -> Response {
+    if state.secret.is_empty() && !crate::from_local_page(req.headers()) {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({ "message": crate::FOREIGN_PAGE })),
+        )
+            .into_response();
+    }
     if state.secret.is_empty() || req.method() == axum::http::Method::OPTIONS {
         return next.run(req).await;
     }

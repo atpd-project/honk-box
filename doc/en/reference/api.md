@@ -1735,7 +1735,7 @@ Set `experimental.clash_api.external_ui` to serve a static dashboard directory. 
 
 `assets.ui.url` replaces the built-in zashboard URL, while `HONK_UI_DOWNLOAD_URL` remains the highest-precedence override.
 
-Every download hop accepts only HTTP(S), with at most five redirects and a 128 MiB limit on the downloaded ZIP body. HTTPS-to-HTTP redirects and IP-literal hosts are allowed. Each hop follows routing or the effective route from `assets.ui.route` then `assets.route`.
+Every download hop accepts only HTTP(S), with at most five redirects and a 128 MiB limit on the downloaded ZIP body. A redirect from HTTPS to HTTP is refused; IP-literal hosts are allowed. Each hop follows routing or the effective route from `assets.ui.route` then `assets.route`.
 
 `assets.ui.route` overrides `assets.route` for the initial request and redirects. `direct` uses the direct HTTP client. A group forces its selected outbound leaf.
 

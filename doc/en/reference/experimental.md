@@ -313,6 +313,8 @@ An API authentication token; an empty value disables authentication. A value sho
 
 ### Authentication and transport
 
+Without a `secret`, the API answers only requests whose `Host` and `Origin` are `localhost` or a loopback address, and refuses others with 403. This keeps a website open in your browser from controlling honk. To use a dashboard hosted elsewhere, or a reverse proxy that passes its own host name, set a `secret`.
+
 With a non-empty `secret`, API requests use `Authorization: Bearer <secret>`. WebSocket upgrades may instead pass `?token=<secret>`. Static `/ui` content is outside this authentication middleware.
 
 The built-in listener serves plain HTTP and provides no TLS. Bind it to a loopback address such as `127.0.0.1`, or put an authenticated TLS reverse proxy in front of it, and do not expose it directly on an untrusted network. See the [Clash API reference](./api.md) for the endpoint inventory.

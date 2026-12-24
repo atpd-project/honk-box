@@ -390,13 +390,17 @@ where
 /// pass `?token=<secret>` because browsers cannot set headers on WS
 /// handshakes. The query token is percent-decoded before comparison so
 /// secrets containing reserved characters (`+`, `=`, `&`, ...) match.
-/// Failures get 401 `{"message":"Unauthorized"}`.
+/// Failures get 401 `{"message":"Unauthorized"}`. Without a secret, a request
+/// made by a page of another site gets 403.
 async fn auth_middleware(
     State(s): State<Arc<ClashState>>,
     req: axum::extract::Request,
     next: Next,
 ) -> Response {
     if s.secret.is_empty() {
+        if !crate::from_local_page(req.headers()) {
+            return error_response(StatusCode::FORBIDDEN, crate::FOREIGN_PAGE);
+        }
         return next.run(req).await;
     }
 
