@@ -271,10 +271,10 @@ async fn handle_rpc(
     Some(reply)
 }
 
-/// Read-only tools that query upstreams, fill the DNS cache or use up a request quota every caller
-/// shares. The API refuses the same requests to anonymous callers.
+/// Read-only tools that query upstreams, read local `rule_set` files via
+/// offline validation, or use up a request quota every caller shares. The API refuses the same requests to anonymous callers.
 fn needs_credential(tool: &str, arguments: &Value) -> bool {
-    matches!(tool, "query_dns" | "trace_route")
+    matches!(tool, "query_dns" | "trace_route" | "validate_config")
         || (tool == "run_diagnostics" && !arguments["probe_domain"].is_null())
 }
 
