@@ -465,6 +465,11 @@ impl TunRunner {
         self.stack_ended.is_cancelled()
     }
 
+    /// Waits until the stack stopped on its own.
+    pub async fn ended(&self) {
+        self.stack_ended.cancelled().await;
+    }
+
     pub async fn stop(self) {
         let TunRunner { closing, close, .. } = self;
         drop(close);
@@ -815,7 +820,7 @@ mod tests {
         let installed = lock(&recorder.log).len();
         probe.fail.store(true, Ordering::SeqCst);
         probe.waker.wake();
-        runner.stack_ended.cancelled().await;
+        runner.ended().await;
         assert!(runner.is_finished());
         assert!(!done(&finished));
         assert_eq!(lock(&recorder.log).len(), installed, "nothing undone yet");

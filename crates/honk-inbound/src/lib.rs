@@ -64,6 +64,7 @@ pub use relay::relay_bidirectional;
 pub(crate) use relay::{HeadBuf, copy_one_way_adaptive, relay_bidirectional_with_reply_prefix};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinHandle;
+use tokio_util::task::TaskTracker;
 use tracing::{info, warn};
 
 /// Default handshake timeout applied to inbound TLS/protocol handshakes.
@@ -230,8 +231,13 @@ pub(crate) async fn accept_with_backoff(
 /// Manages active inbound server listeners and aborts them cleanly on drop.
 pub struct InboundServer {
     tasks: Vec<JoinHandle<()>>,
+    /// What each TUN still holds: its device, routes and rules.
+    tuns: Vec<TaskTracker>,
     shutdown_tx: watch::Sender<bool>,
 }
+
+/// How long closing waits for a TUN to give its device and routes back.
+const TUN_CLOSE_LIMIT: Duration = Duration::from_secs(10);
 
 impl InboundServer {
     pub async fn start(
@@ -241,6 +247,7 @@ impl InboundServer {
         let (shutdown_tx, shutdown) = InboundShutdown::new_pair();
         let mut server = Self {
             tasks: Vec::new(),
+            tuns: Vec::new(),
             shutdown_tx,
         };
         if let Err(err) = server.start_all(inbounds, router, shutdown).await {
@@ -264,7 +271,10 @@ impl InboundServer {
                 continue;
             }
             if let InboundConfig::Tun(tun_cfg) = cfg {
-                self.tasks.push(tun::spawn(*tun_cfg, router).await?);
+                let tracker = TaskTracker::new();
+                self.tuns.push(tracker.clone());
+                self.tasks
+                    .push(tun::spawn(*tun_cfg, router, tracker).await?);
                 continue;
             }
             let listen = cfg.listen_addr().map_err(anyhow::Error::msg)?;
@@ -397,6 +407,15 @@ impl InboundServer {
         for task in self.tasks.drain(..) {
             task.abort();
             let _ = task.await;
+        }
+        for tun in self.tuns.drain(..) {
+            tun.close();
+            if tokio::time::timeout(TUN_CLOSE_LIMIT, tun.wait())
+                .await
+                .is_err()
+            {
+                warn!("a TUN inbound did not give its device and routes back in time");
+            }
         }
     }
 
@@ -604,6 +623,30 @@ mod lifecycle_tests {
         assert_eq!(limiter.global.available_permits(), 3);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn closing_waits_until_a_tun_gave_its_routes_back() {
+        let tun = TaskTracker::new();
+        let teardown = tun.spawn(tokio::time::sleep(Duration::from_secs(3)));
+        let server = InboundServer {
+            tasks: Vec::new(),
+            tuns: vec![tun],
+            shutdown_tx: InboundShutdown::new_pair().0,
+        };
+        server.close().await;
+        assert!(teardown.is_finished());
+
+        let stuck = TaskTracker::new();
+        stuck.spawn(std::future::pending::<()>());
+        let server = InboundServer {
+            tasks: Vec::new(),
+            tuns: vec![stuck],
+            shutdown_tx: InboundShutdown::new_pair().0,
+        };
+        tokio::time::timeout(TUN_CLOSE_LIMIT * 2, server.close())
+            .await
+            .expect("a stuck TUN must not hold up the exit");
+    }
+
     #[tokio::test]
     async fn shutdown_signals_cancellation_and_aborts_tracked_tasks() {
         let (shutdown_tx, mut child_shutdown) = InboundShutdown::new_pair();
@@ -631,6 +674,7 @@ mod lifecycle_tests {
 
         let server = InboundServer {
             tasks: vec![tracked_task],
+            tuns: Vec::new(),
             shutdown_tx,
         };
         server.shutdown();
