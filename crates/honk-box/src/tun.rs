@@ -9,9 +9,6 @@ use honk_tun::TunRunner;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-#[cfg(windows)]
-use crate::dll::resolve_wintun_dll_path;
-
 /// Configuration for the Windows TUN virtual adapter (`honk-tun`).
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -69,7 +66,6 @@ impl WindowsTunBridge {
             use honk_tun::{Congestion, DeviceSource, Prefix, TunDeps, TunOptions};
             use tracing::info;
 
-            let dll_path = resolve_wintun_dll_path()?;
             let addr_prefix =
                 Prefix::new(IpAddr::V4(cfg.ipv4_addr), cfg.ipv4_prefix).ok_or_else(|| {
                     anyhow::anyhow!("invalid Windows TUN IPv4 prefix /{}", cfg.ipv4_prefix)
@@ -88,7 +84,6 @@ impl WindowsTunBridge {
                 strict_route: cfg.auto_route,
                 route_exclude_address,
                 inbound_name: cfg.adapter_name.clone(),
-                wintun_path: Some(dll_path.clone()),
                 ..TunOptions::default()
             };
             honk_inbound::tun::keep_direct_off_tun(&mut opts);
@@ -113,7 +108,6 @@ impl WindowsTunBridge {
                 .wait()
                 .await?;
             info!(
-                dll = %dll_path.display(),
                 device = %runner.device_name(),
                 mtu = opts.mtu,
                 auto_route = opts.auto_route,

@@ -189,14 +189,6 @@ pub(super) fn set_windows_dns(
     Ok(())
 }
 
-pub(super) fn wintun_path(options: &TunOptions) -> io::Result<String> {
-    let path = match &options.wintun_path {
-        Some(path) => path.clone(),
-        None => crate::wintun::install()?,
-    };
-    Ok(path.to_string_lossy().into_owned())
-}
-
 /// Adds the IPv4 prefixes after the first through IP Helper, as tun-rs does for IPv6
 /// (`vendor/tun-rs/src/platform/windows/ffi.rs`, `add_address`); tun-rs reaches it for IPv4
 /// only through its `address-management` feature.

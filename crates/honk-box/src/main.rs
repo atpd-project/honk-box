@@ -171,6 +171,12 @@ mod userspace_entry {
                 .inbounds
                 .iter()
                 .any(|i| i.kind() == honk_config::inbound::InboundType::Tun);
+        #[cfg(windows)]
+        if has_tun {
+            let dll = crate::dll::resolve_wintun_dll_path()?;
+            info!(dll = %dll.display(), "using wintun.dll");
+            honk_tun::wintun::set_path(dll);
+        }
         let _iface_watch_task = if has_tun {
             let mut excluded_ifaces = Vec::new();
             if cli.tun {
