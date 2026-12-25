@@ -1,6 +1,6 @@
 [package]
 name = "honk-proto-shadowtls"
-version = "0.1.0+v0.2.25"
+version = "0.2.25"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "honk-proto-anytls"
-version = "0.1.0+v0.0.13"
+version = "0.0.13"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
