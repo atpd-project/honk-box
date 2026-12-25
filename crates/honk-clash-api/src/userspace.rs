@@ -263,7 +263,7 @@ async fn patch_configs(State(s): State<Arc<ApiState>>, body: Bytes) -> Response 
             .into_response();
     };
     if let Some(mode) = parsed.mode
-        && !s.userspace.mode_state().write().set_mode_str(&mode)
+        && !s.userspace.set_mode(&mode)
     {
         return (
             StatusCode::BAD_REQUEST,
