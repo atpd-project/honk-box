@@ -64,6 +64,7 @@ use std::sync::Arc;
 use tracing::{error, info, warn};
 
 use super::cli::{Cli, ConfigStore};
+use super::compiled::CompiledFeatures;
 #[cfg(all(target_os = "android", feature = "ebpf"))]
 use super::process::detect_default_interface;
 #[cfg(feature = "ebpf")]
@@ -502,6 +503,7 @@ pub async fn run_with_apis(
         );
         #[cfg(not(feature = "dns_syslog"))]
         audit::validate_config(&config.log)?;
+        CompiledFeatures::THIS_BUILD.admit(&config)?;
         platform::validate_android_datapath_config(
             &config,
             cfg!(target_os = "android") && !mock_mode,
@@ -649,6 +651,13 @@ pub async fn run_with_apis(
     }
     report_detailed_diagnostics(&diagnostics);
     info!(directory = %honk_config::paths::data_dir().display(), "Runtime data directory configured");
+    // Before dae0 is replaced below, so a bad mark leaves it alone.
+    let parsed_bypass_marks = config
+        .ebpf_inbound()
+        .parse_bypass_marks()
+        .map_err(anyhow::Error::msg)?;
+    let bypass_mark_table = honk_ebpf_common::BypassMarkTable::from_rules(&parsed_bypass_marks)
+        .map_err(anyhow::Error::msg)?;
     let degradations = Arc::new(degradations::Degradations::default());
     #[cfg(all(feature = "ebpf", not(target_os = "android")))]
     let (mut _dae0_guard, daens_cfg_tx, mut daens_setup_task) = if !mock_mode {
@@ -713,12 +722,6 @@ pub async fn run_with_apis(
         );
     }
 
-    let parsed_bypass_marks = config
-        .ebpf_inbound()
-        .parse_bypass_marks()
-        .map_err(anyhow::Error::msg)?;
-    let bypass_mark_table = honk_ebpf_common::BypassMarkTable::from_rules(&parsed_bypass_marks)
-        .map_err(anyhow::Error::msg)?;
     honk_transport::util::init_bypass_mark(config.ebpf_inbound().effective_so_mark())?;
     honk_transport::util::init_bypass_marks(bypass_mark_table)?;
     #[cfg(all(target_os = "android", feature = "ebpf"))]
@@ -1142,20 +1145,6 @@ pub async fn run_with_apis(
             }
             #[cfg(not(feature = "server"))]
             {
-                let has_non_ts_endpoints = cfg_snapshot
-                    .endpoints
-                    .iter()
-                    .any(|e| e.kind() != honk_config::endpoint::EndpointType::Tailscale);
-                let has_userspace_inbounds = cfg_snapshot
-                    .inbounds
-                    .iter()
-                    .any(|i| i.kind() != honk_config::inbound::InboundType::Ebpf);
-                if has_userspace_inbounds || has_non_ts_endpoints {
-                    anyhow::bail!(
-                        "configuration declares non-eBPF inbounds or endpoints, \
-                         but this binary was built without the 'server' feature"
-                    );
-                }
                 false
             }
         };
@@ -1388,20 +1377,6 @@ pub async fn run_with_apis(
     } else {
         false
     };
-
-    #[cfg(not(feature = "clash_api"))]
-    anyhow::ensure!(
-        control_plane
-            .config_handle()
-            .read()
-            .await
-            .experimental
-            .clash_api
-            .external_controller
-            .trim()
-            .is_empty(),
-        "experimental.clash_api.external_controller is configured, but this build was compiled without the clash-api feature"
-    );
 
     // Starts only when external_controller is configured; bind/parse
     // failures are logged and never abort startup.

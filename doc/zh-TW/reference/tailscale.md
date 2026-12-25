@@ -2,6 +2,8 @@
 
 `endpoints` 中 `"type": "tailscale"` 的項目以 JSON 設定純 Rust、零 TUN 的 Tailscale 與 Headscale 用戶端執行個體，`tag` 是執行個體名稱。每個執行個體完全在 honk 使用者空間執行（`honk-tailscale`：`ts2021` Noise over HTTP/2 控制面、DERP 中繼、STUN/Disco 打洞、混合 ML-KEM-768 / 經典 WireGuard 與 safe-Rust 分片使用者空間協定堆疊），不建立核心 `tailscale0` TUN 介面，也不修改主機路由表。
 
+rooted Android 版本以及其他不含 `server` feature 的組建，可以在 `ebpf` 入站旁執行 Tailscale 端點，只需要 `tailscale` feature。`wireguard`、`masque` 端點和 `ebpf` 以外的所有入站類型需要 `server`。honk 在變更 `dae0` 或任何 eBPF 狀態之前完成這項檢查。
+
 ## 範例
 
 ```json

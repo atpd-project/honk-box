@@ -2,6 +2,8 @@
 
 An `endpoints` entry with `"type": "tailscale"` configures a pure-Rust, zero-TUN Tailscale or Headscale client instance in JSON; its `tag` names the instance. Each declared instance joins a tailnet completely inside honk userspace (`honk-tailscale`: `ts2021` Noise-over-H2 control, DERP relay, STUN/Disco hole-punching, hybrid ML-KEM-768 / classical WireGuard, and a sharded safe-Rust userspace netstack) without creating a kernel `tailscale0` TUN device or modifying host routes.
 
+Rooted Android builds and other builds without the `server` feature run a Tailscale endpoint next to an `ebpf` inbound; only the `tailscale` feature is needed. `wireguard` and `masque` endpoints and every inbound type other than `ebpf` need `server`. honk checks this before it touches `dae0` or any eBPF state.
+
 ## Example
 
 ```json

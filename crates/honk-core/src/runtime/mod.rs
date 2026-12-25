@@ -1,4 +1,5 @@
 mod cli;
+mod compiled;
 mod gateway;
 mod process;
 
@@ -22,6 +23,8 @@ pub use cli::{
     AdminCommand, ClashCommand, Cli, ConfigCommand, ConfigStore, handle_clash_command,
     handle_clash_command_with_native, preload_startup_btf,
 };
+#[cfg(test)]
+pub(crate) use compiled::CompiledFeatures;
 pub(crate) use gateway::report_runtime_admission_error;
 #[cfg(all(test, feature = "clash_api"))]
 pub(crate) use gateway::startup_clash_mode;
