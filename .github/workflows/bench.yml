@@ -53,7 +53,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  SING_BOX_TAG: v1.15.0-beta.2-reF1nd # pinned competitor (#83); bump deliberately
 
 concurrency:
   group: bench-server-${{ github.ref }}-${{ inputs.platform || 'both' }}
@@ -97,37 +96,43 @@ jobs:
       - name: Build unified honk-box binary (${{ inputs.build_profile || 'release-perf' }})
         run: cargo build --locked --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box
 
-      - name: Download latest reF1nd/sing-box-releases binary (Linux)
+      - name: Download pinned reF1nd/sing-box-releases binary (Linux)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="$SING_BOX_TAG"
-          echo "Downloading reF1nd/sing-box-releases ${tag} (linux-amd64-glibc)"
-          gh release download "$tag" -R reF1nd/sing-box-releases -p 'sing-box-*-linux-amd64-glibc.tar.gz' -D "$RUNNER_TEMP/ref1nd-dl"
-          tar -xzf "$RUNNER_TEMP"/ref1nd-dl/sing-box-*-linux-amd64-glibc.tar.gz -C "$RUNNER_TEMP/ref1nd-dl"
+          source .github/ci/pins.env
+          asset="sing-box-$BENCH_SING_BOX_VERSION-linux-amd64-glibc.tar.gz"
+          gh release download "v$BENCH_SING_BOX_VERSION" -R reF1nd/sing-box-releases -p "$asset" -D "$RUNNER_TEMP/ref1nd-dl"
+          echo "$BENCH_SING_BOX_LINUX_SHA256  $RUNNER_TEMP/ref1nd-dl/$asset" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/ref1nd-dl/$asset" -C "$RUNNER_TEMP/ref1nd-dl"
           bin=$(find "$RUNNER_TEMP/ref1nd-dl" -type f -name 'sing-box' | head -n 1)
           cp "$bin" ./sing-box
           chmod +x ./sing-box
           ./sing-box version
 
-      - name: Fetch latest atpd-project/shoes release (Linux amd64)
+      - name: Download pinned atpd-project/shoes release (Linux amd64)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release download -R atpd-project/shoes -p 'shoes_*_amd64.deb' -D "$RUNNER_TEMP/shoes-deb"
-          dpkg-deb -x "$RUNNER_TEMP"/shoes-deb/shoes_*_amd64.deb "$RUNNER_TEMP/shoes-root"
+          source .github/ci/pins.env
+          asset="shoes_${BENCH_SHOES_VERSION}_amd64.deb"
+          gh release download "v$BENCH_SHOES_VERSION" -R atpd-project/shoes -p "$asset" -D "$RUNNER_TEMP/shoes-deb"
+          echo "$BENCH_SHOES_SHA256  $RUNNER_TEMP/shoes-deb/$asset" | sha256sum -c -
+          dpkg-deb -x "$RUNNER_TEMP/shoes-deb/$asset" "$RUNNER_TEMP/shoes-root"
           cp "$RUNNER_TEMP/shoes-root/usr/bin/shoes" ./shoes
           ls "$RUNNER_TEMP"/shoes-deb
 
-      - name: Download concord-net/concord control-group binary (Linux)
+      - name: Download pinned concord-net/concord control-group binary (Linux)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release download -R concord-net/concord -p 'concord-*-x86_64-unknown-linux-gnu' -D "$RUNNER_TEMP/concord-dl"
-          cp "$RUNNER_TEMP"/concord-dl/concord-*-x86_64-unknown-linux-gnu ./concord
+          source .github/ci/pins.env
+          gh release download "$BENCH_CONCORD_TAG" -R concord-net/concord -p "$BENCH_CONCORD_LINUX" -D "$RUNNER_TEMP/concord-dl"
+          echo "$BENCH_CONCORD_LINUX_SHA256  $RUNNER_TEMP/concord-dl/$BENCH_CONCORD_LINUX" | sha256sum -c -
+          cp "$RUNNER_TEMP/concord-dl/$BENCH_CONCORD_LINUX" ./concord
           chmod +x ./concord
           ls -lh "$RUNNER_TEMP"/concord-dl
 
@@ -136,8 +141,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release download v1.3.1 -R TrustTunnel/TrustTunnel -p 'trusttunnel-v1.3.1-linux-x86_64.tar.gz' -D "$RUNNER_TEMP/tt-dl"
-          tar -xzf "$RUNNER_TEMP"/tt-dl/trusttunnel-v1.3.1-linux-x86_64.tar.gz -C "$RUNNER_TEMP/tt-dl"
+          source .github/ci/pins.env
+          asset="trusttunnel-v$BENCH_TRUSTTUNNEL_VERSION-linux-x86_64.tar.gz"
+          gh release download "v$BENCH_TRUSTTUNNEL_VERSION" -R TrustTunnel/TrustTunnel -p "$asset" -D "$RUNNER_TEMP/tt-dl"
+          echo "$BENCH_TRUSTTUNNEL_SHA256  $RUNNER_TEMP/tt-dl/$asset" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/tt-dl/$asset" -C "$RUNNER_TEMP/tt-dl"
           bin=$(find "$RUNNER_TEMP/tt-dl" -type f -name 'trusttunnel_endpoint' | head -n 1)
           cp "$bin" ./trusttunnel_endpoint
           chmod +x ./trusttunnel_endpoint
@@ -396,29 +404,40 @@ jobs:
           python ci/check-windows-boringssl.py .\target\${{ inputs.build_profile || 'release-perf' }}\honk-box.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Download prebuilt sing-box.exe and concord.exe
+      - name: Download pinned sing-box.exe and concord.exe
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $pins = @{}
+          Get-Content .github/ci/pins.env | Where-Object { $_ -match '^BENCH_\w+=' } | ForEach-Object {
+            $name, $value = $_ -split '=', 2
+            $pins[$name] = $value
+          }
+          function Assert-Sha256($path, $expected) {
+            $actual = (Get-FileHash -Algorithm SHA256 $path).Hash
+            if (-not $expected -or $actual -ne $expected) { throw "sha256 mismatch for ${path}: $actual" }
+          }
+
           $sbDir = Join-Path $env:RUNNER_TEMP "ref1nd-dl"
           New-Item -ItemType Directory -Force -Path $sbDir | Out-Null
-          $tag = $env:SING_BOX_TAG
+          $version = $pins.BENCH_SING_BOX_VERSION
+          $zip = Join-Path $sbDir "sing-box-$version-windows-amd64.zip"
+          gh release download "v$version" -R reF1nd/sing-box-releases -p (Split-Path $zip -Leaf) -D $sbDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          gh release download $tag -R reF1nd/sing-box-releases -p 'sing-box-*-windows-amd64.zip' -D $sbDir
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $zip = Get-ChildItem $sbDir -Filter 'sing-box-*-windows-amd64.zip' | Select-Object -First 1
-          Expand-Archive -Path $zip.FullName -DestinationPath $sbDir -Force
+          Assert-Sha256 $zip $pins.BENCH_SING_BOX_WINDOWS_SHA256
+          Expand-Archive -Path $zip -DestinationPath $sbDir -Force
           $exe = Get-ChildItem $sbDir -Recurse -Filter 'sing-box.exe' | Select-Object -First 1
           echo "SING_BOX_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
           $ccDir = Join-Path $env:RUNNER_TEMP "concord-dl"
           New-Item -ItemType Directory -Force -Path $ccDir | Out-Null
-          gh release download -R concord-net/concord -p 'concord-*-x86_64-pc-windows-msvc.exe' -D $ccDir
+          gh release download $pins.BENCH_CONCORD_TAG -R concord-net/concord -p $pins.BENCH_CONCORD_WINDOWS -D $ccDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $src = Get-ChildItem $ccDir -Filter 'concord-*-x86_64-pc-windows-msvc.exe' | Select-Object -First 1
+          $src = Join-Path $ccDir $pins.BENCH_CONCORD_WINDOWS
+          Assert-Sha256 $src $pins.BENCH_CONCORD_WINDOWS_SHA256
           $bin = Join-Path $ccDir "concord.exe"
-          Copy-Item $src.FullName $bin -Force
+          Copy-Item $src $bin -Force
           echo "CONCORD_EXE=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Run Windows real TUN (--tun) E2E & Compare (honk vs sing-box Go stack)
