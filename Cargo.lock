@@ -2662,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "honk-proto-wireguard"
-version = "1.0.20220627"
+version = "0.0.20250522"
 dependencies = [
  "anyhow",
  "async-trait",
