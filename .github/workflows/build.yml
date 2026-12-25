@@ -14,7 +14,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  LINUX_FEATURES: ebpf,native_api,clash_api,rprx,jemalloc,server
+  LINUX_FEATURES: ebpf,native_api,clash_api,rprx,jemalloc,server,tailscale
 
 jobs:
   build-ebpf:
