@@ -665,6 +665,88 @@ def verify_direct_stays_off_tun(honk_exe: Path, tmpdir: Path, target: str = "1.1
             wait_for_adapter_gone(adapter, timeout_s=15.0)
 
 
+def start_dns_backend(name: str, answer: str) -> tuple[int, socket.socket]:
+    """UDP DNS server that knows one A record and fails every other name."""
+    labels = b"".join(bytes([len(label)]) + label.encode() for label in name.split(".")) + b"\0"
+    record = b"\xc0\x0c\0\1\0\1\0\0\0\1\0\4" + socket.inet_aton(answer)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("127.0.0.1", 0))
+
+    def serve() -> None:
+        while True:
+            try:
+                query, peer = sock.recvfrom(4096)
+            except ConnectionResetError:
+                continue
+            except OSError:
+                return
+            end = query.index(b"\0", 12) + 5
+            asked, kind = query[12 : end - 4], query[end - 4 : end - 2]
+            known = asked.lower() == labels
+            answers = [record] if known and kind == b"\0\1" else []
+            header = struct.pack("!BB4H", 0x81, 0x80 if known else 0x82, 1, len(answers), 0, 0)
+            sock.sendto(query[:2] + header + query[12:end] + b"".join(answers), peer)
+
+    threading.Thread(target=serve, daemon=True).start()
+    return sock.getsockname()[1], sock
+
+
+def verify_system_dns_is_hijacked(honk_exe: Path, tmpdir: Path) -> None:
+    """Look a name up with the Windows resolver; only honk's own DNS server knows it.
+
+    Other names fail there and only a test range is routed, so the runner keeps its network.
+    """
+    adapter, name, sentinel = "honk-dns", "sentinel.honk-e2e.example", "198.51.100.42"
+    dns_port, dns_sock = start_dns_backend(name, sentinel)
+    cfg = {
+        "dns": {
+            "servers": [
+                {"tag": "mock", "type": "udp", "server": "127.0.0.1", "server_port": dns_port}
+            ],
+            "final": "mock",
+        },
+        "inbounds": [
+            {
+                "type": "tun",
+                "tag": "tun-in",
+                "interface_name": adapter,
+                "address": ["198.18.10.1/30"],
+                "auto_route": True,
+                "route_address": ["198.51.100.0/24"],
+            }
+        ],
+        "outbounds": [{"type": "direct", "tag": "direct"}],
+        "route": {"rules": [{"port": 53, "action": "hijack-dns"}], "final": "direct"},
+    }
+    cfg_path = tmpdir / "dns.json"
+    log_path = tmpdir / "dns.log"
+    cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    with contextlib.closing(dns_sock), open(log_path, "wb") as log_file:
+        proc = subprocess.Popen(
+            [str(honk_exe), "--config", str(cfg_path)], stdout=log_file, stderr=subprocess.STDOUT
+        )
+        try:
+            wait_for_adapter(adapter)
+            deadline = time.monotonic() + 15.0
+            while True:
+                try:
+                    found = socket.gethostbyname(name)
+                except OSError as err:
+                    found = str(err)
+                if found == sentinel:
+                    break
+                if time.monotonic() >= deadline:
+                    log_file.flush()
+                    print(log_path.read_text(encoding="utf-8", errors="replace")[-8000:], file=sys.stderr)
+                    raise RuntimeError(f"system DNS did not go through honk: {name} gave {found}")
+                time.sleep(1.0)
+            print(f"[PASS] System DNS went through honk: {name} is {found}")
+        finally:
+            proc.kill()
+            proc.wait(timeout=10)
+            wait_for_adapter_gone(adapter, timeout_s=15.0)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Windows real TUN (--tun) E2E smoke & benchmark")
     parser.add_argument("honk_exe", help="Path to honk-box.exe binary")
@@ -768,6 +850,14 @@ def main() -> int:
                 write_summary(rows)
                 return 1
             rows.append(("Direct traffic under auto_route", "PASS", "TCP and UDP replies arrived"))
+            try:
+                verify_system_dns_is_hijacked(honk_exe, tmpdir)
+            except Exception as exc:
+                print(f"[FAIL] {exc}", file=sys.stderr)
+                rows.append(("System DNS through hijack-dns", "FAIL", str(exc)))
+                write_summary(rows)
+                return 1
+            rows.append(("System DNS through hijack-dns", "PASS", "the mock server's answer arrived"))
 
         bench_md = render_bench_markdown(bench_results, cpu) if bench_results else ""
         if args.md_out and bench_md:
