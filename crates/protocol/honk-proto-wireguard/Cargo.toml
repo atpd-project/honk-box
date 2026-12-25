@@ -8,7 +8,7 @@ authors.workspace = true
 
 [package.metadata.upstream]
 spec = "WireGuard"
-repo = "WireGuard/wireguard-linux-compat"
+repo = "WireGuard/wireguard-linux"
 version = "v1.0.20220627"
 checked = "2026-12-25"
 
