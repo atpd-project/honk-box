@@ -126,7 +126,10 @@ pub(super) fn encode(config: &DnsConfig) -> Result<Vec<u8>, PolicyError> {
     for upstream in &upstreams {
         writer.string(&exact(&upstream.name, "upstream name")?)?;
         writer.byte(protocol(upstream.protocol));
-        if matches!(upstream.protocol, DnsProtocol::Hosts | DnsProtocol::Rcode) {
+        if matches!(
+            upstream.protocol,
+            DnsProtocol::Hosts | DnsProtocol::Rcode | DnsProtocol::Group
+        ) {
             writer.string(&upstream.address)?;
             continue;
         }
