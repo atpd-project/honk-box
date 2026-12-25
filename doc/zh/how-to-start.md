@@ -216,7 +216,7 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 
 readelf -S crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
   | grep -q '\.BTF'
-cargo build --release -p honk-box --features core,ebpf,native_api,clash_api,rprx,jemalloc,server
+cargo build --release -p honk-box --features core,ebpf,native_api,clash_api,rprx,jemalloc,server,tailscale
 sudo install -m 0755 target/release/honk-box /usr/local/bin/honk-box
 ```
 
