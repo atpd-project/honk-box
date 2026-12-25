@@ -705,6 +705,7 @@ async fn handle_http(
     let mut parts = req_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_target = parts.next().unwrap_or("");
+    let version = parts.next().unwrap_or("HTTP/1.1");
 
     let auth_user = if !users.is_empty() {
         let mut matched = None;
@@ -756,9 +757,12 @@ async fn handle_http(
     let stripped = raw_target
         .strip_prefix("http://")
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "expected http:// URI"))?;
-    let (authority, _) = stripped.split_once('/').unwrap_or((stripped, ""));
+    let (authority, path) = stripped.split_at(stripped.find(['/', '?']).unwrap_or(stripped.len()));
     let target = parse_authority(authority, 80)?;
-    let sanitized = sanitize_plain_http_proxy_request(&buf, header_end);
+    // An origin server expects the path alone, not the absolute form a proxy receives.
+    let slash = if path.starts_with('/') { "" } else { "/" };
+    let req_line = format!("{method} {slash}{path} {version}");
+    let sanitized = sanitize_plain_http_proxy_request(&buf, header_end, &req_line, authority);
     let replies: [&[u8]; 3] = [&[], &[], &sanitized];
     let upstream = open_upstream(&*router, &meta, &target, &mut stream, replies).await?;
     relay_bidirectional(stream, upstream, name).await;
@@ -766,17 +770,21 @@ async fn handle_http(
 }
 
 /// Strip proxy credentials and hop-by-hop connection headers before forwarding
-/// a plain HTTP proxy request upstream, and force `Connection: close` so
-/// subsequent unauthenticated requests cannot reuse the upstream socket.
-fn sanitize_plain_http_proxy_request(buf: &[u8], header_end: usize) -> Vec<u8> {
+/// a plain HTTP proxy request upstream, name the host if the client did not, and
+/// force `Connection: close` so subsequent unauthenticated requests cannot reuse
+/// the upstream socket.
+fn sanitize_plain_http_proxy_request(
+    buf: &[u8],
+    header_end: usize,
+    req_line: &str,
+    authority: &str,
+) -> Vec<u8> {
     let head = std::str::from_utf8(&buf[..header_end.saturating_sub(4)]).unwrap_or("");
     let mut out = Vec::with_capacity(buf.len() + 24);
-    let mut lines = head.split("\r\n");
-    if let Some(req_line) = lines.next() {
-        out.extend_from_slice(req_line.as_bytes());
-        out.extend_from_slice(b"\r\n");
-    }
-    for line in lines {
+    out.extend_from_slice(req_line.as_bytes());
+    out.extend_from_slice(b"\r\n");
+    let mut has_host = false;
+    for line in head.split("\r\n").skip(1) {
         if let Some((k, _)) = line.split_once(':') {
             let name = k.trim();
             if name.eq_ignore_ascii_case("proxy-authorization")
@@ -785,9 +793,13 @@ fn sanitize_plain_http_proxy_request(buf: &[u8], header_end: usize) -> Vec<u8> {
             {
                 continue;
             }
+            has_host |= name.eq_ignore_ascii_case("host");
         }
         out.extend_from_slice(line.as_bytes());
         out.extend_from_slice(b"\r\n");
+    }
+    if !has_host {
+        out.extend_from_slice(format!("Host: {authority}\r\n").as_bytes());
     }
     out.extend_from_slice(b"Connection: close\r\n\r\n");
     out.extend_from_slice(&buf[header_end..]);
@@ -988,8 +1000,83 @@ mod tests {
             !lower.contains("keep-alive"),
             "Connection: keep-alive must be replaced: {forwarded}"
         );
+        assert!(forwarded.starts_with("POST /submit HTTP/1.1\r\nHost: example.com\r\n"));
         assert!(forwarded.contains("X-Custom: kept\r\n"));
         assert!(forwarded.ends_with("Connection: close\r\n\r\nbody"));
+    }
+
+    #[tokio::test]
+    async fn plain_http_requests_reach_the_origin_in_origin_form() {
+        struct Dialer;
+
+        #[async_trait]
+        impl InboundRouter for Dialer {
+            async fn open_tcp(
+                &self,
+                _meta: &InboundMeta,
+                target: &TargetAddr,
+            ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+                let TargetAddr::Ip(addr) = target else {
+                    panic!("unexpected target {target:?}");
+                };
+                Ok(Box::new(TcpStream::connect(addr).await?))
+            }
+
+            async fn open_udp(
+                &self,
+                _meta: &InboundMeta,
+                _target: &TargetAddr,
+            ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
+                Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
+            }
+        }
+
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = origin.local_addr().unwrap();
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let token = base64::engine::general_purpose::STANDARD.encode(b"alice:pw1");
+        let users = [("alice".to_owned(), "pw1".to_owned())];
+        for (path, headers, expected) in [
+            ("/ok", format!("Host: {host}\r\n"), "/ok"),
+            ("/ok?a=1", String::new(), "/ok?a=1"),
+            ("", String::new(), "/"),
+            ("?a=/b", String::new(), "/?a=/b"),
+        ] {
+            let mut client = TcpStream::connect(proxy.local_addr().unwrap())
+                .await
+                .unwrap();
+            let request = format!(
+                "GET http://{host}{path} HTTP/1.1\r\n{headers}\
+                 Proxy-Authorization: Basic {token}\r\n\
+                 Proxy-Connection: keep-alive\r\n\r\n"
+            );
+            client.write_all(request.as_bytes()).await.unwrap();
+            client.shutdown().await.unwrap();
+            let (inbound, peer) = proxy.accept().await.unwrap();
+            let serve = handle_conn(
+                inbound,
+                peer,
+                "mixed",
+                &users,
+                Arc::new(Dialer),
+                ProtocolMode::Mixed,
+                true,
+            );
+            let answer = async {
+                let (mut stream, _) = origin.accept().await.unwrap();
+                let mut received = Vec::new();
+                stream.read_to_end(&mut received).await.unwrap();
+                String::from_utf8(received).unwrap()
+            };
+            let both = async { tokio::join!(serve, answer) };
+            let (_, received) = tokio::time::timeout(Duration::from_secs(10), both)
+                .await
+                .expect("the request did not reach the origin");
+            assert_eq!(
+                received,
+                format!("GET {expected} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+            );
+        }
     }
 
     #[test]
