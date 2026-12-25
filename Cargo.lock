@@ -2184,7 +2184,6 @@ dependencies = [
  "http",
  "libc",
  "md-5",
- "nix 0.32.0",
  "parking_lot 0.13.0",
  "quinn",
  "rand 0.10.4",

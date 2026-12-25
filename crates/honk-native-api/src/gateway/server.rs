@@ -103,7 +103,7 @@ fn process_cpu_time() -> Option<Duration> {
 pub(super) fn cpu_percent(previous: (Instant, Duration), now: (Instant, Duration)) -> Option<f64> {
     let wall = now.0.checked_duration_since(previous.0)?;
     let cpu = now.1.checked_sub(previous.1)?;
-    (!wall.is_zero()).then(|| cpu.as_secs_f64() / wall.as_secs_f64() * 100.0)
+    (!wall.is_zero()).then_some(cpu.as_secs_f64() / wall.as_secs_f64() * 100.0)
 }
 
 struct NativeConsumer(Arc<ConnectionTracker>);
