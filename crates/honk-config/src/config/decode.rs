@@ -204,6 +204,7 @@ pub(super) fn setting_from_decode_path(
                         "cache",
                         "download_detour",
                         "http_client",
+                        "path",
                         "initial_path",
                         "override_dialer",
                         "last_updated",

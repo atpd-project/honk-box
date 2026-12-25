@@ -540,6 +540,27 @@ impl Config {
                     "subscription name must not be empty",
                 ));
             }
+            let provider = |field| SettingPath::new("providers").index(index + 1).field(field);
+            if !subscription.is_local() && subscription.kind != "remote" {
+                return Err(config_validation_error(
+                    source,
+                    provider("type"),
+                    "invalid-config-value",
+                    "provider type must be remote or local",
+                ));
+            }
+            if subscription.is_local()
+                && (subscription.url.trim().is_empty()
+                    || subscription.url.contains("://")
+                    || !subscription.path.is_empty())
+            {
+                return Err(config_validation_error(
+                    source,
+                    provider("path"),
+                    "invalid-config-value",
+                    "a local provider needs path and takes no url",
+                ));
+            }
             if subscription.url.is_empty() {
                 return Err(config_validation_error(
                     source,
@@ -550,7 +571,9 @@ impl Config {
                     "subscription URL must not be empty",
                 ));
             }
-            if !subscription.url.starts_with("http://") && !subscription.url.starts_with("https://")
+            if !subscription.is_local()
+                && !subscription.url.starts_with("http://")
+                && !subscription.url.starts_with("https://")
             {
                 return Err(config_validation_error(
                     source,
@@ -571,7 +594,6 @@ impl Config {
                     "subscription download detour must be direct, routing or a group",
                 ));
             }
-            let provider = |field| SettingPath::new("providers").index(index + 1).field(field);
             if subscription.http_client.is_some() {
                 return Err(config_validation_error(
                     source,

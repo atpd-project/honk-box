@@ -147,6 +147,7 @@ const PROVIDER: &[&str] = &[
     "update_interval",
     "download_detour",
     "http_client",
+    "path",
     "initial_path",
     "override_dialer",
     // honk extensions (persisted subscription state)

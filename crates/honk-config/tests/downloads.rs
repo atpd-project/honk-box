@@ -116,3 +116,28 @@ fn override_dialer_is_validated() {
         assert!(error.contains(reason), "{error}");
     }
 }
+
+#[test]
+fn a_provider_path_is_a_local_source_or_the_first_nodes_of_a_remote_one() {
+    let config = parse(serde_json::json!({"providers": [
+        {"type": "local", "tag": "a", "path": "nodes.json"},
+        {"type": "remote", "tag": "b", "url": "https://192.0.2.1/sub", "path": "cache.json"}
+    ]}));
+    config.validate().unwrap();
+    assert_eq!(config.subscriptions[0].url, "nodes.json");
+    assert!(!config.subscriptions[0].cache);
+    assert_eq!(config.subscriptions[1].initial_path, "cache.json");
+    let again = Config::from_json_str(&serde_json::to_string(&config).unwrap()).unwrap();
+    assert_eq!(again.subscriptions, config.subscriptions);
+
+    for broken in [
+        serde_json::json!({"type": "local", "tag": "a"}),
+        serde_json::json!({"type": "local", "tag": "a", "url": "https://192.0.2.1/"}),
+        serde_json::json!({"type": "local", "tag": "a", "path": "a.json", "url": "https://192.0.2.1/"}),
+        serde_json::json!({"type": "inline", "tag": "a", "url": "https://192.0.2.1/"}),
+        serde_json::json!({"type": "remote", "tag": "a", "path": "a.json"}),
+    ] {
+        let config = parse(serde_json::json!({"providers": [broken.clone()]}));
+        assert!(config.validate().is_err(), "{broken}");
+    }
+}

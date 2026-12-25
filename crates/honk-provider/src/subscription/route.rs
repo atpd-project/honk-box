@@ -11,9 +11,10 @@ use crate::marked_http::{self, Reply};
 
 pub type Routing = crate::download_route::SharedOutbounds;
 
-/// The subscription is fetched straight from its host, outside routing.
+/// The subscription is read from its file or fetched straight from its host, outside routing.
 pub fn direct(subscription: &Subscription) -> bool {
-    matches!(Detour::parse(&subscription.download_detour), Detour::Direct)
+    subscription.is_local()
+        || matches!(Detour::parse(&subscription.download_detour), Detour::Direct)
 }
 
 /// The route chosen for a subscription has no node that can carry it, as when

@@ -15,7 +15,12 @@ pub struct Subscription {
     pub kind: String,
     #[serde(rename = "tag", alias = "name")]
     pub name: String,
+    /// Where the body is: an HTTP(S) URL, or the file of a `local` provider.
+    #[serde(default)]
     pub url: String,
+    /// sing-box's `path`; [`Subscription::normalize`] moves it to the field honk reads.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
     #[serde(default)]
     pub sub_type: SubscriptionType,
     /// Update interval in seconds (0 = manual)
@@ -231,6 +236,31 @@ fn parse_duration_secs(raw: &str) -> Result<u64, String> {
     Ok(total)
 }
 
+impl Subscription {
+    /// The body is a local file, not a download.
+    pub fn is_local(&self) -> bool {
+        self.kind == "local"
+    }
+
+    /// Moves `path` to `url` for a local provider and to `initial_path` for a remote one. A
+    /// value already there is kept, and `path` of a local provider then fails validation.
+    ///
+    /// The store keeps no copy of a local file.
+    pub fn normalize(&mut self) {
+        self.cache &= !self.is_local();
+        let target = if self.is_local() {
+            &mut self.url
+        } else {
+            &mut self.initial_path
+        };
+        if target.trim().is_empty() {
+            *target = std::mem::take(&mut self.path);
+        } else if !self.is_local() {
+            self.path.clear();
+        }
+    }
+}
+
 impl Default for Subscription {
     fn default() -> Self {
         Self {
@@ -238,6 +268,7 @@ impl Default for Subscription {
             kind: default_provider_type(),
             name: String::new(),
             url: String::new(),
+            path: String::new(),
             sub_type: SubscriptionType::default(),
             update_interval: default_update_interval(),
             user_agent: None,
