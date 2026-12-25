@@ -1,6 +1,5 @@
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::route::RuleRange;
@@ -167,8 +166,6 @@ pub struct TunOptions {
     pub iproute2_table_index: u32,
     pub iproute2_rule_index: u32,
     pub max_tcp_flows: usize,
-    /// Absolute path of `wintun.dll`; the default is the copy compiled into the core.
-    pub wintun_path: Option<PathBuf>,
 }
 
 pub(crate) const UDP_TIMEOUT: Duration = Duration::from_secs(300);
@@ -198,7 +195,6 @@ impl Default for TunOptions {
             iproute2_table_index: 2022,
             iproute2_rule_index: 9000,
             max_tcp_flows: honk_netstack::StackConfig::default().max_connections,
-            wintun_path: None,
         }
     }
 }

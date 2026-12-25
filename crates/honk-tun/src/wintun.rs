@@ -1,13 +1,28 @@
-//! Runtime `wintun.dll` path resolution on Windows.
+//! Where Windows TUN devices load `wintun.dll` from.
 //!
-//! Callers with an embedded `wintun.dll` (such as `honk-wintun`) pass the extracted
-//! path via `TunOptions::wintun_path`; otherwise we look for `wintun.dll` beside
-//! the running executable.
+//! A host that embeds the DLL extracts it and names it once with [`set_path`], for every
+//! device; otherwise it is looked for beside the running executable.
 
 use std::io;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
-pub(crate) fn install() -> io::Result<PathBuf> {
+static PATH: OnceLock<PathBuf> = OnceLock::new();
+
+/// Names the `wintun.dll` every later device loads. The first call wins.
+pub fn set_path(path: PathBuf) {
+    let _ = PATH.set(path);
+}
+
+pub(crate) fn path() -> io::Result<String> {
+    let path = match PATH.get() {
+        Some(path) => path.clone(),
+        None => beside_executable()?,
+    };
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn beside_executable() -> io::Result<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
@@ -18,6 +33,6 @@ pub(crate) fn install() -> io::Result<PathBuf> {
     }
     Err(io::Error::new(
         io::ErrorKind::NotFound,
-        "wintun.dll not found beside executable; set TunOptions::wintun_path or place signed wintun.dll next to the binary",
+        "wintun.dll not found beside executable; place signed wintun.dll next to the binary",
     ))
 }

@@ -25,7 +25,7 @@ use self::queued::queued_device;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-use self::windows::{set_windows_dns, wintun_path};
+use self::windows::set_windows_dns;
 
 pub const MAX_BATCH: usize = 64;
 
@@ -349,7 +349,7 @@ impl TunDevice {
         #[cfg(windows)]
         {
             builder = builder
-                .wintun_file(wintun_path(options)?)
+                .wintun_file(crate::wintun::path()?)
                 // 8 MiB ring matches sing-tun (`tun_windows.go:71`).
                 .ring_capacity(0x80_0000);
             if options.auto_route {

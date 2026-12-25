@@ -16,7 +16,7 @@ mod stack;
 #[cfg(target_os = "linux")]
 mod vnet;
 #[cfg(windows)]
-mod wintun;
+pub mod wintun;
 
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
