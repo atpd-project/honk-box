@@ -12,6 +12,15 @@ pub struct DefaultInterface {
     pub index: u32,
 }
 
+#[cfg(unix)]
+impl DefaultInterface {
+    /// The interface of that name, if it exists.
+    pub fn named(name: String) -> Option<Self> {
+        let index = nix::net::if_::if_nametoindex(name.as_str()).ok()?;
+        Some(Self { name, index })
+    }
+}
+
 /// Parse Linux `/proc/net/route` content and pick the lowest-metric `RTF_UP | RTF_GATEWAY`
 /// default route (`Destination == 00000000` and `Mask == 00000000`), skipping excluded names.
 /// Falls back to the lowest-metric `RTF_UP` on-link default route (e.g. `default dev wg0`)
@@ -146,38 +155,154 @@ pub fn detect_default_interface(excluded: &[String]) -> Option<DefaultInterface>
     Some(DefaultInterface { name, index })
 }
 
-/// Detect the host's current default egress interface on Windows via `GetBestInterface`.
+/// Detect the interface of the best default route on Windows, skipping any names in `excluded`.
+/// `GetBestInterface` has no exclusion: with honk's TUN up, it only ever finds the TUN.
 #[cfg(windows)]
 pub fn detect_default_interface(excluded: &[String]) -> Option<DefaultInterface> {
     use windows_sys::Win32::Foundation::NO_ERROR;
     use windows_sys::Win32::NetworkManagement::IpHelper::{
-        ConvertInterfaceIndexToLuid, ConvertInterfaceLuidToAlias, GetBestInterface,
+        FreeMibTable, GetIpForwardTable2, MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2,
     };
-    use windows_sys::Win32::NetworkManagement::Ndis::{IF_MAX_STRING_SIZE, NET_LUID_LH};
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_UNSPEC};
 
-    let mut index: u32 = 0;
-    let dest = u32::from_ne_bytes([1, 1, 1, 1]);
-    // SAFETY: `index` is a valid out pointer.
-    if unsafe { GetBestInterface(dest, &mut index) } != NO_ERROR || index == 0 {
+    let mut table: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
+    // SAFETY: `table` receives a table the call allocates.
+    if unsafe { GetIpForwardTable2(AF_UNSPEC, &mut table) } != NO_ERROR {
         return None;
     }
-    let mut name = format!("if{index}");
-    let mut luid = NET_LUID_LH { Value: 0 };
-    // SAFETY: `luid` is a valid out pointer.
-    if unsafe { ConvertInterfaceIndexToLuid(index, &mut luid) } == NO_ERROR {
-        let mut alias = [0u16; IF_MAX_STRING_SIZE as usize + 1];
-        // SAFETY: `alias` is a valid writable buffer with exact length.
-        if unsafe { ConvertInterfaceLuidToAlias(&luid, alias.as_mut_ptr(), alias.len()) }
-            == NO_ERROR
-        {
-            name =
-                String::from_utf16_lossy(alias.split(|&unit| unit == 0).next().unwrap_or_default());
-        }
+    // SAFETY: a successful call leaves `NumEntries` rows from `Table` on, readable until
+    // `FreeMibTable`.
+    let routes = unsafe {
+        std::slice::from_raw_parts(
+            (&raw const (*table).Table).cast::<MIB_IPFORWARD_ROW2>(),
+            (*table).NumEntries as usize,
+        )
+    };
+    let best = routes
+        .iter()
+        .filter(|route| route.DestinationPrefix.PrefixLength == 0)
+        .filter_map(|route| {
+            // SAFETY: every variant of the union starts with the address family.
+            let family = unsafe { route.DestinationPrefix.Prefix.si_family };
+            let name = interface_alias(&route.InterfaceLuid, route.InterfaceIndex);
+            let usable = !excluded.iter().any(|ex| ex.eq_ignore_ascii_case(&name));
+            let metric = interface_metric(family, route.InterfaceLuid).filter(|_| usable)?;
+            let rank = (family != AF_INET, metric.saturating_add(route.Metric));
+            Some((rank, route.InterfaceIndex, name))
+        })
+        .min();
+    // SAFETY: the table came from `GetIpForwardTable2` and `routes` is not read again.
+    unsafe { FreeMibTable(table.cast()) };
+    best.map(|(_, index, name)| DefaultInterface { name, index })
+}
+
+#[cfg(windows)]
+fn interface_alias(
+    luid: &windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH,
+    index: u32,
+) -> String {
+    use windows_sys::Win32::Foundation::NO_ERROR;
+    use windows_sys::Win32::NetworkManagement::IpHelper::ConvertInterfaceLuidToAlias;
+    use windows_sys::Win32::NetworkManagement::Ndis::IF_MAX_STRING_SIZE;
+
+    let mut alias = [0u16; IF_MAX_STRING_SIZE as usize + 1];
+    // SAFETY: `alias` is a valid writable buffer with exact length.
+    if unsafe { ConvertInterfaceLuidToAlias(luid, alias.as_mut_ptr(), alias.len()) } != NO_ERROR {
+        return format!("if{index}");
     }
-    if excluded.iter().any(|ex| ex.eq_ignore_ascii_case(&name)) {
-        return None;
+    String::from_utf16_lossy(alias.split(|&unit| unit == 0).next().unwrap_or_default())
+}
+
+/// `None` for an interface that is not connected, whose routes carry nothing.
+#[cfg(windows)]
+fn interface_metric(
+    family: windows_sys::Win32::Networking::WinSock::ADDRESS_FAMILY,
+    luid: windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH,
+) -> Option<u32> {
+    use windows_sys::Win32::Foundation::NO_ERROR;
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetIpInterfaceEntry, MIB_IPINTERFACE_ROW,
+    };
+
+    let mut row = MIB_IPINTERFACE_ROW {
+        Family: family,
+        InterfaceLuid: luid,
+        ..Default::default()
+    };
+    // SAFETY: the key fields the call reads are filled in.
+    let code = unsafe { GetIpInterfaceEntry(&mut row) };
+    (code == NO_ERROR && row.Connected).then_some(row.Metric)
+}
+
+/// The addresses of `interface` with their prefix lengths.
+#[cfg(windows)]
+pub(crate) fn addresses(interface: &DefaultInterface) -> Vec<ipnet::IpNet> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use windows_sys::Win32::Foundation::NO_ERROR;
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetUnicastIpAddressTable, MIB_UNICASTIPADDRESS_ROW,
+        MIB_UNICASTIPADDRESS_TABLE,
+    };
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC};
+
+    let mut table: *mut MIB_UNICASTIPADDRESS_TABLE = std::ptr::null_mut();
+    // SAFETY: `table` receives a table the call allocates.
+    if unsafe { GetUnicastIpAddressTable(AF_UNSPEC, &mut table) } != NO_ERROR {
+        return Vec::new();
     }
-    Some(DefaultInterface { name, index })
+    // SAFETY: a successful call leaves `NumEntries` rows from `Table` on, readable until
+    // `FreeMibTable`.
+    let rows = unsafe {
+        std::slice::from_raw_parts(
+            (&raw const (*table).Table).cast::<MIB_UNICASTIPADDRESS_ROW>(),
+            (*table).NumEntries as usize,
+        )
+    };
+    let addresses = rows
+        .iter()
+        .filter(|row| row.InterfaceIndex == interface.index)
+        .filter_map(|row| {
+            // SAFETY: every variant of the union starts with the address family, which names the
+            // variant that is filled in.
+            let ip: IpAddr = unsafe {
+                match row.Address.si_family {
+                    AF_INET => {
+                        Ipv4Addr::from(row.Address.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes()).into()
+                    }
+                    AF_INET6 => Ipv6Addr::from(row.Address.Ipv6.sin6_addr.u.Byte).into(),
+                    _ => return None,
+                }
+            };
+            ipnet::IpNet::new(ip, row.OnLinkPrefixLength).ok()
+        })
+        .collect();
+    // SAFETY: the table came from `GetUnicastIpAddressTable` and `rows` is not read again.
+    unsafe { FreeMibTable(table.cast()) };
+    addresses
+}
+
+/// The addresses of `interface` with their prefix lengths.
+#[cfg(unix)]
+pub(crate) fn addresses(interface: &DefaultInterface) -> Vec<ipnet::IpNet> {
+    use nix::sys::socket::SockaddrStorage;
+    use std::net::IpAddr;
+
+    fn ip(address: &SockaddrStorage) -> Option<IpAddr> {
+        address
+            .as_sockaddr_in()
+            .map(|v4| v4.ip().into())
+            .or_else(|| address.as_sockaddr_in6().map(|v6| v6.ip().into()))
+    }
+
+    let Ok(all) = nix::ifaddrs::getifaddrs() else {
+        return Vec::new();
+    };
+    all.filter(|entry| entry.interface_name == interface.name)
+        .filter_map(|entry| {
+            let (address, mask) = (ip(&entry.address?)?, ip(&entry.netmask?)?);
+            ipnet::IpNet::with_netmask(address, mask).ok()
+        })
+        .collect()
 }
 
 /// Fallback default egress interface probe for BSD/macOS targets.

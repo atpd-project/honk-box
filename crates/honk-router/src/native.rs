@@ -134,11 +134,11 @@ pub(super) fn condition_display(
 ) -> String {
     {
         macro_rules! field {
-            ($name:ident) => {
+            ($name:ident $(. $field:ident)?) => {
                 if compiled.not {
-                    configured.not.$name.as_slice()
+                    configured.not.$name$(.$field)?.as_slice()
                 } else {
-                    configured.$name.as_slice()
+                    configured.$name$(.$field)?.as_slice()
                 }
             };
         }
@@ -188,6 +188,13 @@ pub(super) fn condition_display(
             }
             CompiledPredicate::User(_) => ("user", &[("", field!(user))]),
             CompiledPredicate::Client(_) => ("client", &[("", field!(client))]),
+            CompiledPredicate::WifiSsid(_) => {
+                ("wifi_ssid", &[("", field!(network_state.wifi_ssid))])
+            }
+            CompiledPredicate::DefaultInterfaceAddress(_) => (
+                "default_interface_address",
+                &[("", field!(network_state.default_interface_address))],
+            ),
             CompiledPredicate::RuleSet { .. } => ("rule_set", &[("", field!(rule_set))]),
             CompiledPredicate::Logical { mode, .. } => {
                 let mut display = String::new();
@@ -357,6 +364,8 @@ pub fn missing_input(predicate: &CompiledPredicate) -> &'static str {
         CompiledPredicate::InterfaceName(_) => "interface_name",
         CompiledPredicate::User(_) => "user",
         CompiledPredicate::Client(_) => "client",
+        CompiledPredicate::WifiSsid(_) => "wifi_ssid",
+        CompiledPredicate::DefaultInterfaceAddress(_) => "default_interface_address",
         CompiledPredicate::RuleSet { .. } => "rule_set",
         CompiledPredicate::Logical { .. } => "logical",
     }

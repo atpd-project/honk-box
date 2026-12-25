@@ -724,6 +724,13 @@ pub async fn run_with_apis(
 
     honk_transport::util::init_bypass_mark(config.ebpf_inbound().effective_so_mark())?;
     honk_transport::util::init_bypass_marks(bypass_mark_table)?;
+    #[cfg(feature = "ebpf")]
+    platform::network::set_default_interface_probe(|| {
+        honk_ebpf_runtime::detect_default_interface()
+            .and_then(platform::DefaultInterface::named)
+            // The first lookup knows IPv4 routes only.
+            .or_else(|| platform::detect_default_interface(&[]))
+    });
     #[cfg(all(target_os = "android", feature = "ebpf"))]
     honk_transport::util::set_wan_device(detect_default_interface().as_deref());
 

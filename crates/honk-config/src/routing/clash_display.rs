@@ -46,6 +46,8 @@ pub(super) fn clash_api_rule_type(kind: &'static str) -> &'static str {
         "package_name_regex" => "package-name-regex",
         "interface_name" => "interface-name",
         "rule_set" => "rule-set",
+        "wifi_ssid" => "wifi-ssid",
+        "default_interface_address" => "default-interface-address",
         other => other,
     }
 }

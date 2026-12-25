@@ -63,6 +63,11 @@ pub enum CompiledPredicate {
     User(Vec<String>),
     /// Sniffed protocol client identifiers (`client`).
     Client(Vec<String>),
+    /// Names of the connected Wi-Fi network (`wifi_ssid`).
+    WifiSsid(Vec<String>),
+    /// Prefixes that must all overlap an address of the default interface
+    /// (`default_interface_address`).
+    DefaultInterfaceAddress(Vec<IpNet>),
     /// Native `sing-box` binary `.srs` rule-set matchers `(tag, compiled_srs)` plus
     /// `ip_cidr_match_source` modifier.
     RuleSet {

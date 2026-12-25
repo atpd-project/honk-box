@@ -591,7 +591,10 @@ impl RoutingPushPlan {
                         names_only: true,
                         ..
                     } => KernelPredicate::Domain(*id),
-                    CompiledPredicate::RuleSet { .. } | CompiledPredicate::Logical { .. } => {
+                    CompiledPredicate::RuleSet { .. }
+                    | CompiledPredicate::Logical { .. }
+                    | CompiledPredicate::WifiSsid(_)
+                    | CompiledPredicate::DefaultInterfaceAddress(_) => {
                         KernelPredicate::Undecided { l4: 0b11 }
                     }
                     CompiledPredicate::SniffedProtocol(mask) if dial_mode != DialMode::Ip => {
@@ -1087,6 +1090,9 @@ mod undecided_tests {
             (json!({ "rule_set": "mixed" }), 0b11),
             (json!({ "not": { "rule_set": "mixed" } }), 0b11),
             (logical, 0b11),
+            (json!({ "wifi_ssid": "home" }), 0b11),
+            (json!({ "not": { "wifi_ssid": "home" } }), 0b11),
+            (json!({ "default_interface_address": "192.0.2.0/24" }), 0b11),
             (json!({ "protocol": "quic" }), 0b10),
             (json!({ "protocol": ["tls", "ssh"] }), 0b01),
             (json!({ "protocol": ["tls", "quic"] }), 0b11),

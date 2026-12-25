@@ -160,6 +160,7 @@ mod tests {
             serde_json::json!({ "port": 53, "ip_cidr": "192.0.2.53/32" }),
             serde_json::json!({ "port": 53, "invert": true }),
             serde_json::json!({ "port": 53, "inbound": "three" }),
+            serde_json::json!({ "port": 53, "wifi_ssid": "Home" }),
             serde_json::json!({ "type": "logical", "mode": "and",
                 "rules": [{ "inbound": "one" }, { "inbound": "two" }] }),
         ] {

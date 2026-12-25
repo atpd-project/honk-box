@@ -219,6 +219,14 @@ fn encode_condition(encoder: &mut Encoder<'_>, condition: &CompiledCondition) {
             encoder.tag(25);
             encoder.list(clients, |encoder, client| encoder.string(client));
         }
+        CompiledPredicate::WifiSsid(names) => {
+            encoder.tag(27);
+            encoder.list(names, |encoder, name| encoder.string(name));
+        }
+        CompiledPredicate::DefaultInterfaceAddress(nets) => {
+            encoder.tag(28);
+            encode_ip_nets(encoder, nets);
+        }
         CompiledPredicate::RuleSet {
             sets,
             ip_cidr_match_source,

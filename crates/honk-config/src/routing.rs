@@ -1,6 +1,7 @@
 mod action_reasons;
 mod clash_display;
 mod hijack_dns;
+mod network;
 pub(crate) mod preferred_by;
 mod resolve;
 mod rule_set;
@@ -14,6 +15,8 @@ pub(crate) use action_reasons::{
 };
 pub use clash_display::ClashRuleDisplay;
 use clash_display::clash_api_rule_type;
+pub use network::NetworkCondition;
+use network::add_private_ranges;
 pub use resolve::ResolveOptions;
 pub use rule_set::RuleSetConfig;
 pub(crate) use rule_set::rule_set_reason;
@@ -243,6 +246,8 @@ struct WireCondition {
     ip_is_private: bool,
     #[serde(default, skip_serializing)]
     source_ip_is_private: bool,
+    #[serde(flatten)]
+    network_state: NetworkCondition,
     /// Keys no field above claims. Ignoring one would widen the rule.
     #[serde(flatten, skip_serializing)]
     unknown: BTreeMap<String, IgnoredAny>,
@@ -252,18 +257,6 @@ struct WireCondition {
 /// the command that prints them.
 pub(crate) const UNKNOWN_ROUTE_RULE_KEY: &str =
     "a route rule has an unsupported key; `honk-box check` names it";
-
-const PRIVATE_IP_CIDRS: &[&str] = &[
-    "10.0.0.0/8",
-    "100.64.0.0/10",
-    "127.0.0.0/8",
-    "169.254.0.0/16",
-    "172.16.0.0/12",
-    "192.168.0.0/16",
-    "::1/128",
-    "fc00::/7",
-    "fe80::/10",
-];
 
 fn normalize_port_range(raw: String) -> String {
     raw.trim().replace(':', "-")
@@ -351,6 +344,7 @@ impl WireCondition {
             rule_set_ip_cidr_match_source: c.rule_set_ip_cidr_match_source,
             ip_is_private: false,
             source_ip_is_private: false,
+            network_state: c.network_state.clone(),
             unknown: BTreeMap::new(),
         }
     }
@@ -393,6 +387,7 @@ impl WireCondition {
             rule_set_ip_cidr_match_source: c.rule_set_ip_cidr_match_source,
             ip_is_private: false,
             source_ip_is_private: false,
+            network_state: c.network_state.clone(),
             unknown: BTreeMap::new(),
         }
     }
@@ -433,6 +428,7 @@ impl WireCondition {
             && self.preferred_by.is_empty()
             && !self.ip_is_private
             && !self.source_ip_is_private
+            && self.network_state.is_empty()
     }
 
     fn normalize_sing_box_fields(&mut self) {
@@ -443,18 +439,10 @@ impl WireCondition {
             .extend(self.source_port_range.drain(..).map(normalize_port_range));
         self.mac.append(&mut self.source_mac_address);
         if self.ip_is_private {
-            for cidr in PRIVATE_IP_CIDRS {
-                if !self.ip_cidr.iter().any(|c| c == cidr) {
-                    self.ip_cidr.push((*cidr).to_owned());
-                }
-            }
+            add_private_ranges(&mut self.ip_cidr);
         }
         if self.source_ip_is_private {
-            for cidr in PRIVATE_IP_CIDRS {
-                if !self.source_ip_cidr.iter().any(|c| c == cidr) {
-                    self.source_ip_cidr.push((*cidr).to_owned());
-                }
-            }
+            add_private_ranges(&mut self.source_ip_cidr);
         }
     }
 
@@ -491,6 +479,7 @@ impl WireCondition {
             rule_set: self.rule_set,
             preferred_by: self.preferred_by,
             rule_set_ip_cidr_match_source: self.rule_set_ip_cidr_match_source,
+            network_state: self.network_state,
             invert: false,
             not: RoutingNotCondition::default(),
             logical_mode: None,
@@ -530,6 +519,7 @@ impl WireCondition {
             client: self.client,
             rule_set: self.rule_set,
             rule_set_ip_cidr_match_source: self.rule_set_ip_cidr_match_source,
+            network_state: self.network_state,
         }
     }
 }
@@ -1012,6 +1002,8 @@ pub struct RoutingCondition {
     /// Match `ip_cidr` inside referenced `rule_set`s against source IP instead of destination IP.
     #[serde(default, skip_serializing_if = "is_false")]
     pub rule_set_ip_cidr_match_source: bool,
+    #[serde(default, skip_serializing_if = "NetworkCondition::is_empty")]
+    pub network_state: NetworkCondition,
     /// Invert the full conjunction of this rule's matchers (`NOT(a AND b)`),
     /// matching sing-box rule-level `invert: true` semantics.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1091,6 +1083,8 @@ pub struct RoutingNotCondition {
     pub rule_set: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub rule_set_ip_cidr_match_source: bool,
+    #[serde(default, skip_serializing_if = "NetworkCondition::is_empty")]
+    pub network_state: NetworkCondition,
 }
 
 impl RoutingCondition {
@@ -1123,6 +1117,11 @@ impl RoutingCondition {
             ("user", self.user.as_slice()),
             ("client", self.client.as_slice()),
             ("rule_set", self.rule_set.as_slice()),
+            ("wifi_ssid", self.network_state.wifi_ssid.as_slice()),
+            (
+                "default_interface_address",
+                self.network_state.default_interface_address.as_slice(),
+            ),
         ]
         .into_iter()
         .filter(|(_, values)| !values.is_empty())
