@@ -4,9 +4,11 @@
 //! (accept loop, relay workers, and HTTP API handlers).
 
 use dashmap::DashMap;
+use futures::task::AtomicWaker;
 use honk_adapter::{PacketTransport, QuicSendToken, StreamClose, normalize_ip};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use std::net::{IpAddr, SocketAddr};
@@ -36,6 +38,47 @@ enum ClosePhase {
     Failed,
 }
 
+/// Passes a wake-up on to the task and remembers it.
+struct WakeFlag {
+    woken: AtomicBool,
+    task: AtomicWaker,
+}
+
+impl Wake for WakeFlag {
+    fn wake(self: Arc<Self>) {
+        self.woken.store(true, Ordering::Release);
+        self.task.wake();
+    }
+}
+
+/// [`watch::Receiver::changed`] for a wait that is polled along with a busy relay: tokio locks
+/// the channel's waiter list on every poll, this only after a wake-up from the channel.
+pub(crate) async fn changed<T>(
+    receiver: &mut watch::Receiver<T>,
+) -> Result<(), watch::error::RecvError> {
+    let mut changed = std::pin::pin!(receiver.changed());
+    let flag = Arc::new(WakeFlag {
+        woken: AtomicBool::new(true),
+        task: AtomicWaker::new(),
+    });
+    let waker = Waker::from(Arc::clone(&flag));
+    let mut registered: Option<Waker> = None;
+    std::future::poll_fn(|cx| {
+        let is_registered = registered
+            .as_ref()
+            .is_some_and(|task| task.will_wake(cx.waker()));
+        if is_registered && !flag.woken.load(Ordering::Acquire) {
+            return Poll::Pending;
+        }
+        // Cleared first: a wake-up from here on finds the flag clear and the task registered.
+        flag.woken.swap(false, Ordering::AcqRel);
+        flag.task.register(cx.waker());
+        registered = Some(cx.waker().clone());
+        changed.as_mut().poll(&mut Context::from_waker(&waker))
+    })
+    .await
+}
+
 pub(crate) struct CloseSignal(watch::Sender<ClosePhase>);
 
 impl CloseSignal {
@@ -55,9 +98,11 @@ impl CloseSignal {
 
     pub(crate) async fn cancelled(&self) {
         let mut receiver = self.0.subscribe();
-        let _ = receiver
-            .wait_for(|phase| *phase != ClosePhase::Active)
-            .await;
+        while *receiver.borrow_and_update() == ClosePhase::Active {
+            if changed(&mut receiver).await.is_err() {
+                return;
+            }
+        }
     }
 
     pub(crate) fn finish(&self, success: bool) {
@@ -1128,6 +1173,99 @@ mod tests {
         );
         drop(stream_b);
         assert!(tracker.snapshot().is_empty());
+    }
+
+    /// The first poll has no budget left, then the value changes while the task is idle.
+    #[tokio::test(start_paused = true)]
+    async fn a_change_wakes_a_waiter_first_polled_without_budget() {
+        let (sender, mut receiver) = tokio::sync::watch::channel(0);
+        let mut changed = std::pin::pin!(super::changed(&mut receiver));
+        std::future::poll_fn(|cx| {
+            while let std::task::Poll::Ready(budget) = tokio::task::coop::poll_proceed(cx) {
+                budget.made_progress();
+            }
+            assert!(changed.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+
+        let started = tokio::time::Instant::now();
+        let second = std::time::Duration::from_secs(1);
+        let (changed, ()) = tokio::join!(tokio::time::timeout(second * 60, changed), async {
+            tokio::time::sleep(second).await;
+            sender.send(1).unwrap();
+        });
+        changed.unwrap().unwrap();
+        assert_eq!(started.elapsed(), second);
+    }
+
+    /// tokio wakes a channel's waiters list by list, so one that starts to wait in between is
+    /// woken for a value it has seen. The list is picked at random, hence the rounds.
+    #[test]
+    fn a_waiter_woken_for_a_seen_value_still_notices_the_next() {
+        use futures::future::BoxFuture;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        use std::task::{Context, Wake, Waker};
+
+        #[derive(Default)]
+        struct Count(AtomicUsize);
+        impl Wake for Count {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        /// Starts the late waiter while the channel is still waking the others.
+        struct StartLate {
+            sender: tokio::sync::watch::Sender<u32>,
+            late: Mutex<Option<BoxFuture<'static, ()>>>,
+            wakes: Arc<Count>,
+        }
+        impl Wake for StartLate {
+            fn wake(self: Arc<Self>) {
+                let mut receiver = self.sender.subscribe();
+                let mut late: BoxFuture<'static, ()> = Box::pin(async move {
+                    super::changed(&mut receiver).await.unwrap();
+                });
+                let waker = Waker::from(Arc::clone(&self.wakes));
+                assert!(
+                    late.as_mut()
+                        .poll(&mut Context::from_waker(&waker))
+                        .is_pending()
+                );
+                *self.late.lock().unwrap() = Some(late);
+            }
+        }
+
+        let mut woken_for_seen_value = 0;
+        for _ in 0..200 {
+            let start = Arc::new(StartLate {
+                sender: tokio::sync::watch::channel(0).0,
+                late: Mutex::default(),
+                wakes: Arc::default(),
+            });
+            let mut receiver = start.sender.subscribe();
+            let mut early = std::pin::pin!(super::changed(&mut receiver));
+            let waker = Waker::from(Arc::clone(&start));
+            assert!(
+                early
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending()
+            );
+            start.sender.send_replace(1);
+
+            let mut late = start.late.lock().unwrap().take().expect("early was woken");
+            let waker = Waker::from(Arc::clone(&start.wakes));
+            let mut cx = Context::from_waker(&waker);
+            let before = start.wakes.0.load(Ordering::SeqCst);
+            woken_for_seen_value += before;
+            assert!(late.as_mut().poll(&mut cx).is_pending());
+            start.sender.send_replace(2);
+            assert!(start.wakes.0.load(Ordering::SeqCst) > before);
+            assert!(late.as_mut().poll(&mut cx).is_ready());
+        }
+        assert!(woken_for_seen_value > 0, "the race never happened");
     }
 
     /// Track `stream` as one connection of group `picked`.

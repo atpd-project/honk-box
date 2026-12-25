@@ -166,8 +166,8 @@ impl ControlPlaneHandle {
         #[cfg(feature = "native_api")]
         let mut terminal = None;
         let tracked = self.connection_tracker.is_enabled();
-        let mut close = Some(CloseCompletion(CloseSignal::new()));
-        let routing_epoch = self.tcp_flow_pins.relays.routing_epoch();
+        let mut close = tracked.then(|| CloseCompletion(CloseSignal::new()));
+        let mut reload = self.tcp_flow_pins.reloads.subscribe();
         let result = {
             let operation = async {
                 let tuples = build_tuples_key(
@@ -721,16 +721,8 @@ impl ControlPlaneHandle {
                 let conn_download = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
                 let (outbound_upload, outbound_download) =
                     self.stats.byte_counters(&outbound_name, outbound_kind);
-                let _live_relay = close.as_ref().map(|close| {
-                    self.tcp_flow_pins.relays.register(
-                        routing_epoch,
-                        target.key(),
-                        &runtime_generation,
-                        &self.runtime_registry,
-                        &close.0,
-                    )
-                });
-                if tracked && let Some(close) = &close {
+                let dial_key = target.key();
+                if let Some(close) = &close {
                     let groups = captured_groups(
                         selection_chains
                             .get(&target.key())
@@ -813,7 +805,10 @@ impl ControlPlaneHandle {
                     let operation = async {
                         tokio::select! {
                             biased;
-                            _ = wait_for_close(close.as_ref()) => {
+                            _ = wait_for_close(
+                                close.as_ref(),
+                                reload.outdated(&dial_key, &runtime_generation, &self.runtime_registry),
+                            ) => {
                                 intentionally_closed = true;
                                 Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "connection closed"))
                             }
@@ -957,7 +952,10 @@ impl ControlPlaneHandle {
                     let operation = async {
                         tokio::select! {
                             biased;
-                            _ = wait_for_close(close.as_ref()) => None,
+                            _ = wait_for_close(
+                                close.as_ref(),
+                                reload.outdated(&dial_key, &runtime_generation, &self.runtime_registry),
+                            ) => None,
                             result = relay::relay_proxy(
                                 flow.stream_mut(), proxy_stream, client_addr, original_dst, conn_progress,
                             ) => Some(result),
