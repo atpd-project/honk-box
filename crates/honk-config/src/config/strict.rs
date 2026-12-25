@@ -316,7 +316,8 @@ impl Config {
     /// [`Config::check_sing_box_strict`] keeping non-terminal parse diagnostics.
     ///
     /// Rejects legacy dae sections and unknown keys fail-closed, then parses
-    /// once and runs full semantic validation.
+    /// once, runs full semantic validation and resolves outbound references as
+    /// startup does.
     pub fn check_sing_box_strict_with_diagnostics(
         raw: &str,
         diagnostics: &mut Vec<DetailedDiagnostic>,
@@ -356,6 +357,29 @@ impl Config {
         let mut config = super::parse_json_str_detailed(&stripped, diagnostics, source.clone())?;
         config.derive_physical_node_ids(&source)?;
         config.validate_detailed()?;
+        if let Err(error) = config.clone().assemble(crate::resolve_group_filters) {
+            // Fetched nodes join by name at runtime, so only a configuration
+            // without subscriptions proves that a name has no target.
+            let unresolved = matches!(
+                error.diagnostic.code,
+                "invalid-detour-reference"
+                    | "invalid-group-outbound-reference"
+                    | "invalid-group-final-target"
+                    | "invalid-group-exit-target"
+                    | "invalid-dns-detour-target"
+            );
+            if !unresolved || !config.subscriptions.iter().any(|sub| sub.enabled) {
+                return Err(error);
+            }
+            let found = *error.diagnostic;
+            diagnostics.push(DetailedDiagnostic::warning(
+                "unverified-outbound-reference",
+                source,
+                found.setting,
+                found.value,
+                "no outbound in this configuration resolves this setting; startup fails unless a subscription provides it",
+            ));
+        }
         Ok(config)
     }
 }
@@ -418,6 +442,67 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn strict_check_rejects_dangling_outbound_references() {
+        let cases = [
+            (
+                r#""dns":{"servers":[{"tag":"d","type":"udp","server":"192.0.2.1","detour":"TARGET"}]}"#,
+                "invalid-dns-detour-target",
+            ),
+            (
+                r#""outbounds":[{"type":"selector","tag":"g","outbounds":["TARGET"]}]"#,
+                "invalid-group-outbound-reference",
+            ),
+            (
+                r#""outbounds":[{"type":"socks","tag":"s","server":"192.0.2.1","server_port":1080,"detour":"TARGET"}]"#,
+                "invalid-detour-reference",
+            ),
+        ];
+        for (section, code) in cases {
+            let dangling = section.replace("TARGET", "missing");
+            let error = Config::check_sing_box_strict(&format!("{{{dangling}}}")).unwrap_err();
+            assert_eq!(error.diagnostic.code, code, "{section}");
+
+            // A subscription may still deliver the name.
+            let mut diagnostics = Vec::new();
+            Config::check_sing_box_strict_with_diagnostics(
+                &format!(
+                    r#"{{"providers":[{{"tag":"p","type":"remote","url":"https://example.com/s"}}],{dangling}}}"#
+                ),
+                &mut diagnostics,
+            )
+            .unwrap();
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.code == "unverified-outbound-reference"),
+                "{section}: {diagnostics:?}"
+            );
+        }
+        // No subscription can repair a node that dials through itself.
+        let error = Config::check_sing_box_strict(
+            r#"{
+                "providers": [{"tag": "p", "type": "remote", "url": "https://example.com/s"}],
+                "outbounds": [
+                    {"type": "socks", "tag": "s", "server": "192.0.2.1", "server_port": 1080, "detour": "s"}
+                ]
+            }"#,
+        )
+        .unwrap_err();
+        assert_eq!(error.diagnostic.code, "detour-cycle");
+        Config::check_sing_box_strict(
+            r#"{
+                "dns": {"servers": [{"tag": "d", "type": "udp", "server": "192.0.2.1", "detour": "g"}]},
+                "outbounds": [
+                    {"type": "selector", "tag": "g", "outbounds": ["s", "direct"]},
+                    {"type": "socks", "tag": "front", "server": "192.0.2.1", "server_port": 1080},
+                    {"type": "socks", "tag": "s", "server": "192.0.2.2", "server_port": 1080, "detour": "front"}
+                ]
+            }"#,
+        )
+        .unwrap();
     }
 
     #[test]

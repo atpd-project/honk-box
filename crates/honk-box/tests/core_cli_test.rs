@@ -194,3 +194,32 @@ fn test_mode_command_rejects_dae_without_rewriting() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn check_rejects_a_dangling_dns_detour_and_accepts_the_minimal_example() {
+    let check = |path: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_honk-box"))
+            .arg("check")
+            .arg("--config")
+            .arg(path)
+            .output()
+            .unwrap()
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.json");
+    std::fs::write(
+        &path,
+        r#"{"dns":{"servers":[{"tag":"d","type":"udp","server":"192.0.2.1","detour":"missing"}]}}"#,
+    )
+    .unwrap();
+    let output = check(&path);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("DNS detour target"),
+        "{output:?}"
+    );
+
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.min.json");
+    let output = check(&example);
+    assert!(output.status.success(), "{output:?}");
+}
