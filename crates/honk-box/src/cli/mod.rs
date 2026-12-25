@@ -504,13 +504,13 @@ fn cmd_version(args: &[String]) {
         #[cfg(feature = "ebpf")]
         "ebpf",
         #[cfg(feature = "server_inbounds")]
-        "server-inbounds",
+        "server_inbounds",
         #[cfg(feature = "clash_api")]
-        "clash-api",
-        #[cfg(feature = "userspace_native_api")]
-        "native-api",
+        "clash_api",
+        #[cfg(any(feature = "native_api", feature = "userspace_native_api"))]
+        "native_api",
         #[cfg(feature = "native_ui")]
-        "native-ui",
+        "native_ui",
         #[cfg(feature = "tailscale")]
         "tailscale",
         #[cfg(feature = "mcp")]
