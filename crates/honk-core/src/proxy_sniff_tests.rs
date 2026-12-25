@@ -187,7 +187,7 @@ pub(crate) async fn ip_requests_are_routed_by_what_the_client_sends(
         let _ = tokio::time::timeout(Duration::from_secs(10), read)
             .await
             .expect("the plain HTTP request hangs");
-        let forwarded = plain.replace("\r\n\r\n", "\r\nConnection: close\r\n\r\n");
+        let forwarded = format!("GET / HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n");
         let expected = if blocked { "" } else { forwarded.as_str() };
         assert_eq!(String::from_utf8(answer).unwrap(), expected);
     }
