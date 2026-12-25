@@ -15,7 +15,7 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
         .unwrap()
         .port();
     let data_dir = directory.path().join("data");
-    let source = |cidr: &str| {
+    let source = |domain: &str| {
         serde_json::to_string_pretty(&serde_json::json!({
             "inbounds": [{
                 "type": "ebpf",
@@ -32,10 +32,16 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
                 },
                 {
                     "tag": "proxy",
-                    "type": "selector"
+                    "type": "selector",
+                    "outbounds": ["loopback"]
                 }
             ],
             "route": {
+                "rules": [
+                    { "action": "resolve" },
+                    { "action": "route-options" },
+                    { "domain": [domain], "outbound": "proxy" }
+                ],
                 "final": "direct"
             },
             "experimental": {
@@ -45,16 +51,12 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
                     "tcp_check_url": ["http://127.0.0.1:1/"],
                     "udp_check_dns": ["127.0.0.1:53"],
                     "preconnect_node_count": 0
-                },
-                "native_api": {
-                    "probe_allowed_cidrs": [cidr],
-                    "probe_allowed_ports": ["1080"]
                 }
             }
         }))
         .unwrap()
     };
-    std::fs::write(&path, source("127.0.0.1/32")).unwrap();
+    std::fs::write(&path, source("one.example")).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_honk-box"))
         .arg("--config")
         .arg(&path)
@@ -100,25 +102,25 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
             std::thread::sleep(Duration::from_millis(10));
         }
     };
-    let diagnostic_count = |log: &str, setting: &str| {
+    let diagnostic_count = |log: &str, message: &str| {
         log.lines()
             .filter(|line| {
                 line.contains("WARN")
-                    && line.contains("legacy-config-warning")
-                    && line.contains(setting)
+                    && line.contains("ignored-action-only-rule")
+                    && line.contains(message)
             })
             .count()
     };
     let result = (|| -> Result<([usize; 2], [usize; 2]), String> {
         wait_for("startup diagnostic", &|log| {
-            diagnostic_count(log, "experimental.native_api.probe_allowed_cidrs") >= 1
+            diagnostic_count(log, "'resolve' is ignored") >= 1
         })?;
         wait_for("Router ready", &|log| log.contains("Router ready"))?;
         let startup_diagnostics = {
             let output = output.lock();
             [
-                diagnostic_count(&output, "experimental.native_api.probe_allowed_cidrs"),
-                diagnostic_count(&output, "experimental.native_api.probe_allowed_ports"),
+                diagnostic_count(&output, "'resolve' is ignored"),
+                diagnostic_count(&output, "'route-options' is ignored"),
             ]
         };
         wait_for("SIGHUP handler registration", &|_| {
@@ -132,14 +134,14 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
                 })
                 .is_some_and(|mask| mask & (1 << (libc::SIGHUP - 1)) != 0)
         })?;
-        std::fs::write(&path, source("127.0.0.2/32")).map_err(|error| error.to_string())?;
+        std::fs::write(&path, source("two.example")).map_err(|error| error.to_string())?;
         nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(child.id() as libc::pid_t),
             nix::sys::signal::Signal::SIGHUP,
         )
         .map_err(|error| error.to_string())?;
         wait_for("SIGHUP diagnostic", &|log| {
-            diagnostic_count(log, "experimental.native_api.probe_allowed_cidrs") >= 2
+            diagnostic_count(log, "'resolve' is ignored") >= 2
         })?;
         wait_for("SIGHUP reload request 1 applied", &|log| {
             log.contains("SIGHUP reload request 1 applied")
@@ -147,8 +149,8 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
         let cumulative_diagnostics = {
             let output = output.lock();
             [
-                diagnostic_count(&output, "experimental.native_api.probe_allowed_cidrs"),
-                diagnostic_count(&output, "experimental.native_api.probe_allowed_ports"),
+                diagnostic_count(&output, "'resolve' is ignored"),
+                diagnostic_count(&output, "'route-options' is ignored"),
             ]
         };
         Ok((startup_diagnostics, cumulative_diagnostics))
@@ -298,4 +300,107 @@ fn check_accepts_custom_modes_and_rule_sets_that_are_not_downloaded() {
         "path": directory.path().join("absent.json")
     });
     assert!(!check(local, "My").status.success());
+}
+
+/// The Android release builds with `tailscale` and without `server`.
+#[cfg(feature = "tailscale")]
+#[test]
+fn an_ebpf_inbound_runs_beside_a_tailscale_endpoint() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.json");
+    let log = directory.path().join("log");
+    let port = std::net::TcpListener::bind("[::]:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    std::fs::write(
+        &path,
+        serde_json::json!({
+            "inbounds": [{
+                "type": "ebpf", "tag": "ebpf-in", "tproxy_port": port, "nfqueue_enable": false
+            }],
+            "endpoints": [{
+                "type": "tailscale", "tag": "ts0", "auth_key": "tskey-x",
+                "control_url": "http://127.0.0.1:1", "ephemeral": true
+            }],
+            "route": { "final": "direct" },
+            "experimental": { "runtime": {
+                "data_dir": directory.path().join("data").display().to_string(),
+                "tcp_check_url": ["http://127.0.0.1:1/"],
+                "udp_check_dns": ["127.0.0.1:53"]
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let output = std::fs::File::create(&log).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_honk-box"))
+        .arg("--config")
+        .arg(&path)
+        .arg("--mock-ebpf")
+        .env("RUST_LOG", "info")
+        .stderr(output.try_clone().unwrap())
+        .stdout(output)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let running = loop {
+        if std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("honk-core is running")
+        {
+            break true;
+        }
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _ = child.kill();
+    child.wait().unwrap();
+    assert!(running, "{}", std::fs::read_to_string(&log).unwrap());
+}
+
+/// Without `--mock-ebpf`: the refusal has to come before the real datapath.
+#[cfg(not(any(feature = "server", feature = "server_inbounds")))]
+#[test]
+fn a_config_this_build_cannot_run_never_reaches_the_datapath() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    if nix::unistd::geteuid().is_root() {
+        eprintln!("skipped as root: a regression would replace the host's dae0");
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = directory.path().join("config.json");
+    std::fs::write(
+        &path,
+        serde_json::json!({
+            "inbounds": [
+                { "type": "ebpf", "tag": "ebpf-in" },
+                { "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 1080 }
+            ],
+            "experimental": { "runtime": {
+                "data_dir": directory.path().join("data").display().to_string()
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_honk-box"))
+        .arg("--config")
+        .arg(&path)
+        .arg("--data-dir")
+        .arg(directory.path().join("data"))
+        .env("HONK_RUNTIME_DIR", directory.path())
+        .env("RUST_LOG", "info")
+        .output()
+        .unwrap();
+    let log = [output.stdout, output.stderr].concat();
+    let log = String::from_utf8_lossy(&log);
+    assert!(!output.status.success(), "{log}");
+    assert!(log.contains("inbound 'mixed-in' (mixed)"), "{log}");
+    assert!(!log.contains("dae0") && !log.contains("BPF hooks"), "{log}");
 }
