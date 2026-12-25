@@ -1544,7 +1544,7 @@ These exceptions can extend total shutdown beyond nominal per-stage or HTTP grac
 
 Windows, and every build without the `core` feature, runs the userspace engine. It serves part of both APIs.
 
-- **Clash API:** every route of the [endpoint map](#endpoint-map) except `/stats`, `/dns/query`, `/cache/*` and `PUT /providers/rules/{name}`. `PUT /configs` with a `path` loads that file. `/memory` and the `memory` field are 0 on Windows. `external_ui` serves an existing folder; this engine does not download a dashboard.
+- **Clash API:** every route of the [endpoint map](#endpoint-map) except `/stats`, `/dns/query`, `/cache/*` and `PUT /providers/rules/{name}`. `PUT /configs` with a `path` loads that file. A file that fails validation or names an undefined outbound gets a 400 and the running configuration stays. A name that a subscription may provide is only logged; `/api/v1/reload` does the same. `/memory` and the `memory` field are 0 on Windows. `external_ui` serves an existing folder; this engine does not download a dashboard.
 - **Native API:** `GET /api/v1/health`, `/runtime`, `/groups`, `/connections` and `/rule-sets`, `PUT /groups/{name}/select`, `DELETE /connections/{id}`, `POST /rule-sets/{tag}/refresh` and `/reload`, plus the MCP path. doona needs more than this and does not work with it; use a Clash dashboard.
 
 The Cargo features are `clash_api` and `userspace_native_api`.

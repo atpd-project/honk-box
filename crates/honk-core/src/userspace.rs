@@ -46,6 +46,7 @@ use honk_dns::routing::DnsRouter;
 use honk_dns::upstream_pool::UpstreamPool;
 use honk_provider::state::StateDb;
 
+mod reload_check;
 mod resolve;
 #[cfg(feature = "tailscale")]
 mod tailscale;
@@ -588,16 +589,18 @@ impl UserspaceRouter {
 
     /// Atomically reload routing rules, groups, nodes, runtimes, and DNS resolver.
     ///
-    /// Fail-closed: if building the new state fails, the active configuration remains
-    /// intact and the error is returned to the caller. Nodes fetched for a
-    /// subscription that `cfg` keeps stay in use.
+    /// Fail-closed: if `cfg` fails the checks of `honk-box check` or building the new
+    /// state fails, the active configuration remains intact and the error is returned
+    /// to the caller. Nodes fetched for a subscription that `cfg` keeps stay in use.
     pub fn reload(&self, cfg: &Config) -> anyhow::Result<()> {
         let mut sources = self.sources.lock();
         let next = Sources {
             config: with_tailnet_nodes(cfg),
             subscribed: sources.subscribed.clone(),
         };
-        self.apply(&next.merged().0)?;
+        let merged = next.merged().0;
+        reload_check::check(cfg, &merged, &sources)?;
+        self.apply(&merged)?;
         *sources = next;
         drop(sources);
         let restart = restart_sections(&self.started, cfg);
@@ -1592,6 +1595,7 @@ mod tests {
             { "type": "udp", "tag": "plain", "server": "192.0.2.53" }
         ]))
         .unwrap();
+        config.dns.routing.request.fallback = DnsRequestAction::Upstream("plain".to_owned());
         router.reload(&config).unwrap();
         kill_all(&router);
         for (ip, port, direct) in [
@@ -2280,6 +2284,48 @@ mod tests {
             .map(|node| node.name)
             .collect();
         assert_eq!(probed, ["old"]);
+    }
+
+    #[test]
+    fn a_reload_refuses_names_nothing_defines() {
+        const URL: &str = "https://sub.invalid/";
+        let config = |last: &str, member: &str, provider: &str| {
+            let mut config = serde_json::json!({
+                "outbounds": [
+                    { "tag": "node", "type": "socks", "server": "192.0.2.1", "server_port": 1080 },
+                    { "tag": "group", "type": "selector", "outbounds": [member] }
+                ],
+                "route": { "final": last }
+            });
+            if !provider.is_empty() {
+                config["providers"] = serde_json::json!([
+                    { "type": "remote", "tag": "sub", "url": provider }
+                ]);
+            }
+            Config::from_json_str(&config.to_string()).unwrap()
+        };
+        let router = UserspaceRouter::from_config(&config("node", "node", ""), None, None);
+        let router = router.unwrap();
+        for (last, member) in [("typo", "node"), ("node", "typo")] {
+            router.reload(&config(last, member, "")).unwrap_err();
+            assert_eq!(router.config().routing.default_outbound.as_str(), "node");
+        }
+        let error = router.reload(&config("typo", "node", "")).unwrap_err();
+        assert!(error.to_string().contains("route.final 'typo'"), "{error}");
+
+        router.reload(&config("group", "node", "")).unwrap();
+        // The subscription may define the name once it is fetched.
+        router.reload(&config("fetched", "node", URL)).unwrap();
+        let node = Node::from_share_link("socks5://192.0.2.2:1080#fetched").unwrap();
+        router
+            .set_subscription_nodes(HashMap::from([("sub".to_owned(), vec![node])]))
+            .unwrap();
+        router.reload(&config("fetched", "node", URL)).unwrap();
+        router.reload(&config("typo", "node", URL)).unwrap_err();
+        // A changed subscription has not delivered its nodes yet.
+        router
+            .reload(&config("new", "node", "https://other.invalid/"))
+            .unwrap();
     }
 
     #[test]
