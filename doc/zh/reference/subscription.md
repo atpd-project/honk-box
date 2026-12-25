@@ -147,7 +147,7 @@
 | 重定向目标 | 不允许从 HTTPS 转到 HTTP，也不允许从公网地址转到私有字面地址。前一张表的重定向限制同样适用。 |
 | URL userinfo | URL 中的 userinfo 以基本认证发送。 |
 | 协议、主机或端口变化 | 协议、主机或端口一变，honk 就去掉所有配置的 header 和认证信息，只保留 `User-Agent`。 |
-| Referer | Referer 设为上一跳 URL，并去掉 userinfo 和 fragment；协议、主机或端口变化后，只含上一跳的 origin。 |
+| Referer | 不发送，因为上一跳 URL 可能含有令牌。 |
 
 未启用 `native_api` 的构建使用相同的订阅拉取路由规则。
 

@@ -341,8 +341,8 @@ impl<'a> AdmissionOwner<'a> {
 
 /// Carries the request headers over a followed redirect, on the direct and
 /// the routed fetch alike. Leaving the previous origin keeps only the
-/// User-Agent, since any configured header or the URL itself may hold a token:
-/// the Referer then names the origin alone. A hop from https to http has none.
+/// User-Agent, since any configured header may hold a token. No Referer is
+/// added: the previous URL may hold one too.
 fn follow_subscription_redirect(
     previous: &url::Url,
     next: &url::Url,
@@ -350,24 +350,10 @@ fn follow_subscription_redirect(
 ) {
     use http::header;
 
-    let same_origin = previous.origin() == next.origin();
-    if !same_origin {
+    if previous.origin() != next.origin() {
         let agent = headers.remove(header::USER_AGENT);
         headers.clear();
         headers.extend(agent.map(|agent| (header::USER_AGENT, agent)));
-    }
-    if previous.scheme() != "https" || next.scheme() == "https" {
-        let mut referer = previous.clone();
-        let _ = referer.set_username("");
-        let _ = referer.set_password(None);
-        referer.set_fragment(None);
-        if !same_origin {
-            referer.set_path("/");
-            referer.set_query(None);
-        }
-        if let Ok(value) = header::HeaderValue::from_str(referer.as_str()) {
-            headers.insert(header::REFERER, value);
-        }
     }
 }
 

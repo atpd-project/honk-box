@@ -147,7 +147,7 @@ Routed requests share route decisions and tunnels with geodata and external UI d
 | Redirect destination | Never HTTPS to HTTP, or a public address to a private literal address. The redirect restrictions in the preceding table also apply. |
 | URL userinfo | Sent as basic authentication. |
 | Change of scheme, host or port | Drop every configured header and credential; only `User-Agent` stays. |
-| Referer | Set to the previous URL without userinfo or fragment; after a change of scheme, host or port, to that URL's origin alone. |
+| Referer | Not sent: the previous URL may hold a token. |
 
 Builds without `native_api` fetch subscriptions over the same route.
 

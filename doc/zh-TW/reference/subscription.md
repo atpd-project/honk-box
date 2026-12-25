@@ -147,7 +147,7 @@
 | 重新導向目標 | 不允許從 HTTPS 轉到 HTTP，也不允許從公網位址轉到私有字面位址。前一張表的重新導向限制同樣適用。 |
 | URL userinfo | URL 中的 userinfo 以基本認證傳送。 |
 | 協定、主機或埠變化 | 協定、主機或埠一變，honk 就去掉所有設定的 header 和認證資訊，只保留 `User-Agent`。 |
-| Referer | Referer 設為上一跳 URL，並去掉 userinfo 和 fragment；協定、主機或埠變化後，只含上一跳的 origin。 |
+| Referer | 不傳送，因為上一跳 URL 可能含有權杖。 |
 
 未啟用 `native_api` 的建置使用相同的訂閱抓取路由規則。
 

@@ -881,6 +881,62 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_redirect_never_shows_the_configured_url_or_its_credentials() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+        const RULES: &str = r#"{"version":3,"rules":[{"domain_suffix":["example"]}]}"#;
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = origin.local_addr().unwrap();
+        let elsewhere = format!("http://{}/last", other.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let found = |location: &str| {
+                format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0")
+            };
+            let list = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{RULES}",
+                RULES.len()
+            );
+            let mut heads = Vec::new();
+            for (listener, answer) in [
+                (&origin, format!("{}\r\n\r\n", found("/next"))),
+                (&origin, format!("{}\r\n\r\n", found(&elsewhere))),
+                (&other, list),
+            ] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = tokio::io::BufReader::new(stream);
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    assert!(stream.read_line(&mut head).await.unwrap() > 0);
+                }
+                stream.write_all(answer.as_bytes()).await.unwrap();
+                heads.push(head.to_lowercase());
+            }
+            heads
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rule_set = RuleSetConfig {
+            tag: "geo".into(),
+            kind: "remote".into(),
+            format: "source".into(),
+            url: format!("http://user:pass@{address}/geo.json?token=supersecret"),
+            ..Default::default()
+        };
+        let cache = dir.path().join("geo.json");
+        fetch_remote_rule_set(&marked_http::Client::plain(), &rule_set, "geo", &cache)
+            .await
+            .unwrap();
+        let heads = server.await.unwrap();
+        assert!(heads[0].contains("authorization: basic"), "{}", heads[0]);
+        for head in &heads[1..] {
+            assert!(
+                !head.contains("referer") && !head.contains("supersecret"),
+                "{head}"
+            );
+        }
+        assert!(!heads[2].contains("authorization"), "{}", heads[2]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_silent_server_ends_the_download() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
