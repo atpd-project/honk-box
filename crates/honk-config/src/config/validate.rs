@@ -79,7 +79,8 @@ impl Config {
                 "dial_mode must be ip, domain, domain+, or domain++",
             ));
         }
-        if runtime.data_dir.is_empty() || !std::path::Path::new(&runtime.data_dir).is_absolute() {
+        // Not `is_absolute`: on Windows that needs a drive letter, which the default has not.
+        if !std::path::Path::new(&runtime.data_dir).has_root() {
             return Err(config_validation_error(
                 source,
                 SettingPath::new("global").field("data_dir"),
