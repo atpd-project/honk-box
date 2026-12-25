@@ -101,9 +101,18 @@ impl Router {
 
     /// [`Self::sniff_plan`] for `tun`, `tproxy` and `redirect` inbounds: without `sniff`
     /// rules they sniff only when a rule that can decide `conn` depends on the result.
+    /// Proxy requests are then not sniffed at all: sniffing answers one before it is routed,
+    /// so the client could no longer be told that its connection failed.
     pub fn userspace_sniff_plan(&self, conn: &ConnectionInfo) -> Option<SniffPlan> {
         if !self.sniffs.is_empty() {
             return self.sniff_plan(conn, None);
+        }
+        if conn
+            .inbound_type
+            .as_deref()
+            .is_some_and(honk_adapter::is_proxy_request_inbound)
+        {
+            return None;
         }
         // The rule that matches now counts too: a negated condition can stop matching.
         let reachable = self

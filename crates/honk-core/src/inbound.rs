@@ -461,7 +461,7 @@ impl InboundRouter for CoreInboundRouter {
         let (sniffed, buffered) = match target {
             TargetAddr::Ip(dst) => {
                 let plan = self.sniff_plan(meta, "tcp", *dst).await;
-                self.sniffer.tcp(plan, meta.src_addr, *dst, stream).await
+                self.sniffer.tcp(plan, meta, *dst, stream).await
             }
             TargetAddr::Domain(..) => Default::default(),
         };
@@ -714,4 +714,8 @@ mod tests {
             }
         }
     }
+
+    crate::proxy_sniff_tests::proxy_sniff_tests!(|config: Config| {
+        Arc::new(CoreInboundRouter::new(shared_outbounds(config))) as Arc<dyn InboundRouter>
+    });
 }

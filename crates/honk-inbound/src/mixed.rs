@@ -3,15 +3,18 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
+use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use honk_adapter::{PacketTransport, constant_time_eq, normalize_ip};
+use honk_adapter::{AsyncReadWrite, PacketTransport, constant_time_eq, normalize_ip};
 use honk_config::inbound::MixedInboundConfig;
 use parking_lot::Mutex;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpStream, UdpSocket};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::debug;
 
@@ -19,7 +22,7 @@ const MAX_UDP_SESSIONS: usize = 256;
 const UDP_SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 use crate::socks_addr::{decode_socks_addr_slice, encode_socket_addr, read_socks_addr};
-use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
+use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional, send_sniffed};
 
 /// Protocol surface exposed by a `mixed` / `socks` / `http` inbound listener.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +160,72 @@ async fn handle_conn(
     }
 }
 
+/// What a client sends after its proxy request. A client waits for the answer to the request
+/// first, so reading here gives it.
+struct Payload<'s, 'a> {
+    stream: &'s mut TcpStream,
+    /// The part of the answer that is not written yet.
+    accepted: &'a [u8],
+    /// Bytes that arrived together with the request.
+    early: &'a [u8],
+}
+
+impl AsyncRead for Payload<'_, '_> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = &mut *self;
+        while !this.accepted.is_empty() {
+            let written = ready!(Pin::new(&mut *this.stream).poll_write(cx, this.accepted))?;
+            if written == 0 {
+                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+            }
+            this.accepted = &this.accepted[written..];
+        }
+        if this.early.is_empty() {
+            return Pin::new(&mut *this.stream).poll_read(cx, buf);
+        }
+        let (now, later) = this.early.split_at(this.early.len().min(buf.remaining()));
+        buf.put_slice(now);
+        this.early = later;
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Opens the connection a proxy request asks for, answers the request, and forwards the
+/// payload read so far. A client whose flow is sniffed is told `accepted` before it is routed,
+/// so it sees a later failure as a closed connection instead of `refused`.
+async fn open_upstream(
+    router: &dyn InboundRouter,
+    meta: &InboundMeta,
+    target: &TargetAddr,
+    stream: &mut TcpStream,
+    [accepted, refused, early]: [&[u8]; 3],
+) -> io::Result<Box<dyn AsyncReadWrite>> {
+    let mut payload = Payload {
+        stream: &mut *stream,
+        accepted,
+        early,
+    };
+    let opened = router.open_tcp_with_sniff(meta, target, &mut payload).await;
+    let (unanswered, early) = (payload.accepted, payload.early);
+    let (mut upstream, sniffed) = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            if unanswered.len() == accepted.len() {
+                let _ = stream.write_all(refused).await;
+            }
+            return Err(error);
+        }
+    };
+    stream.write_all(unanswered).await?;
+    send_sniffed(&mut upstream, &sniffed).await?;
+    send_sniffed(&mut upstream, early).await?;
+    Ok(upstream)
+}
+
 async fn read_nul_terminated(stream: &mut TcpStream, limit: usize) -> io::Result<String> {
     let mut out = Vec::new();
     loop {
@@ -237,14 +306,12 @@ async fn handle_socks4(
         auth_user,
         src_addr,
     };
-    let upstream = match router.open_tcp(&meta, &target).await {
-        Ok(u) => u,
-        Err(e) => {
-            let _ = stream.write_all(&[0x00, 0x5B, 0, 0, 0, 0, 0, 0]).await;
-            return Err(e);
-        }
-    };
-    stream.write_all(&[0x00, 0x5A, 0, 0, 0, 0, 0, 0]).await?;
+    let replies: [&[u8]; 3] = [
+        &[0x00, 0x5A, 0, 0, 0, 0, 0, 0],
+        &[0x00, 0x5B, 0, 0, 0, 0, 0, 0],
+        &[],
+    ];
+    let upstream = open_upstream(&*router, &meta, &target, &mut stream, replies).await?;
     relay_bidirectional(stream, upstream, name).await;
     Ok(())
 }
@@ -326,18 +393,12 @@ async fn handle_socks5(
                 auth_user,
                 src_addr,
             };
-            let upstream = match router.open_tcp(&meta, &target).await {
-                Ok(s) => s,
-                Err(err) => {
-                    let _ = stream
-                        .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-                        .await;
-                    return Err(err);
-                }
-            };
-            stream
-                .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-                .await?;
+            let replies: [&[u8]; 3] = [
+                &[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0],
+                &[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0],
+                &[],
+            ];
+            let upstream = open_upstream(&*router, &meta, &target, &mut stream, replies).await?;
             relay_bidirectional(stream, upstream, name).await;
             Ok(())
         }
@@ -357,15 +418,78 @@ async fn handle_socks5(
     }
 }
 
+/// Packets kept for a target whose transport is still being opened.
+const UDP_OPENING_QUEUE: usize = 32;
+
 struct UdpAssocSession {
-    transport: Arc<dyn PacketTransport>,
+    transport: Arc<OnceLock<Arc<dyn PacketTransport>>>,
+    /// Takes packets until `transport` is set.
+    opening: mpsc::Sender<Vec<u8>>,
     last_active: Arc<Mutex<Instant>>,
-    reply_task: JoinHandle<()>,
+    task: JoinHandle<()>,
+}
+
+impl UdpAssocSession {
+    async fn send(&self, payload: &[u8]) {
+        if self.transport.get().is_none() && self.opening.try_send(payload.to_vec()).is_ok() {
+            return;
+        }
+        // `opening` closes only after `transport` is set, so no packet falls between them, but one
+        // sent here can overtake the last queued ones. A packet over the queue's limit is dropped.
+        if let Some(transport) = self.transport.get() {
+            let _ = transport.send_packet(payload).await;
+        }
+    }
+}
+
+/// Opens the target's transport from its first packets, then relays the answers.
+#[allow(clippy::too_many_arguments)]
+async fn run_udp_assoc_session(
+    router: Arc<dyn InboundRouter>,
+    meta: InboundMeta,
+    target: TargetAddr,
+    first: Vec<u8>,
+    mut more: mpsc::Receiver<Vec<u8>>,
+    opened: Arc<OnceLock<Arc<dyn PacketTransport>>>,
+    last_active: Arc<Mutex<Instant>>,
+    (reply_sock, client_udp): (Arc<UdpSocket>, SocketAddr),
+) {
+    let mut held = vec![first];
+    let transport = match router
+        .open_udp_with_sniff(&meta, &target, &mut held, Some(&mut more))
+        .await
+    {
+        Ok(transport) => transport,
+        Err(error) => {
+            debug!(inbound = %meta.inbound_name, %error, "SOCKS5 UDP session not opened");
+            return;
+        }
+    };
+    for packet in held {
+        let _ = transport.send_packet(&packet).await;
+    }
+    let _ = opened.set(Arc::clone(&transport));
+    more.close();
+    while let Some(packet) = more.recv().await {
+        let _ = transport.send_packet(&packet).await;
+    }
+    let mut buf = vec![0u8; 65535];
+    let mut out = Vec::with_capacity(2048);
+    while let Ok((len, remote)) = transport.recv_packet(&mut buf).await {
+        *last_active.lock() = Instant::now();
+        out.clear();
+        out.extend_from_slice(&[0x00, 0x00, 0x00]);
+        encode_socket_addr(remote, &mut out);
+        out.extend_from_slice(&buf[..len]);
+        if reply_sock.send_to(&out, client_udp).await.is_err() {
+            break;
+        }
+    }
 }
 
 impl Drop for UdpAssocSession {
     fn drop(&mut self) {
-        self.reply_task.abort();
+        self.task.abort();
     }
 }
 
@@ -379,8 +503,7 @@ fn prune_udp_sessions(
     idle_timeout: Duration,
 ) {
     sessions.retain(|_, s| {
-        !s.reply_task.is_finished()
-            && now.saturating_duration_since(*s.last_active.lock()) < idle_timeout
+        !s.task.is_finished() && now.saturating_duration_since(*s.last_active.lock()) < idle_timeout
     });
 }
 
@@ -491,69 +614,53 @@ async fn handle_socks5_udp_associate_with_limits(
                 };
                 let payload = &udp_buf[3 + consumed..n];
                 let now = Instant::now();
-                let existing = sessions.get(&target).and_then(|s| {
-                    if s.reply_task.is_finished() {
-                        None
-                    } else {
-                        *s.last_active.lock() = now;
-                        Some(Arc::clone(&s.transport))
-                    }
-                });
-                let transport = if let Some(t) = existing {
-                    t
-                } else {
-                    sessions.remove(&target);
-                    if sessions.len() >= max_sessions {
-                        prune_udp_sessions(&mut sessions, now, idle_timeout);
-                    }
-                    if sessions.len() >= max_sessions {
-                        debug!(
-                            inbound = %name,
-                            %src_addr,
-                            max_sessions,
-                            "SOCKS5 UDP session cap reached; dropping packet"
-                        );
-                        continue;
-                    }
-                    let meta = InboundMeta {
-                        inbound_name: name.to_owned(),
-                        inbound_type,
-                        protocol: "socks5-udp",
-                        auth_user: auth_user.clone(),
-                        src_addr,
-                    };
-                    let Ok(t) = router.open_udp(&meta, &target).await else {
-                        continue;
-                    };
-                    let last_active = Arc::new(Mutex::new(now));
-                    let reply_t = Arc::clone(&t);
-                    let reply_sock = Arc::clone(&udp_sock);
-                    let reply_active = Arc::clone(&last_active);
-                    let reply_task = tokio::spawn(async move {
-                        let mut rbuf = vec![0u8; 65535];
-                        let mut out = Vec::with_capacity(2048);
-                        while let Ok((rn, remote_src)) = reply_t.recv_packet(&mut rbuf).await {
-                            *reply_active.lock() = Instant::now();
-                            out.clear();
-                            out.extend_from_slice(&[0x00, 0x00, 0x00]);
-                            encode_socket_addr(remote_src, &mut out);
-                            out.extend_from_slice(&rbuf[..rn]);
-                            if reply_sock.send_to(&out, client_udp).await.is_err() {
-                                break;
-                            }
-                        }
-                    });
-                    sessions.insert(
-                        target,
-                        UdpAssocSession {
-                            transport: Arc::clone(&t),
-                            last_active,
-                            reply_task,
-                        },
+                if let Some(session) = sessions.get(&target).filter(|s| !s.task.is_finished()) {
+                    *session.last_active.lock() = now;
+                    session.send(payload).await;
+                    continue;
+                }
+                sessions.remove(&target);
+                if sessions.len() >= max_sessions {
+                    prune_udp_sessions(&mut sessions, now, idle_timeout);
+                }
+                if sessions.len() >= max_sessions {
+                    debug!(
+                        inbound = %name,
+                        %src_addr,
+                        max_sessions,
+                        "SOCKS5 UDP session cap reached; dropping packet"
                     );
-                    t
+                    continue;
+                }
+                let meta = InboundMeta {
+                    inbound_name: name.to_owned(),
+                    inbound_type,
+                    protocol: "socks5-udp",
+                    auth_user: auth_user.clone(),
+                    src_addr,
                 };
-                let _ = transport.send_packet(payload).await;
+                let (opening, more) = mpsc::channel(UDP_OPENING_QUEUE);
+                let transport = Arc::new(OnceLock::new());
+                let last_active = Arc::new(Mutex::new(now));
+                let task = tokio::spawn(run_udp_assoc_session(
+                    Arc::clone(&router),
+                    meta,
+                    target.clone(),
+                    payload.to_vec(),
+                    more,
+                    Arc::clone(&transport),
+                    Arc::clone(&last_active),
+                    (Arc::clone(&udp_sock), client_udp),
+                ));
+                sessions.insert(
+                    target,
+                    UdpAssocSession {
+                        transport,
+                        opening,
+                        last_active,
+                        task,
+                    },
+                );
             }
         }
     }
@@ -635,17 +742,13 @@ async fn handle_http(
 
     if method.eq_ignore_ascii_case("CONNECT") {
         let target = parse_authority(raw_target, 443)?;
-        let upstream = router.open_tcp(&meta, &target).await?;
-        stream
-            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-            .await?;
-        if buf.len() > header_end {
-            let mut upstream = upstream;
-            upstream.write_all(&buf[header_end..]).await?;
-            relay_bidirectional(stream, upstream, name).await;
-        } else {
-            relay_bidirectional(stream, upstream, name).await;
-        }
+        let replies: [&[u8]; 3] = [
+            b"HTTP/1.1 200 Connection Established\r\n\r\n",
+            &[],
+            &buf[header_end..],
+        ];
+        let upstream = open_upstream(&*router, &meta, &target, &mut stream, replies).await?;
+        relay_bidirectional(stream, upstream, name).await;
         return Ok(());
     }
 
@@ -656,8 +759,8 @@ async fn handle_http(
     let (authority, _) = stripped.split_once('/').unwrap_or((stripped, ""));
     let target = parse_authority(authority, 80)?;
     let sanitized = sanitize_plain_http_proxy_request(&buf, header_end);
-    let mut upstream = router.open_tcp(&meta, &target).await?;
-    upstream.write_all(&sanitized).await?;
+    let replies: [&[u8]; 3] = [&[], &[], &sanitized];
+    let upstream = open_upstream(&*router, &meta, &target, &mut stream, replies).await?;
     relay_bidirectional(stream, upstream, name).await;
     Ok(())
 }

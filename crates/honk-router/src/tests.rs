@@ -2339,4 +2339,18 @@ fn a_userspace_flow_is_sniffed_only_when_a_rule_it_can_match_needs_it() {
         let plan = sniff_router(rules.clone()).userspace_sniff_plan(&conn);
         assert_eq!(plan.is_some(), sniffed, "{protocol} {rules}");
     }
+
+    // A proxy request is sniffed only by a sniff rule.
+    let conn = ConnectionInfo {
+        dst_port: 443,
+        inbound_type: Some("mixed".into()),
+        ..Default::default()
+    };
+    for (rules, sniffed) in [
+        (serde_json::json!([name]), false),
+        (serde_json::json!([{ "action": "sniff" }, name]), true),
+    ] {
+        let plan = sniff_router(rules.clone()).userspace_sniff_plan(&conn);
+        assert_eq!(plan.is_some(), sniffed, "{rules}");
+    }
 }

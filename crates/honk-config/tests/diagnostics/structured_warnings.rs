@@ -410,10 +410,14 @@ fn sniff_rules_warn_only_where_nothing_sniffs() {
         off.len() == 1 && off[0].contains("dial_mode 'ip'"),
         "{off:?}"
     );
-    let client = warned(r#"{"type":"mixed","tag":"in","listen_port":1080}"#);
+    for proxy in ["mixed", "socks", "http"] {
+        let inbound = format!(r#"{{"type":"{proxy}","tag":"in","listen_port":1080}}"#);
+        assert!(warned(&inbound).is_empty(), "{proxy}");
+    }
+    let forward = warned(r#"{"type":"direct","tag":"in","listen_port":1080}"#);
     assert!(
-        client.len() == 1 && client[0].contains("no such inbound"),
-        "{client:?}"
+        forward.len() == 1 && forward[0].contains("no such inbound"),
+        "{forward:?}"
     );
 }
 

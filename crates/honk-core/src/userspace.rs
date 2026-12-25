@@ -1352,7 +1352,7 @@ impl InboundRouter for UserspaceRouter {
         let (sniff, buffered) = match target {
             TargetAddr::Ip(dst) => {
                 let plan = self.sniff_plan(meta, *dst, "tcp", pname.as_deref());
-                self.sniffer.tcp(plan, meta.src_addr, *dst, stream).await
+                self.sniffer.tcp(plan, meta, *dst, stream).await
             }
             TargetAddr::Domain(..) => Default::default(),
         };
@@ -2525,4 +2525,9 @@ mod tests {
             assert_eq!(held, packets, "{rule}");
         }
     }
+
+    crate::proxy_sniff_tests::proxy_sniff_tests!(|config: Config| {
+        Arc::new(UserspaceRouter::from_config(&config, None, None).unwrap())
+            as Arc<dyn InboundRouter>
+    });
 }

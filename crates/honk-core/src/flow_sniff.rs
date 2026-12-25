@@ -1,4 +1,4 @@
-//! Sniffs the first bytes of flows that `tun`, `tproxy` and `redirect` inbounds accept.
+//! Sniffs the first bytes of flows that userspace inbounds accept.
 //!
 //! The eBPF path sniffs in `control::connection`, where a kernel handoff also takes part.
 
@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use honk_inbound::InboundMeta;
 use honk_router::{SniffPlan, Sniffed};
 use tokio::io::AsyncRead;
 use tokio::sync::mpsc::Receiver;
@@ -51,20 +52,22 @@ impl FlowSniffer {
     pub(crate) async fn tcp(
         &self,
         plan: Option<SniffPlan>,
-        src: SocketAddr,
+        meta: &InboundMeta,
         dst: SocketAddr,
         mut stream: &mut (dyn AsyncRead + Unpin + Send),
     ) -> (Sniffed, Vec<u8>) {
-        let key = (src.ip(), dst, 0);
+        let key = (meta.src_addr.ip(), dst, 0);
+        // Local programs share one address: failures of one must not stop sniffing for the rest.
+        let learns = !honk_adapter::is_proxy_request_inbound(meta.inbound_type);
         let Some(plan) = plan.filter(|_| {
             !sniffing::is_server_first_port(dst.port())
-                && !self.tcp_failures.should_skip_sniff(&key, Instant::now())
+                && !(learns && self.tcp_failures.should_skip_sniff(&key, Instant::now()))
         }) else {
             return Default::default();
         };
         self.start_janitors();
         let result = sniffing::sniff_tcp(&mut stream, &plan).await;
-        if is_conclusive(&plan, &result) {
+        if learns && is_conclusive(&plan, &result) {
             let named = result.domain.is_some() || result.has_ech;
             self.tcp_failures
                 .record(key, result.traffic_type, named, Instant::now());

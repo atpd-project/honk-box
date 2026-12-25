@@ -323,6 +323,12 @@ pub struct InboundMeta {
     pub src_addr: SocketAddr,
 }
 
+/// Whether `inbound_type` is a `mixed`, `socks` or `http` listener, whose client names its
+/// destination in a proxy request and shares its address with other local programs.
+pub fn is_proxy_request_inbound(inbound_type: &str) -> bool {
+    matches!(inbound_type, "mixed" | "socks" | "http")
+}
+
 /// Bridge from inbound/endpoint listeners into `Router` & outbounds.
 #[async_trait]
 pub trait InboundRouter: Send + Sync + 'static {
