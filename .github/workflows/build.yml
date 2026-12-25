@@ -348,6 +348,15 @@ jobs:
           python ci/check-windows-boringssl.py .\target\release-perf\honk-box.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # No wintun.dll lies beside the executable here, so both `--tun` and a `tun` inbound
+      # start only if the embedded copy is used.
+      - name: Start TUN from the single binary
+        shell: pwsh
+        run: |
+          if (Test-Path .\target\release-perf\wintun.dll) { throw "wintun.dll is beside the executable" }
+          python ci/windows-tun-e2e.py .\target\release-perf\honk-box.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Package Windows x86_64 zip
         shell: pwsh
         run: |
