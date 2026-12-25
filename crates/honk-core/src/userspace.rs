@@ -624,6 +624,7 @@ impl UserspaceRouter {
         }
         self.interrupt_flows_on_change(&new_state.groups);
         *self.state.write() = Arc::new(new_state);
+        honk_transport::bootstrap::clear_bootstrap_cache();
         Ok(())
     }
 

@@ -411,11 +411,15 @@ impl InboundServer {
             let _ = task.await;
         }
         let deadline = tokio::time::Instant::now() + TUN_CLOSE_LIMIT;
+        let had_tun = !self.tuns.is_empty();
         for tun in self.tuns.drain(..) {
             tun.close();
             if tokio::time::timeout_at(deadline, tun.wait()).await.is_err() {
                 warn!("a TUN inbound did not give its device and routes back in time");
             }
+        }
+        if had_tun {
+            honk_transport::bootstrap::clear_bootstrap_cache();
         }
     }
 

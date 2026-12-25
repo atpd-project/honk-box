@@ -18,6 +18,9 @@ pub fn register_tun_servers(servers: impl IntoIterator<Item = IpAddr>) {
             own.push(server);
         }
     }
+    drop(own);
+    // The system's resolver may have answered through another adapter until now.
+    crate::bootstrap::clear_bootstrap_cache();
 }
 
 pub fn hosts_path() -> PathBuf {

@@ -218,7 +218,9 @@ impl DnsRuntime {
         self.parts.transport.reap_idle_resources()
     }
 
+    /// Makes later connections look their server names up again, after a network change or a flush.
     pub fn invalidate_upstream_addrs(&self) {
+        honk_transport::bootstrap::clear_bootstrap_cache();
         self.parts.transport.invalidate_upstream_addrs();
     }
 
