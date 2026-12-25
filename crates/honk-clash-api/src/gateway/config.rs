@@ -1,7 +1,7 @@
 use super::{ClashState, error_response};
 use axum::{
     extract::State,
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Json, Response},
 };
 use bytes::Bytes;
@@ -9,21 +9,7 @@ use std::sync::Arc;
 
 /// GET / — health check; redirects browsers to the UI when one is hosted.
 pub(super) async fn hello(State(s): State<Arc<ClashState>>, headers: HeaderMap) -> Response {
-    let wants_json = [header::ACCEPT, header::CONTENT_TYPE].iter().any(|name| {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.contains("application/json"))
-    });
-    if !s.external_ui.is_empty() && !wants_json {
-        // 302 Found, same as a dashboard would follow after login.
-        return Response::builder()
-            .status(StatusCode::FOUND)
-            .header(header::LOCATION, "/ui/")
-            .body(axum::body::Body::empty())
-            .expect("static redirect response");
-    }
-    Json(serde_json::json!({"hello": "clash"})).into_response()
+    crate::hello(!s.external_ui.is_empty(), &headers)
 }
 
 /// GET /version — version info enabling premium/meta features in dashboards.

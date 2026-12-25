@@ -503,7 +503,7 @@ fn cmd_version() {
         "server-inbounds",
         #[cfg(feature = "clash_api")]
         "clash-api",
-        #[cfg(feature = "native_api")]
+        #[cfg(feature = "userspace_native_api")]
         "native-api",
         #[cfg(feature = "native_ui")]
         "native-ui",

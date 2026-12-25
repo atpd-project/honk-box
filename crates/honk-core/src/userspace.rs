@@ -669,6 +669,20 @@ impl UserspaceRouter {
         Arc::clone(&self.state().groups)
     }
 
+    /// Configuration, groups and runtimes of one state.
+    pub fn outbound_view(&self) -> (Arc<Config>, Arc<GroupManager>, Arc<OutboundRuntimeRegistry>) {
+        let state = self.state();
+        (
+            Arc::clone(&state.config),
+            Arc::clone(&state.groups),
+            Arc::clone(&state.runtimes),
+        )
+    }
+
+    pub fn proxy_registry(&self) -> &Arc<ProxyRegistry> {
+        &self.registry
+    }
+
     pub fn group_names(&self) -> Vec<String> {
         self.state().group_names.clone()
     }

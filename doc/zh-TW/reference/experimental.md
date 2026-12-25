@@ -348,6 +348,8 @@ Chrome 還會詢問公網網站能否存取私有位址或 loopback 位址。把
 
 ### `clash_api.external_ui`
 
+[使用者態引擎](./api.md#使用者態引擎)（Windows）只提供既有目錄，不會下載；本節其餘內容針對閘道器。
+
 `external_ui` 寫絕對路徑就依原值使用。寫相對路徑時，honk 依序在 `experimental.runtime.data_dir` 下、`/var/share/honk` 下和目前工作目錄裡找第一個已存在的路徑，檔案或目錄都算；先找到的是檔案也直接使用。三處都沒有時，honk 在 `experimental.runtime.data_dir` 下建立目標目錄。
 
 面板的下載 URL 和出口見 [`assets.ui`](./assets.md)。目標目錄不存在或為空時，honk 在背景下載 dashboard ZIP。`assets.ui.url` 非空會替換內建的 zashboard URL；`HONK_UI_DOWNLOAD_URL` 比兩者優先順序都高。

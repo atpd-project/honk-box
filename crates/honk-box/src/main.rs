@@ -90,6 +90,7 @@ mod userspace_entry {
     use honk_core::userspace::{ProcessLookupFn, UserspaceRouter};
     use honk_inbound::InboundRouter;
     use tracing::info;
+    use tracing_subscriber::prelude::*;
 
     #[derive(Parser)]
     #[command(
@@ -147,18 +148,31 @@ mod userspace_entry {
     pub(super) fn run_with_args(args: Vec<String>) -> anyhow::Result<()> {
         honk_platform::configure_process_environment();
         let _timer_resolution = honk_platform::enable_high_resolution_timer();
-        tracing_subscriber::fmt()
-            .with_env_filter(
-                tracing_subscriber::EnvFilter::try_from_default_env()
-                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-            )
-            .init();
+        // The filter covers the console only: `/logs` clients choose their own level.
+        let console = tracing_subscriber::fmt::layer().with_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        );
+        let subscriber = tracing_subscriber::registry().with(console);
+        #[cfg(feature = "clash_api")]
+        let (subscriber, log_handle) = {
+            let (layer, handle) = honk_core::clash_log::layer();
+            (subscriber.with(layer), handle)
+        };
+        subscriber.init();
 
         let runtime = build_tokio_runtime()?;
-        runtime.block_on(async_main(args))
+        runtime.block_on(async_main(
+            args,
+            #[cfg(feature = "clash_api")]
+            log_handle,
+        ))
     }
 
-    async fn async_main(args: Vec<String>) -> anyhow::Result<()> {
+    async fn async_main(
+        args: Vec<String>,
+        #[cfg(feature = "clash_api")] log_handle: honk_core::clash_log::ClashLogHandle,
+    ) -> anyhow::Result<()> {
         let cli = Cli::parse_from(args);
         let mut cfg = honk_config::Config::from_file(cli.config.to_str().unwrap())
             .with_context(|| format!("failed to parse config '{}'", cli.config.display()))?;
@@ -257,9 +271,11 @@ mod userspace_entry {
             honk_core::box_runtime::SubscriptionRefreshComponent::new(Arc::clone(&userspace)),
         ));
         #[cfg(feature = "clash_api")]
-        if let Some(clash_api) =
-            honk_clash_api::UserspaceClashApiComponent::from_config(&cfg, Arc::clone(&userspace))
-        {
+        if let Some(clash_api) = honk_clash_api::UserspaceClashApiComponent::from_config(
+            &cfg,
+            Arc::clone(&userspace),
+            log_handle,
+        ) {
             box_rt.register_component(Arc::new(clash_api));
         }
         #[cfg(not(feature = "clash_api"))]
@@ -271,7 +287,7 @@ mod userspace_entry {
                 .is_empty(),
             "experimental.clash_api.external_controller is configured, but this build was compiled without the clash-api feature"
         );
-        #[cfg(feature = "native_api")]
+        #[cfg(feature = "userspace_native_api")]
         if let Some(native_api) = honk_native_api::UserspaceNativeApiComponent::from_config(
             &cfg,
             &cli.config,
@@ -279,7 +295,7 @@ mod userspace_entry {
         ) {
             box_rt.register_component(Arc::new(native_api));
         }
-        #[cfg(not(feature = "native_api"))]
+        #[cfg(not(feature = "userspace_native_api"))]
         anyhow::ensure!(
             !cfg.experimental.native_api.enabled,
             "experimental.native_api.enabled is true, but this build was compiled without the native-api feature"

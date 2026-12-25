@@ -5,7 +5,7 @@ use honk_group::group::{
     ScoreVerificationState, ScoreWaitReason, SelectionNetwork,
 };
 
-pub(super) fn verification(
+pub(crate) fn verification(
     group_manager: &GroupManager,
     group: &str,
 ) -> (Option<String>, serde_json::Value) {
@@ -94,7 +94,7 @@ fn snapshot(
     })
 }
 
-pub(super) fn counters(counters: ScoreVerificationCounters) -> serde_json::Value {
+pub(crate) fn counters(counters: ScoreVerificationCounters) -> serde_json::Value {
     serde_json::json!({
         "provisionalSelections": counters.provisional_selections,
         "usableSelections": counters.usable_selections,
@@ -120,7 +120,7 @@ fn challenger(value: &ScoreChallenger) -> serde_json::Value {
     })
 }
 
-pub(super) fn budget(value: ScoreBudgetCounters) -> serde_json::Value {
+pub(crate) fn budget(value: ScoreBudgetCounters) -> serde_json::Value {
     serde_json::json!({
         "businessStarts": value.business_starts,
         "sources": { "cold": value.cold_trial_starts, "periodic": value.periodic_trial_starts, "recovery": value.recovery_starts },

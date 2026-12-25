@@ -52,6 +52,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-boring.workspace = true
 tracing.workspace = true
+tracing-subscriber.workspace = true
 uuid.workspace = true
 
 # HTTP control-plane APIs (`honk-clash-api`, `honk-native-api`, `honk-mcp`) live
@@ -63,7 +64,6 @@ jiff.workspace = true
 clap.workspace = true
 libc.workspace = true
 nix.workspace = true
-tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libsystemd.workspace = true

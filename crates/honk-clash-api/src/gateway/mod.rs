@@ -10,62 +10,28 @@
 
 pub mod doh;
 pub use honk_core::clash_log as logs;
-mod score;
 pub mod ui;
 
 mod config;
 mod dns_providers;
 mod proxies;
 mod stats;
-mod streams;
 
+use crate::proxies::DelayContext;
+pub use crate::streams::StreamSamplers;
+use crate::streams::{self, StreamContext};
+use crate::{Auth, auth_middleware, error_response, score, serve_ui};
 use axum::{
     Router,
-    extract::{FromRequestParts, State, ws::WebSocketUpgrade},
-    http::{StatusCode, header, request::Parts},
-    middleware::{self, Next},
-    response::{IntoResponse, Json, Response},
+    extract::FromRef,
+    middleware,
     routing::{delete, get, post},
 };
-use bytes::Bytes;
 use honk_config::Config;
 use honk_core::mode::{DatapathFlagsHandle, SharedModeState};
 use honk_group::alive::AliveDialerSet;
 use honk_group::group::SharedGroupManager;
 use std::sync::Arc;
-use std::time::Duration;
-
-pub(super) const STREAM_CHANNEL_CAPACITY: usize = 16;
-
-/// Lazily populated fan-out for high-frequency API streams. A sampler checks
-/// receiver count before it snapshots or serializes any data.
-pub struct StreamSamplers {
-    pub(super) connections: dashmap::DashMap<Duration, tokio::sync::broadcast::Sender<Arc<Bytes>>>,
-    pub(super) traffic: tokio::sync::broadcast::Sender<Arc<Bytes>>,
-    pub(super) traffic_started: std::sync::atomic::AtomicBool,
-    pub(super) memory: tokio::sync::broadcast::Sender<Arc<Bytes>>,
-    pub(super) memory_started: std::sync::atomic::AtomicBool,
-}
-
-impl StreamSamplers {
-    pub fn new() -> Self {
-        let (traffic, _) = tokio::sync::broadcast::channel(STREAM_CHANNEL_CAPACITY);
-        let (memory, _) = tokio::sync::broadcast::channel(STREAM_CHANNEL_CAPACITY);
-        Self {
-            connections: dashmap::DashMap::new(),
-            traffic,
-            traffic_started: std::sync::atomic::AtomicBool::new(false),
-            memory,
-            memory_started: std::sync::atomic::AtomicBool::new(false),
-        }
-    }
-}
-
-impl Default for StreamSamplers {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 pub struct ClashState {
     pub config: Arc<tokio::sync::RwLock<Arc<Config>>>,
@@ -106,6 +72,28 @@ pub struct ClashState {
     pub dns_service: honk_dns::DnsService,
     /// Shared lazy samplers for high-fanout websocket/HTTP streams.
     pub stream_samplers: Arc<StreamSamplers>,
+}
+
+impl FromRef<Arc<ClashState>> for StreamContext {
+    fn from_ref(state: &Arc<ClashState>) -> Self {
+        Self {
+            tracker: Arc::clone(&state.connection_tracker),
+            stats: Some(Arc::clone(&state.stats)),
+            samplers: Arc::clone(&state.stream_samplers),
+            log_handle: state.log_handle.clone(),
+        }
+    }
+}
+
+impl FromRef<Arc<ClashState>> for DelayContext {
+    fn from_ref(state: &Arc<ClashState>) -> Self {
+        Self {
+            alive_set: Arc::clone(&state.alive_set),
+            group_manager: Arc::clone(&state.group_manager),
+            runtime_registry: Arc::clone(&state.runtime_registry),
+            proxy_registry: Arc::clone(&state.proxy_registry),
+        }
+    }
 }
 
 /// Managed [`honk_adapter::Lifecycle`] component for the Unix gateway Clash API.
@@ -242,7 +230,10 @@ pub fn router(state: Arc<ClashState>) -> Router {
             get(dns_providers::get_rule_provider).put(dns_providers::refresh_rule_provider),
         )
         .route_layer(middleware::from_fn_with_state(
-            Arc::clone(&state),
+            Arc::new(Auth {
+                secret: state.secret.clone(),
+                access: state.access.clone(),
+            }),
             auth_middleware,
         ));
 
@@ -264,22 +255,7 @@ pub fn router(state: Arc<ClashState>) -> Router {
                 runtime_registry: Arc::clone(&state.runtime_registry),
             }));
         }
-        app = app
-            // 301 Moved Permanently, matching sing-box's RedirectHandler.
-            .route(
-                "/ui",
-                get(|| async {
-                    Response::builder()
-                        .status(StatusCode::MOVED_PERMANENTLY)
-                        .header(header::LOCATION, "/ui/")
-                        .body(axum::body::Body::empty())
-                        .expect("static redirect response")
-                }),
-            )
-            .nest_service(
-                "/ui/",
-                tower_http::services::ServeDir::new(&state.external_ui),
-            );
+        app = serve_ui(app, &state.external_ui);
     }
 
     app.layer(state.access.cors(!state.secret.is_empty()))
@@ -354,113 +330,6 @@ async fn serve_when_ready_with_shutdown(
         tracing::error!("clash API server error: {}", error);
     }
     state.connection_tracker.disable_api();
-}
-
-/// Optional websocket upgrade: `None` when the request has no valid WS
-/// handshake headers (plain GET). Used so endpoints can serve both the
-/// JSON document and the WS stream on the same path.
-pub(super) struct MaybeWs(pub(super) Option<WebSocketUpgrade>);
-
-impl<S> FromRequestParts<S> for MaybeWs
-where
-    S: Send + Sync,
-{
-    type Rejection = std::convert::Infallible;
-
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        Ok(Self(
-            WebSocketUpgrade::from_request_parts(parts, state)
-                .await
-                .ok(),
-        ))
-    }
-}
-
-/// When `secret` is configured, every request needs
-/// `Authorization: Bearer <secret>` — except websocket upgrades, which may
-/// pass `?token=<secret>` because browsers cannot set headers on WS
-/// handshakes. The query token is percent-decoded before comparison so
-/// secrets containing reserved characters (`+`, `=`, `&`, ...) match.
-/// Failures get 401 `{"message":"Unauthorized"}`. A page that
-/// [`crate::AccessControl`] does not admit gets 403.
-async fn auth_middleware(
-    State(s): State<Arc<ClashState>>,
-    req: axum::extract::Request,
-    next: Next,
-) -> Response {
-    if let Some(reason) = s.access.refusal(req.headers(), !s.secret.is_empty()) {
-        return error_response(StatusCode::FORBIDDEN, reason);
-    }
-    if s.secret.is_empty() {
-        return next.run(req).await;
-    }
-
-    let is_ws_upgrade = req
-        .headers()
-        .get(header::UPGRADE)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.eq_ignore_ascii_case("websocket"))
-        .unwrap_or(false);
-    if is_ws_upgrade
-        && let Some(token) = req
-            .uri()
-            .query()
-            .and_then(|q| query_param(q, "token"))
-            .filter(|t| !t.is_empty())
-    {
-        let decoded = percent_encoding::percent_decode_str(token).decode_utf8_lossy();
-        if constant_time_eq(decoded.as_bytes(), s.secret.as_bytes()) {
-            return next.run(req).await;
-        }
-        return unauthorized();
-    }
-
-    let ok = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer "))
-        .is_some_and(|token| constant_time_eq(token.as_bytes(), s.secret.as_bytes()));
-    if ok {
-        next.run(req).await
-    } else {
-        unauthorized()
-    }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-fn unauthorized() -> Response {
-    (
-        StatusCode::UNAUTHORIZED,
-        Json(serde_json::json!({"message": "Unauthorized"})),
-    )
-        .into_response()
-}
-
-/// Extract `key` from a raw `a=1&b=2` query string. The value is returned
-/// verbatim (not percent-decoded); callers decode as needed — the WS auth
-/// path percent-decodes the token before comparing it to the secret.
-fn query_param<'q>(query: &'q str, key: &str) -> Option<&'q str> {
-    query.split('&').find_map(|pair| {
-        pair.split_once('=')
-            .filter(|(k, _)| *k == key)
-            .map(|(_, v)| v)
-    })
-}
-
-/// JSON error body in the clash `{"message": ...}` shape.
-pub(super) fn error_response(status: StatusCode, message: &str) -> Response {
-    (status, Json(serde_json::json!({"message": message}))).into_response()
 }
 
 #[cfg(test)]

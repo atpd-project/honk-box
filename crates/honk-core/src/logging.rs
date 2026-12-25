@@ -26,11 +26,6 @@ impl tracing_subscriber::fmt::time::FormatTime for LocalTime {
 /// otherwise.
 pub const QUIET_LOG_TARGETS: &str = "quinn::endpoint=off";
 
-/// The target [`QUIET_LOG_TARGETS`] silences; Clash and native log capture
-/// always exclude it.
-#[cfg(any(feature = "clash_api", feature = "native_api"))]
-pub const QUIET_TARGET: &str = "quinn::endpoint";
-
 /// WARN when a persisting state is entered, DEBUG for its repeats, so a
 /// failure retried every tick reports once per episode. The caller decides
 /// entry (e.g. `!flag.swap(true)`); the event keeps the caller's target.

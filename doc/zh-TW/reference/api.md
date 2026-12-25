@@ -9,7 +9,8 @@
 | 發行產物 | 原生 API | 內嵌 UI | Clash API |
 | --- | --- | --- | --- |
 | `honk-box-linux-*`（閘道器）、`honk-box-android-arm64` | 有 | 無 | 有 |
-| `honk-box-server-linux-*`、`honk-box-server-windows-x86_64`、`honk-box-windows-x86_64` | 無 | 無 | 無 |
+| `honk-box-windows-x86_64` | [部分](#使用者態引擎) | 無 | [部分](#使用者態引擎) |
+| `honk-box-server-linux-*`、`honk-box-server-windows-x86_64` | 無 | 無 | 無 |
 
 發行產物都不內嵌 UI。請用 `native_ui` 自行建置，或把 `ui` 指向已安裝的 doona 目錄。
 
@@ -1438,6 +1439,15 @@ Global 繫結的是穩定身分：目標消失後，新流量依 fail-closed 處
 
 原生 HTTP 自己另有五秒的 graceful drain；上面這些阻塞等待結束之前，總退出時間還可能被拉長。見[終止所有權](../design/control-plane.md#終止所有權)。
 
+## 使用者態引擎
+
+Windows 以及所有未啟用 `core` feature 的建置使用使用者態引擎。它提供兩套 API 的一部分。
+
+- **Clash API：** 提供 [endpoint 表](#endpoint-表)中的全部路由，`/stats`、`/dns/query`、`/cache/*` 與 `PUT /providers/rules/{name}` 除外。`PUT /configs` 帶 `path` 時載入該檔案。在 Windows 上，`/memory` 與 `memory` 欄位為 0。`external_ui` 只提供既有目錄，此引擎不會下載面板。
+- **原生 API：** `GET /api/v1/health`、`/runtime`、`/groups`、`/connections` 與 `/rule-sets`，`PUT /groups/{name}/select`，`DELETE /connections/{id}`，`POST /rule-sets/{tag}/refresh` 與 `/reload`，以及 MCP 路徑。doona 需要更多路由，無法搭配使用；請改用 Clash 面板。
+
+對應的 Cargo feature 是 `clash_api` 與 `userspace_native_api`。
+
 ## 啟用與認證
 
 只有 `experimental.clash_api.external_controller` 非空，且二進位檔包含 `clash_api` feature 時，API 服務才會啟動。控制器位址必須是 `127.0.0.1:9090` 或 `[::1]:9090` 這樣的數字 socket 位址，不能寫 DNS 主機名稱。寫成 `:port` 會繫結到 `0.0.0.0:port`。
@@ -1464,7 +1474,7 @@ API 自身不提供 TLS。請把它繫結到 localhost，或在前方放一個 T
 
 ## endpoint 表
 
-下表與 `crates/honk-core/src/experimental/clash_api.rs` 中的 router 一致。
+下表與 `crates/honk-clash-api/src/gateway/mod.rs` 中的 router 一致。
 
 | 方法 | 路徑 | 用途 |
 | --- | --- | --- |

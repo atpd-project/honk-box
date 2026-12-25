@@ -2,7 +2,8 @@
 //! [`honk_core::userspace::UserspaceRouter`].
 //!
 //! Runs identically on Windows, macOS, Android, and Linux without pulling in
-//! Unix-only eBPF/control-plane modules.
+//! Unix-only eBPF/control-plane modules. Documents, streams and delay tests are
+//! the gateway's own.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -11,26 +12,60 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
-use axum::middleware::{self, Next};
+use axum::extract::{FromRef, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
-use honk_adapter::{Lifecycle, StartStage, constant_time_eq};
+use honk_adapter::{Lifecycle, StartStage};
 use honk_config::Config;
-use honk_group::group::{SelectionNetwork, SelectorNetworks};
+use honk_config::node::Node;
+use honk_core::clash_log::ClashLogHandle;
+use honk_group::group::{GroupManager, SelectorNetworks};
+use honk_outbound::runtime::OutboundRuntimeRegistry;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{clash_group_type, clash_protocol_type, connection_addr_parts};
-use honk_core::connection_tracker::CloseOutcome;
+use crate::proxies::{
+    DelayContext, DelayQuery, GroupDelayView, build_group_proxy_info, build_node_proxy_info,
+    build_rule_provider_info, group_delay, health_probe_error, proxy_delay, proxy_providers,
+    rule_providers,
+};
+use crate::streams::{self, StreamContext, StreamSamplers};
+use crate::{Auth, auth_middleware, error_response, serve_ui};
 use honk_core::userspace::UserspaceRouter;
 
 struct ApiState {
     userspace: Arc<UserspaceRouter>,
-    secret: String,
-    access: crate::AccessControl,
-    last_traffic: parking_lot::Mutex<Option<(u64, u64)>>,
+    /// Dashboard folder; empty = none.
+    external_ui: String,
+    streams: StreamContext,
+}
+
+impl ApiState {
+    fn new(
+        userspace: Arc<UserspaceRouter>,
+        external_ui: String,
+        log_handle: ClashLogHandle,
+    ) -> Self {
+        let streams = StreamContext {
+            tracker: Arc::clone(userspace.connection_tracker()),
+            stats: None,
+            samplers: Arc::new(StreamSamplers::new()),
+            log_handle,
+        };
+        Self {
+            userspace,
+            external_ui,
+            streams,
+        }
+    }
+}
+
+impl FromRef<Arc<ApiState>> for StreamContext {
+    fn from_ref(state: &Arc<ApiState>) -> Self {
+        state.streams.clone()
+    }
 }
 
 /// Cross-platform Clash REST API hosted inside [`honk_core::box_runtime::BoxRuntime`].
@@ -38,33 +73,46 @@ pub struct UserspaceClashApiComponent {
     listen: String,
     secret: String,
     access: crate::AccessControl,
+    external_ui: String,
+    log_handle: ClashLogHandle,
     userspace: Arc<UserspaceRouter>,
     task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl UserspaceClashApiComponent {
-    pub fn from_config(cfg: &Config, userspace: Arc<UserspaceRouter>) -> Option<Self> {
+    pub fn from_config(
+        cfg: &Config,
+        userspace: Arc<UserspaceRouter>,
+        log_handle: ClashLogHandle,
+    ) -> Option<Self> {
         let listen = cfg.experimental.clash_api.external_controller.trim();
         if listen.is_empty() {
             return None;
         }
+        let settings = &cfg.experimental.clash_api;
+        let external_ui = match settings.external_ui.as_str() {
+            "" => String::new(),
+            path => match cfg.runtime().data_dir.trim() {
+                "" => honk_config::paths::resolve_dependency_path(path),
+                data_dir => {
+                    honk_config::paths::resolve_dependency_path_from(path, data_dir.as_ref())
+                }
+            }
+            .to_string_lossy()
+            .into_owned(),
+        };
         Some(Self {
-            listen: listen.to_owned(),
-            secret: cfg.experimental.clash_api.secret.clone(),
-            access: crate::AccessControl::new(&cfg.experimental.clash_api),
+            listen: match listen.strip_prefix(':') {
+                Some(port) => format!("0.0.0.0:{port}"),
+                None => listen.to_owned(),
+            },
+            secret: settings.secret.clone(),
+            access: crate::AccessControl::new(settings),
+            external_ui,
+            log_handle,
             userspace,
             task: parking_lot::Mutex::new(None),
         })
-    }
-
-    pub fn new(listen: String, secret: String, userspace: Arc<UserspaceRouter>) -> Self {
-        Self {
-            listen,
-            secret,
-            access: crate::AccessControl::default(),
-            userspace,
-            task: parking_lot::Mutex::new(None),
-        }
     }
 }
 
@@ -91,13 +139,26 @@ impl Lifecycle for UserspaceClashApiComponent {
         );
         let listener = tokio::net::TcpListener::bind(addr).await?;
         self.userspace.connection_tracker().enable();
-        let state = Arc::new(ApiState {
-            userspace: Arc::clone(&self.userspace),
-            secret: self.secret.clone(),
-            access: self.access.clone(),
-            last_traffic: parking_lot::Mutex::new(None),
-        });
-        let app = build_router(state);
+        if !self.external_ui.is_empty()
+            && std::fs::read_dir(&self.external_ui).map_or(true, |mut files| files.next().is_none())
+        {
+            tracing::warn!(
+                folder = self.external_ui,
+                "external_ui has no dashboard, and this engine does not download one; unpack it there"
+            );
+        }
+        let state = Arc::new(ApiState::new(
+            Arc::clone(&self.userspace),
+            self.external_ui.clone(),
+            self.log_handle.clone(),
+        ));
+        let app = build_router(
+            state,
+            Auth {
+                secret: self.secret.clone(),
+                access: self.access.clone(),
+            },
+        );
         tracing::info!(listen = %addr, "userspace Clash API listening");
         let handle = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -115,39 +176,9 @@ impl Lifecycle for UserspaceClashApiComponent {
     }
 }
 
-async fn auth_middleware(State(state): State<Arc<ApiState>>, req: Request, next: Next) -> Response {
-    if let Some(reason) = state
-        .access
-        .refusal(req.headers(), !state.secret.is_empty())
-    {
-        return (
-            StatusCode::FORBIDDEN,
-            axum::Json(json!({ "message": reason })),
-        )
-            .into_response();
-    }
-    if state.secret.is_empty() || req.method() == axum::http::Method::OPTIONS {
-        return next.run(req).await;
-    }
-    let expected = format!("Bearer {}", state.secret);
-    let provided = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
-        next.run(req).await
-    } else {
-        (
-            StatusCode::UNAUTHORIZED,
-            axum::Json(json!({ "message": "Unauthorized" })),
-        )
-            .into_response()
-    }
-}
-
-fn build_router(state: Arc<ApiState>) -> Router {
-    Router::new()
+fn build_router(state: Arc<ApiState>, auth: Auth) -> Router {
+    let cors = auth.access.cors(!auth.secret.is_empty());
+    let app = Router::new()
         .route("/", get(hello))
         .route("/version", get(version))
         .route(
@@ -156,25 +187,35 @@ fn build_router(state: Arc<ApiState>) -> Router {
         )
         .route("/proxies", get(get_proxies))
         .route("/proxies/{name}", get(get_proxy).put(put_proxy))
+        .route("/proxies/{name}/delay", get(get_proxy_delay))
         .route("/group", get(get_groups))
         .route("/group/{name}", get(get_group))
+        .route("/group/{name}/delay", get(get_group_delay))
         .route("/rules", get(get_rules))
         .route(
             "/connections",
-            get(get_connections).delete(delete_connections),
+            get(streams::get_connections).delete(streams::delete_connections),
         )
-        .route("/connections/{id}", delete(delete_connection))
-        .route("/traffic", get(get_traffic))
-        .layer(middleware::from_fn_with_state(
-            Arc::clone(&state),
+        .route("/connections/{id}", delete(streams::delete_connection))
+        .route("/traffic", get(streams::get_traffic))
+        .route("/memory", get(streams::get_memory))
+        .route("/logs", get(streams::get_logs))
+        .route("/providers/proxies", get(get_proxy_providers))
+        .route("/providers/rules", get(get_rule_providers))
+        .route("/providers/rules/{name}", get(get_rule_provider))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::new(auth),
             auth_middleware,
-        ))
-        .layer(state.access.cors(!state.secret.is_empty()))
-        .with_state(state)
+        ));
+    let app = match state.external_ui.as_str() {
+        "" => app,
+        dir => serve_ui(app, dir),
+    };
+    app.layer(cors).with_state(state)
 }
 
-async fn hello() -> impl IntoResponse {
-    axum::Json(json!({ "hello": "clash" }))
+async fn hello(State(s): State<Arc<ApiState>>, headers: HeaderMap) -> Response {
+    crate::hello(!s.external_ui.is_empty(), &headers)
 }
 
 async fn version() -> impl IntoResponse {
@@ -277,131 +318,180 @@ async fn put_configs(State(s): State<Arc<ApiState>>, body: Bytes) -> Response {
     }
 }
 
-fn proxy_entry(userspace: &UserspaceRouter, name: &str) -> Option<Value> {
-    if name == "GLOBAL" {
-        let mode = userspace.mode_state().read();
-        let mut all: Vec<String> = vec!["DIRECT".to_owned(), "REJECT".to_owned()];
-        all.extend(userspace.group_names().iter().cloned());
-        all.extend(userspace.nodes().keys().cloned());
-        return Some(json!({
-            "name": "GLOBAL",
-            "type": "Selector",
-            "now": mode.global_selection(),
-            "all": all,
-            "alive": true,
-            "udp": true,
-            "history": [],
-        }));
+/// One state of the engine; a reload in between cannot mix two.
+struct Proxies<'a> {
+    userspace: &'a UserspaceRouter,
+    config: Arc<Config>,
+    groups: Arc<GroupManager>,
+    runtimes: Arc<OutboundRuntimeRegistry>,
+    nodes: Vec<Node>,
+}
+
+impl<'a> Proxies<'a> {
+    fn new(userspace: &'a UserspaceRouter) -> Self {
+        let (config, groups, runtimes) = userspace.outbound_view();
+        Self {
+            userspace,
+            nodes: config.nodes_vec(),
+            config,
+            groups,
+            runtimes,
+        }
     }
-    if name.eq_ignore_ascii_case("DIRECT") {
-        return Some(json!({
-            "name": name,
-            "type": "Direct",
-            "alive": true,
-            "udp": true,
-            "history": [],
-        }));
+
+    fn group(&self, name: &str) -> Option<Value> {
+        let group = self.config.groups().find(|group| group.name == name)?;
+        let alive = self.userspace.alive_set();
+        Some(build_group_proxy_info(group, &self.groups, alive))
     }
-    if name.eq_ignore_ascii_case("REJECT") || name == "block" {
-        return Some(json!({
-            "name": name,
-            "type": "Reject",
-            "alive": true,
-            "udp": true,
-            "history": [],
-        }));
+
+    fn entry(&self, name: &str) -> Option<Value> {
+        let builtin = |kind: &str| {
+            json!({
+                "name": name,
+                "type": kind,
+                "alive": true,
+                "udp": true,
+                "history": [],
+            })
+        };
+        if name == "GLOBAL" {
+            let mut entry = builtin("Selector");
+            let mut all = vec!["DIRECT", "REJECT"];
+            all.extend(self.config.groups().map(|group| group.name.as_str()));
+            all.extend(self.nodes.iter().map(|node| node.name.as_str()));
+            entry["all"] = json!(all);
+            entry["now"] = json!(self.userspace.mode_state().read().global_selection());
+            return Some(entry);
+        }
+        if name.eq_ignore_ascii_case("DIRECT") {
+            return Some(builtin("Direct"));
+        }
+        if name.eq_ignore_ascii_case("REJECT") || name == "block" {
+            return Some(builtin("Reject"));
+        }
+        if let Some(group) = self.group(name) {
+            return Some(group);
+        }
+        if let Some(node) = self.nodes.iter().find(|node| node.name == name) {
+            let alive = self.userspace.alive_set();
+            return Some(build_node_proxy_info(
+                node,
+                &self.nodes,
+                alive,
+                &self.runtimes,
+            ));
+        }
+        self.userspace.endpoints().get(name)?;
+        Some(builtin("Endpoint"))
     }
-    if let Some(policy) = userspace.groups().get_group_policy(name) {
-        let all = userspace.groups().node_names_in_group(name);
-        let now = userspace
-            .groups()
-            .get_selector_choice(name, SelectionNetwork::Tcp)
-            .or_else(|| all.first().cloned())
-            .unwrap_or_default();
-        return Some(json!({
-            "name": name,
-            "type": clash_group_type(policy),
-            "now": now,
-            "all": all,
-            "alive": true,
-            "udp": true,
-            "history": [],
-        }));
-    }
-    if let Some(node) = userspace.nodes().get(name) {
-        return Some(json!({
-            "name": node.name,
-            "type": clash_protocol_type(node.protocol()),
-            "alive": true,
-            "udp": true,
-            "history": [],
-        }));
-    }
-    if let Some(ep) = userspace.endpoints().get(name) {
-        return Some(json!({
-            "name": ep.tag(),
-            "type": "Endpoint",
-            "alive": true,
-            "udp": true,
-            "history": [],
-        }));
-    }
-    None
 }
 
 async fn get_groups(State(s): State<Arc<ApiState>>) -> impl IntoResponse {
-    let proxies: Vec<Value> = s
-        .userspace
-        .group_names()
-        .iter()
-        .filter_map(|group| proxy_entry(&s.userspace, group))
+    let proxies = Proxies::new(&s.userspace);
+    let groups: Vec<Value> = proxies
+        .config
+        .groups()
+        .filter_map(|group| proxies.group(&group.name))
         .collect();
-    axum::Json(json!({ "proxies": proxies }))
+    axum::Json(json!({ "proxies": groups }))
 }
 
 async fn get_group(State(s): State<Arc<ApiState>>, Path(name): Path<String>) -> Response {
-    if s.userspace.groups().get_group_policy(&name).is_some()
-        && let Some(entry) = proxy_entry(&s.userspace, &name)
-    {
-        return axum::Json(entry).into_response();
+    match Proxies::new(&s.userspace).group(&name) {
+        Some(group) => axum::Json(group).into_response(),
+        None => error_response(StatusCode::NOT_FOUND, "group not found"),
     }
-    (
-        StatusCode::NOT_FOUND,
-        axum::Json(json!({ "message": "group not found" })),
-    )
-        .into_response()
 }
 
 async fn get_proxies(State(s): State<Arc<ApiState>>) -> impl IntoResponse {
-    let mut map = BTreeMap::new();
+    let proxies = Proxies::new(&s.userspace);
     // Groups list the built-ins as `direct` and `block`.
-    for builtin in ["GLOBAL", "DIRECT", "REJECT", "direct", "block"] {
-        if let Some(v) = proxy_entry(&s.userspace, builtin) {
-            map.insert(builtin.to_owned(), v);
-        }
-    }
-    for group in s.userspace.group_names() {
-        if let Some(v) = proxy_entry(&s.userspace, &group) {
-            map.insert(group, v);
-        }
-    }
-    let nodes = s.userspace.nodes();
-    for name in nodes.keys() {
-        if let Some(v) = proxy_entry(&s.userspace, name) {
-            map.insert(name.clone(), v);
-        }
-    }
+    let map: BTreeMap<&str, Value> = ["GLOBAL", "DIRECT", "REJECT", "direct", "block"]
+        .into_iter()
+        .chain(proxies.config.groups().map(|group| group.name.as_str()))
+        .chain(proxies.nodes.iter().map(|node| node.name.as_str()))
+        .filter_map(|name| Some((name, proxies.entry(name)?)))
+        .collect();
     axum::Json(json!({ "proxies": map }))
 }
 
 async fn get_proxy(State(s): State<Arc<ApiState>>, Path(name): Path<String>) -> Response {
-    match proxy_entry(&s.userspace, &name) {
-        Some(v) => axum::Json(v).into_response(),
-        None => (
-            StatusCode::NOT_FOUND,
-            axum::Json(json!({ "message": "proxy not found" })),
-        )
-            .into_response(),
+    match Proxies::new(&s.userspace).entry(&name) {
+        Some(entry) => axum::Json(entry).into_response(),
+        None => error_response(StatusCode::NOT_FOUND, "proxy not found"),
+    }
+}
+
+/// The test keeps this state: a reload starts new probes of its own.
+fn delay_context(userspace: &UserspaceRouter) -> (Arc<Config>, DelayContext) {
+    let (config, groups, runtimes) = userspace.outbound_view();
+    let context = DelayContext {
+        alive_set: Arc::clone(userspace.alive_set()),
+        group_manager: Arc::new(parking_lot::RwLock::new(groups)),
+        runtime_registry: Arc::new(parking_lot::RwLock::new(runtimes)),
+        proxy_registry: Arc::clone(userspace.proxy_registry()),
+    };
+    (config, context)
+}
+
+async fn get_proxy_delay(
+    State(s): State<Arc<ApiState>>,
+    Path(name): Path<String>,
+    Query(query): Query<DelayQuery>,
+) -> Response {
+    let (config, context) = delay_context(&s.userspace);
+    s.userspace
+        .alive_set()
+        .run_external_probe(move |cancel| async move {
+            proxy_delay(context, Box::new(config), name, query, cancel).await
+        })
+        .await
+        .unwrap_or_else(health_probe_error)
+}
+
+async fn get_group_delay(
+    State(s): State<Arc<ApiState>>,
+    Path(name): Path<String>,
+    Query(query): Query<DelayQuery>,
+) -> Response {
+    let (config, context) = delay_context(&s.userspace);
+    s.userspace
+        .alive_set()
+        .run_external_probe(move |cancel| async move {
+            group_delay(
+                &context,
+                &config,
+                &name,
+                &query,
+                cancel,
+                GroupDelayView::Members,
+            )
+            .await
+        })
+        .await
+        .unwrap_or_else(health_probe_error)
+}
+
+async fn get_proxy_providers(State(s): State<Arc<ApiState>>) -> impl IntoResponse {
+    let (config, groups, runtimes) = s.userspace.outbound_view();
+    axum::Json(proxy_providers(
+        &config,
+        &groups,
+        s.userspace.alive_set(),
+        &runtimes,
+    ))
+}
+
+async fn get_rule_providers(State(s): State<Arc<ApiState>>) -> impl IntoResponse {
+    axum::Json(rule_providers(&s.userspace.config()))
+}
+
+async fn get_rule_provider(State(s): State<Arc<ApiState>>, Path(name): Path<String>) -> Response {
+    let config = s.userspace.config();
+    match config.routing.rule_set.iter().find(|rs| rs.tag == name) {
+        Some(rs) => axum::Json(build_rule_provider_info(rs)).into_response(),
+        None => error_response(StatusCode::NOT_FOUND, "rule provider not found"),
     }
 }
 
@@ -423,7 +513,7 @@ async fn put_proxy(
             .into_response();
     };
     if group_name == "GLOBAL" {
-        if proxy_entry(&s.userspace, &parsed.name).is_none() || parsed.name == "GLOBAL" {
+        if parsed.name == "GLOBAL" || Proxies::new(&s.userspace).entry(&parsed.name).is_none() {
             return (
                 StatusCode::BAD_REQUEST,
                 axum::Json(json!({ "message": "proxy not found" })),
@@ -466,131 +556,149 @@ async fn get_rules(State(s): State<Arc<ApiState>>) -> impl IntoResponse {
     axum::Json(json!({ "rules": rules }))
 }
 
-async fn get_connections(State(s): State<Arc<ApiState>>) -> impl IntoResponse {
-    let tracker = s.userspace.connection_tracker();
-    let (closed_up, closed_down) = tracker.closed_totals();
-    let snapshots = tracker.snapshot();
-    let mut active_up = 0u64;
-    let mut active_down = 0u64;
-    let connections: Vec<Value> = snapshots
-        .into_iter()
-        .map(|c| {
-            active_up += c.upload;
-            active_down += c.download;
-            let (src_ip, src_port) = connection_addr_parts(&c.source);
-            let (dst_ip, dst_port) = connection_addr_parts(&c.destination);
-            let start = std::time::SystemTime::now()
-                .checked_sub(c.start_time.elapsed())
-                .map(|time| {
-                    jiff::Timestamp::try_from(time)
-                        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
-                        .to_string()
-                })
-                .unwrap_or_default();
-            json!({
-                "id": c.id,
-                "upload": c.upload,
-                "download": c.download,
-                "start": start,
-                "chains": c.chains,
-                "rule": c.rule,
-                "rulePayload": c.rule_payload,
-                "metadata": {
-                    "network": c.network,
-                    "type": c.network,
-                    "sourceIP": src_ip,
-                    "destinationIP": dst_ip,
-                    "sourcePort": src_port,
-                    "destinationPort": dst_port,
-                    "host": c.domain.unwrap_or_default(),
-                    "dnsMode": "normal",
-                    "process": c.process.unwrap_or_default(),
-                    "processPath": c.process_path.unwrap_or_default(),
-                }
-            })
-        })
-        .collect();
-    axum::Json(json!({
-        "uploadTotal": closed_up + active_up,
-        "downloadTotal": closed_down + active_down,
-        "connections": connections,
-    }))
-}
-
-async fn delete_connections(State(s): State<Arc<ApiState>>) -> StatusCode {
-    let summary = s
-        .userspace
-        .connection_tracker()
-        .close_matching(None, None, usize::MAX)
-        .await
-        .expect("all current tracked entries fit usize");
-    if summary.failed {
-        StatusCode::SERVICE_UNAVAILABLE
-    } else {
-        StatusCode::NO_CONTENT
-    }
-}
-
-async fn delete_connection(State(s): State<Arc<ApiState>>, Path(id): Path<String>) -> StatusCode {
-    match s.userspace.connection_tracker().close_id(&id).await {
-        CloseOutcome::Closed | CloseOutcome::Gone => StatusCode::NO_CONTENT,
-        CloseOutcome::NotClosable => StatusCode::CONFLICT,
-        CloseOutcome::Failed => StatusCode::SERVICE_UNAVAILABLE,
-    }
-}
-
-async fn get_traffic(State(s): State<Arc<ApiState>>) -> impl IntoResponse {
-    let (total_up, total_down) = s
-        .userspace
-        .stats()
-        .snapshot()
-        .values()
-        .fold((0u64, 0u64), |(u, d), st| {
-            (u.saturating_add(st.tx_bytes), d.saturating_add(st.rx_bytes))
-        });
-    let (up, down) = {
-        let mut prev = s.last_traffic.lock();
-        let delta = match *prev {
-            Some((prev_up, prev_down)) => (
-                total_up.saturating_sub(prev_up),
-                total_down.saturating_sub(prev_down),
-            ),
-            None => (0, 0),
-        };
-        *prev = Some((total_up, total_down));
-        delta
-    };
-    let mut resp = axum::Json(json!({
-        "up": up,
-        "down": down,
-    }))
-    .into_response();
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    #[tokio::test]
-    async fn userspace_clash_api_serves_endpoints_and_enforces_secret() {
-        let cfg = Config::default();
-        let userspace = Arc::new(UserspaceRouter::from_config(&cfg, None, None).unwrap());
+    fn log_handle() -> ClashLogHandle {
+        honk_core::clash_log::layer::<tracing_subscriber::Registry>().1
+    }
+
+    async fn serve_api(config: &Config, secret: &str) -> SocketAddr {
+        let userspace = Arc::new(UserspaceRouter::from_config(config, None, None).unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let state = Arc::new(ApiState {
-            userspace,
-            secret: "top-secret".to_owned(),
-            access: crate::AccessControl::default(),
-            last_traffic: parking_lot::Mutex::new(None),
+        let settings = &config.experimental.clash_api;
+        let state = ApiState::new(userspace, settings.external_ui.clone(), log_handle());
+        let auth = Auth {
+            secret: secret.to_owned(),
+            access: crate::AccessControl::new(settings),
+        };
+        let app = build_router(Arc::new(state), auth);
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        addr
+    }
+
+    async fn get_json(addr: SocketAddr, path: &str) -> Value {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200"), "{path}: {reply}");
+        serde_json::from_str(reply.split_once("\r\n\r\n").unwrap().1).unwrap()
+    }
+
+    /// A SOCKS5 node behind which every request gets a 204.
+    async fn socks_node() -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut greeting = [0; 2];
+                    stream.read_exact(&mut greeting).await?;
+                    let mut methods = vec![0; greeting[1].into()];
+                    stream.read_exact(&mut methods).await?;
+                    stream.write_all(&[5, 0]).await?;
+                    stream.read_exact(&mut [0; 10]).await?;
+                    stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+                    let mut buffer = [0; 1024];
+                    while stream.read(&mut buffer).await? > 0 {
+                        let reply = b"HTTP/1.1 204 No Content\r\ncontent-length: 0\r\n\r\n";
+                        stream.write_all(reply).await?;
+                    }
+                    std::io::Result::Ok(())
+                });
+            }
         });
-        let app = build_router(state);
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+        addr
+    }
+
+    #[tokio::test]
+    async fn dashboards_can_test_delays_and_list_providers() {
+        let node = socks_node().await;
+        let config = json!({
+            "outbounds": [
+                { "type": "socks", "tag": "node", "server": "127.0.0.1", "server_port": node.port() },
+                { "type": "selector", "tag": "group", "outbounds": ["node"] }
+            ],
+            "route": {
+                "rules": [{ "rule_set": "sites", "outbound": "group" }],
+                "rule_set": [{ "type": "inline", "tag": "sites", "rules": [{ "domain": "a.example" }] }],
+                "final": "group"
+            }
         });
+        let addr = serve_api(&Config::from_json_str(&config.to_string()).unwrap(), "").await;
+        let history = async || {
+            let proxies = get_json(addr, "/proxies").await;
+            proxies["proxies"]["node"]["history"].clone()
+        };
+        assert_eq!(history().await, json!([]));
+
+        let test = "delay?url=http%3A%2F%2F192.0.2.1%2F&timeout=5000";
+        let one = get_json(addr, &format!("/proxies/node/{test}")).await;
+        assert!(one["delay"].is_u64(), "{one}");
+        let members = get_json(addr, &format!("/group/group/{test}")).await;
+        assert!(members["node"].is_u64(), "{members}");
+        assert_eq!(history().await.as_array().unwrap().len(), 1);
+
+        let providers = get_json(addr, "/providers/proxies").await;
+        assert_eq!(
+            providers["providers"]["group"]["proxies"][0]["name"],
+            "node"
+        );
+        let rules = get_json(addr, "/providers/rules").await;
+        assert_eq!(rules["providers"]["sites"]["vehicleType"], "Inline");
+    }
+
+    #[tokio::test]
+    async fn dashboards_can_open_streams_with_a_token() {
+        use futures::StreamExt as _;
+        let addr = serve_api(&Config::default(), "s+cret").await;
+        for path in ["connections", "traffic", "memory"] {
+            let url = format!("ws://{addr}/{path}?token=s%2Bcret");
+            let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            let next = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next());
+            let frame = next.await.unwrap().unwrap().unwrap().into_text().unwrap();
+            assert!(serde_json::from_str::<Value>(&frame).unwrap().is_object());
+        }
+        let logs = format!("ws://{addr}/logs?level=info&token=s%2Bcret");
+        tokio_tungstenite::connect_async(logs).await.unwrap();
+        let wrong = format!("ws://{addr}/traffic?token=wrong");
+        tokio_tungstenite::connect_async(wrong).await.unwrap_err();
+    }
+
+    #[tokio::test]
+    async fn a_dashboard_folder_is_served_without_the_secret() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("index.html"), "[1]").unwrap();
+        let mut config = Config::default();
+        config.experimental.clash_api.external_ui = folder.path().to_str().unwrap().to_owned();
+        let addr = serve_api(&config, "top-secret").await;
+        assert_eq!(get_json(addr, "/ui/").await, json!([1]));
+    }
+
+    #[tokio::test]
+    async fn a_relative_dashboard_folder_is_in_the_data_directory() {
+        let data = tempfile::tempdir().unwrap();
+        std::fs::create_dir(data.path().join("ui")).unwrap();
+        let mut config = Config::default();
+        config.runtime_mut().data_dir = data.path().to_str().unwrap().to_owned();
+        config.experimental.clash_api.external_controller = "127.0.0.1:0".to_owned();
+        config.experimental.clash_api.external_ui = "ui".to_owned();
+        let userspace = Arc::new(UserspaceRouter::from_config(&config, None, None).unwrap());
+        let api = UserspaceClashApiComponent::from_config(&config, userspace, log_handle());
+        assert_eq!(
+            std::path::Path::new(&api.unwrap().external_ui),
+            data.path().join("ui")
+        );
+    }
+
+    #[tokio::test]
+    async fn userspace_clash_api_serves_endpoints_and_enforces_secret() {
+        let addr = serve_api(&Config::default(), "top-secret").await;
 
         async fn send(addr: SocketAddr, req: &str) -> String {
             let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -655,15 +763,7 @@ mod tests {
             "expected 204 for valid GLOBAL target: {ok_global}"
         );
 
-        // 5. GET /traffic returns delta instead of cumulative totals
-        let t1 = send(
-            addr,
-            "GET /traffic HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer top-secret\r\nConnection: close\r\n\r\n",
-        )
-        .await;
-        assert!(t1.contains("\"up\":0") && t1.contains("\"down\":0"), "{t1}");
-
-        // 6. GET /group and GET /group/{name}
+        // 5. GET /group and GET /group/{name}
         let groups = send(
             addr,
             "GET /group HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer top-secret\r\nConnection: close\r\n\r\n",
@@ -680,8 +780,6 @@ mod tests {
             missing_group.starts_with("HTTP/1.1 404"),
             "unexpected: {missing_group}"
         );
-
-        server.abort();
     }
 
     #[tokio::test]
@@ -691,16 +789,7 @@ mod tests {
         let mut config = Config::default();
         config.experimental.clash_api.access_control_allow_origin =
             vec!["https://panel.example".to_owned()];
-        let userspace = Arc::new(UserspaceRouter::from_config(&config, None, None).unwrap());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let app = build_router(Arc::new(ApiState {
-            userspace,
-            secret: String::new(),
-            access: crate::AccessControl::new(&config.experimental.clash_api),
-            last_traffic: parking_lot::Mutex::new(None),
-        }));
-        tokio::spawn(async move { axum::serve(listener, app).await });
+        let addr = serve_api(&config, "").await;
         for (origin, admitted) in [
             ("http://localhost:3000", true),
             ("https://panel.example", true),
@@ -730,10 +819,15 @@ mod tests {
             ("0.0.0.0:0", "", false),
             ("0.0.0.0:0", "top-secret", true),
             ("127.0.0.1:0", "", true),
+            (":0", "", false),
+            (":0", "top-secret", true),
         ] {
-            let userspace =
-                Arc::new(UserspaceRouter::from_config(&Config::default(), None, None).unwrap());
-            let api = UserspaceClashApiComponent::new(listen.into(), secret.into(), userspace);
+            let mut config = Config::default();
+            config.experimental.clash_api.external_controller = listen.to_owned();
+            config.experimental.clash_api.secret = secret.to_owned();
+            let userspace = Arc::new(UserspaceRouter::from_config(&config, None, None).unwrap());
+            let api =
+                UserspaceClashApiComponent::from_config(&config, userspace, log_handle()).unwrap();
             let started = api.start(StartStage::PostStart).await;
             assert_eq!(started.is_ok(), starts, "{listen} {secret:?}: {started:?}");
             api.close().await.unwrap();
@@ -744,7 +838,7 @@ mod tests {
     fn built_in_group_members_have_a_proxy_entry() {
         let userspace = UserspaceRouter::from_config(&Config::default(), None, None).unwrap();
         for (name, kind) in [("direct", "Direct"), ("block", "Reject")] {
-            let entry = proxy_entry(&userspace, name).unwrap();
+            let entry = Proxies::new(&userspace).entry(name).unwrap();
             assert_eq!(entry["name"], name);
             assert_eq!(entry["type"], kind);
         }
