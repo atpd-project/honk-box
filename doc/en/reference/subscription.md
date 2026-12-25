@@ -22,6 +22,9 @@ Each subscription is one `providers[]` object with `tag`, `type: "remote"` and `
 | `update_interval` | `86400` | Set the periodic refresh interval; see [`interval`](#interval). |
 | `cache` | `true` | Keep this subscription's body in the subscription store; see [`cache`](#cache). |
 | `download_detour` | `routing` | Select the fetch route; see [`route`](#route). |
+| `http_client` | omitted | sing-box's form of `download_detour`: the tag of an `http_clients[]` entry, or an object with only `detour`. `download_detour` wins when both are set. |
+| `initial_path` | omitted | Local file with a subscription body; see [`initial_path`](#initial_path). |
+| `override_dialer` | omitted | Dial options for every node of this subscription; see [`override_dialer`](#override_dialer). |
 
 ### `ua`
 
@@ -51,7 +54,19 @@ Select the route that fetches this subscription's URL, as `download_detour`. It 
 | Group name | Force that group. |
 | `direct` | Use the bootstrap resolver and bypass mark to connect directly to the host, without routing. This retains the previous direct transport. |
 
-An empty `download_detour` follows routing in every build. honk rejects an unknown group during validation. If the route must work at first start, see [First start when the subscription URL is blocked](#first-start-when-the-subscription-url-is-blocked).
+On the eBPF gateway, an empty `download_detour` follows routing. On Windows and other setups without the eBPF gateway, empty and `routing` connect directly, and a group name makes the fetch fail. honk rejects an unknown group during validation. If the route must work at first start, see [First start when the subscription URL is blocked](#first-start-when-the-subscription-url-is-blocked).
+
+### `initial_path`
+
+At startup, the nodes come from this file when no stored body exists. The download still runs and replaces them. Without the eBPF gateway, the file is used when the first download fails. A missing or invalid file gives a warning.
+
+### `override_dialer`
+
+Replaces dial options of every node, as in sing-box: `detour`, `bind_interface`, `inet4_bind_address`, `inet6_bind_address`, `routing_mark`, `connect_timeout`, `tcp_fast_open`, `tcp_multi_path` and `udp_fragment`. An option that is not set keeps the node's value. Any other key fails `honk-box check`.
+
+`detour` must name a proxy outbound of this configuration, not a group. Nodes that cannot use a detour, such as QUIC protocols, are skipped with a warning.
+
+On the eBPF gateway, a reload that changes `override_dialer` drops the provider's nodes and fetches them again, so no node dials with the old options. If that fetch needs one of those nodes, restart honk: startup uses the stored body.
 
 ## Entry syntax
 
@@ -114,7 +129,7 @@ The previous process has exited before import, so its final body writes are copi
 
 Subscription bodies and their nodes remain runtime state. Neither is written back into the JSON configuration.
 
-Subscription fetches follow routing unless the entry's [`download_detour`](#route) or `assets.route` overrides it. This matches other downloads honk initiates.
+Subscription fetches follow routing unless the entry's [`download_detour`](#route) or `assets.route` overrides it. This matches other downloads honk initiates. Without the eBPF gateway they connect directly; see [`download_detour`](#route).
 
 Routed requests share route decisions and tunnels with geodata and external UI downloads. They retain the same `User-Agent`, headers and download constraints:
 
@@ -148,7 +163,7 @@ On SIGHUP, subscriptions with the same fetch identity (URL + configured `ua` + h
 Failure handling preserves a usable runtime rather than clearing it:
 
 - HTTP, invalid UTF-8 encoding, parse, or no-usable-node failure publishes no replacement nodes and performs no write, so the active nodes and last valid stored body remain. Accepted bodies are persisted byte-for-byte, without repairing encoding.
-- Fetch failures first retry after the smaller of 30 seconds and `interval`, then double the delay up to the smaller of 10 minutes and `interval`. `interval: 0` disables automatic retries. Publication acceptance or rejection clears existing backoff and resumes the normal interval.
+- Fetch failures first retry after the smaller of 30 seconds and `interval`, then double the delay up to the smaller of 10 minutes and `interval`. `interval: 0` disables automatic retries. Publication acceptance or rejection clears existing backoff and resumes the normal interval. Without the eBPF gateway, honk retries every minute instead.
 - A persistence-write failure after parsing is non-fatal. The newly parsed nodes are still returned for publication, and the atomic path never installs a partially written body. The next restart can therefore restore whichever complete valid body remains on disk.
 - An unsupported or malformed node is skipped individually. The shared node builder's warning includes a one-based entry index and a static rejection reason. Stream-normalization failures also retain the canonical field, such as `proxies[1].xhttp` or `outbounds[1].ws_headers`, without exposing supplied header names, values or credentials. The whole body fails only when no usable nodes remain. An empty result never clears the previous generation.
 

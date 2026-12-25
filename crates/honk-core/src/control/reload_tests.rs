@@ -3178,10 +3178,12 @@ async fn changed_inline_rule_set_republishes_and_drops_sniff_only_facts() {
     let cp = test_cp().await;
     let mut config = changed_routing_config();
     let set_names = |config: &mut Config, suffix: &str| {
-        config.routing.rule_set = serde_json::from_value(serde_json::json!([
-            { "tag": "names", "type": "inline", "rules": [{ "domain_suffix": [suffix] }] }
-        ]))
-        .unwrap();
+        let routing: honk_config::routing::RoutingConfig =
+            serde_json::from_value(serde_json::json!({ "rule_set": [
+                { "tag": "names", "type": "inline", "rules": [{ "domain_suffix": [suffix] }] }
+            ] }))
+            .unwrap();
+        config.routing.rule_set = routing.rule_set;
     };
     set_names(&mut config, "a.example");
     config.routing.rules[0].condition = honk_config::routing::RoutingCondition {

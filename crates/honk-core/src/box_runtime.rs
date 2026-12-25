@@ -391,10 +391,15 @@ impl Lifecycle for TailscaleComponent {
     }
 }
 
+#[cfg(feature = "userspace")]
+type FailedFetches = Arc<parking_lot::Mutex<std::collections::HashSet<String>>>;
+
 /// Cross-platform subscription fetch & periodic refresh lifecycle component.
 #[cfg(feature = "userspace")]
 pub struct SubscriptionRefreshComponent {
     userspace: Arc<crate::userspace::UserspaceRouter>,
+    /// Names of the subscriptions whose last fetch failed.
+    failed: FailedFetches,
     task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -403,25 +408,56 @@ impl SubscriptionRefreshComponent {
     pub fn new(userspace: Arc<crate::userspace::UserspaceRouter>) -> Self {
         Self {
             userspace,
+            failed: FailedFetches::default(),
             task: parking_lot::Mutex::new(None),
         }
     }
 
-    /// Fetches the subscriptions of the configuration loaded last.
-    async fn refresh_once(userspace: &crate::userspace::UserspaceRouter) -> anyhow::Result<usize> {
-        let subscriptions = userspace.subscriptions();
+    /// Fetches the subscriptions of the configuration loaded last, or with
+    /// `missing` only those that failed last time or have no nodes yet.
+    async fn refresh_once(
+        userspace: &crate::userspace::UserspaceRouter,
+        failed: &FailedFetches,
+        missing: bool,
+    ) -> anyhow::Result<usize> {
+        let mut subscriptions = userspace.subscriptions();
+        subscriptions.retain(|sub| {
+            !missing
+                || sub.update_interval > 0
+                    && (failed.lock().contains(&sub.name)
+                        || !userspace.has_subscription_nodes(&sub.name))
+        });
         if subscriptions.is_empty() {
             return Ok(0);
         }
         let mgr = honk_provider::subscription::SubscriptionManager::new()?;
         let mut fetched = std::collections::HashMap::new();
-        for sub in subscriptions {
+        for mut sub in subscriptions {
+            // This router cannot carry a download yet, so the default, which
+            // follows the routing rules on the gateway, goes direct.
+            if matches!(sub.download_detour.as_str(), "" | "routing") {
+                sub.download_detour = "direct".to_owned();
+            }
+            // Applied when the nodes are merged, so a reload can change it.
+            sub.override_dialer = None;
             match mgr.fetch(&sub).await {
                 Ok(nodes) => {
+                    failed.lock().remove(&sub.name);
                     fetched.insert(sub.name, nodes);
                 }
                 Err(err) => {
-                    tracing::warn!(subscription = %sub.name, error = %err, "subscription fetch failed");
+                    if failed.lock().insert(sub.name.clone()) {
+                        tracing::warn!(subscription = %sub.name, error = %err, "subscription fetch failed");
+                    } else {
+                        tracing::debug!(subscription = %sub.name, error = %err, "subscription fetch retry failed");
+                    }
+                    if !userspace.has_subscription_nodes(&sub.name)
+                        && let Some(nodes) =
+                            honk_provider::subscription::load_initial_nodes(&sub, &mut Vec::new())
+                                .await
+                    {
+                        fetched.insert(sub.name, nodes);
+                    }
                 }
             }
         }
@@ -438,7 +474,7 @@ impl Lifecycle for SubscriptionRefreshComponent {
 
     async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
         if stage == StartStage::Initialize {
-            match Self::refresh_once(&self.userspace).await {
+            match Self::refresh_once(&self.userspace, &self.failed, false).await {
                 Ok(added) if added > 0 => {
                     tracing::info!(added, "initial cross-platform subscription nodes loaded");
                 }
@@ -449,6 +485,7 @@ impl Lifecycle for SubscriptionRefreshComponent {
             }
         } else if stage == StartStage::Started {
             let userspace = Arc::clone(&self.userspace);
+            let failed = Arc::clone(&self.failed);
             let handle = tokio::spawn(async move {
                 let mut waited = 0u64;
                 loop {
@@ -461,11 +498,11 @@ impl Lifecycle for SubscriptionRefreshComponent {
                         .filter(|s| s.update_interval > 0)
                         .map(|s| s.update_interval)
                         .min();
-                    if interval.is_none_or(|interval| waited < interval) {
-                        continue;
+                    let due = interval.is_some_and(|interval| waited >= interval);
+                    if due {
+                        waited = 0;
                     }
-                    waited = 0;
-                    if let Err(err) = Self::refresh_once(&userspace).await {
+                    if let Err(err) = Self::refresh_once(&userspace, &failed, !due).await {
                         tracing::warn!(error = %err, "periodic subscription refresh failed");
                     }
                 }
@@ -620,5 +657,76 @@ mod tests {
             rt.http_clients.get("proxy-http").unwrap().detour.as_deref(),
             Some("direct")
         );
+    }
+
+    #[cfg(feature = "userspace")]
+    #[tokio::test]
+    async fn userspace_loads_a_provider_without_a_detour_and_falls_back_to_its_initial_path() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0_u8; 4096]).await.unwrap();
+            let body = "socks5://127.0.0.1:1080#fetched";
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("nodes.txt");
+        std::fs::write(&seed, "socks5://127.0.0.1:1081#seeded").unwrap();
+        let config = Config::from_json_str(
+            &serde_json::json!({
+                "providers": [
+                    {"type": "remote", "tag": "a", "url": format!("http://{address}/sub")},
+                    {"type": "remote", "tag": "b", "url": "http://127.0.0.1:1/sub",
+                     "initial_path": seed}
+                ],
+                "experimental": {"runtime": {"data_dir": directory.path()}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let userspace =
+            Arc::new(crate::userspace::UserspaceRouter::from_config(&config, None, None).unwrap());
+
+        let failed = FailedFetches::default();
+        let added = SubscriptionRefreshComponent::refresh_once(&userspace, &failed, false)
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(added, 2);
+        assert!(failed.lock().iter().eq(["b"]));
+
+        // A retry leaves alone what was fetched, whose server is gone by now.
+        SubscriptionRefreshComponent::refresh_once(&userspace, &failed, true)
+            .await
+            .unwrap();
+        assert!(failed.lock().iter().eq(["b"]));
+        let nodes = userspace.nodes();
+        assert!(nodes.contains_key("fetched") && nodes.contains_key("seeded"));
+
+        let mut overridden = config.clone();
+        let front = Config::from_json_str(
+            r#"{"outbounds": [{"type": "socks", "tag": "front", "server": "127.0.0.1", "server_port": 1082}]}"#,
+        )
+        .unwrap();
+        overridden.extend_nodes(front.nodes().cloned());
+        overridden.subscriptions[0].override_dialer =
+            Some(honk_config::subscription::DialerOverride {
+                detour: Some("front".into()),
+                ..Default::default()
+            });
+        for (config, detour) in [(&overridden, Some("front")), (&config, None)] {
+            userspace.reload(config).unwrap();
+            assert_eq!(
+                userspace.nodes()["fetched"].dialer.detour.as_deref(),
+                detour
+            );
+        }
     }
 }

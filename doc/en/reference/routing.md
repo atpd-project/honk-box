@@ -317,7 +317,18 @@ Populate tables `100` and `200` with the family-specific connected and default r
 }
 ```
 
-A `"type": "remote"` rule set is fetched from its `url`. The first download, when no cached file exists, and a manual refresh always connect directly. For periodic updates, `download_detour` names the node or group that carries the request. Without it, honk uses the `detour` of the `http_clients[]` entry named by the rule set's `http_client`, or by `route.default_http_client` if `http_client` is empty. If the URL must not be requested directly, set `initial_path` to a local copy. An `http_client` tag that is not declared fails validation.
+A `"type": "remote"` rule set is fetched from its `url`. The first download, when no cached file exists, and a manual refresh always connect directly. For periodic updates, `download_detour` names the node or group that carries the request. Without it, honk uses the `detour` of the `http_clients[]` entry named by the rule set's `http_client`, or by `route.default_http_client` if `http_client` is empty. If the URL must not be requested directly, set `initial_path` to a local copy. An `http_client` tag that is not declared fails validation. `http_client` may also be an object with only `detour`.
+
+`tag` may be a list. honk then declares one rule set per tag and replaces `{tag}` in `url`, `path` and `initial_path`. With several tags, `url` (or `path` of a local rule set) and every path that is set need `{tag}`. Without `format`, a name ending in `.json` means `source` and any other means `binary`.
+
+```json
+{
+  "tag": ["geosite-cn", "geosite-google"],
+  "type": "remote",
+  "url": "https://example.com/{tag}.srs",
+  "http_client": { "detour": "proxy" }
+}
+```
 
 ```json
 {

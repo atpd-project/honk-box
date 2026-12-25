@@ -10,7 +10,7 @@ use honk_config::diagnostic::{
 };
 use honk_config::error::{DetailedConfigError, ErrorCategory};
 use honk_config::node::Node;
-use honk_config::subscription::Subscription;
+use honk_config::subscription::{DialerOverride, Subscription};
 use honk_config::types::SubscriptionType;
 
 mod clash;
@@ -159,6 +159,7 @@ const MAX_SUBSCRIPTION_DIAGNOSTICS: usize = 128;
 
 struct AdmissionOwner<'a> {
     source: honk_config::diagnostic::SourceRef,
+    dialer: Option<&'a DialerOverride>,
     diagnostics: &'a mut Vec<DetailedDiagnostic>,
     nodes: Vec<Node>,
     seen: std::collections::HashMap<uuid::Uuid, usize>,
@@ -169,10 +170,12 @@ struct AdmissionOwner<'a> {
 impl<'a> AdmissionOwner<'a> {
     fn new(
         source: &honk_config::diagnostic::SourceRef,
+        dialer: Option<&'a DialerOverride>,
         diagnostics: &'a mut Vec<DetailedDiagnostic>,
     ) -> Self {
         Self {
             source: source.clone(),
+            dialer,
             diagnostics,
             nodes: Vec::new(),
             seen: std::collections::HashMap::new(),
@@ -189,8 +192,24 @@ impl<'a> AdmissionOwner<'a> {
             kind,
         } = outcome;
         match kind {
-            IndexedOutcomeKind::Node(node) => {
-                if node.shadowsocks().is_some_and(|config| {
+            IndexedOutcomeKind::Node(mut node) => {
+                if let Some(dialer) = self.dialer {
+                    dialer.apply_to_node(&mut node);
+                }
+                if node.dialer.detour.is_some() && !node.supports_tunneled_dial() {
+                    // One such node would make the whole provider fail to publish.
+                    self.emit_indexed(
+                        "unsupported-subscription-entry",
+                        Severity::Warning,
+                        ordinal,
+                        line,
+                        path,
+                        (
+                            None,
+                            "subscription node cannot be dialed through a detour; ignored",
+                        ),
+                    );
+                } else if node.shadowsocks().is_some_and(|config| {
                     !matches!(
                         config.resolve_plugin(),
                         Ok(honk_config::node::ShadowsocksPlugin::None
@@ -615,6 +634,39 @@ pub fn parse_subscription_content(sub: &Subscription, content: &str) -> anyhow::
     result.map_err(|error| anyhow::anyhow!(error.to_string()))
 }
 
+/// The nodes of the subscription's `initial_path`, or `None` without one.
+pub async fn load_initial_nodes(
+    sub: &Subscription,
+    diagnostics: &mut Vec<DetailedDiagnostic>,
+) -> Option<Vec<Node>> {
+    let path = sub.initial_path.trim();
+    if path.is_empty() {
+        return None;
+    }
+    let read = async {
+        use tokio::io::AsyncReadExt as _;
+        let mut content = String::new();
+        tokio::fs::File::open(path)
+            .await?
+            .take(MAX_SUBSCRIPTION_BYTES as u64 + 1)
+            .read_to_string(&mut content)
+            .await?;
+        anyhow::ensure!(
+            content.len() <= MAX_SUBSCRIPTION_BYTES,
+            "file exceeds 8 MiB"
+        );
+        parse_subscription_content_with_diagnostics(sub, &content, diagnostics)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))
+    };
+    match read.await {
+        Ok(nodes) => Some(nodes),
+        Err(error) => {
+            tracing::warn!(subscription = %sub.name, %error, "Failed to load subscription initial_path");
+            None
+        }
+    }
+}
+
 /// Parse a subscription body while retaining redacted, indexed entry outcomes.
 pub fn parse_subscription_content_with_diagnostics(
     sub: &Subscription,
@@ -652,7 +704,7 @@ fn parse_subscription_content_attempt(
         None => content,
     };
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
-    let mut owner = AdmissionOwner::new(&source, diagnostics);
+    let mut owner = AdmissionOwner::new(&source, sub.override_dialer.as_ref(), diagnostics);
     let result = match sub.sub_type {
         SubscriptionType::Sip008 => {
             parse_sip008_subscription(content, Some(sub.id), |outcome| owner.emit(outcome))

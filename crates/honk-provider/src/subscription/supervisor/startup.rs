@@ -18,15 +18,22 @@ impl SupervisorState {
             .cloned()
             .collect();
         for subscription in &enabled_subscriptions {
-            let Some(store) = self.store.as_ref() else {
-                requires_network.insert(subscription.id);
-                continue;
-            };
             let mut diagnostics = Vec::new();
-            match store
-                .load_nodes_with_diagnostics(subscription, &mut diagnostics)
-                .await
-            {
+            let stored = match &self.store {
+                Some(store) => {
+                    store
+                        .load_nodes_with_diagnostics(subscription, &mut diagnostics)
+                        .await
+                }
+                None => Ok(None),
+            };
+            let stored = match stored {
+                Ok(None) => {
+                    Ok(super::super::load_initial_nodes(subscription, &mut diagnostics).await)
+                }
+                stored => stored,
+            };
+            match stored {
                 Ok(Some(nodes)) => {
                     honk_config::diagnostic::report_detailed_diagnostics(&diagnostics);
                     let Some(count) = self.add_startup_nodes(

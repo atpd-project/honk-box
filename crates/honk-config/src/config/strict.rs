@@ -146,6 +146,9 @@ const PROVIDER: &[&str] = &[
     "user_agent",
     "update_interval",
     "download_detour",
+    "http_client",
+    "initial_path",
+    "override_dialer",
     // honk extensions (persisted subscription state)
     "id",
     "name",
@@ -156,6 +159,18 @@ const PROVIDER: &[&str] = &[
     "last_updated",
     "node_count",
     "created_at",
+];
+
+const OVERRIDE_DIALER: &[&str] = &[
+    "detour",
+    "bind_interface",
+    "inet4_bind_address",
+    "inet6_bind_address",
+    "routing_mark",
+    "connect_timeout",
+    "tcp_fast_open",
+    "tcp_multi_path",
+    "udp_fragment",
 ];
 
 const HTTP_CLIENT: &[&str] = &[
@@ -230,7 +245,18 @@ pub fn unknown_sing_box_keys(root: &Value) -> Vec<String> {
                     );
                 }
             }
-            "providers" => array_keys(&mut out, "providers", value, PROVIDER),
+            "providers" => {
+                array_keys(&mut out, "providers", value, PROVIDER);
+                for (index, provider) in value.as_array().into_iter().flatten().enumerate() {
+                    let path = format!("providers[{}].override_dialer", index + 1);
+                    object_keys(
+                        &mut out,
+                        &path,
+                        &provider["override_dialer"],
+                        OVERRIDE_DIALER,
+                    );
+                }
+            }
             "http_clients" => array_keys(&mut out, "http_clients", value, HTTP_CLIENT),
             "outbounds" => group_keys(&mut out, value),
             other if !TOP_LEVEL.contains(&other) => out.push(other.to_owned()),

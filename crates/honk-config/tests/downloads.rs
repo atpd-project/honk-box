@@ -1,0 +1,118 @@
+//! sing-box spellings of rule-set and provider downloads.
+
+use honk_config::Config;
+
+fn parse(value: serde_json::Value) -> Config {
+    Config::from_json_str(&value.to_string()).unwrap()
+}
+
+fn check_error(value: serde_json::Value) -> String {
+    Config::check_sing_box_strict(&value.to_string())
+        .unwrap_err()
+        .to_string()
+}
+
+#[test]
+fn a_rule_set_with_several_tags_becomes_one_rule_set_per_tag() {
+    let config = parse(serde_json::json!({"route": {"rule_set": [
+        {"tag": ["geosite/cn", "geoip/cn"], "type": "remote", "url": "https://192.0.2.1/{tag}.json?raw=1",
+         "path": "cache/{tag}.json", "http_client": {"detour": "direct"}},
+        {"tag": ["one"], "rules": [{"domain": ["a.example"]}]}
+    ]}}));
+    let sets = &config.routing.rule_set;
+    let tags: Vec<_> = sets.iter().map(|set| set.tag.as_str()).collect();
+    assert_eq!(tags, ["geosite/cn", "geoip/cn", "one"]);
+    assert_eq!(sets[0].url, sets[1].url);
+    assert_eq!(sets[1].format, "source");
+    assert_eq!(sets[1].download_detour, "direct");
+    assert_eq!(sets[2].kind, "inline");
+    let again = Config::from_json_str(&serde_json::to_string(&config).unwrap()).unwrap();
+    assert_eq!(again.routing.rule_set, config.routing.rule_set);
+
+    for broken in [
+        serde_json::json!({"type": "remote", "url": "https://192.0.2.1/a.srs"}),
+        serde_json::json!({"type": "remote", "url": "https://192.0.2.1/{tag}.srs", "path": "one.srs"}),
+        serde_json::json!({"type": "local", "path": "a.srs"}),
+        serde_json::json!({"rules": []}),
+    ] {
+        let mut rule_set = broken;
+        rule_set["tag"] = serde_json::json!(["a", "b"]);
+        let error = check_error(serde_json::json!({"route": {"rule_set": [rule_set]}}));
+        assert!(error.contains("{tag} placeholder"), "{error}");
+    }
+    assert!(
+        check_error(serde_json::json!({"route": {"rule_set": [{"tag": [], "rules": []}]}}))
+            .contains("tag must not be empty")
+    );
+}
+
+#[test]
+fn an_http_client_supplies_the_detour_of_a_provider() {
+    let config = |provider: serde_json::Value| {
+        let mut entry =
+            serde_json::json!({"type": "remote", "tag": "p", "url": "https://192.0.2.1/sub"});
+        entry
+            .as_object_mut()
+            .unwrap()
+            .extend(provider.as_object().unwrap().clone());
+        serde_json::json!({
+            "outbounds": [{"type": "direct", "tag": "out"}],
+            "http_clients": [{"tag": "hc", "detour": "out"}],
+            "providers": [entry]
+        })
+    };
+    for (provider, detour) in [
+        (serde_json::json!({"http_client": "hc"}), "direct"),
+        (
+            serde_json::json!({"http_client": {"detour": "out"}}),
+            "direct",
+        ),
+        (serde_json::json!({"http_client": {}}), ""),
+        (
+            serde_json::json!({"http_client": "hc", "download_detour": "routing"}),
+            "routing",
+        ),
+    ] {
+        let raw = config(provider);
+        Config::check_sing_box_strict(&raw.to_string()).unwrap();
+        assert_eq!(parse(raw).subscriptions[0].download_detour, detour);
+    }
+    let undeclared = check_error(config(serde_json::json!({"http_client": "nope"})));
+    assert!(
+        undeclared.contains("undeclared http_clients tag"),
+        "{undeclared}"
+    );
+    let headers = check_error(config(serde_json::json!({"http_client": {"headers": {}}})));
+    assert!(headers.contains("only 'detour'"), "{headers}");
+}
+
+#[test]
+fn override_dialer_is_validated() {
+    let config = |dialer: serde_json::Value| {
+        serde_json::json!({
+            "outbounds": [{"type": "socks", "tag": "front", "server": "192.0.2.2", "server_port": 1080}],
+            "providers": [{"type": "remote", "tag": "p", "url": "https://192.0.2.1/sub", "override_dialer": dialer}]
+        })
+    };
+    Config::check_sing_box_strict(
+        &config(serde_json::json!({"detour": "front", "connect_timeout": "3s"})).to_string(),
+    )
+    .unwrap();
+    for (dialer, reason) in [
+        (
+            serde_json::json!({"detour": "missing"}),
+            "must name a proxy outbound",
+        ),
+        (
+            serde_json::json!({"connect_timeout": "soon"}),
+            "positive duration",
+        ),
+        (
+            serde_json::json!({"network_strategy": "fallback"}),
+            "unknown configuration field",
+        ),
+    ] {
+        let error = check_error(config(dialer));
+        assert!(error.contains(reason), "{error}");
+    }
+}

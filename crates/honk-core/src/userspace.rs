@@ -317,7 +317,7 @@ fn build_dns(
 #[derive(Clone)]
 struct Sources {
     config: Config,
-    /// Nodes fetched last, by subscription name.
+    /// Nodes fetched last, by subscription name, without `override_dialer`.
     subscribed: HashMap<String, Vec<Node>>,
 }
 
@@ -334,12 +334,22 @@ impl Sources {
             .subscriptions
             .iter()
             .filter(|subscription| subscription.enabled)
-            .filter_map(|subscription| self.subscribed.get(&subscription.name))
-            .flatten();
-        for node in fetched {
-            if names.insert(node.name.clone()) {
-                merged.push_node(node.clone());
-                added += 1;
+            .filter_map(|subscription| {
+                Some((subscription, self.subscribed.get(&subscription.name)?))
+            });
+        for (subscription, nodes) in fetched {
+            for node in nodes {
+                let mut node = node.clone();
+                if let Some(dialer) = &subscription.override_dialer
+                    && !dialer.apply_to_node(&mut node)
+                {
+                    tracing::warn!(node = %node.name, "subscription node cannot be dialed through a detour; ignored");
+                    continue;
+                }
+                if names.insert(node.name.clone()) {
+                    merged.push_node(node);
+                    added += 1;
+                }
             }
         }
         (merged, added)
@@ -558,6 +568,11 @@ impl UserspaceRouter {
         all.filter(|subscription| subscription.enabled)
             .cloned()
             .collect()
+    }
+
+    /// Whether the subscription has delivered nodes since startup.
+    pub fn has_subscription_nodes(&self, name: &str) -> bool {
+        self.sources.lock().subscribed.contains_key(name)
     }
 
     /// Replaces the nodes of the subscriptions in `fetched`; the others keep
