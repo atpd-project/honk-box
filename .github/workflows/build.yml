@@ -373,18 +373,49 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-      - name: Build & package Windows Server honk-server.exe (server_inbounds, no eBPF)
+  build-windows-server:
+    name: Build Windows Server x86_64 (server_inbounds, no eBPF)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      # Without a generator, cmake-rs drops /O2 and /DNDEBUG from BoringSSL.
+      CMAKE_GENERATOR: Ninja
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+
+      - name: Install build tools (nasm, ninja, llvm)
+        shell: pwsh
+        run: |
+          choco install -y nasm ninja llvm
+          echo "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          echo "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-windows-server-x86_64
+          save-if: false
+
+      - name: Build single-binary honk-server.exe (server_inbounds, no eBPF)
         shell: pwsh
         run: |
           cargo build --locked --profile release-perf -p honk-box --bin honk-box --no-default-features --features server_inbounds
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\target\release-perf\honk-box.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python ci/check-windows-boringssl.py .\target\release-perf\honk-box.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Windows Server x86_64 zip
+        shell: pwsh
+        run: |
           $pkg = "dist\honk-box-server-windows-x86_64"
           New-Item -ItemType Directory -Force -Path $pkg | Out-Null
           Copy-Item .\target\release-perf\honk-box.exe "$pkg\honk-server.exe" -Force
-          & "$pkg\honk-server.exe" --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python ci/check-windows-boringssl.py "$pkg\honk-server.exe"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item LICENSE, README.md, README.zh.md, config.min.json $pkg
           @(
             "source_commit=$env:GITHUB_SHA"
