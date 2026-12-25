@@ -36,6 +36,7 @@ Download an archive for your platform from [Releases](https://github.com/atpd-pr
 | `honk-box-server-linux-x86_64-musl.tar.gz` / `honk-box-server-linux-aarch64-musl.tar.gz` | Standalone userspace server build (static musl, no eBPF) |
 | `honk-box-server-linux-x86_64.deb` / `honk-box-server-linux-aarch64.deb` | Debian package of the server build (`/usr/bin/honk-box`, `honk-box-server.service`, `/etc/honk-box/server.json`) |
 | `honk-box-windows-x86_64.zip` | Windows TUN build (`honk-box.exe`) |
+| `honk-box-server-windows-x86_64.zip` | Standalone Windows userspace server build (`honk-server.exe`, no eBPF) |
 | `honk-box-android-arm64.tar.gz` | Android arm64 build |
 
 Each release also publishes `SHA256SUMS`. For OpenWrt, use the [daeuniverse package feed](https://daeuniverse.org/openwrt/); see the [startup guide](doc/en/how-to-start.md) for installation details.

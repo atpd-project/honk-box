@@ -108,6 +108,7 @@ Download the archive matching the platform from [GitHub Releases](https://github
 | `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | Linux eBPF gateway build: static musl `honk-box` with embedded eBPF, example `config.json`/`config.min.json` |
 | `honk-box-server-linux-x86_64-musl.tar.gz` / `honk-box-server-linux-aarch64-musl.tar.gz` | Standalone userspace server build (static musl, no eBPF) |
 | `honk-box-windows-x86_64.zip` | Windows TUN build (`honk-box.exe`) |
+| `honk-box-server-windows-x86_64.zip` | Standalone Windows userspace server build (`honk-server.exe`, no eBPF) |
 | `honk-box-android-arm64.tar.gz` | Android arm64 build |
 
 ```shell

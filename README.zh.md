@@ -36,6 +36,7 @@
 | `honk-box-server-linux-x86_64-musl.tar.gz` / `honk-box-server-linux-aarch64-musl.tar.gz` | 独立用户态服务器构建（静态 musl，无 eBPF） |
 | `honk-box-server-linux-x86_64.deb` / `honk-box-server-linux-aarch64.deb` | 服务器构建的 Debian 包（`/usr/bin/honk-box`、`honk-box-server.service`、`/etc/honk-box/server.json`） |
 | `honk-box-windows-x86_64.zip` | Windows TUN 构建（`honk-box.exe`） |
+| `honk-box-server-windows-x86_64.zip` | 独立 Windows 用户态服务器构建（`honk-server.exe`，无 eBPF） |
 | `honk-box-android-arm64.tar.gz` | Android arm64 构建 |
 
 每个版本同时发布 `SHA256SUMS`。OpenWrt 用户可使用 [daeuniverse 软件源](https://daeuniverse.org/zh-CN/openwrt/)；安装细节见[启动指南](doc/zh/how-to-start.md)。

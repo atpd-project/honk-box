@@ -9,7 +9,7 @@
 | 发布产物 | 原生 API | 内嵌 UI | Clash API |
 | --- | --- | --- | --- |
 | `honk-box-linux-*`（网关）、`honk-box-android-arm64` | 有 | 无 | 有 |
-| `honk-box-server-linux-*`、`honk-box-windows-x86_64` | 无 | 无 | 无 |
+| `honk-box-server-linux-*`、`honk-box-server-windows-x86_64`、`honk-box-windows-x86_64` | 无 | 无 | 无 |
 
 发布产物都不内嵌 UI。请用 `native_ui` 自行构建，或把 `ui` 指向已安装的 doona 目录。
 

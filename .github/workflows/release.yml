@@ -124,6 +124,7 @@ jobs:
             honk-box-server-linux-aarch64-musl.tar.gz \
             honk-box-server-linux-x86_64.deb \
             honk-box-server-linux-aarch64.deb \
+            honk-box-server-windows-x86_64.zip \
             honk-box-linux-x86_64-musl.tar.gz \
             honk-box-linux-aarch64-musl.tar.gz \
             honk-box-windows-x86_64.zip \
@@ -134,6 +135,7 @@ jobs:
             tar -tzf "$tgz" > /dev/null
           done
           unzip -t honk-box-windows-x86_64.zip > /dev/null
+          unzip -t honk-box-server-windows-x86_64.zip > /dev/null
           for deb in honk-box-server-linux-x86_64.deb honk-box-server-linux-aarch64.deb; do
             dpkg-deb --info "$deb"
             deb_contents=$(dpkg-deb --contents "$deb")
@@ -178,6 +180,7 @@ jobs:
             release-dist/honk-box-server-linux-aarch64-musl.tar.gz
             release-dist/honk-box-server-linux-x86_64.deb
             release-dist/honk-box-server-linux-aarch64.deb
+            release-dist/honk-box-server-windows-x86_64.zip
             release-dist/honk-box-linux-x86_64-musl.tar.gz
             release-dist/honk-box-linux-aarch64-musl.tar.gz
             release-dist/honk-box-windows-x86_64.zip
@@ -199,6 +202,7 @@ jobs:
             release-dist/honk-box-server-linux-aarch64-musl.tar.gz
             release-dist/honk-box-server-linux-x86_64.deb
             release-dist/honk-box-server-linux-aarch64.deb
+            release-dist/honk-box-server-windows-x86_64.zip
             release-dist/honk-box-linux-x86_64-musl.tar.gz
             release-dist/honk-box-linux-aarch64-musl.tar.gz
             release-dist/honk-box-windows-x86_64.zip
