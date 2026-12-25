@@ -90,7 +90,7 @@ async fn cancelled_admission_releases_concurrent_close_waiters() {
         tokio::spawn(async move { query_pool.query("default", &mock_dns_query(0x1234)).await });
     pause.entered.notified().await;
     let mut first_close = Box::pin(pool.close());
-    let mut second_close = Box::pin(pool.close());
+    let mut second_close = std::pin::pin!(pool.close());
     assert!(matches!(
         futures::poll!(first_close.as_mut()),
         std::task::Poll::Pending
@@ -115,7 +115,7 @@ async fn cancelled_admission_releases_concurrent_close_waiters() {
         futures::poll!(second_close.as_mut()),
         std::task::Poll::Ready(())
     ));
-    let mut idempotent_close = Box::pin(pool.close());
+    let mut idempotent_close = std::pin::pin!(pool.close());
     assert!(matches!(
         futures::poll!(idempotent_close.as_mut()),
         std::task::Poll::Ready(())
