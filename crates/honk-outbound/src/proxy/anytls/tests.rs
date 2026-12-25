@@ -18,10 +18,9 @@ fn test_settings_payload_format() {
     assert_eq!(scheme.md5, "75cff2ad89aadf5e257059ee571ebe11");
     assert_eq!(
         scheme.settings_payload().as_ref(),
-        concat!(
-            "v=2\nclient=honk/",
-            env!("CARGO_PKG_VERSION"),
-            "\npadding-md5=75cff2ad89aadf5e257059ee571ebe11\n"
+        format!(
+            "v=2\nclient={}\npadding-md5=75cff2ad89aadf5e257059ee571ebe11\n",
+            honk_proto_anytls::CLIENT_NAME
         )
         .as_bytes()
     );
