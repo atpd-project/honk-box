@@ -21,7 +21,6 @@ jemalloc = ["dep:tikv-jemallocator"]
 core = [
     "dep:honk-ebpf-common",
     "dep:honk-ebpf-runtime",
-    "dep:boring",
     "dep:jiff",
     "dep:serde",
     "dep:url",
@@ -55,6 +54,7 @@ honk-tun.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 base64.workspace = true
+boring.workspace = true
 clap.workspace = true
 parking_lot.workspace = true
 ring.workspace = true
@@ -71,7 +71,6 @@ x25519-dalek.workspace = true
 mimalloc = { version = "0.1", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
-boring = { workspace = true, optional = true }
 jiff = { workspace = true, optional = true }
 honk-ebpf-common = { workspace = true, optional = true }
 honk-ebpf-runtime = { workspace = true, optional = true }

@@ -156,75 +156,73 @@ fn cmd_ech_keypair(args: &[String]) -> Result<()> {
 }
 
 fn cmd_tls_keypair(args: &[String]) -> Result<()> {
-    #[cfg(all(unix, feature = "core"))]
-    {
-        use boring::asn1::Asn1Time;
-        use boring::bn::BigNum;
-        use boring::ec::{EcGroup, EcKey};
-        use boring::hash::MessageDigest;
-        use boring::nid::Nid;
-        use boring::pkey::PKey;
-        use boring::x509::extension::SubjectAlternativeName;
-        use boring::x509::{X509Builder, X509NameBuilder};
-
-        let mut server_name: Option<&str> = None;
-        let mut months: u32 = 3;
-        let mut i = 0;
-        while i < args.len() {
-            match args[i].as_str() {
-                "-m" | "--months" => {
-                    i += 1;
-                    let Some(v) = args.get(i) else {
-                        bail!("missing value after -m/--months");
-                    };
-                    months = v.parse()?;
-                }
-                s if server_name.is_none() => server_name = Some(s),
-                other => bail!("unexpected argument '{other}'"),
+    let mut server_name: Option<&str> = None;
+    let mut months: u32 = 3;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-m" | "--months" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    bail!("missing value after -m/--months");
+                };
+                months = v.parse()?;
             }
-            i += 1;
+            s if server_name.is_none() => server_name = Some(s),
+            other => bail!("unexpected argument '{other}'"),
         }
-        let server_name = server_name.ok_or_else(|| {
-            anyhow::anyhow!("usage: honk-box generate tls-keypair <server-name> [-m <months>]")
-        })?;
-        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1)?;
-        let ec_key = EcKey::generate(&group)?;
-        let pkey = PKey::from_ec_key(ec_key)?;
-
-        let mut name_builder = X509NameBuilder::new()?;
-        name_builder.append_entry_by_text("CN", server_name)?;
-        let name = name_builder.build();
-
-        let mut builder = X509Builder::new()?;
-        builder.set_version(2)?;
-        let mut serial_bytes = [0u8; 8];
-        fill_random(&mut serial_bytes)?;
-        serial_bytes[0] &= 0x7f;
-        let serial = BigNum::from_slice(&serial_bytes)?.to_asn1_integer()?;
-        builder.set_serial_number(&serial)?;
-        builder.set_subject_name(&name)?;
-        builder.set_issuer_name(&name)?;
-        builder.set_pubkey(&pkey)?;
-        let not_before = Asn1Time::days_from_now(0)?;
-        let not_after = Asn1Time::days_from_now(months.saturating_mul(30).max(1))?;
-        builder.set_not_before(&not_before)?;
-        builder.set_not_after(&not_after)?;
-        let san = SubjectAlternativeName::new()
-            .dns(server_name)
-            .build(&builder.x509v3_context(None, None))?;
-        builder.append_extension(&san)?;
-        builder.sign(&pkey, MessageDigest::sha256())?;
-
-        let cert_pem = String::from_utf8(builder.build().to_pem()?)?;
-        let key_pem = String::from_utf8(pkey.private_key_to_pem_pkcs8()?)?;
-        print!("{key_pem}{cert_pem}");
-        Ok(())
+        i += 1;
     }
-    #[cfg(not(all(unix, feature = "core")))]
-    {
-        let _ = args;
-        bail!("generate tls-keypair requires honk-box built with --features core on Unix")
-    }
+    let server_name = server_name.ok_or_else(|| {
+        anyhow::anyhow!("usage: honk-box generate tls-keypair <server-name> [-m <months>]")
+    })?;
+    let (key_pem, cert_pem) = tls_keypair(server_name, months)?;
+    print!("{key_pem}{cert_pem}");
+    Ok(())
+}
+
+/// A P-256 key and a certificate it signs for `server_name`, both in PEM.
+fn tls_keypair(server_name: &str, months: u32) -> Result<(String, String)> {
+    use boring::asn1::Asn1Time;
+    use boring::bn::BigNum;
+    use boring::ec::{EcGroup, EcKey};
+    use boring::hash::MessageDigest;
+    use boring::nid::Nid;
+    use boring::pkey::PKey;
+    use boring::x509::extension::SubjectAlternativeName;
+    use boring::x509::{X509Builder, X509NameBuilder};
+
+    let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1)?;
+    let ec_key = EcKey::generate(&group)?;
+    let pkey = PKey::from_ec_key(ec_key)?;
+
+    let mut name_builder = X509NameBuilder::new()?;
+    name_builder.append_entry_by_text("CN", server_name)?;
+    let name = name_builder.build();
+
+    let mut builder = X509Builder::new()?;
+    builder.set_version(2)?;
+    let mut serial_bytes = [0u8; 8];
+    fill_random(&mut serial_bytes)?;
+    serial_bytes[0] &= 0x7f;
+    let serial = BigNum::from_slice(&serial_bytes)?.to_asn1_integer()?;
+    builder.set_serial_number(&serial)?;
+    builder.set_subject_name(&name)?;
+    builder.set_issuer_name(&name)?;
+    builder.set_pubkey(&pkey)?;
+    let not_before = Asn1Time::days_from_now(0)?;
+    let not_after = Asn1Time::days_from_now(months.saturating_mul(30).max(1))?;
+    builder.set_not_before(&not_before)?;
+    builder.set_not_after(&not_after)?;
+    let san = SubjectAlternativeName::new()
+        .dns(server_name)
+        .build(&builder.x509v3_context(None, None))?;
+    builder.append_extension(&san)?;
+    builder.sign(&pkey, MessageDigest::sha256())?;
+
+    let cert_pem = String::from_utf8(builder.build().to_pem()?)?;
+    let key_pem = String::from_utf8(pkey.private_key_to_pem_pkcs8()?)?;
+    Ok((key_pem, cert_pem))
 }
 
 fn cmd_warp_wireguard(args: &[String]) -> Result<()> {
@@ -289,4 +287,24 @@ fn print_usage() {
     println!(
         "Usage:\n  honk-box generate rand [--base64|--hex] <bytes>\n  honk-box generate uuid\n  honk-box generate reality-keypair\n  honk-box generate wg-keypair\n  honk-box generate ech-keypair [public-name]\n  honk-box generate tls-keypair <server-name> [-m <months>]\n  honk-box generate warp-wireguard [--tag warp]\n  honk-box generate warp-masque [args...]"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use boring::pkey::PKey;
+    use boring::x509::X509;
+
+    #[test]
+    fn a_tls_keypair_is_a_self_signed_certificate_for_the_server_name() {
+        let (key, cert) = super::tls_keypair("proxy.example.com", 2).unwrap();
+        let key = PKey::private_key_from_pem(key.as_bytes()).unwrap();
+        let cert = X509::from_pem(cert.as_bytes()).unwrap();
+        assert!(cert.verify(&key).unwrap());
+        assert!(cert.public_key().unwrap().public_eq(&key));
+        let names = cert.subject_alt_names().unwrap();
+        let names: Vec<_> = names.iter().filter_map(|name| name.dnsname()).collect();
+        assert_eq!(names, ["proxy.example.com"]);
+        let valid = cert.not_before().diff(cert.not_after()).unwrap();
+        assert_eq!(valid.days, 60);
+    }
 }
