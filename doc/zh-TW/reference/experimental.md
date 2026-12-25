@@ -335,13 +335,15 @@ API 認證 token；空值關閉認證。短於 8 位元組的值不會在原生 
 
 ### `clash_api.default_mode`
 
-原生 API 沒啟用時，`default_mode` 接受 `Rule`、`Global`、`Direct` 或 [`mode_list`](#clash_apimode_list) 中的名稱，不區分大小寫；其他值驗證失敗，報 `unknown-clash-mode`。`cache_file.enabled: true` 且快取的 Clash 模式仍在宣告中時，以快取為準；快取的模式已不再宣告時，退回 `default_mode`。
+原生 API 沒啟用時，`default_mode` 接受 `Rule`、`Global`、`Direct` 或 [`mode_list`](#clash_apimode_list) 中的名稱，不區分大小寫；設定了 `mode_list` 時，其他值驗證失敗，報 `unknown-clash-mode`。`cache_file.enabled: true` 且快取的 Clash 模式仍在宣告中時，以快取為準；快取的模式已不再宣告時，退回 `default_mode`。
 
 啟用原生 API 後，兩個 API 共用同一個臨時模式 owner，既不恢復也不持久化模式，啟動時用 `Rule`。已接受的明確啟用（哪怕只是 no-op）都會在後端重置成功後恢復 `Rule`；provider 重新整理或網路重新整理則保留目前模式。如果提交後重置失敗，honk 保留原模式、關閉 admission，並傳回 `CommittedDegraded`。`Global` 模式繫結穩定的節點或群組身分；重新整理把目標移除後，honk 會拒絕新的流量。見[執行時模式](./api.md#連線關閉模式與資料面生命週期)。
 
 ### `clash_api.mode_list`
 
 宣告自訂 Clash 模式，與 sing-box `clash_api` 的模式一致。有效清單依序是 `Rule`、`Global`、`Direct`，再按宣告順序排列自訂名稱；`GET /configs` 以 `mode-list` 回傳該清單，`PATCH /configs` 接受其中任一項。清單裡的內建名稱會被略過，因此可以直接照搬 Clash 的 `mode-list`。
+
+省略 `mode_list` 時，自訂模式就是 `default_mode` 和規則中出現的名稱，與 sing-box 相同。設定後，其他名稱會被拒絕，可用來發現拼寫錯誤。
 
 ```json
 {

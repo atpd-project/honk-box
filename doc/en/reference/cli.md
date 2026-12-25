@@ -372,7 +372,7 @@ The former `honk-tool` toolbox is merged into `honk-box` (see `crates/honk-box/s
 
 | Subcommand | Meaning |
 | --- | --- |
-| `check` | Merge `-c`/`-C` JSON sources, validate, and dry-run route/runtime assembly. Parse warnings for ignored or unsupported settings print to stderr; warnings alone keep the exit status 0. |
+| `check` | Merge `-c`/`-C` JSON sources, validate, and dry-run route/runtime assembly. Parse warnings for ignored or unsupported settings print to stderr; warnings alone keep the exit status 0. It downloads nothing: a remote rule set without a local file at `path` or `initial_path` is reported and checked as empty. |
 | `format [-w]` | Pretty-print JSON config fragments (`-w` writes in place). |
 | `merge [PATH]` | Deep-merge JSON fragments to PATH or stdout. |
 | `version` | Print version, environment, and build tags. |

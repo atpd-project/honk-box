@@ -213,26 +213,28 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 }
                 Field::Endpoints => {
                     let raw: Vec<serde_json::Value> = map.next_value()?;
-                    config.endpoints = match parse_endpoints_with_diagnostics(raw) {
-                        Ok(endpoints) => endpoints,
-                        Err((idx, field, message)) => {
-                            let mut setting = SettingPath::new("endpoints").index(idx + 1);
-                            if !field.is_empty() {
-                                setting = setting.field(field);
+                    config.endpoints =
+                        match parse_endpoints_with_diagnostics(raw, self.diagnostics, &self.source)
+                        {
+                            Ok(endpoints) => endpoints,
+                            Err((idx, field, message)) => {
+                                let mut setting = SettingPath::new("endpoints").index(idx + 1);
+                                if !field.is_empty() {
+                                    setting = setting.field(field);
+                                }
+                                let mut diag = DetailedDiagnostic::warning(
+                                    "unsupported-endpoint-option",
+                                    self.source.clone(),
+                                    setting,
+                                    crate::diagnostic::SafeValue::Redacted,
+                                    message,
+                                );
+                                diag.severity = crate::diagnostic::Severity::Error;
+                                diag.terminal = true;
+                                self.diagnostics.push(diag);
+                                return Err(serde::de::Error::custom(message));
                             }
-                            let mut diag = DetailedDiagnostic::warning(
-                                "unsupported-endpoint-option",
-                                self.source.clone(),
-                                setting,
-                                crate::diagnostic::SafeValue::Redacted,
-                                message,
-                            );
-                            diag.severity = crate::diagnostic::Severity::Error;
-                            diag.terminal = true;
-                            self.diagnostics.push(diag);
-                            return Err(serde::de::Error::custom(message));
-                        }
-                    };
+                        };
                 }
                 Field::Providers => {
                     let providers: Vec<crate::subscription::Subscription> = map.next_value()?;
@@ -344,6 +346,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             }
         }
         resolve_builtin_tags(&mut config, builtin_tags);
+        declare_named_clash_modes(&mut config, self.diagnostics, &self.source);
         record_inactive_sniff_rules(&config, self.diagnostics, &self.source);
         Ok(config)
     }
@@ -397,6 +400,55 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         record_inactive_sniff_rules(&config, self.diagnostics, &self.source);
         Ok(config)
     }
+}
+
+/// sing-box has no `mode_list`: its modes are the ones rules and `default_mode`
+/// name. A declared list stays authoritative, so it still catches a typo.
+fn declare_named_clash_modes(
+    config: &mut Config,
+    diagnostics: &mut Vec<DetailedDiagnostic>,
+    source: &SourceRef,
+) {
+    if !config.experimental.clash_api.mode_list.is_empty() {
+        return;
+    }
+    let mut named = vec![config.experimental.clash_api.default_mode.clone()];
+    for (_, condition) in config.routing.numbered_conditions() {
+        condition.visit_conditions(&mut |cond| {
+            named.extend_from_slice(&cond.clash_mode);
+            named.extend_from_slice(&cond.not.clash_mode);
+        });
+    }
+    for rule in &config.dns.routing.request.rules {
+        for condition in &rule.conditions {
+            condition.any(&mut |cond| {
+                if let crate::dns::DnsCond::ClashMode { names, .. } = cond {
+                    named.extend_from_slice(names);
+                }
+                false
+            });
+        }
+    }
+    let api = &mut config.experimental.clash_api;
+    for name in named {
+        if crate::experimental::clash_mode_id(&api.effective_modes(), &name).is_none() {
+            api.mode_list.push(name.trim().to_owned());
+        }
+    }
+    if api.mode_list.is_empty() {
+        return;
+    }
+    let mut diagnostic = DetailedDiagnostic::warning(
+        "implicit-clash-mode",
+        source.clone(),
+        SettingPath::new("experimental")
+            .field("clash_api")
+            .field("mode_list"),
+        crate::diagnostic::SafeValue::Redacted,
+        "mode_list is omitted, so the custom Clash modes are the ones that rules and default_mode name; set mode_list to have misspelled names refused",
+    );
+    diagnostic.severity = crate::diagnostic::Severity::Info;
+    diagnostics.push(diagnostic);
 }
 
 fn record_inactive_sniff_rules(
@@ -491,6 +543,8 @@ impl<'de> DeserializeSeed<'de> for DnsSeed<'_> {
             return Err(D::Error::custom(crate::dns::FAKEIP_UNSUPPORTED));
         }
         strip_compat_dns_fields(&mut dns_val, self.diagnostics, self.source);
+        flatten_optimistic(&mut dns_val, self.diagnostics, self.source)
+            .map_err(D::Error::custom)?;
         serde_json::from_value(dns_val).map_err(D::Error::custom)
     }
 }
@@ -537,6 +591,21 @@ fn strip_compat_experimental_fields(
             ));
         }
     }
+    if let Some(cache_file) = obj.get("cache_file").and_then(serde_json::Value::as_object) {
+        for key in ["path", "cache_id", "store_fakeip"] {
+            if cache_file.contains_key(key) {
+                diagnostics.push(DetailedDiagnostic::warning(
+                    "legacy-cache-file",
+                    source.clone(),
+                    SettingPath::new("experimental")
+                        .field("cache_file")
+                        .field(key),
+                    crate::diagnostic::SafeValue::Redacted,
+                    "this cache_file key is no longer a setting and can be removed; honk-box keeps runtime state in <data_dir>/state/honk.db",
+                ));
+            }
+        }
+    }
     if let Some(runtime) = obj.get("runtime").and_then(serde_json::Value::as_object) {
         if runtime.contains_key("fallback_resolver") {
             diagnostics.push(DetailedDiagnostic::warning(
@@ -561,6 +630,37 @@ fn strip_compat_experimental_fields(
             ));
         }
     }
+}
+
+/// sing-box writes `dns.optimistic` as a boolean or as `{enabled, timeout}`.
+fn flatten_optimistic(
+    dns: &mut serde_json::Value,
+    diagnostics: &mut Vec<DetailedDiagnostic>,
+    source: &SourceRef,
+) -> Result<(), &'static str> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Optimistic {
+        #[serde(default)]
+        enabled: bool,
+        timeout: Option<String>,
+    }
+    let Some(value) = dns.get_mut("optimistic").filter(|value| value.is_object()) else {
+        return Ok(());
+    };
+    let options: Optimistic = serde_json::from_value(value.take())
+        .map_err(|_| "dns.optimistic must be a boolean or an object {enabled, timeout}")?;
+    if options.timeout.is_some() {
+        diagnostics.push(DetailedDiagnostic::warning(
+            "ignored-dns-field",
+            source.clone(),
+            SettingPath::new("dns").field("optimistic").field("timeout"),
+            crate::diagnostic::SafeValue::Redacted,
+            "dns.optimistic.timeout is not implemented by honk-box; expired answers stay available for one hour",
+        ));
+    }
+    *value = options.enabled.into();
+    Ok(())
 }
 
 fn strip_compat_dns_fields(
@@ -1033,6 +1133,21 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
                         .is_none_or(|t| t.trim().is_empty())
                 {
                     obj.insert("tag".into(), format!("{kind}-in-{index}").into());
+                }
+                if kind.as_deref() == Some("tun")
+                    && item
+                        .as_object_mut()
+                        .is_some_and(|obj| obj.remove("endpoint_independent_nat").is_some())
+                {
+                    self.diagnostics.push(DetailedDiagnostic::warning(
+                        "ignored-tun-inbound-field",
+                        self.source.clone(),
+                        SettingPath::new("inbounds")
+                            .index(index)
+                            .field("endpoint_independent_nat"),
+                        crate::diagnostic::SafeValue::Redacted,
+                        "tun endpoint_independent_nat was removed from sing-box and has no effect; this key is ignored",
+                    ));
                 }
                 let mut inbound = crate::inbound::InboundConfig::deserialize(item)
                     .map_err(|e| A::Error::custom(format!("invalid inbound: {e}")))?;

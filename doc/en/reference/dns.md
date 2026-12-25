@@ -65,7 +65,7 @@ The top-level `dns` object in the JSON configuration configures DNS: named serve
 | `fixed_domain_ttl` | omitted (empty object) | Per-domain positive and NODATA TTL overrides as a `{domain: seconds}` object; `0` disables caching for every response code. See [`fixed_domain_ttl`](#fixed_domain_ttl). |
 | `disable_cache` | omitted (`false`) | `sing-box` option to disable DNS caching. |
 | `disable_expire` | omitted (`false`) | `sing-box` option to disable DNS cache TTL expiration. Cached answers, including NXDOMAIN, are kept past their TTL. |
-| `optimistic` | omitted (`false`) | Serves expired answers while the upstream fails; sets `cache.stale_reply_ttl` to `30` when it is zero. `sing-box` answers from the expired entry first; honk asks the upstream first. Cannot be combined with `disable_cache` or `disable_expire`. |
+| `optimistic` | omitted (`false`) | Serves expired answers while the upstream fails; sets `cache.stale_reply_ttl` to `30` when it is zero. `sing-box` answers from the expired entry first; honk asks the upstream first. Also accepts the object form `{ "enabled": true, "timeout": "1d" }`; `timeout` has no effect and gives a warning. Cannot be combined with `disable_cache` or `disable_expire`. |
 | `independent_cache` | omitted (`false`) | Deprecated `sing-box` option without effect: honk always caches per DNS server. Setting it logs a warning. |
 | `cache_capacity` | omitted (`None`) | `sing-box` DNS cache capacity. It applies while `cache.max_size` has its default; a value below `1024` becomes `1024`, as in `sing-box`. |
 | `reverse_mapping` | omitted (`false`) | Not implemented: honk logs a warning and ignores it. On the eBPF gateway, domain rules already match connections to the addresses in honk's DNS answers. |

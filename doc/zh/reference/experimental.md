@@ -335,13 +335,15 @@ API 认证 token；空值关闭认证。短于 8 字节的值不会在原生 API
 
 ### `clash_api.default_mode`
 
-原生 API 没启用时，`default_mode` 接受 `Rule`、`Global`、`Direct` 或 [`mode_list`](#clash_apimode_list) 中的名称，不区分大小写；其他值校验失败，报 `unknown-clash-mode`。`cache_file.enabled: true` 且缓存的 Clash 模式仍在声明中时，以缓存为准；缓存的模式已不再声明时，回退到 `default_mode`。
+原生 API 没启用时，`default_mode` 接受 `Rule`、`Global`、`Direct` 或 [`mode_list`](#clash_apimode_list) 中的名称，不区分大小写；设置了 `mode_list` 时，其他值校验失败，报 `unknown-clash-mode`。`cache_file.enabled: true` 且缓存的 Clash 模式仍在声明中时，以缓存为准；缓存的模式已不再声明时，回退到 `default_mode`。
 
 启用原生 API 后，两个 API 共用同一个临时模式 owner，既不恢复也不持久化模式，启动时用 `Rule`。已接受的显式激活（哪怕只是 no-op）都会在后端重置成功后恢复 `Rule`；provider 刷新或网络刷新则保留当前模式。如果提交后重置失败，honk 保留原模式、关闭 admission，并返回 `CommittedDegraded`。`Global` 模式绑定稳定的节点或组身份；刷新把目标移除后，honk 会拒绝新的流量。见[运行时模式](./api.md#连接关闭模式与数据面生命周期)。
 
 ### `clash_api.mode_list`
 
 声明自定义 Clash 模式，与 sing-box `clash_api` 的模式一致。有效列表依次是 `Rule`、`Global`、`Direct`，再按声明顺序排列自定义名称；`GET /configs` 以 `mode-list` 返回该列表，`PATCH /configs` 接受其中任一项。列表里的内置名称会被跳过，因此可以直接照搬 Clash 的 `mode-list`。
+
+省略 `mode_list` 时，自定义模式就是 `default_mode` 和规则中出现的名称，与 sing-box 相同。设置后，其他名称会被拒绝，可用来发现拼写错误。
 
 ```json
 {

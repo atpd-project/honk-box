@@ -65,7 +65,7 @@ JSON 配置顶层的 `dns` 对象配置 DNS：命名服务器（`dns.servers[]`�
 | `fixed_domain_ttl` | 省略（空对象） | 按域名覆盖正应答和 NODATA 的 TTL，写作 `{domain: seconds}` 对象；写 `0` 时所有响应码的应答都不缓存。见 [`fixed_domain_ttl`](#fixed_domain_ttl)。 |
 | `disable_cache` | 省略（`false`） | `sing-box` 选项，禁用 DNS 缓存。 |
 | `disable_expire` | 省略（`false`） | `sing-box` 选项，禁用 DNS 缓存 TTL 过期。缓存的应答（包括 NXDOMAIN）超过 TTL 后仍保留。 |
-| `optimistic` | 省略（`false`） | 上游失败期间返回过期应答；`cache.stale_reply_ttl` 为零时将其设为 `30`。`sing-box` 先返回过期条目，honk 则先查询上游。不可与 `disable_cache` 或 `disable_expire` 同时启用。 |
+| `optimistic` | 省略（`false`） | 上游失败期间返回过期应答；`cache.stale_reply_ttl` 为零时将其设为 `30`。`sing-box` 先返回过期条目，honk 则先查询上游。也接受对象形式 `{ "enabled": true, "timeout": "1d" }`；其中 `timeout` 不起作用，并产生警告。不可与 `disable_cache` 或 `disable_expire` 同时启用。 |
 | `independent_cache` | 省略（`false`） | 已弃用的 `sing-box` 选项，不起作用：honk 始终按 DNS 服务器分别缓存。设置它会记录警告。 |
 | `cache_capacity` | 省略（`None`） | `sing-box` DNS 缓存容量。仅在 `cache.max_size` 为默认值时生效；与 `sing-box` 一样，小于 `1024` 的值按 `1024` 处理。 |
 | `reverse_mapping` | 省略（`false`） | 未实现：honk 记录警告并忽略。在 eBPF 网关上，域名规则本来就会匹配发往 honk DNS 应答中地址的连接。 |

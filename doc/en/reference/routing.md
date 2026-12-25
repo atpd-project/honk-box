@@ -128,7 +128,7 @@ On Windows, honk looks up the process of a new connection only when a rule, or a
 
 ### clash_mode
 
-`clash_mode` matches when the active Clash mode is any listed name, as sing-box's `clash_mode` rule item does. Names are `Rule`, `Global`, `Direct` or an [`experimental.clash_api.mode_list`](./experimental.md#clash_apimode_list) entry, compared ASCII case-insensitively; another name fails validation with `unknown-clash-mode`.
+`clash_mode` matches when the active Clash mode is any listed name, as sing-box's `clash_mode` rule item does. Names are `Rule`, `Global`, `Direct` or an [`experimental.clash_api.mode_list`](./experimental.md#clash_apimode_list) entry, compared ASCII case-insensitively. If `mode_list` is set, another name fails validation with `unknown-clash-mode`; otherwise it becomes a custom mode.
 
 ```json
 {
