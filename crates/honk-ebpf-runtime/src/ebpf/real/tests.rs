@@ -135,6 +135,25 @@ fn cleanup_leaves_what_this_instance_does_not_own() {
         netlink.add_link_pair("dae0", "dae0peer").unwrap();
         let (dae0, _) = netlink.get_link("dae0").unwrap();
 
+        // A startup that failed before it created dae0 leaves the running
+        // instance's policy rule alone too.
+        netlink
+            .add_rule_fwmark(
+                crate::netlink::FAM_V4,
+                honk_ebpf_common::TPROXY_MARK,
+                u32::MAX,
+                100,
+            )
+            .unwrap();
+        cleanup_dae0_interface(None);
+        assert!(
+            netlink
+                .dump_rules(crate::netlink::FAM_V4)
+                .unwrap()
+                .iter()
+                .any(|rule| rule.table == 100)
+        );
+
         for recorded in [None, Some(dae0 + 100)] {
             PARENT_TMPFS_MOUNTED.store(true, std::sync::atomic::Ordering::Relaxed);
             cleanup_dae0_interface(recorded);
