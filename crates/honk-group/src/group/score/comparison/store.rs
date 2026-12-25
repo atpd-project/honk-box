@@ -447,8 +447,8 @@ pub(in crate::group::score) fn observe(
         {
             [
                 None,
-                (*tx >= MIN_THROUGHPUT_BYTES).then(|| *tx as f64 / elapsed.as_secs_f64()),
-                (*rx >= MIN_THROUGHPUT_BYTES).then(|| *rx as f64 / elapsed.as_secs_f64()),
+                (*tx >= MIN_THROUGHPUT_BYTES).then_some(*tx as f64 / elapsed.as_secs_f64()),
+                (*rx >= MIN_THROUGHPUT_BYTES).then_some(*rx as f64 / elapsed.as_secs_f64()),
             ]
         }
         (ScoreSource::HealthProbe, Observation::Probe { latency, .. }) => {
