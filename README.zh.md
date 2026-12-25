@@ -1,10 +1,12 @@
 <div align="center">
 
+<img src="site/public/honk-box-icon-512.png" alt="honk-box" width="144" />
+
 # honk-box
 
 **用 Rust 编写的高性能全平台通用代理平台（Linux eBPF / Windows TUN / Android）。**
 
-**[文档](doc/README.md)** / **[网页界面示范](https://demo.daeuniverse.org/)** / **[下载](https://github.com/atpd-project/honk-box/releases)**
+**[在线文档站](https://atpd-project.github.io/honk-box/zh-cn/)** / **[仓库文档](doc/README.md)** / **[网页界面示范](https://demo.daeuniverse.org/)** / **[下载](https://github.com/atpd-project/honk-box/releases)**
 
 [English](README.md) / 简体中文
 

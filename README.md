@@ -1,10 +1,12 @@
 <div align="center">
 
+<img src="site/public/honk-box-icon-512.png" alt="honk-box" width="144" />
+
 # honk-box
 
 **A high-performance universal proxy platform (Linux eBPF, Windows TUN, Android), written in Rust.**
 
-**[Documentation](doc/README.md)** / **[Web UI demo](https://demo.daeuniverse.org/)** / **[Releases](https://github.com/atpd-project/honk-box/releases)**
+**[Docs Site](https://atpd-project.github.io/honk-box/en/)** / **[Repo Docs](doc/README.md)** / **[Web UI demo](https://demo.daeuniverse.org/)** / **[Releases](https://github.com/atpd-project/honk-box/releases)**
 
 English / [简体中文](README.zh.md)
 
