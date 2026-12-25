@@ -62,7 +62,7 @@ jobs:
           bpf-linker --version
       # Floating selectors deliberately bypass the repository pins to expose drift.
       - run: cargo +stable fmt --all -- --check
-      - run: cargo +stable clippy --all --all-targets --features honk-core/udp_bench,honk-core/dns_bench -- -D warnings
+      - run: cargo +stable clippy --keep-going --all --all-targets --features honk-core/udp_bench,honk-core/dns_bench -- -D warnings
       - name: Build the object with current nightly
         working-directory: crates/honk-ebpf
         run: |
