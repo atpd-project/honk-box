@@ -718,6 +718,18 @@ impl UserspaceRouter {
         &self.mode
     }
 
+    /// Switches the Clash mode; false when the configuration declares no such mode.
+    pub fn set_mode(&self, mode: &str) -> bool {
+        let known = self.mode.write().set_mode_str(mode);
+        self.publish_mode();
+        known
+    }
+
+    /// Tells DNS rules and Tailscale's inbound forwarding, which do not see this router, the mode.
+    pub fn publish_mode(&self) {
+        honk_adapter::publish_mode_id(self.mode.read().mode_id);
+    }
+
     pub fn groups(&self) -> Arc<GroupManager> {
         Arc::clone(&self.state().groups)
     }
@@ -2279,8 +2291,13 @@ mod tests {
         let router = json_router(config.clone()).unwrap();
         let decide = || router.decide(None, None, 443, local_src(), "tcp", None);
         assert!(matches!(decide(), RouteDecision::Direct));
-        assert!(router.mode_state().write().set_mode_str("Work"));
+        assert!(router.set_mode("Work"));
         assert!(matches!(decide(), RouteDecision::Block));
+        let mode = router.mode_state().read().mode_id;
+        assert_ne!(mode, 0);
+        assert_eq!(honk_adapter::published_mode_id(), mode, "DNS rules see it");
+        assert!(!router.set_mode("Unknown"));
+        assert_eq!(honk_adapter::published_mode_id(), mode);
         router
             .reload(&Config::from_json_str(&config.to_string()).unwrap())
             .unwrap();

@@ -239,6 +239,7 @@ mod userspace_entry {
             )?
             .with_os_resolver(cli.tun.then_some(cli.tun_dns.into())),
         );
+        userspace.publish_mode();
         let router: Arc<dyn InboundRouter> = Arc::clone(&userspace) as _;
 
         let mut box_rt = BoxRuntime::from_config(&cfg)?;
