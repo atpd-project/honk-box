@@ -665,7 +665,7 @@ async fn a_segment_received_before_is_reported_whatever_refuses_it() {
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn time_wait_answers_only_a_fin_and_goes_on_any_reset() {
+async fn time_wait_ignores_data_past_the_fin_and_goes_on_any_reset() {
     let mut stack = TcpStack::new(StackConfig::default());
     let mut out = Wire::default();
     let (mut stream, ack, peer) = accepted(&mut stack, &mut out);
@@ -886,4 +886,27 @@ async fn a_new_syn_leaves_the_old_connection_to_finish_writing_its_socket() {
         link.client.is_bound(client_addr, server_addr),
         "the new connection"
     );
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn time_wait_acknowledges_data_resent_ahead_of_its_fin() {
+    let mut stack = TcpStack::new(StackConfig::default());
+    let mut out = Wire::default();
+    let (mut stream, ack, peer) = accepted(&mut stack, &mut out);
+    stream.shutdown().await.unwrap();
+    stack.poll(&mut out);
+    let after_fin = ack.wrapping_add(1);
+    flagged(
+        &mut stack,
+        &mut out,
+        FLAG_FIN | FLAG_ACK,
+        (peer, after_fin),
+        120,
+        b"data",
+    );
+    stack.poll(&mut out);
+    out.packets.clear();
+
+    stamped(&mut stack, &mut out, peer, after_fin, 130, b"data");
+    assert_eq!(last_echo(&mut stack, &mut out).0, peer + 5);
 }

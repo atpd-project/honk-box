@@ -644,12 +644,16 @@ impl Tcb {
             State::SynSent => return self.input_syn_sent(seg, now, state, wakes),
             // sing-tun `inputTombstone` (`stack_go_tcp_input.go:331-343`) + RFC 9293 §3.10.7.4
             // sequence validation so spoofed out-of-window RSTs cannot prematurely drop TIME_WAIT.
+            // Unlike sing-tun, resent data is acknowledged too: after a timeout a peer resends it
+            // ahead of its FIN, and unanswered it would back off until TIME_WAIT ends.
             State::TimeWait => {
                 if seg.has(FLAG_RST) {
                     if self.acceptable(seg, payload) {
                         self.close(state, wakes, None);
                     }
-                } else if seg.has(FLAG_FIN) {
+                } else if seg.has(FLAG_FIN)
+                    || (payload.total_len() > 0 && Seq(seg.seq).lt(self.rcv_nxt))
+                {
                     self.ack_now = true;
                 }
                 return false;
