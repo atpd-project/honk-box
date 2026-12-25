@@ -43,7 +43,14 @@ pub const FRAME_HEADER_LEN: usize = 7;
 /// sing-anytls defaults (`session/client.go`). honk applies a configured timeout as given, with no clamp.
 pub const DEFAULT_IDLE_CHECK_INTERVAL_SECS: u64 = 30;
 pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 30;
-pub const CLIENT_NAME: &str = concat!("honk/", env!("CARGO_PKG_VERSION"));
+pub const CLIENT_NAME: &str = concat!(
+    "honk/",
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_PATCH")
+);
 pub const DEFAULT_PADDING_SCHEME: &[u8] = b"stop=8\n\
 0=30-30\n\
 1=100-400\n\

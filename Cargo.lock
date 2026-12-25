@@ -2385,7 +2385,7 @@ dependencies = [
 
 [[package]]
 name = "honk-proto-anytls"
-version = "0.1.0"
+version = "0.1.0+v0.0.13"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2410,7 +2410,7 @@ dependencies = [
 
 [[package]]
 name = "honk-proto-http"
-version = "0.1.0"
+version = "0.1.0+rfc9110"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2430,7 +2430,7 @@ dependencies = [
 
 [[package]]
 name = "honk-proto-hysteria2"
-version = "0.1.0"
+version = "0.1.0+v2.14.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2445,7 +2445,7 @@ dependencies = [
 
 [[package]]
 name = "honk-proto-masque"
-version = "0.1.0"
+version = "0.1.0+rfc9484"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2471,7 +2471,7 @@ dependencies = [
 
 [[package]]
 name = "honk-proto-naive"
-version = "0.1.0"
+version = "0.1.0+v154.0.8037.49-5"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2489,7 +2489,7 @@ dependencies = [
 
 [[package]]
 name = "honk-proto-shadowsocks"
-version = "0.1.0"
+version = "0.1.0+v1.25.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -2515,7 +2515,7 @@ dependencies = [
 
 [[package]]
 name = "honk-proto-shadowtls"
-version = "0.1.0"
+version = "0.1.0+v0.2.25"
 dependencies = [
  "anyhow",
  "boring",
@@ -2538,7 +2538,7 @@ dependencies = [
 
 [[package]]
 name = "honk-proto-snell"
-version = "0.1.0"
+version = "0.1.0+v6"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2557,7 +2557,7 @@ dependencies = [
 
 [[package]]
 name = "honk-proto-socks"
-version = "0.1.0"
+version = "0.1.0+rfc1928"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2570,7 +2570,7 @@ dependencies = [
 
 [[package]]
 name = "honk-proto-tailscale"
-version = "0.1.0"
+version = "0.1.0+v1.106.7"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2584,7 +2584,7 @@ dependencies = [
 
 [[package]]
 name = "honk-proto-trojan"
-version = "0.1.0"
+version = "0.1.0+v1.16.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2598,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "honk-proto-trusttunnel"
-version = "0.1.0"
+version = "0.1.0+v1.3.1"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -2615,7 +2615,7 @@ dependencies = [
 
 [[package]]
 name = "honk-proto-tuic"
-version = "0.1.0"
+version = "0.1.0+v1.0.0"
 dependencies = [
  "anyhow",
  "honk-transport",
@@ -2624,7 +2624,7 @@ dependencies = [
 
 [[package]]
 name = "honk-proto-vless"
-version = "0.1.0"
+version = "0.1.0+v26.11.9"
 dependencies = [
  "aes",
  "anyhow",
@@ -2644,7 +2644,7 @@ dependencies = [
 
 [[package]]
 name = "honk-proto-vmess"
-version = "0.1.0"
+version = "0.1.0+v5.53.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
