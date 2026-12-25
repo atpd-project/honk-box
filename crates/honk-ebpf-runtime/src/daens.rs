@@ -115,7 +115,9 @@ impl Dae0Guard {
 #[cfg(feature = "ebpf")]
 impl Drop for Dae0Guard {
     fn drop(&mut self) {
-        info!("Cleaning up dae0 side effects");
+        if self.ifindex != 0 {
+            info!("Cleaning up dae0 side effects");
+        }
         // The recorded ifindex keeps cleanup pointed at the device THIS
         // instance created, never at a same-named replacement.
         cleanup_dae0_interface((self.ifindex != 0).then_some(self.ifindex));
@@ -741,15 +743,18 @@ pub(crate) fn cleanup_dae0_interface(recorded_ifindex: Option<u32>) {
     DAENS_READY.store(false, std::sync::atomic::Ordering::Release);
     // The FD-owned namespace dies with the process (dae0peer goes with it).
 
+    // Without a dae0 of its own, this instance installed nothing below; what
+    // is there belongs to another one.
+    let Some(idx) = recorded_ifindex else {
+        return;
+    };
     let Ok(mut nl) = netlink::NlSock::new() else {
         return;
     };
     // Delete dae0 only when it is still the device this instance created:
     // the recorded ifindex must still match the name — an outsider's
-    // same-named recreation is left alone, also when this instance created none.
-    if let Some(idx) = recorded_ifindex
-        && netlink::ifindex_of("dae0").ok() == Some(idx)
-    {
+    // same-named recreation is left alone.
+    if netlink::ifindex_of("dae0").ok() == Some(idx) {
         let _ = nl.del_link(idx);
     }
     // Policy-routing rules for daens live inside the daens namespace and
