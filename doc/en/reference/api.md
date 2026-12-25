@@ -9,7 +9,7 @@ Enable the opt-in `native_api` Cargo feature with `--features native_api` (or `n
 | Release | Native API | Embedded UI | Clash API |
 | --- | --- | --- | --- |
 | `honk-box-linux-*` (gateway), `honk-box-android-arm64` | Yes | No | Yes |
-| `honk-box-server-linux-*`, `honk-box-windows-x86_64` | No | No | No |
+| `honk-box-server-linux-*`, `honk-box-server-windows-x86_64`, `honk-box-windows-x86_64` | No | No | No |
 
 No release embeds the UI. Build with `native_ui`, or point `ui` at an installed doona directory.
 

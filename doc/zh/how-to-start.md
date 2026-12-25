@@ -108,6 +108,7 @@ bpf /sys/fs/bpf bpf defaults 0 0
 | `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | Linux eBPF 网关构建：静态 musl `honk-box`（内嵌 eBPF）与示例 `config.json`/`config.min.json` |
 | `honk-box-server-linux-x86_64-musl.tar.gz` / `honk-box-server-linux-aarch64-musl.tar.gz` | 独立用户态服务器构建（静态 musl，无 eBPF） |
 | `honk-box-windows-x86_64.zip` | Windows TUN 构建（`honk-box.exe`） |
+| `honk-box-server-windows-x86_64.zip` | 独立 Windows 用户态服务器构建（`honk-server.exe`，无 eBPF） |
 | `honk-box-android-arm64.tar.gz` | Android arm64 构建 |
 
 ```shell

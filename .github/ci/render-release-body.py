@@ -60,6 +60,7 @@ def main() -> None:
     sudo systemctl enable --now honk-box-server
     ```
 - **Tarballs**: `honk-box-server-linux-x86_64-musl.tar.gz`, `honk-box-server-linux-aarch64-musl.tar.gz`
+- **Windows x86_64**: `honk-box-server-windows-x86_64.zip` (`honk-server.exe`)
 
 ### Client & Gateway Builds
 - **Linux eBPF Gateway (Static musl)**: `honk-box-linux-x86_64-musl.tar.gz`, `honk-box-linux-aarch64-musl.tar.gz`
