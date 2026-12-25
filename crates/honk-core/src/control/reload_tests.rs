@@ -273,6 +273,23 @@ fn external_ui_download_settings_require_restart() {
 }
 
 #[test]
+fn clash_api_access_control_requires_restart() {
+    let current = Config::default();
+    let mut replacement = current.clone();
+    let api = &mut replacement.experimental.clash_api;
+    api.access_control_allow_origin = vec!["https://panel.example".into()];
+    api.access_control_allow_private_network = true;
+
+    assert_eq!(
+        restart_required_changes(&current, &replacement),
+        vec![
+            "experimental.clash_api.access_control_allow_origin",
+            "experimental.clash_api.access_control_allow_private_network"
+        ]
+    );
+}
+
+#[test]
 fn log_file_change_requires_restart() {
     let current = Config::default();
     let mut replacement = current.clone();

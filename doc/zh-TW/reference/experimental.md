@@ -282,6 +282,8 @@ Geodata 的下載 URL 和出口由 [`assets.geodata`](./assets.md) 設定。載�
 | `secret` | `""` | API 認證 token；空值關閉認證。見 [`clash_api.secret`](#clash_apisecret)。 |
 | `default_mode` | `"Rule"` | 原生 API 未啟用時的啟動模式。見 [`clash_api.default_mode`](#clash_apidefault_mode)。 |
 | `mode_list` | `[]` | 排在 `Rule`、`Global`、`Direct` 之後的自訂 Clash 模式。見 [`clash_api.mode_list`](#clash_apimode_list)。 |
+| `access_control_allow_origin` | `[]` | 可以使用 API 的網頁 Origin。見 [`clash_api.access_control_allow_origin`](#clash_apiaccess_control_allow_origin)。 |
+| `access_control_allow_private_network` | `false` | 告訴瀏覽器，公網網站可以存取私有位址上的 API。見 [`clash_api.access_control_allow_origin`](#clash_apiaccess_control_allow_origin)。 |
 
 ### `clash_api.external_controller`
 
@@ -311,9 +313,32 @@ API 認證 token；空值關閉認證。短於 8 位元組的值不會在原生 
 }
 ```
 
+### `clash_api.access_control_allow_origin`
+
+可以使用 API 的網頁 Origin，寫一個字串或一個清單。Origin 由協定、主機和非預設連接埠組成，例如 `https://panel.example`，結尾不帶斜線。每一項可以用一個 `*` 代表任意文字，例如 `https://*.panel.example`。
+
+空清單和 `"*"` 一樣，表示所有 Origin。寫了清單後，瀏覽器不讓其他網站讀取 API 回應，honk 用 403 拒絕它們的 WebSocket 連線。
+
+`secret` 為空時，只有不含 `*` 的項目有效：列出的網頁不用認證資訊就能使用 API。`Host` 仍必須是本機。
+
+Chrome 還會詢問公網網站能否存取私有位址或 loopback 位址。把 `access_control_allow_private_network` 設為 `true` 即允許。
+
+```json
+{
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "secret": "replace-me",
+      "access_control_allow_origin": ["https://panel.example"],
+      "access_control_allow_private_network": true
+    }
+  }
+}
+```
+
 ### 認證與傳輸
 
-`secret` 為空時，API 只回應 `Host` 和 `Origin` 為 `localhost` 或 loopback 位址的請求，其他請求回傳 403，避免瀏覽器裡開啟的網站控制 honk。要使用託管在別處的 dashboard，或會傳遞自身主機名稱的反向代理，請設定 `secret`。
+`secret` 為空時，API 只回應 `Host` 和 `Origin` 為 `localhost` 或 loopback 位址的請求，其他請求回傳 403，避免瀏覽器裡開啟的網站控制 honk。要使用託管在別處的 dashboard，請設定 `secret`，或把它的 Origin 寫進 [`access_control_allow_origin`](#clash_apiaccess_control_allow_origin)。會傳遞自身主機名稱的反向代理需要 `secret`。
 
 `secret` 非空時，API 請求要帶 `Authorization: Bearer <secret>`；WebSocket upgrade 也可以改用 `?token=<secret>`。靜態 `/ui` 內容不經過這層認證中介軟體。
 

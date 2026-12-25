@@ -282,6 +282,8 @@ The `clash_api` section requires the `clash_api` Cargo feature, which the Linux 
 | `secret` | `""` | API authentication token; an empty value disables authentication. See [`clash_api.secret`](#clash_apisecret). |
 | `default_mode` | `"Rule"` | Startup mode with the native API disabled. See [`clash_api.default_mode`](#clash_apidefault_mode). |
 | `mode_list` | `[]` | Custom Clash modes after `Rule`, `Global` and `Direct`. See [`clash_api.mode_list`](#clash_apimode_list). |
+| `access_control_allow_origin` | `[]` | Web pages that may use the API, by origin. See [`clash_api.access_control_allow_origin`](#clash_apiaccess_control_allow_origin). |
+| `access_control_allow_private_network` | `false` | Tell browsers that a public site may reach the API on a private address. See [`clash_api.access_control_allow_origin`](#clash_apiaccess_control_allow_origin). |
 
 ### `clash_api.external_controller`
 
@@ -311,9 +313,32 @@ An API authentication token; an empty value disables authentication. A value sho
 }
 ```
 
+### `clash_api.access_control_allow_origin`
+
+The origins of the web pages that may use the API, as one string or a list. An origin is the scheme, host and any non-default port, such as `https://panel.example`, with no trailing slash. One `*` in an entry stands for any text, as in `https://*.panel.example`.
+
+An empty list means every origin, as `"*"` does. With a list, browsers keep other sites from reading API responses, and honk refuses their WebSocket connections with 403.
+
+Without a `secret`, only entries without `*` count: a listed page may use the API with no credential. The `Host` must still be local.
+
+Chrome also asks whether a public site may reach a private or loopback address. Set `access_control_allow_private_network` to `true` to allow that.
+
+```json
+{
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "secret": "replace-me",
+      "access_control_allow_origin": ["https://panel.example"],
+      "access_control_allow_private_network": true
+    }
+  }
+}
+```
+
 ### Authentication and transport
 
-Without a `secret`, the API answers only requests whose `Host` and `Origin` are `localhost` or a loopback address, and refuses others with 403. This keeps a website open in your browser from controlling honk. To use a dashboard hosted elsewhere, or a reverse proxy that passes its own host name, set a `secret`.
+Without a `secret`, the API answers only requests whose `Host` and `Origin` are `localhost` or a loopback address, and refuses others with 403. This keeps a website open in your browser from controlling honk. To use a dashboard hosted elsewhere, set a `secret` or list its origin in [`access_control_allow_origin`](#clash_apiaccess_control_allow_origin). A reverse proxy that passes its own host name needs a `secret`.
 
 With a non-empty `secret`, API requests use `Authorization: Bearer <secret>`. WebSocket upgrades may instead pass `?token=<secret>`. Static `/ui` content is outside this authentication middleware.
 

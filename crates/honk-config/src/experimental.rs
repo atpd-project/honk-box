@@ -31,6 +31,17 @@ pub struct ClashApiConfig {
     /// names are accepted and skipped, so a copied Clash `mode-list` works.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mode_list: Vec<String>,
+    /// Origins whose pages may use the API; `*` stands for any text. An empty
+    /// list allows every origin once `secret` is set.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::inbound::deser_listable_strings"
+    )]
+    pub access_control_allow_origin: Vec<String>,
+    /// Let pages from public sites reach the API on a private address.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub access_control_allow_private_network: bool,
 }
 
 /// The built-in Clash modes; their positions are their mode ids.
@@ -80,6 +91,8 @@ impl Default for ClashApiConfig {
             secret: String::new(),
             default_mode: "Rule".to_string(),
             mode_list: Vec::new(),
+            access_control_allow_origin: Vec::new(),
+            access_control_allow_private_network: false,
         }
     }
 }

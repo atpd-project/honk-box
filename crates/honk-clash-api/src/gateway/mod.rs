@@ -92,6 +92,8 @@ pub struct ClashState {
     pub ui_download: Arc<tokio::sync::Mutex<Option<ui::UiDownloadTask>>>,
     /// Bearer secret from `experimental.clash_api.secret`; empty = no auth.
     pub secret: String,
+    /// Which web pages may use the API.
+    pub access: crate::AccessControl,
     /// Shared connection pool (ready-pool hit/miss metrics in `/stats`).
     pub connection_pool: Arc<honk_core::pool::ConnectionPool>,
     /// External UI directory (`experimental.clash_api.external_ui`).
@@ -134,7 +136,8 @@ impl GatewayClashApiComponent {
             datapath_flags: launch.datapath_flags,
             control: launch.control,
             ui_download: launch.ui_download,
-            secret: launch.secret,
+            access: crate::AccessControl::new(&launch.settings),
+            secret: launch.settings.secret,
             connection_pool: launch.connection_pool,
             external_ui: launch.external_ui,
             router: launch.router,
@@ -279,20 +282,8 @@ pub fn router(state: Arc<ClashState>) -> Router {
             );
     }
 
-    // Dashboards are served from a different origin; allow cross-origin
-    // calls with explicit methods and headers matching sing-box (#77 P1-9).
-    let cors = tower_http::cors::CorsLayer::new()
-        .allow_origin(tower_http::cors::Any)
-        .allow_methods([
-            axum::http::Method::GET,
-            axum::http::Method::POST,
-            axum::http::Method::PUT,
-            axum::http::Method::PATCH,
-            axum::http::Method::DELETE,
-            axum::http::Method::OPTIONS,
-        ])
-        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]);
-    app.layer(cors).with_state(state)
+    app.layer(state.access.cors(!state.secret.is_empty()))
+        .with_state(state)
 }
 
 async fn bind_listener(
@@ -390,17 +381,17 @@ where
 /// pass `?token=<secret>` because browsers cannot set headers on WS
 /// handshakes. The query token is percent-decoded before comparison so
 /// secrets containing reserved characters (`+`, `=`, `&`, ...) match.
-/// Failures get 401 `{"message":"Unauthorized"}`. Without a secret, a request
-/// made by a page of another site gets 403.
+/// Failures get 401 `{"message":"Unauthorized"}`. A page that
+/// [`crate::AccessControl`] does not admit gets 403.
 async fn auth_middleware(
     State(s): State<Arc<ClashState>>,
     req: axum::extract::Request,
     next: Next,
 ) -> Response {
+    if let Some(reason) = s.access.refusal(req.headers(), !s.secret.is_empty()) {
+        return error_response(StatusCode::FORBIDDEN, reason);
+    }
     if s.secret.is_empty() {
-        if !crate::from_local_page(req.headers()) {
-            return error_response(StatusCode::FORBIDDEN, crate::FOREIGN_PAGE);
-        }
         return next.run(req).await;
     }
 

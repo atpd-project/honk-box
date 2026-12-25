@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
@@ -21,7 +21,6 @@ use honk_config::Config;
 use honk_group::group::{SelectionNetwork, SelectorNetworks};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tower_http::cors::{Any, CorsLayer};
 
 use crate::{clash_group_type, clash_protocol_type, connection_addr_parts};
 use honk_core::connection_tracker::CloseOutcome;
@@ -30,6 +29,7 @@ use honk_core::userspace::UserspaceRouter;
 struct ApiState {
     userspace: Arc<UserspaceRouter>,
     secret: String,
+    access: crate::AccessControl,
     last_traffic: parking_lot::Mutex<Option<(u64, u64)>>,
 }
 
@@ -37,6 +37,7 @@ struct ApiState {
 pub struct UserspaceClashApiComponent {
     listen: String,
     secret: String,
+    access: crate::AccessControl,
     userspace: Arc<UserspaceRouter>,
     task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -50,6 +51,7 @@ impl UserspaceClashApiComponent {
         Some(Self {
             listen: listen.to_owned(),
             secret: cfg.experimental.clash_api.secret.clone(),
+            access: crate::AccessControl::new(&cfg.experimental.clash_api),
             userspace,
             task: parking_lot::Mutex::new(None),
         })
@@ -59,6 +61,7 @@ impl UserspaceClashApiComponent {
         Self {
             listen,
             secret,
+            access: crate::AccessControl::default(),
             userspace,
             task: parking_lot::Mutex::new(None),
         }
@@ -91,6 +94,7 @@ impl Lifecycle for UserspaceClashApiComponent {
         let state = Arc::new(ApiState {
             userspace: Arc::clone(&self.userspace),
             secret: self.secret.clone(),
+            access: self.access.clone(),
             last_traffic: parking_lot::Mutex::new(None),
         });
         let app = build_router(state);
@@ -112,10 +116,13 @@ impl Lifecycle for UserspaceClashApiComponent {
 }
 
 async fn auth_middleware(State(state): State<Arc<ApiState>>, req: Request, next: Next) -> Response {
-    if state.secret.is_empty() && !crate::from_local_page(req.headers()) {
+    if let Some(reason) = state
+        .access
+        .refusal(req.headers(), !state.secret.is_empty())
+    {
         return (
             StatusCode::FORBIDDEN,
-            axum::Json(json!({ "message": crate::FOREIGN_PAGE })),
+            axum::Json(json!({ "message": reason })),
         )
             .into_response();
     }
@@ -162,19 +169,7 @@ fn build_router(state: Arc<ApiState>) -> Router {
             Arc::clone(&state),
             auth_middleware,
         ))
-        .layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods([
-                    Method::GET,
-                    Method::POST,
-                    Method::PUT,
-                    Method::PATCH,
-                    Method::DELETE,
-                    Method::OPTIONS,
-                ])
-                .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]),
-        )
+        .layer(state.access.cors(!state.secret.is_empty()))
         .with_state(state)
 }
 
@@ -589,6 +584,7 @@ mod tests {
         let state = Arc::new(ApiState {
             userspace,
             secret: "top-secret".to_owned(),
+            access: crate::AccessControl::default(),
             last_traffic: parking_lot::Mutex::new(None),
         });
         let app = build_router(state);
@@ -686,6 +682,46 @@ mod tests {
         );
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_site_list_keeps_local_pages_without_a_secret() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let mut config = Config::default();
+        config.experimental.clash_api.access_control_allow_origin =
+            vec!["https://panel.example".to_owned()];
+        let userspace = Arc::new(UserspaceRouter::from_config(&config, None, None).unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router(Arc::new(ApiState {
+            userspace,
+            secret: String::new(),
+            access: crate::AccessControl::new(&config.experimental.clash_api),
+            last_traffic: parking_lot::Mutex::new(None),
+        }));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        for (origin, admitted) in [
+            ("http://localhost:3000", true),
+            ("https://panel.example", true),
+            ("https://site.example", false),
+        ] {
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let request = format!(
+                "GET /version HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).await.unwrap();
+            let status = if admitted {
+                "HTTP/1.1 200"
+            } else {
+                "HTTP/1.1 403"
+            };
+            assert!(reply.starts_with(status), "{origin}: {reply}");
+            let header = format!("access-control-allow-origin: {origin}");
+            assert_eq!(reply.contains(&header), admitted, "{origin}: {reply}");
+        }
     }
 
     #[tokio::test]
