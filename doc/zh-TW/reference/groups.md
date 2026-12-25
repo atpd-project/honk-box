@@ -176,7 +176,7 @@ URLTest 群組會保留目前成員，直到另一個成員的延遲比它低出
 | `selector` | TCP 和 UDP 各自維護執行時選擇：先看對應網路的選擇，再看 `default`，最後取第一個現存成員，全部在健康過濾之前決定。健康狀態不會把有效選擇換成兄弟成員；選擇可以是直接節點，也可以是巢狀群組 tag。 |
 | `urltest` | 選擇減半移動平均 `(prev + sample) / 2` 最低的存活成員；近期失敗尚未恢復的成員排在其他成員之後。`tolerance` 限制切換。TCP 與 UDP 選擇相互獨立。 |
 | `loadbalance` | 在存活成員間分發流量。預設 `strategy: "round-robin"` 時，每個群組以及 TCP/UDP 網路各有獨立計數器輪詢（連向同一目標的相鄰連線會從不同節點出去，可能導致綁定用戶端 IP 的 session 失效；需要穩定出口時改用 `consistent-hashing`、`urltest` 或 `score`）。`strategy: "consistent-hashing"` 時，對目標的可註冊網域或 IP 執行 Jump Consistent Hash，使同一主網域下的子網域盡量落到同一後端；缺少目標上下文時退回輪詢。 |
-| `fallback` | 分別為 TCP 和 UDP 依成員順序固定第一個存活成員；更靠前的成員恢復後不會立即切回。 |
+| `fallback` | 分別為 TCP 和 UDP 依成員順序固定第一個存活成員；更靠前的成員恢復後不會立即切回。Windows 以及其他使用[使用者態引擎](api.md#使用者態引擎)的建置在 TCP 撥號失敗時立即依序嘗試其他代理成員。健康檢查或多次失敗排除該成員之前，固定的成員不變，`direct` 成員也只在此之後才能接替。 |
 | `score` | 依實際可靠性、新鮮的目標品質與有界驗證選擇一個存活成員；TCP/UDP 和目標 IPv4/IPv6 證據各自隔離。 |
 
 `type` 取值用小寫。`loadbalance` 也可寫成 `roundrobin`。其他取值會當作節點協定解析，因此未知策略會報錯。
