@@ -211,7 +211,7 @@ Admission and policy-size limits: [LAN per-source new-flow budget](../design/dat
 
 ## Sniffing
 
-On the eBPF path, honk sniffs only flows that the datapath hands to the control plane. Flows that the TC hooks keep on the native Linux path are never sniffed. `tun`, `tproxy` and `redirect` inbounds sniff too, with the [differences below](#tun-tproxy-and-redirect-inbounds). Other inbounds do not sniff.
+On the eBPF path, honk sniffs only flows that the datapath hands to the control plane. Flows that the TC hooks keep on the native Linux path are never sniffed. `tun`, `tproxy` and `redirect` inbounds sniff too, with the [differences below](#tun-tproxy-and-redirect-inbounds), and so do [`mixed`, `socks` and `http` inbounds](#mixed-socks-and-http-inbounds) when a sniff rule asks for it. Other inbounds do not sniff.
 
 - TCP: honk reads at most 16 KiB and recognizes TLS, HTTP, SSH, RDP and BitTorrent. It extracts the TLS SNI or HTTP `Host`; an IP address there is not a name. It writes those bytes to the selected outbound before relaying, so sniffing consumes no application data.
 - UDP: honk decrypts QUIC v1/v2 Initial packets and extracts the TLS ClientHello SNI. It also recognizes DNS, STUN, DTLS, NTP and BitTorrent. Packets held back while honk waits for the rest of a ClientHello are always forwarded.
@@ -234,6 +234,16 @@ These inbounds sniff the same protocols on Linux and Windows, but differ from th
 - Without `sniff` rules, honk sniffs a flow only when a rule that can decide it tests a domain, `protocol` or `domain_is_ech`. A client that sends nothing first then waits up to 300 ms.
 - `dial_mode` does not apply. The sniffed name only selects the rule: honk does not check it against DNS, and still dials the original IP address. A client can therefore choose its rule by sending a false name.
 - A `tproxy` inbound looks only at the first UDP packet, so it finds no name in a QUIC ClientHello that spans several packets.
+
+### Mixed, SOCKS and HTTP inbounds
+
+A client of a `mixed`, `socks` or `http` inbound names its destination in the proxy request. When that is a domain name, rules match it directly and honk does not sniff. When it is an IP address, as with `socks5://` clients that resolve names themselves, honk sniffs the connection only if it reaches a [sniff rule](#sniff-rules). `{ "action": "sniff" }` as the first rule covers every such connection, except TCP to the [mail ports](#sniffing), which honk never sniffs.
+
+- TCP covers SOCKS4, SOCKS5, HTTP `CONNECT` and plain HTTP proxy requests. SOCKS5 UDP covers QUIC, also when the ClientHello spans several packets, and the other UDP protocols.
+- A client sends its first data only after the proxy accepts the request. honk therefore reports success before it routes a sniffed SOCKS or `CONNECT` request. If a rule then blocks the connection or the dial fails, the client sees a closed connection instead of a SOCKS or HTTP error. Requests that are not sniffed still get the error.
+- A client that sends nothing first waits up to the rule's `timeout`. The ten-minute pause after three unrecognized flows does not apply, because all programs on a machine share one client address here.
+- As with TUN, the sniffed name only selects the rule, and honk still dials the original IP address.
+- `protocol` and `domain_is_ech` rules do not match requests for a domain name, because honk does not sniff them. sing-box does.
 
 ### Sniff rules
 
@@ -264,7 +274,7 @@ Here honk routes private addresses without sniffing or a DNS reality check, and 
 - When a domain rule sits above the sniff rule, honk does not publish sniffed names to the kernel. Each new flow is then sniffed again.
 - If a flow reaches several sniff rules before a match, honk sniffs once for all their protocols and waits for the longest `timeout`.
 - For an `ebpf` inbound, `dial_mode` still decides what the name is used for. `dial_mode: ip` turns sniffing off, with a warning if sniff rules are present.
-- Sniff rules act on traffic of `ebpf`, `tun`, `tproxy` and `redirect` inbounds. On Linux, honk warns when the configuration has none of them.
+- Sniff rules act on traffic of `ebpf`, `tun`, `tproxy`, `redirect`, `mixed`, `socks` and `http` inbounds. On Linux, honk warns when the configuration has none of them.
 - honk does not implement sing-box's per-rule destination override. `override_destination` or `sniff_override_destination` on a sniff rule fails loading; use `dial_mode`.
 
 ## Resolve rules

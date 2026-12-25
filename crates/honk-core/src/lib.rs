@@ -49,6 +49,8 @@ pub mod native_bridge;
 #[doc(hidden)]
 pub mod observe;
 pub mod pool;
+#[cfg(all(test, feature = "userspace"))]
+mod proxy_sniff_tests;
 pub mod relay;
 #[cfg(all(unix, test))]
 mod routing_memory_tests;

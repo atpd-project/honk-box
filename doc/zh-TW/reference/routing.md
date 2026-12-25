@@ -211,7 +211,7 @@ admission 與策略規模限制見 [LAN 單源新流預算](../design/datapath.m
 
 ## 嗅探
 
-在 eBPF 路徑上，honk 只嗅探資料路徑交給控制面的流量；TC hook 留在 Linux 原生路徑上的流量不經過嗅探。`tun`、`tproxy` 和 `redirect` 入站也會嗅探，[區別見下文](#tuntproxy-和-redirect-入站)。其他入站不嗅探。
+在 eBPF 路徑上，honk 只嗅探資料路徑交給控制面的流量；TC hook 留在 Linux 原生路徑上的流量不經過嗅探。`tun`、`tproxy` 和 `redirect` 入站也會嗅探，[區別見下文](#tuntproxy-和-redirect-入站)；[`mixed`、`socks` 和 `http` 入站](#mixedsocks-和-http-入站)在有嗅探規則時嗅探。其他入站不嗅探。
 
 - TCP：最多讀取 16 KiB，識別 TLS、HTTP、SSH、RDP 和 BitTorrent，並提取 TLS SNI 或 HTTP `Host`；其中的 IP 位址不算名稱。讀到的位元組在中繼開始前寫入選中的出站，所以嗅探不消費應用資料。
 - UDP：解密 QUIC v1/v2 的 Initial packet，提取 TLS ClientHello 的 SNI；還能識別 DNS、STUN、DTLS、NTP 和 BitTorrent。等待 ClientHello 其餘部分時暫存的封包一定會轉送。
@@ -234,6 +234,16 @@ admission 與策略規模限制見 [LAN 單源新流預算](../design/datapath.m
 - 沒有 `sniff` 規則時，只有可能決定該流量的規則檢查網域、`protocol` 或 `domain_is_ech`，honk 才會嗅探。此時，不先傳送資料的用戶端最多等待 300 ms。
 - `dial_mode` 不適用。嗅探到的名稱只用於選擇規則：honk 不用 DNS 核對它，仍然連線到原來的 IP 位址。因此，用戶端可以傳送虛假名稱來選擇規則。
 - `tproxy` 入站只檢查第一個 UDP 封包，因此 QUIC ClientHello 跨多個封包時得不到名稱。
+
+### Mixed、SOCKS 和 HTTP 入站
+
+`mixed`、`socks` 或 `http` 入站的用戶端在代理請求中給出目標。目標為網域時，規則直接匹配該網域，honk 不嗅探。目標為 IP 位址時（例如自行解析網域的 `socks5://` 用戶端），只有連線到達[嗅探規則](#嗅探規則)，honk 才會嗅探。把 `{ "action": "sniff" }` 放在第一條，即可涵蓋所有這類連線，但 honk 從不嗅探的[郵件連接埠](#嗅探) TCP 連線除外。
+
+- TCP 包括 SOCKS4、SOCKS5、HTTP `CONNECT` 和一般 HTTP 代理請求。SOCKS5 UDP 包括 QUIC（ClientHello 跨多個封包時也可以）和其他 UDP 協定。
+- 用戶端在代理接受請求後才傳送第一批資料，因此對要嗅探的 SOCKS 或 `CONNECT` 請求，honk 會在路由之前先回覆成功。之後如果規則封鎖該連線或撥號失敗，用戶端看到的是連線被關閉，而不是 SOCKS 或 HTTP 錯誤。不嗅探的請求仍會收到錯誤。
+- 不先傳送資料的用戶端最多等待規則的 `timeout`。連續三次無法識別後暫停嗅探十分鐘的機制在這裡不適用，因為同一台機器上的所有程式共用一個用戶端位址。
+- 與 TUN 相同，嗅探到的名稱只用於選擇規則，honk 仍然連線到原來的 IP 位址。
+- 目標為網域的請求不嗅探，因此 `protocol` 和 `domain_is_ech` 規則不匹配它們；sing-box 會嗅探。
 
 ### 嗅探規則
 
@@ -264,7 +274,7 @@ admission 與策略規模限制見 [LAN 單源新流預算](../design/datapath.m
 - 嗅探規則之前有網域規則時，honk 不向核心發布嗅探到的名稱，每條新流量都會重新嗅探。
 - 流量在命中前經過多條嗅探規則時，honk 只嗅探一次，識別這些規則要求的所有協定，並依最長的 `timeout` 等待。
 - 對 `ebpf` 入站，名稱的用途仍由 `dial_mode` 決定。`dial_mode: ip` 關閉嗅探；若同時存在嗅探規則，會發出 warning。
-- 嗅探規則作用於 `ebpf`、`tun`、`tproxy` 和 `redirect` 入站的流量。在 Linux 上，設定中沒有這些入站時，honk 會發出 warning。
+- 嗅探規則作用於 `ebpf`、`tun`、`tproxy`、`redirect`、`mixed`、`socks` 和 `http` 入站的流量。在 Linux 上，設定中沒有這些入站時，honk 會發出 warning。
 - honk 沒有實作 sing-box 的逐規則目標覆寫。嗅探規則帶 `override_destination` 或 `sniff_override_destination` 時載入失敗，請使用 `dial_mode`。
 
 ## 解析規則

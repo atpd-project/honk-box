@@ -467,7 +467,12 @@ fn record_inactive_sniff_rules(
         || config.inbounds.iter().any(|inbound| {
             matches!(
                 inbound.kind(),
-                InboundType::Tun | InboundType::TProxy | InboundType::Redirect
+                InboundType::Tun
+                    | InboundType::TProxy
+                    | InboundType::Redirect
+                    | InboundType::Mixed
+                    | InboundType::Socks
+                    | InboundType::Http
             )
         });
     let message = if !config
@@ -480,7 +485,7 @@ fn record_inactive_sniff_rules(
         return;
     } else if !config.has_ebpf_inbound() {
         "route rule action 'sniff' has no effect here: honk-box sniffs only traffic of an \
-         ebpf, tun, tproxy or redirect inbound, and this configuration has no such inbound"
+         ebpf, tun, tproxy, redirect, mixed, socks or http inbound, and this configuration has no such inbound"
     } else if config.ebpf_inbound().dial_mode == "ip" {
         "route rule action 'sniff' has no effect: the ebpf inbound's dial_mode 'ip' turns \
          sniffing off"
