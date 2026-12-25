@@ -75,7 +75,20 @@ All keys are optional. `omitted` in the Default column marks a key you may leave
 
 A SIGHUP reload rejects a change to the `bind` host, port or transport set as restart-required; see [`bind`](#standalone-listener-bind).
 
-The userspace router (Windows, `tun` and server inbounds) resolves names through these servers. With no `dns` settings it falls back to the operating system's resolver when the default server fails. Once `dns` is configured, a failed, empty or rejected lookup fails the connection instead. Use a `"type": "local"` server to ask the operating system on purpose; `as_is` does so too, because a name lookup has no original DNS destination. A `tailscale` server, or a `detour` naming an endpoint, does not work here: honk warns at startup and those lookups fail. honk does not implement the `dns_hijack` setting of a `tun` inbound: it logs a warning and ignores it.
+The userspace router (Windows, `tun` and server inbounds) resolves names through these servers. With no `dns` settings it falls back to the operating system's resolver when the default server fails. Once `dns` is configured, a failed, empty or rejected lookup fails the connection instead. Use a `"type": "local"` server to ask the operating system on purpose; `as_is` does so too, because a name lookup has no original DNS destination. A `tailscale` server, or a `detour` naming an endpoint, does not work here: honk warns at startup and those lookups fail.
+
+### TUN DNS hijack
+
+A `tun` inbound answers DNS over UDP and TCP through these servers in two cases:
+
+- Queries to the address after the interface address, for example `172.19.0.2` for `172.19.0.1/30`. This is always on. On Windows with `auto_route`, honk makes this address the adapter's DNS server, so the system's lookups go through honk.
+- Queries to the destinations in the inbound's `dns_hijack`, a list of `any:53` or `ip:port`. `any:53` takes all port-53 traffic that enters the TUN.
+
+A route rule with `"action": "hijack-dns"` adds `any:53` to the `tun` inbounds it covers. It covers all of them, or those in its `inbound` condition. Apart from `inbound`, the rule may only have `port`, `port_range`, `protocol` and `network` conditions that include DNS; a rule with others is ignored with a warning. Both UDP and TCP are hijacked, also when the rule names only `udp`. Hijacking comes before all route rules, wherever the rule stands in the list. DNS on other ports is not hijacked.
+
+With `auto_redirect`, honk always answers IPv4 UDP port 53 of clients on the network, including queries to this host.
+
+With a TUN, `local` and `dhcp` servers, `as_is` and the lookup of proxy host names ask the system's other DNS servers directly, because the system's resolver would send them back to honk. On Linux these are the servers in the system's resolver files, without the TUN and the systemd-resolved stub. On Windows they are the IPv4 DNS servers of the physical adapter. If there are none, these lookups fail. A `resolved` server, or a DNS forwarder on this host, still sends its own queries through the TUN, so do not combine one with `any:53`.
 
 ## Standalone listener (`bind`)
 

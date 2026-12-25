@@ -73,15 +73,26 @@ impl DnsMatcher {
     }
 }
 
-pub(crate) async fn answer_udp(hijack: &dyn DnsHijack, query: &[u8]) -> Option<Vec<u8>> {
-    dns_relay::answer_datagram(hijack, query, DNS_TIMEOUT).await
+pub(crate) async fn answer_udp(
+    hijack: &dyn DnsHijack,
+    source: SocketAddr,
+    query: &[u8],
+) -> Option<Vec<u8>> {
+    dns_relay::answer_datagram(hijack, source, query, DNS_TIMEOUT).await
 }
 
-pub(crate) async fn serve_tcp<S>(stream: S, hijack: Arc<dyn DnsHijack>)
+pub(crate) async fn serve_tcp<S>(stream: S, source: SocketAddr, hijack: Arc<dyn DnsHijack>)
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    dns_relay::serve_stream(stream, hijack.as_ref(), Some(READ_TIMEOUT), DNS_TIMEOUT).await;
+    dns_relay::serve_stream(
+        stream,
+        hijack.as_ref(),
+        source,
+        Some(READ_TIMEOUT),
+        DNS_TIMEOUT,
+    )
+    .await;
 }
 
 #[cfg(test)]
@@ -92,11 +103,14 @@ mod tests {
 
     use super::*;
 
+    const SOURCE: SocketAddr =
+        SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 9);
+
     struct Echo;
 
     #[async_trait]
     impl DnsHijack for Echo {
-        async fn answer(&self, query: &[u8]) -> Option<Vec<u8>> {
+        async fn answer(&self, query: &[u8], _: SocketAddr) -> Option<Vec<u8>> {
             (query.first() != Some(&0xff)).then(|| query.iter().rev().copied().collect())
         }
     }
@@ -105,7 +119,7 @@ mod tests {
 
     #[async_trait]
     impl DnsHijack for Stalled {
-        async fn answer(&self, _query: &[u8]) -> Option<Vec<u8>> {
+        async fn answer(&self, _query: &[u8], _: SocketAddr) -> Option<Vec<u8>> {
             std::future::pending().await
         }
     }
@@ -171,7 +185,7 @@ mod tests {
     #[tokio::test]
     async fn tcp_queries_are_length_prefixed_and_pipelined() {
         let (mut client, server) = duplex(4096);
-        let task = tokio::spawn(serve_tcp(server, Arc::new(Echo)));
+        let task = tokio::spawn(serve_tcp(server, SOURCE, Arc::new(Echo)));
         for query in [&b"abc"[..], &b"hello"[..]] {
             let mut frame = (query.len() as u16).to_be_bytes().to_vec();
             frame.extend_from_slice(query);
@@ -193,7 +207,7 @@ mod tests {
     async fn a_timed_out_udp_query_gets_servfail() {
         let q = query(7, 0x01);
         let started = tokio::time::Instant::now();
-        let answer = answer_udp(&Stalled, &q).await;
+        let answer = answer_udp(&Stalled, SOURCE, &q).await;
         assert_eq!(started.elapsed(), DNS_TIMEOUT);
         assert_eq!(answer, servfail(&q));
     }
@@ -201,7 +215,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_refused_or_timed_out_tcp_query_gets_servfail_and_the_stream_stays_open() {
         let (mut client, server) = duplex(4096);
-        let task = tokio::spawn(serve_tcp(server, Arc::new(Stalled)));
+        let task = tokio::spawn(serve_tcp(server, SOURCE, Arc::new(Stalled)));
         for id in [1u16, 2] {
             let started = tokio::time::Instant::now();
             let q = query(id, 0x01);

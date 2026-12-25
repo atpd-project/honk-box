@@ -167,11 +167,14 @@ fn ignored_sing_box_settings_warn_instead_of_dropping_silently() {
     );
     assert_eq!(by_code("unknown-config-field").len(), 1);
     assert_eq!(by_code("ignored-ebpf-inbound-field"), ["inbounds[1].local"]);
-    assert_eq!(
-        by_code("ignored-tun-inbound-field"),
-        ["inbounds[2].dns_hijack"]
-    );
-    assert_eq!(by_code("ignored-action-only-rule"), ["route.rules[2]"]);
+    assert!(by_code("ignored-action-only-rule").is_empty());
+    let hijacks: Vec<_> = config
+        .inbounds
+        .iter()
+        .filter_map(|inbound| inbound.as_tun())
+        .map(|tun| tun.dns_hijack.as_slice())
+        .collect();
+    assert_eq!(hijacks, [vec!["192.0.2.53:53", "any:53"], vec!["any:53"]]);
     assert!(diagnostics.iter().all(|d| !d.terminal));
     // Operator-supplied names and values stay out of diagnostics.
     let rendered = format!("{diagnostics:?}");
@@ -258,8 +261,8 @@ fn action_only_rules_warn_bare_but_fail_closed_with_options_or_outbound() {
         .collect();
     assert_eq!(messages.len(), 3, "{diagnostics:?}");
     assert!(messages[0].contains("does not resolve the destination domain"));
-    assert!(messages[1].contains("gateway/TUN DNS settings"));
-    assert!(messages[2].contains("no per-rule route options"));
+    assert!(messages[2].contains("gateway/TUN DNS settings"));
+    assert!(messages[1].contains("no per-rule route options"));
 
     // Action options and action/outbound combinations change behaviour
     // beyond a bare no-op, so they fail closed. Load errors are static text

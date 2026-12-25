@@ -21,6 +21,7 @@ pub mod shared_error;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod splice;
 pub mod stream;
+pub mod system_dns;
 pub mod tasks;
 #[cfg(test)]
 pub(crate) mod test_support;

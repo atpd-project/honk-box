@@ -130,7 +130,7 @@ pub(crate) fn build_nft_script(
     if options.include_interface.is_empty() {
         if let Some(dns_port) = dns_redirect_port {
             lines.push(format!(
-                "add rule inet {NFT_TABLE} prerouting meta l4proto udp udp dport 53 redirect to :{dns_port}"
+                "add rule inet {NFT_TABLE} prerouting meta nfproto ipv4 udp dport 53 redirect to :{dns_port}"
             ));
         }
         lines.push(format!(
@@ -141,7 +141,7 @@ pub(crate) fn build_nft_script(
             let iface = validate_iface_name(iface)?;
             if let Some(dns_port) = dns_redirect_port {
                 lines.push(format!(
-                    "add rule inet {NFT_TABLE} prerouting iifname \"{iface}\" meta l4proto udp udp dport 53 redirect to :{dns_port}"
+                    "add rule inet {NFT_TABLE} prerouting iifname \"{iface}\" meta nfproto ipv4 udp dport 53 redirect to :{dns_port}"
                 ));
             }
             lines.push(format!(
@@ -456,7 +456,7 @@ mod tests {
         let script = build_nft_script("honk_tun0", &opts, 12345, Some(5353)).unwrap();
         assert!(script.contains("add table inet honk_tun_redirect"));
         assert!(
-            script.contains("iifname \"p_lan0\" meta l4proto udp udp dport 53 redirect to :5353")
+            script.contains("iifname \"p_lan0\" meta nfproto ipv4 udp dport 53 redirect to :5353")
         );
         assert!(script.contains("iifname \"p_lan0\" meta l4proto tcp redirect to :12345"));
         assert!(script.contains("ip daddr { 10.201.1.0/24 } return"));

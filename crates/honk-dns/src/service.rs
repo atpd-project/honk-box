@@ -1,11 +1,14 @@
 use std::future::Future;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
+use anyhow::Context as _;
 use tokio::sync::{Mutex, watch};
 
 use super::cache::DnsCache;
 use super::forwarder::DnsForwarder;
 use super::outcome::DnsOutcome;
+use super::planner::PlanError;
 use super::query::{DnsRequestMeta, IngressProfile};
 use super::runtime::{DnsServiceProvider, RuntimeLease};
 
@@ -139,6 +142,38 @@ impl DnsService {
                     )
                     .await?
             }
+        }
+    }
+
+    /// Answers a query an inbound intercepted from `source`; `stream` lifts the size limit of a
+    /// datagram.
+    pub async fn answer_client(
+        &self,
+        raw_query: &[u8],
+        source: SocketAddr,
+        stream: bool,
+    ) -> anyhow::Result<Vec<u8>> {
+        let ingress = super::query::validate_exact_dns_query(raw_query)
+            .context("not exactly one DNS query")?
+            .ingress();
+        let ingress = if stream { IngressProfile::Tcp } else { ingress };
+        let metadata = DnsRequestMeta::new(Some(source.ip()), None);
+        let result = self
+            .resolve_with_context(raw_query, metadata, ingress)
+            .await;
+        match result {
+            // `as_is` means the server the client chose, but that may be honk's own address.
+            Err(error)
+                if error.chain().any(|cause| {
+                    matches!(
+                        cause.downcast_ref(),
+                        Some(PlanError::MissingOriginalDestination)
+                    )
+                }) =>
+            {
+                super::transport::special::answer_from_system(raw_query, ingress).await
+            }
+            result => result,
         }
     }
 

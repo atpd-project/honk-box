@@ -44,6 +44,13 @@ pub fn source_for(peer: IpAddr) -> io::Result<Option<IpAddr>> {
     pick_source(peer, &tuns, route_source)
 }
 
+/// The address of the interface the host's own IPv4 default route uses.
+#[cfg(windows)]
+pub(crate) fn physical_ipv4() -> Option<IpAddr> {
+    let source = route_source(OFF_TUN_RANGES[0].0).ok()?;
+    (!TUN_ADDRS.read().contains(&source)).then_some(source)
+}
+
 /// The local address for a UDP socket that will talk to `peer`.
 pub fn udp_bind_addr(peer: SocketAddr) -> io::Result<SocketAddr> {
     let ip = source_for(peer.ip())?.unwrap_or(unspecified(peer.is_ipv4()));

@@ -931,7 +931,7 @@ mod tests {
 
     #[async_trait]
     impl DnsHijack for Echo {
-        async fn answer(&self, query: &[u8]) -> Option<Vec<u8>> {
+        async fn answer(&self, query: &[u8], _: std::net::SocketAddr) -> Option<Vec<u8>> {
             Some(query.to_vec())
         }
     }

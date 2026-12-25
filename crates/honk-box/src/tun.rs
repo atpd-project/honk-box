@@ -91,6 +91,7 @@ impl WindowsTunBridge {
             let tracker = TaskTracker::new();
             let stop = CancellationToken::new();
             let tasks = Tasks::current(tracker.clone(), stop.clone());
+            let dns = honk_inbound::tun::dns_hijack(&router, &opts);
             let sink = Arc::new(RouterFlowSink::new(
                 cfg.adapter_name.clone(),
                 router,
@@ -98,7 +99,7 @@ impl WindowsTunBridge {
             ));
             let deps = TunDeps {
                 sink,
-                dns: None,
+                dns,
                 congestion: Congestion::Bbr,
                 exclusion: None,
                 tasks,

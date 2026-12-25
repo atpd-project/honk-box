@@ -78,6 +78,16 @@ impl DnsResolver {
         self.service.forwarder()
     }
 
+    /// See [`DnsService::answer_client`].
+    pub async fn answer_client(
+        &self,
+        raw_query: &[u8],
+        source: SocketAddr,
+        stream: bool,
+    ) -> anyhow::Result<Vec<u8>> {
+        self.service.answer_client(raw_query, source, stream).await
+    }
+
     pub async fn resolve(&self, domain: &str) -> anyhow::Result<ResolvedAddr> {
         self.service.resolve_name(domain).await
     }

@@ -18,6 +18,7 @@ const QCLASS_IN: u16 = 1;
 const MDNS_QU_BIT: u16 = 0x8000;
 const DEFAULT_LOCAL_TTL: u32 = 60;
 const MAX_UDP_DNS_LEN: usize = 4096;
+const SYSTEM_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Parsed first question from a raw RFC 1035 DNS query.
 struct ParsedQuestion {
@@ -125,7 +126,7 @@ fn synthesize_response(
     out
 }
 
-/// Answer from `/etc/hosts`, then from the system's nameservers. Asking them over
+/// Answer from the hosts file, then from the system's nameservers. Asking them over
 /// bypass sockets keeps a stub resolver on this host from sending the query back
 /// through honk's own port-53 interception.
 pub(crate) async fn query_local(raw_query: &[u8], timeout: Duration) -> anyhow::Result<Vec<u8>> {
@@ -135,12 +136,33 @@ pub(crate) async fn query_local(raw_query: &[u8], timeout: Duration) -> anyhow::
     query_dhcp(raw_query, timeout).await
 }
 
+/// The system's answer to a client's query, cut to what the client can receive.
+pub(crate) async fn answer_from_system(
+    raw_query: &[u8],
+    ingress: IngressProfile,
+) -> anyhow::Result<Vec<u8>> {
+    fit(query_local(raw_query, SYSTEM_TIMEOUT).await?, ingress)
+}
+
+fn fit(mut answer: Vec<u8>, ingress: IngressProfile) -> anyhow::Result<Vec<u8>> {
+    if let IngressProfile::Udp { advertised_size } = ingress
+        && answer.len() > usize::from(advertised_size)
+    {
+        answer.truncate(parse_question(&answer)?.question_end);
+        answer[2] |= 0x02;
+        answer[6..12].fill(0);
+    }
+    Ok(answer)
+}
+
 async fn answer_from_hosts_file(raw_query: &[u8]) -> Option<Vec<u8>> {
     let q = parse_question(raw_query).ok()?;
     if !matches!(q.qtype, QTYPE_A | QTYPE_AAAA) {
         return None;
     }
-    let content = tokio::fs::read_to_string("/etc/hosts").await.ok()?;
+    let content = tokio::fs::read_to_string(honk_transport::system_dns::hosts_path())
+        .await
+        .ok()?;
     let mut table = HostsTable::default();
     table.load_hosts_content(&content);
     let ips = table.lookup(&q.qname).ok()??;
@@ -279,28 +301,12 @@ pub(crate) async fn query_resolved(raw_query: &[u8], timeout: Duration) -> anyho
     }
 }
 
-fn parse_resolv_conf_nameservers(contents: &str) -> Vec<IpAddr> {
-    let mut servers = Vec::new();
-    for line in contents.lines() {
-        let trimmed = line.split('#').next().unwrap_or("").trim();
-        let mut parts = trimmed.split_whitespace();
-        if parts.next() == Some("nameserver")
-            && let Some(raw_ip) = parts.next()
-            && let Ok(ip) = raw_ip.split('%').next().unwrap_or(raw_ip).parse::<IpAddr>()
-            && !servers.contains(&ip)
-        {
-            servers.push(ip);
-        }
-    }
-    servers
-}
-
 fn discover_dhcp_nameservers() -> Vec<SocketAddr> {
     #[cfg(unix)]
     {
         for path in ["/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"] {
             if let Ok(contents) = std::fs::read_to_string(path) {
-                let mut all = parse_resolv_conf_nameservers(&contents);
+                let mut all = honk_transport::system_dns::parse_nameservers(&contents);
                 // Without its zone a link-local address is unreachable.
                 all.retain(|ip| !matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local()));
                 let non_stub: Vec<SocketAddr> = all
@@ -324,6 +330,9 @@ fn discover_dhcp_nameservers() -> Vec<SocketAddr> {
 /// Query DHCP-discovered system nameservers (falling back to OS resolver when
 /// none are discoverable on the current platform).
 pub(crate) async fn query_dhcp(raw_query: &[u8], timeout: Duration) -> anyhow::Result<Vec<u8>> {
+    if let Some(servers) = honk_transport::system_dns::nameservers_beside_tun() {
+        return query_nameservers(&servers, raw_query, timeout).await;
+    }
     let servers = discover_dhcp_nameservers();
     if servers.is_empty() {
         return query_os_resolver(raw_query, timeout).await;
@@ -517,7 +526,7 @@ mod tests {
     #[test]
     fn parse_resolv_conf_extracts_unique_nameservers() {
         let sample = "# generated\nnameserver 1.1.1.1\nnameserver 8.8.8.8 # inline\nnameserver 1.1.1.1\nnameserver fe80::1%eth0\n";
-        let ips = parse_resolv_conf_nameservers(sample);
+        let ips = honk_transport::system_dns::parse_nameservers(sample);
         assert_eq!(
             ips,
             vec![
@@ -526,6 +535,24 @@ mod tests {
                 "fe80::1".parse::<IpAddr>().unwrap(),
             ]
         );
+    }
+
+    #[test]
+    fn an_answer_too_long_for_the_client_is_cut_to_its_question() {
+        let query = build_query(0x4242, "example.com", QTYPE_A);
+        let question = parse_question(&query).unwrap();
+        let ips = vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)); 40];
+        let answer = synthesize_response(&query, &question, &ips, 0, 60);
+        let udp = |advertised_size| IngressProfile::Udp { advertised_size };
+        let cut = fit(answer.clone(), udp(512)).unwrap();
+        assert_eq!(cut.len(), question.question_end);
+        assert_eq!(
+            (cut[2] & 0x02, &cut[4..12]),
+            (0x02, &[0, 1, 0, 0, 0, 0, 0, 0][..])
+        );
+        for ingress in [udp(1232), IngressProfile::Tcp] {
+            assert_eq!(fit(answer.clone(), ingress).unwrap(), answer);
+        }
     }
 
     #[tokio::test]

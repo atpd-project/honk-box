@@ -1,5 +1,6 @@
 mod action_reasons;
 mod clash_display;
+mod hijack_dns;
 mod sniff;
 
 pub(crate) use action_reasons::{
@@ -671,13 +672,13 @@ enum ParsedWireRule {
     /// sing-box action with no honk-box routing equivalent; carries the
     /// action name so the drop can be reported instead of silent.
     ///
-    /// Bare `resolve`/`hijack-dns`/`route-options` rules stay a warning, not
-    /// an error: they appear in nearly every sing-box template, and honk
-    /// intercepts DNS at the gateway/TUN layer, so the bare forms are close
-    /// to no-ops. Anything
+    /// Bare `resolve`/`route-options` rules stay a warning, not an error: they
+    /// appear in nearly every sing-box template and are close to no-ops. Anything
     /// that would change behaviour beyond that — action option fields, or
     /// an action combined with `outbound` — fails closed in `into_parsed`.
     ActionOnly(&'static str),
+    /// The inbounds whose DNS the rule takes, see [`WireLogicalSubRule::dns_scope`].
+    HijackDns(Option<Vec<String>>),
 }
 
 /// sing-box route-rule action option fields without a honk equivalent:
@@ -819,7 +820,18 @@ impl WireRule {
                         .into_sniff_rule()
                         .map(|rule| ParsedWireRule::Sniff(Box::new(rule)));
                 }
-                ("resolve" | "hijack-dns" | "route-options", false) => {
+                ("hijack-dns", false) => {
+                    let condition = WireLogicalSubRule {
+                        rule_type: self.rule_type,
+                        mode: self.mode,
+                        rules: self.rules,
+                        cond: self.cond,
+                        not: self.not,
+                        invert: self.invert,
+                    };
+                    return Ok(ParsedWireRule::HijackDns(condition.dns_scope()));
+                }
+                ("resolve" | "route-options", false) => {
                     let action = self.dropped_action().expect("known action-only rule");
                     return Ok(ParsedWireRule::ActionOnly(action));
                 }
@@ -891,11 +903,11 @@ impl<'de> Deserialize<'de> for RoutingRule {
         let wire = WireRule::deserialize(deserializer)?;
         match wire.into_parsed().map_err(serde::de::Error::custom)? {
             ParsedWireRule::Rule(rule) => Ok(*rule),
-            ParsedWireRule::Sniff(_) | ParsedWireRule::ActionOnly(_) => {
-                Err(serde::de::Error::custom(
-                    "action-only rule cannot be deserialized as standalone RoutingRule",
-                ))
-            }
+            ParsedWireRule::Sniff(_)
+            | ParsedWireRule::ActionOnly(_)
+            | ParsedWireRule::HijackDns(_) => Err(serde::de::Error::custom(
+                "action-only rule cannot be deserialized as standalone RoutingRule",
+            )),
         }
     }
 }
@@ -1252,6 +1264,10 @@ pub struct RoutingConfig {
     /// ordinal, action name); the config loader turns these into
     /// warnings so the drop is not silent. Never serialized.
     pub(crate) dropped_action_only_rules: Vec<(usize, &'static str)>,
+    /// `hijack-dns` rules as (one-based rule ordinal, inbounds whose DNS it takes); the
+    /// config loader turns them into `dns_hijack` entries of the tun inbounds.
+    /// Never serialized.
+    pub(crate) hijack_dns_rules: Vec<(usize, Option<Vec<String>>)>,
     /// True when `"final"` was explicitly provided in `"route"`.
     pub(crate) final_explicit: bool,
 }
@@ -1341,6 +1357,7 @@ impl<'de> Deserialize<'de> for RoutingConfig {
         let mut rules = Vec::with_capacity(wire.rules.len());
         let mut sniff_rules = Vec::new();
         let mut dropped_action_only_rules = Vec::new();
+        let mut hijack_dns_rules = Vec::new();
         for (index, raw) in wire.rules.into_iter().enumerate() {
             match raw.into_parsed().map_err(serde::de::Error::custom)? {
                 ParsedWireRule::Rule(rule) => rules.push(*rule),
@@ -1351,6 +1368,7 @@ impl<'de> Deserialize<'de> for RoutingConfig {
                 ParsedWireRule::ActionOnly(action) => {
                     dropped_action_only_rules.push((index + 1, action));
                 }
+                ParsedWireRule::HijackDns(scope) => hijack_dns_rules.push((index + 1, scope)),
             }
         }
         let final_explicit = wire
@@ -1382,6 +1400,7 @@ impl<'de> Deserialize<'de> for RoutingConfig {
             default_http_client: wire.default_http_client,
             default_domain_match_strategy: wire.default_domain_match_strategy,
             dropped_action_only_rules,
+            hijack_dns_rules,
             final_explicit,
         })
     }
@@ -1414,6 +1433,7 @@ impl Default for RoutingConfig {
             default_http_client: None,
             default_domain_match_strategy: None,
             dropped_action_only_rules: Vec::new(),
+            hijack_dns_rules: Vec::new(),
             final_explicit: false,
         }
     }
