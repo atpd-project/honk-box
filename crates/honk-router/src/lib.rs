@@ -134,6 +134,8 @@ pub struct Router {
     routes: Arc<[CompiledRoute]>,
     /// In evaluation order.
     sniffs: Arc<[CompiledSniff]>,
+    /// Whether [`Self::userspace_sniff_plan`] can ask for sniffing at all.
+    may_sniff_userspace: bool,
     /// In evaluation order.
     resolves: Arc<[CompiledResolve]>,
     fallback: RouteAction,
@@ -393,6 +395,8 @@ impl Router {
             rule_set_fingerprint,
         );
         Ok(Self {
+            may_sniff_userspace: !sniffs.is_empty()
+                || compiled.iter().any(sniff::may_need_sniffing),
             routes: compiled.into(),
             sniffs: sniffs.into(),
             resolves: resolves.into(),
@@ -446,6 +450,11 @@ impl Router {
             .chain(self.resolves.iter().map(|rule| &rule.conditions))
             .flatten()
             .any(|condition| predicate_uses_process_name(&condition.predicate))
+    }
+
+    /// Without it no flow of a userspace inbound is sniffed, whatever its addresses.
+    pub fn may_sniff_userspace(&self) -> bool {
+        self.may_sniff_userspace
     }
 
     pub fn has_sniff_rules(&self) -> bool {

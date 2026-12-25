@@ -2121,6 +2121,26 @@ fn without_sniff_rules_every_flow_is_sniffed_for_everything() {
 }
 
 #[test]
+fn a_policy_without_sniffable_conditions_never_sniffs_userspace_flows() {
+    for (rules, expected) in [
+        (serde_json::json!([]), false),
+        (serde_json::json!([{ "port": 443, "outbound": "a" }]), false),
+        (
+            serde_json::json!([{ "domain": ["a.example"], "outbound": "a" }]),
+            true,
+        ),
+        (
+            serde_json::json!([{ "protocol": "quic", "outbound": "a" }]),
+            true,
+        ),
+        (serde_json::json!([{ "action": "sniff" }]), true),
+    ] {
+        let router = sniff_router(rules.clone());
+        assert_eq!(router.may_sniff_userspace(), expected, "{rules}");
+    }
+}
+
+#[test]
 fn a_flow_routed_above_the_sniff_rule_is_never_sniffed() {
     let router = sniff_router(serde_json::json!([
         { "ip_cidr": "10.0.0.0/8", "outbound": "lan" },
