@@ -109,6 +109,7 @@ const DNS_REQUEST_MATCHERS: &[&str] = &[
     "ip_version",
     "network",
     "port",
+    "preferred_by",
     "type",
     "mode",
     "rules",
@@ -599,7 +600,7 @@ mod tests {
                 "servers": [{"tag": "d", "type": "udp", "server": "192.0.2.1"}],
                 "rules": [
                     {
-                        "_note": 1, "domain": "a", "domain_suffix": "b", "domain_keyword": "c",
+                        "_note": 1, "preferred_by": "h", "domain": "a", "domain_suffix": "b", "domain_keyword": "c",
                         "domain_regex": "d", "source_ip_cidr": "10.0.0.0/8", "clash_mode": "Rule",
                         "rule_set": "s", "rule_set_ip_cidr_accept_empty": true, "query_type": "A",
                         "ip_version": 4, "network": "udp", "port": 53,

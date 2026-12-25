@@ -311,6 +311,14 @@ pub enum DnsCond {
         /// Ports (OR-ed within).
         ports: Vec<u16>,
     },
+    /// Request only: match the names that a listed DNS server prefers.
+    PreferredBy {
+        /// Negate this condition.
+        #[serde(default)]
+        not: bool,
+        /// Tags of `tailscale`, `hosts` or `local` servers (OR-ed within).
+        names: Vec<String>,
+    },
     /// Match when all conditions of at least one entry match (`"type": "logical"`,
     /// `"mode": "or"`).
     AnyOf {
@@ -557,6 +565,7 @@ struct FlatMatchers {
     ip_version: Option<u8>,
     network: Vec<DnsNetwork>,
     port: Vec<u16>,
+    preferred_by: Vec<String>,
     rule_set: Vec<String>,
     rule_set_ip_cidr_accept_empty: bool,
     invert: bool,
@@ -588,6 +597,7 @@ impl FlatMatchers {
             }
             "network" => self.network = map.next_value::<OneOrMany<DnsNetwork>>()?.into_vec(),
             "port" => self.port = map.next_value::<OneOrMany<u16>>()?.into_vec(),
+            "preferred_by" => self.preferred_by = map.next_value::<StringOrVec>()?.into_vec(),
             "rule_set" => self.rule_set = map.next_value::<StringOrVec>()?.into_vec(),
             "rule_set_ip_cidr_accept_empty" | "rule_set_ipcidr_accept_empty" => {
                 self.rule_set_ip_cidr_accept_empty = map.next_value()?;
@@ -650,6 +660,12 @@ impl FlatMatchers {
                 ports: self.port,
             });
         }
+        if !self.preferred_by.is_empty() {
+            out.push(DnsCond::PreferredBy {
+                not: false,
+                names: self.preferred_by,
+            });
+        }
         if !self.rule_set.is_empty() {
             out.push(DnsCond::RuleSet {
                 not: false,
@@ -686,6 +702,7 @@ impl FlatMatchers {
                     | DnsCond::Qtype { not, .. }
                     | DnsCond::Network { not, .. }
                     | DnsCond::Port { not, .. }
+                    | DnsCond::PreferredBy { not, .. }
                     | DnsCond::RuleSet { not, .. },
                 ] => {
                     *not = !*not;
@@ -902,6 +919,16 @@ pub struct DnsRequestRouting {
         deserialize_with = "deserialize_dns_final_action"
     )]
     pub fallback: DnsRequestAction,
+}
+
+impl DnsRequestRouting {
+    /// Whether a request rule matches the names a DNS server prefers.
+    pub fn uses_preferred_by(&self) -> bool {
+        let mut conditions = self.rules.iter().flat_map(|rule| &rule.conditions);
+        conditions.any(|condition| {
+            condition.any(&mut |inner| matches!(inner, DnsCond::PreferredBy { .. }))
+        })
+    }
 }
 
 impl Default for DnsRequestRouting {

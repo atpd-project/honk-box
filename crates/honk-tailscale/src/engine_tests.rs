@@ -44,6 +44,8 @@ async fn dial_before_ready_fails_closed() {
     assert!(!handle.is_ready());
     assert!(handle.dial_tcp(dst, Duration::from_secs(1)).await.is_err());
 
+    assert!(!handle.answers_name("nas.tailnet.ts.net"));
+
     // Install MapSnapshot -> ready flips true and MagicDNS resolves immediately
     let peer_id = NodeIdentity::generate();
     tx.send(ControlEvent::Map(MapSnapshot {
@@ -89,6 +91,30 @@ async fn dial_before_ready_fails_closed() {
             ptr_names: Vec::new(),
         })
     );
+    for (name, expected) in [
+        ("nas", true),
+        ("nas.tailnet.ts.net", true),
+        ("missing.tailnet.ts.net", true),
+        ("2.0.64.100.in-addr.arpa", true),
+        ("1.2.0.192.in-addr.arpa", false),
+        ("nas.home.arpa", false),
+        ("printer", false),
+        ("app.other.ts.net", false),
+    ] {
+        assert_eq!(handle.answers_name(name), expected, "{name}");
+    }
+    tx.send(ControlEvent::Map(MapSnapshot {
+        self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
+        dns_config: Some(DnsMapConfig {
+            magic_dns_suffix: Some("home.arpa".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }))
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(handle.answers_name("nas.home.arpa"));
     engine.shutdown().await;
 }
 

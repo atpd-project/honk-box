@@ -231,6 +231,20 @@ impl TailscaleHandle {
             .collect()
     }
 
+    /// Whether MagicDNS has the final answer for `qname`, even that it does not exist.
+    pub fn answers_name(&self, qname: &str) -> bool {
+        let name = qname.trim_end_matches('.').to_ascii_lowercase();
+        let qtype = if parse_ptr_name(&name).is_some() {
+            12
+        } else {
+            1
+        };
+        !matches!(
+            self.resolve_magic_dns(qname, qtype),
+            None | Some(MagicDnsAnswer::Unready)
+        )
+    }
+
     /// Resolve a DNS query (`qtype` 1=A, 28=AAAA, 12=PTR) via MagicDNS without host network I/O.
     pub fn resolve_magic_dns(&self, qname: &str, qtype: u16) -> Option<MagicDnsAnswer> {
         let view = self.inner.view.read();

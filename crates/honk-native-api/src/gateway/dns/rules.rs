@@ -245,6 +245,7 @@ fn display(conditions: &[DnsCond]) -> String {
             DnsCond::Port { not, ports } => {
                 render("port", *not, ports.iter().map(u16::to_string).collect())
             }
+            DnsCond::PreferredBy { not, names } => render("preferred_by", *not, names.clone()),
             DnsCond::AnyOf { rules } => {
                 let rules: Vec<_> = rules.iter().map(|rule| display(rule)).collect();
                 format!("(({}))", rules.join(") || ("))

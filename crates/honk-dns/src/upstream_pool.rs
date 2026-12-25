@@ -399,6 +399,7 @@ use std::time::Duration;
 
 use honk_config::dns::{DnsStrategy, DnsUpstream};
 use honk_config::node::{Group, Node};
+use honk_config::types::DnsProtocol;
 use honk_group::group::{GroupManager, SharedGroupManager};
 #[cfg(test)]
 use tokio::sync::Notify;
@@ -461,6 +462,10 @@ pub struct DnsIdleResources {
     transport_tasks_failed: Arc<std::sync::atomic::AtomicBool>,
 }
 
+#[cfg(feature = "tailscale")]
+type TailscaleHandles =
+    Arc<parking_lot::RwLock<HashMap<String, honk_tailscale::engine::TailscaleHandle>>>;
+
 pub struct UpstreamPool {
     entries: Arc<HashMap<String, UpstreamEntry>>,
     proxy_registry: Option<Arc<ProxyRegistry>>,
@@ -482,8 +487,7 @@ pub struct UpstreamPool {
     admission: Arc<AdmissionGate>,
     idle_resources: Arc<DnsIdleResources>,
     #[cfg(feature = "tailscale")]
-    tailscale_handles:
-        parking_lot::RwLock<HashMap<String, honk_tailscale::engine::TailscaleHandle>>,
+    tailscale_handles: TailscaleHandles,
     #[cfg(test)]
     admission_pause: parking_lot::Mutex<Option<AdmissionPause>>,
 }
@@ -520,7 +524,7 @@ impl UpstreamPool {
 
     pub fn new_with_proxy_and_bootstrap(
         upstreams: &[DnsUpstream],
-        _router: Arc<DnsRouter>,
+        router: Arc<DnsRouter>,
         proxy_registry: Option<Arc<ProxyRegistry>>,
         nodes: Vec<Node>,
         groups: Vec<Group>,
@@ -528,6 +532,31 @@ impl UpstreamPool {
         strategy: DnsStrategy,
     ) -> anyhow::Result<Self> {
         let entries = Arc::new(build_entries(upstreams, bootstrap_resolver, strategy)?);
+        #[cfg(feature = "tailscale")]
+        let tailscale_handles = TailscaleHandles::default();
+        router.set_preferred_names({
+            let entries = Arc::clone(&entries);
+            #[cfg(feature = "tailscale")]
+            let handles = Arc::clone(&tailscale_handles);
+            let system_hosts = crate::hosts::SystemHosts::default();
+            move |server, name| {
+                let Some(entry) = entries.get(server) else {
+                    return false;
+                };
+                match (&entry.fixed, entry.protocol) {
+                    (Some(crate::hosts::FixedAnswers::Hosts(table)), _) => table.contains(name),
+                    (_, DnsProtocol::Local) => {
+                        system_hosts.contains(&honk_transport::system_dns::hosts_path(), name)
+                    }
+                    #[cfg(feature = "tailscale")]
+                    (_, DnsProtocol::Tailscale) => handles
+                        .read()
+                        .get(&entry.endpoint.host)
+                        .is_some_and(|handle| handle.answers_name(name)),
+                    _ => false,
+                }
+            }
+        });
         let retiring_transports = Arc::new(parking_lot::Mutex::default());
         let admission = Arc::new(AdmissionGate::new());
         let transport_tasks_failed = Arc::default();
@@ -558,7 +587,7 @@ impl UpstreamPool {
             admission,
             idle_resources,
             #[cfg(feature = "tailscale")]
-            tailscale_handles: parking_lot::RwLock::new(HashMap::new()),
+            tailscale_handles,
             #[cfg(test)]
             admission_pause: parking_lot::Mutex::new(None),
         };
@@ -751,7 +780,7 @@ impl UpstreamPool {
         let mut handles = self.tailscale_handles.write();
         handles.clear();
         for entry in self.entries.values() {
-            if entry.protocol == honk_config::types::DnsProtocol::Tailscale
+            if entry.protocol == DnsProtocol::Tailscale
                 && let Some(handle) = lookup(&entry.endpoint.host)
             {
                 handles.insert(entry.endpoint.host.clone(), handle);

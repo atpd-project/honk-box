@@ -110,7 +110,7 @@ When `advertise_exit_node` or `advertise_routes` is set, peers can send traffic 
 
 ## MagicDNS
 
-Declare a `dns.servers` entry with `"type": "tailscale"` and `"endpoint": "<name>"` (see the [DNS reference](./dns.md#server-types-and-defaults)) and match your tailnet's MagicDNS suffix (for example `example-tailnet.ts.net`, or short hostnames) in `dns.rules`. The upstream answers for this node and its peers, and returns NXDOMAIN only for unknown names under its own suffix; any other name, including other tailnets' `*.ts.net` and public Funnel hosts, fails with SERVFAIL, so do not route all of `ts.net` to it. MagicDNS runs purely against in-memory control map state—no host `/etc/resolv.conf` modifications—and feeds resolved `100.64.0.0/10` / `fd7a:115c:a1e0::/48` addresses into eBPF `DomainRouting` projection.
+Declare a `dns.servers` entry with `"type": "tailscale"` and `"endpoint": "<name>"` (see the [DNS reference](./dns.md#server-types-and-defaults)) and send the tailnet's names to it with `{ "preferred_by": "<server tag>", "server": "<server tag>" }` in `dns.rules`, or match the MagicDNS suffix (for example `example-tailnet.ts.net`) or short hostnames yourself. The upstream answers for this node and its peers, and returns NXDOMAIN only for unknown names under its own suffix; any other name, including other tailnets' `*.ts.net` and public Funnel hosts, fails with SERVFAIL, so do not route all of `ts.net` to it. MagicDNS runs purely against in-memory control map state—no host `/etc/resolv.conf` modifications—and feeds resolved `100.64.0.0/10` / `fd7a:115c:a1e0::/48` addresses into eBPF `DomainRouting` projection.
 
 ## Current scope and non-goals
 
