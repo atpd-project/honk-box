@@ -1,6 +1,7 @@
 mod action_reasons;
 mod clash_display;
 mod hijack_dns;
+pub(crate) mod preferred_by;
 mod resolve;
 mod rule_set;
 mod sniff;
@@ -230,6 +231,12 @@ struct WireCondition {
         deserialize_with = "deser_string_or_list"
     )]
     rule_set: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
+    preferred_by: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     rule_set_ip_cidr_match_source: bool,
     #[serde(default, skip_serializing)]
@@ -340,6 +347,7 @@ impl WireCondition {
             user: c.user.clone(),
             client: c.client.clone(),
             rule_set: c.rule_set.clone(),
+            preferred_by: c.preferred_by.clone(),
             rule_set_ip_cidr_match_source: c.rule_set_ip_cidr_match_source,
             ip_is_private: false,
             source_ip_is_private: false,
@@ -381,6 +389,7 @@ impl WireCondition {
             user: c.user.clone(),
             client: c.client.clone(),
             rule_set: c.rule_set.clone(),
+            preferred_by: Vec::new(),
             rule_set_ip_cidr_match_source: c.rule_set_ip_cidr_match_source,
             ip_is_private: false,
             source_ip_is_private: false,
@@ -421,6 +430,7 @@ impl WireCondition {
             && self.user.is_empty()
             && self.client.is_empty()
             && self.rule_set.is_empty()
+            && self.preferred_by.is_empty()
             && !self.ip_is_private
             && !self.source_ip_is_private
     }
@@ -479,6 +489,7 @@ impl WireCondition {
             user: self.user,
             client: self.client,
             rule_set: self.rule_set,
+            preferred_by: self.preferred_by,
             rule_set_ip_cidr_match_source: self.rule_set_ip_cidr_match_source,
             invert: false,
             not: RoutingNotCondition::default(),
@@ -572,6 +583,9 @@ impl WireLogicalSubRule {
         }
         for key in self.not.unknown.keys().filter(|k| !k.starts_with('_')) {
             out.push(format!("{prefix}not.{key}"));
+        }
+        if !self.not.preferred_by.is_empty() {
+            out.push(format!("{prefix}not.preferred_by"));
         }
         for (idx, child) in self.rules.iter().enumerate() {
             child.collect_unknown_keys(&format!("{prefix}rules[{idx}]."), out);
@@ -782,6 +796,9 @@ impl WireRule {
                     .map(|key| format!("not.{key}")),
             )
             .collect();
+        if !self.not.preferred_by.is_empty() {
+            out.push("not.preferred_by".to_owned());
+        }
         for (idx, child) in self.rules.iter().enumerate() {
             child.collect_unknown_keys(&format!("rules[{idx}]."), &mut out);
         }
@@ -988,6 +1005,10 @@ pub struct RoutingCondition {
     /// `sing-box` rule-set tags (`rule_set: ["geosite-cn", ...]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_set: Vec<String>,
+    /// Endpoints whose addresses must hold the destination (`preferred_by`);
+    /// loading a configuration rewrites it to `ip`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preferred_by: Vec<String>,
     /// Match `ip_cidr` inside referenced `rule_set`s against source IP instead of destination IP.
     #[serde(default, skip_serializing_if = "is_false")]
     pub rule_set_ip_cidr_match_source: bool,

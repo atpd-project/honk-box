@@ -866,13 +866,26 @@ impl Config {
         }
         for (number, condition) in self.routing.numbered_conditions() {
             let mut missing_rule_set = false;
+            let mut unresolved = false;
             condition.visit_conditions(&mut |cond| {
+                unresolved |= !cond.preferred_by.is_empty();
                 for tag in cond.rule_set.iter().chain(cond.not.rule_set.iter()) {
                     if !seen_rule_sets.contains(tag.as_str()) {
                         missing_rule_set = true;
                     }
                 }
             });
+            if unresolved {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("route")
+                        .field("rules")
+                        .index(number)
+                        .field("preferred_by"),
+                    "unsupported-preferred-by",
+                    "preferred_by must name a wireguard endpoint with allowed_ips or a tailscale endpoint without accept_routes; list other addresses in ip_cidr",
+                ));
+            }
             if missing_rule_set {
                 return Err(config_validation_error(
                     source,

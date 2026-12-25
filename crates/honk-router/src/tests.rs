@@ -2457,3 +2457,17 @@ fn resolve_rules_change_the_policy_fingerprint() {
         assert_ne!(fingerprint(other.clone()), base, "{other}");
     }
 }
+
+#[test]
+fn an_unresolved_preferred_by_does_not_compile() {
+    let own = serde_json::json!({ "preferred_by": "wg", "port": "22", "outbound": "direct" });
+    let nested = serde_json::json!({
+        "type": "logical", "mode": "or", "outbound": "direct",
+        "rules": [{ "port": "80" }, { "preferred_by": "wg", "port": "22" }]
+    });
+    for rule in [own, nested] {
+        let rule: RoutingRule = serde_json::from_value(rule).unwrap();
+        let error = Router::new(&[rule], "direct").unwrap_err();
+        assert!(error.to_string().contains("preferred_by"), "{error}");
+    }
+}
