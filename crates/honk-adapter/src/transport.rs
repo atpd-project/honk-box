@@ -4,12 +4,13 @@
 use std::fmt::{self, Debug};
 use std::io;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures_util::task::AtomicWaker;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Object-safe trait combining `AsyncRead + AsyncWrite + Send + Unpin + Debug`.
@@ -40,20 +41,13 @@ where
 #[derive(Default)]
 pub struct StreamClose {
     closed: AtomicBool,
-    waker: Mutex<Option<Waker>>,
+    waker: AtomicWaker,
 }
 
 impl StreamClose {
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        let waker = self
-            .waker
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(waker) = waker {
-            waker.wake();
-        }
+        self.waker.wake();
     }
 
     pub fn check(&self) -> io::Result<()> {
@@ -68,15 +62,7 @@ impl StreamClose {
 
     /// Ready once closed; only the latest caller is woken.
     pub fn poll_closed(&self, cx: &mut Context<'_>) -> Poll<io::Error> {
-        {
-            let mut waker = self.waker.lock().unwrap_or_else(PoisonError::into_inner);
-            if !waker
-                .as_ref()
-                .is_some_and(|waker| waker.will_wake(cx.waker()))
-            {
-                *waker = Some(cx.waker().clone());
-            }
-        }
+        self.waker.register(cx.waker());
         // Checked after registering, so a close in between is not lost.
         self.check().map_or_else(Poll::Ready, |()| Poll::Pending)
     }
