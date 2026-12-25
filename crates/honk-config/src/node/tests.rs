@@ -1622,13 +1622,10 @@ fn dialer_options_wire_validation_identity_and_detour_binding() {
     // Parse-only dial fields fail closed and name the field; the explicit
     // sing-box defaults above (5m / 75s / "default") stay accepted.
     entry.validate().unwrap();
-    entry.dialer.domain_resolver =
-        Some(crate::routing::DomainResolverConfig::Server("local".into()));
     entry.dialer.reuse_addr = true;
     entry.dialer.disable_tcp_keep_alive = true;
     let error = entry.validate().unwrap_err().to_string();
-    assert!(error.contains("domain_resolver"), "{error}");
-    entry.dialer.domain_resolver = None;
+    assert!(error.contains("reuse_addr"), "{error}");
     entry.dialer.reuse_addr = false;
     entry.dialer.disable_tcp_keep_alive = false;
     entry.validate().unwrap();
@@ -1637,6 +1634,12 @@ fn dialer_options_wire_validation_identity_and_detour_binding() {
     let round: Node = serde_json::from_str(&wire).unwrap();
     assert_eq!(round.dialer, entry.dialer);
     assert_eq!(round.derive_id(), entry.derive_id());
+
+    entry.dialer.domain_resolver =
+        Some(crate::routing::DomainResolverConfig::Server("local".into()));
+    entry.id = entry.derive_id();
+    entry.validate().unwrap();
+    assert_ne!(round.derive_id(), entry.id);
 
     let mut exit: Node = serde_json::from_str(
         r#"{

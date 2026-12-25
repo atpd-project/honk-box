@@ -309,7 +309,7 @@ async fn prepare_control_plane_inputs(
         )?);
         drop(shared);
         platform::reclaim_heap_pages();
-        let dns_upstreams = config.dns.upstreams();
+        let dns_upstreams = honk_dns::node_host::upstreams(&config);
         let dns_upstream_pool = std::sync::Arc::new(
             honk_dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
                 &dns_upstreams,
@@ -364,7 +364,7 @@ async fn prepare_control_plane_inputs(
             .with_stale_reply_ttl(config.dns.cache.stale_reply_ttl)
             .with_policy_id(dns_policy)
             .with_hosts_snapshot(hosts_snapshot)
-            .with_node_hosts(honk_dns::node_host::index(&config)),
+            .with_nodes_of(&config),
         );
         info!("DNS forwarder ready");
 

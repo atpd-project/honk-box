@@ -49,6 +49,7 @@ honk-inbound = { workspace = true, default-features = false }
 honk-platform.workspace = true
 honk-provider.workspace = true
 honk-router.workspace = true
+honk-transport.workspace = true
 honk-tun.workspace = true
 
 anyhow.workspace = true

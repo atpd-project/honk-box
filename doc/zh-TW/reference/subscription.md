@@ -69,9 +69,11 @@
 
 ### `override_dialer`
 
-與 sing-box 相同，替換每個節點的撥號選項：`detour`、`bind_interface`、`inet4_bind_address`、`inet6_bind_address`、`routing_mark`、`connect_timeout`、`tcp_fast_open`、`tcp_multi_path` 和 `udp_fragment`。未設定的選項保留節點自己的值。其他 key 會使 `honk-box check` 失敗。
+與 sing-box 相同，替換每個節點的撥號選項：`detour`、`bind_interface`、`inet4_bind_address`、`inet6_bind_address`、`routing_mark`、`connect_timeout`、`tcp_fast_open`、`tcp_multi_path`、`udp_fragment` 和 `domain_resolver`。未設定的選項保留節點自己的值。其他 key 會使 `honk-box check` 失敗。
 
 `detour` 必須是本設定中的代理出站，不能是群組。不能使用 detour 的節點（例如 QUIC 協定）會被略過並給出警告。
+
+`domain_resolver` 指定用哪個 DNS 伺服器解析節點的伺服器網域：`"dns-direct"` 或 `{ "server": "dns-direct", "strategy": "ipv4_only" }`。規則與出站自身的 [`domain_resolver`](./dns.md#domain_resolver) 相同。
 
 在 eBPF 閘道器上，重新載入時改動 `override_dialer` 會捨棄該 provider 的節點並重新抓取，因此不會有節點繼續用舊選項撥號。如果這次抓取要經過其中的節點，請重新啟動 honk：啟動時會使用儲存的正文。
 

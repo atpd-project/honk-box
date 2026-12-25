@@ -28,9 +28,10 @@ pub async fn collect_bypass_server_ips(cfg: &Config) -> Vec<Ipv4Addr> {
             }
             continue;
         }
-        if let Ok(addrs) = tokio::net::lookup_host((host, node.port)).await {
-            for sock in addrs {
-                if let IpAddr::V4(v4) = sock.ip()
+        // The lookup the dial makes, so the pinned addresses are the dialed ones.
+        if let Ok(addrs) = honk_transport::bootstrap::resolve(host).await {
+            for ip in addrs {
+                if let IpAddr::V4(v4) = ip
                     && !v4.is_loopback()
                     && !v4.is_unspecified()
                 {

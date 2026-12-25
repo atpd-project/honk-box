@@ -855,7 +855,44 @@ async fn initial_path_supplies_nodes_and_override_dialer_applies_to_them() {
     assert_eq!(nodes[0].dialer.detour.as_deref(), Some("front"));
     assert!(nodes[0].dialer.tcp_fast_open);
     assert_ne!(nodes[0].id, plain[0].id);
+    assert!(nodes[0].dialer.domain_resolver().is_none());
     assert_eq!(nodes[0].id, nodes[0].derive_id());
+
+    let resolver = |tag: &str| honk_config::routing::DomainResolverConfig::Server(tag.into());
+    std::fs::write(
+        &path,
+        r#"{"outbounds": [
+            {"type": "socks", "tag": "own", "server": "a.example", "server_port": 1080, "domain_resolver": "theirs"},
+            {"type": "socks", "tag": "none", "server": "b.example", "server_port": 1080}
+        ]}"#,
+    )
+    .unwrap();
+    for (new, expected) in [
+        // The tag names a server of the provider's document, not of this configuration.
+        (None, [None, None]),
+        (
+            Some(resolver("ours")),
+            [Some(resolver("ours")), Some(resolver("ours"))],
+        ),
+        (Some(resolver("")), [None, None]),
+    ] {
+        sub.override_dialer = Some(DialerOverride {
+            domain_resolver: new,
+            ..DialerOverride::default()
+        });
+        let mut diagnostics = Vec::new();
+        let nodes = load_initial_nodes(&sub, &mut diagnostics).await.unwrap();
+        let resolvers: Vec<_> = nodes
+            .iter()
+            .map(|node| node.dialer.domain_resolver().cloned())
+            .collect();
+        assert_eq!(resolvers, expected, "{diagnostics:?}");
+    }
+
+    let mut own = plain[0].clone();
+    own.dialer.domain_resolver = Some(resolver("own"));
+    assert!(DialerOverride::default().apply_to_node(&mut own));
+    assert_eq!(own.dialer.domain_resolver(), Some(&resolver("own")));
 
     sub.initial_path = directory.path().join("absent").display().to_string();
     assert!(load_initial_nodes(&sub, &mut Vec::new()).await.is_none());

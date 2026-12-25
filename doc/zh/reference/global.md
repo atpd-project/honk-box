@@ -150,7 +150,7 @@ honk 能识别下列 sing-box 选项，但没有实现。取值不是 sing-box �
 
 | 位置 | 选项 |
 | --- | --- |
-| 代理 `outbounds[]` | `domain_resolver`、`reuse_addr`、`disable_tcp_keep_alive`、`tcp_keep_alive`、`tcp_keep_alive_interval`、`network_strategy`、`network_type`、`fallback_network_type`、`fallback_delay` |
+| 代理 `outbounds[]` | `reuse_addr`、`disable_tcp_keep_alive`、`tcp_keep_alive`、`tcp_keep_alive_interval`、`network_strategy`、`network_type`、`fallback_network_type`、`fallback_delay` |
 | `mixed`、`socks`、`http`、`redirect`、`tproxy` 和 `direct` 入站；其他服务器入站不论取值都拒绝这些 key | `bind_interface`、`routing_mark`、`reuse_addr`、`udp_timeout`、`detour`、`proxy_protocol`、`proxy_protocol_accept_no_header` |
 | `tun` 入站 | `netns`、`exclude_mptcp`、`loopback_address`、`udp_mapping`、`udp_filtering`、`udp_nat_max` |
 | `route` | `find_neighbor`、`dhcp_lease_files` |

@@ -722,6 +722,11 @@ impl Node {
             .expect("Dialer options are JSON serializable");
             id = uuid::Uuid::new_v5(&id, &dialer);
         }
+        if let Some(resolver) = self.dialer.domain_resolver() {
+            let resolver = serde_json::to_vec(&("domain-resolver", resolver))
+                .expect("Domain resolver options are JSON serializable");
+            id = uuid::Uuid::new_v5(&id, &resolver);
+        }
         id
     }
 }

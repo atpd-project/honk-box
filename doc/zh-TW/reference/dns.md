@@ -399,6 +399,17 @@ Request 規則帶 matcher 欄位，外加 `server`（伺服器 tag）或 `action
 - 別名匹配所有交給 bootstrap 解析器的網域，不限於節點伺服器網域：沒有指定明確 bootstrap 解析器的訂閱、Geo 資料和外部 UI 下載的 URL 網域，SOCKS5 節點的 UDP 中繼網域，以及健康檢查、延遲測試、連通性探測和內部解析回退到 bootstrap 時的網域。DNS 上游自身的網域和 ECH 發現不走這個 hook。
 - 每個 DNS generation 根據訂閱 tag 和有序規則，預先算出節點網域的策略結果，包括沒匹配上的結果。用到這些結果時，原生流追蹤會以 `not_instrumented` 標成 `partial`：節點網域的規則決策證據還沒有收集。
 
+#### `domain_resolver`
+
+與 sing-box 相同，代理出站的 `domain_resolver` 指定由哪個 DNS 伺服器解析它的伺服器網域，XHTTP 下載網域也包括在內。[`override_dialer`](./subscription.md#override_dialer) 可為 provider 的每個節點設定它。值是伺服器 tag，或含 `server` 和可選 `strategy` 的物件；`strategy` 在這次解析中取代 `dns.strategy`。
+
+- 伺服器必須在 `dns.servers` 中，且不能透過代理 `detour`。`hosts`、`rcode`、`group` 和 `tailscale` 伺服器會被拒絕。沒有 `detour` 的伺服器在這類解析中一律直連，即使 `route.rules` 會讓它走代理。
+- 結果不快取，因此 `disable_cache` 沒有作用。`rewrite_ttl` 和 `client_subnet` 會被拒絕。
+- 它優先於 `subtag` 規則，但在 `use_host` 別名之後。解析失敗則連線失敗，不會回退。
+- 它按網域生效。伺服器網域相同的節點若設定了不同的值，honk 會給出警告並使用第一個。共用該網域但沒有 `domain_resolver` 的節點也會使用它。
+- honk 忽略訂閱正文中的 `domain_resolver`，因為它指向 provider 自己設定中的伺服器。請使用 `override_dialer`。離線 `delay` 子命令也忽略該 key。
+- 使用 `detour` 或出口群組時，伺服器網域由前一跳解析，不使用 `domain_resolver`。
+
 ### Request 動作
 
 | 動作 | 結果 |

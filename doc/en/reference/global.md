@@ -150,7 +150,7 @@ Two keys only give a warning, because removing them changes nothing: `endpoint_i
 
 | Where | Options |
 | --- | --- |
-| Proxy `outbounds[]` | `domain_resolver`, `reuse_addr`, `disable_tcp_keep_alive`, `tcp_keep_alive`, `tcp_keep_alive_interval`, `network_strategy`, `network_type`, `fallback_network_type`, `fallback_delay` |
+| Proxy `outbounds[]` | `reuse_addr`, `disable_tcp_keep_alive`, `tcp_keep_alive`, `tcp_keep_alive_interval`, `network_strategy`, `network_type`, `fallback_network_type`, `fallback_delay` |
 | `mixed`, `socks`, `http`, `redirect`, `tproxy` and `direct` inbounds; other server inbounds refuse the keys at any value | `bind_interface`, `routing_mark`, `reuse_addr`, `udp_timeout`, `detour`, `proxy_protocol`, `proxy_protocol_accept_no_header` |
 | `tun` inbound | `netns`, `exclude_mptcp`, `loopback_address`, `udp_mapping`, `udp_filtering`, `udp_nat_max` |
 | `route` | `find_neighbor`, `dhcp_lease_files` |

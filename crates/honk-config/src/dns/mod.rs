@@ -5,6 +5,8 @@ use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::types::DnsProtocol;
+
 mod bind;
 mod routing;
 mod server;
@@ -239,6 +241,38 @@ impl DnsConfig {
             .iter()
             .filter_map(DnsServer::to_upstream)
             .collect()
+    }
+
+    /// The server a node's `domain_resolver` names, dialed directly: one without
+    /// a detour follows traffic routing, which may pick the very node whose dial
+    /// needs the answer. `None` when `tag` names no server that can be asked so.
+    pub fn node_resolver(&self, tag: &str) -> Option<DnsUpstream> {
+        let tag = tag.trim();
+        // The runtime keeps the last declaration of a tag.
+        let mut upstream = self
+            .upstreams()
+            .into_iter()
+            .rfind(|upstream| upstream.name == tag)?;
+        if matches!(
+            upstream.protocol,
+            DnsProtocol::Hosts | DnsProtocol::Rcode | DnsProtocol::Group | DnsProtocol::Tailscale
+        ) {
+            return None;
+        }
+        match upstream.outbound.as_deref() {
+            None => {
+                upstream.name = Self::direct_name(tag);
+                upstream.outbound = Some("direct".to_owned());
+            }
+            Some(outbound) if outbound.eq_ignore_ascii_case("direct") => {}
+            Some(_) => return None,
+        }
+        Some(upstream)
+    }
+
+    /// What [`Self::node_resolver`] calls its direct copy of the server `tag`.
+    pub fn direct_name(tag: &str) -> String {
+        format!("{} (direct)", tag.trim())
     }
 
     pub fn has_upstreams(&self) -> bool {

@@ -70,6 +70,16 @@ impl DnsResolver {
         })
     }
 
+    /// Claim the server hosts of `config`'s nodes; see [`DnsForwarder::with_nodes_of`].
+    pub fn with_nodes_of(self, config: &honk_config::Config) -> Self {
+        let forwarder = self.forwarder().as_ref().clone().with_nodes_of(config);
+        Self::with_service(DnsService::with_forwarder(Arc::new(forwarder)))
+    }
+
+    pub fn service(&self) -> &DnsService {
+        &self.service
+    }
+
     pub fn with_service(service: DnsService) -> Self {
         Self { service }
     }

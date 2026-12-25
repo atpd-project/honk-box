@@ -15,6 +15,7 @@ use super::validation::ValidationFailure;
 use super::{VlessConfig, identity_field};
 use crate::diagnostic::{SettingPath, SourceRef};
 use crate::error::DetailedConfigError;
+use crate::routing::DomainResolverConfig;
 use crate::types::NodeProtocol;
 
 /// Unified dialer options modeled after sing-box `DialerOptions`.
@@ -30,7 +31,7 @@ pub struct DialerOptions {
     pub tcp_multi_path: bool,
     pub udp_fragment: Option<bool>,
     /// Per-outbound DNS resolver (`sing-box` `DialerOptions.domain_resolver`).
-    pub domain_resolver: Option<crate::routing::DomainResolverConfig>,
+    pub domain_resolver: Option<DomainResolverConfig>,
     pub reuse_addr: bool,
     pub disable_tcp_keep_alive: bool,
     pub tcp_keep_alive: Option<String>,
@@ -69,6 +70,13 @@ impl DialerOptions {
             && !self.tcp_multi_path
     }
 
+    /// The configured `domain_resolver`; its explicit sing-box defaults set none.
+    pub fn domain_resolver(&self) -> Option<&DomainResolverConfig> {
+        self.domain_resolver
+            .as_ref()
+            .filter(|resolver| !resolver.is_unset())
+    }
+
     pub fn connect_timeout_ms(&self) -> Option<u64> {
         self.connect_timeout
             .as_deref()
@@ -81,36 +89,13 @@ impl DialerOptions {
     /// `network_strategy: "default"`, `fallback_delay: "300ms"`, empty or
     /// `false` elsewhere) stay accepted so copied sing-box configs load.
     fn unsupported_parse_only_field(&self) -> Option<(&'static str, &'static str)> {
-        use crate::routing::DomainResolverConfig;
-        let domain_resolver_set = match &self.domain_resolver {
-            None => false,
-            Some(DomainResolverConfig::Server(server)) => !server.trim().is_empty(),
-            Some(DomainResolverConfig::Options(options)) => {
-                !options.server.trim().is_empty()
-                    || options
-                        .strategy
-                        .as_deref()
-                        .is_some_and(|v| !v.trim().is_empty())
-                    || options.disable_cache
-                    || options.rewrite_ttl.is_some()
-                    || options
-                        .client_subnet
-                        .as_deref()
-                        .is_some_and(|v| !v.trim().is_empty())
-            }
-        };
         let duration_is_default = |raw: &Option<String>, default_secs: u64| {
             raw.as_deref().is_none_or(|v| {
                 v.trim().is_empty() || crate::types::parse_duration_secs(v) == Some(default_secs)
             })
         };
         let list_is_default = |values: &[String]| values.iter().all(|v| v.trim().is_empty());
-        if domain_resolver_set {
-            Some((
-                "domain_resolver",
-                "domain_resolver is not implemented for outbounds; remove it or leave it unset",
-            ))
-        } else if self.reuse_addr {
+        if self.reuse_addr {
             Some((
                 "reuse_addr",
                 "reuse_addr is not implemented for outbounds; remove it or set it to false",
@@ -173,6 +158,13 @@ impl DialerOptions {
     pub(super) fn validate(&self) -> Result<(), ValidationFailure> {
         if let Some((field, message)) = self.unsupported_parse_only_field() {
             return Err(ValidationFailure::new(Some(field), message));
+        }
+        if let Some(message) = self
+            .domain_resolver
+            .as_ref()
+            .and_then(DomainResolverConfig::node_rejection)
+        {
+            return Err(ValidationFailure::new(Some("domain_resolver"), message));
         }
         if let Some(detour) = &self.detour
             && detour.trim().is_empty()

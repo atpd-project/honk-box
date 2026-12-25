@@ -301,7 +301,7 @@ fn build_dns(
     {
         dns.routing.request.fallback = DnsRequestAction::AsIs;
     }
-    let upstreams = dns.upstreams();
+    let upstreams = honk_dns::node_host::upstreams(cfg);
     let router = Arc::new(DnsRouter::new_sharing(&dns, modes, shared)?);
     let pool = Arc::new(
         UpstreamPool::new_with_proxy(
@@ -314,8 +314,16 @@ fn build_dns(
         .with_client_subnet(dns.effective_client_subnet()?),
     );
     pool.set_runtime_generation(Arc::clone(runtimes))?;
-    let resolver = DnsResolver::with_upstream_pool(&dns, router, Arc::clone(&pool))?;
+    let resolver =
+        DnsResolver::with_upstream_pool(&dns, router, Arc::clone(&pool))?.with_nodes_of(cfg);
     Ok((resolver, pool))
+}
+
+/// Sends the lookup of proxy server names to the DNS servers `state` picks for them.
+fn install_node_host_resolver(state: &UserspaceState) {
+    honk_transport::bootstrap::set_node_host_resolver(Some(honk_dns::node_host::resolver(
+        state.dns_resolver.service(),
+    )));
 }
 
 /// What the active state is built from.
@@ -450,6 +458,7 @@ impl UserspaceRouter {
         };
         router.warn_unusable_references(&router.state());
         router.interrupt_flows_on_change(&router.groups());
+        install_node_host_resolver(&router.state());
         Ok(router)
     }
 
@@ -623,6 +632,7 @@ impl UserspaceRouter {
             }
         }
         self.interrupt_flows_on_change(&new_state.groups);
+        install_node_host_resolver(&new_state);
         *self.state.write() = Arc::new(new_state);
         honk_transport::bootstrap::clear_bootstrap_cache();
         Ok(())
@@ -1552,6 +1562,51 @@ mod tests {
             .await
             .unwrap();
         assert!(ips.iter().all(IpAddr::is_loopback), "{ips:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_provider_override_picks_the_dns_server_of_its_nodes() {
+        if crate::test_support::run_exact_in_child(
+            "HONK_NODE_RESOLVER_TEST_CHILD",
+            "userspace::tests::a_provider_override_picks_the_dns_server_of_its_nodes",
+        ) {
+            return;
+        }
+        let server = crate::test_support::name_server([127, 0, 0, 1].into()).await;
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = proxy.local_addr().unwrap().port();
+        let config = |resolver: serde_json::Value| {
+            let config = serde_json::json!({
+                "dns": { "servers": [{
+                    "tag": "plain", "type": "udp",
+                    "server": server.ip().to_string(), "server_port": server.port()
+                }] },
+                "providers": [{
+                    "type": "remote", "tag": "P", "url": "https://sub.invalid/",
+                    "override_dialer": { "domain_resolver": resolver }
+                }]
+            });
+            Config::from_json_str(&config.to_string()).unwrap()
+        };
+        let router = UserspaceRouter::from_config(&config("plain".into()), None, None).unwrap();
+        let node = Node::from_share_link(&format!("socks5://node.invalid:{port}#node")).unwrap();
+        router
+            .set_subscription_nodes(HashMap::from([("P".to_owned(), vec![node])]))
+            .unwrap();
+        let connect = async |router: &UserspaceRouter| {
+            let node = router.nodes()["node"].clone();
+            honk_transport::dialer::OutboundDialer::from_node(&node, Duration::from_secs(5))
+                .connect_proxy_tcp(&format!("{}:{}", node.host(), node.port))
+                .await
+        };
+        connect(&router).await.unwrap();
+
+        // The new strategy asks only for AAAA, which the server does not have.
+        let ipv6 = serde_json::json!({ "server": "plain", "strategy": "ipv6_only" });
+        router.reload(&config(ipv6)).unwrap();
+        let error = connect(&router).await.unwrap_err().to_string();
+        assert!(error.contains("no A/AAAA records"), "{error}");
     }
 
     fn exit_router(

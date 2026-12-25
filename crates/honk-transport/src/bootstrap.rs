@@ -8,8 +8,8 @@
 //! server that honk queries itself on a bypass-marked socket.
 //!
 //! [`resolve`] first offers the host to the installed [`NodeHostResolver`],
-//! which claims hosts aliases and node hosts explicitly routed by `subtag()`
-//! to a direct upstream. Unclaimed hosts use the configured bootstrap resolver,
+//! which claims hosts aliases and node hosts sent to a direct upstream by
+//! their `domain_resolver` or by `subtag()`. Unclaimed hosts use the configured bootstrap resolver,
 //! then `/etc/hosts` and the first numeric `/etc/resolv.conf` nameserver.
 //! Every DNS socket is bypass-marked; libc NSS/search-suffix resolution is
 //! deliberately not used.

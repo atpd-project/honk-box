@@ -90,7 +90,7 @@ impl ControlPlane {
         Arc<honk_dns::forwarder::DnsForwarder>,
         Arc<honk_dns::upstream_pool::UpstreamPool>,
     )> {
-        let dns_upstreams = config.dns.upstreams();
+        let dns_upstreams = honk_dns::node_host::upstreams(config);
         let dns_upstream_pool = Arc::new(
             honk_dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
                 &dns_upstreams,
@@ -141,7 +141,7 @@ impl ControlPlane {
             .with_stale_reply_ttl(config.dns.cache.stale_reply_ttl)
             .with_policy_id(dns_policy)
             .with_hosts_snapshot(hosts_snapshot)
-            .with_node_hosts(honk_dns::node_host::index(config)),
+            .with_nodes_of(config),
         );
         Ok((forwarder, dns_upstream_pool))
     }

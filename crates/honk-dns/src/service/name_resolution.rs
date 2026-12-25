@@ -10,6 +10,7 @@ use super::{DnsService, DnsServiceBackend, OperationToken};
 use crate::forwarder::{
     CacheAccess, DnsForwarder, NodeHostAlias, ResolveMode, ResolveOptions, build_dns_query,
 };
+use crate::node_host::NodeHostUpstream;
 use crate::planner::{PlanError, UpstreamTag};
 use crate::query::{DnsRequestMeta, IngressProfile};
 use crate::resolver::ResolvedAddr;
@@ -86,8 +87,8 @@ impl PinnedNameResolver {
             &self.forwarder,
             alias,
             || self.bootstrap,
-            async |target, upstream| {
-                resolve_claimed(&self.service, &self.forwarder, target, upstream).await
+            async |target, claim| {
+                resolve_node_claim(&self.service, &self.forwarder, target, claim).await
             },
         )
         .await
@@ -200,7 +201,7 @@ impl PinnedNameResolver {
             }
             match destination_claim.unwrap_or_else(claim) {
                 Some(upstream) => {
-                    resolve_claimed(&self.service, &self.forwarder, domain, upstream).await
+                    resolve_node_claim(&self.service, &self.forwarder, domain, upstream).await
                 }
                 None => self.resolve_unclaimed(domain).await,
             }
@@ -340,7 +341,7 @@ impl DnsService {
         let resolve = async {
             operation
                 .run(std::pin::pin!(resolve_claimed(
-                    self, &forwarder, &domain, server
+                    self, &forwarder, &domain, server, None
                 )))
                 .await?
         };
@@ -458,11 +459,11 @@ impl DnsService {
         responses.fail_on_packet_rejection()
     }
 
-    /// Resolve a node server host through the hosts alias or `subtag()` rule
-    /// that claims it in the current generation. An alias target resolves as
-    /// a node host would: through its own `subtag()` claim, else bootstrap.
-    /// `None` when nothing claims the host. Once its alias target or `subtag()`
-    /// path is selected, that path's failure is authoritative.
+    /// Resolve a node server host through the hosts alias, `domain_resolver` or
+    /// `subtag()` rule that claims it in the current generation. An alias target
+    /// resolves as a node host would: through its own claim, else bootstrap.
+    /// `None` when nothing claims the host. Once a path is selected, that
+    /// path's failure is authoritative.
     pub async fn resolve_node_host(&self, domain: &str) -> anyhow::Result<Option<Vec<IpAddr>>> {
         let Ok(domain) = normalize_domain(domain) else {
             return Ok(None);
@@ -479,10 +480,10 @@ impl DnsService {
             return Ok(None);
         };
         let resolve = async {
-            let claimed = async |name: &str, upstream: &str| {
+            let claimed = async |name: &str, claim: &NodeHostUpstream| {
                 self.operation()
-                    .run(std::pin::pin!(resolve_claimed(
-                        self, &forwarder, name, upstream
+                    .run(std::pin::pin!(resolve_node_claim(
+                        self, &forwarder, name, claim
                     )))
                     .await?
             };
@@ -505,8 +506,8 @@ impl DnsService {
         }
     }
 
-    /// Whether the current generation's hosts aliases or `subtag()` rules
-    /// claim `host`.
+    /// Whether the current generation's hosts aliases, `domain_resolver`s or
+    /// `subtag()` rules claim `host`.
     pub fn claims_node_host(&self, host: &str) -> bool {
         let forwarder = self.forwarder();
         let aliases = forwarder.has_hosts_aliases();
@@ -517,10 +518,10 @@ impl DnsService {
 }
 
 /// How a node host is claimed: a hosts alias takes precedence over a
-/// `subtag()` rule, so an aliased host never consults the rules.
+/// `domain_resolver` or `subtag()` rule, so an aliased host never consults them.
 enum NodeHostClaim<'f> {
     Alias,
-    Upstream(&'f str),
+    Upstream(&'f NodeHostUpstream),
 }
 
 fn node_host_claim<'f>(forwarder: &'f DnsForwarder, domain: &str) -> Option<NodeHostClaim<'f>> {
@@ -530,21 +531,21 @@ fn node_host_claim<'f>(forwarder: &'f DnsForwarder, domain: &str) -> Option<Node
     claimed_upstream(forwarder, domain).map(NodeHostClaim::Upstream)
 }
 
-fn claimed_upstream<'f>(forwarder: &'f DnsForwarder, domain: &str) -> Option<&'f str> {
+fn claimed_upstream<'f>(forwarder: &'f DnsForwarder, domain: &str) -> Option<&'f NodeHostUpstream> {
     use honk_outbound::runtime::flow_observation::{self, FlowEvent, GapReason};
 
     let upstream = forwarder.node_host_upstreams.get(domain)?;
     if let Some(observer) = flow_observation::current() {
         observer.publish(FlowEvent::Gap(GapReason::NotInstrumented));
     }
-    upstream.as_deref()
+    upstream.as_ref()
 }
 
 async fn resolve_alias(
     forwarder: &DnsForwarder,
     alias: NodeHostAlias,
     bootstrap: impl FnOnce() -> Option<BootstrapResolver>,
-    claimed: impl AsyncFnOnce(&str, &str) -> anyhow::Result<Vec<IpAddr>>,
+    claimed: impl AsyncFnOnce(&str, &NodeHostUpstream) -> anyhow::Result<Vec<IpAddr>>,
 ) -> anyhow::Result<Vec<IpAddr>> {
     match alias {
         NodeHostAlias::Addresses(addresses) => Ok(addresses),
@@ -570,6 +571,15 @@ async fn resolve_bootstrap(
         })
 }
 
+async fn resolve_node_claim(
+    service: &DnsService,
+    forwarder: &DnsForwarder,
+    domain: &str,
+    claim: &NodeHostUpstream,
+) -> anyhow::Result<Vec<IpAddr>> {
+    resolve_claimed(service, forwarder, domain, &claim.upstream, claim.strategy).await
+}
+
 /// Query only `upstream`, for a node server host or a `resolve` rule: uncached, since a shared entry would mix answers that skipped
 /// response rules with ones that ran them.
 async fn resolve_claimed(
@@ -577,7 +587,10 @@ async fn resolve_claimed(
     forwarder: &DnsForwarder,
     domain: &str,
     upstream: &str,
+    strategy: Option<DnsStrategy>,
 ) -> anyhow::Result<Vec<IpAddr>> {
+    let own_strategy = strategy.map(|strategy| Box::new(forwarder.clone().with_strategy(strategy)));
+    let forwarder = own_strategy.as_deref().unwrap_or(forwarder);
     let options = ResolveOptions {
         cache: CacheAccess::Bypass,
         forced_upstream: Some(UpstreamTag::new(upstream)?),
