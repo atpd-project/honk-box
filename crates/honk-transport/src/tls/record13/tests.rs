@@ -438,3 +438,20 @@ async fn a_key_update_flood_is_refused() {
     }
     assert!(stream.handle_post_handshake(&key_update).is_err());
 }
+
+#[tokio::test]
+async fn the_bulk_receive_buffer_is_released_only_after_many_small_reads() {
+    let super::FastTlsStream::Record13(mut stream) = record13_client(|_| {}).await else {
+        unreachable!("checked by the helper");
+    };
+    stream.rx_off = stream.rx_len;
+    stream.ensure_recv_space(16 * 1024);
+    let bulk = stream.recv_buf.len();
+    assert!(bulk > super::RECV_BUF_INIT);
+    stream.ensure_recv_space(4096);
+    assert_eq!(stream.recv_buf.len(), bulk, "drained between two records");
+
+    stream.small_reads = super::stream::SMALL_READS_BEFORE_SHRINK;
+    stream.ensure_recv_space(4096);
+    assert_eq!(stream.recv_buf.len(), super::RECV_BUF_INIT);
+}

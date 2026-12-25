@@ -21,6 +21,9 @@ use super::{
 /// KeyUpdates accepted between two records of data, as in BoringSSL: each may queue a reply.
 const MAX_KEY_UPDATES: u8 = 32;
 
+/// A bulk transfer drains the buffer between records too, and growing it again zeroes 260 KiB.
+pub(super) const SMALL_READS_BEFORE_SHRINK: u8 = 32;
+
 /// Pure-Rust TLS 1.3 record stream over an arbitrary `AsyncRead + AsyncWrite`,
 /// using BoringSSL `EVP_AEAD` directly with zero BIO callbacks or `Waker::clone`.
 pub struct Tls13RecordStream<S> {
@@ -39,6 +42,8 @@ pub struct Tls13RecordStream<S> {
     pub(super) recv_buf: Vec<u8>,
     pub(super) rx_off: usize,
     pub(super) rx_len: usize,
+    /// Reads in a row that would have fit the initial buffer.
+    pub(super) small_reads: u8,
     pub(super) plain_off: usize,
     pub(super) plain_end: usize,
     post_hs_buf: Vec<u8>,
@@ -90,6 +95,7 @@ impl<S> Tls13RecordStream<S> {
             recv_buf: Vec::new(),
             rx_off: 0,
             rx_len: 0,
+            small_reads: 0,
             plain_off: 0,
             plain_end: 0,
             post_hs_buf: Vec::new(),
@@ -351,7 +357,10 @@ impl<S> Tls13RecordStream<S> {
         if self.rx_off == self.rx_len {
             self.rx_off = 0;
             self.rx_len = 0;
-            if min_free <= RECV_BUF_INIT && self.recv_buf.len() > RECV_BUF_INIT {
+            if self.small_reads >= SMALL_READS_BEFORE_SHRINK
+                && min_free <= RECV_BUF_INIT
+                && self.recv_buf.len() > RECV_BUF_INIT
+            {
                 self.recv_buf.truncate(RECV_BUF_INIT);
                 self.recv_buf.shrink_to_fit();
             }
@@ -367,6 +376,7 @@ impl<S> Tls13RecordStream<S> {
             let new_len = if self.recv_buf.is_empty() && needed_total <= RECV_BUF_INIT {
                 RECV_BUF_INIT
             } else {
+                self.small_reads = 0;
                 needed_total.max(RECV_BUF_BULK)
             };
             self.recv_buf.resize(new_len, 0);

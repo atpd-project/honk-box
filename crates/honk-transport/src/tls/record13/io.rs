@@ -11,8 +11,8 @@ use crate::tx_pipeline::{PIPELINE_BULK_THRESHOLD, PIPELINE_MIN_WRITE, TxPipeline
 use super::stream::Tls13RecordStream;
 use super::{
     CONTENT_ALERT, CONTENT_APPLICATION_DATA, CONTENT_HANDSHAKE, HANDSHAKE_KEY_UPDATE, PipelineTcp,
-    SEND_BATCH_PLAIN, SEND_BUF_CAP, TLS_RECORD_HDR_LEN, TLS_RECORD_MAX_PLAIN, TLS_RECORD_OVERHEAD,
-    TX_REKEY_RECORD_LIMIT,
+    RECV_BUF_INIT, SEND_BATCH_PLAIN, SEND_BUF_CAP, TLS_RECORD_HDR_LEN, TLS_RECORD_MAX_PLAIN,
+    TLS_RECORD_OVERHEAD, TX_REKEY_RECORD_LIMIT,
 };
 
 impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Tls13RecordStream<S> {
@@ -108,6 +108,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Tls13RecordStream<S> {
                         return Poll::Ready(Ok(()));
                     }
                     this.rx_len += n;
+                    this.small_reads = if n <= RECV_BUF_INIT {
+                        this.small_reads.saturating_add(1)
+                    } else {
+                        0
+                    };
                 }
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                 Poll::Pending => return Poll::Pending,
