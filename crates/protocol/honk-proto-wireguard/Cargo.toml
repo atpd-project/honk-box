@@ -1,6 +1,6 @@
 [package]
 name = "honk-proto-wireguard"
-version = "0.1.0"
+version = "1.0.20220627"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -8,6 +8,9 @@ authors.workspace = true
 
 [package.metadata.upstream]
 spec = "WireGuard"
+repo = "WireGuard/wireguard-linux-compat"
+version = "v1.0.20220627"
+checked = "2026-12-25"
 
 
 [dependencies]
