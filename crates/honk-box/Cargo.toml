@@ -78,7 +78,7 @@ tikv-jemallocator = { version = "0.7", optional = true }
 url = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dev-dependencies]
-nix = { workspace = true, features = ["signal"] }
+nix = { workspace = true, features = ["signal", "user"] }
 tempfile.workspace = true
 
 [lints]

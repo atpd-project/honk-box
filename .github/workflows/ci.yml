@@ -1325,6 +1325,8 @@ jobs:
       - run: cargo check --locked -p honk-core --features ebpf,native_api --tests
       # The release native-api-only artifact drops the default-on clash-api.
       - run: cargo check --locked -p honk-core --no-default-features --features ebpf,native_api,rprx
+      # The feature set of the Android release (build.yml), run instead of only linted.
+      - run: cargo test --locked -p honk-box --no-default-features --features core,ebpf,rprx,clash_api,native_api,tailscale --test core_cli_test
 
   features-native:
     name: Independent feature sets (native API tests)
