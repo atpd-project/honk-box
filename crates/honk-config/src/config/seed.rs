@@ -10,6 +10,7 @@ use crate::diagnostic::{
 use crate::inbound::InboundType;
 use crate::node::{Group, Node, RawNodeSeed};
 
+mod api_service;
 mod endpoints;
 use endpoints::parse_endpoints_with_diagnostics;
 
@@ -290,7 +291,10 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     config.dns = dns;
                 }
                 Field::Services => {
-                    let (api, sys_services) = map.next_value_seed(ServicesSeed)?;
+                    let (api, sys_services) = map.next_value_seed(ServicesSeed {
+                        diagnostics: self.diagnostics,
+                        source: &self.source,
+                    })?;
                     if api.is_some() {
                         service_native_api = api;
                     }
@@ -942,6 +946,7 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
             let builtin = match kind.as_str() {
                 "direct" => Some("direct"),
                 "block" => Some("block"),
+                "bridge" => Some("direct"),
                 _ => None,
             };
             if self.first_outbound_tag.is_none() && (builtin.is_some() || is_group_type(&kind)) {
@@ -960,6 +965,20 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
                 && let Some(tag) = obj.get("tag").and_then(|v| v.as_str())
             {
                 self.builtin_tags.insert(tag.to_owned(), builtin);
+            }
+            if kind == "bridge" {
+                // They only place sing-box's own packet bridge. `interface`
+                // picks the way out, so the check below refuses it.
+                for key in ["bridge_name", "iproute2_table_index", "iproute2_rule_index"] {
+                    obj.remove(key);
+                }
+                self.diagnostics.push(DetailedDiagnostic::warning(
+                    "bridge-outbound-is-direct",
+                    self.source.clone(),
+                    SettingPath::new("outbounds").index(idx).field("type"),
+                    crate::diagnostic::SafeValue::Redacted,
+                    "honk-box has no packet bridge; this outbound connects directly, like type 'direct'",
+                ));
             }
             if builtin.is_some() || kind == "dns" {
                 for key in obj.keys() {
@@ -1269,21 +1288,24 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
     }
 }
 
-struct ServicesSeed;
+struct ServicesSeed<'a> {
+    diagnostics: &'a mut Vec<DetailedDiagnostic>,
+    source: &'a SourceRef,
+}
 
 type ParsedServices = (
     Option<crate::experimental::NativeApiConfig>,
     Vec<crate::experimental::SystemServiceConfig>,
 );
 
-impl<'de> DeserializeSeed<'de> for ServicesSeed {
+impl<'de> DeserializeSeed<'de> for ServicesSeed<'_> {
     type Value = ParsedServices;
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         deserializer.deserialize_seq(self)
     }
 }
 
-impl<'de> Visitor<'de> for ServicesSeed {
+impl<'de> Visitor<'de> for ServicesSeed<'_> {
     type Value = ParsedServices;
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("a services sequence")
@@ -1303,17 +1325,8 @@ impl<'de> Visitor<'de> for ServicesSeed {
                     if let Some(obj) = item.as_object_mut() {
                         obj.remove("type");
                         obj.remove("tag");
-                        if let Some(origin) = obj.remove("access_control_allow_origin")
-                            && !obj.contains_key("allow_origins")
-                        {
-                            obj.insert("allow_origins".to_owned(), origin);
-                        }
-                        obj.remove("access_control_allow_private_network");
-                        if let Some(dashboard) = obj.remove("dashboard")
-                            && !obj.contains_key("ui")
-                        {
-                            obj.insert("ui".to_owned(), dashboard);
-                        }
+                        api_service::normalize(obj, index, self.diagnostics, self.source)
+                            .map_err(|e| A::Error::custom(format!("invalid api service: {e}")))?;
                         normalize_api_listen(obj)
                             .map_err(|e| A::Error::custom(format!("invalid api service: {e}")))?;
                     }

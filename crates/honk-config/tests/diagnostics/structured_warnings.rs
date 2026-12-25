@@ -636,3 +636,78 @@ fn a_tailscale_dns_server_loads_as_sing_box_writes_it() {
         assert!(load(bad).is_err(), "{bad}");
     }
 }
+
+fn warned_settings(json: &str) -> Result<(Config, Vec<String>), String> {
+    let mut diagnostics = Vec::new();
+    let config = Config::from_json_str_with_detailed_diagnostics(json, &mut diagnostics)
+        .map_err(|error| error.to_string())?;
+    config.validate().map_err(|error| error.to_string())?;
+    let settings = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.setting.to_string())
+        .collect();
+    Ok((config, settings))
+}
+
+#[test]
+fn an_api_service_loads_as_sing_box_writes_it() {
+    let load = |options: &str| {
+        warned_settings(&format!(
+            r#"{{"services":[{{"type":"api","listen":"127.0.0.1","listen_port":9080,"secret":"0123456789abcdef",{options}}}]}}"#
+        ))
+        .map(|(config, settings)| (config.experimental.native_api, settings))
+    };
+    let (api, settings) = load(
+        r#""access_control_allow_origin":"https://panel.example","access_control_allow_private_network":false,"dashboard":"/srv/ui""#,
+    )
+    .unwrap();
+    assert_eq!(api.allow_origins, ["https://panel.example"]);
+    assert_eq!(api.ui, "/srv/ui");
+    assert!(settings.is_empty(), "{settings:?}");
+
+    let (api, settings) = load(
+        r#""access_control_allow_origin":["*","https://panel.example"],"access_control_allow_private_network":true,"dashboard":{"enabled":true,"path":"/srv/ui","download_url":"https://192.0.2.1/ui.zip"}"#,
+    )
+    .unwrap();
+    assert_eq!(api.allow_origins, ["https://panel.example"]);
+    assert_eq!(api.ui, "");
+    assert_eq!(
+        settings,
+        [
+            "services[1].access_control_allow_origin",
+            "services[1].access_control_allow_private_network",
+            "services[1].dashboard"
+        ]
+    );
+
+    for (dashboard, warnings) in [
+        ("true", 1),
+        ("false", 0),
+        (r#"{"enabled":false,"path":"/srv/ui"}"#, 0),
+    ] {
+        let (api, settings) = load(&format!(r#""dashboard":{dashboard}"#)).unwrap();
+        assert_eq!(
+            (api.ui.as_str(), settings.len()),
+            ("", warnings),
+            "{dashboard}"
+        );
+    }
+    for bad in [r#"{"enable":true}"#, r#"{"enabled":"true"}"#, "1"] {
+        assert!(load(&format!(r#""dashboard":{bad}"#)).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_bridge_outbound_connects_directly_unless_it_picks_an_interface() {
+    let load = |options: &str| {
+        warned_settings(&format!(
+            r#"{{"outbounds":[{{"type":"bridge","tag":"lan"{options}}}],
+            "route":{{"rules":[{{"port":"22","outbound":"lan"}}],"final":"lan"}}}}"#
+        ))
+    };
+    let (config, settings) = load(r#","bridge_name":"br0","iproute2_table_index":2"#).unwrap();
+    assert_eq!(config.routing.rules[0].outbound.as_str(), "direct");
+    assert_eq!(config.routing.default_outbound, "direct");
+    assert_eq!(settings, ["outbounds[1].type"]);
+    assert!(load(r#","interface":"eth1""#).is_err());
+}

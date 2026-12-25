@@ -72,7 +72,7 @@
 
 原生 API 需要明確啟用的 `native_api` Cargo feature。用 `--features native_api` 或 `--features native_ui` 建置，或直接用 Linux 閘道器、Android 發行版本。它不依賴 `clash_api`。listener 預設關閉；沒編譯該 feature 卻在設定裡啟用時，啟動會報錯。
 
-sing-box 風格的 `services` 條目也可以啟用這個監聽器：`{ "type": "api", "listen": "127.0.0.1", "listen_port": 9080 }`。該條目同時接受 `listen` + `listen_port` 分離寫法和 `listen: "127.0.0.1:9080"` 合併寫法；`experimental.native_api` 本身只接受合併寫法。兩者同時存在且 `experimental.native_api.enabled` 為 true 時，以 `experimental` 段為準，`services` 條目會被忽略並發出警告。
+sing-box 風格的 `services` 條目也可以啟用這個監聽器：`{ "type": "api", "listen": "127.0.0.1", "listen_port": 9080 }`。該條目同時接受 `listen` + `listen_port` 分離寫法和 `listen: "127.0.0.1:9080"` 合併寫法；`experimental.native_api` 本身只接受合併寫法。兩者同時存在且 `experimental.native_api.enabled` 為 true 時，以 `experimental` 段為準，`services` 條目會被忽略並發出警告。該條目還把 sing-box 的 `access_control_allow_origin` 讀作 [`allow_origins`](#native_apiallow_origins)，其中帶 `*` 的項目不放行任何來源；把寫成字串的 `dashboard` 讀作 [`ui`](#native_apiui)。honk 在這裡不下載面板，因此 `true` 和物件寫法不提供面板；`access_control_allow_private_network` 也被忽略。這些情況都會給出警告。條目同時寫有 `allow_origins` 或 `ui` 時，以後者為準。
 
 欄位直接寫在 `experimental` 下時，啟動會回報 `native API setting belongs inside native_api { }`；把欄位移進 `experimental.native_api`。`unknown experimental setting` 表示該 key 不屬於任何 experimental 小節；`enabled` 和 `secret` 也會回報這個錯誤，因為它們屬於多個區塊。`native-api feature is required` 表示建置缺少該 feature，而 `enabled` 為 true。
 
