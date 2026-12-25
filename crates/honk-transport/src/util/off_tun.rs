@@ -44,6 +44,16 @@ pub fn source_for(peer: IpAddr) -> io::Result<Option<IpAddr>> {
     pick_source(peer, &tuns, route_source)
 }
 
+/// The address a socket with many peers must bind to stay off the TUN; `None` while no TUN
+/// takes the default route. It changes with the network.
+pub fn off_tun_source(ipv4: bool) -> io::Result<Option<IpAddr>> {
+    let tuns = TUN_ADDRS.read();
+    if tuns.is_empty() {
+        return Ok(None);
+    }
+    physical_source(ipv4, &tuns, route_source).map(Some)
+}
+
 /// The address of the interface the host's own IPv4 default route uses.
 #[cfg(windows)]
 pub(crate) fn physical_ipv4() -> Option<IpAddr> {
@@ -81,9 +91,17 @@ fn pick_source(
     if !route_source(peer).is_ok_and(|source| tuns.contains(&source)) {
         return Ok(None);
     }
+    physical_source(peer.is_ipv4(), tuns, route_source).map(Some)
+}
+
+fn physical_source(
+    ipv4: bool,
+    tuns: &[IpAddr],
+    route_source: impl Fn(IpAddr) -> io::Result<IpAddr>,
+) -> io::Result<IpAddr> {
     let [(v4, _), (v6, _)] = OFF_TUN_RANGES;
-    match route_source(if peer.is_ipv4() { v4 } else { v6 }) {
-        Ok(source) if !tuns.contains(&source) => Ok(Some(source)),
+    match route_source(if ipv4 { v4 } else { v6 }) {
+        Ok(source) if !tuns.contains(&source) => Ok(source),
         _ => Err(io::Error::new(
             io::ErrorKind::NetworkUnreachable,
             "no route outside the TUN",
@@ -118,6 +136,13 @@ mod tests {
         assert_eq!(pick_source(PEER, &[TUN], |_| Ok(LAN)).unwrap(), None);
         let unroutable = pick_source(PEER, &[TUN], |_| Err(unreachable()));
         assert_eq!(unroutable.unwrap(), None);
+    }
+
+    #[test]
+    fn a_socket_with_many_peers_never_binds_the_tun() {
+        assert_eq!(physical_source(true, &[TUN], |_| Ok(LAN)).unwrap(), LAN);
+        assert!(physical_source(true, &[TUN], |_| Ok(TUN)).is_err());
+        assert!(physical_source(true, &[TUN], |_| Err(unreachable())).is_err());
     }
 
     #[test]

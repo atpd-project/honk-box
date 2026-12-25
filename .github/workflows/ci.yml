@@ -1487,20 +1487,20 @@ jobs:
       - name: Run Windows clippy (-D warnings)
         shell: pwsh
         run: |
-          cargo clippy --locked -p honk-box --no-default-features --features clash_api,userspace_native_api --all-targets -- -D warnings
+          cargo clippy --locked -p honk-box --no-default-features --features clash_api,userspace_native_api,tailscale --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --locked -p honk-box --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --locked -p honk-adapter -p honk-inbound -p honk-endpoint -p honk-netstack -p honk-tun -p honk-outbound -p honk-platform -p honk-router --lib -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy --locked -p honk-core --no-default-features --features userspace,rprx --lib -- -D warnings
+          cargo clippy --locked -p honk-core --no-default-features --features userspace,rprx,tailscale --lib -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # honk-adapter, honk-endpoint and most of honk-router have no Windows-specific
       # code, so the Linux `test` lane covers their tests; clippy above still builds them.
       - name: Run Windows-dependent unit tests
         shell: pwsh
         run: |
-          cargo test --locked -p honk-box --no-default-features --features clash_api,userspace_native_api
+          cargo test --locked -p honk-box --no-default-features --features clash_api,userspace_native_api,tailscale
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p honk-config --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -1514,7 +1514,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p honk-tun --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p honk-core --no-default-features --features userspace,rprx --lib
+          cargo test --locked -p honk-core --no-default-features --features userspace,rprx,tailscale --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   android-lint:

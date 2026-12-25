@@ -161,14 +161,22 @@ impl TailscaleTransport for CoreTailscaleTransport {
                 format!("direct UDP disabled while tailscale detour '{detour}' is configured"),
             ));
         }
-        let bind_addr = if ipv6 {
-            SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
-        } else {
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
+        let ip = match honk_transport::util::off_tun_source(!ipv6)? {
+            Some(source) => source,
+            None if ipv6 => Ipv6Addr::UNSPECIFIED.into(),
+            None => Ipv4Addr::UNSPECIFIED.into(),
         };
+        let bind_addr = SocketAddr::new(ip, 0);
         Ok(Arc::new(
             honk_transport::util::udp_marked_bind(bind_addr).await?,
         ))
+    }
+
+    fn udp_source(&self, ipv6: bool) -> Option<IpAddr> {
+        if self.active_detour().is_some() {
+            return None;
+        }
+        honk_transport::util::off_tun_source(!ipv6).ok().flatten()
     }
 }
 
@@ -505,10 +513,8 @@ impl TailscaleInboundHandler for CoreInboundForwarder {
                     debug!(tailscale = %self.instance, %src, %dst, "inbound Tailscale UDP dropped: route is not direct");
                     return;
                 }
-                let bind_addr = if dst.is_ipv6() {
-                    SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
-                } else {
-                    SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
+                let Ok(bind_addr) = honk_transport::util::udp_bind_addr(dst) else {
+                    return;
                 };
                 let Ok(bound) = honk_transport::util::udp_marked_bind(bind_addr).await else {
                     return;
@@ -569,6 +575,8 @@ impl CoreInboundForwarder {
                             break;
                         }
                     }
+                    // Windows reports the ICMP answer to an earlier send here.
+                    Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionReset => {}
                     Ok(Err(_)) => break,
                     Err(_)
                         if *reader_active.lock() + INBOUND_UDP_IDLE_TIMEOUT
@@ -677,13 +685,29 @@ pub struct TailscaleManager {
 }
 
 impl TailscaleManager {
-    /// Start all configured Tailscale instances asynchronously (non-blocking) with `honk.db` keys.
-    pub async fn start_all(
-        config: &Config,
-        state: Option<Arc<StateDb>>,
-        notify_liveness: LivenessCallback,
-    ) -> anyhow::Result<Arc<Self>> {
-        Self::start_all_with_outbounds(config, state, None, notify_liveness).await
+    /// A manager of one instance whose engine the test drives itself.
+    #[cfg(all(test, feature = "userspace"))]
+    pub(crate) fn with_engine_for_test(
+        name: &str,
+        engine: TailscaleEngine,
+        handle: TailscaleHandle,
+    ) -> Arc<Self> {
+        let entry = InstanceEntry {
+            control_url: String::new(),
+            ephemeral: true,
+            accept_routes: false,
+            detour: None,
+            advertise_exit_node: false,
+            advertise_routes: Vec::new(),
+            advertise_tags: Vec::new(),
+            engine: Mutex::new(Some(engine)),
+            handle,
+            identity: NodeIdentity::generate(),
+        };
+        Arc::new(Self {
+            instances: HashMap::from([(name.to_owned(), entry)]),
+            watchers: Mutex::default(),
+        })
     }
 
     /// Start all configured Tailscale instances with optional [`SharedOutbounds`] for `detour` dialing.
@@ -1014,6 +1038,12 @@ fn default_hostname(instance_name: &str) -> String {
                 }
             }
         }
+    }
+    #[cfg(windows)]
+    if let Ok(computer) = std::env::var("COMPUTERNAME")
+        && !computer.is_empty()
+    {
+        return format!("{computer}-{instance_name}");
     }
     format!("honk-{instance_name}")
 }

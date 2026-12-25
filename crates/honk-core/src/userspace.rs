@@ -47,6 +47,8 @@ use honk_dns::upstream_pool::UpstreamPool;
 use honk_provider::state::StateDb;
 
 mod resolve;
+#[cfg(feature = "tailscale")]
+mod tailscale;
 use resolve::dial_target;
 
 /// Update the global WAN egress interface used by bypass-marked outbound sockets.
@@ -132,6 +134,8 @@ struct UserspaceState {
     needs_process_lookup: bool,
     runtimes: Arc<OutboundRuntimeRegistry>,
     dns_resolver: Arc<DnsResolver>,
+    #[cfg(feature = "tailscale")]
+    dns_pool: Arc<UpstreamPool>,
     /// Set while the configuration leaves DNS at its defaults.
     os_dns_fallback: bool,
     connect_timeout: Duration,
@@ -171,8 +175,11 @@ impl UserspaceState {
 
         let health_targets: HashMap<uuid::Uuid, (&str, Option<&str>)> = cfg_nodes
             .iter()
-            // A built-in has no server to probe.
-            .filter(|n| ![DIRECT_NODE_ID, BLOCK_NODE_ID].contains(&n.id))
+            // A built-in has no server to probe, and a tailnet's address is its control server.
+            .filter(|n| {
+                ![DIRECT_NODE_ID, BLOCK_NODE_ID].contains(&n.id)
+                    && n.protocol() != NodeProtocol::Tailscale
+            })
             .map(|n| {
                 // An exit may be reachable only through its front, so a failed
                 // direct connect says nothing about it.
@@ -278,6 +285,8 @@ impl UserspaceState {
             needs_process_lookup,
             runtimes,
             dns_resolver: Arc::new(dns_resolver),
+            #[cfg(feature = "tailscale")]
+            dns_pool,
             os_dns_fallback: cfg.dns == honk_config::dns::DnsConfig::default(),
             connect_timeout: Duration::from_millis(cfg.runtime().connect_timeout_ms.max(1000)),
             check_interval,
@@ -369,6 +378,24 @@ impl Sources {
     }
 }
 
+/// `cfg` with every Tailscale endpoint also listed as a node, so rules, groups and DNS
+/// servers use a tailnet like any other outbound.
+#[cfg_attr(not(feature = "tailscale"), allow(unused_mut))]
+fn with_tailnet_nodes(cfg: &Config) -> Config {
+    let mut cfg = cfg.clone();
+    #[cfg(feature = "tailscale")]
+    {
+        let tailnets: Vec<Node> = cfg
+            .tailscales()
+            .map(Config::builtin_tailscale_node)
+            // The APIs reload from the active configuration, which lists them already.
+            .filter(|tailnet| cfg.nodes().all(|node| node.name != tailnet.name))
+            .collect();
+        cfg.extend_nodes(tailnets);
+    }
+    cfg
+}
+
 /// Sections of `new` a reload does not apply: their listeners and services were
 /// started from `started`.
 fn restart_sections(started: &Config, new: &Config) -> Vec<&'static str> {
@@ -393,7 +420,9 @@ fn restart_sections(started: &Config, new: &Config) -> Vec<&'static str> {
 /// `OutboundRuntimeRegistry` + `EndpointManager` + `DnsResolver` +
 /// `AliveDialerSet` + `SharedModeState`).
 pub struct UserspaceRouter {
-    state: parking_lot::RwLock<Arc<UserspaceState>>,
+    state: Arc<parking_lot::RwLock<Arc<UserspaceState>>>,
+    #[cfg(feature = "tailscale")]
+    tailnets: std::sync::OnceLock<tailscale::Tailnets>,
     /// Held while a new state is built, so reloads and refreshes apply in turn.
     sources: parking_lot::Mutex<Sources>,
     started: Config,
@@ -429,7 +458,8 @@ impl UserspaceRouter {
             }
         });
         let modes = cfg.experimental.clash_api.effective_modes();
-        let initial_state = Arc::new(UserspaceState::build(cfg, &alive, &registry, &modes)?);
+        let config = with_tailnet_nodes(cfg);
+        let initial_state = Arc::new(UserspaceState::build(&config, &alive, &registry, &modes)?);
         let default_mode = cfg.experimental.clash_api.default_mode.as_str();
         let default_global = cfg.routing.default_outbound.as_str();
         let mode = Arc::new(parking_lot::RwLock::new(ModeState::with_modes(
@@ -438,9 +468,11 @@ impl UserspaceRouter {
             default_global,
         )));
         let router = Self {
-            state: parking_lot::RwLock::new(initial_state),
+            state: Arc::new(parking_lot::RwLock::new(initial_state)),
+            #[cfg(feature = "tailscale")]
+            tailnets: std::sync::OnceLock::new(),
             sources: parking_lot::Mutex::new(Sources {
-                config: cfg.clone(),
+                config,
                 subscribed: HashMap::new(),
             }),
             started: cfg.clone(),
@@ -481,8 +513,11 @@ impl UserspaceRouter {
         }
         for upstream in state.config.dns.upstreams() {
             let detour = upstream.outbound.as_deref().unwrap_or("direct");
-            let usable = self.is_outbound(state, detour) && self.endpoints.get(detour).is_none();
-            if !usable || upstream.protocol == DnsProtocol::Tailscale {
+            let usable = state.nodes.contains_key(detour)
+                || self.is_outbound(state, detour) && self.endpoints.get(detour).is_none();
+            let unserved =
+                !cfg!(feature = "tailscale") && upstream.protocol == DnsProtocol::Tailscale;
+            if !usable || unserved {
                 tracing::warn!(
                     server = upstream.name,
                     detour,
@@ -559,7 +594,7 @@ impl UserspaceRouter {
     pub fn reload(&self, cfg: &Config) -> anyhow::Result<()> {
         let mut sources = self.sources.lock();
         let next = Sources {
-            config: cfg.clone(),
+            config: with_tailnet_nodes(cfg),
             subscribed: sources.subscribed.clone(),
         };
         self.apply(&next.merged().0)?;
@@ -633,7 +668,15 @@ impl UserspaceRouter {
         }
         self.interrupt_flows_on_change(&new_state.groups);
         install_node_host_resolver(&new_state);
+        #[cfg(feature = "tailscale")]
+        if let Some(tailnets) = self.tailnets.get() {
+            tailnets.serve_dns(&new_state);
+        }
         *self.state.write() = Arc::new(new_state);
+        #[cfg(feature = "tailscale")]
+        if let Some(tailnets) = self.tailnets.get() {
+            tailnets.publish(&self.state);
+        }
         honk_transport::bootstrap::clear_bootstrap_cache();
         Ok(())
     }
@@ -1028,6 +1071,12 @@ impl UserspaceRouter {
             return;
         }
         if let Some(owner) = target.failure_owner(error) {
+            // One offline peer, or a login still pending, says nothing about the tailnet.
+            let is_tailnet =
+                |node: &Node| node.id == owner && node.protocol() == NodeProtocol::Tailscale;
+            if state.nodes.values().any(is_tailnet) {
+                return;
+            }
             self.alive_set()
                 .report_unavailable_traffic(owner, domain, family);
             self.alive_set().record_dial_failure(owner, domain, family);

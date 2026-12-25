@@ -4,6 +4,8 @@ An `endpoints` entry with `"type": "tailscale"` configures a pure-Rust, zero-TUN
 
 Rooted Android builds and other builds without the `server` feature run a Tailscale endpoint next to an `ebpf` inbound; only the `tailscale` feature is needed. `wireguard` and `masque` endpoints and every inbound type other than `ebpf` need `server`. honk checks this before it touches `dae0` or any eBPF state.
 
+The Windows client includes Tailscale. It prints the login URL in its console log and keeps the node's identity in `data_dir`. Its native API has no Tailscale routes, so changing `exit_node` needs a restart. With a TUN that takes the default route, the engine's sockets use the physical network adapter and move within 10 seconds when the host changes networks; a peer behind a second adapter may then stay on a DERP relay. Groups pass over an endpoint that is not logged in, but not one whose exit node is offline. To reach the tailnet, route its addresses and names to the endpoint, for example `{ "ip_cidr": ["100.64.0.0/10", "fd7a:115c:a1e0::/48"], "outbound": "<tag>" }`.
+
 ## Example
 
 ```json

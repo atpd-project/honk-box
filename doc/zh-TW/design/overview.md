@@ -133,7 +133,7 @@ flowchart TB
 
 ## 建置 feature 與 mock 模式
 
-下表列出二進位 crate `honk-box` 的 feature。直接執行 `cargo build -p honk-box` 會啟用 `jemalloc` 和 `server_inbounds`；兩種 API、Tailscale 與真實 eBPF 都需明確啟用。Linux 閘道器與 Android 發行版本包含兩種 API 和 eBPF，只有 Android 發行版本包含 Tailscale。`honk-core` 函式庫另有自己的預設值（`clash_api`、`native_api`、`rprx` 和 `tailscale`），二進位檔會關閉這些預設值。
+下表列出二進位 crate `honk-box` 的 feature。直接執行 `cargo build -p honk-box` 會啟用 `jemalloc` 和 `server_inbounds`；兩種 API、Tailscale 與真實 eBPF 都需明確啟用。Linux 閘道器與 Android 發行版本包含兩種 API 和 eBPF，只有 Android 發行版本和 Windows 用戶端包含 Tailscale。`honk-core` 函式庫另有自己的預設值（`clash_api`、`native_api`、`rprx` 和 `tailscale`），二進位檔會關閉這些預設值。
 
 | Feature | 預設 | 作用 |
 | --- | --- | --- |

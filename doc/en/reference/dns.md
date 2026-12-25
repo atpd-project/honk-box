@@ -75,7 +75,7 @@ All keys are optional. `omitted` in the Default column marks a key you may leave
 
 A SIGHUP reload rejects a change to the `bind` host, port or transport set as restart-required; see [`bind`](#standalone-listener-bind).
 
-The userspace router (Windows, `tun` and server inbounds) resolves names through these servers. With no `dns` settings it falls back to the operating system's resolver when the default server fails. Once `dns` is configured, a failed, empty or rejected lookup fails the connection instead. Use a `"type": "local"` server to ask the operating system on purpose; `as_is` does so too, because a name lookup has no original DNS destination. A `tailscale` server, or a `detour` naming an endpoint, does not work here: honk warns at startup and those lookups fail.
+The userspace router (Windows, `tun` and server inbounds) resolves names through these servers. With no `dns` settings it falls back to the operating system's resolver when the default server fails. Once `dns` is configured, a failed, empty or rejected lookup fails the connection instead. Use a `"type": "local"` server to ask the operating system on purpose; `as_is` does so too, because a name lookup has no original DNS destination. A `detour` naming a `wireguard` or `masque` endpoint does not work here: honk warns at startup and those lookups fail. A `tailscale` server needs a build with the `tailscale` feature, which the Windows client has.
 
 ### TUN DNS hijack
 

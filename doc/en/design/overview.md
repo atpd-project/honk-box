@@ -118,7 +118,7 @@ flowchart TB
 
 ## Build features and mock mode
 
-The table lists the features of the `honk-box` binary crate. A plain `cargo build -p honk-box` enables `jemalloc` and `server_inbounds`; the APIs, Tailscale and real eBPF are opt-in. The Linux gateway and Android releases include both APIs and eBPF; only the Android release includes Tailscale. The `honk-core` library has its own defaults (`clash_api`, `native_api`, `rprx` and `tailscale`), which the binary turns off.
+The table lists the features of the `honk-box` binary crate. A plain `cargo build -p honk-box` enables `jemalloc` and `server_inbounds`; the APIs, Tailscale and real eBPF are opt-in. The Linux gateway and Android releases include both APIs and eBPF; only the Android release and the Windows client include Tailscale. The `honk-core` library has its own defaults (`clash_api`, `native_api`, `rprx` and `tailscale`), which the binary turns off.
 
 | Feature | Default | Effect |
 | --- | --- | --- |

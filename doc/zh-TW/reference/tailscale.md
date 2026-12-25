@@ -4,6 +4,8 @@
 
 rooted Android 版本以及其他不含 `server` feature 的組建，可以在 `ebpf` 入站旁執行 Tailscale 端點，只需要 `tailscale` feature。`wireguard`、`masque` 端點和 `ebpf` 以外的所有入站類型需要 `server`。honk 在變更 `dae0` 或任何 eBPF 狀態之前完成這項檢查。
 
+Windows 用戶端包含 Tailscale。它把登入 URL 寫入主控台日誌，並把節點身分儲存在 `data_dir`。它的原生 API 沒有 Tailscale 路由，因此修改 `exit_node` 需要重新啟動。TUN 接管預設路由時，引擎的 socket 使用實體網路卡，主機切換網路後會在 10 秒內跟隨；只能經第二張網路卡到達的對端此時可能一直走 DERP 中繼。群組會跳過尚未登入的端點，但不會跳過 exit node 離線的端點。要存取 tailnet，把它的位址和名稱路由到該端點，例如 `{ "ip_cidr": ["100.64.0.0/10", "fd7a:115c:a1e0::/48"], "outbound": "<tag>" }`。
+
 ## 範例
 
 ```json

@@ -37,7 +37,7 @@ pub use socket_registration::{
 mod off_tun;
 #[cfg(windows)]
 pub(crate) use off_tun::physical_ipv4;
-pub use off_tun::{OFF_TUN_RANGES, keep_off_tun, source_for, udp_bind_addr};
+pub use off_tun::{OFF_TUN_RANGES, keep_off_tun, off_tun_source, source_for, udp_bind_addr};
 
 #[cfg(not(target_os = "windows"))]
 const EINPROGRESS: i32 = libc::EINPROGRESS;

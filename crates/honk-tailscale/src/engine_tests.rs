@@ -1121,3 +1121,52 @@ fn udp_handshake_admission_checks_mac1_and_rate() {
     let flooded = (0..200).any(|_| matches!(wg_b.admit_udp(src, &init), UdpAdmission::Reply(_)));
     assert!(flooded, "a flooding source must get a cookie reply");
 }
+
+/// Binds to whatever address the test names, like a host that changes networks.
+struct MovingTransport(Mutex<IpAddr>);
+
+#[async_trait::async_trait]
+impl TailscaleTransport for MovingTransport {
+    async fn connect_tcp(
+        &self,
+        _addr: SocketAddr,
+        _timeout: Duration,
+    ) -> std::io::Result<Box<dyn crate::transport::AsyncReadWrite>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    async fn bind_udp(&self, _ipv6: bool) -> std::io::Result<Arc<tokio::net::UdpSocket>> {
+        let source = *self.0.lock();
+        Ok(Arc::new(tokio::net::UdpSocket::bind((source, 0)).await?))
+    }
+
+    fn udp_source(&self, ipv6: bool) -> Option<IpAddr> {
+        (!ipv6).then(|| *self.0.lock())
+    }
+}
+
+#[tokio::test]
+async fn the_udp_socket_follows_the_address_it_needs() {
+    let transport = MovingTransport(Mutex::new("127.0.0.1".parse().unwrap()));
+    let mut sock = None;
+    assert!(
+        follow_source(&transport, false, &mut sock).await,
+        "no socket yet"
+    );
+    let first = sock.as_ref().unwrap().local_addr().unwrap();
+    assert!(
+        !follow_source(&transport, false, &mut sock).await,
+        "nothing changed"
+    );
+    assert_eq!(sock.as_ref().unwrap().local_addr().unwrap(), first);
+
+    *transport.0.lock() = "127.0.0.2".parse().unwrap();
+    assert!(follow_source(&transport, false, &mut sock).await);
+    let moved = sock.as_ref().unwrap().local_addr().unwrap();
+    assert_eq!(moved.ip(), "127.0.0.2".parse::<IpAddr>().unwrap());
+
+    // The routes decide for this family, so its socket stays as it is.
+    let mut routed = sock.clone();
+    assert!(!follow_source(&transport, true, &mut routed).await);
+    assert_eq!(routed.unwrap().local_addr().unwrap(), moved);
+}
