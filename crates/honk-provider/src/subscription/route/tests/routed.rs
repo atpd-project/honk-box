@@ -650,62 +650,32 @@ async fn a_redirect_to_another_origin_drops_a_configured_host() {
     assert!(!second.contains("subscription.example"), "{second}");
 }
 
-/// Each followed hop names the previous URL as Referer, without its userinfo
-/// or fragment.
+/// A subscription URL often holds a token, so no hop learns the previous URL,
+/// whether the fetch goes direct or through a node.
 #[tokio::test]
-async fn each_followed_redirect_sends_the_previous_url_as_referer() {
-    let (address, requests) = serve(|path| match path {
-        "/sub" => redirect("302 Found", "/next#part"),
-        "/next" => redirect("307 Temporary Redirect", "/last"),
-        _ => ok(),
-    })
-    .await;
-    let (routing, _) = routing("direct");
-    manager(routing)
-        .fetch(&credentialed(address))
-        .await
-        .unwrap();
-    let requests = requests.lock();
-    assert_eq!(requests.len(), 3);
-    assert!(!requests[0].contains("referer"), "{}", requests[0]);
-    for (head, previous) in requests[1..].iter().zip(["/sub", "/next"]) {
-        assert!(
-            head.contains(&format!("referer: http://{address}{previous}\r\n")),
-            "{head}"
-        );
+async fn a_redirect_never_names_the_previous_url() {
+    for outbound in ["direct", "proxy"] {
+        let (target, target_requests) = server().await;
+        let location = format!("http://{target}/last");
+        let (origin, origin_requests) = serve(move |path| match path {
+            "/sub?token=supersecret" => redirect("302 Found", "/next"),
+            _ => redirect("307 Temporary Redirect", &location),
+        })
+        .await;
+        let mut sub = credentialed(origin);
+        sub.url.push_str("?token=supersecret");
+        let (routing, _) = routing(outbound);
+        manager(routing).fetch(&sub).await.unwrap();
+        let origin_requests = origin_requests.lock();
+        let target_requests = target_requests.lock();
+        assert_eq!((origin_requests.len(), target_requests.len()), (2, 1));
+        for head in [&origin_requests[1], &target_requests[0]] {
+            assert!(
+                !head.contains("referer") && !head.contains("supersecret"),
+                "{outbound}: {head}"
+            );
+        }
     }
-}
-
-/// The Referer rule is the direct fetch's, so an https page never names
-/// itself to a plaintext hop.
-#[test]
-fn a_redirect_from_https_to_http_sends_no_referer() {
-    use crate::subscription::follow_subscription_redirect;
-    let referer = |previous: &str, next: &str| {
-        let mut headers = http::HeaderMap::new();
-        follow_subscription_redirect(
-            &previous.parse().unwrap(),
-            &next.parse().unwrap(),
-            &mut headers,
-        );
-        headers.get(http::header::REFERER).cloned()
-    };
-    assert_eq!(
-        referer("https://a.example/sub", "http://a.example/next"),
-        None
-    );
-    assert_eq!(
-        referer(
-            "https://u:p@a.example/token?key=1#part",
-            "https://b.example/next"
-        )
-        .unwrap(),
-        "https://a.example/"
-    );
-    assert_eq!(
-        referer("https://a.example/sub?key=1", "https://a.example/next").unwrap(),
-        "https://a.example/sub?key=1"
-    );
 }
 
 /// A configured Authorization wins over the URL's userinfo; only one is sent.
