@@ -1,5 +1,9 @@
+use crate::diagnostic::{DetailedDiagnostic, SettingPath, SourceRef};
+
 pub(super) fn parse_endpoints_with_diagnostics(
     raw_endpoints: Vec<serde_json::Value>,
+    diagnostics: &mut Vec<DetailedDiagnostic>,
+    source: &SourceRef,
 ) -> Result<Vec<crate::endpoint::EndpointConfig>, (usize, &'static str, &'static str)> {
     let mut out = Vec::with_capacity(raw_endpoints.len());
     for (idx, mut item) in raw_endpoints.into_iter().enumerate() {
@@ -126,11 +130,18 @@ pub(super) fn parse_endpoints_with_diagnostics(
                         }
                     }
                 }
+                if obj.remove("state_directory").is_some() {
+                    diagnostics.push(DetailedDiagnostic::warning(
+                        "ignored-endpoint-field",
+                        source.clone(),
+                        SettingPath::new("endpoints")
+                            .index(idx + 1)
+                            .field("state_directory"),
+                        crate::diagnostic::SafeValue::Redacted,
+                        "Tailscale 'state_directory' has no effect: honk-box keeps Tailscale state in <data_dir>/state/honk.db; this key is ignored",
+                    ));
+                }
                 const UNSUPPORTED_TS: &[(&str, &str)] = &[
-                    (
-                        "state_directory",
-                        "unsupported sing-box Tailscale option 'state_directory'; Tailscale state is persisted automatically under <data_dir>/state/ — remove 'state_directory'",
-                    ),
                     (
                         "exit_node_allow_lan_access",
                         "unsupported sing-box Tailscale option 'exit_node_allow_lan_access'; LAN bypass with exit_node is controlled by routing rules — remove 'exit_node_allow_lan_access'",

@@ -146,6 +146,8 @@ honk 在启动时捕获 `check_interval_secs`、首个 `tcp_check_url`、`tcp_ch
 
 honk 能识别下列 sing-box 选项，但没有实现。取值不是 sing-box 默认值时校验失败，这样照搬的配置不会悄悄丢掉设置。请删除对应的 key。
 
+有两个 key 只产生警告，因为删除它们不会改变任何行为：`tun` 入站的 `endpoint_independent_nat`（sing-box 自己也已移除），以及 `tailscale` 端点的 `state_directory`（状态始终保存在 `<data_dir>/state/honk.db`）。
+
 | 位置 | 选项 |
 | --- | --- |
 | 代理 `outbounds[]` | `domain_resolver`、`reuse_addr`、`disable_tcp_keep_alive`、`tcp_keep_alive`、`tcp_keep_alive_interval`、`network_strategy`、`network_type`、`fallback_network_type`、`fallback_delay` |

@@ -128,7 +128,7 @@ JSON 設定頂層的 `route` 物件定義有序流量規則（`route.rules[]`）
 
 ### clash_mode
 
-目前的 Clash 模式等於所列任一名稱時，`clash_mode` 匹配，與 sing-box 的 `clash_mode` 規則項一致。名稱為 `Rule`、`Global`、`Direct` 或 [`experimental.clash_api.mode_list`](./experimental.md#clash_apimode_list) 中的項目，按 ASCII 不區分大小寫比較；其他名稱驗證失敗，報 `unknown-clash-mode`。
+目前的 Clash 模式等於所列任一名稱時，`clash_mode` 匹配，與 sing-box 的 `clash_mode` 規則項一致。名稱為 `Rule`、`Global`、`Direct` 或 [`experimental.clash_api.mode_list`](./experimental.md#clash_apimode_list) 中的項目，按 ASCII 不區分大小寫比較。設定了 `mode_list` 時，其他名稱驗證失敗，報 `unknown-clash-mode`；否則該名稱成為自訂模式。
 
 ```json
 {

@@ -125,6 +125,8 @@ pub struct CacheFileConfig {
     path: IgnoredRemovedField,
     #[serde(default, skip_serializing)]
     cache_id: IgnoredRemovedField,
+    #[serde(default, skip_serializing)]
+    store_fakeip: IgnoredRemovedField,
 }
 
 impl CacheFileConfig {

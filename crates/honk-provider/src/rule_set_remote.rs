@@ -168,11 +168,7 @@ pub async fn fetch_remote_rule_set(
     cache_path: &Path,
 ) -> Result<bool> {
     let raw_url = expand_tag(&rs.url, tag);
-    if raw_url.is_empty() {
-        bail!("remote rule-set '{tag}' has an empty url");
-    }
-    let original_url = url::Url::parse(&raw_url)
-        .with_context(|| format!("remote rule-set '{tag}' has an invalid url"))?;
+    let original_url = remote_rule_set_url(rs, tag)?;
     let mut current_url = original_url.clone();
 
     let etag_path = etag_sidecar_path(cache_path);
@@ -272,11 +268,7 @@ pub async fn fetch_remote_rule_set_routed(
     cache_path: &Path,
 ) -> Result<bool> {
     let raw_url = expand_tag(&rs.url, tag);
-    if raw_url.is_empty() {
-        bail!("remote rule-set '{tag}' has an empty url");
-    }
-    let original_url = url::Url::parse(&raw_url)
-        .with_context(|| format!("remote rule-set '{tag}' has an invalid url"))?;
+    let original_url = remote_rule_set_url(rs, tag)?;
     let mut current_url = original_url.clone();
 
     let etag_path = etag_sidecar_path(cache_path);
@@ -589,6 +581,15 @@ pub fn parse_update_interval(raw: &str) -> Duration {
     } else {
         Duration::from_secs(total_secs)
     }
+}
+
+/// The download URL of a remote rule set, with `{tag}` expanded.
+pub fn remote_rule_set_url(rs: &RuleSetConfig, tag: &str) -> Result<url::Url> {
+    let raw_url = expand_tag(&rs.url, tag);
+    if raw_url.is_empty() {
+        bail!("remote rule-set '{tag}' has an empty url");
+    }
+    url::Url::parse(&raw_url).with_context(|| format!("remote rule-set '{tag}' has an invalid url"))
 }
 
 fn expand_tag(raw: &str, tag: &str) -> String {

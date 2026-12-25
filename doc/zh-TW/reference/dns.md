@@ -65,7 +65,7 @@ JSON 設定頂層的 `dns` 物件設定 DNS：命名伺服器（`dns.servers[]`�
 | `fixed_domain_ttl` | 省略（空物件） | 按網域覆寫正應答和 NODATA 的 TTL，寫作 `{domain: seconds}` 物件；寫 `0` 時所有回應碼的應答都不快取。見 [`fixed_domain_ttl`](#fixed_domain_ttl)。 |
 | `disable_cache` | 省略（`false`） | `sing-box` 選項，停用 DNS 快取。 |
 | `disable_expire` | 省略（`false`） | `sing-box` 選項，停用 DNS 快取 TTL 過期。快取的回應（包括 NXDOMAIN）超過 TTL 後仍保留。 |
-| `optimistic` | 省略（`false`） | 上游失敗期間傳回過期應答；`cache.stale_reply_ttl` 為零時將其設為 `30`。`sing-box` 先傳回過期條目，honk 則先查詢上游。不可與 `disable_cache` 或 `disable_expire` 同時啟用。 |
+| `optimistic` | 省略（`false`） | 上游失敗期間傳回過期應答；`cache.stale_reply_ttl` 為零時將其設為 `30`。`sing-box` 先傳回過期條目，honk 則先查詢上游。也接受物件形式 `{ "enabled": true, "timeout": "1d" }`；其中 `timeout` 不起作用，並產生警告。不可與 `disable_cache` 或 `disable_expire` 同時啟用。 |
 | `independent_cache` | 省略（`false`） | 已棄用的 `sing-box` 選項，不起作用：honk 始終按 DNS 伺服器分別快取。設定它會記錄警告。 |
 | `cache_capacity` | 省略（`None`） | `sing-box` DNS 快取容量。僅在 `cache.max_size` 為預設值時生效；與 `sing-box` 一樣，小於 `1024` 的值按 `1024` 處理。 |
 | `reverse_mapping` | 省略（`false`） | 未實作：honk 記錄警告並忽略。在 eBPF 閘道上，網域規則本來就會比對發往 honk DNS 應答中位址的連線。 |

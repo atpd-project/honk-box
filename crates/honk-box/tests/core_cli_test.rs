@@ -223,3 +223,67 @@ fn check_rejects_a_dangling_dns_detour_and_accepts_the_minimal_example() {
     let output = check(&example);
     assert!(output.status.success(), "{output:?}");
 }
+
+#[test]
+fn check_accepts_custom_modes_and_rule_sets_that_are_not_downloaded() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.json");
+    let check = |rule_set: serde_json::Value, mode: &str| {
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "route": {
+                    "rule_set": [rule_set],
+                    "rules": [
+                        {"rule_set": ["ads"], "outbound": "block"},
+                        {"clash_mode": mode, "outbound": "direct"}
+                    ],
+                    "final": "direct"
+                },
+                "experimental": {"clash_api": {"mode_list": ["My"]}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        Command::new(env!("CARGO_BIN_EXE_honk-box"))
+            .args(["check", "--config"])
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+    let remote = |key: &str, file: &std::path::Path| {
+        serde_json::json!({
+            "tag": "ads", "type": "remote", "format": "source",
+            "url": "https://192.0.2.1/ads.json", key: file
+        })
+    };
+
+    let missing = directory.path().join("{tag}.json");
+    for key in ["path", "initial_path", "_"] {
+        let output = check(remote(key, &missing), "My");
+        assert!(output.status.success(), "{key}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("rule-set-not-downloaded"),
+            "{output:?}"
+        );
+    }
+    assert!(!check(remote("path", &missing), "Other").status.success());
+
+    // Startup could not download these.
+    for (key, value) in [("url", ""), ("url", "not a url"), ("format", "srs")] {
+        let mut broken = remote("path", &missing);
+        broken[key] = value.into();
+        let output = check(broken, "My");
+        assert!(!output.status.success(), "{key}={value}: {output:?}");
+    }
+
+    // A local copy is still compiled.
+    std::fs::write(directory.path().join("ads.json"), "not a rule set").unwrap();
+    assert!(!check(remote("path", &missing), "My").status.success());
+
+    let local = serde_json::json!({
+        "tag": "ads", "type": "local", "format": "source",
+        "path": directory.path().join("absent.json")
+    });
+    assert!(!check(local, "My").status.success());
+}

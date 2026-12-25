@@ -185,3 +185,29 @@ fn mode_list_and_clash_mode_survive_structured_roundtrips() {
             .is_none()
     );
 }
+
+#[test]
+fn modes_named_by_rules_are_declared_when_mode_list_is_omitted() {
+    let source = BASE.replace(
+        r#""mode_list": ["Rule", "Google VPN", "AllowAds"]"#,
+        r#""external_ui": """#,
+    );
+    let (config, diagnostics) = parse(&source);
+    config.validate_detailed().unwrap();
+    assert_eq!(
+        config.experimental.clash_api.effective_modes(),
+        ["Rule", "Global", "Direct", "google vpn", "AllowAds"]
+    );
+    assert!(diagnostics.iter().any(|d| d.code == "implicit-clash-mode"));
+
+    let dns_only = r#"{"dns":{"rules":[{"type":"logical","mode":"or","rules":[
+        {"clash_mode":"Home"},{"domain":"a.example"}],"action":"reject"}]}}"#;
+    let (config, _) = parse(dns_only);
+    config.validate_detailed().unwrap();
+    assert_eq!(config.experimental.clash_api.mode_list, ["Home"]);
+
+    let (config, diagnostics) =
+        parse(r#"{"route":{"rules":[{"clash_mode":"rule","outbound":"direct"}]}}"#);
+    assert!(config.experimental.clash_api.mode_list.is_empty());
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}

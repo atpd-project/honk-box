@@ -335,13 +335,15 @@ A download follows at most five redirects. Each HTTP exchange has a 30-second ti
 
 ### `clash_api.default_mode`
 
-With the native API disabled, `default_mode` accepts `Rule`, `Global`, `Direct` or a [`mode_list`](#clash_apimode_list) entry, in any case; any other value fails validation with `unknown-clash-mode`. With `cache_file.enabled: true`, a cached Clash mode that is still declared takes precedence; a cached mode no longer declared falls back to `default_mode`.
+With the native API disabled, `default_mode` accepts `Rule`, `Global`, `Direct` or a [`mode_list`](#clash_apimode_list) entry, in any case. If `mode_list` is set, any other value fails validation with `unknown-clash-mode`. With `cache_file.enabled: true`, a cached Clash mode that is still declared takes precedence; a cached mode no longer declared falls back to `default_mode`.
 
 With the native API enabled, both APIs share one transient mode owner. It does not restore or persist a mode, starts at `Rule`, and returns to `Rule` on every accepted explicit activation, a no-op included, when the backend reset succeeds. It keeps its mode across a provider or network refresh. A reset failure after commit retains the previous mode, closes admission and returns `CommittedDegraded`. Native `Global` mode targets a stable node/group identity and fails closed if a refresh removes it. See [runtime mode](./api.md#connection-closing-mode-and-datapath-lifecycle).
 
 ### `clash_api.mode_list`
 
 Declares custom Clash modes, as sing-box `clash_api` modes do. The effective list is `Rule`, `Global`, `Direct`, then the custom names in declaration order; `GET /configs` reports it as `mode-list`, and `PATCH /configs` accepts any entry. Built-in names in the list are skipped, so a copied Clash `mode-list` is accepted.
+
+Without `mode_list`, the custom modes are the ones that `default_mode` and rules name, as in sing-box. With it, any other name is refused, which catches a misspelled one.
 
 ```json
 {

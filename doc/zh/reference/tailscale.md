@@ -93,7 +93,7 @@ Tailscale endpoint 的所有字段在配置重载（`SIGHUP` 或 Native API）�
 - 路由规则（`"outbound": "ts-home"`）和显式分组过滤（`name('ts-home')`）可直接引用；未过滤或通配符分组不会意外吸纳 Tailscale 实例。
 - **Fail-Closed 启动**：控制面认证与映射异步拉取，不阻塞其他普通代理流量；在收到 `SelfNode` 与节点 `MapResponse` 前，所有指向 `ts-home` 的拨号与健康检查严格失败（fail closed）。控制面连接断开不会停用 tailnet：重连期间已建立的节点仍可使用，只有控制面拒绝本节点注册时拨号才会重新严格失败。
 - **Socket 标记隔离**：TS2021、DERP、STUN 与 WireGuard 传输 socket 均携带 honk 的 `bypass_mark()`（`global.so_mark_from_dae`），防止 eBPF 二次捕获造成环路。
-- **身份持久化与密钥轮换**：非临时实例的 Machine/Node/Disco X25519 密钥持久化于 `<data_dir>/state/honk.db`（`tailscale_state` 表）。当协调服务器回报 `NodeKeyExpired` 或接近 `SelfNode.KeyExpiry`（以及手动触发 `reauth`）时，honk 会轮换 `NodeKey`、在 TS2021 重新注册时提交 `OldNodeKey`、更新运行中的 WireGuard/DERP 会话，并在非临时实例下持久化新密钥。
+- **身份持久化与密钥轮换**：非临时实例的 Machine/Node/Disco X25519 密钥持久化于 `<data_dir>/state/honk.db`（`tailscale_state` 表）。sing-box 的 `state_directory` 会被忽略并产生警告。当协调服务器回报 `NodeKeyExpired` 或接近 `SelfNode.KeyExpiry`（以及手动触发 `reauth`）时，honk 会轮换 `NodeKey`、在 TS2021 重新注册时提交 `OldNodeKey`、更新运行中的 WireGuard/DERP 会话，并在非临时实例下持久化新密钥。
 - **可观测性与运行时控制**：启用 `native_api` 时，可通过 [`GET /api/v1/x-honk/tailscale`](./api.md#tailscale-状态) 查看实例就绪态、待授权 `AuthURL`、本地尾网 IP、STUN 观测端点及节点 DERP/直连路径；`PUT /api/v1/x-honk/tailscale/{name}/exit-node` 与 `POST /api/v1/x-honk/tailscale/{name}/reauth` 可在运行时切换 `exit_node` 或触发密钥轮换。
 
 ## 入站转发

@@ -141,7 +141,6 @@ fn tailscale_accepts_aliases_and_emits_actionable_errors_for_unsupported_fields(
     }
 
     for (field, expected_hint) in [
-        (r#""state_directory": "/var/lib/ts""#, "<data_dir>/state/"),
         (r#""exit_node_allow_lan_access": true"#, "routing rules"),
         (r#""listen_port": 41641"#, "automatically"),
         (

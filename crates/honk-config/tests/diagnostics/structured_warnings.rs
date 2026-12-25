@@ -421,7 +421,7 @@ fn sniff_rules_are_validated_like_other_rules() {
         (r#""clash_mode":"missing""#, "unknown-clash-mode"),
     ] {
         let config = Config::from_json_str(&format!(
-            r#"{{"route":{{"rules":[{{"port":1,"outbound":"direct"}},{{"action":"sniff",{field}}}],"final":"direct"}}}}"#
+            r#"{{"experimental":{{"clash_api":{{"mode_list":["Work"]}}}},"route":{{"rules":[{{"port":1,"outbound":"direct"}},{{"action":"sniff",{field}}}],"final":"direct"}}}}"#
         ))
         .expect("references are checked by validation");
         let error = config.validate_detailed().unwrap_err();
@@ -453,4 +453,67 @@ fn malformed_transport_host_names_the_entry() {
         "outbounds[1].transport.host[2]"
     );
     assert!(diagnostic.terminal);
+}
+
+#[test]
+fn sing_box_options_without_effect_load_with_a_warning() {
+    for (body, code, setting) in [
+        (
+            r#"{"experimental":{"cache_file":{"store_fakeip":true}}}"#,
+            "legacy-cache-file",
+            "experimental.cache_file.store_fakeip",
+        ),
+        (
+            r#"{"experimental":{"cache_file":{"path":"cache.db"}}}"#,
+            "legacy-cache-file",
+            "experimental.cache_file.path",
+        ),
+        (
+            r#"{"inbounds":[{"type":"tun","address":["172.19.0.1/30"],"endpoint_independent_nat":true}]}"#,
+            "ignored-tun-inbound-field",
+            "inbounds[1].endpoint_independent_nat",
+        ),
+        (
+            r#"{"endpoints":[{"type":"tailscale","tag":"ts","state_directory":"/x"}]}"#,
+            "ignored-endpoint-field",
+            "endpoints[1].state_directory",
+        ),
+        (
+            r#"{"dns":{"optimistic":{"enabled":true,"timeout":"1d"}}}"#,
+            "ignored-dns-field",
+            "dns.optimistic.timeout",
+        ),
+    ] {
+        let mut diagnostics = Vec::new();
+        Config::from_json_str_with_detailed_diagnostics(body, &mut diagnostics)
+            .unwrap_or_else(|error| panic!("{body}: {error:?}"));
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.code == code && d.setting.to_string() == setting && !d.terminal),
+            "{body}: {diagnostics:?}"
+        );
+    }
+}
+
+#[test]
+fn dns_optimistic_object_matches_the_boolean_form() {
+    let load = |value: &str| {
+        let mut diagnostics = Vec::new();
+        Config::from_json_str_with_detailed_diagnostics(
+            &format!(r#"{{"dns":{{"optimistic":{value}}}}}"#),
+            &mut diagnostics,
+        )
+        .map(|config| (config.dns, diagnostics))
+    };
+    for (object, boolean) in [
+        (r#"{"enabled":true}"#, "true"),
+        (r#"{"enabled":false}"#, "false"),
+        ("{}", "false"),
+    ] {
+        let (dns, diagnostics) = load(object).unwrap();
+        assert_eq!(dns, load(boolean).unwrap().0, "{object}");
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+    assert!(load(r#"{"enable":true}"#).is_err());
 }

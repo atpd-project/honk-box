@@ -380,8 +380,17 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
     }
 
     // Dry-run compile router + local `.srs`/source rule-sets + BoxRuntime managers.
-    honk_router::Router::from_config(&config.routing)
-        .map_err(|e| anyhow::anyhow!("route compilation failed: {e}"))?;
+    let mut routing = config.routing.clone();
+    for tag in stub_undownloaded_rule_sets(&mut routing.rule_set)? {
+        eprintln!(
+            "info [rule-set-not-downloaded] route.rule_set '{tag}': no local copy to check; `honk-box run` uses its cache or downloads it"
+        );
+    }
+    honk_router::Router::from_config_with_modes(
+        &routing,
+        &config.experimental.clash_api.effective_modes(),
+    )
+    .map_err(|e| anyhow::anyhow!("route compilation failed: {e}"))?;
     honk_core::box_runtime::BoxRuntime::from_config(&config)
         .map_err(|e| anyhow::anyhow!("runtime assembly check failed: {e}"))?;
 
@@ -395,6 +404,40 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
         config.routing.rule_set.len()
     );
     Ok(())
+}
+
+/// `check` downloads nothing, so a remote rule set without a local file compiles
+/// as an empty one. Returns the tags it replaced.
+fn stub_undownloaded_rule_sets(
+    rule_sets: &mut [honk_config::routing::RuleSetConfig],
+) -> Result<Vec<String>> {
+    let mut stubbed = Vec::new();
+    for rule_set in rule_sets {
+        let tag = rule_set.tag.trim().to_owned();
+        let present = |path: &str| Path::new(&path.trim().replace("{tag}", &tag)).is_file();
+        let both = !rule_set.path.trim().is_empty() && !rule_set.initial_path.trim().is_empty();
+        if !rule_set.kind.eq_ignore_ascii_case("remote")
+            || both
+            || present(&rule_set.path)
+            || present(&rule_set.initial_path)
+        {
+            continue;
+        }
+        honk_provider::rule_set_remote::remote_rule_set_url(rule_set, &tag)?;
+        if !["binary", "source"]
+            .iter()
+            .any(|format| rule_set.format.eq_ignore_ascii_case(format))
+        {
+            bail!(
+                "route.rule_set '{tag}': unsupported format '{}' (expected 'binary' or 'source')",
+                rule_set.format
+            );
+        }
+        rule_set.kind = "inline".to_owned();
+        rule_set.rules.clear();
+        stubbed.push(tag);
+    }
+    Ok(stubbed)
 }
 
 /// One line per non-terminal diagnostic; terminal findings are the

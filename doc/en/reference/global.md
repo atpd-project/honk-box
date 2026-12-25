@@ -146,6 +146,8 @@ honk captures `check_interval_secs`, the first `tcp_check_url`, `tcp_check_http_
 
 honk reads these sing-box options but does not implement them. A value other than the sing-box default fails validation, so a copied configuration cannot lose a setting silently. Remove the key.
 
+Two keys only give a warning, because removing them changes nothing: `endpoint_independent_nat` of a `tun` inbound, which sing-box itself removed, and `state_directory` of a `tailscale` endpoint, whose state is always in `<data_dir>/state/honk.db`.
+
 | Where | Options |
 | --- | --- |
 | Proxy `outbounds[]` | `domain_resolver`, `reuse_addr`, `disable_tcp_keep_alive`, `tcp_keep_alive`, `tcp_keep_alive_interval`, `network_strategy`, `network_type`, `fallback_network_type`, `fallback_delay` |
