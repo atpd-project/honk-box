@@ -57,6 +57,9 @@ JSON 設定頂層的 `route` 物件定義有序流量規則（`route.rules[]`）
 | `ip_version` | 匹配 `4` 或 `6`。 | `ip_version` |
 | `dscp` | 匹配 DSCP 值（範例設定中為字串形式）；封包的取值為 `0` 到 `63`。 | `dscp` |
 | [`clash_mode`](#clash_mode) | 按名稱匹配目前的 Clash 模式。 | `clash_mode` |
+| `inbound`、`inbound_type`、`auth_user` | 匹配入站的 tag、類型，或入站驗證出的使用者。eBPF 路徑不提供這些值。 | `inbound`, `inbound_type`, `auth_user` |
+| `domain_is_ech` | 為 `true` 時，匹配[嗅探](#嗅探)到的 ClientHello 帶有 ECH 的 TLS 或 QUIC 流量。 | `domain_is_ech` |
+| `process_path`、`process_path_regex`、`package_name`、`package_name_regex`、`user`、`user_id`、`android_user`、`interface_name`、`client` | 可以寫，但 honk 目前不提供這些值：這類條件從不匹配，取反後總是匹配。依程序匹配請用 [`process_name`](#process_name)。 | 同名 |
 
 每個正向欄位在內部模型的 `RoutingCondition.not` 下都有對應列表，取反條件進入該列表；本文寫作 `not` 物件。同一欄位中的多個值互為備選；一條規則裡不同欄位都必須匹配。
 
@@ -310,6 +313,20 @@ ip -6 rule add pref 10001 fwmark 0x300/0x3fffffff lookup 200
       { "rule_set": ["geosite-cn"], "outbound": "direct" }
     ],
     "final": "proxy"
+  }
+}
+```
+
+`"type": "remote"` 的規則集從 `url` 下載。沒有快取檔案時的首次下載和手動重新整理一律直連。定期更新時，`download_detour` 指定承載請求的節點或群組。沒有設定時，honk 使用規則集 `http_client` 所指 `http_clients[]` 條目的 `detour`；`http_client` 為空時，使用 `route.default_http_client` 所指的條目。如果不能直連該 URL，請用 `initial_path` 指定本機副本。`http_client` 指向未宣告的 tag 會使驗證失敗。
+
+```json
+{
+  "http_clients": [{ "tag": "via-proxy", "detour": "proxy" }],
+  "route": {
+    "rule_set": [
+      { "tag": "geosite-cn", "type": "remote", "format": "binary",
+        "url": "https://example.com/geosite-cn.srs", "http_client": "via-proxy" }
+    ]
   }
 }
 ```

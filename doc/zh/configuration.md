@@ -235,7 +235,7 @@ Selector 的 TCP 和 UDP 都跟随已选成员，不会因健康状态切到同�
 
 独立 listener 的每种写法都要求显式端口。只有裸 `IP:port` 走 UDP，此外还可以写 `udp://host:port`、`tcp://host:port` 或 `tcp+udp://host:port`；host 为空表示绑定通配地址。除非有主机防火墙保护 LAN 侧的暴露，否则只绑定 loopback。不写 `ipversion_prefer` 时策略是 `both`；设为 `4`/`6` 会同时决定 DNS 结果和 bootstrap 解析出的上游拨号顺序，首选地址族拨号失败时会回退到另一个地址族。
 
-`client_subnet` 默认关闭。要确定性的 ECS，就写固定 IPv4/CIDR；写 `auto` 则不用 DNS 或 HTTP，而是把公网路径上的第一个公网 hop 推断成 `/24`。自动推断会在 reload 和网络变化时刷新，有界探测失败时不生成 ECS。客户端自带的 ECS 始终优先。启用前先读参考文档里的隐私警告。
+`client_subnet` 默认关闭。要确定性的 ECS，就写固定的 IPv4 或 IPv6 地址或 CIDR；写 `auto` 则不用 DNS 或 HTTP，而是把公网路径上的第一个公网 hop 推断成 `/24`。自动推断会在 reload 和网络变化时刷新，有界探测失败时不生成 ECS。客户端自带的 ECS 始终优先。启用前先读参考文档里的隐私警告。
 
 详见 [DNS 参考](./reference/dns.md)。
 
