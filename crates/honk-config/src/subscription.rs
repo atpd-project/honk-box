@@ -2,6 +2,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::diagnostic::SourceRef;
+use crate::node::DialerOptions;
 use crate::types::SubscriptionType;
 
 /// A proxy subscription (e.g., subscription link).
@@ -36,6 +37,16 @@ pub struct Subscription {
     /// `direct` goes straight to the host, anything else names a group.
     #[serde(default)]
     pub download_detour: String,
+    /// sing-box's replacement for `download_detour`. Loading a configuration
+    /// moves a known client's `detour` there, so what is left names no client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_client: Option<HttpClientRef>,
+    /// Local copy that supplies the nodes until a stored or fetched body does.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub initial_path: String,
+    /// Dial options that replace those of every node of this subscription.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_dialer: Option<DialerOverride>,
     /// Last update time (runtime/persisted state, not a declarative config input).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_updated: Option<Timestamp>,
@@ -49,6 +60,89 @@ pub struct Subscription {
     /// parsed from one.
     #[serde(skip)]
     pub source: Option<DeclaringSource>,
+}
+
+const HTTP_CLIENT_REFERENCE: &str =
+    "http_client must be the tag of an http_clients entry or an object with only 'detour'";
+
+pub(crate) fn http_client_reason(reason: &str) -> Option<&'static str> {
+    (reason == HTTP_CLIENT_REFERENCE).then_some(HTTP_CLIENT_REFERENCE)
+}
+
+/// A download's `http_client`: an `http_clients[]` tag or an inline client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum HttpClientRef {
+    Tag(String),
+    Inline { detour: String },
+}
+
+impl<'de> Deserialize<'de> for HttpClientRef {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Inline {
+            #[serde(default)]
+            detour: String,
+        }
+        match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(tag) => Ok(Self::Tag(tag)),
+            value => serde_json::from_value::<Inline>(value)
+                .map(|Inline { detour }| Self::Inline { detour })
+                .map_err(|_| serde::de::Error::custom(HTTP_CLIENT_REFERENCE)),
+        }
+    }
+}
+
+/// `providers[].override_dialer`: an unset option keeps the node's own.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DialerOverride {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detour: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bind_interface: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inet4_bind_address: Option<std::net::Ipv4Addr>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inet6_bind_address: Option<std::net::Ipv6Addr>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routing_mark: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connect_timeout: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tcp_fast_open: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tcp_multi_path: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udp_fragment: Option<bool>,
+}
+
+impl DialerOverride {
+    /// Whether `node` can still be dialed with these options.
+    pub fn apply_to_node(&self, node: &mut crate::node::Node) -> bool {
+        self.apply(&mut node.dialer);
+        node.id = node.derive_id();
+        node.dialer.detour.is_none() || node.supports_tunneled_dial()
+    }
+
+    /// An empty string clears the node's own value.
+    pub fn apply(&self, dialer: &mut DialerOptions) {
+        fn text(own: &mut Option<String>, new: &Option<String>) {
+            if let Some(new) = new {
+                *own = Some(new.trim().to_owned()).filter(|value| !value.is_empty());
+            }
+        }
+        text(&mut dialer.detour, &self.detour);
+        text(&mut dialer.bind_interface, &self.bind_interface);
+        text(&mut dialer.connect_timeout, &self.connect_timeout);
+        dialer.inet4_bind_address = self.inet4_bind_address.or(dialer.inet4_bind_address);
+        dialer.inet6_bind_address = self.inet6_bind_address.or(dialer.inet6_bind_address);
+        dialer.routing_mark = self.routing_mark.or(dialer.routing_mark);
+        dialer.udp_fragment = self.udp_fragment.or(dialer.udp_fragment);
+        dialer.tcp_fast_open = self.tcp_fast_open.unwrap_or(dialer.tcp_fast_open);
+        dialer.tcp_multi_path = self.tcp_multi_path.unwrap_or(dialer.tcp_multi_path);
+    }
 }
 
 /// Reparsing an unchanged document yields a fresh source table, so equality
@@ -151,6 +245,9 @@ impl Default for Subscription {
             enabled: true,
             cache: true,
             download_detour: String::new(),
+            http_client: None,
+            initial_path: String::new(),
+            override_dialer: None,
             last_updated: None,
             node_count: 0,
             created_at: Timestamp::now(),

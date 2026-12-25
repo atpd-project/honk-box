@@ -1,6 +1,7 @@
 mod action_reasons;
 mod clash_display;
 mod hijack_dns;
+mod rule_set;
 mod sniff;
 
 pub(crate) use action_reasons::{
@@ -10,6 +11,8 @@ pub(crate) use action_reasons::{
 };
 pub use clash_display::ClashRuleDisplay;
 use clash_display::clash_api_rule_type;
+pub use rule_set::RuleSetConfig;
+pub(crate) use rule_set::rule_set_reason;
 pub use sniff::{SNIFFED_PROTOCOLS, SniffRule};
 
 use std::collections::BTreeMap;
@@ -1140,42 +1143,6 @@ impl RoutingOutbound {
     }
 }
 
-/// `sing-box`-compatible rule-set entry under `route.rule_set`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct RuleSetConfig {
-    pub tag: String,
-    #[serde(rename = "type", default = "default_rule_set_type")]
-    pub kind: String,
-    #[serde(default = "default_rule_set_format")]
-    pub format: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub path: String,
-    /// Optional local seed file used when `type == "remote"` and no cached copy exists yet.
-    /// Mutually exclusive with `path` (matches `sing-box` `RemoteRuleSet.InitialPath`).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub initial_path: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub url: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub download_detour: String,
-    /// Named `http_clients[].tag` used for remote rule-set fetches (`sing-box` `rule_set.http_client`).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub http_client: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub update_interval: String,
-    /// Inline headless rules when `type == "inline"`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rules: Vec<serde_json::Value>,
-}
-
-fn default_rule_set_type() -> String {
-    "local".to_string()
-}
-
-fn default_rule_set_format() -> String {
-    "binary".to_string()
-}
-
 /// `sing-box` `route.default_domain_resolver` value (either a DNS server tag
 /// string or an options object).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1277,7 +1244,10 @@ pub struct RoutingConfig {
 struct WireRouting {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     rules: Vec<WireRule>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "rule_set::deserialize"
+    )]
     rule_set: Vec<RuleSetConfig>,
     #[serde(rename = "final", default, skip_serializing_if = "Option::is_none")]
     final_outbound: Option<String>,

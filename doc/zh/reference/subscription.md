@@ -22,6 +22,9 @@
 | `update_interval` | `86400` | 设置定期刷新间隔；见 [`interval`](#interval)。 |
 | `cache` | `true` | 把该订阅的正文保存在订阅存储中；见 [`cache`](#cache)。 |
 | `download_detour` | `routing` | 选择拉取出口；见 [`route`](#route)。 |
+| `http_client` | 省略 | `download_detour` 的 sing-box 写法：`http_clients[]` 条目的 tag，或只含 `detour` 的对象。两者都设置时以 `download_detour` 为准。 |
+| `initial_path` | 省略 | 保存订阅正文的本地文件；见 [`initial_path`](#initial_path)。 |
+| `override_dialer` | 省略 | 该订阅所有节点的拨号选项；见 [`override_dialer`](#override_dialer)。 |
 
 ### `ua`
 
@@ -51,7 +54,19 @@
 | 组名 | 强制经过该组。 |
 | `direct` | 使用引导解析器和 bypass mark 直连主机，不经过路由。沿用原来的直连传输。 |
 
-`download_detour` 为空时，所有构建都跟随路由。honk 在校验时拒绝未知组。如果这条出口要在首次启动时就能用，见[首次启动时订阅 URL 被阻断](#首次启动时订阅-url-被阻断)。
+在 eBPF 网关上，`download_detour` 为空时跟随路由。在 Windows 和其他没有 eBPF 网关的环境中，空值和 `routing` 都直连，填写组名会使拉取失败。honk 在校验时拒绝未知组。如果这条出口要在首次启动时就能用，见[首次启动时订阅 URL 被阻断](#首次启动时订阅-url-被阻断)。
+
+### `initial_path`
+
+启动时如果没有已保存的正文，节点取自该文件。下载照常进行，完成后替换这些节点。没有 eBPF 网关时，首次下载失败才使用该文件。文件缺失或无效时给出警告。
+
+### `override_dialer`
+
+与 sing-box 相同，替换每个节点的拨号选项：`detour`、`bind_interface`、`inet4_bind_address`、`inet6_bind_address`、`routing_mark`、`connect_timeout`、`tcp_fast_open`、`tcp_multi_path` 和 `udp_fragment`。未设置的选项保留节点自己的值。其他 key 会使 `honk-box check` 失败。
+
+`detour` 必须是本配置中的代理出站，不能是组。不能使用 detour 的节点（例如 QUIC 协议）会被跳过并给出警告。
+
+在 eBPF 网关上，重载时改动 `override_dialer` 会丢弃该 provider 的节点并重新拉取，因此不会有节点继续用旧选项拨号。如果这次拉取要经过其中的节点，请重启 honk：启动时会使用保存的正文。
 
 ## 条目语法
 
@@ -114,7 +129,7 @@
 
 订阅正文及其产生的节点都属于运行时状态，不会写回 JSON 配置。
 
-除非条目的 [`download_detour`](#route) 或 `assets.route` 另有指定，订阅拉取默认走路由，和 honk 发起的其他下载一样。
+除非条目的 [`download_detour`](#route) 或 `assets.route` 另有指定，订阅拉取默认走路由，和 honk 发起的其他下载一样。没有 eBPF 网关时直接连接，见 [`download_detour`](#route)。
 
 经路由的请求与 Geo 数据、外部 UI 下载共用路由决策和隧道，并保留同样的 `User-Agent`、header 和下载限制：
 
@@ -148,7 +163,7 @@ SIGHUP 时，拉取身份相同的订阅保留运行时 ID；拉取身份由 URL
 拉取失败时，honk 会保留可用的运行时状态：
 
 - HTTP 错误、UTF-8 编码错误、解析错误，或者没有可用节点，都不会发布替换节点，也不会写入存储，所以活动节点和上一次有效正文都还在。通过校验的正文按原始字节保存，不修复编码。
-- 拉取失败后，honk 先等待 30 秒和 `interval` 中较小的那个，之后每次翻倍，上限是 10 分钟和 `interval` 中较小的那个；`interval: 0` 关闭自动重试。发布成功或被拒绝都会结束已有的退避，恢复正常刷新间隔。
+- 拉取失败后，honk 先等待 30 秒和 `interval` 中较小的那个，之后每次翻倍，上限是 10 分钟和 `interval` 中较小的那个；`interval: 0` 关闭自动重试。发布成功或被拒绝都会结束已有的退避，恢复正常刷新间隔。没有 eBPF 网关时，honk 改为每分钟重试一次。
 - 解析成功后，持久化写入失败算非致命错误。新解析出的节点仍会返回，供发布使用；原子写入不会留下不完整的正文。下次启动时，可以从磁盘恢复任何一份完整有效的正文。
 - 不支持或格式错误的节点逐个跳过。共用节点构建器给出的 warning 带从 1 开始的条目索引和固定的拒绝原因。流传输规范化错误还会带上规范字段，例如 `proxies[1].xhttp` 或 `outbounds[1].ws_headers`，不暴露提交的 header 名称、值或凭据。只有剩余可用节点为零时，整个正文才算失败；空结果绝不会清空上一 generation 的节点。
 

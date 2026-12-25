@@ -68,6 +68,35 @@ fn rebase_matches_subscription_identity_beyond_url() {
 }
 
 #[test]
+fn rebase_drops_nodes_built_with_another_dialer_override() {
+    let mut old = subscription(1, "a", None);
+    old.override_dialer = Some(honk_config::subscription::DialerOverride {
+        detour: Some("front".into()),
+        ..Default::default()
+    });
+    let mut current = Config {
+        subscriptions: vec![old],
+        ..Default::default()
+    };
+    current.push_node(subscription_node("active", 1));
+    let mut candidate = Config {
+        subscriptions: vec![subscription(2, "a", None)],
+        ..Default::default()
+    };
+    candidate.push_node(subscription_node("cached", 2));
+
+    let retained = rebase_subscription_nodes(&current, &mut candidate);
+
+    assert!(retained.is_empty());
+    let id = uuid::Uuid::from_u128(1);
+    assert_eq!(candidate.subscriptions[0].id, id);
+    let nodes: Vec<_> = candidate.nodes().collect();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].name, "cached");
+    assert_eq!(nodes[0].subscription_id, Some(id));
+}
+
+#[test]
 fn rebase_treats_changed_headers_as_a_new_subscription() {
     let mut current = Config {
         subscriptions: vec![with_header(subscription(1, "a", None), "old")],

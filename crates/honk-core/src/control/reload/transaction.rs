@@ -48,9 +48,12 @@ pub fn rebase_subscription_nodes(
         }) {
             matched_previous.insert(previous.id);
             subscription.id = previous.id;
+            // Admission already wrote the previous override into the nodes, so
+            // a changed one needs the body again.
+            let same_dialer = previous.override_dialer == subscription.override_dialer;
             let current_nodes: Vec<Node> = current
                 .nodes()
-                .filter(|node| node.subscription_id == Some(previous.id))
+                .filter(|node| same_dialer && node.subscription_id == Some(previous.id))
                 .cloned()
                 .collect();
             if !current_nodes.is_empty() {

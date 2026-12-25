@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 use super::validation::ValidationFailure;
 use super::{VlessConfig, identity_field};
+use crate::diagnostic::{SettingPath, SourceRef};
+use crate::error::DetailedConfigError;
 use crate::types::NodeProtocol;
 
 /// Unified dialer options modeled after sing-box `DialerOptions`.
@@ -157,6 +159,15 @@ impl DialerOptions {
         } else {
             None
         }
+    }
+
+    pub(crate) fn validate_detailed_at(
+        &self,
+        source: &SourceRef,
+        setting: SettingPath,
+    ) -> Result<(), DetailedConfigError> {
+        self.validate()
+            .map_err(|failure| failure.into_detailed(source.clone(), setting))
     }
 
     pub(super) fn validate(&self) -> Result<(), ValidationFailure> {

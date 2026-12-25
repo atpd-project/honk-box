@@ -102,6 +102,8 @@ pub fn same_subscription_source_spec(left: &Subscription, right: &Subscription) 
         && left.enabled == right.enabled
         && left.cache == right.cache
         && left.download_detour == right.download_detour
+        && left.initial_path == right.initial_path
+        && left.override_dialer == right.override_dialer
 }
 
 pub fn same_subscription_worker_set(left: &[Subscription], right: &[Subscription]) -> bool {

@@ -823,3 +823,40 @@ async fn c19_invalid_http_encoding_preserves_saved_body() {
     let error = error.downcast_ref::<DetailedConfigError>().unwrap();
     assert_eq!(error.diagnostic.as_ref(), &diagnostics[0]);
 }
+
+#[tokio::test]
+async fn initial_path_supplies_nodes_and_override_dialer_applies_to_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("nodes.txt");
+    std::fs::write(
+        &path,
+        "socks5://127.0.0.1:1080#one\nhysteria2://secret@192.0.2.3:443?sni=a.example#quic\n",
+    )
+    .unwrap();
+    let mut sub = Subscription {
+        name: "provider".into(),
+        url: "https://example.test/subscription".into(),
+        initial_path: path.display().to_string(),
+        ..Subscription::default()
+    };
+    let plain = load_initial_nodes(&sub, &mut Vec::new()).await.unwrap();
+    assert_eq!(plain.len(), 2);
+
+    sub.override_dialer = Some(DialerOverride {
+        detour: Some("front".into()),
+        tcp_fast_open: Some(true),
+        ..DialerOverride::default()
+    });
+    let mut diagnostics = Vec::new();
+    let nodes = load_initial_nodes(&sub, &mut diagnostics).await.unwrap();
+    // A QUIC node cannot cross a detour; keeping it would reject the provider.
+    assert_eq!(nodes.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].code, "unsupported-subscription-entry");
+    assert_eq!(nodes[0].dialer.detour.as_deref(), Some("front"));
+    assert!(nodes[0].dialer.tcp_fast_open);
+    assert_ne!(nodes[0].id, plain[0].id);
+    assert_eq!(nodes[0].id, nodes[0].derive_id());
+
+    sub.initial_path = directory.path().join("absent").display().to_string();
+    assert!(load_initial_nodes(&sub, &mut Vec::new()).await.is_none());
+}

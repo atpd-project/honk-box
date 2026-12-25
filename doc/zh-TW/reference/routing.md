@@ -317,7 +317,18 @@ ip -6 rule add pref 10001 fwmark 0x300/0x3fffffff lookup 200
 }
 ```
 
-`"type": "remote"` 的規則集從 `url` 下載。沒有快取檔案時的首次下載和手動重新整理一律直連。定期更新時，`download_detour` 指定承載請求的節點或群組。沒有設定時，honk 使用規則集 `http_client` 所指 `http_clients[]` 條目的 `detour`；`http_client` 為空時，使用 `route.default_http_client` 所指的條目。如果不能直連該 URL，請用 `initial_path` 指定本機副本。`http_client` 指向未宣告的 tag 會使驗證失敗。
+`"type": "remote"` 的規則集從 `url` 下載。沒有快取檔案時的首次下載和手動重新整理一律直連。定期更新時，`download_detour` 指定承載請求的節點或群組。沒有設定時，honk 使用規則集 `http_client` 所指 `http_clients[]` 條目的 `detour`；`http_client` 為空時，使用 `route.default_http_client` 所指的條目。如果不能直連該 URL，請用 `initial_path` 指定本機副本。`http_client` 指向未宣告的 tag 會使驗證失敗。`http_client` 也可以是只含 `detour` 的物件。
+
+`tag` 可以是清單。honk 會為每個 tag 宣告一個規則集，並替換 `url`、`path` 和 `initial_path` 中的 `{tag}`。有多個 tag 時，`url`（本機規則集則為 `path`）和每個已設定的路徑都必須含有 `{tag}`。省略 `format` 時，以 `.json` 結尾的名稱按 `source` 處理，其他按 `binary` 處理。
+
+```json
+{
+  "tag": ["geosite-cn", "geosite-google"],
+  "type": "remote",
+  "url": "https://example.com/{tag}.srs",
+  "http_client": { "detour": "proxy" }
+}
+```
 
 ```json
 {

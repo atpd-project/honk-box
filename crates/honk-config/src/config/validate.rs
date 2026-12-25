@@ -571,6 +571,31 @@ impl Config {
                     "subscription download detour must be direct, routing or a group",
                 ));
             }
+            let provider = |field| SettingPath::new("providers").index(index + 1).field(field);
+            if subscription.http_client.is_some() {
+                return Err(config_validation_error(
+                    source,
+                    provider("http_client"),
+                    "unknown-provider-http-client",
+                    "providers.http_client references an undeclared http_clients tag",
+                ));
+            }
+            if let Some(dialer) = &subscription.override_dialer {
+                let mut options = crate::node::DialerOptions::default();
+                dialer.apply(&mut options);
+                options.validate_detailed_at(source, provider("override_dialer"))?;
+                if options
+                    .detour
+                    .is_some_and(|detour| !self.nodes().any(|node| node.name == detour))
+                {
+                    return Err(config_validation_error(
+                        source,
+                        provider("override_dialer").field("detour"),
+                        "invalid-detour-reference",
+                        "override_dialer.detour must name a proxy outbound of this configuration",
+                    ));
+                }
+            }
         }
         let mut seen_tailscales = std::collections::HashSet::new();
         for (index, ts) in self.tailscales().enumerate() {

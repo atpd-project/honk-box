@@ -345,6 +345,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 ));
             }
         }
+        resolve_provider_http_clients(&mut config);
         resolve_builtin_tags(&mut config, builtin_tags);
         declare_named_clash_modes(&mut config, self.diagnostics, &self.source);
         apply_hijack_dns_rules(&mut config, self.diagnostics, &self.source);
@@ -781,6 +782,29 @@ fn apply_log_and_route_hints(
     Ok(())
 }
 
+/// An undeclared tag stays in place for validation to refuse.
+fn resolve_provider_http_clients(config: &mut Config) {
+    use crate::subscription::HttpClientRef;
+    for provider in &mut config.subscriptions {
+        let detour = match &provider.http_client {
+            None => continue,
+            Some(HttpClientRef::Inline { detour }) => detour.clone(),
+            Some(HttpClientRef::Tag(tag)) => {
+                let tag = tag.trim();
+                match config.http_clients.iter().find(|client| client.tag == tag) {
+                    Some(client) => client.detour.clone().unwrap_or_default(),
+                    None if tag.is_empty() => String::new(),
+                    None => continue,
+                }
+            }
+        };
+        provider.http_client = None;
+        if provider.download_detour.is_empty() {
+            provider.download_detour = detour;
+        }
+    }
+}
+
 /// The loader keeps no entry for a `direct` or `block` outbound, so a reference
 /// to one by its own tag is rewritten to the built-in name.
 fn resolve_builtin_tags(config: &mut Config, mut tags: HashMap<String, &'static str>) {
@@ -812,6 +836,15 @@ fn resolve_builtin_tags(config: &mut Config, mut tags: HashMap<String, &'static 
         if let Some(detour) = server.detour_mut() {
             resolve(detour);
         }
+    }
+    for client in &mut config.http_clients {
+        client.detour.iter_mut().for_each(resolve);
+    }
+    for rule_set in &mut config.routing.rule_set {
+        resolve(&mut rule_set.download_detour);
+    }
+    for provider in &mut config.subscriptions {
+        resolve(&mut provider.download_detour);
     }
     for group in config.groups_mut() {
         group

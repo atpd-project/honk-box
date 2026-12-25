@@ -112,7 +112,10 @@ pub(super) fn safe_json_reason(error: &serde_json::Error) -> &'static str {
         .find(|known| **known == reason)
     {
         known
-    } else if let Some(reason) = crate::routing::action_rule_reason(reason) {
+    } else if let Some(reason) = crate::routing::action_rule_reason(reason)
+        .or_else(|| crate::routing::rule_set_reason(reason))
+        .or_else(|| crate::subscription::http_client_reason(reason))
+    {
         reason
     } else if reason == "expected value" {
         "expected a JSON value"
@@ -200,6 +203,9 @@ pub(super) fn setting_from_decode_path(
                         "enabled",
                         "cache",
                         "download_detour",
+                        "http_client",
+                        "initial_path",
+                        "override_dialer",
                         "last_updated",
                         "node_count",
                         "created_at",
