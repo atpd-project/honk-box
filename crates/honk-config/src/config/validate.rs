@@ -813,6 +813,21 @@ impl Config {
                 ));
             }
         }
+        for (number, rule) in self.routing.numbered_sniff_rules() {
+            if let Some(server) = rule.resolve.as_ref().and_then(|r| r.server.as_deref())
+                && !self.dns.upstreams().iter().any(|u| u.name == server)
+            {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("route")
+                        .field("rules")
+                        .index(number)
+                        .field("server"),
+                    "unknown-resolve-server",
+                    "a route rule with action 'resolve' references an undeclared dns server tag",
+                ));
+            }
+        }
         if let Some(strategy) = self.routing.default_domain_match_strategy.as_deref()
             && !strategy.is_empty()
             && !matches!(strategy, "as_is" | "prefer_fqdn" | "prefer_sniffhost")

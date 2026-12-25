@@ -627,7 +627,7 @@ mod tests {
             },
             "route": {
                 "rules": [
-                    {"port": 53, "action": "hijack-dns", "future_option": true},
+                    {"_note": 1, "port": 53, "action": "hijack-dns"},
                     {
                         "_note": 1, "name": "r", "ip_is_private": true, "port_range": "1:2",
                         "not": {"_note": 1, "network": "udp"}, "action": "reject"

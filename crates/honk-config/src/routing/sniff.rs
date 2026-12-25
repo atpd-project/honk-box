@@ -1,10 +1,11 @@
 use super::{
-    RoutingCondition, SNIFF_MUST_OR_MARK, SNIFF_OVERRIDE_DESTINATION, SNIFF_TIMEOUT,
-    SNIFF_UNKNOWN_SNIFFER, WireLogicalSubRule, WireRule,
+    ResolveOptions, RoutingCondition, SNIFF_MUST_OR_MARK, SNIFF_OVERRIDE_DESTINATION,
+    SNIFF_TIMEOUT, SNIFF_UNKNOWN_SNIFFER, WireLogicalSubRule, WireRule,
 };
 
-/// A sing-box `"action": "sniff"` rule. It selects no outbound: a flow that
-/// reaches it is sniffed, and only later rules see the result.
+/// A sing-box `"action": "sniff"` or `"action": "resolve"` rule. It selects no
+/// outbound: a flow that reaches it is sniffed, or its destination name looked
+/// up, and only later rules see the result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SniffRule {
     pub name: String,
@@ -15,6 +16,8 @@ pub struct SniffRule {
     /// Protocols to look for; empty means every supported one.
     pub sniffer: Vec<String>,
     pub timeout_ms: Option<u64>,
+    /// `Some` for a `resolve` rule, which sniffs nothing.
+    pub resolve: Option<ResolveOptions>,
 }
 
 /// The first payload is held back while honk sniffs, so the wait stays bounded.
@@ -38,6 +41,16 @@ pub const SNIFFED_PROTOCOLS: &[&str] = &[
     "rdp",
 ];
 
+impl super::RoutingConfig {
+    /// Every sniff and resolve rule, numbered like [`Self::numbered_rules`].
+    pub(crate) fn numbered_sniff_rules(&self) -> impl Iterator<Item = (usize, &SniffRule)> {
+        self.sniff_rules.iter().enumerate().map(|(nth, rule)| {
+            let before = rule.position.min(self.rules.len());
+            (before + nth + 1, rule)
+        })
+    }
+}
+
 impl WireRule {
     pub(super) fn from_sniff_rule(rule: &SniffRule) -> Self {
         let WireLogicalSubRule {
@@ -57,9 +70,19 @@ impl WireRule {
             not,
             invert,
             outbound: None,
-            action: Some("sniff".to_owned()),
+            action: Some(
+                if rule.resolve.is_some() {
+                    "resolve"
+                } else {
+                    "sniff"
+                }
+                .to_owned(),
+            ),
             sniffer: rule.sniffer.clone(),
             timeout: rule.timeout_ms.map(|ms| format!("{ms}ms")),
+            server: rule.resolve.as_ref().and_then(|r| r.server.clone()),
+            route_only: rule.resolve.as_ref().map(|resolve| resolve.route_only),
+            match_only: None,
             priority: rule.priority,
             must: false,
             mark: 0,
@@ -96,6 +119,14 @@ impl WireRule {
                     .ok_or_else(|| SNIFF_TIMEOUT.to_owned())
             })
             .transpose()?;
+        Ok(SniffRule {
+            timeout_ms,
+            ..self.into_flow_rule()?
+        })
+    }
+
+    /// The parts that `sniff` and `resolve` rules share.
+    pub(super) fn into_flow_rule(self) -> Result<SniffRule, String> {
         let condition = WireLogicalSubRule {
             rule_type: self.rule_type,
             mode: self.mode,
@@ -112,7 +143,8 @@ impl WireRule {
             priority: self.priority,
             position: 0,
             sniffer: self.sniffer,
-            timeout_ms,
+            timeout_ms: None,
+            resolve: None,
         })
     }
 }

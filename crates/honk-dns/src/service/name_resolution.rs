@@ -317,6 +317,39 @@ impl DnsService {
         Ok(resolved)
     }
 
+    /// Look `domain` up through the DNS server tagged `server` only. The DNS
+    /// rules do not apply and the answer is not cached.
+    pub async fn resolve_name_through(
+        &self,
+        domain: &str,
+        server: &str,
+    ) -> anyhow::Result<Vec<IpAddr>> {
+        let domain = normalize_domain(domain)?;
+        if let Ok(ip) = domain.parse::<IpAddr>() {
+            return Ok(vec![ip]);
+        }
+        let lease = self
+            .provider()
+            .map(|provider| provider.try_acquire())
+            .transpose()?;
+        let forwarder = lease.as_ref().map_or_else(
+            || self.forwarder(),
+            |lease| Arc::clone(lease.runtime().forwarder()),
+        );
+        let mut operation = self.operation();
+        let resolve = async {
+            operation
+                .run(std::pin::pin!(resolve_claimed(
+                    self, &forwarder, &domain, server
+                )))
+                .await?
+        };
+        match lease {
+            Some(lease) => lease.run(std::pin::pin!(resolve)).await?,
+            None => resolve.await,
+        }
+    }
+
     pub async fn resolve_name_with_fallback<F, Fut>(
         &self,
         domain: &str,
@@ -537,8 +570,7 @@ async fn resolve_bootstrap(
         })
 }
 
-/// Query only `upstream` for a node server host: uncached like the bootstrap
-/// resolver it replaces, since a shared entry would mix answers that skipped
+/// Query only `upstream`, for a node server host or a `resolve` rule: uncached, since a shared entry would mix answers that skipped
 /// response rules with ones that ran them.
 async fn resolve_claimed(
     service: &DnsService,

@@ -29,7 +29,10 @@ use honk_outbound::proxy::{
     UdpSocketTransport, dial_failure_scope,
 };
 use honk_outbound::runtime::OutboundRuntimeRegistry;
-use honk_router::{CompiledPredicate, ConnectionInfo, Router, SharedMatchers, SniffPlan, Sniffed};
+use honk_router::{
+    CompiledPredicate, ConnectionInfo, ResolvedName, Router, SharedMatchers, SniffPlan, Sniffed,
+    dial_addrs,
+};
 #[cfg(not(target_os = "windows"))]
 use tokio::net::TcpStream;
 use tokio::net::UdpSocket;
@@ -39,10 +42,12 @@ use crate::flow_sniff::FlowSniffer;
 use crate::mode::{ModeState, SharedModeState};
 use crate::stats::StatsManager;
 use honk_dns::DnsResolver;
-use honk_dns::planner::PlanError;
 use honk_dns::routing::DnsRouter;
 use honk_dns::upstream_pool::UpstreamPool;
 use honk_provider::state::StateDb;
+
+mod resolve;
+use resolve::dial_target;
 
 /// Update the global WAN egress interface used by bypass-marked outbound sockets.
 pub use honk_transport::util::set_wan_device;
@@ -688,32 +693,6 @@ impl UserspaceRouter {
             .map_err(io::Error::other)
     }
 
-    async fn resolve_domain_addrs(
-        state: &UserspaceState,
-        host: &str,
-        port: u16,
-        src_addr: SocketAddr,
-    ) -> io::Result<Vec<SocketAddr>> {
-        match state.dns_resolver.resolve_for_source(host, src_addr).await {
-            Ok(resolved) => Ok(resolved
-                .into_addrs()
-                .into_iter()
-                .map(|ip| SocketAddr::new(ip, port))
-                .collect()),
-            // `as_is` asks for the client's own resolver, here the OS one.
-            Err(err)
-                if state.os_dns_fallback
-                    || matches!(
-                        err.downcast_ref(),
-                        Some(PlanError::MissingOriginalDestination)
-                    ) =>
-            {
-                Ok(tokio::net::lookup_host((host, port)).await?.collect())
-            }
-            Err(err) => Err(io::Error::other(format!("configured DNS failed: {err:#}"))),
-        }
-    }
-
     pub fn decide(
         &self,
         domain: Option<&str>,
@@ -724,6 +703,7 @@ impl UserspaceRouter {
         process_name: Option<&str>,
     ) -> RouteDecision {
         self.decide_with_meta(
+            &self.state(),
             domain,
             dst_ip,
             dst_port,
@@ -732,6 +712,7 @@ impl UserspaceRouter {
             process_name,
             None,
             &Sniffed::default(),
+            &[],
         )
         .0
     }
@@ -778,6 +759,7 @@ impl UserspaceRouter {
     #[allow(clippy::too_many_arguments)]
     fn decide_with_meta(
         &self,
+        state: &UserspaceState,
         domain: Option<&str>,
         dst_ip: Option<IpAddr>,
         dst_port: u16,
@@ -786,9 +768,10 @@ impl UserspaceRouter {
         process_name: Option<&str>,
         meta: Option<&InboundMeta>,
         sniff: &Sniffed,
+        resolved: &[ResolvedName],
     ) -> (RouteDecision, String, Vec<String>) {
         let mode_snapshot = self.mode.read().clone();
-        let info = Self::build_conn_info(
+        let mut info = Self::build_conn_info(
             domain,
             dst_ip,
             dst_port,
@@ -799,7 +782,12 @@ impl UserspaceRouter {
             mode_snapshot.mode_id,
             sniff,
         );
-        let state = self.state();
+        info.resolved = resolved.to_vec();
+        if !resolved.is_empty() {
+            // Rules above the `resolve` rule must not see an address.
+            info.dst_ip = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+        }
+        let dst_ip = dst_ip.or_else(|| dial_addrs(resolved)?.first().copied());
         let (action, matched) = state.router.route_action(&info);
         let rule_desc = matched
             .as_ref()
@@ -831,7 +819,7 @@ impl UserspaceRouter {
             _ => IpVersion::V4,
         };
         let (decision, groups) =
-            self.resolve_outbound_name(&state, &target, (dst_ip, dst_port), probe_domain, ipver);
+            self.resolve_outbound_name(state, &target, (dst_ip, dst_port), probe_domain, ipver);
         (decision, rule_desc, groups)
     }
 
@@ -1035,7 +1023,12 @@ impl UserspaceRouter {
             TargetAddr::Domain(d, _) => (Some(d.as_str()), None),
             TargetAddr::Ip(sock) => (None, Some(sock.ip())),
         };
+        let resolved = self
+            .run_resolve_rules(&state, meta, target, "tcp", pname.as_deref())
+            .await?;
+        let dial_target = dial_target(target, &resolved);
         let (decision, rule_desc, groups) = self.decide_with_meta(
+            &state,
             domain,
             dst_ip,
             effective_target.port(),
@@ -1044,17 +1037,14 @@ impl UserspaceRouter {
             pname.as_deref(),
             Some(meta),
             sniff,
+            &resolved,
         );
         let target = match decision {
             RouteDecision::Direct => {
                 #[cfg(not(target_os = "windows"))]
                 let stream = {
-                    let addrs = match effective_target {
-                        TargetAddr::Ip(addr) => vec![*addr],
-                        TargetAddr::Domain(host, port) => {
-                            Self::resolve_domain_addrs(&state, host, *port, meta.src_addr).await?
-                        }
-                    };
+                    let addrs =
+                        Self::target_addrs(&state, target, &resolved, meta.src_addr).await?;
                     let stream = connect_direct_any(&addrs, state.connect_timeout).await?;
                     let _ = stream.set_nodelay(true);
                     stream
@@ -1069,9 +1059,9 @@ impl UserspaceRouter {
                         )
                         .await?
                     }
-                    TargetAddr::Domain(host, port) => {
+                    TargetAddr::Domain(..) => {
                         let addrs =
-                            Self::resolve_domain_addrs(&state, host, *port, meta.src_addr).await?;
+                            Self::target_addrs(&state, target, &resolved, meta.src_addr).await?;
                         honk_transport::util::connect_marked_resolved(
                             &addrs,
                             None,
@@ -1097,16 +1087,8 @@ impl UserspaceRouter {
                 ));
             }
             RouteDecision::Endpoint(ep) => {
-                let target_addr = match effective_target {
-                    TargetAddr::Ip(addr) => *addr,
-                    TargetAddr::Domain(host, port) => {
-                        let addrs =
-                            Self::resolve_domain_addrs(&state, host, *port, meta.src_addr).await?;
-                        addrs.first().copied().ok_or_else(|| {
-                            io::Error::new(io::ErrorKind::AddrNotAvailable, "DNS lookup empty")
-                        })?
-                    }
-                };
+                let target_addr =
+                    Self::first_target_addr(&state, target, &resolved, meta.src_addr).await?;
                 let ps = ep
                     .dial_tcp(target_addr, state.connect_timeout)
                     .await
@@ -1123,13 +1105,13 @@ impl UserspaceRouter {
             }
             RouteDecision::Node(n) => *n,
         };
-        let family = match dst_ip {
-            Some(IpAddr::V6(_)) => IpVersion::V6,
+        let family = match &dial_target {
+            TargetAddr::Ip(addr) if addr.is_ipv6() => IpVersion::V6,
             _ => IpVersion::V4,
         };
         let first = target.key();
         let mut result = self
-            .dial_node(&state, &target, effective_target, meta.src_addr, family)
+            .dial_node(&state, &target, &dial_target, meta.src_addr, family)
             .await;
         let (mut target, mut groups) = (target, groups);
         if let Err(error) = &result
@@ -1158,7 +1140,7 @@ impl UserspaceRouter {
                 .collect();
             for (other, path) in others {
                 result = self
-                    .dial_node(&state, &other, effective_target, meta.src_addr, family)
+                    .dial_node(&state, &other, &dial_target, meta.src_addr, family)
                     .await;
                 (target, groups) = (other, path);
                 if result.is_ok() {
@@ -1219,17 +1201,10 @@ impl UserspaceRouter {
         held: &mut Vec<Vec<u8>>,
         more: Option<&mut tokio::sync::mpsc::Receiver<Vec<u8>>>,
     ) -> io::Result<Arc<dyn PacketTransport>> {
-        let state = self.state();
         let effective_target = target;
-        let (resolved, domain_opt) = match effective_target {
-            TargetAddr::Ip(addr) => (*addr, None),
-            TargetAddr::Domain(host, port) => {
-                let addrs = Self::resolve_domain_addrs(&state, host, *port, meta.src_addr).await?;
-                let addr = addrs.first().copied().ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::AddrNotAvailable, "DNS lookup empty")
-                })?;
-                (addr, Some(host.as_str()))
-            }
+        let domain = match target {
+            TargetAddr::Ip(_) => None,
+            TargetAddr::Domain(host, _) => Some(host.as_str()),
         };
         let pname = self.process_name(meta.src_addr, true).await?;
         let sniff = match target {
@@ -1241,10 +1216,22 @@ impl UserspaceRouter {
             }
             TargetAddr::Domain(..) => Sniffed::default(),
         };
-        // A reload may have finished during the awaits above.
         let state = self.state();
+        let found = self
+            .run_resolve_rules(&state, meta, target, "udp", pname.as_deref())
+            .await?;
+        let resolved = Self::first_target_addr(&state, target, &found, meta.src_addr).await?;
+        // A reload may have finished during the awaits above, but what was found
+        // belongs to the rules of `state`.
+        let state = if found.is_empty() {
+            self.state()
+        } else {
+            state
+        };
+        let domain_opt = domain.filter(|_| dial_addrs(&found).is_none());
         let (decision, rule, groups) = self.decide_with_meta(
-            domain_opt,
+            &state,
+            domain,
             Some(resolved.ip()),
             resolved.port(),
             meta.src_addr,
@@ -1252,6 +1239,7 @@ impl UserspaceRouter {
             pname.as_deref(),
             Some(meta),
             &sniff,
+            &found,
         );
         let target = match decision {
             RouteDecision::Direct => {

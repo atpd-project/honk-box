@@ -267,6 +267,38 @@ admission 与策略规模限制见 [LAN 单源新流预算](../design/datapath.m
 - 嗅探规则作用于 `ebpf`、`tun`、`tproxy` 和 `redirect` 入站的流量。在 Linux 上，配置中没有这些入站时，honk 会给出 warning。
 - honk 没有实现 sing-box 的逐规则目标覆盖。嗅探规则带 `override_destination` 或 `sniff_override_destination` 时加载失败，请使用 `dial_mode`。
 
+## 解析规则
+
+带 `"action": "resolve"` 的规则不选择出站。目标为域名的连接到达这条规则时，honk 解析该域名，后面的规则按解析到的地址匹配。
+
+```json
+{
+  "route": {
+    "rules": [
+      { "domain_suffix": ["example.com"], "outbound": "proxy" },
+      { "action": "resolve", "server": "local", "route_only": true },
+      { "ip_cidr": ["10.0.0.0/8"], "outbound": "direct" }
+    ],
+    "final": "proxy"
+  }
+}
+```
+
+上例中，`example.com` 以外的域名由 DNS 服务器 `local` 解析。若有地址属于 `10.0.0.0/8`，连接走直连；否则代理收到的是域名，而不是地址。
+
+| 字段 | 含义 |
+| --- | --- |
+| 匹配字段 | 与其他规则相同。不写表示所有连接。 |
+| `server` | 用于解析的 DNS 服务器 tag，此时跳过 DNS 规则和 DNS 缓存。不写则按 DNS 规则解析。 |
+| `route_only` | `true` 表示地址只用于选择规则，默认 `false`。`match_only` 是它的旧名称。 |
+
+- 没有 `route_only` 时，出站连接解析到的地址，而不是域名。代理收到第一个地址，因此无法自行解析该域名。
+- 任意一个解析到的地址符合时，IP 条件（`ip_cidr`、`ip_is_private`、`ip_version` 和规则集）即匹配。
+- 连接经过多条解析规则时，后面的规则看到最近一次的结果。honk 连接的是最近一条不带 `route_only` 的规则的结果。
+- 解析失败时，连接终止。
+- 目标为 IP 地址时，该规则不起作用，与 sing-box 相同。`ebpf`、`tun`、`tproxy` 和 `redirect` 入站的全部流量都属于这种情况，即使 honk 嗅探到了名称。它作用于客户端会发送域名的入站，例如 `mixed`、`socks`、`http` 和各种代理服务端。
+- `strategy`、`disable_cache`、`rewrite_ttl`、`client_subnet` 等其他选项会使加载失败。地址族由 [`dns.strategy`](./dns.md#strategy) 决定。
+
 ## 策略路由 mark
 
 `direct` 规则可带策略路由 mark（内部模型字段 `mark`；其确切 JSON 拼写尚未核实，本文写作 `"mark": 512`，即 `0x200` 的十进制形式）。范围为 `0..=0x3fffffff`；`0xc0000000` 位属于数据路径，不供用户策略使用。超范围或格式错误的 mark 拒绝配置；与全局 mark 设置不同，格式错误的直连 mark 不会静默变为零。mark 只支持 `direct`，不支持代理目标和组目标。

@@ -470,7 +470,13 @@ fn record_inactive_sniff_rules(
                 InboundType::Tun | InboundType::TProxy | InboundType::Redirect
             )
         });
-    let message = if config.routing.sniff_rules.is_empty() || sniffs_in_userspace {
+    let message = if !config
+        .routing
+        .sniff_rules
+        .iter()
+        .any(|rule| rule.resolve.is_none())
+        || sniffs_in_userspace
+    {
         return;
     } else if !config.has_ebpf_inbound() {
         "route rule action 'sniff' has no effect here: honk-box sniffs only traffic of an \
@@ -495,24 +501,14 @@ fn record_dropped_action_only_rules(
     diagnostics: &mut Vec<DetailedDiagnostic>,
     source: &SourceRef,
 ) {
-    for (index, action) in &routing.dropped_action_only_rules {
-        let message = match *action {
-            "resolve" => {
-                "route rule action 'resolve' is ignored: honk-box does not resolve the \
-                 destination domain before later rules, so IP rules after it match the \
-                 original destination address only"
-            }
-            _ => {
-                "route rule action 'route-options' is ignored: honk-box has no per-rule \
-                 route options, and option fields on the rule are rejected at load"
-            }
-        };
+    for index in &routing.dropped_action_only_rules {
         diagnostics.push(DetailedDiagnostic::warning(
             "ignored-action-only-rule",
             source.clone(),
             SettingPath::new("route").field("rules").index(*index),
             crate::diagnostic::SafeValue::Redacted,
-            message,
+            "route rule action 'route-options' is ignored: honk-box has no per-rule \
+             route options, and option fields on the rule are rejected at load",
         ));
     }
 }

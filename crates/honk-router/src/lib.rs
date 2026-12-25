@@ -6,6 +6,7 @@ pub use honk_ebpf_common::DomainRouting;
 use honk_ebpf_common::ROUTING_FACT_CAPACITY;
 use std::{net::IpAddr, sync::Arc};
 
+mod connection;
 mod domain;
 mod fingerprint;
 mod ir;
@@ -15,15 +16,19 @@ mod lpm;
 
 #[cfg(feature = "native_api")]
 pub mod native;
+mod resolve;
 pub mod rule_set_handle;
 mod sniff;
 pub mod srs;
 pub mod srs_mmap;
+pub use connection::{ConnectionInfo, PredicateInput};
 pub use domain::{CompactDomainSet, CompiledRegexSet};
 use domain::{DomainMatcher, DomainRegistry};
 pub use ir::SharedMatchers;
 pub use ir::{CompiledCondition, CompiledLogicalChild, CompiledPredicate, IpMatcher, PortRange};
 pub use lpm::BinaryLpmTrie;
+use resolve::CompiledResolve;
+pub use resolve::{ResolvedName, dial_addrs};
 pub use rule_set_handle::{RuleSetFormat, RuleSetHandle, RuleSetKind, RuleSetUpdateCallback};
 use sniff::{CompiledSniff, protocol_masks, sniffed_protocol_bit};
 pub use sniff::{SniffPlan, Sniffed, sniffed_protocol_l4};
@@ -109,92 +114,6 @@ fn bounded_any<const BOUNDED: bool, T>(
         .any(&mut matches)
 }
 
-#[derive(Debug, Clone)]
-pub struct ConnectionInfo {
-    pub domain: Option<String>,
-    pub dst_ip: IpAddr,
-    pub dst_port: u16,
-    pub src_ip: IpAddr,
-    pub src_port: u16,
-    pub protocol: &'static str,
-    pub sniffed_protocol: Option<&'static str>,
-    /// The sniffed facts (domain, protocol, ECH, client) came from a `sniff`
-    /// rule: rules above it are evaluated without them.
-    pub sniffed_by_rule: bool,
-    pub process_name: Option<String>,
-    pub mac: Option<String>,
-    pub dscp: Option<u8>,
-    /// Active Clash mode id, read once per flow from `ModeState`.
-    pub clash_mode: u8,
-    pub inbound: Option<String>,
-    pub inbound_type: Option<String>,
-    pub auth_user: Option<String>,
-    pub user_id: Option<u32>,
-    pub android_user: Option<u32>,
-    pub package_name: Option<String>,
-    pub process_path: Option<String>,
-    pub domain_is_ech: bool,
-    pub interface_name: Option<String>,
-    pub user: Option<String>,
-    pub client: Option<String>,
-}
-
-impl Default for ConnectionInfo {
-    fn default() -> Self {
-        Self {
-            domain: None,
-            dst_ip: IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-            dst_port: 0,
-            src_ip: IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-            src_port: 0,
-            protocol: "tcp",
-            sniffed_protocol: None,
-            sniffed_by_rule: false,
-            process_name: None,
-            mac: None,
-            dscp: None,
-            clash_mode: 0,
-            inbound: None,
-            inbound_type: None,
-            auth_user: None,
-            user_id: None,
-            android_user: None,
-            package_name: None,
-            process_path: None,
-            domain_is_ech: false,
-            interface_name: None,
-            user: None,
-            client: None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-pub struct PredicateInput<'a> {
-    pub domain: Option<&'a str>,
-    pub dst_ip: Option<IpAddr>,
-    pub dst_port: Option<u16>,
-    pub src_ip: Option<IpAddr>,
-    pub src_port: Option<u16>,
-    pub protocol: &'a str,
-    pub sniffed_protocol: Option<&'a str>,
-    pub process_name: Option<&'a str>,
-    pub mac: Option<&'a str>,
-    pub dscp: Option<u8>,
-    pub clash_mode: Option<u8>,
-    pub inbound: Option<&'a str>,
-    pub inbound_type: Option<&'a str>,
-    pub auth_user: Option<&'a str>,
-    pub user_id: Option<u32>,
-    pub android_user: Option<u32>,
-    pub package_name: Option<&'a str>,
-    pub process_path: Option<&'a str>,
-    pub domain_is_ech: Option<bool>,
-    pub interface_name: Option<&'a str>,
-    pub user: Option<&'a str>,
-    pub client: Option<&'a str>,
-}
-
 /// Human-readable connection identity for routing debug logs.
 ///
 /// Domain-only probes (DNS snoop) used to log as `0.0.0.0:0`, which looked
@@ -215,6 +134,8 @@ pub struct Router {
     routes: Arc<[CompiledRoute]>,
     /// In evaluation order.
     sniffs: Arc<[CompiledSniff]>,
+    /// In evaluation order.
+    resolves: Arc<[CompiledResolve]>,
     fallback: RouteAction,
     domain_matchers: Arc<[DomainMatcher]>,
     direct_marks: Arc<[u32]>,
@@ -365,7 +286,8 @@ impl Router {
             route.expression = native::join_expressions(route.condition_expressions.iter());
         }
 
-        let mut sniffs = Vec::with_capacity(sniff_rules.len());
+        let mut sniffs = Vec::new();
+        let mut resolves = Vec::new();
         for rule in sniff_rules {
             let mut conditions = Vec::new();
             compile_condition_into(
@@ -379,7 +301,12 @@ impl Router {
             )?;
             anyhow::ensure!(
                 !conditions.is_empty() || !rule.condition.invert,
-                "a route rule with action \"sniff\" has \"invert\" but no conditions"
+                "a route rule with action \"{}\" has \"invert\" but no conditions",
+                if rule.resolve.is_some() {
+                    "resolve"
+                } else {
+                    "sniff"
+                }
             );
             let position = compiled
                 .iter()
@@ -388,6 +315,13 @@ impl Router {
                         || route.priority == rule.priority && (route.id as usize) < rule.position
                 })
                 .count();
+            if let Some(options) = &rule.resolve {
+                resolves.push((
+                    rule.priority,
+                    CompiledResolve::new(position, conditions, rule.condition.invert, options),
+                ));
+                continue;
+            }
             let protocols = if rule.sniffer.is_empty() {
                 u16::MAX
             } else {
@@ -408,11 +342,14 @@ impl Router {
             .iter_mut()
             .map(|route| &mut route.conditions)
             .chain(sniffs.iter_mut().map(|(_, sniff)| &mut sniff.conditions))
+            .chain(resolves.iter_mut().map(|(_, rule)| &mut rule.conditions))
         {
             registry.intern_rule_sets(conditions)?;
         }
         sniffs.sort_by_key(|(priority, _)| *priority);
         let sniffs: Vec<_> = sniffs.into_iter().map(|(_, sniff)| sniff).collect();
+        resolves.sort_by_key(|(priority, _)| *priority);
+        let resolves: Vec<_> = resolves.into_iter().map(|(_, rule)| rule).collect();
 
         // `sort_by_key` is stable, so equal priorities retain source order.
         compiled.sort_by_key(|route| route.priority);
@@ -450,6 +387,7 @@ impl Router {
         let policy_fingerprint = fingerprint::policy(
             &compiled,
             &sniffs,
+            &resolves,
             &registry.keys,
             &fallback,
             rule_set_fingerprint,
@@ -457,6 +395,7 @@ impl Router {
         Ok(Self {
             routes: compiled.into(),
             sniffs: sniffs.into(),
+            resolves: resolves.into(),
             fallback,
             domain_matchers: registry.matchers.into(),
             direct_marks: direct_marks.into(),
@@ -504,6 +443,7 @@ impl Router {
             .iter()
             .map(|route| &route.conditions)
             .chain(self.sniffs.iter().map(|sniff| &sniff.conditions))
+            .chain(self.resolves.iter().map(|rule| &rule.conditions))
             .flatten()
             .any(|condition| predicate_uses_process_name(&condition.predicate))
     }
@@ -635,6 +575,7 @@ impl Router {
         self.matches_conditions(
             &route.conditions,
             route.invert,
+            route.id as usize,
             conn,
             domain_bitmap,
             observe,
@@ -645,6 +586,7 @@ impl Router {
         &self,
         conditions: &[CompiledCondition],
         invert: bool,
+        position: usize,
         conn: &ConnectionInfo,
         domain_bitmap: Option<&DomainRouting>,
         mut observe: impl FnMut(usize, bool),
@@ -672,6 +614,7 @@ impl Router {
             interface_name: conn.interface_name.as_deref(),
             user: conn.user.as_deref(),
             client: conn.client.as_deref(),
+            resolved: resolve::seen_from(&conn.resolved, position),
         };
         let matched = !conditions.is_empty()
             && conditions.iter().enumerate().all(|(index, condition)| {
@@ -705,6 +648,9 @@ impl Router {
                             })
                     })
                 }),
+            CompiledPredicate::DestinationIp(matcher) if !input.resolved.is_empty() => {
+                Some(input.resolved.iter().any(|ip| matcher.matches(ip)))
+            }
             CompiledPredicate::DestinationIp(matcher) => {
                 input.dst_ip.map(|ip| matcher.matches(&ip))
             }
@@ -719,10 +665,14 @@ impl Router {
             CompiledPredicate::SniffedProtocol(mask) => input
                 .sniffed_protocol
                 .map(|proto| sniffed_protocol_bit(proto).is_some_and(|bit| bit & *mask != 0)),
-            CompiledPredicate::IpVersion(mask) => input.dst_ip.map(|ip| {
-                let version = if ip.is_ipv4() { 1 } else { 2 };
-                *mask & version != 0
-            }),
+            CompiledPredicate::IpVersion(mask) => {
+                let matches = |ip: &IpAddr| *mask & if ip.is_ipv4() { 1 } else { 2 } != 0;
+                if input.resolved.is_empty() {
+                    input.dst_ip.as_ref().map(matches)
+                } else {
+                    Some(input.resolved.iter().any(matches))
+                }
+            }
             CompiledPredicate::Dscp(values) => input
                 .dscp
                 .map(|dscp| bounded_any::<BOUNDED, _>(values, deadline, |value| *value == dscp)),
@@ -793,15 +743,17 @@ impl Router {
                     2 => Some("udp"),
                     _ => None,
                 };
+                let (dst_ip, resolved): (_, &[IpAddr]) = if *ip_cidr_match_source {
+                    (input.src_ip, &[])
+                } else {
+                    (input.dst_ip, input.resolved)
+                };
                 let srs_input = srs::SrsMatchInput {
                     network,
                     domain: input.domain,
                     src_ip: input.src_ip,
-                    dst_ip: if *ip_cidr_match_source {
-                        input.src_ip
-                    } else {
-                        input.dst_ip
-                    },
+                    dst_ip,
+                    resolved,
                     src_port: input.src_port,
                     dst_port: input.dst_port,
                     process_name: input.process_name,
