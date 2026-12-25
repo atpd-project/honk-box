@@ -1500,6 +1500,8 @@ jobs:
         run: |
           cargo test --locked -p honk-box --no-default-features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p honk-config --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p honk-platform --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p honk-router --lib srs_mmap::
