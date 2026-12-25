@@ -6,7 +6,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 const docRoot = path.join(repoRoot, 'doc');
 const outRoot = path.join(__dirname, 'content', 'docs');
-const BASE = '/honk-box';
+// Next.js `basePath: '/honk-box'` automatically prefixes internal MDX `<Link>` hrefs.
+const BASE = '';
 
 const LOCALES = [
   {
