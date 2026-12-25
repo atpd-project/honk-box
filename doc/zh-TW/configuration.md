@@ -24,7 +24,7 @@ honk-box 設定使用 JSON：同時接受標準 `honk` JSON 與原生 `sing-box`
 
 ## 執行階段資料目錄
 
-`experimental.runtime.data_dir` 是執行階段狀態和相對執行階段資源的程式層級根目錄，預設 `/var/lib/honk`，必須是非空的絕對路徑。修改後要重新啟動。
+`experimental.runtime.data_dir` 是執行階段狀態和相對執行階段資源的程式層級根目錄，預設 `/var/lib/honk`（Windows 上是 `%LOCALAPPDATA%\honk`），必須是非空的絕對路徑。修改後要重新啟動。
 
 啟動時，honk 會遞迴建立目錄，然後新建並刪除一個私有檔案，確認目錄能不能用。`data_dir` 不可用時，只有通過同一項檢查的工作目錄可以作為後備；`--store db` 和啟用的原生 API 密碼登入不允許這種後備。
 

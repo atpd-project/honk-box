@@ -58,9 +58,6 @@ honk-ebpf-runtime.workspace = true
 libc.workspace = true
 nix.workspace = true
 
-[target.'cfg(target_os = "android")'.dependencies]
-webpki-root-certs.workspace = true
-
 [dev-dependencies]
 honk-dns = { workspace = true, features = ["test_support"] }
 honk-router = { workspace = true, features = ["test_support"] }

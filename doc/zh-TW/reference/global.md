@@ -108,7 +108,7 @@
 
 ## 資料目錄與資源路徑
 
-`experimental.runtime.data_dir`（Linux 預設 `"/var/lib/honk"`，Android 預設 `"/data/adb/honk"`）是產生的狀態（`<data_dir>/state/honk.db`）和相對執行階段資源的行程層級根目錄。相對可寫產物和依賴依序檢查 `<data_dir>/<path>`、`/var/share/honk/<path>`，然後是舊的設定/工作目錄。Geo 資源（`geosite.dat`、`geoip.dat`）依序搜尋 `$DAE_LOCATION_ASSET`、`<data_dir>`、`/var/share/honk`、工作目錄、honk share 目錄和 dae share 目錄。
+`experimental.runtime.data_dir`（Linux 預設 `"/var/lib/honk"`，Android 預設 `"/data/adb/honk"`，Windows 預設 `%LOCALAPPDATA%\honk`）是產生的狀態（`<data_dir>/state/honk.db`）和相對執行階段資源的行程層級根目錄。相對可寫產物和依賴依序檢查 `<data_dir>/<path>`、`/var/share/honk/<path>`，然後是舊的設定/工作目錄。Geo 資源（`geosite.dat`、`geoip.dat`）依序搜尋 `$DAE_LOCATION_ASSET`、`<data_dir>`、`/var/share/honk`、工作目錄、honk share 目錄和 dae share 目錄。
 
 ## socket mark
 

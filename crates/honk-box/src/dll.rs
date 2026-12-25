@@ -27,7 +27,7 @@ pub fn resolve_wintun_dll_path() -> anyhow::Result<PathBuf> {
 
     #[cfg(honk_embedded_wintun)]
     {
-        let cache_dir = default_cache_dir();
+        let cache_dir = honk_config::paths::default_data_dir();
         let target = cache_dir.join("wintun.dll");
         ensure_extracted_bytes(&target, EMBEDDED_WINTUN_DLL)?;
         return Ok(target);
@@ -40,16 +40,6 @@ pub fn resolve_wintun_dll_path() -> anyhow::Result<PathBuf> {
              place official signed wintun.dll beside honk.exe"
         )
     }
-}
-
-#[cfg(honk_embedded_wintun)]
-fn default_cache_dir() -> PathBuf {
-    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA")
-        && !local_app_data.trim().is_empty()
-    {
-        return PathBuf::from(local_app_data).join("honk");
-    }
-    std::env::temp_dir().join("honk")
 }
 
 /// Write `bytes` to `target` atomically only when `target` is absent or its

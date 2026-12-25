@@ -49,7 +49,7 @@
 
 | 鍵 | 預設值 | 含義 |
 | --- | --- | --- |
-| `data_dir` | `"/var/lib/honk"`（Linux），`"/data/adb/honk"`（Android） | 產生的狀態和相對執行階段資源的根目錄。 |
+| `data_dir` | `"/var/lib/honk"`（Linux），`"/data/adb/honk"`（Android），`%LOCALAPPDATA%\honk`（Windows） | 產生的狀態和相對執行階段資源的根目錄。 |
 | `store_subscribe` | `true` | 將取得的訂閱內容持久化到 `data_dir/state/honk.db`，用於啟動復原。 |
 | `fallback_resolver` | `"8.8.8.8:53"` | 保留的相容欄位；目前執行階段不生效（非預設值會在啟動時記錄警告）。 |
 | `tcp_check_url` | `["https://www.gstatic.com/generate_204"]` | TCP/HTTP 健康檢查使用的 URL。 |

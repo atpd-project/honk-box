@@ -746,7 +746,9 @@ pub fn parse_native_origin(value: &str) -> Option<(String, String, u16)> {
 }
 
 fn default_data_dir() -> String {
-    crate::paths::DEFAULT_DATA_DIR.to_string()
+    crate::paths::default_data_dir()
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn default_store_subscribe() -> bool {
