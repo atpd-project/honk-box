@@ -697,6 +697,7 @@ def build_singbox_outbounds(
     base_port: int,
     pub_b64: str = "",
     include_naive: bool = False,
+    cert_path: str = "",
 ) -> list[tuple[str, int, list[dict]]]:
     single_items: list[tuple[str, int, dict]] = [
         (
@@ -898,7 +899,7 @@ def build_singbox_outbounds(
                 },
             )
         )
-    if include_naive:
+    if include_naive and cert_path:
         single_items.append(
             (
                 "naive",
@@ -910,7 +911,7 @@ def build_singbox_outbounds(
                     "server_port": base_port + 17,
                     "username": "alice",
                     "password": TROJAN_PASS,
-                    "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
+                    "tls": {"enabled": True, "server_name": "localhost", "certificate_path": cert_path},
                 },
             )
         )
@@ -1485,6 +1486,7 @@ def run_shared_client_suite(
                     base_port,
                     pub_b64=pub_b64 if backend_tag != "sing-box" else "",
                     include_naive=backend_tag != "sing-box" and singbox_supports_naive_outbound(singbox_bin),
+                    cert_path=cert_path if not external_server_host else "",
                 )
                 if (selected_protocols is None or item[0] in selected_protocols)
                 and not (backend_tag == "sing-box" and item[0] in HONK_ONLY_BACKEND_PROTOCOLS)
