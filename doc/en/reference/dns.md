@@ -51,7 +51,7 @@ The top-level `dns` object in the JSON configuration configures DNS: named serve
 | --- | --- | --- |
 | `bind` | omitted (`""`) | Optional standalone DNS listener; an empty value disables only this listener. See [`bind`](#standalone-listener-bind). |
 | `use_host` | omitted (no sources) | Hosts source: `true` or the path `/etc/hosts` reads standard hosts syntax, any other path reads an OxiDNS-compatible rule file, and an array of strings lists several sources in order. See [`use_host`](#hosts-snapshot-use_host). |
-| `client_subnet` | omitted (`""`) | Optional EDNS Client Subnet preset for named servers: IPv4, IPv4 CIDR, `auto` or `auto(IPv4)`. See [`client_subnet`](#edns-client-subnet-client_subnet). |
+| `client_subnet` | omitted (`""`) | Optional EDNS Client Subnet preset for named servers: an IPv4 or IPv6 address or CIDR, `auto` or `auto(IPv4)`. See [`client_subnet`](#edns-client-subnet-client_subnet). |
 | `servers[]` | omitted (one [`local`](#local-server) server tagged `default`; on Android, `udp` at `223.5.5.5:53`) | Named DNS servers; an explicit array replaces the built-in entry. See [Servers](#servers). |
 | `rules[]` | omitted (no rules) | Ordered request rules; the first matching rule wins. See [DNS routing](#dns-routing). |
 | `final` | omitted (`default`, or the first entry of an explicit `servers[]`) | Request fallback: a server tag, `reject`, or `as_is`. See [Request actions](#request-actions). |
@@ -145,8 +145,8 @@ SIGHUP builds a new snapshot. Any unreadable source or invalid custom rule abort
 
 ECS reveals an approximate client network to upstream authoritative servers. Leave `client_subnet` empty unless CDN locality requires it. The setting applies only to named servers in `dns.servers[]`.
 
-- Explicit value: an IPv4 address is a `/32`; honk normalizes an IPv4 CIDR to its network, so `203.0.113.7/24` sends `203.0.113.0/24`. IPv6, hostnames and ports fail the configuration.
-- Automatic value: `auto` in any case sends bypass-marked UDP probes toward `1.1.1.1`, to destination ports `33434` through `33469`; `auto(IPv4)` changes only the target address. honk uses the route-selected local address when it is public. Otherwise, it checks at most 12 TTLs with three independent UDP flows per TTL and selects the first public ICMP hop. The result is always a `/24`. Inference gives up after two seconds. The probe needs neither DNS nor an HTTP service.
+- Explicit value: an IPv4 address is a `/32` and an IPv6 address a `/128`; honk normalizes a CIDR to its network, so `203.0.113.7/24` sends `203.0.113.0/24` and `2001:db8::7/56` sends `2001:db8::/56`. Hostnames and ports fail the configuration.
+- Automatic value: `auto` in any case sends bypass-marked UDP probes toward `1.1.1.1`, to destination ports `33434` through `33469`; `auto(IPv4)` changes only the target address. honk uses the route-selected local address when it is public. Otherwise, it checks at most 12 TTLs with three independent UDP flows per TTL and selects the first public ICMP hop. The result is always an IPv4 `/24`. Inference gives up after two seconds. The probe needs neither DNS nor an HTTP service.
 - Refresh: startup, SIGHUP and route/link/address changes resolve a new immutable value for the replacement DNS generation. A bounded failure disables generated ECS for that generation.
 
 To probe toward another target:

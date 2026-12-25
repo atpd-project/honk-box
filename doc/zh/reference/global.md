@@ -138,6 +138,22 @@ honk 在启动时捕获 `check_interval_secs`、首个 `tcp_check_url`、`tcp_ch
 | `domain+` | 是 | 否 | 保持初始 IP 规则决策；代理出站使用嗅探到的域名作为目标。 |
 | `domain++` | 是 | 否 | 根据嗅探到的 SNI/Host 重新求值非保留路由决策。 |
 
+## TUN 拥塞控制
+
+`inbounds[type="tun"].congestion` 选择 honk 终结 TUN 设备上的连接时使用的算法：`bbr`（默认）、`bbr3`、`cubic` 或 `reno`。其他值会使校验失败。缓冲区较浅时，`bbr3` 的丢包远少于 `bbr`；但路径因其他原因丢包 2% 或更多时，它会放弃大部分带宽。
+
+## honk 拒绝的 sing-box 选项
+
+honk 能识别下列 sing-box 选项，但没有实现。取值不是 sing-box 默认值时校验失败，这样照搬的配置不会悄悄丢掉设置。请删除对应的 key。
+
+| 位置 | 选项 |
+| --- | --- |
+| 代理 `outbounds[]` | `domain_resolver`、`reuse_addr`、`disable_tcp_keep_alive`、`tcp_keep_alive`、`tcp_keep_alive_interval`、`network_strategy`、`network_type`、`fallback_network_type`、`fallback_delay` |
+| `mixed`、`socks`、`http`、`redirect`、`tproxy` 和 `direct` 入站；其他服务器入站不论取值都拒绝这些 key | `bind_interface`、`routing_mark`、`reuse_addr`、`udp_timeout`、`detour`、`proxy_protocol`、`proxy_protocol_accept_no_header` |
+| `tun` 入站 | `netns`、`exclude_mptcp`、`loopback_address`、`udp_mapping`、`udp_filtering`、`udp_nat_max` |
+| `route` | `find_neighbor`、`dhcp_lease_files` |
+| 顶层 | `enabled: true` 的 `ntp`、`certificate` |
+
 ## 相关文档
 
 - [配置指南](../configuration.md)

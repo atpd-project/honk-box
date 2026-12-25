@@ -57,6 +57,9 @@ A key honk does not support in a rule, or inside its `not` object, fails loading
 | `ip_version` | Match `4` or `6`. | `ip_version` |
 | `dscp` | Match a DSCP value (string form in the example configuration); packets carry values `0` to `63`. | `dscp` |
 | [`clash_mode`](#clash_mode) | Match the active Clash mode by name. | `clash_mode` |
+| `inbound`, `inbound_type`, `auth_user` | Match the inbound's tag, its type, or the user it authenticated. The eBPF path supplies none of them. | `inbound`, `inbound_type`, `auth_user` |
+| `domain_is_ech` | `true` matches a TLS or QUIC flow whose [sniffed](#sniffing) ClientHello carries ECH. | `domain_is_ech` |
+| `process_path`, `process_path_regex`, `package_name`, `package_name_regex`, `user`, `user_id`, `android_user`, `interface_name`, `client` | Accepted, but honk does not supply these values yet: such a condition never matches, and a negated one always does. For processes, use [`process_name`](#process_name). | Same names |
 
 Every positive field has a matching list under the internal model's `RoutingCondition.not`, where negated conditions land; this page writes that as a `not` object. Within one field, listed values are alternatives; different fields in one rule must all match.
 
@@ -310,6 +313,20 @@ Populate tables `100` and `200` with the family-specific connected and default r
       { "rule_set": ["geosite-cn"], "outbound": "direct" }
     ],
     "final": "proxy"
+  }
+}
+```
+
+A `"type": "remote"` rule set is fetched from its `url`. The first download, when no cached file exists, and a manual refresh always connect directly. For periodic updates, `download_detour` names the node or group that carries the request. Without it, honk uses the `detour` of the `http_clients[]` entry named by the rule set's `http_client`, or by `route.default_http_client` if `http_client` is empty. If the URL must not be requested directly, set `initial_path` to a local copy. An `http_client` tag that is not declared fails validation.
+
+```json
+{
+  "http_clients": [{ "tag": "via-proxy", "detour": "proxy" }],
+  "route": {
+    "rule_set": [
+      { "tag": "geosite-cn", "type": "remote", "format": "binary",
+        "url": "https://example.com/geosite-cn.srs", "http_client": "via-proxy" }
+    ]
   }
 }
 ```

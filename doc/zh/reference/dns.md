@@ -51,7 +51,7 @@ JSON 配置顶层的 `dns` 对象配置 DNS：命名服务器（`dns.servers[]`�
 | --- | --- | --- |
 | `bind` | 省略（`""`） | 可选的独立 DNS listener；空值只关掉这个 listener。见 [`bind`](#独立-listenerbind)。 |
 | `use_host` | 省略（无来源） | hosts 来源：`true` 或路径 `/etc/hosts` 按标准 hosts 语法读取，其他路径按 OxiDNS 兼容的规则文件读取；字符串数组按顺序列出多个来源。见 [`use_host`](#hosts-快照use_host)。 |
-| `client_subnet` | 省略（`""`） | 命名服务器使用的可选 EDNS Client Subnet 预设值，可取 IPv4、IPv4 CIDR、`auto` 或 `auto(IPv4)`。见 [`client_subnet`](#edns-client-subnetclient_subnet)。 |
+| `client_subnet` | 省略（`""`） | 命名服务器使用的可选 EDNS Client Subnet 预设值，可取 IPv4 或 IPv6 地址或 CIDR、`auto` 或 `auto(IPv4)`。见 [`client_subnet`](#edns-client-subnetclient_subnet)。 |
 | `servers[]` | 省略（一个 tag 为 `default` 的 [`local`](#local-服务器) 服务器；Android 上为 `udp` 的 `223.5.5.5:53`） | 命名 DNS 服务器；显式数组会替换内置条目。见[服务器](#服务器)。 |
 | `rules[]` | 省略（无规则） | 有序的 request 规则，第一条匹配的规则生效。见 [DNS 路由](#dns-路由)。 |
 | `final` | 省略（`default`，或显式 `servers[]` 的第一个条目） | request 回退：服务器 tag、`reject` 或 `as_is`。见 [Request 动作](#request-动作)。 |
@@ -145,8 +145,8 @@ SIGHUP 会构建新快照。启动时任一来源不可读，或者自定义规�
 
 ECS 会把近似的客户端网络告诉上游权威服务器。只有 CDN 本地性确实需要时才设置 `client_subnet`，否则留空。该设置只作用于 `dns.servers[]` 中的命名服务器。
 
-- 显式值：IPv4 地址表示 `/32`；honk 会把 IPv4 CIDR 规范化为网络地址，所以 `203.0.113.7/24` 实际发送 `203.0.113.0/24`。写 IPv6、主机名或端口会让配置失败。
-- 自动值：不区分大小写的 `auto` 会带 bypass mark 向 `1.1.1.1` 的 `33434` 到 `33469` 端口发 UDP 探测；`auto(IPv4)` 只替换目标地址。路由选出的本地地址是公网地址时，honk 直接用它。否则每个 TTL 用 3 个独立 UDP 流，最多检查 12 个 TTL，选第一个公网 ICMP 路由跳点。结果总是 `/24`。推断在 2 秒后放弃。探测不依赖 DNS 或 HTTP 服务。
+- 显式值：IPv4 地址表示 `/32`，IPv6 地址表示 `/128`；honk 会把 CIDR 规范化为网络地址，所以 `203.0.113.7/24` 实际发送 `203.0.113.0/24`，`2001:db8::7/56` 实际发送 `2001:db8::/56`。写主机名或端口会让配置失败。
+- 自动值：不区分大小写的 `auto` 会带 bypass mark 向 `1.1.1.1` 的 `33434` 到 `33469` 端口发 UDP 探测；`auto(IPv4)` 只替换目标地址。路由选出的本地地址是公网地址时，honk 直接用它。否则每个 TTL 用 3 个独立 UDP 流，最多检查 12 个 TTL，选第一个公网 ICMP 路由跳点。结果总是 IPv4 `/24`。推断在 2 秒后放弃。探测不依赖 DNS 或 HTTP 服务。
 - 刷新：启动时、SIGHUP 时，以及路由、链路或地址变化时，honk 都会为新的 DNS 运行时 generation 解析出一个不可变值。有界探测失败时，这个 generation 不生成 ECS。
 
 改用其他探测目标：

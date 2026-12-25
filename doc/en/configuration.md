@@ -231,7 +231,7 @@ Declare upstreams in `dns.servers` with a `type` (`udp`, `tcp`, `tls`, `https`, 
 
 Leave `bind` empty to disable only standalone listening, not transparent port-53 interception. Transparent port-53 interception still follows [traffic-rule ownership](./reference/routing.md#outbound-targets-and-must). Standalone forms require an explicit port: bare numeric `IP:port` (UDP), `udp://host:port`, `tcp://host:port`, or `tcp+udp://host:port`; an empty host binds wildcard addresses. Bind loopback unless a host firewall protects LAN exposure. Omit `ipversion_prefer` for `both`, or set `4`/`6` to prefer that family for both DNS results and bootstrap-resolved upstream dials; a failed preferred-family dial falls back to the other family.
 
-`client_subnet` is off by default. Use a fixed IPv4/CIDR for deterministic ECS, or `auto` to infer the first public path hop as a `/24` without DNS or HTTP. Automatic inference is refreshed on reload and network changes; a bounded failure sends no generated ECS. Existing client ECS always wins. See the privacy warning in the reference before enabling it.
+`client_subnet` is off by default. Use a fixed IPv4 or IPv6 address or CIDR for deterministic ECS, or `auto` to infer the first public path hop as a `/24` without DNS or HTTP. Automatic inference is refreshed on reload and network changes; a bounded failure sends no generated ECS. Existing client ECS always wins. See the privacy warning in the reference before enabling it.
 
 See the [DNS reference](./reference/dns.md).
 

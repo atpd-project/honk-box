@@ -138,6 +138,22 @@ honk captures `check_interval_secs`, the first `tcp_check_url`, `tcp_check_http_
 | `domain+` | Yes | No | Keep initial IP-rule decision; proxy outbounds use sniffed domain as target. |
 | `domain++` | Yes | No | Re-evaluate non-reserved routing decisions from sniffed SNI/Host. |
 
+## TUN congestion control
+
+`inbounds[type="tun"].congestion` selects the controller for the connections honk terminates from the TUN device: `bbr` (default), `bbr3`, `cubic` or `reno`. Other values fail validation. `bbr3` loses far less than `bbr` where buffers are shallow, but gives up most of the bandwidth on a path that loses 2% or more for other reasons.
+
+## sing-box options honk refuses
+
+honk reads these sing-box options but does not implement them. A value other than the sing-box default fails validation, so a copied configuration cannot lose a setting silently. Remove the key.
+
+| Where | Options |
+| --- | --- |
+| Proxy `outbounds[]` | `domain_resolver`, `reuse_addr`, `disable_tcp_keep_alive`, `tcp_keep_alive`, `tcp_keep_alive_interval`, `network_strategy`, `network_type`, `fallback_network_type`, `fallback_delay` |
+| `mixed`, `socks`, `http`, `redirect`, `tproxy` and `direct` inbounds; other server inbounds refuse the keys at any value | `bind_interface`, `routing_mark`, `reuse_addr`, `udp_timeout`, `detour`, `proxy_protocol`, `proxy_protocol_accept_no_header` |
+| `tun` inbound | `netns`, `exclude_mptcp`, `loopback_address`, `udp_mapping`, `udp_filtering`, `udp_nat_max` |
+| `route` | `find_neighbor`, `dhcp_lease_files` |
+| Top level | `ntp` with `enabled: true`, `certificate` |
+
 ## Related docs
 
 - [Configuration guide](../configuration.md)
