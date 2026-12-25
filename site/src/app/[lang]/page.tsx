@@ -125,33 +125,51 @@ export default async function HomePage({
   return (
     <HomeLayout {...baseOptions(lang)}>
       <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-12 px-6 py-14 sm:py-20">
-        <section className="flex flex-col items-center gap-8 text-center sm:flex-row sm:justify-between sm:text-left">
-          <div className="flex max-w-2xl flex-col gap-5">
-            <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">honk-box</h1>
-            <p className="text-base leading-relaxed text-fd-muted-foreground sm:text-lg">
-              {t.tagline}
-            </p>
-            <div className="flex flex-wrap justify-center gap-3 pt-1 sm:justify-start">
-              <Link
-                href={`/${lang}/docs/how-to-start`}
-                className="inline-flex items-center rounded-lg bg-fd-primary px-5 py-2.5 text-sm font-medium text-fd-primary-foreground transition-opacity hover:opacity-90"
-              >
-                {t.primaryCta}
-              </Link>
-              <Link
-                href={`/${lang}/docs/configuration`}
-                className="inline-flex items-center rounded-lg border border-fd-border bg-fd-card px-5 py-2.5 text-sm font-medium text-fd-foreground transition-colors hover:bg-fd-accent"
-              >
-                {t.secondaryCta}
-              </Link>
+        <section className="flex flex-col gap-7">
+          <div className="flex flex-col items-center gap-5 text-center sm:flex-row sm:justify-between sm:text-left">
+            <div className="flex max-w-2xl flex-col gap-4">
+              <div className="flex items-center justify-center gap-3.5 sm:justify-start">
+                <img
+                  src={`${BASE_PATH}/honk-box-icon-512.png`}
+                  alt="honk-box"
+                  width={56}
+                  height={56}
+                  className="h-14 w-14 shrink-0"
+                />
+                <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">honk-box</h1>
+              </div>
+              <p className="text-base leading-relaxed text-fd-muted-foreground sm:text-lg">
+                {t.tagline}
+              </p>
+              <div className="flex flex-wrap justify-center gap-3 pt-1 sm:justify-start">
+                <Link
+                  href={`/${lang}/docs/how-to-start`}
+                  className="inline-flex items-center rounded-lg bg-fd-primary px-5 py-2.5 text-sm font-medium text-fd-primary-foreground transition-opacity hover:opacity-90"
+                >
+                  {t.primaryCta}
+                </Link>
+                <Link
+                  href={`/${lang}/docs/configuration`}
+                  className="inline-flex items-center rounded-lg border border-fd-border bg-fd-card px-5 py-2.5 text-sm font-medium text-fd-foreground transition-colors hover:bg-fd-accent"
+                >
+                  {t.secondaryCta}
+                </Link>
+              </div>
             </div>
+            <img
+              src={`${BASE_PATH}/honk-box-badge.png`}
+              alt="honk-box badge"
+              width={112}
+              height={112}
+              className="hidden h-28 w-28 shrink-0 sm:block"
+            />
           </div>
           <img
-            src={`${BASE_PATH}/honk-box-icon-512.png`}
-            alt="honk-box"
-            width={184}
-            height={184}
-            className="h-40 w-40 shrink-0 rounded-2xl shadow-lg sm:h-48 sm:w-48"
+            src={`${BASE_PATH}/honk-box-banner.jpg`}
+            alt="honk-box banner"
+            width={1600}
+            height={900}
+            className="w-full rounded-2xl border border-fd-border shadow-lg"
           />
         </section>
 
