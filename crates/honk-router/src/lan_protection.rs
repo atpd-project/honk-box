@@ -43,6 +43,8 @@ impl Router {
                         | CompiledPredicate::InterfaceName(_)
                         | CompiledPredicate::User(_)
                         | CompiledPredicate::Client(_)
+                        | CompiledPredicate::WifiSsid(_)
+                        | CompiledPredicate::DefaultInterfaceAddress(_)
                         | CompiledPredicate::RuleSet { .. }
                         | CompiledPredicate::Logical { .. } => None,
                     };

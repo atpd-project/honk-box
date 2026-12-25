@@ -115,7 +115,7 @@ unknown-to-punt behavior or silently change the four dial modes.
 
 A rule set that holds only names is one domain predicate. A condition the kernel
 cannot evaluate at all (any other rule set that is not purely destination
-addresses, a logical rule, or a sniffed protocol when `dial_mode` allows
+addresses, a logical rule, `wifi_ssid`, `default_interface_address`, or a sniffed protocol when `dial_mode` allows
 sniffing) hands the flow to userspace with `ControlPlaneRouting` if the rule's
 other conditions match, whether or not it is negated. A positive protocol
 condition does so only for the transports that can carry it. Port 53 skips such

@@ -197,12 +197,21 @@ mod userspace_entry {
                 excluded_ifaces.push(cli.tun_name.clone());
             }
             for ib in &cfg.inbounds {
-                if let Some(name) = ib.as_tun().and_then(|t| t.interface_name.as_deref())
-                    && !name.is_empty()
-                {
-                    excluded_ifaces.push(name.to_owned());
+                let Some(tun) = ib.as_tun() else { continue };
+                match tun.interface_name.as_deref() {
+                    Some(name) if !name.is_empty() => excluded_ifaces.push(name.to_owned()),
+                    // shortcut: an unnamed adapter gets the first free `tunN`; ask the opened
+                    // device for its name if another program's `tun0` ever gets in the way.
+                    // Elsewhere `auto_route` leaves the main table alone, and excluding another
+                    // VPN's `tun0` would bind honk's own sockets outside that VPN.
+                    _ if cfg!(windows) => excluded_ifaces.push("tun0".to_owned()),
+                    _ => {}
                 }
             }
+            honk_platform::network::set_default_interface_probe({
+                let excluded = excluded_ifaces.clone();
+                move || honk_platform::detect_default_interface(&excluded)
+            });
             let iface_monitor = honk_platform::DefaultInterfaceMonitor::start(
                 excluded_ifaces,
                 std::time::Duration::from_secs(2),

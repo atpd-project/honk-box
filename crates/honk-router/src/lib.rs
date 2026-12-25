@@ -727,6 +727,17 @@ impl Router {
                     want.eq_ignore_ascii_case(client)
                 })
             }),
+            CompiledPredicate::WifiSsid(names) => {
+                let ssid = honk_platform::network::wifi_ssid();
+                Some(ssid.is_some_and(|ssid| names.iter().any(|name| **name == *ssid)))
+            }
+            CompiledPredicate::DefaultInterfaceAddress(nets) => {
+                let addresses = honk_platform::network::default_interface_addresses();
+                Some(nets.iter().all(|net| {
+                    let overlaps = |own: &ipnet::IpNet| own.contains(net) || net.contains(own);
+                    addresses.iter().any(overlaps)
+                }))
+            }
             CompiledPredicate::RuleSet {
                 sets,
                 ip_cidr_match_source,
@@ -1179,6 +1190,24 @@ fn append_conditions(
             predicate: CompiledPredicate::Client(
                 clients.iter().map(|s| s.trim().to_owned()).collect(),
             ),
+        });
+    }
+    let network_state = field!(network_state);
+    if !network_state.wifi_ssid.is_empty() {
+        conditions.push(CompiledCondition {
+            not,
+            predicate: CompiledPredicate::WifiSsid(network_state.wifi_ssid.clone()),
+        });
+    }
+    if !network_state.default_interface_address.is_empty() {
+        let nets = parse_values(
+            "default_interface_address",
+            &network_state.default_interface_address,
+            parse_ip_net_str,
+        )?;
+        conditions.push(CompiledCondition {
+            not,
+            predicate: CompiledPredicate::DefaultInterfaceAddress(nets),
         });
     }
     if !rule_set_tags.is_empty() {

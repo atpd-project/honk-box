@@ -1,4 +1,5 @@
 pub mod interface;
+pub mod network;
 pub use interface::{DefaultInterface, DefaultInterfaceMonitor, detect_default_interface};
 
 #[cfg(unix)]

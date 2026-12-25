@@ -1948,6 +1948,48 @@ fn top_level_interface_name_user_and_client_rules_match() {
 }
 
 #[test]
+fn network_state_rules_compare_with_the_host() {
+    let decide = |rule: serde_json::Value| {
+        let mut rule = rule;
+        rule["outbound"] = "hit".into();
+        let config = serde_json::json!({ "rules": [rule], "final": "miss" });
+        let config: honk_config::routing::RoutingConfig = serde_json::from_value(config).unwrap();
+        let router = Router::from_config(&config).unwrap();
+        router.route(&ConnectionInfo::default()) == "hit"
+    };
+    let ssid = |names: &[&str]| serde_json::json!({ "wifi_ssid": names });
+    let address = |nets: &[&str]| serde_json::json!({ "default_interface_address": nets });
+
+    let host = ["192.168.7.5/24", "2001:db8::5/64"].map(|net| net.parse().unwrap());
+    honk_platform::network::pin(Some("Home"), &host);
+    assert!(decide(ssid(&["Office", "Home"])));
+    assert!(!decide(ssid(&["home"])));
+    for (nets, hit) in [
+        (&["192.168.0.0/16"][..], true),
+        (&["192.168.7.200"], true),
+        (&["192.168.8.0/24"], false),
+        (&["10.0.0.0/8"], false),
+        (&["192.168.7.0/24", "2001:db8::/32"], true),
+        (&["192.168.7.0/24", "10.0.0.0/8"], false),
+    ] {
+        assert_eq!(decide(address(nets)), hit, "{nets:?}");
+    }
+    assert!(!decide(
+        serde_json::json!({ "wifi_ssid": "Home", "invert": true })
+    ));
+    assert!(!decide(
+        serde_json::json!({ "wifi_ssid": "Home", "default_interface_address": "10.0.0.0/8" })
+    ));
+
+    honk_platform::network::pin(None, &[]);
+    assert!(!decide(ssid(&["Home"])));
+    assert!(decide(
+        serde_json::json!({ "not": { "wifi_ssid": "Home" } })
+    ));
+    assert!(!decide(address(&["0.0.0.0/0"])));
+}
+
+#[test]
 fn sniffed_protocol_rules_match_all_six_udp_l7_protocols() {
     let config: honk_config::routing::RoutingConfig = serde_json::from_value(serde_json::json!({
         "rules": [

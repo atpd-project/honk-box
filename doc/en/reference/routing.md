@@ -60,6 +60,8 @@ A key honk does not support in a rule, or inside its `not` object, fails loading
 | `inbound`, `inbound_type`, `auth_user` | Match the inbound's tag, its type, or the user it authenticated. The eBPF path supplies none of them. | `inbound`, `inbound_type`, `auth_user` |
 | `preferred_by` | Match the addresses that the named endpoint carries: `allowed_ips` of a `wireguard` endpoint, or the tailnet ranges `100.64.0.0/10` and `fd7a:115c:a1e0::/48` of a `tailscale` endpoint. It matches no names. A tailscale endpoint with `accept_routes`, or any other outbound, is refused. DNS rules do not accept it. | `ip` |
 | `domain_is_ech` | `true` matches a TLS or QUIC flow whose [sniffed](#sniffing) ClientHello carries ECH. | `domain_is_ech` |
+| `wifi_ssid` | Match the name of the connected Wi-Fi network, exactly and case-sensitively. See [network rules](#network-rules). | `network_state` |
+| `default_interface_address` | Match while every listed CIDR overlaps a network of the default interface. See [network rules](#network-rules). | `network_state` |
 | `process_path`, `process_path_regex`, `package_name`, `package_name_regex`, `user`, `user_id`, `android_user`, `interface_name`, `client` | Accepted, but honk does not supply these values yet: such a condition never matches, and a negated one always does. For processes, use [`process_name`](#process_name). | Same names |
 
 Every positive field has a matching list under the internal model's `RoutingCondition.not`, where negated conditions land; this page writes that as a `not` object. Within one field, listed values are alternatives; different fields in one rule must all match.
@@ -147,6 +149,17 @@ On Windows, honk looks up the process of a new connection only when a rule, or a
 
 The eBPF datapath and userspace evaluate the same mode: a mode switch through the Clash API applies to new flows at once without republishing rules. An established flow keeps its decision. The built-in `Global` and `Direct` overrides still apply after rule evaluation, with one exception: a rule that lists `Direct` in `clash_mode`, is not inverted and names a group, such as `"clash_mode": ["Direct"], "outbound": "proxy"`, keeps its group. Such a rule behaves as if it set [`"must": true`](#must) in every mode it lists, so port-53 traffic it matches bypasses honk's DNS and its connections are not sniffed. Add a negated port-53 condition to keep DNS in honk. Rules to `direct` or `block` are unaffected, and custom modes have no override.
 
+### Network rules
+
+`wifi_ssid` and `default_interface_address` compare the host's network, not the flow: `{ "wifi_ssid": "Home", "outbound": "direct" }` applies to every flow while the host is on that Wi-Fi.
+
+- honk notices a network change after at most 2 seconds. Flows that are already open keep their outbound.
+- Without Wi-Fi, or without a default interface, the condition does not match and its negated form does.
+- `wifi_ssid` works on Linux, Windows and rooted Android. Windows 11 24H2 and later reveal the name only while location access is allowed; honk treats a refusal as no Wi-Fi. A name that is not UTF-8 is compared with its invalid bytes replaced.
+- honk's own TUN never counts as the default interface.
+- With the `ebpf` inbound, the kernel cannot decide such a rule. Flows that reach it go to userspace, so put rules for bulk `direct` traffic above it. The kernel skips the rule when it decides who [owns port 53](#port-53-ownership).
+- DNS rules do not accept the two fields.
+
 ## Rule structure
 
 A rule is one object in `route.rules[]`: matcher fields, an `outbound` target, and optionally `"must": true` (and, for `direct`, a policy-routing `mark`; see [Policy-routing marks](#policy-routing-marks)). `route.final` names the fallback outbound used when no rule finalizes; when omitted, it resolves to the first entry of `outbounds` that is a group, `direct` or `block` (plain node entries are skipped), or to `direct` when there is no such entry; an `implicit-route-final` warning is emitted only when that resolution lands on a non-`direct` outbound, so set `route.final` explicitly to silence it.
@@ -158,7 +171,7 @@ A rule is one object in `route.rules[]`: matcher fields, an `outbound` target, a
 - Unknown matcher fields and unsupported conditions reject the configuration with a located diagnostic; honk never drops an unsupported condition from a rule. (The exact JSON spelling of the unverified fields named at the top of this page is still to be confirmed against the schema.)
 - A rule with no matcher fields never matches, so use `route.final` for a catch-all.
 - An invalid address in `ip_cidr` or `source_ip_cidr`, an invalid MAC or DSCP value, and an unsupported `network` or `ip_version` value reject the configuration. So does `invert` on a rule or logical child without conditions.
-- A rule set in `source` format is rejected if a rule contains a field honk does not support. honk does not observe Wi-Fi or network state, so a rule with `wifi_ssid`, `wifi_bssid`, `network_type`, `network_is_expensive` or `network_is_constrained` never hits, and its inverted form always does.
+- A rule set in `source` format is rejected if a rule contains a field honk does not support. Inside a rule set, honk evaluates no Wi-Fi or network state, so a rule with `wifi_ssid`, `wifi_bssid`, `network_type`, `network_is_expensive` or `network_is_constrained` never hits, and its inverted form always does.
 - A malformed port fails with `Invalid port`. The kernel routing policy compiler rejects a reversed range such as `\"443-80\"`.
 
 ```json

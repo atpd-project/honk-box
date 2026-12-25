@@ -2373,8 +2373,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "honk-config",
+ "ipnet",
  "libc",
  "nix 0.32.0",
+ "parking_lot 0.13.0",
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
@@ -2726,6 +2728,7 @@ dependencies = [
  "honk-adapter",
  "honk-config",
  "honk-ebpf-common",
+ "honk-platform",
  "ipnet",
  "libc",
  "parking_lot 0.13.0",

@@ -60,6 +60,8 @@ JSON 配置顶层的 `route` 对象定义有序流量规则（`route.rules[]`）
 | `inbound`、`inbound_type`、`auth_user` | 匹配入站的 tag、类型，或入站认证出的用户。eBPF 路径不提供这些值。 | `inbound`, `inbound_type`, `auth_user` |
 | `preferred_by` | 匹配所写端点承载的地址：`wireguard` 端点的 `allowed_ips`，或 `tailscale` 端点的 tailnet 网段 `100.64.0.0/10` 和 `fd7a:115c:a1e0::/48`。它不匹配名称。开启 `accept_routes` 的 tailscale 端点和其他出站会被拒绝。DNS 规则不接受它。 | `ip` |
 | `domain_is_ech` | 为 `true` 时，匹配[嗅探](#嗅探)到的 ClientHello 带有 ECH 的 TLS 或 QUIC 流量。 | `domain_is_ech` |
+| `wifi_ssid` | 匹配当前连接的 Wi-Fi 名称，须完全一致且区分大小写。见[网络规则](#网络规则)。 | `network_state` |
+| `default_interface_address` | 列出的每个 CIDR 都与默认接口的某个网段重叠时匹配。见[网络规则](#网络规则)。 | `network_state` |
 | `process_path`、`process_path_regex`、`package_name`、`package_name_regex`、`user`、`user_id`、`android_user`、`interface_name`、`client` | 可以写，但 honk 目前不提供这些值：这类条件从不匹配，取反后总是匹配。按进程匹配请用 [`process_name`](#process_name)。 | 同名 |
 
 每个正向字段在内部模型的 `RoutingCondition.not` 下都有对应列表，取反条件进入该列表；本文写作 `not` 对象。同一字段中的多个值互为备选；一条规则里不同字段都必须匹配。
@@ -147,6 +149,17 @@ JSON 配置顶层的 `route` 对象定义有序流量规则（`route.rules[]`）
 
 eBPF 数据路径和用户态判断的是同一个模式：通过 Clash API 切换模式后，新连接立即生效，无需重新发布规则；已建立的连接保持原有决策。内置的 `Global` 和 `Direct` 覆盖仍在规则判断之后生效，但有一个例外：`clash_mode` 列出 `Direct`、未取反且出站为分组的规则，例如 `"clash_mode": ["Direct"], "outbound": "proxy"`，会保留它的分组。这类规则在它列出的每个模式下都等同于设置了 [`"must": true`](#must)，因此命中的 53 端口流量会绕过 honk 的 DNS，命中的连接也不再嗅探。要让 DNS 留在 honk，请加上取反的 53 端口条件。出站为 `direct` 或 `block` 的规则不受影响；自定义模式没有覆盖。
 
+### 网络规则
+
+`wifi_ssid` 和 `default_interface_address` 比较的是主机所在的网络，而不是流量本身：主机连着该 Wi-Fi 时，`{ "wifi_ssid": "Home", "outbound": "direct" }` 对所有流量生效。
+
+- 网络变化后最多 2 秒生效。已经建立的流量保持原来的出站。
+- 没有 Wi-Fi 或没有默认接口时，条件不匹配，取反后匹配。
+- `wifi_ssid` 支持 Linux、Windows 和已 root 的 Android。Windows 11 24H2 及以后的版本只在允许位置访问时提供名称；被拒绝时，honk 按没有 Wi-Fi 处理。名称不是 UTF-8 时，先替换无效字节再比较。
+- honk 自己的 TUN 不会被当作默认接口。
+- 使用 `ebpf` 入站时，内核无法判断这类规则，到达该规则的流量会交给用户态，因此请把大流量的 `direct` 规则放在它前面。内核决定[端口 53 的所有权](#端口-53-所有权)时会跳过这类规则。
+- DNS 规则不接受这两个字段。
+
 ## 规则结构
 
 一条规则是 `route.rules[]` 中的一个对象：matcher 字段、`outbound` 目标，以及可选的 `"must": true`（`direct` 还可带策略路由 `mark`，见[策略路由 mark](#策略路由-mark)）。`route.final` 是没有规则最终确定结果时使用的回退出口；省略时解析为 `outbounds` 中第一个组、`direct` 或 `block` 条目（普通节点条目跳过），没有这样的条目时为 `direct`；只有解析结果不是 `direct` 时才给出 `implicit-route-final` warning，显式写 `route.final` 可消除该 warning。
@@ -158,7 +171,7 @@ eBPF 数据路径和用户态判断的是同一个模式：通过 Clash API 切�
 - 未知的 matcher 字段和不支持的条件均使配置校验失败，并产生带位置的诊断；合取中不支持的条件不会被单独丢弃。（本文开头所列未核实字段的确切 JSON 拼写仍待对照 schema 确认。）
 - 没有 matcher 字段的规则永不匹配；兜底请用 `route.final`。
 - `ip_cidr` 或 `source_ip_cidr` 中的无效地址、无效的 MAC 或 DSCP 值，以及不支持的 `network` 或 `ip_version` 值，都会使配置被拒绝。规则或逻辑子规则没有任何条件却设置了 `invert` 时，同样会被拒绝。
-- `source` 格式的规则集中，如果规则含有 honk 不支持的字段，整个规则集会被拒绝。honk 不观测 Wi-Fi 或网络状态，所以带有 `wifi_ssid`、`wifi_bssid`、`network_type`、`network_is_expensive` 或 `network_is_constrained` 的规则从不命中，其取反形式总是命中。
+- `source` 格式的规则集中，如果规则含有 honk 不支持的字段，整个规则集会被拒绝。honk 不在规则集内判断 Wi-Fi 或网络状态，所以带有 `wifi_ssid`、`wifi_bssid`、`network_type`、`network_is_expensive` 或 `network_is_constrained` 的规则从不命中，其取反形式总是命中。
 - 格式错误的端口以 `Invalid port` 失败。内核路由策略编译器会拒绝 `\"443-80\"` 这样的反向区间。
 
 ```json
