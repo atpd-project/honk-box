@@ -93,7 +93,53 @@ def wait_port(port: int, timeout: float = 15.0) -> None:
     raise TimeoutError(f"port 127.0.0.1:{port} did not open within {timeout}s")
 
 
-def gen_self_signed_cert(workdir: str) -> tuple[str, str]:
+SHORT_ID = "0123456789abcdef"
+SHADOWTLS_PASS = "honk-shadowtls-secret"
+HONK_ONLY_BACKEND_PROTOCOLS = {
+    "trusttunnel-h2",
+    "trusttunnel-h3",
+    "vless-reality-vision",
+    "naive",
+    "shadowtls",
+    "shadowtls-ss2022",
+    "shadowtls-snell-v6",
+    "shadowtls-vless-plain",
+    "shadowtls-vmess",
+    "shadowtls-trojan",
+}
+SHADOWTLS_PORTS = {
+    "shadowtls": 20,
+    "shadowtls-ss2022": 21,
+    "shadowtls-snell-v6": 22,
+    "shadowtls-vless-plain": 23,
+    "shadowtls-vmess": 24,
+    "shadowtls-trojan": 25,
+}
+
+
+class BackloggedHTTPServer(http.server.ThreadingHTTPServer):
+    request_queue_size = 128
+
+    def handle_error(self, request, client_address) -> None:
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, OSError)):
+            return
+        super().handle_error(request, client_address)
+
+
+def start_fallback_tls_server(cert_path: str, key_path: str) -> tuple[BackloggedHTTPServer, int]:
+    """Start local TLS handshake target for REALITY and ShadowTLS v3."""
+    tls_srv = BackloggedHTTPServer(("127.0.0.1", 0), TargetHandler)
+    port = tls_srv.server_address[1]
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
+    ctx.sni_callback = lambda _sock, _name, _ctx: None
+    tls_srv.socket = ctx.wrap_socket(tls_srv.socket, server_side=True, do_handshake_on_connect=False)
+    threading.Thread(target=tls_srv.serve_forever, daemon=True).start()
+    return tls_srv, port
+
+
+def gen_self_signed_cert(workdir: str) -> tuple[str, str, str, str]:
     cert_path = os.path.join(workdir, "server.crt")
     key_path = os.path.join(workdir, "server.key")
     subprocess.run(
@@ -115,13 +161,34 @@ def gen_self_signed_cert(workdir: str) -> tuple[str, str]:
             "-subj",
             "/CN=localhost",
             "-addext",
-            "subjectAltName=DNS:localhost,IP:127.0.0.1",
+            "subjectAltName=DNS:localhost,IP:127.0.0.1,"
+            + ",".join(f"DNS:reality-pad-{i:02d}.localhost" for i in range(16)),
         ],
         check=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    return cert_path.replace("\\", "/"), key_path.replace("\\", "/")
+    x_key = os.path.join(workdir, "x25519.der")
+    x_pub = os.path.join(workdir, "x25519_pub.der")
+    subprocess.run(
+        ["openssl", "genpkey", "-algorithm", "X25519", "-outform", "DER", "-out", x_key],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    subprocess.run(
+        ["openssl", "pkey", "-inform", "DER", "-in", x_key, "-pubout", "-outform", "DER", "-out", x_pub],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    with open(x_key, "rb") as f:
+        priv_raw = f.read()[-32:]
+    with open(x_pub, "rb") as f:
+        pub_raw = f.read()[-32:]
+    priv_b64 = base64.urlsafe_b64encode(priv_raw).decode("ascii").rstrip("=")
+    pub_b64 = base64.urlsafe_b64encode(pub_raw).decode("ascii").rstrip("=")
+    return cert_path.replace("\\", "/"), key_path.replace("\\", "/"), priv_b64, pub_b64
 
 
 def socks5_connect(proxy_port: int, target_port: int, timeout: float = 20.0) -> socket.socket:
@@ -607,11 +674,31 @@ def build_honk_client_protocols(server_host: str, base_port: int) -> list[tuple[
             29016,
             f"trusttunnel://alice:{TROJAN_PASS}@{server_host}:{base_port + 15}?h3=true#win-trusttunnel-h3",
         ),
+        ("vless-reality-vision", 29018, ""),
+        ("naive", 29019, ""),
+        ("shadowtls", 29020, ""),
+        ("shadowtls-ss2022", 29021, ""),
+        ("shadowtls-snell-v6", 29022, ""),
+        ("shadowtls-vless-plain", 29023, ""),
+        ("shadowtls-vmess", 29024, ""),
+        ("shadowtls-trojan", 29025, ""),
     ]
 
 
-def build_singbox_outbounds(server_host: str, base_port: int) -> list[tuple[str, int, dict]]:
-    return [
+def singbox_supports_naive_outbound(singbox_bin: str) -> bool:
+    if not singbox_bin:
+        return False
+    out = subprocess.run([singbox_bin, "version"], text=True, capture_output=True, check=False)
+    return "with_naive_outbound" in (out.stdout or "")
+
+
+def build_singbox_outbounds(
+    server_host: str,
+    base_port: int,
+    pub_b64: str = "",
+    include_naive: bool = False,
+) -> list[tuple[str, int, list[dict]]]:
+    single_items: list[tuple[str, int, dict]] = [
         (
             "ss-aes256",
             39002,
@@ -786,6 +873,107 @@ def build_singbox_outbounds(server_host: str, base_port: int) -> list[tuple[str,
             },
         ),
     ]
+    if pub_b64:
+        single_items.append(
+            (
+                "vless-reality-vision",
+                39018,
+                {
+                    "type": "vless",
+                    "tag": "proxy",
+                    "server": server_host,
+                    "server_port": base_port + 16,
+                    "uuid": UUID_STR,
+                    "flow": "xtls-rprx-vision",
+                    "tls": {
+                        "enabled": True,
+                        "server_name": "localhost",
+                        "utls": {"enabled": True, "fingerprint": "chrome"},
+                        "reality": {
+                            "enabled": True,
+                            "public_key": pub_b64,
+                            "short_id": SHORT_ID,
+                        },
+                    },
+                },
+            )
+        )
+    if include_naive:
+        single_items.append(
+            (
+                "naive",
+                39019,
+                {
+                    "type": "naive",
+                    "tag": "proxy",
+                    "server": server_host,
+                    "server_port": base_port + 17,
+                    "username": "alice",
+                    "password": TROJAN_PASS,
+                    "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
+                },
+            )
+        )
+
+    def stls(name: str, port: int, stls_offset: int, inner: dict) -> tuple[str, int, list[dict]]:
+        detour_tag = f"stls-detour-{name}"
+        detour = {
+            "type": "shadowtls",
+            "tag": detour_tag,
+            "server": server_host,
+            "server_port": base_port + stls_offset,
+            "version": 3,
+            "password": SHADOWTLS_PASS,
+            "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
+        }
+        return (name, port, [detour, {**inner, "tag": "proxy", "detour": detour_tag}])
+
+    out: list[tuple[str, int, list[dict]]] = [(n, p, [c]) for n, p, c in single_items]
+    out.extend(
+        [
+            stls(
+                "shadowtls",
+                39020,
+                20,
+                {"type": "shadowsocks", "method": "aes-256-gcm", "password": SS_PASS},
+            ),
+            stls(
+                "shadowtls-ss2022",
+                39021,
+                21,
+                {"type": "shadowsocks", "method": "2022-blake3-aes-128-gcm", "password": SS2022_PSK},
+            ),
+            stls(
+                "shadowtls-snell-v6",
+                39022,
+                22,
+                {"type": "snell", "version": 6, "psk": SNELL_PSK, "mode": "default"},
+            ),
+            stls(
+                "shadowtls-vless-plain",
+                39023,
+                23,
+                {"type": "vless", "uuid": UUID_STR},
+            ),
+            stls(
+                "shadowtls-vmess",
+                39024,
+                24,
+                {"type": "vmess", "uuid": UUID_STR, "security": "aes-128-gcm", "alter_id": 0},
+            ),
+            stls(
+                "shadowtls-trojan",
+                39025,
+                25,
+                {
+                    "type": "trojan",
+                    "password": TROJAN_PASS,
+                    "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
+                },
+            ),
+        ]
+    )
+    return out
 
 
 def build_concord_proxies(server_host: str, base_port: int) -> list[tuple[str, int, dict]]:
@@ -920,7 +1108,9 @@ def write_concord_client_config(path: str, cport: int, proxy_cfg: dict) -> None:
         )
 
 
-def win_node_for_protocol(name: str, host: str = "127.0.0.1", base: int = 28000) -> dict[str, object]:
+def win_node_for_protocol(
+    name: str, host: str = "127.0.0.1", base: int = 28000, pub_b64: str = ""
+) -> dict[str, object]:
     if name == "ss-aes256":
         return {"tag": "target_node", "type": "shadowsocks", "server": host, "server_port": base + 2, "method": "aes-256-gcm", "password": SS_PASS}
     if name == "ss-chacha20":
@@ -971,10 +1161,68 @@ def win_node_for_protocol(name: str, host: str = "127.0.0.1", base: int = 28000)
             "congestion_controller": "bbr",
             "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h3"]},
         }
+    if name == "vless-reality-vision":
+        return {
+            "tag": "target_node",
+            "type": "vless",
+            "server": host,
+            "server_port": base + 16,
+            "uuid": UUID_STR,
+            "flow": "xtls-rprx-vision",
+            "tls": {
+                "enabled": True,
+                "server_name": "localhost",
+                "reality": {"enabled": True, "public_key": pub_b64, "short_id": SHORT_ID},
+            },
+        }
+    if name == "naive":
+        return {
+            "tag": "target_node",
+            "type": "naive",
+            "server": host,
+            "server_port": base + 17,
+            "username": "alice",
+            "password": TROJAN_PASS,
+            "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
+        }
+    if name == "shadowtls":
+        return {"tag": "target_node", "type": "shadowsocks", "server": host, "server_port": base + 2, "method": "aes-256-gcm", "password": SS_PASS, "detour": "shadowtls_detour"}
+    if name == "shadowtls-ss2022":
+        return {"tag": "target_node", "type": "shadowsocks", "server": host, "server_port": base + 4, "method": "2022-blake3-aes-128-gcm", "password": SS2022_PSK, "detour": "shadowtls_detour"}
+    if name == "shadowtls-snell-v6":
+        return {"tag": "target_node", "type": "snell", "server": host, "server_port": base + 9, "psk": SNELL_PSK, "version": 6, "mode": "default", "detour": "shadowtls_detour"}
+    if name == "shadowtls-vless-plain":
+        return {"tag": "target_node", "type": "vless", "server": host, "server_port": base + 5, "uuid": UUID_STR, "detour": "shadowtls_detour"}
+    if name == "shadowtls-vmess":
+        return {"tag": "target_node", "type": "vmess", "server": host, "server_port": base + 10, "uuid": UUID_STR, "security": "aes-128-gcm", "detour": "shadowtls_detour"}
+    if name == "shadowtls-trojan":
+        return {"tag": "target_node", "type": "trojan", "server": host, "server_port": base + 7, "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}, "detour": "shadowtls_detour"}
     raise ValueError(name)
 
 
-def write_honk_client_config(path: str, cport: int, name: str, host: str = "127.0.0.1", base: int = 28000) -> None:
+def write_honk_client_config(
+    path: str,
+    cport: int,
+    name: str,
+    host: str = "127.0.0.1",
+    base: int = 28000,
+    pub_b64: str = "",
+) -> None:
+    outbounds: list[dict[str, object]] = []
+    if name in SHADOWTLS_PORTS:
+        outbounds.append(
+            {
+                "tag": "shadowtls_detour",
+                "type": "shadowtls",
+                "server": host,
+                "server_port": base + SHADOWTLS_PORTS[name],
+                "version": 3,
+                "password": SHADOWTLS_PASS,
+                "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
+            }
+        )
+    outbounds.append(win_node_for_protocol(name, host, base, pub_b64=pub_b64))
+    outbounds.append({"tag": "proxy", "type": "selector", "outbounds": ["target_node"]})
     with open(path, "w", encoding="utf-8") as f:
         json.dump(
             {
@@ -982,10 +1230,7 @@ def write_honk_client_config(path: str, cport: int, name: str, host: str = "127.
                 "inbounds": [
                     {"tag": "local_in", "type": "mixed", "listen": f"127.0.0.1:{cport}"}
                 ],
-                "outbounds": [
-                    win_node_for_protocol(name, host, base),
-                    {"tag": "proxy", "type": "selector", "outbounds": ["target_node"]},
-                ],
+                "outbounds": outbounds,
                 "route": {
                     "rules": [{"domain_suffix": ["blocked.invalid"], "outbound": "block"}],
                     "final": "proxy",
@@ -1012,6 +1257,8 @@ def run_shared_client_suite(
     server_backend: str = "sing-box",
     honk_server_cfg: str = "",
     functional: list[dict[str, str]] | None = None,
+    server_bin: str = "",
+    pub_b64: str = "",
 ) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]], dict[str, dict[str, float]]]:
     """Compare `honk.exe`, `sing-box.exe`, and optional `concord.exe` as Windows clients against the same server."""
     honk_results: dict[str, dict[str, float]] = {}
@@ -1030,8 +1277,12 @@ def run_shared_client_suite(
         server_host = "127.0.0.1"
         base_port = 28000
         srv_env = {**os.environ, "RUST_LOG": "warn"}
-        procs.append(subprocess.Popen([honk_bin, "--config", honk_server_cfg], env=srv_env))
-        for p in [28001, 28002, 28003, 28004, 28005, 28006, 28007, 28009, 28010, 28011]:
+        procs.append(subprocess.Popen([server_bin or honk_bin, "--config", honk_server_cfg], env=srv_env))
+        for p in [
+            28001, 28002, 28003, 28004, 28005, 28006, 28007,
+            28009, 28010, 28011, 28013, 28015, 28016, 28017,
+            28020, 28021, 28022, 28023, 28024, 28025,
+        ]:
             wait_port(p, timeout=15.0)
         time.sleep(0.3)
     else:
@@ -1188,12 +1439,12 @@ def run_shared_client_suite(
             item
             for item in build_honk_client_protocols(server_host, base_port)
             if (selected_protocols is None or item[0] in selected_protocols)
-            and not (backend_tag == "sing-box" and item[0] in {"trusttunnel-h2", "trusttunnel-h3"})
+            and not (backend_tag == "sing-box" and item[0] in HONK_ONLY_BACKEND_PROTOCOLS)
         ]
         block_checked = False
         for name, cport, _uri in hk_items:
             ccfg = os.path.join(td, f"{backend_tag}_honk_client_{name}.json")
-            write_honk_client_config(ccfg, cport, name, server_host, base_port)
+            write_honk_client_config(ccfg, cport, name, server_host, base_port, pub_b64=pub_b64)
             cproc = subprocess.Popen([honk_bin, "--config", ccfg])
             try:
                 wait_port(cport, timeout=15.0)
@@ -1229,10 +1480,16 @@ def run_shared_client_suite(
         if singbox_bin:
             sb_items = [
                 item
-                for item in build_singbox_outbounds(server_host, base_port)
-                if selected_protocols is None or item[0] in selected_protocols
+                for item in build_singbox_outbounds(
+                    server_host,
+                    base_port,
+                    pub_b64=pub_b64 if backend_tag != "sing-box" else "",
+                    include_naive=backend_tag != "sing-box" and singbox_supports_naive_outbound(singbox_bin),
+                )
+                if (selected_protocols is None or item[0] in selected_protocols)
+                and not (backend_tag == "sing-box" and item[0] in HONK_ONLY_BACKEND_PROTOCOLS)
             ]
-            for name, cport, out_cfg in sb_items:
+            for name, cport, out_cfgs in sb_items:
                 ccfg = os.path.join(td, f"{backend_tag}_sb_client_{name}.json")
                 with open(ccfg, "w", encoding="utf-8") as f:
                     json.dump(
@@ -1246,7 +1503,7 @@ def run_shared_client_suite(
                                     "listen_port": cport,
                                 }
                             ],
-                            "outbounds": [out_cfg],
+                            "outbounds": out_cfgs,
                             "route": {"final": "proxy"},
                         },
                         f,
@@ -1562,6 +1819,14 @@ def parse_protocols(raw: str) -> set[str] | None:
         "socks",
         "trusttunnel-h2",
         "trusttunnel-h3",
+        "vless-reality-vision",
+        "naive",
+        "shadowtls",
+        "shadowtls-ss2022",
+        "shadowtls-snell-v6",
+        "shadowtls-vless-plain",
+        "shadowtls-vmess",
+        "shadowtls-trojan",
     }
     aliases = {
         "hy2": "hysteria2",
@@ -1571,8 +1836,7 @@ def parse_protocols(raw: str) -> set[str] | None:
         "tuic-v5": "tuic",
         "trusttunnel": "trusttunnel-h2",
     }
-    # The same dispatch input reaches the Linux job; its Linux-only protocols are skipped here.
-    linux_only = {"shadowtls-ss2022", "vless-reality-vision", "naive"}
+    linux_only: set[str] = set()
     selected: set[str] = set()
     unknown: list[str] = []
     for tok in tokens:
@@ -1602,6 +1866,11 @@ def main() -> int:
         choices=("sing-box", "honk", "both"),
         default="sing-box",
         help="Local shared server backend for client benchmarks (default: sing-box)",
+    )
+    ap.add_argument(
+        "--server-bin",
+        default="",
+        help="Optional honk-server.exe (with server_inbounds) used when --server-backend includes honk; defaults to honk_bin",
     )
     ap.add_argument(
         "--server-host",
@@ -1635,7 +1904,9 @@ def main() -> int:
     honk_bench: dict[str, dict[str, float]] = {}
 
     with tempfile.TemporaryDirectory(prefix="honk-win-e2e-") as td:
-        cert_path, key_path = gen_self_signed_cert(td)
+        cert_path, key_path, priv_b64, pub_b64 = gen_self_signed_cert(td)
+        tls_decoy_srv, fallback_tls_port = start_fallback_tls_server(cert_path, key_path)
+        server_bin = args.server_bin or args.honk_bin
         server_cfg = os.path.join(td, "server.json")
         with open(server_cfg, "w", encoding="utf-8") as f:
             json.dump(
@@ -1656,6 +1927,14 @@ def main() -> int:
                         {"tag": "in_anytls", "type": "anytls", "listen": "127.0.0.1:28011", "password": TROJAN_PASS, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
                         {"tag": "in_tuic", "type": "tuic", "listen": "127.0.0.1:28012", "uuid": UUID_STR, "password": TROJAN_PASS, "congestion_control": "bbr", "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
                         {"tag": "in_trusttunnel", "type": "trusttunnel", "listen": "127.0.0.1:28015", "users": [{"name": "alice", "credential": TROJAN_PASS}], "http3": True, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path, "alpn": ["h2"]}},
+                        {"tag": "in_vless_reality", "type": "vless", "listen": "127.0.0.1:28016", "uuid": UUID_STR, "flow": "xtls-rprx-vision", "tls": {"enabled": True, "reality": {"enabled": True, "private_key": priv_b64, "short_ids": [SHORT_ID], "handshake": {"server": "127.0.0.1", "server_port": fallback_tls_port}, "server_names": ["localhost"]}}},
+                        {"tag": "in_naive", "type": "naive", "listen": "127.0.0.1:28017", "users": [{"name": "alice", "credential": TROJAN_PASS}], "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path, "alpn": ["h2"]}},
+                        {"tag": "in_shadowtls", "type": "shadowtls", "listen": "127.0.0.1:28020", "password": SHADOWTLS_PASS, "handshake_dest": f"127.0.0.1:{fallback_tls_port}", "inner_dest": "127.0.0.1:28002"},
+                        {"tag": "in_shadowtls_ss2022", "type": "shadowtls", "listen": "127.0.0.1:28021", "password": SHADOWTLS_PASS, "handshake_dest": f"127.0.0.1:{fallback_tls_port}", "inner_dest": "127.0.0.1:28004"},
+                        {"tag": "in_shadowtls_snell_v6", "type": "shadowtls", "listen": "127.0.0.1:28022", "password": SHADOWTLS_PASS, "handshake_dest": f"127.0.0.1:{fallback_tls_port}", "inner_dest": "127.0.0.1:28009"},
+                        {"tag": "in_shadowtls_vless_plain", "type": "shadowtls", "listen": "127.0.0.1:28023", "password": SHADOWTLS_PASS, "handshake_dest": f"127.0.0.1:{fallback_tls_port}", "inner_dest": "127.0.0.1:28005"},
+                        {"tag": "in_shadowtls_vmess", "type": "shadowtls", "listen": "127.0.0.1:28024", "password": SHADOWTLS_PASS, "handshake_dest": f"127.0.0.1:{fallback_tls_port}", "inner_dest": "127.0.0.1:28010"},
+                        {"tag": "in_shadowtls_trojan", "type": "shadowtls", "listen": "127.0.0.1:28025", "password": SHADOWTLS_PASS, "handshake_dest": f"127.0.0.1:{fallback_tls_port}", "inner_dest": "127.0.0.1:28007"},
                     ],
                     "route": {"final": "direct"},
                 },
@@ -1708,6 +1987,14 @@ def main() -> int:
             ("socks", 29014, "socks5://127.0.0.1:28001#win-socks"),
             ("trusttunnel-h2", 29015, f"trusttunnel://alice:{TROJAN_PASS}@127.0.0.1:28015#win-trusttunnel-h2"),
             ("trusttunnel-h3", 29016, f"trusttunnel://alice:{TROJAN_PASS}@127.0.0.1:28015?h3=true#win-trusttunnel-h3"),
+            ("vless-reality-vision", 29018, ""),
+            ("naive", 29019, ""),
+            ("shadowtls", 29020, ""),
+            ("shadowtls-ss2022", 29021, ""),
+            ("shadowtls-snell-v6", 29022, ""),
+            ("shadowtls-vless-plain", 29023, ""),
+            ("shadowtls-vmess", 29024, ""),
+            ("shadowtls-trojan", 29025, ""),
         ]
         if selected_protocols is not None:
             protocols = [item for item in protocols if item[0] in selected_protocols]
@@ -1718,8 +2005,12 @@ def main() -> int:
             srv_procs: list[subprocess.Popen] = []
             try:
                 srv_env = {**os.environ, "RUST_LOG": "warn"}
-                srv_procs.append(subprocess.Popen([args.honk_bin, "--config", server_cfg], env=srv_env))
-                for p in [28001, 28002, 28003, 28004, 28005, 28006, 28007, 28009, 28010, 28011, 28013, 28015]:
+                srv_procs.append(subprocess.Popen([server_bin, "--config", server_cfg], env=srv_env))
+                for p in [
+                    28001, 28002, 28003, 28004, 28005, 28006, 28007,
+                    28009, 28010, 28011, 28013, 28015, 28016, 28017,
+                    28020, 28021, 28022, 28023, 28024, 28025,
+                ]:
                     wait_port(p, timeout=15.0)
                 time.sleep(0.3)
 
@@ -1736,7 +2027,7 @@ def main() -> int:
                 block_checked = False
                 for name, cport, _uri in protocols:
                     ccfg = os.path.join(td, f"client_{name}.json")
-                    write_honk_client_config(ccfg, cport, name)
+                    write_honk_client_config(ccfg, cport, name, pub_b64=pub_b64)
                     cproc = subprocess.Popen([args.honk_bin, "--config", ccfg])
                     try:
                         wait_port(cport, timeout=15.0)
@@ -1835,6 +2126,8 @@ def main() -> int:
                     server_backend=backend,
                     honk_server_cfg=server_cfg,
                     functional=functional if (backend == "sing-box" and not functional) else None,
+                    server_bin=server_bin,
+                    pub_b64=pub_b64,
                 )
                 backends_report[backend] = {"honk": hk_b, "singbox": sb_b, "concord": cc_b}
 
@@ -1855,6 +2148,8 @@ def main() -> int:
 
         pool.close()
         pool.join()
+        tls_decoy_srv.shutdown()
+        tls_decoy_srv.server_close()
         if target_proc is not None:
             target_proc.terminate()
             target_proc.join(timeout=5)
