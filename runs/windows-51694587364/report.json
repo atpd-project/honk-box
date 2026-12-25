@@ -1,0 +1,24 @@
+{
+  "honk_size_mib": 22.54,
+  "singbox_size_mib": 0.0,
+  "concord_size_mib": 0.0,
+  "singbox_version": "",
+  "server_backend": "honk.exe self-hosted",
+  "runner": {
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+    "cpu_short": "INTEL XEON PLATINUM 8573C",
+    "cores": 4,
+    "ram_gib": 16.0,
+    "os": "Windows",
+    "arch": "AMD64",
+    "tier": "unknown",
+    "image": "win25-vs2026",
+    "runner_name": "GitHub Actions 1000025032"
+  },
+  "bytes_mb": 32,
+  "functional": [],
+  "honk": {},
+  "singbox": {},
+  "concord": {},
+  "backends": {}
+}
