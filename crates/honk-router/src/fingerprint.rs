@@ -1,26 +1,28 @@
 use sha2::{Digest, Sha256};
 
 use super::{
-    CompiledCondition, CompiledPredicate, CompiledRoute, CompiledSniff, RouteAction,
-    domain::DomainMatcherKey,
+    CompiledCondition, CompiledPredicate, CompiledResolve, CompiledRoute, CompiledSniff,
+    RouteAction, domain::DomainMatcherKey,
 };
 
 /// Hash the policy's semantic inputs without depending on derived compiler state.
 pub(super) fn policy(
     routes: &[CompiledRoute],
     sniffs: &[CompiledSniff],
+    resolves: &[CompiledResolve],
     domain_keys: &[DomainMatcherKey],
     fallback: &RouteAction,
     rule_set_fingerprint: [u8; 32],
 ) -> [u8; 32] {
     let mut hash = Sha256::new();
-    hash.update(b"honk.routing-policy.v4\0");
+    hash.update(b"honk.routing-policy.v5\0");
     let mut encoder = Encoder { hash: &mut hash };
     encode_action(&mut encoder, fallback);
     encoder.fixed(&rule_set_fingerprint);
     encoder.list(routes, encode_route);
     encoder.list(domain_keys, encode_domain_key);
     encoder.list(sniffs, encode_sniff);
+    encoder.list(resolves, encode_resolve);
     hash.finalize().into()
 }
 
@@ -92,6 +94,15 @@ fn encode_sniff(encoder: &mut Encoder<'_>, sniff: &CompiledSniff) {
             .map_or(0, |timeout| timeout.as_millis() as u64)
             .to_le_bytes(),
     );
+}
+
+fn encode_resolve(encoder: &mut Encoder<'_>, rule: &CompiledResolve) {
+    encoder.u32(rule.position as u32);
+    encoder.list(&rule.conditions, encode_condition);
+    encoder.bool(rule.invert);
+    encoder.bool(rule.options.server.is_some());
+    encoder.string(rule.options.server.as_deref().unwrap_or_default());
+    encoder.bool(rule.options.route_only);
 }
 
 fn encode_action(encoder: &mut Encoder<'_>, action: &RouteAction) {
@@ -291,7 +302,7 @@ mod tests {
             mark: None,
             direct_mark_index: None,
         };
-        policy(routes, &[], keys, &fallback, [0; 32])
+        policy(routes, &[], &[], keys, &fallback, [0; 32])
     }
 
     #[test]
@@ -391,13 +402,13 @@ mod tests {
             },
         ] {
             assert_ne!(
-                policy(routes, &[], &[], &plain, [0; 32]),
-                policy(routes, &[], &[], &fallback, [0; 32])
+                policy(routes, &[], &[], &[], &plain, [0; 32]),
+                policy(routes, &[], &[], &[], &fallback, [0; 32])
             );
         }
         assert_ne!(
-            policy(routes, &[], &[], &plain, [0; 32]),
-            policy(routes, &[], &[], &plain, [1; 32])
+            policy(routes, &[], &[], &[], &plain, [0; 32]),
+            policy(routes, &[], &[], &[], &plain, [1; 32])
         );
     }
 

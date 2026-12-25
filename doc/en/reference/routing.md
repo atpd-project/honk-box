@@ -267,6 +267,38 @@ Here honk routes private addresses without sniffing or a DNS reality check, and 
 - Sniff rules act on traffic of `ebpf`, `tun`, `tproxy` and `redirect` inbounds. On Linux, honk warns when the configuration has none of them.
 - honk does not implement sing-box's per-rule destination override. `override_destination` or `sniff_override_destination` on a sniff rule fails loading; use `dial_mode`.
 
+## Resolve rules
+
+A rule with `"action": "resolve"` selects no outbound. When a connection to a domain name reaches it, honk looks the name up, and the rules below it match the addresses it found.
+
+```json
+{
+  "route": {
+    "rules": [
+      { "domain_suffix": ["example.com"], "outbound": "proxy" },
+      { "action": "resolve", "server": "local", "route_only": true },
+      { "ip_cidr": ["10.0.0.0/8"], "outbound": "direct" }
+    ],
+    "final": "proxy"
+  }
+}
+```
+
+Here a name outside `example.com` is looked up at the DNS server `local`. If it has an address in `10.0.0.0/8` it goes direct; otherwise the proxy receives the name, not the address.
+
+| Field | Meaning |
+| --- | --- |
+| match fields | The same as in other rules. None means every connection. |
+| `server` | Tag of the DNS server to ask. The DNS rules and the DNS cache are then skipped. Omitted means the lookup follows the DNS rules. |
+| `route_only` | `true` uses the addresses only to select the rule. Default `false`. `match_only` is its earlier name. |
+
+- Without `route_only`, the outbound dials the addresses instead of the name. A proxy receives the first address, so it cannot resolve the name itself.
+- IP conditions (`ip_cidr`, `ip_is_private`, `ip_version` and rule sets) match when any found address matches.
+- If a connection reaches several resolve rules, each rule below sees the latest answer. honk dials the latest answer of a rule without `route_only`.
+- A failed lookup ends the connection.
+- The rule does nothing for a connection to an IP address, as in sing-box. That is all traffic of `ebpf`, `tun`, `tproxy` and `redirect` inbounds, even when honk sniffed a name. It acts on inbounds whose clients send names, such as `mixed`, `socks`, `http` and the proxy server types.
+- `strategy`, `disable_cache`, `rewrite_ttl`, `client_subnet` and other options fail loading. The address family follows [`dns.strategy`](./dns.md#strategy).
+
 ## Policy-routing marks
 
 A `direct` rule may carry a policy-routing mark (internal-model field `mark`; its exact JSON spelling is not yet verified — this page writes `"mark": 512`, the decimal form of `0x200`). The range is `0..=0x3fffffff`; bits `0xc0000000` belong to the datapath, not user policy. Out-of-range or malformed marks reject the configuration; unlike the global mark setting, a malformed direct mark never silently becomes zero. Marks apply to `direct` only, not to proxy or group targets.

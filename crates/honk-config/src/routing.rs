@@ -1,16 +1,19 @@
 mod action_reasons;
 mod clash_display;
 mod hijack_dns;
+mod resolve;
 mod rule_set;
 mod sniff;
 
 pub(crate) use action_reasons::{
-    ROUTE_ACTION_REQUIRES_OUTBOUND, ROUTE_RULE_REQUIRES_OUTBOUND_OR_ACTION, SNIFF_MUST_OR_MARK,
-    SNIFF_OVERRIDE_DESTINATION, SNIFF_TIMEOUT, SNIFF_UNKNOWN_SNIFFER, UNSUPPORTED_ROUTE_ACTION,
-    action_option_reason, action_outbound_conflict_reason, action_rule_reason,
+    RESOLVE_MUST_OR_MARK, ROUTE_ACTION_REQUIRES_OUTBOUND, ROUTE_RULE_REQUIRES_OUTBOUND_OR_ACTION,
+    SNIFF_MUST_OR_MARK, SNIFF_OVERRIDE_DESTINATION, SNIFF_TIMEOUT, SNIFF_UNKNOWN_SNIFFER,
+    UNSUPPORTED_ROUTE_ACTION, action_option_reason, action_outbound_conflict_reason,
+    action_rule_reason,
 };
 pub use clash_display::ClashRuleDisplay;
 use clash_display::clash_api_rule_type;
+pub use resolve::ResolveOptions;
 pub use rule_set::RuleSetConfig;
 pub(crate) use rule_set::rule_set_reason;
 pub use sniff::{SNIFFED_PROTOCOLS, SniffRule};
@@ -652,6 +655,13 @@ struct WireRule {
     sniffer: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     timeout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    route_only: Option<bool>,
+    /// The earlier spelling of `route_only`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    match_only: Option<bool>,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     priority: u32,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -672,21 +682,18 @@ enum ParsedWireRule {
     Rule(Box<RoutingRule>),
     /// `position` is filled in by the caller, which knows the kept rules.
     Sniff(Box<SniffRule>),
-    /// sing-box action with no honk-box routing equivalent; carries the
-    /// action name so the drop can be reported instead of silent.
-    ///
-    /// Bare `resolve`/`route-options` rules stay a warning, not an error: they
-    /// appear in nearly every sing-box template and are close to no-ops. Anything
-    /// that would change behaviour beyond that — action option fields, or
-    /// an action combined with `outbound` — fails closed in `into_parsed`.
-    ActionOnly(&'static str),
+    /// A bare `route-options` rule. It stays a warning, not an error: without
+    /// options it does nothing in sing-box either. Any other key, or an
+    /// `outbound`, fails closed in `into_parsed`.
+    ActionOnly,
     /// The inbounds whose DNS the rule takes, see [`WireLogicalSubRule::dns_scope`].
     HijackDns(Option<Vec<String>>),
 }
 
 /// sing-box route-rule action option fields without a honk equivalent:
 /// carrying one must fail closed instead of dropping with the rule. The
-/// `sniff` options are [`WireRule`] fields, accepted on that action only.
+/// `sniff` and `resolve` options are [`WireRule`] fields, each accepted on its
+/// action only.
 const ACTION_OPTION_KEYS: &[&str] = &[
     // resolve
     "strategy",
@@ -728,6 +735,9 @@ impl WireRule {
                 action: None,
                 sniffer: Vec::new(),
                 timeout: None,
+                server: None,
+                route_only: None,
+                match_only: None,
                 priority: rule.priority,
                 must: rule.must,
                 mark: rule.mark,
@@ -747,18 +757,14 @@ impl WireRule {
                 action: None,
                 sniffer: Vec::new(),
                 timeout: None,
+                server: None,
+                route_only: None,
+                match_only: None,
                 priority: rule.priority,
                 must: rule.must,
                 mark: rule.mark,
             }
         }
-    }
-
-    fn dropped_action(&self) -> Option<&'static str> {
-        let action = self.action.as_deref()?;
-        ["resolve", "hijack-dns", "route-options"]
-            .into_iter()
-            .find(|name| self.outbound.is_none() && *name == action)
     }
 
     fn unknown_keys(&self) -> Vec<String> {
@@ -779,14 +785,7 @@ impl WireRule {
         for (idx, child) in self.rules.iter().enumerate() {
             child.collect_unknown_keys(&format!("rules[{idx}]."), &mut out);
         }
-        if self.action.as_deref() != Some("sniff") {
-            if !self.sniffer.is_empty() {
-                out.push("sniffer".to_owned());
-            }
-            if self.timeout.is_some() {
-                out.push("timeout".to_owned());
-            }
-        }
+        out.extend(self.misplaced_options().map(str::to_owned));
         out
     }
 
@@ -810,6 +809,7 @@ impl WireRule {
                 .iter()
                 .any(|option| self.cond.unknown.contains_key(*option))
                 || (action != "sniff" && self.has_sniff_options())
+                || (action != "resolve" && self.resolve_option_keys().next().is_some())
             {
                 return Err(action_option_reason(action).to_owned());
             }
@@ -817,6 +817,11 @@ impl WireRule {
                 ("route", true) | ("reject" | "direct", false) => {}
                 ("route", false) => {
                     return Err(ROUTE_ACTION_REQUIRES_OUTBOUND.to_owned());
+                }
+                ("resolve" | "hijack-dns" | "route-options", false)
+                    if !self.unknown_keys().is_empty() =>
+                {
+                    return Err(action_option_reason(action).to_owned());
                 }
                 ("sniff", false) => {
                     return self
@@ -834,9 +839,13 @@ impl WireRule {
                     };
                     return Ok(ParsedWireRule::HijackDns(condition.dns_scope()));
                 }
-                ("resolve" | "route-options", false) => {
-                    let action = self.dropped_action().expect("known action-only rule");
-                    return Ok(ParsedWireRule::ActionOnly(action));
+                ("resolve", false) => {
+                    return self
+                        .into_resolve_rule()
+                        .map(|rule| ParsedWireRule::Sniff(Box::new(rule)));
+                }
+                ("route-options", false) => {
+                    return Ok(ParsedWireRule::ActionOnly);
                 }
                 (
                     "sniff" | "resolve" | "hijack-dns" | "route-options" | "reject" | "direct",
@@ -878,19 +887,9 @@ impl WireRule {
 }
 
 /// Keys of one `route.rules[]` entry that honk does not support. Empty for a
-/// rule the loader drops with a warning, or one that fails to decode at all.
-/// A dropped-action rule carrying an action option fails closed instead of
-/// dropping, so its keys are named like any other unsupported key.
+/// rule that fails to decode at all.
 pub(crate) fn unknown_rule_keys(rule: &serde_json::Value) -> Vec<String> {
     WireRule::deserialize(rule)
-        .ok()
-        .filter(|wire| {
-            wire.dropped_action().is_none()
-                || wire.has_sniff_options()
-                || ACTION_OPTION_KEYS
-                    .iter()
-                    .any(|option| wire.cond.unknown.contains_key(*option))
-        })
         .map(|wire| wire.unknown_keys())
         .unwrap_or_default()
 }
@@ -907,7 +906,7 @@ impl<'de> Deserialize<'de> for RoutingRule {
         match wire.into_parsed().map_err(serde::de::Error::custom)? {
             ParsedWireRule::Rule(rule) => Ok(*rule),
             ParsedWireRule::Sniff(_)
-            | ParsedWireRule::ActionOnly(_)
+            | ParsedWireRule::ActionOnly
             | ParsedWireRule::HijackDns(_) => Err(serde::de::Error::custom(
                 "action-only rule cannot be deserialized as standalone RoutingRule",
             )),
@@ -1190,8 +1189,9 @@ pub struct DomainResolverOptions {
 pub struct RoutingConfig {
     /// Routing rules
     pub rules: Vec<RoutingRule>,
-    /// `"action": "sniff"` rules, in configured order. When present they decide
-    /// which gateway flows are sniffed; without any, `dial_mode` alone does.
+    /// `"action": "sniff"` and `"action": "resolve"` rules, in configured order. The
+    /// sniff rules, when present, decide which gateway flows are sniffed; without
+    /// any, `dial_mode` alone does.
     pub sniff_rules: Vec<SniffRule>,
     /// Declared `sing-box` rule-sets (`.srs` binary or source) referenced by `rule_set` matchers.
     pub rule_set: Vec<RuleSetConfig>,
@@ -1230,7 +1230,7 @@ pub struct RoutingConfig {
     /// Action-only rules dropped while parsing, as (one-based rule
     /// ordinal, action name); the config loader turns these into
     /// warnings so the drop is not silent. Never serialized.
-    pub(crate) dropped_action_only_rules: Vec<(usize, &'static str)>,
+    pub(crate) dropped_action_only_rules: Vec<usize>,
     /// `hijack-dns` rules as (one-based rule ordinal, inbounds whose DNS it takes); the
     /// config loader turns them into `dns_hijack` entries of the tun inbounds.
     /// Never serialized.
@@ -1335,9 +1335,7 @@ impl<'de> Deserialize<'de> for RoutingConfig {
                     rule.position = rules.len();
                     sniff_rules.push(*rule);
                 }
-                ParsedWireRule::ActionOnly(action) => {
-                    dropped_action_only_rules.push((index + 1, action));
-                }
+                ParsedWireRule::ActionOnly => dropped_action_only_rules.push(index + 1),
                 ParsedWireRule::HijackDns(scope) => hijack_dns_rules.push((index + 1, scope)),
             }
         }
@@ -1411,7 +1409,7 @@ impl Default for RoutingConfig {
 
 impl RoutingConfig {
     /// Every routing rule with its one-based position in the serialized `rules`
-    /// list, where sniff rules count too.
+    /// list, where sniff and resolve rules count too.
     pub(crate) fn numbered_rules(&self) -> impl Iterator<Item = (usize, &RoutingRule)> {
         self.rules.iter().enumerate().map(move |(index, rule)| {
             let sniffs = self
@@ -1423,14 +1421,14 @@ impl RoutingConfig {
         })
     }
 
-    /// Conditions of every rule, sniff rules included, numbered the same way.
+    /// Conditions of every rule, sniff and resolve rules included, numbered the same way.
     pub(crate) fn numbered_conditions(&self) -> impl Iterator<Item = (usize, &RoutingCondition)> {
         self.numbered_rules()
             .map(|(number, rule)| (number, &rule.condition))
-            .chain(self.sniff_rules.iter().enumerate().map(|(nth, rule)| {
-                let before = rule.position.min(self.rules.len());
-                (before + nth + 1, &rule.condition)
-            }))
+            .chain(
+                self.numbered_sniff_rules()
+                    .map(|(number, rule)| (number, &rule.condition)),
+            )
     }
 
     fn wire_rules(&self) -> Vec<WireRule> {

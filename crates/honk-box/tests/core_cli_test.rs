@@ -38,7 +38,7 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
             ],
             "route": {
                 "rules": [
-                    { "action": "resolve" },
+                    { "action": "hijack-dns", "port": 53 },
                     { "action": "route-options" },
                     { "domain": [domain], "outbound": "proxy" }
                 ],
@@ -113,13 +113,13 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
     };
     let result = (|| -> Result<([usize; 2], [usize; 2]), String> {
         wait_for("startup diagnostic", &|log| {
-            diagnostic_count(log, "'resolve' is ignored") >= 1
+            diagnostic_count(log, "'hijack-dns' is ignored") >= 1
         })?;
         wait_for("Router ready", &|log| log.contains("Router ready"))?;
         let startup_diagnostics = {
             let output = output.lock();
             [
-                diagnostic_count(&output, "'resolve' is ignored"),
+                diagnostic_count(&output, "'hijack-dns' is ignored"),
                 diagnostic_count(&output, "'route-options' is ignored"),
             ]
         };
@@ -141,7 +141,7 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
         )
         .map_err(|error| error.to_string())?;
         wait_for("SIGHUP diagnostic", &|log| {
-            diagnostic_count(log, "'resolve' is ignored") >= 2
+            diagnostic_count(log, "'hijack-dns' is ignored") >= 2
         })?;
         wait_for("SIGHUP reload request 1 applied", &|log| {
             log.contains("SIGHUP reload request 1 applied")
@@ -149,7 +149,7 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
         let cumulative_diagnostics = {
             let output = output.lock();
             [
-                diagnostic_count(&output, "'resolve' is ignored"),
+                diagnostic_count(&output, "'hijack-dns' is ignored"),
                 diagnostic_count(&output, "'route-options' is ignored"),
             ]
         };

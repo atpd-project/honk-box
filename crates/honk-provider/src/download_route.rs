@@ -27,7 +27,10 @@ use tokio::time::{Instant, timeout_at};
 use tracing::debug;
 
 use crate::marked_http::{self, Deadline, Reply};
-use honk_router::{CompiledPredicate, ConnectionInfo, Router, SniffPlan, Sniffed};
+use honk_dns::planner::PlanError;
+use honk_router::{
+    CompiledPredicate, ConnectionInfo, ResolvedName, Router, SniffPlan, Sniffed, dial_addrs,
+};
 
 /// What a download needs to be routed like user traffic.
 #[derive(Clone, Copy)]
@@ -127,6 +130,9 @@ pub struct Decision {
     pub outbound_tag: String,
     #[cfg_attr(not(feature = "server"), allow(dead_code))]
     pub rule_desc: String,
+    /// What a `resolve` rule found, to dial in place of the name.
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    pub dial_addrs: Option<Vec<IpAddr>>,
 }
 
 #[cfg_attr(not(feature = "server"), allow(dead_code))]
@@ -137,6 +143,13 @@ pub struct InboundRoutingContext<'a> {
     pub src_addr: SocketAddr,
     pub protocol: &'static str,
     pub sniffed: Sniffed,
+}
+
+/// What the `resolve` rules of one policy found for a flow.
+#[derive(Default)]
+struct Resolved {
+    names: Vec<ResolvedName>,
+    policy: [u8; 32],
 }
 
 impl InboundRoutingContext<'_> {
@@ -231,12 +244,66 @@ impl Outbounds<'_> {
         router.userspace_sniff_plan(&inbound_ctx.connection(None, dst))
     }
 
+    /// Runs the `resolve` rules that a flow to the name `host` reaches.
+    /// A failed lookup fails the flow, as in sing-box.
+    async fn resolve_inbound(
+        &self,
+        inbound_ctx: &InboundRoutingContext<'_>,
+        (host, port): (&str, u16),
+        dns: Option<&honk_dns::DnsService>,
+    ) -> anyhow::Result<Resolved> {
+        // A lookup must not hold up a reload.
+        let router = self.router.read().await.clone();
+        if !router.has_resolve_rules() || parse_host_ip(host).is_some() {
+            return Ok(Resolved::default());
+        }
+        let unknown = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port);
+        let mut info = inbound_ctx.connection(Some(host.to_owned()), unknown);
+        let mut from = 0;
+        while let Some((index, rule)) = router.next_resolve(&info, from) {
+            let addrs = match (dns, rule.server()) {
+                (Some(dns), Some(server)) => dns.resolve_name_through(host, server).await?,
+                (Some(dns), None) => {
+                    let found = dns
+                        .resolve_name_for_source(host, inbound_ctx.src_addr)
+                        .await;
+                    match found {
+                        Ok(found) => found.into_addrs(),
+                        // `as_is` asks for the client's own resolver, which is not known here.
+                        Err(error)
+                            if matches!(
+                                error.downcast_ref(),
+                                Some(PlanError::MissingOriginalDestination)
+                            ) =>
+                        {
+                            honk_transport::bootstrap::resolve(host).await?
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                (None, Some(server)) => {
+                    anyhow::bail!("no DNS service to ask server '{server}' for '{host}'")
+                }
+                (None, None) => honk_transport::bootstrap::resolve(host).await?,
+            };
+            anyhow::ensure!(!addrs.is_empty(), "'{host}' has no address");
+            info.resolved.push(rule.found(addrs));
+            from = index + 1;
+        }
+        Ok(Resolved {
+            names: info.resolved,
+            policy: router.policy_fingerprint(),
+        })
+    }
+
     #[cfg_attr(not(feature = "server"), allow(dead_code))]
     pub async fn decide_inbound(
         &self,
         inbound_ctx: InboundRoutingContext<'_>,
         target: (&str, u16),
+        dns: Option<&honk_dns::DnsService>,
     ) -> anyhow::Result<Decision> {
+        let resolved = self.resolve_inbound(&inbound_ctx, target, dns).await?;
         self.decide_with_inbound(
             None,
             "inbound",
@@ -244,7 +311,7 @@ impl Outbounds<'_> {
             target,
             None,
             None,
-            Some(inbound_ctx),
+            Some((inbound_ctx, resolved)),
         )
         .await
     }
@@ -258,14 +325,19 @@ impl Outbounds<'_> {
         (host, port): (&str, u16),
         original: Option<&ScoreContinuation>,
         strict_resolver: Option<&str>,
-        inbound_ctx: Option<InboundRoutingContext<'_>>,
+        inbound_ctx: Option<(InboundRoutingContext<'_>, Resolved)>,
     ) -> anyhow::Result<Decision> {
         let host_ip = parse_host_ip(host);
+        let (inbound_ctx, found) = inbound_ctx.unzip();
+        let found = found.unwrap_or_default();
+        let by_rule = !found.names.is_empty();
         // An inbound's domain is looked up only for rules that need its address.
-        let skip_lookup = inbound_ctx.is_some() && {
-            let router = self.router.read().await;
-            !needs_destination_ip(&router, None)
-        };
+        // After a `resolve` rule, its answer is what the rules below it see.
+        let skip_lookup = by_rule
+            || inbound_ctx.is_some() && {
+                let router = self.router.read().await;
+                !needs_destination_ip(&router, None)
+            };
         let resolved = match (host_ip, strict_resolver) {
             (Some(ip), _) => Ok(vec![ip]),
             (None, _) if skip_lookup => Ok(Vec::new()),
@@ -283,7 +355,7 @@ impl Outbounds<'_> {
         let dst_ip = resolved_ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         let domain = host_ip.is_none().then(|| host.to_string());
         let has_inbound_ctx = inbound_ctx.is_some();
-        let info = match &inbound_ctx {
+        let mut info = match &inbound_ctx {
             Some(ctx) => ctx.connection(domain.clone(), SocketAddr::new(dst_ip, port)),
             None => ConnectionInfo {
                 domain: domain.clone(),
@@ -296,14 +368,26 @@ impl Outbounds<'_> {
                 ..Default::default()
             },
         };
+        info.resolved = found.names;
+        let dial_addrs = dial_addrs(&info.resolved).map(<[IpAddr]>::to_vec);
+        let resolved_ip = dial_addrs
+            .as_ref()
+            .and_then(|addrs| addrs.first().copied())
+            .or(resolved_ip);
+        let dst_ip = resolved_ip.unwrap_or(dst_ip);
         // Reload publishes router, config, groups and runtimes under these locks, in this order.
         let router = self.router.read().await;
+        anyhow::ensure!(
+            !by_rule || router.policy_fingerprint() == found.policy,
+            "{purpose}: the routing rules changed while '{host}' was being looked up"
+        );
         let config = self.config.read().await;
         let mut unchecked_ip_rules = false;
         let (outbound, rule) = match detour {
             None => {
                 let (action, matched) = router.route_action(&info);
                 unchecked_ip_rules = has_inbound_ctx
+                    && !by_rule
                     && resolved_ip.is_none()
                     && needs_destination_ip(&router, matched.as_ref().map(|hit| hit.rule_id));
                 let rule = matched.map(|m| format!("{}:{}", m.rule_type, m.rule_payload));
@@ -441,6 +525,7 @@ impl Outbounds<'_> {
             selection_chain,
             outbound_tag: outbound,
             rule_desc: rule.unwrap_or_else(|| "Fallback".to_owned()),
+            dial_addrs,
         })
     }
 }

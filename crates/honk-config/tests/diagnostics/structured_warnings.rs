@@ -244,7 +244,7 @@ fn action_only_rules_warn_bare_but_fail_closed_with_options_or_outbound() {
     let config = Config::from_json_str_with_detailed_diagnostics(
         r#"{"route":{"rules":[
             {"action":"sniff"},
-            {"action":"resolve"},
+            {"action":"resolve","_note":"kept"},
             {"port":53,"action":"hijack-dns"},
             {"action":"route-options"},
             {"action":"route","outbound":"direct"}
@@ -253,16 +253,15 @@ fn action_only_rules_warn_bare_but_fail_closed_with_options_or_outbound() {
     )
     .expect("bare action-only rules still parse");
     assert_eq!(config.routing.rules.len(), 1);
-    assert_eq!(config.routing.sniff_rules.len(), 1);
+    assert_eq!(config.routing.sniff_rules.len(), 2);
     let messages: Vec<&str> = diagnostics
         .iter()
         .filter(|d| d.code == "ignored-action-only-rule")
         .map(|d| d.message.as_ref())
         .collect();
-    assert_eq!(messages.len(), 3, "{diagnostics:?}");
-    assert!(messages[0].contains("does not resolve the destination domain"));
-    assert!(messages[2].contains("gateway/TUN DNS settings"));
-    assert!(messages[1].contains("no per-rule route options"));
+    assert_eq!(messages.len(), 2, "{diagnostics:?}");
+    assert!(messages[0].contains("no per-rule route options"));
+    assert!(messages[1].contains("gateway/TUN DNS settings"));
 
     // Action options and action/outbound combinations change behaviour
     // beyond a bare no-op, so they fail closed. Load errors are static text
@@ -322,6 +321,66 @@ fn action_only_rules_warn_bare_but_fail_closed_with_options_or_outbound() {
             r#"{"action":"resolve","strategy":"ipv4_only"}"#,
             "action 'resolve' has an unsupported option",
             Some("route.rules[1].strategy"),
+        ),
+        (
+            r#"{"action":"resolve","disable_cache":true}"#,
+            "action 'resolve' has an unsupported option",
+            Some("route.rules[1].disable_cache"),
+        ),
+        (
+            r#"{"action":"resolve","bogus":1}"#,
+            "action 'resolve' has an unsupported option",
+            Some("route.rules[1].bogus"),
+        ),
+        (
+            r#"{"action":"sniff","route_only":true}"#,
+            "action 'sniff' has an unsupported option",
+            Some("route.rules[1].route_only"),
+        ),
+        (
+            r#"{"action":"route","outbound":"direct","match_only":false}"#,
+            "action 'route' has an unsupported option",
+            Some("route.rules[1].match_only"),
+        ),
+        (
+            r#"{"action":"route-options","tls_fragment":true}"#,
+            "action 'route-options' has an unsupported option",
+            Some("route.rules[1].tls_fragment"),
+        ),
+        (
+            r#"{"action":"route-options","server":"local"}"#,
+            "action 'route-options' has an unsupported option",
+            Some("route.rules[1].server"),
+        ),
+        (
+            r#"{"action":"hijack-dns","port":53,"bogus":1}"#,
+            "action 'hijack-dns' has an unsupported option",
+            Some("route.rules[1].bogus"),
+        ),
+        (
+            r#"{"action":"hijack-dns","type":"logical","mode":"or","rules":[{"port":53,"bogus":1}]}"#,
+            "action 'hijack-dns' has an unsupported option",
+            Some("route.rules[1].rules[0].bogus"),
+        ),
+        (
+            r#"{"action":"route-options","mark":5}"#,
+            "action 'route-options' has an unsupported option",
+            Some("route.rules[1].mark"),
+        ),
+        (
+            r#"{"action":"hijack-dns","port":53,"must":true}"#,
+            "action 'hijack-dns' has an unsupported option",
+            Some("route.rules[1].must"),
+        ),
+        (
+            r#"{"action":"resolve","must":true}"#,
+            "action 'resolve' cannot be combined with must or mark",
+            None,
+        ),
+        (
+            r#"{"outbound":"direct","route_only":true}"#,
+            "unsupported",
+            Some("route.rules[1].route_only"),
         ),
         (
             r#"{"action":"route-options","override_port":8443}"#,
@@ -432,6 +491,22 @@ fn sniff_rules_are_validated_like_other_rules() {
         let setting = error.diagnostic.setting.to_string();
         assert!(setting.contains("rules[2]"), "{setting}");
     }
+}
+
+#[test]
+fn a_resolve_rule_must_name_a_declared_dns_server() {
+    let check = |server: &str| {
+        Config::from_json_str(&format!(
+            r#"{{"dns":{{"servers":[{{"tag":"local","type":"udp","server":"192.0.2.1"}}]}},"route":{{"rules":[{{"port":1,"outbound":"direct"}},{{"action":"resolve","server":"{server}"}}],"final":"direct"}}}}"#
+        ))
+        .expect("references are checked by validation")
+        .validate_detailed()
+    };
+    check("local").unwrap();
+    let error = check("missing").unwrap_err();
+    assert_eq!(error.diagnostic.code, "unknown-resolve-server");
+    let setting = error.diagnostic.setting.to_string();
+    assert_eq!(setting, "route.rules[2].server");
 }
 
 #[test]

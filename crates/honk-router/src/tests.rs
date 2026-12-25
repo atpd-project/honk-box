@@ -2340,3 +2340,106 @@ fn a_userspace_flow_is_sniffed_only_when_a_rule_it_can_match_needs_it() {
         assert_eq!(plan.is_some(), sniffed, "{protocol} {rules}");
     }
 }
+
+fn named_flow(domain: &str) -> ConnectionInfo {
+    ConnectionInfo {
+        domain: Some(domain.into()),
+        dst_port: 443,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_resolve_rule_is_reached_only_by_flows_not_routed_above_it() {
+    let router = sniff_router(serde_json::json!([
+        { "domain": "early.example", "outbound": "early" },
+        { "action": "resolve", "domain_suffix": "example", "server": "dns" },
+        { "ip_cidr": ["192.0.2.0/24"], "outbound": "found" },
+        { "action": "resolve" }
+    ]));
+    assert!(!router.has_sniff_rules() && router.has_resolve_rules());
+    assert!(
+        router
+            .next_resolve(&named_flow("early.example"), 0)
+            .is_none()
+    );
+
+    let mut conn = named_flow("late.example");
+    let (index, rule) = router.next_resolve(&conn, 0).unwrap();
+    assert_eq!((index, rule.server()), (0, Some("dns")));
+    let both = ["198.51.100.1", "192.0.2.1"].map(|ip| ip.parse().unwrap());
+    conn.resolved.push(rule.found(both.to_vec()));
+    assert_eq!(router.route(&conn), "found");
+    assert_eq!(dial_addrs(&conn.resolved), Some(&both[..]));
+    // The first answer decides the flow, so the second rule is not reached.
+    assert!(router.next_resolve(&conn, 1).is_none());
+
+    let (index, rule) = router.next_resolve(&named_flow("late.test"), 0).unwrap();
+    assert_eq!((index, rule.server()), (1, None));
+}
+
+#[test]
+fn resolved_addresses_reach_rule_sets_and_negated_conditions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lan.json");
+    std::fs::write(
+        &path,
+        r#"{ "version": 3, "rules": [{ "ip_cidr": ["192.0.2.0/24"] }] }"#,
+    )
+    .unwrap();
+    let foreign = dir.path().join("foreign.json");
+    std::fs::write(
+        &foreign,
+        r#"{ "version": 3, "rules": [{ "ip_cidr": ["203.0.113.0/24"], "invert": true }] }"#,
+    )
+    .unwrap();
+    let config: honk_config::routing::RoutingConfig = serde_json::from_value(serde_json::json!({
+        "rule_set": [
+            { "tag": "lan", "type": "local", "format": "source", "path": path },
+            { "tag": "foreign", "type": "local", "format": "source", "path": foreign }
+        ],
+        "rules": [
+            { "action": "resolve", "route_only": true },
+            { "rule_set": "lan", "outbound": "set" },
+            { "ip_version": 6, "outbound": "v6" },
+            { "rule_set": "foreign", "port": 443, "network": "udp", "outbound": "foreign" },
+            { "not": { "ip_cidr": ["198.51.100.0/24"] }, "outbound": "elsewhere" }
+        ],
+        "final": "fallback"
+    }))
+    .unwrap();
+    let router = Router::from_config(&config).unwrap();
+    for (addrs, outbound) in [
+        (&["203.0.113.1", "192.0.2.1"][..], "set"),
+        (&["203.0.113.1"], "elsewhere"),
+        (&["2001:db8::1", "203.0.113.1"], "v6"),
+        (&["203.0.113.1", "198.51.100.1"], "fallback"),
+    ] {
+        let mut conn = named_flow("a.example");
+        let (_, rule) = router.next_resolve(&conn, 0).unwrap();
+        let addrs = addrs.iter().map(|ip| ip.parse().unwrap()).collect();
+        conn.resolved.push(rule.found(addrs));
+        assert_eq!(router.route(&conn), outbound, "{:?}", conn.resolved);
+        // The set's inverted item misses when any address is in its range.
+        conn.protocol = "udp";
+        assert_ne!(router.route(&conn), "foreign", "{:?}", conn.resolved);
+        assert_eq!(dial_addrs(&conn.resolved), None);
+    }
+}
+
+#[test]
+fn resolve_rules_change_the_policy_fingerprint() {
+    let fingerprint = |rule: serde_json::Value| {
+        sniff_router(serde_json::json!([{ "port": 1, "outbound": "a" }, rule])).policy_fingerprint()
+    };
+    let base = fingerprint(serde_json::json!({ "action": "resolve" }));
+    for other in [
+        serde_json::json!({ "action": "sniff" }),
+        serde_json::json!({ "action": "resolve", "route_only": true }),
+        serde_json::json!({ "action": "resolve", "server": "dns" }),
+        serde_json::json!({ "action": "resolve", "port": 443 }),
+        serde_json::json!({ "action": "resolve", "priority": 0, "network": "udp" }),
+    ] {
+        assert_ne!(fingerprint(other.clone()), base, "{other}");
+    }
+}

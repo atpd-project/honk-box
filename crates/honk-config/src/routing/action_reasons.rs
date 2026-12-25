@@ -12,6 +12,8 @@ pub(crate) const SNIFF_OVERRIDE_DESTINATION: &str = "route rule action 'sniff' c
      honk-box decides that globally with the ebpf inbound's dial_mode; remove the option";
 pub(crate) const SNIFF_MUST_OR_MARK: &str =
     "route rule action 'sniff' cannot be combined with must or mark";
+pub(crate) const RESOLVE_MUST_OR_MARK: &str =
+    "route rule action 'resolve' cannot be combined with must or mark";
 pub(crate) const SNIFF_UNKNOWN_SNIFFER: &str = "route rule action 'sniff' has an unknown sniffer: use quic, dns, stun, dtls, ntp, \
      bittorrent, tls, http, ssh or rdp";
 pub(crate) const SNIFF_TIMEOUT: &str =
@@ -74,6 +76,7 @@ pub(crate) fn action_rule_reason(reason: &str) -> Option<&'static str> {
         ROUTE_RULE_REQUIRES_OUTBOUND_OR_ACTION,
         SNIFF_OVERRIDE_DESTINATION,
         SNIFF_MUST_OR_MARK,
+        RESOLVE_MUST_OR_MARK,
         SNIFF_UNKNOWN_SNIFFER,
         SNIFF_TIMEOUT,
     ]

@@ -15,7 +15,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::UdpSocket;
 
 use crate::flow_sniff::FlowSniffer;
-use honk_provider::download_route::{InboundRoutingContext, Route, SharedOutbounds};
+use honk_provider::download_route::{Decision, InboundRoutingContext, Route, SharedOutbounds};
 use honk_router::Sniffed;
 
 /// Routes accepted inbound connections through `honk-core`'s `Router`,
@@ -44,6 +44,22 @@ fn routing_context<'a>(
         protocol,
         sniffed,
     }
+}
+
+/// The addresses a `resolve` rule found to dial; empty without one.
+fn resolved_addrs(decision: &Decision, port: u16) -> Vec<SocketAddr> {
+    decision
+        .dial_addrs
+        .iter()
+        .flatten()
+        .map(|ip| SocketAddr::new(*ip, port))
+        .collect()
+}
+
+fn dial_target(resolved: &[SocketAddr], target: &TargetAddr) -> TargetAddr {
+    resolved
+        .first()
+        .map_or_else(|| target.clone(), |addr| TargetAddr::Ip(*addr))
 }
 
 impl CoreInboundRouter {
@@ -205,9 +221,16 @@ impl CoreInboundRouter {
         let decision = self
             .outbounds
             .outbounds()
-            .decide_inbound(routing_context(meta, "tcp", sniffed), (&host, port))
+            .decide_inbound(
+                routing_context(meta, "tcp", sniffed),
+                (&host, port),
+                self.dns_service.as_ref(),
+            )
             .await
             .map_err(io::Error::other)?;
+        let addrs = resolved_addrs(&decision, port);
+        let dial_target = dial_target(&addrs, target);
+        let host = dial_target.host_string();
         let groups = self.group_ids(&decision.selection_chain).await;
 
         if let Some(ep) = self
@@ -215,7 +238,7 @@ impl CoreInboundRouter {
             .as_ref()
             .and_then(|mgr| mgr.get(&decision.outbound_tag))
         {
-            let target_addr = match effective_target {
+            let target_addr = match &dial_target {
                 TargetAddr::Ip(addr) => *addr,
                 TargetAddr::Domain(domain, p) => tokio::net::lookup_host((domain.as_str(), *p))
                     .await?
@@ -247,7 +270,15 @@ impl CoreInboundRouter {
                 #[cfg(not(target_os = "windows"))]
                 let stream = {
                     let connect_timeout = self.connect_timeout;
-                    let stream = match effective_target {
+                    let stream = match &dial_target {
+                        TargetAddr::Ip(_) if !addrs.is_empty() => tokio::time::timeout(
+                            connect_timeout,
+                            honk_transport::util::connect_direct(addrs.as_slice()),
+                        )
+                        .await
+                        .map_err(|_| {
+                            io::Error::new(io::ErrorKind::TimedOut, "direct TCP connect timed out")
+                        })??,
                         TargetAddr::Ip(addr) => tokio::time::timeout(
                             connect_timeout,
                             honk_transport::util::connect_direct(*addr),
@@ -269,7 +300,15 @@ impl CoreInboundRouter {
                     stream
                 };
                 #[cfg(target_os = "windows")]
-                let stream = match effective_target {
+                let stream = match &dial_target {
+                    TargetAddr::Ip(_) if !addrs.is_empty() => {
+                        honk_transport::util::connect_marked_resolved(
+                            &addrs,
+                            None,
+                            Duration::from_secs(10),
+                        )
+                        .await?
+                    }
                     TargetAddr::Ip(addr) => {
                         honk_transport::util::connect_marked_addr(
                             *addr,
@@ -331,15 +370,19 @@ impl CoreInboundRouter {
         target: &TargetAddr,
         sniffed: Sniffed,
     ) -> io::Result<Arc<dyn PacketTransport>> {
-        let effective_target = target;
-        let host = effective_target.host_string();
-        let port = effective_target.port();
+        let host = target.host_string();
+        let port = target.port();
         let decision = self
             .outbounds
             .outbounds()
-            .decide_inbound(routing_context(meta, "udp", sniffed), (&host, port))
+            .decide_inbound(
+                routing_context(meta, "udp", sniffed),
+                (&host, port),
+                self.dns_service.as_ref(),
+            )
             .await
             .map_err(io::Error::other)?;
+        let dial_target = dial_target(&resolved_addrs(&decision, port), target);
         let groups = self.group_ids(&decision.selection_chain).await;
 
         if let Some(ep) = self
@@ -347,7 +390,7 @@ impl CoreInboundRouter {
             .as_ref()
             .and_then(|mgr| mgr.get(&decision.outbound_tag))
         {
-            let resolved_addr = match effective_target {
+            let resolved_addr = match &dial_target {
                 TargetAddr::Ip(addr) => *addr,
                 TargetAddr::Domain(domain, p) => tokio::net::lookup_host((domain.as_str(), *p))
                     .await?
@@ -373,7 +416,7 @@ impl CoreInboundRouter {
                 "blocked by routing rule",
             )),
             Route::Direct { .. } => {
-                let resolved_addr = match effective_target {
+                let resolved_addr = match &dial_target {
                     TargetAddr::Ip(addr) => *addr,
                     TargetAddr::Domain(domain, p) => tokio::net::lookup_host((domain.as_str(), *p))
                         .await?
@@ -398,7 +441,7 @@ impl CoreInboundRouter {
                 ))
             }
             Route::Proxy { proxy, .. } => {
-                let resolved_addr = match target {
+                let resolved_addr = match &dial_target {
                     TargetAddr::Ip(addr) => *addr,
                     TargetAddr::Domain(domain, p) => tokio::net::lookup_host((domain.as_str(), *p))
                         .await?
@@ -407,7 +450,7 @@ impl CoreInboundRouter {
                             io::Error::new(io::ErrorKind::AddrNotAvailable, "UDP DNS lookup empty")
                         })?,
                 };
-                let domain_opt = match effective_target {
+                let domain_opt = match &dial_target {
                     TargetAddr::Domain(d, _) => Some(d.as_str()),
                     TargetAddr::Ip(_) => None,
                 };
@@ -670,6 +713,81 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn resolve_rules_route_and_dial_what_they_found() {
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        let meta = InboundMeta {
+            inbound_name: "in".into(),
+            inbound_type: "socks",
+            protocol: "socks",
+            auth_user: None,
+            src_addr: "127.0.0.1:50000".parse().unwrap(),
+        };
+        let block = |cidr: &str| serde_json::json!({ "ip_cidr": cidr, "outbound": "block" });
+        let resolve = serde_json::json!({ "action": "resolve" });
+        let other = serde_json::json!({
+            "action": "resolve", "server": "other", "route_only": true
+        });
+        // No system resolver knows the name, so only the rule's answer can be dialed.
+        for (rules, name, outcome) in [
+            (serde_json::json!([resolve]), "site.invalid", Ok(())),
+            (
+                serde_json::json!([block("127.0.0.0/8"), resolve]),
+                "site.invalid",
+                Ok(()),
+            ),
+            (
+                serde_json::json!([resolve, block("127.0.0.0/8")]),
+                "site.invalid",
+                Err("blocked"),
+            ),
+            (
+                serde_json::json!([other, block("192.0.2.0/24")]),
+                "site.invalid",
+                Err("blocked"),
+            ),
+            (
+                serde_json::json!([resolve]),
+                "unknown.invalid",
+                Err("unknown.invalid"),
+            ),
+        ] {
+            let config = Config::from_json_str(
+                &serde_json::json!({
+                    "dns": {
+                        "servers": [
+                            { "tag": "main", "type": "hosts",
+                              "predefined": { "site.invalid": "127.0.0.1" } },
+                            { "tag": "other", "type": "hosts",
+                              "predefined": { "site.invalid": "192.0.2.7" } }
+                        ],
+                        "final": "main"
+                    },
+                    "route": { "rules": rules, "final": "direct" }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let dns = honk_dns::DnsResolver::new(&config.dns).unwrap();
+            let router = CoreInboundRouter::new(shared_outbounds(config))
+                .with_dns_service(honk_dns::DnsService::with_forwarder(dns.forwarder()));
+            let target = TargetAddr::Domain(name.into(), port);
+            for opened in [
+                router.open_tcp(&meta, &target).await.map(drop),
+                router.open_udp(&meta, &target).await.map(drop),
+            ] {
+                match (opened, outcome) {
+                    (Ok(()), Ok(())) => {}
+                    (Err(error), Err(expected)) => {
+                        assert!(error.to_string().contains(expected), "{rules}: {error}");
+                    }
+                    (opened, _) => panic!("{rules}: {opened:?}"),
+                }
+            }
+        }
+    }
+
     /// A name that resolves nowhere must not slip past the IP rules to `direct`.
     #[tokio::test]
     async fn an_unresolved_domain_goes_direct_only_when_no_ip_rule_was_skipped() {
@@ -700,6 +818,7 @@ mod tests {
                         sniffed: Sniffed::default(),
                     },
                     (host, 443),
+                    None,
                 )
                 .await;
             match decision {

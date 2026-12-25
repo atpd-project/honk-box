@@ -103,6 +103,11 @@ impl DnsResolver {
     ) -> anyhow::Result<ResolvedAddr> {
         self.service.resolve_name_for_source(domain, source).await
     }
+
+    /// See [`DnsService::resolve_name_through`].
+    pub async fn resolve_through(&self, domain: &str, server: &str) -> anyhow::Result<Vec<IpAddr>> {
+        self.service.resolve_name_through(domain, server).await
+    }
 }
 
 fn build_forwarder(

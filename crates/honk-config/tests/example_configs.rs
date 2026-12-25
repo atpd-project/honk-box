@@ -165,6 +165,7 @@ fn test_sing_box_listable_scalar_and_rule_semantics() {
         "route": {
             "rules": [
                 { "action": "sniff" },
+                { "action": "resolve", "server": "remote", "route_only": true },
                 { "action": "route-options" },
                 { "port": 53, "network": "udp", "action": "hijack-dns" },
                 { "port": 443, "port_range": "8000:9000", "ip_version": 4, "clash_mode": "Direct", "outbound": "direct" },
@@ -176,7 +177,7 @@ fn test_sing_box_listable_scalar_and_rule_semantics() {
     }"#;
     let config = Config::from_json_str(json).expect("parse sing-box scalar/listable rules");
     assert_eq!(config.routing.rules.len(), 3);
-    assert_eq!(config.routing.sniff_rules.len(), 1);
+    assert_eq!(config.routing.sniff_rules.len(), 2);
     assert_eq!(
         config.routing.rules[0].condition.port,
         vec!["443", "8000-9000"]

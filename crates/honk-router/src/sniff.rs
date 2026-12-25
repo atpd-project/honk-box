@@ -130,6 +130,7 @@ impl Router {
             self.matches_conditions(
                 std::slice::from_ref(condition),
                 false,
+                route.id as usize,
                 conn,
                 None,
                 |_, _| {},
@@ -147,6 +148,7 @@ impl Router {
             || self.matches_conditions(
                 &sniff.conditions,
                 sniff.invert,
+                sniff.position,
                 conn,
                 domain_facts,
                 |_, _| {},

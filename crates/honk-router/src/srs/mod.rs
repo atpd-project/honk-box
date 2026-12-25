@@ -135,6 +135,8 @@ pub struct SrsMatchInput<'a> {
     pub domain: Option<&'a str>,
     pub src_ip: Option<IpAddr>,
     pub dst_ip: Option<IpAddr>,
+    /// Addresses of `domain`; when known, they stand in for `dst_ip`.
+    pub resolved: &'a [IpAddr],
     pub src_port: Option<u16>,
     pub dst_port: Option<u16>,
     pub process_name: Option<&'a str>,
@@ -525,7 +527,12 @@ impl SrsDefaultRule {
 
         if let Some(dst_ips) = &self.ip_set {
             has_any = true;
-            if !input.dst_ip.is_some_and(|ip| dst_ips.contains(ip)) {
+            let matched = if input.resolved.is_empty() {
+                input.dst_ip.is_some_and(|ip| dst_ips.contains(ip))
+            } else {
+                input.resolved.iter().any(|ip| dst_ips.contains(*ip))
+            };
+            if !matched {
                 return false;
             }
         }
