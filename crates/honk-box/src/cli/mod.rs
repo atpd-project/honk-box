@@ -16,6 +16,10 @@ mod rule_set;
 #[cfg(all(unix, feature = "core"))]
 pub(super) mod tool;
 
+mod protocol_versions {
+    include!(concat!(env!("OUT_DIR"), "/protocol_versions.rs"));
+}
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -135,7 +139,7 @@ fn dispatch_args(args: &[String]) -> Dispatch {
         Some("format") => Dispatch::Handled(cmd_format(&global, &rest)),
         Some("merge") => Dispatch::Handled(cmd_merge(&global, &rest)),
         Some("version") => {
-            cmd_version();
+            cmd_version(&rest);
             Dispatch::Handled(Ok(()))
         }
         Some("schema") => {
@@ -493,7 +497,7 @@ fn cmd_merge(global: &GlobalOpts, args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn cmd_version() {
+fn cmd_version(args: &[String]) {
     let tags: &[&str] = &[
         #[cfg(feature = "core")]
         "core",
@@ -517,6 +521,31 @@ fn cmd_version() {
         "mimalloc",
     ];
 
+    if args.iter().any(|a| a == "--json") {
+        let protocols: Vec<serde_json::Value> = protocol_versions::PROTOCOL_CRATES
+            .iter()
+            .map(|p| {
+                serde_json::json!({
+                    "name": p.name,
+                    "version": p.version,
+                    "spec": if p.spec.is_empty() { None } else { Some(p.spec) },
+                    "upstream_version": if p.upstream_version.is_empty() { None } else { Some(p.upstream_version) },
+                })
+            })
+            .collect();
+        let payload = serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "environment": format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH),
+            "tags": tags,
+            "protocols": protocols,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).expect("version JSON")
+        );
+        return;
+    }
+
     println!("honk-box version {}", env!("CARGO_PKG_VERSION"));
     println!(
         "Environment: {}/{}",
@@ -524,6 +553,21 @@ fn cmd_version() {
         std::env::consts::ARCH
     );
     println!("Tags: {}", tags.join(","));
+    println!("Protocols ({}):", protocol_versions::PROTOCOL_CRATES.len());
+    for p in protocol_versions::PROTOCOL_CRATES {
+        match (p.spec.is_empty(), p.upstream_version.is_empty()) {
+            (false, false) => println!(
+                "  {:<24} {:<8} ({}, upstream {})",
+                p.name, p.version, p.spec, p.upstream_version
+            ),
+            (false, true) => println!("  {:<24} {:<8} ({})", p.name, p.version, p.spec),
+            (true, false) => println!(
+                "  {:<24} {:<8} (upstream {})",
+                p.name, p.version, p.upstream_version
+            ),
+            (true, true) => println!("  {:<24} {}", p.name, p.version),
+        }
+    }
 }
 
 fn cmd_schema() {
@@ -560,6 +604,29 @@ fn cmd_schema() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protocol_crate_versions_are_populated() {
+        assert_eq!(protocol_versions::PROTOCOL_CRATES.len(), 17);
+        for p in protocol_versions::PROTOCOL_CRATES {
+            assert!(
+                p.name.starts_with("honk-proto-"),
+                "unexpected crate name: {}",
+                p.name
+            );
+            assert!(
+                !p.version.is_empty(),
+                "missing crate version for {}",
+                p.name
+            );
+            assert!(!p.spec.is_empty(), "missing spec metadata for {}", p.name);
+        }
+        assert!(
+            protocol_versions::PROTOCOL_CRATES
+                .iter()
+                .any(|p| p.name == "honk-proto-vless" && !p.upstream_version.is_empty())
+        );
+    }
 
     #[test]
     fn merges_multiple_config_fragments_like_sing_box() {
