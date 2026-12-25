@@ -211,3 +211,25 @@ fn modes_named_by_rules_are_declared_when_mode_list_is_omitted() {
     assert!(config.experimental.clash_api.mode_list.is_empty());
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
+
+#[test]
+fn access_control_origins_are_one_or_a_list() {
+    for (written, read) in [
+        (r#""*""#, &["*"][..]),
+        (
+            r#"["https://a.example", "https://b.example"]"#,
+            &["https://a.example", "https://b.example"],
+        ),
+    ] {
+        let config = Config::from_json_str(&format!(
+            r#"{{"experimental": {{"clash_api": {{
+                "access_control_allow_origin": {written},
+                "access_control_allow_private_network": true
+            }}}}}}"#
+        ))
+        .unwrap();
+        let api = &config.experimental.clash_api;
+        assert_eq!(api.access_control_allow_origin, read);
+        assert!(api.access_control_allow_private_network);
+    }
+}

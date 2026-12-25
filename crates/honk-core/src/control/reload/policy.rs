@@ -207,6 +207,15 @@ pub fn restart_required_changes(
     if old_api.effective_modes() != new_api.effective_modes() {
         changed.push(field!("experimental.clash_api.mode_list"));
     }
+    if old_api.access_control_allow_origin != new_api.access_control_allow_origin {
+        changed.push(field!("experimental.clash_api.access_control_allow_origin"));
+    }
+    if old_api.access_control_allow_private_network != new_api.access_control_allow_private_network
+    {
+        changed.push(field!(
+            "experimental.clash_api.access_control_allow_private_network"
+        ));
+    }
     if current.experimental.native_api != candidate.experimental.native_api {
         changed.push(field!("experimental.native_api"));
     }

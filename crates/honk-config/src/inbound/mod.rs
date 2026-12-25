@@ -207,7 +207,9 @@ fn default_ebpf_tag() -> String {
     "ebpf-in".to_owned()
 }
 
-fn deser_listable_strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+pub(crate) fn deser_listable_strings<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<String>, D::Error> {
     let val = Option::<serde_json::Value>::deserialize(d)?;
     match val {
         None | Some(serde_json::Value::Null) => Ok(Vec::new()),

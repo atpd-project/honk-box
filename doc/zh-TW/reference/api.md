@@ -1458,7 +1458,7 @@ header 必須精確是 `Bearer ` 加憑證，大小寫一致，中間只有一�
 
 API 自身不提供 TLS。請把它繫結到 localhost，或在前方放一個 TLS 反向代理；如果有不可信的用戶端能存取 listener，必須設定足夠強的 `secret`。
 
-Clash listener 允許任意 CORS 來源，沒有原生 API 那樣的 Host 與 Origin 檢查。
+設定 `secret` 後，Clash listener 允許任意 Origin，除非 [`access_control_allow_origin`](./experimental.md#clash_apiaccess_control_allow_origin) 列出了具體的 Origin；它不檢查 Host。沒有 `secret` 時，它只回應[本機請求和列出的 Origin](./experimental.md#認證與傳輸)。
 
 隨附的 `config.json` 繫結的是 `127.0.0.1:9090`。如果控制器位址不是 loopback、`secret` 又為空，設定驗證會失敗，honk 拒絕啟動或 reload。不管有沒有設防火牆，通配位址與已分配的介面位址都適用。
 

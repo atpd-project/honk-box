@@ -282,6 +282,8 @@ Geodata 的下载 URL 和出口由 [`assets.geodata`](./assets.md) 配置。加�
 | `secret` | `""` | API 认证 token；空值关闭认证。见 [`clash_api.secret`](#clash_apisecret)。 |
 | `default_mode` | `"Rule"` | 原生 API 未启用时的启动模式。见 [`clash_api.default_mode`](#clash_apidefault_mode)。 |
 | `mode_list` | `[]` | 排在 `Rule`、`Global`、`Direct` 之后的自定义 Clash 模式。见 [`clash_api.mode_list`](#clash_apimode_list)。 |
+| `access_control_allow_origin` | `[]` | 可以使用 API 的网页 Origin。见 [`clash_api.access_control_allow_origin`](#clash_apiaccess_control_allow_origin)。 |
+| `access_control_allow_private_network` | `false` | 告诉浏览器，公网网站可以访问私有地址上的 API。见 [`clash_api.access_control_allow_origin`](#clash_apiaccess_control_allow_origin)。 |
 
 ### `clash_api.external_controller`
 
@@ -311,9 +313,32 @@ API 认证 token；空值关闭认证。短于 8 字节的值不会在原生 API
 }
 ```
 
+### `clash_api.access_control_allow_origin`
+
+可以使用 API 的网页 Origin，写一个字符串或一个列表。Origin 由协议、主机和非默认端口组成，例如 `https://panel.example`，末尾不带斜杠。每一项可以用一个 `*` 代表任意文本，例如 `https://*.panel.example`。
+
+空列表和 `"*"` 一样，表示所有 Origin。写了列表后，浏览器不让其他网站读取 API 响应，honk 用 403 拒绝它们的 WebSocket 连接。
+
+`secret` 为空时，只有不含 `*` 的项有效：列出的网页不用凭据就能使用 API。`Host` 仍必须是本机。
+
+Chrome 还会询问公网网站能否访问私有地址或 loopback 地址。把 `access_control_allow_private_network` 设为 `true` 即允许。
+
+```json
+{
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "secret": "replace-me",
+      "access_control_allow_origin": ["https://panel.example"],
+      "access_control_allow_private_network": true
+    }
+  }
+}
+```
+
 ### 认证与传输
 
-`secret` 为空时，API 只响应 `Host` 和 `Origin` 为 `localhost` 或 loopback 地址的请求，其他请求返回 403，避免浏览器里打开的网站控制 honk。要使用托管在别处的 dashboard，或会传递自身主机名的反向代理，请设置 `secret`。
+`secret` 为空时，API 只响应 `Host` 和 `Origin` 为 `localhost` 或 loopback 地址的请求，其他请求返回 403，避免浏览器里打开的网站控制 honk。要使用托管在别处的 dashboard，请设置 `secret`，或把它的 Origin 写进 [`access_control_allow_origin`](#clash_apiaccess_control_allow_origin)。会传递自身主机名的反向代理需要 `secret`。
 
 `secret` 非空时，API 请求要带 `Authorization: Bearer <secret>`；WebSocket upgrade 也可以改用 `?token=<secret>`。静态 `/ui` 内容不经过这层认证中间件。
 

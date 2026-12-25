@@ -497,6 +497,7 @@ async fn native_and_clash_tokens_do_not_cross_authorize() {
         datapath_flags: app.control.datapath_flags_handle().unwrap(),
         control: Some(app.control.control_client()),
         ui_download: app.control.ui_download_handle(),
+        access: honk_clash_api::AccessControl::default(),
         secret: "clash-test-only-secret".into(),
         connection_pool: app.control.connection_pool(),
         external_ui: String::new(),

@@ -412,6 +412,7 @@ async fn spawn_clash(config: Config) -> (Arc<ControlPlane>, SocketAddr, JoinHand
         datapath_flags: control.datapath_flags_handle().unwrap(),
         control: None,
         ui_download: control.ui_download_handle(),
+        access: honk_clash_api::AccessControl::default(),
         secret: String::new(),
         connection_pool: control.connection_pool(),
         external_ui: String::new(),

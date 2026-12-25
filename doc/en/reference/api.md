@@ -1559,7 +1559,7 @@ Ordinary HTTP requests use the Bearer header. An empty `secret` disables authent
 
 The API has no TLS. Bind it to localhost or place a TLS reverse proxy in front of it, and set a strong `secret` when untrusted clients can reach the listener.
 
-The Clash listener allows any CORS origin and has none of the native API's Host or Origin checks.
+With a `secret`, the Clash listener allows any origin unless [`access_control_allow_origin`](./experimental.md#clash_apiaccess_control_allow_origin) lists some, and it does not check the Host. Without one, it answers only [local requests and listed origins](./experimental.md#authentication-and-transport).
 
 The shipped `config.json` binds to `127.0.0.1:9090`. A non-loopback controller with an empty `secret` fails validation, so honk refuses to start or reload. This covers wildcard and assigned addresses, regardless of firewall configuration.
 

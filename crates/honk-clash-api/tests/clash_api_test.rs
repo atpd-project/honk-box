@@ -128,6 +128,7 @@ async fn spawn_app(secret: &str, external_ui: &str) -> TestApp {
 }
 
 async fn spawn_app_with_config(mut config: Config, secret: &str, external_ui: &str) -> TestApp {
+    let access = honk_clash_api::AccessControl::new(&config.experimental.clash_api);
     let tmp = tempfile::tempdir().unwrap();
     let data_dir = tmp.path().to_path_buf();
     config.experimental.cache_file.enabled = Some(true);
@@ -185,6 +186,7 @@ async fn spawn_app_with_config(mut config: Config, secret: &str, external_ui: &s
         control: Some(control.control_client()),
         ui_download: control.ui_download_handle(),
         diagnostics: control.diagnostics_handle(),
+        access,
         secret: secret.to_string(),
         external_ui: external_ui.to_string(),
         router: control.traffic_router(),
@@ -237,6 +239,46 @@ async fn test_auth_open_when_no_secret() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 403);
+}
+
+#[tokio::test]
+async fn access_control_names_the_sites_that_may_use_the_api() {
+    let mut config = test_config();
+    config.experimental.clash_api.access_control_allow_origin =
+        vec!["https://*.panel.example".into()];
+    config
+        .experimental
+        .clash_api
+        .access_control_allow_private_network = true;
+    let app = spawn_app_with_config(config, "topsecret", "").await;
+    for (origin, listed) in [
+        ("https://a.panel.example", true),
+        ("https://site.example", false),
+    ] {
+        let resp = http_client()
+            .request(reqwest::Method::OPTIONS, app.url("/proxies"))
+            .header("origin", origin)
+            .header("access-control-request-method", "GET")
+            .header("access-control-request-private-network", "true")
+            .send()
+            .await
+            .unwrap();
+        let header = |name: &str| resp.headers().get(name).map(|v| v.to_str().unwrap());
+        assert_eq!(
+            header("access-control-allow-origin"),
+            listed.then_some(origin)
+        );
+        assert_eq!(header("access-control-allow-private-network"), Some("true"));
+
+        let resp = http_client()
+            .get(app.url("/version?token=topsecret"))
+            .header("origin", origin)
+            .header("upgrade", "websocket")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), if listed { 200 } else { 403 }, "{origin}");
+    }
 }
 
 #[tokio::test]
@@ -2286,6 +2328,7 @@ async fn test_dns_query_upstream_and_nxdomain() {
         control: app.state.control.clone(),
         ui_download: app.state.ui_download.clone(),
         diagnostics: app.state.diagnostics.clone(),
+        access: honk_clash_api::AccessControl::default(),
         secret: String::new(),
         external_ui: String::new(),
         router: app.state.router.clone(),
