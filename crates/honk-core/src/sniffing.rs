@@ -33,7 +33,7 @@
 //!   [9..]   Hostname (ASCII)
 //! ```
 
-use bytes::BytesMut;
+use bytes::BufMut;
 use honk_router::SniffPlan;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tracing::debug;
@@ -42,6 +42,9 @@ use tracing::debug;
 /// Sized to hold post-quantum ClientHellos (e.g. X25519MLKEM768) and split
 /// records while keeping untrusted length fields strictly bounded (#64 P1-7).
 const MAX_CLIENT_HELLO_SIZE: usize = 16 * 1024;
+
+/// Free space for one read; holds a post-quantum ClientHello.
+const SNIFF_READ_SIZE: usize = 2048;
 
 /// How long a flow is held back for its first bytes when no rule says otherwise.
 pub const DEFAULT_SNIFF_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(300);
@@ -130,7 +133,7 @@ impl SniffResult {
 /// the buffered initial bytes that must be forwarded.
 pub async fn sniff_tcp(stream: &mut (impl AsyncRead + Unpin), plan: &SniffPlan) -> SniffResult {
     let deadline = tokio::time::Instant::now() + plan.timeout.unwrap_or(DEFAULT_SNIFF_TIMEOUT);
-    let mut buf = BytesMut::with_capacity(MAX_CLIENT_HELLO_SIZE);
+    let mut buf = Vec::new();
 
     loop {
         let required = sniff_required_len(&buf, plan);
@@ -138,11 +141,13 @@ pub async fn sniff_tcp(stream: &mut (impl AsyncRead + Unpin), plan: &SniffPlan) 
             break;
         }
 
-        let mut chunk = [0u8; 512];
-        let want = (required - buf.len()).min(chunk.len());
-        match tokio::time::timeout_at(deadline, stream.read(&mut chunk[..want])).await {
+        // Takes what has arrived, also beyond `required`: all of it is forwarded.
+        buf.reserve(SNIFF_READ_SIZE);
+        let room = MAX_CLIENT_HELLO_SIZE - buf.len();
+        let mut space = (&mut buf).limit(room);
+        match tokio::time::timeout_at(deadline, stream.read_buf(&mut space)).await {
             Ok(Ok(0)) => break,
-            Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
+            Ok(Ok(_)) => {}
             Err(_) => {
                 debug!(bytes = buf.len(), "TCP sniffing timed out");
                 break;
@@ -154,7 +159,9 @@ pub async fn sniff_tcp(stream: &mut (impl AsyncRead + Unpin), plan: &SniffPlan) 
         }
     }
 
-    let data = buf.to_vec();
+    // A caller may keep the bytes for as long as the connection lives.
+    buf.shrink_to_fit();
+    let data = buf;
     if plan.wants("tls")
         && let Some(tls) = parse_tls_client_hello(&data)
     {
@@ -741,6 +748,28 @@ mod tests {
         producer.await.unwrap();
         assert_eq!(sniffed.domain.as_deref(), Some("fragmented.example"));
         assert_eq!(sniffed.buffered, request);
+    }
+
+    #[tokio::test]
+    async fn a_request_that_has_arrived_takes_one_read() {
+        struct Counted(std::io::Cursor<Vec<u8>>, usize);
+        impl AsyncRead for Counted {
+            fn poll_read(
+                mut self: std::pin::Pin<&mut Self>,
+                cx: &mut std::task::Context<'_>,
+                buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                self.1 += 1;
+                std::pin::Pin::new(&mut self.0).poll_read(cx, buf)
+            }
+        }
+        let http = b"GET / HTTP/1.1\r\nHost: a.example\r\n\r\n".to_vec();
+        for request in [http, build_tls_client_hello("a.example")] {
+            let mut stream = Counted(std::io::Cursor::new(request.clone()), 0);
+            let sniffed = sniff_tcp(&mut stream, &SniffPlan::ALL).await;
+            assert_eq!(sniffed.domain.as_deref(), Some("a.example"));
+            assert_eq!((sniffed.buffered, stream.1), (request, 1));
+        }
     }
 
     #[test]

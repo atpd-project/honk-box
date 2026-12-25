@@ -165,6 +165,15 @@ impl Router {
     }
 }
 
+/// Whether sniffing can change the result of `route` for any flow.
+pub(super) fn may_need_sniffing(route: &CompiledRoute) -> bool {
+    const TCP_AND_UDP: u8 = 3;
+    route
+        .conditions
+        .iter()
+        .any(|condition| needs_sniffing(&condition.predicate, TCP_AND_UDP))
+}
+
 fn needs_sniffing(predicate: &CompiledPredicate, l4: u8) -> bool {
     match predicate {
         CompiledPredicate::Domain(_) | CompiledPredicate::DomainIsEch => true,

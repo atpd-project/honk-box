@@ -1254,6 +1254,10 @@ impl UserspaceRouter {
         protocol: &'static str,
         process_name: Option<&str>,
     ) -> Option<SniffPlan> {
+        let state = self.state();
+        if !state.router.may_sniff_userspace() {
+            return None;
+        }
         let info = Self::build_conn_info(
             None,
             Some(dst.ip()),
@@ -1265,7 +1269,7 @@ impl UserspaceRouter {
             self.mode.read().mode_id,
             &Sniffed::default(),
         );
-        self.state().router.userspace_sniff_plan(&info)
+        state.router.userspace_sniff_plan(&info)
     }
 
     async fn open_udp_internal(
