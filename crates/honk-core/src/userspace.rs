@@ -1365,6 +1365,24 @@ impl InboundRouter for UserspaceRouter {
     ) -> io::Result<Arc<dyn PacketTransport>> {
         self.open_udp_internal(meta, target, held, more).await
     }
+
+    fn supports_dns(&self) -> bool {
+        true
+    }
+
+    async fn handle_dns(
+        &self,
+        query: &[u8],
+        src_addr: SocketAddr,
+        stream: bool,
+    ) -> Option<Vec<u8>> {
+        let resolver = Arc::clone(&self.state().dns_resolver);
+        resolver
+            .answer_client(query, src_addr, stream)
+            .await
+            .inspect_err(|error| tracing::debug!(%error, "intercepted DNS query failed"))
+            .ok()
+    }
 }
 
 #[cfg(test)]
@@ -2234,6 +2252,56 @@ mod tests {
         assert!(
             as_is.iter().all(|addr| addr.ip().is_loopback()),
             "{as_is:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn intercepted_dns_is_answered_by_the_configured_servers() {
+        let router = json_router(serde_json::json!({ "dns": {
+            "servers": [{ "tag": "h", "type": "hosts", "predefined": { "site.example": "192.0.2.7" } }],
+            "rules": [{ "source_ip_cidr": ["198.51.100.0/24"], "action": "reject" }]
+        } }))
+        .unwrap();
+        assert!(router.supports_dns());
+        let a_query = |name: &str| {
+            let mut query = b"\0\0\x01\0\0\x01\0\0\0\0\0\0".to_vec();
+            for label in name.split('.') {
+                query.push(label.len() as u8);
+                query.extend_from_slice(label.as_bytes());
+            }
+            query.extend_from_slice(&[0, 0, 1, 0, 1]);
+            query
+        };
+        let query = a_query("site.example");
+        for stream in [false, true] {
+            let answer = router
+                .handle_dns(&query, local_src(), stream)
+                .await
+                .unwrap();
+            assert_eq!(answer[..2], query[..2]);
+            assert!(answer.ends_with(&[192, 0, 2, 7]), "{answer:?}");
+            let rejected = router
+                .handle_dns(&query, "198.51.100.9:5000".parse().unwrap(), stream)
+                .await;
+            assert!(
+                rejected.is_none_or(|answer| !answer.ends_with(&[192, 0, 2, 7])),
+                "the DNS rules do not see the client's address"
+            );
+        }
+        let query = a_query("localhost");
+        let as_is = json_router(serde_json::json!({ "dns": {
+            "servers": [{ "tag": "d", "type": "udp", "server": "127.0.0.1" }], "final": "as_is"
+        } }))
+        .unwrap()
+        .handle_dns(&query, local_src(), false)
+        .await
+        .unwrap();
+        assert!(as_is.ends_with(&[127, 0, 0, 1]), "{as_is:?}");
+        assert!(
+            router
+                .handle_dns(b"junk", local_src(), false)
+                .await
+                .is_none()
         );
     }
 

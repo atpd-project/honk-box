@@ -2846,6 +2846,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "webpki-root-certs",
+ "winreg",
 ]
 
 [[package]]

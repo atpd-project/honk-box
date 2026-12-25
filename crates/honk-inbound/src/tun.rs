@@ -16,7 +16,7 @@ use honk_outbound::proxy::{PacketErrorClass, packet_error_class};
 use honk_transport::error::send_size_refusal;
 use honk_tun::compat::{Address, BoxStream, FlowKey, Tasks, UdpReply};
 use honk_tun::{
-    Congestion, DeviceSource, FlowSink, IdRange, Prefix, TunDeps, TunOptions, TunRunner,
+    Congestion, DeviceSource, DnsHijack, FlowSink, IdRange, Prefix, TunDeps, TunOptions, TunRunner,
 };
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
@@ -755,6 +755,34 @@ pub(crate) async fn spawn(
     }))
 }
 
+/// Answers the DNS a TUN hijacks through the router's DNS servers.
+struct RouterDns(Arc<dyn InboundRouter>);
+
+#[async_trait::async_trait]
+impl DnsHijack for RouterDns {
+    async fn answer(&self, query: &[u8], source: SocketAddr) -> Option<Vec<u8>> {
+        self.0.handle_dns(query, source, false).await
+    }
+
+    async fn answer_stream(&self, query: &[u8], source: SocketAddr) -> Option<Vec<u8>> {
+        self.0.handle_dns(query, source, true).await
+    }
+}
+
+/// What answers DNS on the TUN of `opts`; `None` leaves DNS to the routing rules. honk's own
+/// lookups avoid the TUN's DNS addresses from here on.
+pub fn dns_hijack(
+    router: &Arc<dyn InboundRouter>,
+    opts: &TunOptions,
+) -> Option<Arc<dyn DnsHijack>> {
+    if !router.supports_dns() {
+        return None;
+    }
+    let addresses = opts.inet4_address.iter().chain(&opts.inet6_address);
+    honk_transport::system_dns::register_tun_servers(addresses.filter_map(Prefix::next_host));
+    Some(Arc::new(RouterDns(Arc::clone(router))))
+}
+
 async fn start(
     tun: &TunInboundConfig,
     router: &Arc<dyn InboundRouter>,
@@ -782,7 +810,7 @@ async fn start(
     ));
     let deps = TunDeps {
         sink,
-        dns: None,
+        dns: dns_hijack(router, &opts),
         congestion,
         exclusion: None,
         tasks,
@@ -833,7 +861,7 @@ async fn start_auto_redirect(
         redirect_shutdown,
     )
     .await?;
-    let dns_redirect = if router.supports_udp_dns() {
+    let dns_redirect = if router.supports_dns() {
         let sock = Arc::new(tokio::net::UdpSocket::bind("0.0.0.0:0").await?);
         let dns_port = sock.local_addr()?.port();
         let dns_router = Arc::clone(router);
@@ -847,7 +875,7 @@ async fn start_auto_redirect(
                 let r = Arc::clone(&dns_router);
                 let s = Arc::clone(&sock);
                 tokio::spawn(async move {
-                    if let Some(resp) = r.handle_udp_dns(&query, src).await {
+                    if let Some(resp) = r.handle_dns(&query, src, false).await {
                         let _ = s.send_to(&resp, src).await;
                     }
                 });
@@ -898,6 +926,48 @@ mod tests {
     use tokio::sync::{Notify, Semaphore};
 
     use super::*;
+
+    /// Answers with the client's port and whether it asked over a stream.
+    struct DnsRouter(bool);
+
+    #[async_trait::async_trait]
+    impl InboundRouter for DnsRouter {
+        async fn open_tcp(
+            &self,
+            _: &InboundMeta,
+            _: &TargetAddr,
+        ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+
+        async fn open_udp(
+            &self,
+            _: &InboundMeta,
+            _: &TargetAddr,
+        ) -> io::Result<Arc<dyn PacketTransport>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+
+        fn supports_dns(&self) -> bool {
+            self.0
+        }
+
+        async fn handle_dns(&self, _: &[u8], src: SocketAddr, stream: bool) -> Option<Vec<u8>> {
+            Some(vec![src.port() as u8, u8::from(stream)])
+        }
+    }
+
+    #[tokio::test]
+    async fn hijacked_dns_goes_to_a_router_that_has_dns() {
+        let opts = TunOptions::default();
+        let without: Arc<dyn InboundRouter> = Arc::new(DnsRouter(false));
+        assert!(dns_hijack(&without, &opts).is_none());
+        let router: Arc<dyn InboundRouter> = Arc::new(DnsRouter(true));
+        let dns = dns_hijack(&router, &opts).unwrap();
+        let source = "172.19.0.1:7".parse().unwrap();
+        assert_eq!(dns.answer(b"", source).await.unwrap(), [7, 0]);
+        assert_eq!(dns.answer_stream(b"", source).await.unwrap(), [7, 1]);
+    }
 
     #[test]
     fn build_tun_options_maps_singbox_fields_and_congestion() {

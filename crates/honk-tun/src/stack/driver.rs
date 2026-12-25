@@ -704,7 +704,7 @@ mod owner_tests {
 
         #[async_trait::async_trait]
         impl crate::DnsHijack for Answer {
-            async fn answer(&self, _: &[u8]) -> Option<Vec<u8>> {
+            async fn answer(&self, _: &[u8], _: std::net::SocketAddr) -> Option<Vec<u8>> {
                 Some(vec![42; 12])
             }
         }
@@ -748,7 +748,7 @@ mod owner_tests {
 
         #[async_trait::async_trait]
         impl crate::DnsHijack for Never {
-            async fn answer(&self, _: &[u8]) -> Option<Vec<u8>> {
+            async fn answer(&self, _: &[u8], _: std::net::SocketAddr) -> Option<Vec<u8>> {
                 None
             }
         }
@@ -789,7 +789,7 @@ mod owner_tests {
 
         #[async_trait::async_trait]
         impl crate::DnsHijack for Stuck {
-            async fn answer(&self, _: &[u8]) -> Option<Vec<u8>> {
+            async fn answer(&self, _: &[u8], _: std::net::SocketAddr) -> Option<Vec<u8>> {
                 std::future::pending().await
             }
         }

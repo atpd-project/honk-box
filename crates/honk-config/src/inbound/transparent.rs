@@ -322,6 +322,21 @@ impl TunInboundConfig {
                 )
             })?;
         }
+        for entry in &self.dns_hijack {
+            let bare = entry
+                .split_once("://")
+                .map_or(entry.as_str(), |(_, rest)| rest);
+            let address = bare.replacen("any", "0.0.0.0", 1);
+            address
+                .trim()
+                .parse::<std::net::SocketAddr>()
+                .map_err(|err| {
+                    format!(
+                        "inbound '{}': invalid tun.dns_hijack '{entry}' (expected any:53 or ip:port): {err}",
+                        self.tag
+                    )
+                })?;
+        }
         for dns in &self.dns_address {
             dns.parse::<std::net::IpAddr>().map_err(|err| {
                 format!(

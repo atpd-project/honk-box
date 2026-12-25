@@ -75,7 +75,20 @@ JSON 設定頂層的 `dns` 物件設定 DNS：命名伺服器（`dns.servers[]`�
 
 SIGHUP reload 會把 `bind` 的主機、埠或傳輸集合變化當作需重啟項並拒絕；見 [`bind`](#獨立-listenerbind)。
 
-使用者態路由器（Windows、`tun` 與伺服端入站）透過這些伺服器解析網域。沒有 `dns` 設定時，預設伺服器失敗後會退回作業系統解析器。一旦設定了 `dns`，查詢失敗、結果為空或被拒絕都會使該連線失敗。如需使用作業系統解析器，請設定 `"type": "local"` 伺服器；`as_is` 也會使用它，因為網域查詢沒有原始 DNS 目的位址。`tailscale` 伺服器以及指向 endpoint 的 `detour` 在此不可用：honk 啟動時記錄警告，相應查詢失敗。honk 未實作 `tun` 入站的 `dns_hijack` 設定：記錄警告並忽略它。
+使用者態路由器（Windows、`tun` 與伺服端入站）透過這些伺服器解析網域。沒有 `dns` 設定時，預設伺服器失敗後會退回作業系統解析器。一旦設定了 `dns`，查詢失敗、結果為空或被拒絕都會使該連線失敗。如需使用作業系統解析器，請設定 `"type": "local"` 伺服器；`as_is` 也會使用它，因為網域查詢沒有原始 DNS 目的位址。`tailscale` 伺服器以及指向 endpoint 的 `detour` 在此不可用：honk 啟動時記錄警告，相應查詢失敗。
+
+### TUN DNS 劫持
+
+`tun` 入站在兩種情況下透過這些伺服器應答 UDP 與 TCP DNS：
+
+- 發往介面位址之後一個位址的查詢，例如 `172.19.0.1/30` 對應 `172.19.0.2`。此項一律開啟。在 Windows 上啟用 `auto_route` 時，honk 把該位址設為介面卡的 DNS 伺服器，因此系統的查詢會經過 honk。
+- 發往該入站 `dns_hijack` 所列目的位址的查詢，格式為 `any:53` 或 `ip:port`。`any:53` 接管進入 TUN 的全部 53 連接埠流量。
+
+帶 `"action": "hijack-dns"` 的路由規則會為其涵蓋的 `tun` 入站加入 `any:53`。它涵蓋全部 `tun` 入站，或 `inbound` 條件所列的入站。除 `inbound` 外，該規則只能使用包含 DNS 的 `port`、`port_range`、`protocol` 與 `network` 條件；含其他條件的規則會被忽略並記錄警告。即使規則只寫 `udp`，UDP 與 TCP 也都會被劫持。無論該規則在清單中的位置如何，劫持都先於所有路由規則。其他連接埠上的 DNS 不會被劫持。
+
+啟用 `auto_redirect` 時，網路中用戶端的 IPv4 UDP 53 連接埠查詢一律由 honk 應答，包括發往本機的查詢。
+
+使用 TUN 時，`local` 與 `dhcp` 伺服器、`as_is` 以及代理主機名稱的查詢會直接詢問系統的其他 DNS 伺服器，因為系統解析器會把它們送回 honk。在 Linux 上是系統解析器檔案中的伺服器，不含 TUN 與 systemd-resolved 的 stub。在 Windows 上是實體介面卡的 IPv4 DNS 伺服器。沒有這類伺服器時，這些查詢會失敗。`resolved` 伺服器或本機上的 DNS 轉發器仍會讓自己的查詢經過 TUN，請勿與 `any:53` 同時使用。
 
 ## 獨立 listener（`bind`）
 

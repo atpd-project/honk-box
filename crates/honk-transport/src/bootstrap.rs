@@ -214,7 +214,7 @@ where
             }
         }
     }
-    if let Ok(contents) = tokio::fs::read_to_string("/etc/hosts").await {
+    if let Ok(contents) = tokio::fs::read_to_string(crate::system_dns::hosts_path()).await {
         let mut addrs = hosts_addresses(&contents, host);
         addrs.retain(|ip| families.matches(*ip));
         if !addrs.is_empty() {
@@ -234,8 +234,13 @@ where
     if let Some(err) = deadline_expired_error(deadline, &mut configured_error) {
         return Err(err);
     }
-    let Some(server) = system_nameserver().await else {
-        if cfg!(windows) {
+    let beside_tun = crate::system_dns::nameservers_beside_tun();
+    let servers = match &beside_tun {
+        Some(servers) => servers.clone(),
+        None => resolv_conf_nameserver().await.into_iter().collect(),
+    };
+    if servers.is_empty() {
+        if cfg!(windows) && beside_tun.is_none() {
             let _guard = admit().await?;
             return os_records(host, families, deadline).await;
         }
@@ -243,23 +248,29 @@ where
             io::ErrorKind::NotFound,
             "no numeric system DNS nameserver",
         ));
-    };
+    }
     if let Some(err) = deadline_expired_error(deadline, &mut configured_error) {
         return Err(err);
     }
-    let resolver = BootstrapResolver {
-        server,
-        use_tcp: false,
-    };
     let _guard = admit().await?;
-    let records = resolver.query_records(host, families, deadline).await?;
-    if records.ips.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "no DNS addresses"));
+    let mut failure = None;
+    for server in servers {
+        let resolver = BootstrapResolver {
+            server,
+            use_tcp: false,
+        };
+        match resolver.query_records(host, families, deadline).await {
+            Ok(records) if records.ips.is_empty() => {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "no DNS addresses"));
+            }
+            Ok(records) => return Ok(records),
+            Err(error) => failure = Some(error),
+        }
     }
-    Ok(records)
+    Err(failure.unwrap_or_else(|| io::ErrorKind::NotFound.into()))
 }
 
-/// Windows has no `/etc/resolv.conf` naming a server, so its own resolver answers.
+/// Without a TUN, Windows answers from its own resolver; see [`crate::system_dns`].
 async fn os_records(
     host: &str,
     families: QueryFamilies,
@@ -583,9 +594,8 @@ fn merge_family_results(
     }
 }
 
-/// First nameserver from /etc/resolv.conf (UDP, port 53). Used for record
-/// lookups (e.g. ECH discovery) when no `bootstrap_resolver` is configured.
-async fn system_nameserver() -> Option<SocketAddr> {
+/// First nameserver from /etc/resolv.conf (UDP, port 53).
+async fn resolv_conf_nameserver() -> Option<SocketAddr> {
     let contents = tokio::fs::read_to_string("/etc/resolv.conf").await.ok()?;
     for line in contents.lines() {
         let mut fields = line.split_ascii_whitespace();
@@ -611,7 +621,12 @@ pub async fn query_ech_config(host: &str) -> io::Result<Option<(Vec<u8>, u32)>> 
     let resolver = match global() {
         Some(r) => r,
         None => {
-            let Some(server) = system_nameserver().await else {
+            // Record lookups such as ECH discovery have no other fallback.
+            let server = match crate::system_dns::nameservers_beside_tun() {
+                Some(servers) => servers.first().copied(),
+                None => resolv_conf_nameserver().await,
+            };
+            let Some(server) = server else {
                 return Ok(None);
             };
             BootstrapResolver {

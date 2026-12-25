@@ -224,7 +224,7 @@ impl<D: Device> Driver<D> {
                 let mtu = self.options.mtu;
                 self.handlers.spawn(async move {
                     let _slot = slot;
-                    if let Some(answer) = dns::answer_udp(handler.as_ref(), &query).await {
+                    if let Some(answer) = dns::answer_udp(handler.as_ref(), src, &query).await {
                         try_write_local_reply(&pool, mtu, src, dst, &answer);
                     }
                 });
@@ -307,8 +307,11 @@ impl<D: Device> Driver<D> {
             if accepted.tag == TAG_DNS {
                 self.pool.stats.dns_hijacked.fetch_add(1, Ordering::Relaxed);
                 if let Some(dns) = &self.dns {
-                    self.handlers
-                        .spawn(dns::serve_tcp(accepted.stream, Arc::clone(&dns.handler)));
+                    self.handlers.spawn(dns::serve_tcp(
+                        accepted.stream,
+                        accepted.remote,
+                        Arc::clone(&dns.handler),
+                    ));
                 }
                 continue;
             }

@@ -367,13 +367,19 @@ pub trait InboundRouter: Send + Sync + 'static {
         self.open_udp(meta, target).await
     }
 
-    /// Whether [`handle_udp_dns`](Self::handle_udp_dns) is wired to a live DNS resolver.
-    fn supports_udp_dns(&self) -> bool {
+    /// Whether [`handle_dns`](Self::handle_dns) is wired to a live DNS resolver.
+    fn supports_dns(&self) -> bool {
         false
     }
 
-    /// Optionally handle a redirected UDP port-53 DNS query directly, bypassing L3 TUN.
-    async fn handle_udp_dns(&self, _query: &[u8], _src_addr: SocketAddr) -> Option<Vec<u8>> {
+    /// Answers a DNS query an inbound intercepted. `stream` is set for a client that asked over
+    /// TCP and so takes an answer of any size.
+    async fn handle_dns(
+        &self,
+        _query: &[u8],
+        _src_addr: SocketAddr,
+        _stream: bool,
+    ) -> Option<Vec<u8>> {
         None
     }
 }

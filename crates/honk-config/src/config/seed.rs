@@ -347,6 +347,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         }
         resolve_builtin_tags(&mut config, builtin_tags);
         declare_named_clash_modes(&mut config, self.diagnostics, &self.source);
+        apply_hijack_dns_rules(&mut config, self.diagnostics, &self.source);
         record_inactive_sniff_rules(&config, self.diagnostics, &self.source);
         Ok(config)
     }
@@ -397,6 +398,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         )
         .map_err(A::Error::custom)?;
         resolve_builtin_tags(&mut config, builtin_tags);
+        apply_hijack_dns_rules(&mut config, self.diagnostics, &self.source);
         record_inactive_sniff_rules(&config, self.diagnostics, &self.source);
         Ok(config)
     }
@@ -496,15 +498,51 @@ fn record_dropped_action_only_rules(
                  destination domain before later rules, so IP rules after it match the \
                  original destination address only"
             }
-            "hijack-dns" => {
-                "route rule action 'hijack-dns' is ignored: DNS interception is controlled \
-                 by the gateway/TUN DNS settings, not route rules; DNS traffic this rule \
-                 would have hijacked follows normal routing unless intercepted there"
-            }
             _ => {
                 "route rule action 'route-options' is ignored: honk-box has no per-rule \
                  route options, and option fields on the rule are rejected at load"
             }
+        };
+        diagnostics.push(DetailedDiagnostic::warning(
+            "ignored-action-only-rule",
+            source.clone(),
+            SettingPath::new("route").field("rules").index(*index),
+            crate::diagnostic::SafeValue::Redacted,
+            message,
+        ));
+    }
+}
+
+/// Carries out `hijack-dns` rules: the tun inbounds they cover answer all DNS themselves.
+fn apply_hijack_dns_rules(
+    config: &mut Config,
+    diagnostics: &mut Vec<DetailedDiagnostic>,
+    source: &SourceRef,
+) {
+    const ALL_DNS: &str = "any:53";
+    for (index, scope) in &config.routing.hijack_dns_rules {
+        let mut applied = false;
+        if let Some(tags) = scope {
+            for tun in config.inbounds.iter_mut().filter_map(|i| i.as_tun_mut()) {
+                if !tags.is_empty() && !tags.contains(&tun.tag) {
+                    continue;
+                }
+                applied = true;
+                if !tun.dns_hijack.iter().any(|entry| entry == ALL_DNS) {
+                    tun.dns_hijack.push(ALL_DNS.to_owned());
+                }
+            }
+        }
+        let message = if applied {
+            continue;
+        } else if scope.is_none() {
+            "route rule action 'hijack-dns' is ignored: honk-box hijacks all DNS of a tun \
+             inbound or none, so the rule may only have port 53, protocol dns, network and \
+             inbound conditions; use those or the tun inbound's dns_hijack"
+        } else {
+            "route rule action 'hijack-dns' is ignored: DNS interception is controlled \
+             by the gateway/TUN DNS settings, and no tun inbound here matches the rule; DNS \
+             traffic it would have hijacked follows normal routing unless intercepted there"
         };
         diagnostics.push(DetailedDiagnostic::warning(
             "ignored-action-only-rule",
@@ -1152,20 +1190,6 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
                 let mut inbound = crate::inbound::InboundConfig::deserialize(item)
                     .map_err(|e| A::Error::custom(format!("invalid inbound: {e}")))?;
                 inbound.normalize();
-                if inbound
-                    .as_tun()
-                    .is_some_and(|tun| !tun.dns_hijack.is_empty())
-                {
-                    self.diagnostics.push(DetailedDiagnostic::warning(
-                        "ignored-tun-inbound-field",
-                        self.source.clone(),
-                        SettingPath::new("inbounds")
-                            .index(index)
-                            .field("dns_hijack"),
-                        crate::diagnostic::SafeValue::Redacted,
-                        "tun dns_hijack is not implemented by honk-box; this key is ignored",
-                    ));
-                }
                 inbounds.push(inbound);
             }
         }
