@@ -617,7 +617,7 @@ RSS 來自 `/proc/self/status`。cgroup v2 依實際的 membership 與 mountinfo
 
 `GET /config` 回傳 `{generation_id,revision,sources,diagnostics,secrets_redacted,x-honk:{store}}`。每個來源含 `id`、`path`、`kind`（`main` 或 `include`）、`content_sha256`、`content`、`bytes`、`line_count`、`writable` 與 `loaded_at`。唯讀來源另含 `read_only_reason`；檔案模式另含 `absolute_path`。`GET /config/sources/{source_id}` 回傳單一來源物件，不含 `writable`、`read_only_reason` 與 `loaded_at`。
 
-geodata 檔案是引擎整體載入的執行時資產，只參與 hash 衝突偵測，不計入前面說的來源預算。HTTP JSON 內容的 64 KiB 上限仍然獨立生效，超限回傳 413。因此 capabilities 中的 `config.max_bytes` 是 61440：從 65536 位元組的內容上限中扣掉 4096 位元組的建立信封，就是單次請求能攜帶的最大替換或新建內容。
+geodata 檔案是引擎整體載入的執行時資產，只參與 hash 衝突偵測，不計入前面說的來源預算。TLS 憑證與私鑰檔案同樣不計入，每個最大 8 MiB。HTTP JSON 內容的 64 KiB 上限仍然獨立生效，超限回傳 413。因此 capabilities 中的 `config.max_bytes` 是 61440：從 65536 位元組的內容上限中扣掉 4096 位元組的建立信封，就是單次請求能攜帶的最大替換或新建內容。
 
 `config_validate.max_bytes` 是 8 MiB 預算，因為完整驗證還要算上從磁碟讀到的依賴。`resources.config` 中沒有 `content` 欄位。替換或新建的內容超過 `config.max_bytes` 時，回傳 `413 request_too_large`。
 
@@ -675,7 +675,7 @@ warning 中有來源 ID 與依清單方式遮蔽的路徑。換成任何來源�
 
 原生診斷的格式是 `{level,source_id,line,column,span,code,message}`。`level` 為 `error`、`warning` 或 `info`。診斷無法精確定位到來源時，`line` 與依位元組計的 `column` 為 `null`，`span` 也是 `null`。
 
-`full` 模式下，第一份文件對應入口主檔案，額外的路徑必須落在入口根目錄之內。完整離線 admission 會用到 overlay、已放行的本地 include、唯讀訂閱快取，以及實際的本地 geodata/hosts/ECH 依賴。從未抓取過的訂閱依 warning 等級 admission，不會產生快取節點。
+`full` 模式下，第一份文件對應入口主檔案，額外的路徑必須落在入口根目錄之內。完整離線 admission 會用到 overlay、已放行的本地 include、唯讀訂閱快取，以及實際的本地 geodata/hosts/ECH 依賴，還有入站、MASQUE 端點和 `certificate_providers[]` 的憑證、私鑰與用戶端 CA 檔案。設定了 `domain` 的 ACME provider 會自己寫入檔案，所以這些檔案可以不存在。依賴檔案必須位於入口目錄（檔案模式）或 `data_dir` 之下，或者已被執行中的設定引用；其他路徑會以 `offline-dependency-denied` 拒絕。對於 TLS 檔案，honk 只檢查能否讀取，不檢查憑證與私鑰是否相符。從未抓取過的訂閱依 warning 等級 admission，不會產生快取節點。
 
 已經有相同抓取設定的使用中節點仍然可以 rebase。其他缺少或無效的依賴都算錯誤。`full` 模式下，如果第一份文件的 `path` 不是入口主檔案、不是 `.json`，或者跑到入口根目錄之外，回傳 `400 invalid_request`。
 

@@ -267,7 +267,13 @@ impl Endpoint for MasqueEndpoint {
                     .tls_key()
                     .ok_or_else(|| anyhow::anyhow!("masque endpoint requires tls.key_path"))?;
 
-                let crypto = BoringQuicServerConfig::from_pem_files(cert_path, key_path, &[b"h3"])?;
+                let cert_path = honk_config::paths::resolve_dependency_path(cert_path);
+                let key_path = honk_config::paths::resolve_dependency_path(key_path);
+                let crypto = BoringQuicServerConfig::from_pem_files(
+                    &cert_path.to_string_lossy(),
+                    &key_path.to_string_lossy(),
+                    &[b"h3"],
+                )?;
                 let mut transport = TransportConfig::default();
                 transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
                 transport.keep_alive_interval(Some(Duration::from_secs(15)));

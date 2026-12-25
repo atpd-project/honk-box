@@ -129,6 +129,9 @@ impl ValidatedConfig {
         for (index, path) in self.ech_paths.iter().enumerate() {
             capture.text(path, DependencyReader::Ech(index, path.clone()))?;
         }
+        for (_, path) in tls_files(&self.config) {
+            capture.file(path, true, DependencyReader::Tls(path.to_owned()))?;
+        }
         let mut dependencies: Vec<_> = capture
             .files
             .into_iter()

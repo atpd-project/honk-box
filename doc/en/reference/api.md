@@ -722,13 +722,13 @@ An omitted `sources[].id` defaults to `source-1`, `source-2` and so on. IDs are 
 
 A native diagnostic is `{level,source_id,line,column,span,code,message}`. `level` is `error`, `warning` or `info`. `line` and byte `column` are null when the diagnostic cannot be placed exactly in a source. `span` is null.
 
-Full mode overlays the first document on the configured entry file, resolves additional `.json` paths within its authorized entry root, and checks real local dependencies. They are cached subscriptions, geodata, hosts and ECH material. A never-fetched subscription is admitted with a warning and no cached nodes. If the same fetch already has active nodes, they can still be rebased.
+Full mode overlays the first document on the configured entry file, resolves additional `.json` paths within its authorized entry root, and checks real local dependencies. They are cached subscriptions, geodata, hosts, ECH material, and the certificate, key and client CA files of inbounds, MASQUE endpoints and `certificate_providers[]`. An ACME provider with a `domain` writes its own files, so they may be absent. A never-fetched subscription is admitted with a warning and no cached nodes. If the same fetch already has active nodes, they can still be rebased.
 
-Other missing or invalid dependencies are errors. A full-mode first `path` other than the entry file, a non-`.json` path, or a path outside the entry root returns `400 invalid_request`. Validation never fetches dependencies, creates or changes permissions on cache directories, starts workers or publishes a generation.
+Other missing or invalid dependencies are errors. A dependency file must be below the entry directory (file mode) or `data_dir`, or already be named by the running configuration; any other path is refused as `offline-dependency-denied`. honk checks that TLS files are readable, not that the certificate matches the key. A full-mode first `path` other than the entry file, a non-`.json` path, or a path outside the entry root returns `400 invalid_request`. Validation never fetches dependencies, creates or changes permissions on cache directories, starts workers or publishes a generation.
 
 A completed invalid candidate returns HTTP 200 with `valid:false` and safe diagnostics. This offline admission is not a promise that later runtime activation will succeed.
 
-Source and dependency admission allows at most 32 sources and 8 MiB in total. Each dependency materialization counts, including repeated references. Geodata files are runtime assets that the engine loads whole; honk hashes them for conflict detection, but they never count toward this budget. The HTTP JSON body limit is independent and remains 64 KiB, so an 8 MiB body cannot be uploaded.
+Source and dependency admission allows at most 32 sources and 8 MiB in total. Each dependency materialization counts, including repeated references. Geodata files are runtime assets that the engine loads whole; honk hashes them for conflict detection, but they never count toward this budget. TLS certificate and key files do not either; each may be up to 8 MiB. The HTTP JSON body limit is independent and remains 64 KiB, so an 8 MiB body cannot be uploaded.
 
 | Capability | Limit | Basis |
 | --- | --- | --- |
