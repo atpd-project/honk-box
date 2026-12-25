@@ -614,7 +614,7 @@ async fn post_reload(State(s): State<Arc<NativeApiState>>, body: Bytes) -> Respo
     match s.userspace.reload(&cfg) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_REQUEST,
             axum::Json(json!({ "error": format!("reload failed: {err}") })),
         )
             .into_response(),
@@ -986,6 +986,21 @@ mod tests {
             let response = app.clone().oneshot(request).await.unwrap();
             assert_eq!(response.status(), expected, "{}", path.display());
         }
+        std::fs::write(
+            &running,
+            text.replace(r#""final":"direct""#, r#""final":"typo""#),
+        )
+        .unwrap();
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/reload")
+            .header("authorization", format!("Bearer {NATIVE}"))
+            .body(axum::body::Body::from(
+                json!({ "path": running }).to_string(),
+            ))
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

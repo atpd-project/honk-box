@@ -310,8 +310,8 @@ async fn put_configs(State(s): State<Arc<ApiState>>, body: Bytes) -> Response {
         Err(err) => {
             tracing::debug!(error = %err, "userspace clash PUT /configs reload failed");
             (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                axum::Json(json!({ "message": "config reload failed" })),
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({ "message": format!("config reload rejected: {err}") })),
             )
                 .into_response()
         }
@@ -567,6 +567,14 @@ mod tests {
 
     async fn serve_api(config: &Config, secret: &str) -> SocketAddr {
         let userspace = Arc::new(UserspaceRouter::from_config(config, None, None).unwrap());
+        serve_router(userspace, config, secret).await
+    }
+
+    async fn serve_router(
+        userspace: Arc<UserspaceRouter>,
+        config: &Config,
+        secret: &str,
+    ) -> SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let settings = &config.experimental.clash_api;
@@ -578,6 +586,22 @@ mod tests {
         let app = build_router(Arc::new(state), auth);
         tokio::spawn(async move { axum::serve(listener, app).await });
         addr
+    }
+
+    /// The status code and body of `PUT /configs` for the file at `path`.
+    async fn put_config(addr: SocketAddr, path: &std::path::Path) -> (u16, String) {
+        let body = json!({ "path": path }).to_string();
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let request = format!(
+            "PUT /configs HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).await.unwrap();
+        let status = reply.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, reply.split_once("\r\n\r\n").unwrap().1.to_owned())
     }
 
     async fn get_json(addr: SocketAddr, path: &str) -> Value {
@@ -614,6 +638,54 @@ mod tests {
             }
         });
         addr
+    }
+
+    #[tokio::test]
+    async fn a_rejected_reload_keeps_the_proxy_working() {
+        use honk_adapter::{InboundMeta, InboundRouter as _, TargetAddr};
+        let node = socks_node().await;
+        let config = |last: &str| {
+            json!({
+                "outbounds": [
+                    { "type": "socks", "tag": "node", "server": "127.0.0.1", "server_port": node.port() },
+                    { "type": "selector", "tag": "group", "outbounds": ["node"] }
+                ],
+                "route": { "final": last }
+            })
+            .to_string()
+        };
+        let running = Config::from_json_str(&config("group")).unwrap();
+        let userspace = Arc::new(UserspaceRouter::from_config(&running, None, None).unwrap());
+        let addr = serve_router(Arc::clone(&userspace), &running, "").await;
+        let open = async || {
+            let meta = InboundMeta {
+                inbound_name: "mixed".into(),
+                inbound_type: "mixed",
+                protocol: "socks5",
+                auth_user: None,
+                src_addr: "127.0.0.1:50000".parse().unwrap(),
+            };
+            let target = TargetAddr::Ip("192.0.2.1:80".parse().unwrap());
+            userspace.open_tcp(&meta, &target).await.unwrap()
+        };
+        let mut before = open().await;
+
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("config.json");
+        std::fs::write(&file, config("typo")).unwrap();
+        let (status, body) = put_config(addr, &file).await;
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains("route.final 'typo'"), "{body}");
+
+        let mut after = open().await;
+        for stream in [&mut before, &mut after] {
+            stream.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+            let mut status = [0; 12];
+            stream.read_exact(&mut status).await.unwrap();
+            assert_eq!(&status, b"HTTP/1.1 204");
+        }
+        std::fs::write(&file, config("node")).unwrap();
+        assert_eq!(put_config(addr, &file).await, (204, String::new()));
     }
 
     #[tokio::test]

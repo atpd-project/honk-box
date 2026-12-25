@@ -395,31 +395,38 @@ impl Config {
         drop(value);
         let mut config = super::parse_json_str_detailed(&stripped, diagnostics, source.clone())?;
         config.derive_physical_node_ids(&source)?;
-        config.validate_detailed()?;
-        if let Err(error) = config.clone().assemble(crate::resolve_group_filters) {
-            // Fetched nodes join by name at runtime, so only a configuration
-            // without subscriptions proves that a name has no target.
-            let unresolved = matches!(
-                error.diagnostic.code,
-                "invalid-detour-reference"
-                    | "invalid-group-outbound-reference"
-                    | "invalid-group-final-target"
-                    | "invalid-group-exit-target"
-                    | "invalid-dns-detour-target"
-            );
-            if !unresolved || !config.subscriptions.iter().any(|sub| sub.enabled) {
-                return Err(error);
-            }
-            let found = *error.diagnostic;
-            diagnostics.push(DetailedDiagnostic::warning(
-                "unverified-outbound-reference",
-                source,
-                found.setting,
-                found.value,
-                "no outbound in this configuration resolves this setting; startup fails unless a subscription provides it",
-            ));
-        }
+        diagnostics.extend(config.check_references()?);
         Ok(config)
+    }
+
+    /// Validates the settings and resolves outbound references as startup does. A
+    /// name that a subscription may still provide gives a warning instead of an error.
+    pub fn check_references(&self) -> Result<Option<DetailedDiagnostic>, DetailedConfigError> {
+        self.validate_detailed()?;
+        let Err(error) = self.clone().assemble(crate::resolve_group_filters) else {
+            return Ok(None);
+        };
+        // Fetched nodes join by name at runtime, so only a configuration
+        // without subscriptions proves that a name has no target.
+        let unresolved = matches!(
+            error.diagnostic.code,
+            "invalid-detour-reference"
+                | "invalid-group-outbound-reference"
+                | "invalid-group-final-target"
+                | "invalid-group-exit-target"
+                | "invalid-dns-detour-target"
+        );
+        if !unresolved || !self.subscriptions.iter().any(|sub| sub.enabled) {
+            return Err(error);
+        }
+        let found = *error.diagnostic;
+        Ok(Some(DetailedDiagnostic::warning(
+            "unverified-outbound-reference",
+            DiagnosticSources::new(None).root(),
+            found.setting,
+            found.value,
+            "no outbound in this configuration resolves this setting; startup fails unless a subscription provides it",
+        )))
     }
 }
 

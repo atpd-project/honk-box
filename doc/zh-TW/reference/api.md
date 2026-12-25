@@ -1443,7 +1443,7 @@ Global 繫結的是穩定身分：目標消失後，新流量依 fail-closed 處
 
 Windows 以及所有未啟用 `core` feature 的建置使用使用者態引擎。它提供兩套 API 的一部分。
 
-- **Clash API：** 提供 [endpoint 表](#endpoint-表)中的全部路由，`/stats`、`/dns/query`、`/cache/*` 與 `PUT /providers/rules/{name}` 除外。`PUT /configs` 帶 `path` 時載入該檔案。在 Windows 上，`/memory` 與 `memory` 欄位為 0。`external_ui` 只提供既有目錄，此引擎不會下載面板。
+- **Clash API：** 提供 [endpoint 表](#endpoint-表)中的全部路由，`/stats`、`/dns/query`、`/cache/*` 與 `PUT /providers/rules/{name}` 除外。`PUT /configs` 帶 `path` 時載入該檔案。檔案未通過驗證，或參照了未定義的 outbound 時回傳 400，並保留執行中的設定。可能由訂閱提供的名稱只寫入日誌；`/api/v1/reload` 也是如此。在 Windows 上，`/memory` 與 `memory` 欄位為 0。`external_ui` 只提供既有目錄，此引擎不會下載面板。
 - **原生 API：** `GET /api/v1/health`、`/runtime`、`/groups`、`/connections` 與 `/rule-sets`，`PUT /groups/{name}/select`，`DELETE /connections/{id}`，`POST /rule-sets/{tag}/refresh` 與 `/reload`，以及 MCP 路徑。doona 需要更多路由，無法搭配使用；請改用 Clash 面板。
 
 對應的 Cargo feature 是 `clash_api` 與 `userspace_native_api`。
