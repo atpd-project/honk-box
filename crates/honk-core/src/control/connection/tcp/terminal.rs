@@ -1,10 +1,17 @@
 use super::*;
 
-pub(super) async fn wait_for_close(close: Option<&CloseCompletion>) {
-    match close {
-        Some(close) => close.0.cancelled().await,
-        None => std::future::pending().await,
-    }
+/// Waits until an API or a group closes the flow, or a reload leaves it `outdated`.
+pub(super) async fn wait_for_close(
+    close: Option<&CloseCompletion>,
+    outdated: impl Future<Output = ()>,
+) {
+    let requested = async {
+        match close {
+            Some(close) => close.0.cancelled().await,
+            None => std::future::pending().await,
+        }
+    };
+    futures::future::select(std::pin::pin!(requested), std::pin::pin!(outdated)).await;
 }
 
 pub(super) async fn write_sniff_prefix(

@@ -317,7 +317,7 @@ Relayed TCP connections and `Ready` UDP endpoints never re-read the rules. Right
 - all of them, when the `route` settings, `dial_mode`, the content of a rule set or a group changed. A group changes when it is added, removed, renamed or redefined, or when a member that is still configured leaves it.
 - otherwise, only those that use a node, a chain hop or a group `exit` that was removed or edited, including by a subscription refresh.
 
-New group members, reordered groups, group icons and unrelated settings close nothing. Neither does a rejected or no-op reload. `connection/live_relays.rs` lists the relayed TCP connections for this, whether or not an API is enabled. A connection still being dialed at that moment is checked once the dial completes. The reload does not wait for the connections to end.
+New group members, reordered groups, group icons and unrelated settings close nothing. Neither does a rejected or no-op reload. `connection/reload_signal.rs` announces each committed reload to the relayed TCP connections, whether or not an API is enabled, and each one decides for itself whether to end. A connection still being dialed at that moment is checked once the dial completes. The reload does not wait for the connections to end.
 
 This covers the gateway datapath. Connections accepted by server inbounds and by the userspace router, and direct flows that the kernel forwards on its own, are not closed.
 

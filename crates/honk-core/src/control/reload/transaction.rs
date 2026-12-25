@@ -979,19 +979,15 @@ impl ControlPlane {
         probe_wake.wake();
         // Neither a relay nor a UDP session re-reads the rules, so what the old
         // configuration allowed ends here. Nothing below waits for it.
-        let closed_tcp = self.tcp_flow_pins.relays.close_after_reload(
-            policy_changed,
-            &new_runtime_registry,
-            &old_registry,
-        );
+        self.tcp_flow_pins.reloads.committed(policy_changed);
         let closed_udp = self.udp_pool.close_after_reload(policy_changed, |key| {
             super::super::connection::dial_survives(key, &new_runtime_registry, &old_registry)
         });
-        if closed_tcp + closed_udp != 0 {
+        if policy_changed || closed_udp != 0 {
             info!(
-                tcp = closed_tcp as u64,
+                policy_changed,
                 udp = closed_udp as u64,
-                "Closed connections the new configuration no longer covers"
+                "Closing connections the new configuration no longer covers"
             );
         }
 
