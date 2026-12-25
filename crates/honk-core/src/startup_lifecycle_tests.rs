@@ -1,7 +1,8 @@
 use super::{
-    ClashCommand, Cli, RotatingLogFile, acquire_instance_lock, acquire_instance_lock_file,
-    load_operator_config, prepare_nfqueue_startup, prepare_runtime_data_dir,
-    prepare_runtime_data_dir_with_fallback, publish_instance_pid, running_instance_pid,
+    ClashCommand, Cli, CompiledFeatures, RotatingLogFile, acquire_instance_lock,
+    acquire_instance_lock_file, load_operator_config, prepare_nfqueue_startup,
+    prepare_runtime_data_dir, prepare_runtime_data_dir_with_fallback, publish_instance_pid,
+    running_instance_pid,
 };
 use crate::logging::open_log_file;
 use clap::Parser;
@@ -600,4 +601,99 @@ async fn delay_without_a_url_refuses_a_chain_or_a_detoured_node() {
         .await
         .unwrap()
         .unwrap();
+}
+
+const ROOTED_ANDROID: CompiledFeatures = CompiledFeatures {
+    server: false,
+    tailscale: true,
+    clash_api: true,
+};
+
+fn admission(features: &CompiledFeatures, json: serde_json::Value) -> Result<(), String> {
+    let config = honk_config::Config::from_json_str(&json.to_string()).unwrap();
+    features.admit(&config).map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_tailscale_endpoint_beside_ebpf_needs_no_server_feature() {
+    let config = serde_json::json!({
+        "inbounds": [{ "type": "ebpf", "tag": "ebpf-in" }],
+        "endpoints": [{ "type": "tailscale", "tag": "ts0", "auth_key": "tskey-x" }]
+    });
+    assert_eq!(admission(&ROOTED_ANDROID, config.clone()), Ok(()));
+    let without = CompiledFeatures {
+        tailscale: false,
+        ..ROOTED_ANDROID
+    };
+    let error = admission(&without, config).unwrap_err();
+    assert!(
+        error.contains("'ts0'") && error.contains("'tailscale' feature"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_refused_inbound_or_endpoint_is_named_with_its_missing_feature() {
+    let wireguard = serde_json::json!({
+        "endpoints": [{
+            "type": "wireguard",
+            "tag": "wg0",
+            "listen": "0.0.0.0:51820",
+            "address": ["10.66.0.1/24"],
+            "private_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+            "peers": [{ "public_key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=" }]
+        }]
+    });
+    let mixed = serde_json::json!({
+        "inbounds": [{ "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 1080 }]
+    });
+    let server = CompiledFeatures {
+        server: true,
+        ..ROOTED_ANDROID
+    };
+    for (tag, config) in [
+        ("'wg0' (wireguard)", wireguard),
+        ("'mixed-in' (mixed)", mixed),
+    ] {
+        let error = admission(&ROOTED_ANDROID, config.clone()).unwrap_err();
+        assert!(
+            error.contains(tag) && error.contains("'server' feature"),
+            "{error}"
+        );
+        assert_eq!(admission(&server, config), Ok(()));
+    }
+}
+
+/// The datapath comes up right after the runtime data directory, so a refusal
+/// that left no directory behind also left a running instance's dae0 alone.
+#[cfg(not(feature = "server"))]
+#[tokio::test(flavor = "current_thread")]
+async fn a_configuration_this_build_cannot_run_is_refused_before_any_setup() {
+    let directory = tempfile::tempdir().unwrap();
+    let data_dir = directory.path().join("data");
+    let config = directory.path().join("config.json");
+    std::fs::write(
+        &config,
+        serde_json::json!({
+            "inbounds": [
+                { "type": "ebpf", "tag": "ebpf-in" },
+                { "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 1080 }
+            ],
+            "experimental": { "runtime": { "data_dir": data_dir.display().to_string() } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let cli = Cli::parse_from(["honk-core", "--mock-ebpf", "-c", config.to_str().unwrap()]);
+    let error = crate::run_with_apis(
+        cli,
+        #[cfg(feature = "clash_api")]
+        None,
+        #[cfg(feature = "native_api")]
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("'mixed-in'"), "{error:#}");
+    assert!(!data_dir.exists());
 }
