@@ -23,8 +23,8 @@ use honk_dns::routing::DnsRouter;
 use honk_provider::subscription::{StoredBodies, parse_subscription_content_with_diagnostics};
 use honk_router::Router;
 
-/// Upper bound for one standard binary asset read during offline validation.
-pub(crate) const MAX_ASSET_BYTES: usize = 256 * 1024 * 1024;
+/// Upper bound for one runtime asset, such as a certificate, read during offline validation.
+const MAX_ASSET_BYTES: usize = SourceLimits::DEFAULT.max_bytes;
 
 pub(crate) struct ValidatedConfig {
     pub(crate) config: Config,
@@ -286,6 +286,11 @@ fn capture_inner(
             })?;
         }
     }
+    for (setting, path) in tls_files(&config) {
+        capture
+            .file(path, true, DependencyReader::Tls(path.to_owned()))
+            .map_err(|cause| dependency_error(source, setting, cause))?;
+    }
     let mut dependencies: Vec<_> = capture
         .files
         .into_iter()
@@ -325,6 +330,70 @@ fn read_sized(mut reader: impl io::Read, expected: usize) -> io::Result<Arc<[u8]
     let mut bytes = slots[..filled].to_vec();
     bytes.append(&mut rest);
     Ok(bytes.into())
+}
+
+/// Certificate, key and client-CA files the runtime reads when it starts, each
+/// path once, with the section that names it. Inline material and disabled TLS
+/// read no file. An ACME provider with domains writes its own, and one without
+/// starts without them unless an inbound uses it.
+fn tls_files(config: &Config) -> Vec<(&'static str, &str)> {
+    use honk_config::endpoint::EndpointConfig;
+    use honk_config::experimental::CertificateProviderConfig;
+
+    let mut files: Vec<(&'static str, &str)> = Vec::new();
+    let mut used_providers = Vec::new();
+    for inbound in &config.inbounds {
+        let Some(tls) = inbound.tls() else { continue };
+        // The TUIC listener reads its certificate even with `enabled: false`.
+        let quic = inbound.kind() == honk_config::inbound::InboundType::Tuic;
+        if !(quic || tls.is_active()) || tls.is_reality() {
+            continue;
+        }
+        used_providers.extend(tls.certificate_provider.as_deref().map(str::trim));
+        let certificate = tls.certificate_path.iter();
+        let key = tls.key_path.iter();
+        for path in certificate.chain(key).chain(&tls.client_certificate_path) {
+            files.push(("inbounds", path.as_str()));
+        }
+    }
+    for endpoint in &config.endpoints {
+        if let EndpointConfig::Masque(masque) = endpoint {
+            for path in masque.tls_cert().into_iter().chain(masque.tls_key()) {
+                files.push(("endpoints", path));
+            }
+        }
+    }
+    for provider in &config.certificate_providers {
+        let (certificate, key) = match provider {
+            CertificateProviderConfig::OriginCa {
+                certificate_path,
+                key_path,
+                certificate,
+                key,
+                ..
+            } => (
+                certificate_path
+                    .as_deref()
+                    .filter(|_| certificate.is_empty()),
+                key_path.as_deref().filter(|_| key.is_empty()),
+            ),
+            CertificateProviderConfig::Acme {
+                domain,
+                certificate_path,
+                key_path,
+                ..
+            } if domain.is_empty() && used_providers.contains(&provider.tag()) => {
+                (certificate_path.as_deref(), key_path.as_deref())
+            }
+            CertificateProviderConfig::Acme { .. } => continue,
+        };
+        for path in certificate.into_iter().chain(key) {
+            files.push(("certificate_providers", path));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|(_, path)| seen.insert(*path));
+    files
 }
 
 /// The subscription a `subscriptions[n]` validation error names.
@@ -471,6 +540,7 @@ impl Capture {
                 }
                 tls.ech_config_path.as_deref()
             }))
+            .chain(tls_files(active).into_iter().map(|(_, path)| path))
             .chain(std::iter::once(honk_config::dns::SYSTEM_HOSTS_PATH))
             .filter_map(|path| {
                 fs::canonicalize(honk_config::paths::resolve_dependency_path_from(
@@ -490,9 +560,14 @@ impl Capture {
         })
     }
 
-    fn text(&mut self, path: &str, reader: DependencyReader) -> io::Result<String> {
+    /// An `asset` has its own size bound and takes nothing from the source budget.
+    fn file(&mut self, path: &str, asset: bool, reader: DependencyReader) -> io::Result<Arc<[u8]>> {
         let path = honk_config::paths::resolve_dependency_path_from(path, &self.data_dir);
-        let bytes = self.path(&path, false, reader)?;
+        self.path(&path, asset, reader)
+    }
+
+    fn text(&mut self, path: &str, reader: DependencyReader) -> io::Result<String> {
+        let bytes = self.file(path, false, reader)?;
         String::from_utf8(bytes.to_vec()).map_err(|_| io::ErrorKind::InvalidData.into())
     }
 
@@ -507,11 +582,11 @@ impl Capture {
     fn path(
         &mut self,
         path: &Path,
-        standard: bool,
+        asset: bool,
         reader: DependencyReader,
     ) -> io::Result<Arc<[u8]>> {
         let canonical = fs::canonicalize(path)?;
-        if !standard && !self.authorized(&canonical) {
+        if !self.authorized(&canonical) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let descriptor = nix::fcntl::open(
@@ -525,10 +600,10 @@ impl Capture {
         .map_err(io::Error::from)?;
         let file = File::from(descriptor);
         let path = fs::canonicalize(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
-        if !standard && !self.authorized(&path) {
+        if !self.authorized(&path) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        self.admit(path, standard, reader, |remaining| {
+        self.admit(path, asset, reader, |remaining| {
             let metadata = file.metadata()?;
             if !metadata.is_file() {
                 return Err(io::ErrorKind::InvalidData.into());
@@ -585,8 +660,6 @@ impl Capture {
             snapshot.readers.push(reader);
             return Ok(Arc::clone(bytes));
         }
-        // Standard assets have their own bound: the engine loads them whole at
-        // startup regardless of what an administrator submits.
         let remaining = if asset {
             MAX_ASSET_BYTES
         } else {
@@ -614,6 +687,9 @@ impl Capture {
 
 #[cfg(test)]
 mod ech_tests;
+
+#[cfg(test)]
+mod tls_file_tests;
 
 #[cfg(test)]
 mod tests;

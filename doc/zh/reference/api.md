@@ -617,7 +617,7 @@ RSS 来自 `/proc/self/status`。cgroup v2 按实际的 membership 和 mountinfo
 
 `GET /config` 返回 `{generation_id,revision,sources,diagnostics,secrets_redacted,x-honk:{store}}`。每个来源含 `id`、`path`、`kind`（`main` 或 `include`）、`content_sha256`、`content`、`bytes`、`line_count`、`writable` 与 `loaded_at`。只读来源另含 `read_only_reason`；文件模式另含 `absolute_path`。`GET /config/sources/{source_id}` 返回单个来源对象，不含 `writable`、`read_only_reason` 与 `loaded_at`。
 
-geodata 文件是引擎整体加载的运行时资产，只参与 hash 冲突检测，不计入前面说的来源预算。HTTP JSON 正文的 64 KiB 上限仍然独立生效，超限返回 413。所以 capabilities 里的 `config.max_bytes` 是 61440：从 65536 字节的正文上限里扣掉 4096 字节的创建信封，就是单次请求能携带的最大替换或新建内容。
+geodata 文件是引擎整体加载的运行时资产，只参与 hash 冲突检测，不计入前面说的来源预算。TLS 证书和私钥文件同样不计入，每个最大 8 MiB。HTTP JSON 正文的 64 KiB 上限仍然独立生效，超限返回 413。所以 capabilities 里的 `config.max_bytes` 是 61440：从 65536 字节的正文上限里扣掉 4096 字节的创建信封，就是单次请求能携带的最大替换或新建内容。
 
 `config_validate.max_bytes` 是 8 MiB 预算，因为完整校验还要算上从磁盘读到的依赖。`resources.config` 里没有 `content` 字段。替换或新建的正文超过 `config.max_bytes` 时，返回 `413 request_too_large`。
 
@@ -675,7 +675,7 @@ warning 里有源 ID 和按列表方式遮蔽的路径。换成任何源里都�
 
 原生诊断的格式是 `{level,source_id,line,column,span,code,message}`。`level` 为 `error`、`warning` 或 `info`。诊断无法精确定位到来源时，`line` 和按字节计的 `column` 为 `null`，`span` 也是 `null`。
 
-`full` 模式下，第一份文档对应入口主文件，额外的路径必须落在入口根目录之内。完整离线 admission 会用到 overlay、已放行的本地 include、只读订阅缓存，以及实际的本地 geodata/hosts/ECH 依赖。从未拉取过的订阅按 warning 级别 admission，不会产生缓存节点。
+`full` 模式下，第一份文档对应入口主文件，额外的路径必须落在入口根目录之内。完整离线 admission 会用到 overlay、已放行的本地 include、只读订阅缓存，以及实际的本地 geodata/hosts/ECH 依赖，还有入站、MASQUE 端点和 `certificate_providers[]` 的证书、私钥与客户端 CA 文件。设置了 `domain` 的 ACME provider 会自己写入文件，所以这些文件可以不存在。依赖文件必须位于入口目录（文件模式）或 `data_dir` 之下，或者已被运行中的配置引用；其他路径会以 `offline-dependency-denied` 拒绝。对于 TLS 文件，honk 只检查能否读取，不检查证书与私钥是否匹配。从未拉取过的订阅按 warning 级别 admission，不会产生缓存节点。
 
 已经有相同拉取配置的活动节点仍然可以 rebase。其他缺失或无效的依赖都算错误。`full` 模式下，如果首份文档的 `path` 不是入口主文件、不是 `.json`，或者跑到入口根目录之外，返回 `400 invalid_request`。
 

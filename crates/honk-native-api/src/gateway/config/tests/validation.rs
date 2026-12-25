@@ -313,3 +313,33 @@ async fn failed_reload_reports_the_diagnostics_of_the_file_on_disk() {
     assert_eq!(fixture.reloads.load(Ordering::SeqCst), 0);
     fixture.shutdown().await;
 }
+
+#[tokio::test]
+async fn full_validation_reports_missing_tls_files() {
+    let fixture = Fixture::new(Access::Admin, false).await;
+    let mut candidate: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
+    let cert = fixture.path("cert.pem");
+    let key = fixture.path("key.pem");
+    candidate["endpoints"] = json!([{
+        "type": "masque",
+        "tag": "masque-in",
+        "listen": "127.0.0.1",
+        "listen_port": 8443,
+        "address": ["10.77.0.1/24"],
+        "username": "alice",
+        "password": "secret",
+        "tls": { "certificate_path": cert, "key_path": key }
+    }]);
+    let candidate = candidate.to_string();
+    let missing = ok(fixture.validate("full", &candidate).send().await.unwrap()).await;
+    assert_eq!(missing["valid"], false, "{missing}");
+    assert_eq!(
+        missing["diagnostics"][0]["code"],
+        "missing-offline-dependency"
+    );
+    std::fs::write(&cert, "certificate").unwrap();
+    std::fs::write(&key, "key").unwrap();
+    let present = ok(fixture.validate("full", &candidate).send().await.unwrap()).await;
+    assert_eq!(present["valid"], true, "{present}");
+    fixture.shutdown().await;
+}

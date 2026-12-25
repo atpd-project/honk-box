@@ -15,6 +15,7 @@ pub const MAX_SOURCES: usize = SourceLimits::DEFAULT.max_sources;
 pub enum DependencyReader {
     Hosts(usize, String),
     Ech(usize, String),
+    Tls(String),
     Subscription(usize),
 }
 
