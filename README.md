@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="site/public/honk-box-icon-512.png" alt="honk-box" width="144" />
+<img src="site/public/honk-box-banner.jpg" alt="honk-box" width="760" />
 
 # honk-box
 
