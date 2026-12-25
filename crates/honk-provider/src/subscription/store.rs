@@ -490,7 +490,8 @@ fn subscription_cache_user_agent(sub: &Subscription) -> &str {
 /// UA plus headers. URL-only reload matching can swap identities between
 /// same-URL subscriptions with different fetch options.
 pub fn same_subscription_fetch_identity(a: &Subscription, b: &Subscription) -> bool {
-    a.url == b.url
+    a.kind == b.kind
+        && a.url == b.url
         && subscription_cache_user_agent(a) == subscription_cache_user_agent(b)
         && a.headers == b.headers
 }

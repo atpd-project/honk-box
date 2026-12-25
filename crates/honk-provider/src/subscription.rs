@@ -443,6 +443,9 @@ async fn fetch_following(
     sub: &Subscription,
     mut hop: route::Hop<'_>,
 ) -> anyhow::Result<(Vec<u8>, SubscriptionUserinfo)> {
+    if sub.is_local() {
+        return Ok((read_body(&sub.url).await?, SubscriptionUserinfo::default()));
+    }
     let deadline = tokio::time::Instant::now() + SUBSCRIPTION_TIMEOUT;
     let mut url = url::Url::parse(&sub.url)?;
     let mut headers = subscription_request_headers(sub)?;
@@ -634,6 +637,18 @@ pub fn parse_subscription_content(sub: &Subscription, content: &str) -> anyhow::
     result.map_err(|error| anyhow::anyhow!(error.to_string()))
 }
 
+async fn read_body(path: &str) -> anyhow::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt as _;
+    let mut body = Vec::new();
+    tokio::fs::File::open(path.trim())
+        .await?
+        .take(MAX_SUBSCRIPTION_BYTES as u64 + 1)
+        .read_to_end(&mut body)
+        .await?;
+    anyhow::ensure!(body.len() <= MAX_SUBSCRIPTION_BYTES, "file exceeds 8 MiB");
+    Ok(body)
+}
+
 /// The nodes of the subscription's `initial_path`, or `None` without one.
 pub async fn load_initial_nodes(
     sub: &Subscription,
@@ -644,17 +659,7 @@ pub async fn load_initial_nodes(
         return None;
     }
     let read = async {
-        use tokio::io::AsyncReadExt as _;
-        let mut content = String::new();
-        tokio::fs::File::open(path)
-            .await?
-            .take(MAX_SUBSCRIPTION_BYTES as u64 + 1)
-            .read_to_string(&mut content)
-            .await?;
-        anyhow::ensure!(
-            content.len() <= MAX_SUBSCRIPTION_BYTES,
-            "file exceeds 8 MiB"
-        );
+        let content = String::from_utf8(read_body(path).await?)?;
         parse_subscription_content_with_diagnostics(sub, &content, diagnostics)
             .map_err(|error| anyhow::anyhow!(error.to_string()))
     };

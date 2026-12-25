@@ -114,7 +114,7 @@ impl Provider {
             id: subscription.id.to_string(),
             name: subscription.name.clone(),
             kind: "subscription",
-            url_redacted: Some(subscription.url.clone()),
+            url_redacted: (!subscription.is_local()).then(|| subscription.url.clone()),
             node_count,
             updated_at: load.updated_at.map(timestamp),
             expires_at: load

@@ -360,7 +360,8 @@ pub fn remove_subscription_source(
         .iter()
         .enumerate()
         .filter_map(|(idx, val)| {
-            let parsed: Subscription = serde_json::from_value(val.clone()).ok()?;
+            let mut parsed: Subscription = serde_json::from_value(val.clone()).ok()?;
+            parsed.normalize();
             (parsed.name == subscription.name
                 && parsed.url == subscription.url
                 && parsed.user_agent.as_deref().unwrap_or_default()

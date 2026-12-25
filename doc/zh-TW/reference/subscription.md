@@ -24,6 +24,7 @@
 | `download_detour` | `routing` | 選擇抓取出口；見 [`route`](#route)。 |
 | `http_client` | 省略 | `download_detour` 的 sing-box 寫法：`http_clients[]` 條目的 tag，或只含 `detour` 的物件。兩者都設定時以 `download_detour` 為準。 |
 | `initial_path` | 省略 | 儲存訂閱正文的本機檔案；見 [`initial_path`](#initial_path)。 |
+| `path` | 省略 | `local` provider 的檔案；用於 `remote` 時等同於 `initial_path`。見[本機 provider](#本機-provider)。 |
 | `override_dialer` | 省略 | 該訂閱所有節點的撥號選項；見 [`override_dialer`](#override_dialer)。 |
 
 ### `ua`
@@ -59,6 +60,12 @@
 ### `initial_path`
 
 啟動時如果沒有已儲存的正文，節點取自該檔案。下載照常進行，完成後替換這些節點。沒有 eBPF 閘道時，首次下載失敗才使用該檔案。檔案缺失或無效時給出警告。
+
+### 本機 provider
+
+`{ "type": "local", "tag": "mine", "path": "nodes.json" }` 從含訂閱正文的檔案（例如 sing-box 設定）讀取節點。`path` 必填，不允許 `url`。honk 每隔 `update_interval` 重新讀取該檔案，不監視其變化。`cache` 對其無效。
+
+對於 `remote` provider，honk 只讀取 `path` 指定的檔案，不會把下載的正文寫入其中：正文儲存在[訂閱儲存](#cache)。兩者都設定時使用 `initial_path`。
 
 ### `override_dialer`
 

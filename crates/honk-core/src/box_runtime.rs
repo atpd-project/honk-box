@@ -679,12 +679,19 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let seed = directory.path().join("nodes.txt");
         std::fs::write(&seed, "socks5://127.0.0.1:1081#seeded").unwrap();
+        let local = directory.path().join("nodes.json");
+        std::fs::write(
+            &local,
+            r#"{"outbounds": [{"type": "socks", "tag": "filed", "server": "127.0.0.1", "server_port": 1083}]}"#,
+        )
+        .unwrap();
         let config = Config::from_json_str(
             &serde_json::json!({
                 "providers": [
                     {"type": "remote", "tag": "a", "url": format!("http://{address}/sub")},
                     {"type": "remote", "tag": "b", "url": "http://127.0.0.1:1/sub",
-                     "initial_path": seed}
+                     "initial_path": seed},
+                    {"type": "local", "tag": "c", "path": local}
                 ],
                 "experimental": {"runtime": {"data_dir": directory.path()}}
             })
@@ -699,7 +706,7 @@ mod tests {
             .await
             .unwrap();
         server.await.unwrap();
-        assert_eq!(added, 2);
+        assert_eq!(added, 3);
         assert!(failed.lock().iter().eq(["b"]));
 
         // A retry leaves alone what was fetched, whose server is gone by now.
@@ -708,7 +715,9 @@ mod tests {
             .unwrap();
         assert!(failed.lock().iter().eq(["b"]));
         let nodes = userspace.nodes();
-        assert!(nodes.contains_key("fetched") && nodes.contains_key("seeded"));
+        for name in ["fetched", "seeded", "filed"] {
+            assert!(nodes.contains_key(name), "{name}");
+        }
 
         let mut overridden = config.clone();
         let front = Config::from_json_str(

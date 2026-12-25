@@ -237,7 +237,10 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                         };
                 }
                 Field::Providers => {
-                    let providers: Vec<crate::subscription::Subscription> = map.next_value()?;
+                    let mut providers: Vec<crate::subscription::Subscription> = map.next_value()?;
+                    providers
+                        .iter_mut()
+                        .for_each(|provider| provider.normalize());
                     config.subscriptions.extend(providers);
                 }
                 Field::Route => {

@@ -860,3 +860,23 @@ async fn initial_path_supplies_nodes_and_override_dialer_applies_to_them() {
     sub.initial_path = directory.path().join("absent").display().to_string();
     assert!(load_initial_nodes(&sub, &mut Vec::new()).await.is_none());
 }
+
+#[tokio::test]
+async fn a_local_provider_is_read_without_waiting_for_routing() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("nodes.txt");
+    std::fs::write(&path, "socks5://127.0.0.1:1080#one\n").unwrap();
+    let mut sub = Subscription {
+        kind: "local".into(),
+        name: "provider".into(),
+        path: path.display().to_string(),
+        ..Subscription::default()
+    };
+    sub.normalize();
+    let nodes = SubscriptionManager::new()
+        .unwrap()
+        .fetch(&sub)
+        .await
+        .unwrap();
+    assert_eq!(nodes[0].name, "one");
+}

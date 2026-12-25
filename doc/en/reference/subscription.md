@@ -24,6 +24,7 @@ Each subscription is one `providers[]` object with `tag`, `type: "remote"` and `
 | `download_detour` | `routing` | Select the fetch route; see [`route`](#route). |
 | `http_client` | omitted | sing-box's form of `download_detour`: the tag of an `http_clients[]` entry, or an object with only `detour`. `download_detour` wins when both are set. |
 | `initial_path` | omitted | Local file with a subscription body; see [`initial_path`](#initial_path). |
+| `path` | omitted | The file of a `local` provider; on a `remote` one, another name for `initial_path`. See [Local providers](#local-providers). |
 | `override_dialer` | omitted | Dial options for every node of this subscription; see [`override_dialer`](#override_dialer). |
 
 ### `ua`
@@ -59,6 +60,12 @@ On the eBPF gateway, an empty `download_detour` follows routing. On Windows and 
 ### `initial_path`
 
 At startup, the nodes come from this file when no stored body exists. The download still runs and replaces them. Without the eBPF gateway, the file is used when the first download fails. A missing or invalid file gives a warning.
+
+### Local providers
+
+`{ "type": "local", "tag": "mine", "path": "nodes.json" }` reads the nodes from a file with a subscription body, such as a sing-box configuration. `path` is required and `url` is not allowed. honk reads the file again at each `update_interval` and does not watch it for changes. `cache` does not apply.
+
+On a `remote` provider, honk only reads the file at `path`. It does not write the downloaded body there: that goes to the [subscription store](#cache). When both are set, `initial_path` is used.
 
 ### `override_dialer`
 

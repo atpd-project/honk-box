@@ -94,6 +94,7 @@ fn same_worker_spec(left: &Subscription, right: &Subscription) -> bool {
 
 pub fn same_subscription_source_spec(left: &Subscription, right: &Subscription) -> bool {
     left.name == right.name
+        && left.kind == right.kind
         && left.url == right.url
         && left.sub_type == right.sub_type
         && left.update_interval == right.update_interval
