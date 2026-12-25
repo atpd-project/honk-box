@@ -220,6 +220,14 @@ jobs:
           fetch "$VIRTME_NG_WHEEL_URL" "$VIRTME_NG_SHA256" virtme-ng.whl
           fetch "https://github.com/XTLS/Xray-core/releases/download/v$XRAY_VERSION/Xray-linux-64.zip" "$XRAY_SHA256" Xray-linux-64.zip
           fetch "https://github.com/SagerNet/sing-box/releases/download/v$SING_BOX_VERSION/sing-box-$SING_BOX_VERSION-linux-amd64-musl.tar.gz" "$SING_BOX_SHA256" sing-box.tar.gz
+          bench_sing_box="https://github.com/reF1nd/sing-box-releases/releases/download/v$BENCH_SING_BOX_VERSION/sing-box-$BENCH_SING_BOX_VERSION"
+          fetch "$bench_sing_box-linux-amd64-glibc.tar.gz" "$BENCH_SING_BOX_LINUX_SHA256" bench-sing-box.tar.gz
+          fetch "$bench_sing_box-windows-amd64.zip" "$BENCH_SING_BOX_WINDOWS_SHA256" bench-sing-box.zip
+          fetch "https://github.com/atpd-project/shoes/releases/download/v$BENCH_SHOES_VERSION/shoes_${BENCH_SHOES_VERSION}_amd64.deb" "$BENCH_SHOES_SHA256" shoes.deb
+          bench_concord="https://github.com/concord-net/concord/releases/download/${BENCH_CONCORD_TAG/+/%2B}"
+          fetch "$bench_concord/$BENCH_CONCORD_LINUX" "$BENCH_CONCORD_LINUX_SHA256" "$BENCH_CONCORD_LINUX"
+          fetch "$bench_concord/$BENCH_CONCORD_WINDOWS" "$BENCH_CONCORD_WINDOWS_SHA256" "$BENCH_CONCORD_WINDOWS"
+          fetch "https://github.com/TrustTunnel/TrustTunnel/releases/download/v$BENCH_TRUSTTUNNEL_VERSION/trusttunnel-v$BENCH_TRUSTTUNNEL_VERSION-linux-x86_64.tar.gz" "$BENCH_TRUSTTUNNEL_SHA256" trusttunnel.tar.gz
           fetch "$KERNEL_FLOOR_BASE/$KERNEL_FLOOR_IMAGE" "$KERNEL_FLOOR_IMAGE_SHA256" "$KERNEL_FLOOR_IMAGE"
           fetch "$KERNEL_FLOOR_BASE/$KERNEL_FLOOR_MODULES" "$KERNEL_FLOOR_MODULES_SHA256" "$KERNEL_FLOOR_MODULES"
           fetch "$KERNEL_RECENT_BASE/$KERNEL_RECENT_IMAGE" "$KERNEL_RECENT_IMAGE_SHA256" "$KERNEL_RECENT_IMAGE"
