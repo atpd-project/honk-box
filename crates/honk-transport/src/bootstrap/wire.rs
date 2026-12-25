@@ -76,10 +76,7 @@ pub(super) fn parse_answers(msg: &[u8], qtype: u16) -> io::Result<ResolvedRecord
         0 => {}
         // NXDOMAIN returns empty Ok so /etc/hosts fallback and dual-stack compat stay intact.
         3 => {
-            return Ok(ResolvedRecords {
-                ips: Vec::new(),
-                min_ttl: None,
-            });
+            return Ok(ResolvedRecords::new(Vec::new(), None));
         }
         _ => {
             return Err(io::Error::other(format!(
@@ -157,10 +154,7 @@ pub(super) fn parse_answers(msg: &[u8], qtype: u16) -> io::Result<ResolvedRecord
     }
 
     let Some(mut target_name) = qname else {
-        return Ok(ResolvedRecords {
-            ips: Vec::new(),
-            min_ttl: None,
-        });
+        return Ok(ResolvedRecords::new(Vec::new(), None));
     };
     let mut visited: Vec<Vec<u8>> = Vec::new();
     let mut cname_min_ttl: Option<u32> = None;
@@ -200,7 +194,7 @@ pub(super) fn parse_answers(msg: &[u8], qtype: u16) -> io::Result<ResolvedRecord
     } else {
         merge_min_ttl(cname_min_ttl, addr_min_ttl)
     };
-    Ok(ResolvedRecords { ips, min_ttl })
+    Ok(ResolvedRecords::new(ips, min_ttl))
 }
 
 /// Extract the ECHConfigList and TTL from the first ServiceMode HTTPS RR in

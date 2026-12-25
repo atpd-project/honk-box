@@ -435,6 +435,7 @@ async fn hosts_alias_bootstrap_uses_target_and_pause_cancels_admitted_query() {
         .unwrap(),
         [std::net::IpAddr::from([192, 0, 2, 91])]
     );
+    current.invalidate_upstream_addrs();
     let query = tokio::spawn(honk_transport::bootstrap::resolve(
         "bootstrap-alias.example",
     ));

@@ -773,3 +773,125 @@ async fn bootstrap_deadlines_bound_tcp_upgrade_and_skip_expired_fallback() {
     let fut = res_udp(addr, QueryFamilies::Ipv4Only, ms(250));
     assert!(fut.await.unwrap_err().kind() == io::ErrorKind::TimedOut && t0.elapsed() < ms(900));
 }
+
+/// A stub that answers A queries for any name with `v4(count)` and `ttl`, AAAA queries as
+/// `aaaa` does, and counts the A queries.
+async fn counting_stub(
+    ttl: u32,
+    aaaa: impl Fn(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
+) -> (BootstrapResolver, Arc<std::sync::atomic::AtomicU8>) {
+    use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
+    let count = Arc::new(AtomicU8::new(0));
+    let seen = Arc::clone(&count);
+    let server = spawn_udp_stub(move |query| {
+        if qtype(query) != 1 {
+            return aaaa(query);
+        }
+        let number = seen.fetch_add(1, SeqCst) + 1;
+        vec![addr_response_with_ttls(query, &[(v4(number), ttl)])]
+    })
+    .await;
+    let resolver = BootstrapResolver::parse(&format!("udp://{server}")).unwrap();
+    (resolver, count)
+}
+
+fn no_aaaa(query: &[u8]) -> Vec<Vec<u8>> {
+    vec![addr_response(query, &[])]
+}
+
+#[tokio::test]
+async fn answers_are_kept_until_their_ttl_ends_or_the_cache_is_cleared() {
+    if run_global_test_in_child(
+        "bootstrap::tests::answers_are_kept_until_their_ttl_ends_or_the_cache_is_cleared",
+    ) {
+        return;
+    }
+    // (TTL of the answer, seconds it is kept)
+    for (ttl, kept) in [(0, 5), (60, 60), (86_400, 300)] {
+        let (resolver, _) = counting_stub(ttl, no_aaaa).await;
+        let ask = async |host| resolve_with(Some(resolver), host).await.unwrap();
+        assert_eq!(ask("node.example").await, [v4(1)]);
+        assert_eq!(ask("NODE.example.").await, [v4(1)]);
+        assert_eq!(ask("other.example").await, [v4(2)]);
+        let pass = async |time| {
+            tokio::time::pause();
+            tokio::time::advance(time).await;
+            tokio::time::resume();
+        };
+        pass(Duration::from_secs(kept - 2)).await;
+        assert_eq!(ask("node.example").await, [v4(1)], "TTL {ttl}");
+        pass(Duration::from_secs(2)).await;
+        assert_eq!(ask("node.example").await, [v4(3)], "TTL {ttl}");
+        clear_bootstrap_cache();
+        assert_eq!(ask("node.example").await, [v4(4)]);
+        set_global(None);
+        assert_eq!(ask("node.example").await, [v4(5)]);
+        crate::system_dns::register_tun_servers([]);
+        assert_eq!(ask("node.example").await, [v4(6)]);
+    }
+
+    // The caller of this one keeps the answer itself, and needs its whole TTL.
+    let (resolver, count) = counting_stub(60, no_aaaa).await;
+    for _ in 0..2 {
+        let families = QueryFamilies::Ipv4Only;
+        let answer = res_udp(resolver.server, families, QUERY_TIMEOUT).await;
+        assert_eq!(answer.unwrap().min_ttl, Some(60));
+    }
+    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn failures_empty_and_partial_answers_are_not_kept() {
+    use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
+    // One family's server failure must not hide the family from later dials.
+    let (resolver, _) = counting_stub(60, |query| vec![rcode_resp(query, 2)]).await;
+    for number in 1..=2 {
+        let answer = resolve_with(Some(resolver), "partial.invalid").await;
+        assert_eq!(answer.unwrap(), [v4(number)]);
+    }
+
+    for rcode in [0, 2, 3] {
+        let count = AtomicU8::new(0);
+        let server = spawn_udp_stub(move |query| {
+            // Both families of the first lookup.
+            if count.fetch_add(1, SeqCst) < 2 {
+                return vec![rcode_resp(query, rcode)];
+            }
+            vec![addr_response(query, &[v4(7)])]
+        })
+        .await;
+        let source = cache::Key::new(vec![server], false, "late.invalid", QueryFamilies::Ipv4Only);
+        let families = QueryFamilies::Both { prefer_v6: false };
+        let resolver = BootstrapResolver::parse(&format!("udp://{server}")).unwrap();
+        let ask = || {
+            cache::lookup(
+                source.clone(),
+                resolver.query_records("late.invalid", families, None),
+            )
+        };
+        let first = ask().await;
+        assert!(first.is_err() || first.unwrap().ips.is_empty(), "{rcode}");
+        assert_eq!(ask().await.unwrap().ips, [v4(7)], "{rcode}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_arrives_after_a_clear_is_not_kept() {
+    if run_global_test_in_child(
+        "bootstrap::tests::an_answer_that_arrives_after_a_clear_is_not_kept",
+    ) {
+        return;
+    }
+    let key = cache::Key::new(Vec::new(), false, "late.example", QueryFamilies::Ipv4Only);
+    let old = cache::lookup(key.clone(), async {
+        clear_bootstrap_cache();
+        Ok(ResolvedRecords::new(vec![v4(1)], None))
+    });
+    assert_eq!(old.await.unwrap().ips, [v4(1)]);
+    for _ in 0..2 {
+        let new = cache::lookup(key.clone(), async {
+            Ok(ResolvedRecords::new(vec![v4(2)], None))
+        });
+        assert_eq!(new.await.unwrap().ips, [v4(2)]);
+    }
+}

@@ -19,8 +19,10 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+mod cache;
 mod wire;
 
+pub use cache::clear as clear_bootstrap_cache;
 pub use wire::qtype_name;
 use wire::{
     QTYPE_HTTPS, answers_query, build_query, merge_min_ttl, parse_answers, parse_https_rr_ech,
@@ -55,6 +57,7 @@ static GLOBAL: RwLock<Option<BootstrapResolver>> = RwLock::new(None);
 /// honk-core at startup and on config reload.
 pub fn set_global(resolver: Option<BootstrapResolver>) {
     *GLOBAL.write().unwrap() = resolver;
+    clear_bootstrap_cache();
 }
 
 /// Snapshot the process-wide resolver for compatibility callers that do not
@@ -112,7 +115,7 @@ pub async fn resolve(host: &str) -> io::Result<Vec<IpAddr>> {
 }
 
 /// Address families requested from a bootstrap DNS lookup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum QueryFamilies {
     /// Query A and AAAA concurrently; `prefer_v6` selects which family gets the
     /// longer completion window when the other answers first.
@@ -138,12 +141,25 @@ impl QueryFamilies {
 pub struct ResolvedRecords {
     pub ips: Vec<IpAddr>,
     pub min_ttl: Option<u32>,
+    /// One address family is missing because its query failed.
+    partial: bool,
+}
+
+impl ResolvedRecords {
+    fn new(ips: Vec<IpAddr>, min_ttl: Option<u32>) -> Self {
+        Self {
+            ips,
+            min_ttl,
+            partial: false,
+        }
+    }
 }
 
 /// Resolve with an explicit resolver snapshot.
 ///
 /// Generation-owned callers use this path so a later [`set_global`] cannot
 /// change the resolver selected by an in-flight or lazily initialized dial.
+/// Answers are kept for their TTL, see [`clear_bootstrap_cache`].
 pub async fn resolve_with(
     resolver: Option<BootstrapResolver>,
     host: &str,
@@ -161,6 +177,7 @@ pub async fn resolve_with(
 
 /// Resolve with socket admission, explicit address families, and minimum answer TTL.
 /// Local answers need no guard; admission errors never trigger resolver fallback.
+/// Nothing is cached here: the caller keeps the answer for its TTL.
 pub fn resolve_records_with_admission<'a, Admit, Admission, Guard>(
     resolver: Option<BootstrapResolver>,
     host: &'a str,
@@ -186,24 +203,29 @@ where
     Admit: FnMut() -> Admission,
     Admission: Future<Output = io::Result<Guard>>,
 {
+    let cached = deadline.is_none();
     let host = host.trim_start_matches('[').trim_end_matches(']');
     if let Some(ip) = crate::admission::pinned_server_address(host) {
-        return Ok(ResolvedRecords {
-            ips: vec![ip],
-            min_ttl: None,
-        });
+        return Ok(ResolvedRecords::new(vec![ip], None));
     }
     if let Ok(ip) = host.parse::<IpAddr>() {
-        return Ok(ResolvedRecords {
-            ips: vec![ip],
-            min_ttl: None,
-        });
+        return Ok(ResolvedRecords::new(vec![ip], None));
     }
     let mut configured_error: Option<io::Error> = None;
     if let Some(resolver) = resolver {
         let result = {
             let _guard = admit().await?;
-            resolver.query_records(host, families, deadline).await
+            let query = resolver.query_records(host, families, deadline);
+            if cached {
+                let servers = vec![resolver.server];
+                cache::lookup(
+                    cache::Key::new(servers, resolver.use_tcp, host, families),
+                    query,
+                )
+                .await
+            } else {
+                query.await
+            }
         };
         match result {
             Ok(records) if !records.ips.is_empty() => return Ok(records),
@@ -223,10 +245,7 @@ where
             {
                 observation.finish(Ok::<_, &io::Error>(addrs.iter().copied()));
             }
-            return Ok(ResolvedRecords {
-                ips: addrs,
-                min_ttl: None,
-            });
+            return Ok(ResolvedRecords::new(addrs, None));
         }
     }
     // Short-circuit after local /etc/hosts lookup and again after reading
@@ -239,22 +258,40 @@ where
         Some(servers) => servers.clone(),
         None => resolv_conf_nameserver().await.into_iter().collect(),
     };
-    if servers.is_empty() {
-        if cfg!(windows) && beside_tun.is_none() {
-            let _guard = admit().await?;
-            return os_records(host, families, deadline).await;
-        }
+    let ask_os = cfg!(windows) && servers.is_empty() && beside_tun.is_none();
+    if servers.is_empty() && !ask_os {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "no numeric system DNS nameserver",
         ));
     }
-    if let Some(err) = deadline_expired_error(deadline, &mut configured_error) {
+    if !ask_os && let Some(err) = deadline_expired_error(deadline, &mut configured_error) {
         return Err(err);
     }
     let _guard = admit().await?;
+    let key = cached.then(|| cache::Key::new(servers.clone(), false, host, families));
+    let query = async {
+        if ask_os {
+            os_records(host, families, deadline).await
+        } else {
+            server_records(&servers, host, families, deadline).await
+        }
+    };
+    match key {
+        Some(key) => cache::lookup(key, query).await,
+        None => query.await,
+    }
+}
+
+/// The answer of the first of `servers` that gives one.
+async fn server_records(
+    servers: &[SocketAddr],
+    host: &str,
+    families: QueryFamilies,
+    deadline: Option<tokio::time::Instant>,
+) -> io::Result<ResolvedRecords> {
     let mut failure = None;
-    for server in servers {
+    for &server in servers {
         let resolver = BootstrapResolver {
             server,
             use_tcp: false,
@@ -286,7 +323,7 @@ async fn os_records(
     if ips.is_empty() {
         return Err(io::Error::new(io::ErrorKind::NotFound, "no DNS addresses"));
     }
-    Ok(ResolvedRecords { ips, min_ttl: None })
+    Ok(ResolvedRecords::new(ips, None))
 }
 
 fn deadline_expired_error(
@@ -588,8 +625,10 @@ fn merge_family_results(
             pref.min_ttl = merge_min_ttl(pref.min_ttl, sec.min_ttl);
             Ok(pref)
         }
-        (Ok(pref), Err(_)) if !pref.ips.is_empty() => Ok(pref),
-        (Err(_), Ok(sec)) if !sec.ips.is_empty() => Ok(sec),
+        (Ok(found), Err(_)) | (Err(_), Ok(found)) if !found.ips.is_empty() => Ok(ResolvedRecords {
+            partial: true,
+            ..found
+        }),
         (Err(e), _) | (_, Err(e)) => Err(e),
     }
 }
@@ -660,6 +699,8 @@ pub async fn query_ech_config(host: &str) -> io::Result<Option<(Vec<u8>, u32)>> 
 enum LookupOrigin {
     /// `/etc/hosts`, without a DNS exchange.
     Hosts,
+    /// An earlier answer, without a DNS exchange.
+    Cache,
     /// A bypass-marked exchange with this nameserver over this transport.
     Upstream(SocketAddr, &'static str),
 }
@@ -681,6 +722,7 @@ impl LookupObservation {
         let context = observer.context();
         let (source, upstream) = match origin {
             LookupOrigin::Hosts => ("hosts", None),
+            LookupOrigin::Cache => ("cache", None),
             LookupOrigin::Upstream(address, transport) => ("upstream", Some((address, transport))),
         };
         let data = DnsLookup {
@@ -693,7 +735,7 @@ impl LookupObservation {
             source,
             upstream_transport: upstream.map(|(_, transport)| transport),
             carrier_transport: upstream.map(|(_, transport)| transport),
-            cache: "bypass",
+            cache: if source == "cache" { "hit" } else { "bypass" },
             cache_entry_id: None,
             upstream: upstream.map(|(address, _)| address.to_string()),
             route_evaluation_ids: Vec::new(),
