@@ -1,0 +1,453 @@
+use super::*;
+use crate::control::tests::support::canonical_socks5;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const WAIT: Duration = Duration::from_secs(20);
+
+#[cfg(feature = "ebpf")]
+impl ControlPlane {
+    pub(crate) fn tc_health_fixture(
+        config: Config,
+        mut backend: honk_ebpf_runtime::ebpf::real::RealEbpfBackend,
+    ) -> anyhow::Result<(Self, impl Future<Output = anyhow::Result<()>>)> {
+        let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
+        let udp_recovery = config
+            .runtime()
+            .udp_check_dns
+            .as_ref()
+            .is_some_and(|targets| !targets.is_empty());
+        // The program-only test loader skips the real loader's default-alive initialization.
+        open_group_connectivity(&mut backend, config.group_count())?;
+        let plane = Self::new(
+            config,
+            Box::new(backend),
+            router,
+            Arc::new(ProxyRegistry::default_resolver()?),
+            DnsResolver::new(&honk_config::dns::DnsConfig::default())?,
+            crate::control::tests::support::udp_test_forwarder(),
+        )?;
+        if udp_recovery {
+            plane.alive_set.set_route_http_probe(Arc::new(
+                crate::control::probers::http::ProxyHttpProber::new(
+                    plane.config.clone(),
+                    plane.proxy_registry.clone(),
+                    plane.runtime_registry.clone(),
+                    "HEAD".into(),
+                    plane.group_manager.clone(),
+                ),
+            ));
+        }
+        let mut updates = HealthUpdates::start(&plane);
+        Ok((plane, async move { updates.stop().await }))
+    }
+}
+
+struct Fixture {
+    commands: mpsc::Sender<ControlCommand>,
+    phase: watch::Receiver<EnginePhase>,
+    backend: Arc<RwLock<Box<dyn EbpfBackend>>>,
+    shutdown: Arc<std::sync::atomic::AtomicBool>,
+    task: tokio::task::JoinHandle<(ControlPlane, anyhow::Result<()>)>,
+    tproxy: SocketAddr,
+    peer: tokio::net::TcpListener,
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+impl Fixture {
+    async fn start_with(configure: impl FnOnce(&mut Config, SocketAddr)) -> anyhow::Result<Self> {
+        let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let mut config = Config::default();
+        config.ensure_builtin_nodes();
+        let node = canonical_socks5("peer", "127.0.0.1", peer.local_addr()?.port(), None);
+        config.set_groups(vec![Group {
+            name: "target".into(),
+            nodes: vec![node.id],
+            policy: honk_config::node::GroupPolicy::Fallback,
+            ..Default::default()
+        }]);
+        config.push_node(node);
+        config.routing.default_outbound = "target".into();
+        config.ebpf_inbound_mut().tproxy_port = free_port();
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        config.runtime_mut().store_subscribe = false;
+        config.experimental.cache_file.enabled = Some(false);
+        config.ebpf_inbound_mut().dial_mode = "ip".into();
+        config.runtime_mut().connect_timeout_ms = 30_000;
+        config.runtime_mut().preconnect_node_count = 0;
+        config.runtime_mut().udp_warm_node_count = 0;
+        config.runtime_mut().check_interval_secs = 3600;
+        config.routing.default_domain_resolver = Some(
+            honk_config::routing::DomainResolverConfig::Server("127.0.0.1:9".into()),
+        );
+        config.runtime_mut().tcp_check_url.clear();
+        config.runtime_mut().udp_check_dns = Some(vec!["127.0.0.1:9".into()]);
+        let tproxy = SocketAddr::from(([127, 0, 0, 1], config.ebpf_inbound().tproxy_port));
+        let dns = SocketAddr::from(([127, 0, 0, 1], free_port()));
+        config.dns.bind = format!("tcp://{dns}");
+        let mut upstreams = config.dns.upstreams();
+        upstreams[0].address = "127.0.0.1:9".into();
+        upstreams[0].protocol = honk_config::types::DnsProtocol::Udp;
+        upstreams[0].outbound = Some("direct".into());
+        config.dns.set_upstreams(upstreams);
+        config.experimental.native_api.enabled = true;
+        config.experimental.native_api.allow_anonymous_loopback = true;
+        configure(&mut config, peer.local_addr()?);
+        let router = Router::from_config(&config.routing)?;
+        let dns_router = Arc::new(honk_dns::routing::DnsRouter::new_with_modes(
+            &config.dns,
+            &honk_router::builtin_clash_modes(),
+        )?);
+        let proxy = Arc::new(ProxyRegistry::default_resolver()?);
+        let upstream = Arc::new(
+            honk_dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
+                &config.dns.upstreams(),
+                dns_router.clone(),
+                Some(proxy.clone()),
+                config.nodes_vec(),
+                config.groups_vec(),
+                honk_transport::bootstrap::BootstrapResolver::parse(
+                    config.routing.default_domain_resolver_server(),
+                ),
+                config.dns.strategy,
+            )?,
+        );
+        let hosts = honk_dns::forwarder::HostsSourceSet::load(&config.dns)?.parse()?;
+        let policy = honk_dns::policy::PolicyId::from_config_with_artifacts(
+            &config.dns,
+            &hosts.fingerprint(),
+        )?;
+        let forwarder = Arc::new(
+            honk_dns::forwarder::DnsForwarder::new(
+                upstream.clone(),
+                Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(100))),
+                dns_router,
+            )
+            .with_configured_upstreams(&config.dns)
+            .with_cache_enabled(config.dns.cache.enabled)
+            .with_policy_id(policy)
+            .with_hosts_snapshot(hosts),
+        );
+        let state = config
+            .experimental
+            .cache_file
+            .stores_selections()
+            .then(|| {
+                honk_provider::state::StateDb::open(std::path::Path::new(
+                    &config.runtime().data_dir,
+                ))
+            })
+            .transpose()?
+            .map(Arc::new);
+        let obs = crate::observe::Observation::for_test(&config);
+        let mut plane = ControlPlane::new_with_upstream_pool(
+            config,
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+            router,
+            proxy,
+            forwarder,
+            upstream,
+        )?;
+        plane
+            .attach_observation(
+                Arc::clone(&obs),
+                crate::observe::TestOwner::for_observation(&obs),
+            )
+            .await;
+        plane.init_cache_db(state, None).await;
+        plane.set_mode_state(Arc::new(parking_lot::RwLock::new(
+            crate::mode::ModeState::native(honk_router::builtin_clash_modes().into()),
+        )));
+        plane.start_datapath_flags_coordinator()?;
+        let phase = plane.observe_phase();
+        let commands = plane.command_sender();
+        let backend = plane.ebpf_handle();
+        let shutdown = plane.shutdown_requested.clone();
+        plane.alive_set().shutdown_health_checks().await?;
+        let task = tokio::spawn(async move {
+            let result = plane.run().await;
+            (plane, result)
+        });
+        let fixture = Self {
+            commands,
+            phase,
+            backend,
+            shutdown,
+            task,
+            tproxy,
+            peer,
+        };
+        tokio::time::timeout(WAIT, async {
+            loop {
+                if *fixture.phase.borrow() == EnginePhase::Running {
+                    break;
+                }
+                assert!(
+                    !fixture.task.is_finished(),
+                    "mock command owner stopped before admission"
+                );
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        Ok(fixture)
+    }
+
+    async fn connect_tcp(&self) -> anyhow::Result<TcpStream> {
+        let socket = tokio::net::TcpSocket::new_v4()?;
+        socket.bind("127.0.0.1:0".parse()?)?;
+        let client = socket.local_addr()?;
+        let tuples = crate::control::connection::build_tuples_key(
+            self.tproxy.ip(),
+            self.tproxy.port(),
+            client.ip(),
+            client.port(),
+            6,
+        );
+        self.backend.write().await.tcp_conn_state_store(
+            &tuples,
+            &honk_ebpf_common::ConnState {
+                state: honk_ebpf_common::conn::TcpState::TcpStateActive as u8,
+                last_seen_ns: crate::control::janitor::monotonic_now_ns()?,
+                ..Default::default()
+            },
+        )?;
+        Ok(tokio::time::timeout(WAIT, socket.connect(self.tproxy)).await??)
+    }
+
+    async fn socks_peer(&self) -> TcpStream {
+        socks_peer(&self.peer).await
+    }
+
+    async fn finish(self, failure: bool) -> ControlPlane {
+        if !self.task.is_finished() {
+            self.shutdown.store(true, Ordering::Release);
+            let _ = self.commands.send(ControlCommand::Shutdown).await;
+        }
+        let (plane, result) = tokio::time::timeout(WAIT, self.task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            result.is_err(),
+            failure,
+            "unexpected lifecycle result: {result:?}"
+        );
+        plane
+    }
+}
+
+async fn socks_peer(listener: &tokio::net::TcpListener) -> TcpStream {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut hello = [0; 2];
+            if stream.read_exact(&mut hello).await.is_err() {
+                continue;
+            }
+            assert_eq!(hello[0], 5);
+            let mut methods = vec![0; hello[1] as usize];
+            stream.read_exact(&mut methods).await.unwrap();
+            return stream;
+        }
+    })
+    .await
+    .expect("timed out accepting a SOCKS greeting")
+}
+
+async fn socks_request(stream: &mut TcpStream) -> u8 {
+    tokio::time::timeout(WAIT, async {
+        stream.write_all(&[5, 0]).await.unwrap();
+        let mut header = [0; 4];
+        stream.read_exact(&mut header).await.unwrap();
+        assert_eq!(header[0], 5);
+        assert_eq!(header[2], 0);
+        let length = match header[3] {
+            1 => 4,
+            4 => 16,
+            3 => stream.read_u8().await.unwrap() as usize,
+            _ => panic!("invalid SOCKS destination"),
+        };
+        let mut target = vec![0; length + 2];
+        stream.read_exact(&mut target).await.unwrap();
+        header[1]
+    })
+    .await
+    .expect("timed out receiving the SOCKS request")
+}
+
+async fn complete_socks(stream: &mut TcpStream) {
+    tokio::time::timeout(WAIT, async {
+        assert_eq!(socks_request(stream).await, 1);
+        stream
+            .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 1])
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("timed out completing the SOCKS handshake");
+}
+
+#[tokio::test]
+#[ignore = "requires transparent-listener permissions; run in the isolated lifecycle gate"]
+async fn ordinary_shutdown_preserves_live_tcp_until_graceful_completion() -> anyhow::Result<()> {
+    let mut fixture = Fixture::start_with(|config, _| {
+        config.runtime_mut().shutdown_wait_connections = true;
+    })
+    .await?;
+    let mut client = fixture.connect_tcp().await?;
+    client.write_all(b"request").await?;
+    let mut peer = fixture.socks_peer().await;
+    complete_socks(&mut peer).await;
+    let mut request = [0; 7];
+    tokio::time::timeout(WAIT, peer.read_exact(&mut request))
+        .await
+        .expect("timed out receiving graceful-shutdown TCP request at the SOCKS peer")?;
+    assert_eq!(&request, b"request");
+    fixture.shutdown.store(true, Ordering::Release);
+    fixture.commands.send(ControlCommand::Shutdown).await?;
+    tokio::time::timeout(
+        WAIT,
+        fixture
+            .phase
+            .wait_for(|phase| *phase == EnginePhase::Draining),
+    )
+    .await??;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    peer.write_all(b"final response").await?;
+    let mut response = [0; 14];
+    tokio::time::timeout(WAIT, client.read_exact(&mut response)).await??;
+    assert_eq!(&response, b"final response");
+    drop(client);
+    drop(peer);
+    let plane = fixture.finish(false).await;
+    assert_eq!(plane.drain_tracker.active_count(), 0);
+    Ok(())
+}
+
+#[cfg(all(feature = "native_api", feature = "ebpf", target_os = "linux"))]
+#[tokio::test]
+async fn a_socket_without_any_receive_trace_is_untraced() {
+    use std::os::fd::{FromRawFd, IntoRawFd};
+    // A pipe refuses `SO_RCVPRIORITY` on every kernel, and the mock backend has no eBPF trace.
+    let (read, _write) = nix::unistd::pipe().unwrap();
+    let socket = unsafe { std::net::UdpSocket::from_raw_fd(read.into_raw_fd()) };
+    socket.set_nonblocking(true).unwrap();
+    let socket = tokio::net::UdpSocket::from_std(socket).unwrap();
+    let ebpf: RwLock<Box<dyn EbpfBackend>> = RwLock::new(Box::new(
+        honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new(),
+    ));
+    let mut batch = sockets::UdpRecvBatch::new().unwrap();
+    assert!(
+        super::enable_receive_trace(&ebpf, &mut batch, &socket)
+            .await
+            .is_err()
+    );
+}
+
+#[cfg(all(feature = "native_api", feature = "ebpf", target_os = "linux"))]
+#[test]
+fn udp_trace_is_reported_until_a_listener_generation_traces() {
+    let degradations = honk_ebpf_runtime::degradations::Degradations::default();
+    let reason = || {
+        degradations
+            .get(honk_ebpf_runtime::degradations::Component::UdpTrace)
+            .map(|issue| issue.reason)
+    };
+    for (unavailable, expected) in [
+        ([true, false], "ipv4_unavailable"),
+        ([false, true], "ipv6_unavailable"),
+        ([true, true], "unavailable"),
+    ] {
+        assert!(super::record_udp_trace(&degradations, unavailable));
+        assert!(!super::record_udp_trace(&degradations, unavailable));
+        assert_eq!(reason(), Some(expected));
+    }
+    super::record_udp_trace(&degradations, [false, false]);
+    assert_eq!(reason(), None);
+}
+
+async fn mock_plane(backend: honk_ebpf_runtime::ebpf::mock::MockEbpfBackend) -> ControlPlane {
+    let plane = crate::control::tests::support::control_plane(Config::default());
+    *plane.ebpf.write().await = Box::new(backend);
+    plane
+}
+
+#[tokio::test]
+async fn shutdown_quiesces_nfqueue_before_closing_datapath_admission() -> anyhow::Result<()> {
+    let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
+    let observed = backend.quiesce_datapath_ready.clone();
+    let mut plane = mock_plane(backend).await;
+    plane.set_mode_state(Arc::new(parking_lot::RwLock::new(
+        crate::mode::ModeState::native(honk_router::builtin_clash_modes().into()),
+    )));
+    plane.start_datapath_flags_coordinator()?;
+    plane.initialize_datapath_flags(true, true).await?;
+    {
+        let mut ebpf = plane.ebpf.write().await;
+        ebpf.publish_listener_sockets(0, None, &[], &[])?;
+        ebpf.set_datapath_ready(true)?;
+    }
+    plane.shutdown_runtime(None, None).await?;
+    assert_eq!(
+        *observed.lock(),
+        [true],
+        "NFQUEUE quiescence must complete while datapath admission is still closed to passthrough"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn shutdown_detaches_hooks_only_after_udp_cleanup() -> anyhow::Result<()> {
+    let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
+    let detached = backend.detach_calls.clone();
+    let mut plane = mock_plane(backend).await;
+    let (release, parked) = tokio::sync::oneshot::channel::<()>();
+    assert!(plane.udp_pool.spawn_slow_path(async move {
+        let _ = parked.await;
+    }));
+    let shutdown = plane.shutdown_runtime(None, None);
+    tokio::pin!(shutdown);
+    tokio::select! {
+        result = &mut shutdown => panic!("shutdown finished with parked UDP cleanup: {result:?}"),
+        () = tokio::time::sleep(Duration::from_millis(200)) => {}
+    }
+    assert_eq!(
+        detached.load(Ordering::Relaxed),
+        0,
+        "hooks must stay attached until admitted UDP ownership drains"
+    );
+    release.send(()).unwrap();
+    shutdown.await?;
+    assert_eq!(detached.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+#[cfg(feature = "clash_api")]
+#[tokio::test(start_paused = true)]
+async fn shutdown_waits_for_a_slow_ui_download_past_the_stage_deadline() -> anyhow::Result<()> {
+    let mut plane = mock_plane(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()).await;
+    let (release, parked) = tokio::sync::oneshot::channel::<()>();
+    *plane.ui_download.lock().await = Some(
+        crate::control::ui_download::UiDownloadTask::from_handle(tokio::spawn(async move {
+            let _ = parked.await;
+        })),
+    );
+    let slot = Arc::clone(&plane.ui_download);
+    let shutdown = plane.shutdown_runtime(None, None);
+    tokio::pin!(shutdown);
+    tokio::select! {
+        result = &mut shutdown => panic!("shutdown abandoned the UI download owner: {result:?}"),
+        () = tokio::time::sleep(STAGE_TIMEOUT + Duration::from_secs(1)) => {}
+    }
+    release.send(()).unwrap();
+    shutdown.await?;
+    assert!(slot.lock().await.is_none());
+    Ok(())
+}

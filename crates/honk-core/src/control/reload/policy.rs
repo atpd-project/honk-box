@@ -1,0 +1,366 @@
+use super::*;
+
+/// The log file the process opened at startup and the CLI override, which
+/// takes precedence over any candidate's `global.log_file`.
+#[derive(Clone, Debug, Default)]
+pub struct LogFiles {
+    pub cli_override: Option<PathBuf>,
+    pub effective: Option<PathBuf>,
+}
+
+/// Settings this process turned off at startup because the host cannot honour
+/// them. Reload candidates get the same downgrade, so a value the process could
+/// never apply neither reads as a restart-only change nor reaches the active
+/// configuration.
+#[derive(Clone, Debug, Default)]
+pub struct StartupDowngrades {
+    nfqueue: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl StartupDowngrades {
+    pub fn record_nfqueue_unavailable(&self) {
+        self.nfqueue
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn nfqueue_unavailable(&self) -> bool {
+        self.nfqueue.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn apply(&self, config: &mut Config) {
+        if self.nfqueue_unavailable() {
+            config.ebpf_inbound_mut().nfqueue_enable = false;
+        }
+    }
+}
+
+/// A restart-only setting that differs, with a safe message naming it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RestartField {
+    pub path: &'static str,
+    pub message: &'static str,
+}
+
+macro_rules! field {
+    ($path:literal) => {
+        RestartField {
+            path: $path,
+            message: concat!("Changing ", $path, " requires restarting honk"),
+        }
+    };
+}
+
+/// Restart-only settings that differ between the running configuration and a
+/// candidate. Reload rejects such a candidate; the native API refuses it
+/// before writing.
+pub fn restart_required_fields(
+    current: &Config,
+    candidate: &Config,
+    log_files: &LogFiles,
+    downgrades: &StartupDowngrades,
+) -> Vec<RestartField> {
+    restart_required_fields_with_udp_dns(
+        current,
+        candidate,
+        log_files,
+        downgrades,
+        current.runtime().effective_udp_check_dns(),
+    )
+}
+
+pub(super) fn restart_required_fields_with_udp_dns(
+    current: &Config,
+    candidate: &Config,
+    log_files: &LogFiles,
+    downgrades: &StartupDowngrades,
+    current_udp_check_dns: &[String],
+) -> Vec<RestartField> {
+    let candidate_log_file =
+        crate::logging::resolved_log_file_path(candidate, log_files.cli_override.as_deref());
+    let mut changed = restart_required_changes(
+        current,
+        candidate,
+        log_files.effective.as_deref(),
+        candidate_log_file.as_deref(),
+        current_udp_check_dns,
+    );
+    if downgrades.nfqueue_unavailable() {
+        changed.retain(|field| *field != field!("global.nfqueue_enable"));
+    }
+    changed
+}
+
+/// Fields whose current consumers are process-scoped and therefore cannot be
+/// swapped safely by runtime generation publication.
+pub fn restart_required_changes(
+    current: &Config,
+    candidate: &Config,
+    current_log_file: Option<&Path>,
+    candidate_log_file: Option<&Path>,
+    current_udp_check_dns: &[String],
+) -> Vec<RestartField> {
+    let mut changed = Vec::new();
+    let dns_bind_changed = match (current.dns.bind_endpoint(), candidate.dns.bind_endpoint()) {
+        (Ok(current), Ok(candidate)) => current != candidate,
+        _ => current.dns.bind != candidate.dns.bind,
+    };
+    if dns_bind_changed {
+        changed.push(field!("dns.bind"));
+    }
+    let old_ebpf = current.ebpf_inbound();
+    let new_ebpf = candidate.ebpf_inbound();
+    let old_runtime = current.runtime();
+    let new_runtime = candidate.runtime();
+    if old_runtime.check_interval_secs != new_runtime.check_interval_secs {
+        changed.push(field!("global.check_interval"));
+    }
+    let old_http = http_probe_inputs(old_runtime);
+    let new_http = http_probe_inputs(new_runtime);
+    if old_http.map(|input| input.0) != new_http.map(|input| input.0) {
+        changed.push(field!("global.tcp_check_url"));
+    }
+    if old_http.map(|input| input.1) != new_http.map(|input| input.1) {
+        changed.push(field!("global.tcp_check_http_method"));
+    }
+    if udp_probe_input_changed(current_udp_check_dns, new_runtime.effective_udp_check_dns()) {
+        changed.push(field!("global.udp_check_dns"));
+    }
+    if old_ebpf.tproxy_port != new_ebpf.tproxy_port {
+        changed.push(field!("global.tproxy_port"));
+    }
+    if old_ebpf.tproxy_mark != new_ebpf.tproxy_mark {
+        changed.push(field!("global.tproxy_mark"));
+    }
+    if old_ebpf.routing_mark != new_ebpf.routing_mark {
+        changed.push(field!("global.routing_mark"));
+    }
+    if current.log.syslog_addr != candidate.log.syslog_addr {
+        changed.push(field!("global.syslog_addr"));
+    }
+    if current.log.syslog_dns_enabled != candidate.log.syslog_dns_enabled {
+        changed.push(field!("global.syslog_dns_enabled"));
+    }
+    if current.log.syslog_cee_enabled != candidate.log.syslog_cee_enabled {
+        changed.push(field!("global.syslog_cee_enabled"));
+    }
+    if current.log.syslog_hostname != candidate.log.syslog_hostname {
+        changed.push(field!("global.syslog_hostname"));
+    }
+    if current.log.effective_syslog_app_name() != candidate.log.effective_syslog_app_name() {
+        changed.push(field!("global.syslog_app_name"));
+    }
+    if current.log.effective_level() != candidate.log.effective_level() {
+        changed.push(field!("global.log_level"));
+    }
+    if current_log_file != candidate_log_file {
+        changed.push(field!("global.log_file"));
+    }
+    if old_ebpf.lan_interface != new_ebpf.lan_interface {
+        changed.push(field!("global.lan_interface"));
+    }
+    if old_ebpf.wan_interface != new_ebpf.wan_interface {
+        changed.push(field!("global.wan_interface"));
+    }
+    if old_ebpf.auto_config_kernel_parameter != new_ebpf.auto_config_kernel_parameter {
+        changed.push(field!("global.auto_config_kernel_parameter"));
+    }
+    if old_runtime.data_dir != new_runtime.data_dir {
+        changed.push(field!("global.data_dir"));
+    }
+    if old_runtime.store_subscribe != new_runtime.store_subscribe {
+        changed.push(field!("global.store_subscribe"));
+    }
+    if old_ebpf.nfqueue_enable != new_ebpf.nfqueue_enable {
+        changed.push(field!("global.nfqueue_enable"));
+    }
+    if old_ebpf.bypass_mark != new_ebpf.bypass_mark {
+        changed.push(field!("global.bypass_mark"));
+    }
+    if old_ebpf.vpn_server_bypass != new_ebpf.vpn_server_bypass {
+        changed.push(field!("global.vpn_server_bypass"));
+    }
+    if current.mcp() != candidate.mcp() {
+        changed.push(field!("services.mcp"));
+    }
+
+    let old_api = &current.experimental.clash_api;
+    let new_api = &candidate.experimental.clash_api;
+    if old_api.external_controller != new_api.external_controller {
+        changed.push(field!("experimental.clash_api.external_controller"));
+    }
+    if old_api.external_ui != new_api.external_ui {
+        changed.push(field!("experimental.clash_api.external_ui"));
+    }
+    if old_api.external_ui_download_url != new_api.external_ui_download_url {
+        changed.push(field!("experimental.clash_api.external_ui_download_url"));
+    }
+    if old_api.external_ui_download_detour != new_api.external_ui_download_detour {
+        changed.push(field!("experimental.clash_api.external_ui_download_detour"));
+    }
+    if old_api.secret != new_api.secret {
+        changed.push(field!("experimental.clash_api.secret"));
+    }
+    if old_api.default_mode != new_api.default_mode {
+        changed.push(field!("experimental.clash_api.default_mode"));
+    }
+    // Mode IDs index this list in routing rules and the kernel flags.
+    if old_api.effective_modes() != new_api.effective_modes() {
+        changed.push(field!("experimental.clash_api.mode_list"));
+    }
+    if old_api.access_control_allow_origin != new_api.access_control_allow_origin {
+        changed.push(field!("experimental.clash_api.access_control_allow_origin"));
+    }
+    if old_api.access_control_allow_private_network != new_api.access_control_allow_private_network
+    {
+        changed.push(field!(
+            "experimental.clash_api.access_control_allow_private_network"
+        ));
+    }
+    if current.experimental.native_api != candidate.experimental.native_api {
+        changed.push(field!("experimental.native_api"));
+    }
+    if serde_json::to_value(&current.experimental.cache_file).ok()
+        != serde_json::to_value(&candidate.experimental.cache_file).ok()
+    {
+        changed.push(field!("experimental.cache_file"));
+    }
+    if current.tailscales().ne(candidate.tailscales()) {
+        changed.push(field!("tailscale"));
+    }
+    changed
+}
+
+fn http_probe_inputs(
+    runtime: &honk_config::experimental::ExperimentalRuntimeConfig,
+) -> Option<(&str, &str)> {
+    let url = runtime
+        .tcp_check_url
+        .first()
+        .filter(|url| !url.is_empty())?;
+    let method = if runtime.tcp_check_http_method.is_empty() {
+        "HEAD"
+    } else {
+        &runtime.tcp_check_http_method
+    };
+    Some((url, method))
+}
+
+fn udp_probe_input_changed(current: &[String], candidate: &[String]) -> bool {
+    use honk_config::check::{DnsCheckTarget, select_dns_check_target};
+
+    let target = |values| {
+        select_dns_check_target(values)
+            .ok()
+            .flatten()
+            .unwrap_or(DnsCheckTarget::Literal(DEFAULT_UDP_CHECK_DNS))
+    };
+    match (target(current), target(candidate)) {
+        (
+            DnsCheckTarget::Domain { host: a, port: p },
+            DnsCheckTarget::Domain { host: b, port: q },
+        ) => {
+            p != q
+                || !a
+                    .strip_suffix('.')
+                    .unwrap_or(a)
+                    .eq_ignore_ascii_case(b.strip_suffix('.').unwrap_or(b))
+        }
+        (a, b) => a != b,
+    }
+}
+
+#[cfg(test)]
+mod syslog_tests {
+    use super::*;
+
+    #[test]
+    fn dns_syslog_settings_require_restart() {
+        let current = Config::default();
+        let mut candidate = current.clone();
+        candidate.log.syslog_addr = "192.0.2.10:514".into();
+        candidate.log.syslog_dns_enabled = true;
+        candidate.log.syslog_cee_enabled = true;
+        candidate.log.syslog_hostname = "router01".into();
+        candidate.log.syslog_app_name = Some("dns-audit".into());
+        let changed = restart_required_changes(
+            &current,
+            &candidate,
+            None,
+            None,
+            current.runtime().effective_udp_check_dns(),
+        );
+        let paths: Vec<_> = changed.iter().map(|field| field.path).collect();
+        assert_eq!(
+            paths,
+            [
+                "global.syslog_addr",
+                "global.syslog_dns_enabled",
+                "global.syslog_cee_enabled",
+                "global.syslog_hostname",
+                "global.syslog_app_name"
+            ]
+        );
+    }
+
+    #[test]
+    fn cee_mode_requires_restart_while_dns_audit_is_disabled() {
+        let current = Config::default();
+        let mut candidate = current.clone();
+        candidate.log.syslog_cee_enabled = true;
+        let changed = restart_required_changes(
+            &current,
+            &candidate,
+            None,
+            None,
+            current.runtime().effective_udp_check_dns(),
+        );
+        let paths: Vec<_> = changed.iter().map(|field| field.path).collect();
+        assert_eq!(paths, ["global.syslog_cee_enabled"]);
+    }
+
+    #[test]
+    fn reload_requires_restart_when_tailscale_changes_and_allows_routing_only_reload() {
+        let mut current = Config::default();
+        current.push_tailscale(honk_config::tailscale::TailscaleConfig {
+            name: "ts-home".into(),
+            control_url: "https://controlplane.tailscale.com".into(),
+            auth_key: Some("tskey-1".into()),
+            hostname: Some("honk-router".into()),
+            ephemeral: false,
+            detour: Some("direct".into()),
+            accept_routes: true,
+            exit_node: None,
+            advertise_exit_node: false,
+            advertise_routes: Vec::new(),
+            advertise_tags: Vec::new(),
+            id: uuid::Uuid::nil(),
+            ..Default::default()
+        });
+
+        let mut routing_only = current.clone();
+        routing_only.routing.default_outbound = "block".into();
+        let unchanged = restart_required_changes(
+            &current,
+            &routing_only,
+            None,
+            None,
+            current.runtime().effective_udp_check_dns(),
+        );
+        assert!(
+            unchanged.is_empty(),
+            "routing-only reload should not require restart: {unchanged:?}"
+        );
+
+        let mut changed_ts = current.clone();
+        changed_ts.tailscales_mut().next().unwrap().hostname = Some("renamed-router".into());
+        let changed = restart_required_changes(
+            &current,
+            &changed_ts,
+            None,
+            None,
+            current.runtime().effective_udp_check_dns(),
+        );
+        let paths: Vec<_> = changed.iter().map(|field| field.path).collect();
+        assert_eq!(paths, ["tailscale"]);
+    }
+}

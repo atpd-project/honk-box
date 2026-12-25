@@ -1,0 +1,71 @@
+[package]
+name = "honk-dns"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Generation-pinned DNS forwarding, caching, routing, transports, syslog audit, and DNS/flow observation"
+
+[lib]
+name = "honk_dns"
+path = "src/lib.rs"
+
+[features]
+default = []
+native_api = ["honk-group/flow_observation", "honk-group/owned_tasks", "honk-outbound/flow_observation", "honk-outbound/owned_tasks", "honk-router/native_api"]
+dns_syslog = []
+tailscale = ["dep:honk-tailscale", "honk-outbound/tailscale"]
+dns_bench = []
+test_support = []
+
+[dependencies]
+honk-adapter.workspace = true
+honk-config.workspace = true
+honk-group = { workspace = true, default-features = false }
+honk-outbound = { workspace = true, default-features = false }
+honk-router.workspace = true
+honk-transport.workspace = true
+honk-tailscale = { workspace = true, optional = true }
+
+anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+bytes.workspace = true
+jiff.workspace = true
+futures.workspace = true
+h2.workspace = true
+h3 = { workspace = true, features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
+h3-quinn.workspace = true
+http.workspace = true
+ipnet.workspace = true
+lru.workspace = true
+parking_lot.workspace = true
+quinn.workspace = true
+rand.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+nix.workspace = true
+
+[dev-dependencies]
+honk-router = { workspace = true, features = ["test_support"] }
+tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+rcgen.workspace = true
+tokio-rustls.workspace = true
+stats_alloc = "0.1.10"
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

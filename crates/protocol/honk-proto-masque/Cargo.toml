@@ -1,0 +1,40 @@
+[package]
+name = "honk-proto-masque"
+version = "0.1.0+rfc9484"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.upstream]
+spec = "RFC 9484 CONNECT-IP"
+
+
+[dependencies]
+honk-adapter.workspace = true
+honk-config.workspace = true
+honk-tailscale.workspace = true
+honk-transport.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+boring.workspace = true
+bytes.workspace = true
+h2.workspace = true
+http.workspace = true
+parking_lot.workspace = true
+quinn.workspace = true
+rand.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-boring.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+honk-transport = { workspace = true, features = ["test_util"] }
+rcgen.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls.workspace = true
+
+[lints]
+workspace = true

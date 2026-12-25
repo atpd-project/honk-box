@@ -1,0 +1,215 @@
+//! Registry-based outbound dispatch: a static protocol descriptor plus
+//! per-capability trait objects (`TcpOutbound`, `PacketOutbound`,
+//! `WarmableOutbound`, `ProbeableOutbound`).
+
+pub(crate) use honk_transport::addr;
+pub mod anytls;
+pub mod block;
+mod chain;
+pub mod direct;
+pub mod http;
+pub mod hysteria2;
+pub mod masque;
+pub(crate) mod mux;
+pub use mux::padding::{H2MUX_BACKEND, PaddingStream, SMUX_BACKEND, YAMUX_BACKEND};
+pub mod naive;
+pub(crate) use honk_transport::obfs;
+pub mod shadow_tls;
+pub mod shadowsocks;
+pub mod snell;
+pub mod socks5;
+pub mod tailscale;
+pub(crate) mod transport;
+pub mod trojan;
+pub mod trusttunnel;
+mod trusttunnel_h3;
+pub mod tuic;
+pub(crate) mod uot;
+#[cfg(any(feature = "rprx", test))]
+pub mod vless;
+#[cfg(feature = "rprx")]
+pub mod vmess;
+pub mod wireguard;
+
+mod error;
+mod outbound;
+mod packet;
+mod registry;
+
+pub use direct::DirectMark;
+pub(crate) use error::quic_carrier_error;
+pub use error::{
+    ChainHopFailure, DialFailureScope, FrameInterrupted, MissingProtocolHandler, NodeFailure,
+    PacketErrorClass, PacketRejection, TargetFailure, TunnelUnsupported, dial_failure_scope,
+    failed_hop, io_packet_rejection, io_target_failure, is_frame_interrupted, is_packet_rejection,
+    node_failure, node_failure_cause, node_failure_episode, packet_error_class, packet_rejection,
+    retain_typed_io_error, shared_failure_cause, target_failure, tunnel_unsupported,
+};
+#[cfg(any(feature = "with_quic", test))]
+pub(crate) use honk_transport::error::quic_carrier_io_error;
+pub use outbound::{
+    PacketOutbound, ProbeableOutbound, SharedSourceOutbound, TcpOutbound, TunnelDialOptions,
+    WarmOutcome, WarmRequirement, WarmableOutbound,
+};
+#[cfg(feature = "with_quic")]
+use packet::prepare_detached_quic_transport;
+pub(crate) use packet::{FramePoison, MuxSession};
+pub use packet::{
+    MultiTargetTransport, PacketTransport, PreparedUdpTransport, QuicSendAttempt, QuicSendToken,
+    UdpSocketTransport, packet_transport_with_owner,
+};
+pub use registry::{DialRef, ProtocolEntry, ProxyRegistry};
+
+#[cfg(any(test, feature = "test_util"))]
+pub fn test_prefix_refusal(next: usize) -> anyhow::Error {
+    error::IntermediateTargetFailure::dial(
+        next,
+        TargetFailure(anyhow::anyhow!("next hop refused")).into(),
+    )
+}
+
+#[cfg(test)]
+use anytls::AnyTlsHandler;
+#[cfg(test)]
+use async_trait::async_trait;
+#[cfg(test)]
+use direct::DirectHandler;
+#[cfg(test)]
+use honk_config::node::Node;
+#[cfg(test)]
+use honk_config::types::NodeProtocol;
+#[cfg(test)]
+use std::net::SocketAddr;
+#[cfg(test)]
+use std::sync::Arc;
+#[cfg(test)]
+use std::time::Duration;
+
+/// Trait object-compatible combination of async I/O traits used for proxy streams.
+///
+/// This allows a `ProxyStream` to hold either a plain `TcpStream` or a
+/// TLS-wrapped stream (e.g. `tokio_boring::SslStream<TcpStream>`)
+/// without exposing the concrete type to downstream relay code.
+///
+/// The `as_any`/`into_any` accessors let the relay layer downcast back to a
+/// concrete `TcpStream` so direct (unwrapped) connections can use the
+/// zero-copy `splice(2)` datapath.
+pub use honk_adapter::{AsyncReadWrite, RuntimeOwnedIo, SpliceGuard};
+
+/// Returns `true` when `stream` is a plain-TCP VLESS wrapper that can unwrap
+/// into a raw [`tokio::net::TcpStream`] once its request/response header
+/// exchange completes.
+pub fn is_plain_vless_tcp(stream: &dyn AsyncReadWrite) -> bool {
+    #[cfg(feature = "rprx")]
+    {
+        vless::is_plain_vless_tcp(stream)
+    }
+    #[cfg(not(feature = "rprx"))]
+    {
+        let _ = stream;
+        false
+    }
+}
+
+/// Runtime that should run the relay of `stream`, when it is not the caller's.
+///
+/// Windows QUIC streams (Hysteria2, TUIC) relay on [`crate::quic::quic_thread`]
+/// beside their QUIC connection driver.
+pub fn relay_runtime(stream: &dyn AsyncReadWrite) -> Option<tokio::runtime::Handle> {
+    #[cfg(windows)]
+    if hysteria2::is_tcp_stream(stream) || tuic::is_tcp_stream(stream) {
+        return Some(crate::quic::quic_thread().clone());
+    }
+    let _ = stream;
+    None
+}
+
+/// Unwraps a raw or handshake-completed plain-TCP stream into a
+/// [`tokio::net::TcpStream`] plus an optional owner guard for `splice(2)`.
+pub fn try_unwrap_plain_tcp(
+    stream: Box<dyn AsyncReadWrite>,
+) -> Result<(tokio::net::TcpStream, Option<SpliceGuard>), Box<dyn AsyncReadWrite>> {
+    if (*stream).as_any().is::<tokio::net::TcpStream>() {
+        let tcp = *stream
+            .into_any()
+            .downcast::<tokio::net::TcpStream>()
+            .expect("checked TcpStream");
+        return Ok((tcp, None));
+    }
+    if (*stream)
+        .as_any()
+        .is::<honk_transport::transport_quality::tcp::ObservedTcp>()
+    {
+        let observed = *stream
+            .into_any()
+            .downcast::<honk_transport::transport_quality::tcp::ObservedTcp>()
+            .expect("checked ObservedTcp");
+        return match observed.try_into_tcp() {
+            Ok(tcp) => Ok((tcp, None)),
+            Err(observed) => Err(observed),
+        };
+    }
+    #[cfg(feature = "rprx")]
+    {
+        vless::try_unwrap_plain_vless_tcp(stream)
+    }
+    #[cfg(not(feature = "rprx"))]
+    {
+        Err(stream)
+    }
+}
+
+pub use honk_transport::ProxyStream;
+
+#[cfg(all(test, feature = "flow_observation"))]
+mod request_observation_support;
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod runtime_owned_io_tests {
+    use super::RuntimeOwnedIo;
+    use std::io::Read;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+    struct SocketOwner {
+        peer: std::os::unix::net::UnixStream,
+        _permit: OwnedSemaphorePermit,
+    }
+
+    impl Drop for SocketOwner {
+        fn drop(&mut self) {
+            assert_eq!(
+                self.peer.read(&mut [0]).unwrap(),
+                0,
+                "stream socket must close before its credit is released"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn split_stream_retains_owner_until_socket_teardown() {
+        let (stream, peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let capacity = Arc::new(Semaphore::new(1));
+        let owner = SocketOwner {
+            peer: peer.try_clone().unwrap(),
+            _permit: capacity.clone().acquire_owned().await.unwrap(),
+        };
+        let stream = RuntimeOwnedIo::new(tokio::net::UnixStream::from_std(stream).unwrap(), owner);
+        let (mut reader, writer) = tokio::io::split(stream);
+        let mut peer = tokio::net::UnixStream::from_std(peer).unwrap();
+        drop(writer);
+        assert_eq!(capacity.available_permits(), 0);
+        peer.write_all(b"reply").await.unwrap();
+        let mut reply = [0; 5];
+        reader.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"reply");
+        assert_eq!(capacity.available_permits(), 0);
+        drop(reader);
+        assert_eq!(capacity.available_permits(), 1);
+    }
+}

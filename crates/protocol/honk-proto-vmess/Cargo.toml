@@ -1,0 +1,37 @@
+[package]
+name = "honk-proto-vmess"
+version = "0.1.0+v5.53.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.upstream]
+spec = "VMess AEAD (alterId=0)"
+repo = "v2fly/v2ray-core"
+version = "v5.53.0"
+checked = "2026-12-21"
+
+
+[features]
+default = []
+test_util = []
+
+[dependencies]
+honk-transport.workspace = true
+aes-gcm.workspace = true
+anyhow.workspace = true
+boring.workspace = true
+hmac.workspace = true
+md-5.workspace = true
+rand.workspace = true
+sha2.workspace = true
+sha3.workspace = true
+shake.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,197 @@
+//! TrustTunnel HTTP/3 (QUIC) `CONNECT` outbound helper with per-node H3
+//! session pooling and zero-`duplex` direct [`honk_proto_http::H3ConnectStream`].
+//!
+//! Reuses `honk_transport::quic` (BoringSSL QUIC + BBR/CUBIC/NewReno) and
+//! `honk_proto_http`'s minimal RFC 9114 HTTP/3 `CONNECT` framing to avoid
+//! `tokio::io::duplex` and per-stream bridge tasks. Outbound
+//! `client_random_auth_key` injection over QUIC fails closed until a
+//! dedicated `quinn_proto` ClientHello fixup hook is wired.
+
+use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use honk_config::node::{Node, TrustTunnelConfig};
+use honk_proto_http::{H3Session, dial_h3_session_with_options, open_h3_connect_stream};
+use parking_lot::Mutex;
+use uuid::Uuid;
+
+use super::ProxyStream;
+
+struct NodeH3Pool {
+    next: AtomicUsize,
+    sessions: Mutex<Vec<Arc<H3Session>>>,
+}
+
+impl NodeH3Pool {
+    fn new() -> Self {
+        Self {
+            next: AtomicUsize::new(0),
+            sessions: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn pick(&self, max_conns: usize) -> Option<(Arc<H3Session>, usize)> {
+        let sessions = self.sessions.lock();
+        if sessions.len() < max_conns || sessions.is_empty() {
+            return None;
+        }
+        let idx = self.next.fetch_add(1, Ordering::Relaxed) % sessions.len();
+        Some((Arc::clone(&sessions[idx]), idx))
+    }
+
+    fn insert(&self, session: Arc<H3Session>, max_conns: usize) {
+        let mut sessions = self.sessions.lock();
+        if sessions.len() < max_conns {
+            sessions.push(session);
+        } else if !sessions.is_empty() {
+            let idx = self.next.fetch_add(1, Ordering::Relaxed) % sessions.len();
+            sessions[idx] = session;
+        }
+    }
+
+    fn evict(&self, idx: usize) {
+        let mut sessions = self.sessions.lock();
+        if idx < sessions.len() {
+            sessions.swap_remove(idx);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct H3Pool {
+    pools: Mutex<HashMap<Uuid, Arc<NodeH3Pool>>>,
+}
+
+impl H3Pool {
+    pub(super) fn new() -> Self {
+        Self {
+            pools: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn pool_for(&self, id: Uuid) -> Arc<NodeH3Pool> {
+        let mut map = self.pools.lock();
+        Arc::clone(map.entry(id).or_insert_with(|| Arc::new(NodeH3Pool::new())))
+    }
+}
+
+async fn open_h3_session(
+    node: &Node,
+    config: &TrustTunnelConfig,
+    connect_timeout: Duration,
+) -> anyhow::Result<Arc<H3Session>> {
+    let opts = honk_transport::quic::QuicClientOptions {
+        congestion: config
+            .congestion_controller
+            .as_deref()
+            .map(|c| honk_transport::quic::congestion_factory(Some(c))),
+        keep_alive: Some(Duration::from_secs(10)),
+        initial_rtt: Some(Duration::from_millis(20)),
+        stream_receive_window: Some(8 * 1024 * 1024),
+        conn_receive_window: Some(16 * 1024 * 1024),
+        ..Default::default()
+    };
+    let mut quic_node = node.clone();
+    if let Some(tls) = quic_node.tls_mut() {
+        tls.alpn.clear();
+    }
+    dial_h3_session_with_options(&quic_node, opts, connect_timeout).await
+}
+
+async fn connect_via_h3(
+    session: &Arc<H3Session>,
+    authority: &str,
+    auth_header: &str,
+    extra_headers: &[(String, String)],
+    target: SocketAddr,
+    target_domain: Option<&str>,
+    connect_timeout: Duration,
+) -> anyhow::Result<ProxyStream> {
+    let mut headers = BTreeMap::new();
+    let has_ua = extra_headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"));
+    if !has_ua {
+        headers.insert("user-agent".to_owned(), "TrustTunnel".to_owned());
+    }
+    for (name, value) in extra_headers {
+        headers.insert(
+            name.to_ascii_lowercase(),
+            honk_proto_trusttunnel::expand_header_value(value),
+        );
+    }
+
+    let (_, stream) = tokio::time::timeout(
+        connect_timeout,
+        open_h3_connect_stream(session, authority, Some(auth_header), &headers, &[]),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("TrustTunnel H3 CONNECT timed out"))??;
+
+    Ok(ProxyStream {
+        stream: Box::new(stream),
+        target_addr: target,
+        target_domain: target_domain.map(str::to_owned),
+    })
+}
+
+pub(super) struct H3ConnectRequest<'a> {
+    pub(super) node: &'a Node,
+    pub(super) config: &'a TrustTunnelConfig,
+    pub(super) authority: &'a str,
+    pub(super) auth_header: &'a str,
+    pub(super) extra_headers: &'a [(String, String)],
+    pub(super) target: SocketAddr,
+    pub(super) target_domain: Option<&'a str>,
+    pub(super) connect_timeout: Duration,
+}
+
+pub(super) async fn dial(pool: &H3Pool, req: H3ConnectRequest<'_>) -> anyhow::Result<ProxyStream> {
+    if req.config.client_random_auth_key.is_some() {
+        anyhow::bail!(
+            "TrustTunnel outbound client_random_auth_key is not yet supported over HTTP/3 (QUIC)"
+        );
+    }
+    let max_conns = req.config.effective_max_connections() as usize;
+    let node_pool = pool.pool_for(req.node.id);
+    if let Some((session, idx)) = node_pool.pick(max_conns) {
+        if let Ok(stream) = connect_via_h3(
+            &session,
+            req.authority,
+            req.auth_header,
+            req.extra_headers,
+            req.target,
+            req.target_domain,
+            req.connect_timeout,
+        )
+        .await
+        {
+            return Ok(stream);
+        }
+        node_pool.evict(idx);
+    }
+
+    let session = open_h3_session(req.node, req.config, req.connect_timeout)
+        .await
+        .inspect_err(|err| {
+            tracing::warn!(node = %req.node.name, error = %err, "TrustTunnel H3 session open failed");
+        })?;
+    let stream = connect_via_h3(
+        &session,
+        req.authority,
+        req.auth_header,
+        req.extra_headers,
+        req.target,
+        req.target_domain,
+        req.connect_timeout,
+    )
+    .await
+    .inspect_err(|err| {
+        tracing::warn!(node = %req.node.name, error = %err, "TrustTunnel H3 CONNECT failed");
+    })?;
+    node_pool.insert(session, max_conns);
+    Ok(stream)
+}

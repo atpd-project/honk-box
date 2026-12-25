@@ -1,0 +1,582 @@
+name: "Bench: Server & Windows Client Compare"
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform(s) to benchmark (linux, windows, or both)
+        required: false
+        type: choice
+        options:
+          - both
+          - linux
+          - windows
+        default: "both"
+      protocols:
+        description: Comma-separated protocol filter; empty runs all
+        required: false
+        type: string
+        default: ""
+      build_profile:
+        description: Cargo profile for honk binaries (release or release-perf)
+        required: false
+        type: choice
+        options:
+          - release
+          - release-perf
+        default: "release-perf"
+      server_host:
+        description: Optional external Linux server IP for Windows client bench
+        required: false
+        type: string
+        default: ""
+      target_port:
+        description: Optional external HTTP target port when server_host is set
+        required: false
+        type: string
+        default: "18080"
+      tun_only:
+        description: On Windows, run only the Windows TUN benchmark
+        required: false
+        type: boolean
+        default: false
+      tun_baseline:
+        description: Commit or branch whose honk-box the Windows TUN benchmark also measures
+        required: false
+        type: string
+        default: ""
+      windows_backend:
+        description: Shared server backend for Windows client benchmark (honk, sing-box, or both)
+        required: false
+        type: choice
+        options:
+          - honk
+          - sing-box
+          - both
+        default: "honk"
+
+permissions:
+  contents: read
+  actions: read
+  packages: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: bench-server-${{ github.ref }}-${{ inputs.platform || 'both' }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-and-stress:
+    name: Linux E2E & Stress Compare (honk vs sing-box / shoes / concord)
+    if: ${{ inputs.platform == 'both' || inputs.platform == 'linux' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # push results to bench branch only
+      actions: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read Rust toolchain
+        id: toolchain
+        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: linux-unified-e2e
+          save-if: false
+
+      - name: Install boring-sys build deps
+        run: |
+          set -euo pipefail
+          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
+          sudo apt-get update
+          sudo apt-get install -y cmake libclang-dev openssl strace
+
+      - name: Build unified honk-box binary (${{ inputs.build_profile || 'release-perf' }})
+        run: cargo build --locked --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box
+
+      - name: Download pinned reF1nd/sing-box-releases binary (Linux)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          asset="sing-box-$BENCH_SING_BOX_VERSION-linux-amd64-glibc.tar.gz"
+          gh release download "v$BENCH_SING_BOX_VERSION" -R reF1nd/sing-box-releases -p "$asset" -D "$RUNNER_TEMP/ref1nd-dl"
+          echo "$BENCH_SING_BOX_LINUX_SHA256  $RUNNER_TEMP/ref1nd-dl/$asset" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/ref1nd-dl/$asset" -C "$RUNNER_TEMP/ref1nd-dl"
+          bin=$(find "$RUNNER_TEMP/ref1nd-dl" -type f -name 'sing-box' | head -n 1)
+          cp "$bin" ./sing-box
+          chmod +x ./sing-box
+          ./sing-box version
+
+      - name: Download pinned atpd-project/shoes release (Linux amd64)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          asset="shoes_${BENCH_SHOES_VERSION}_amd64.deb"
+          gh release download "v$BENCH_SHOES_VERSION" -R atpd-project/shoes -p "$asset" -D "$RUNNER_TEMP/shoes-deb"
+          echo "$BENCH_SHOES_SHA256  $RUNNER_TEMP/shoes-deb/$asset" | sha256sum -c -
+          dpkg-deb -x "$RUNNER_TEMP/shoes-deb/$asset" "$RUNNER_TEMP/shoes-root"
+          cp "$RUNNER_TEMP/shoes-root/usr/bin/shoes" ./shoes
+          ls "$RUNNER_TEMP"/shoes-deb
+
+      - name: Download pinned concord-net/concord control-group binary (Linux)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          gh release download "$BENCH_CONCORD_TAG" -R concord-net/concord -p "$BENCH_CONCORD_LINUX" -D "$RUNNER_TEMP/concord-dl"
+          echo "$BENCH_CONCORD_LINUX_SHA256  $RUNNER_TEMP/concord-dl/$BENCH_CONCORD_LINUX" | sha256sum -c -
+          cp "$RUNNER_TEMP/concord-dl/$BENCH_CONCORD_LINUX" ./concord
+          chmod +x ./concord
+          ls -lh "$RUNNER_TEMP"/concord-dl
+
+      - name: Download official TrustTunnel/TrustTunnel endpoint binary (Linux)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          asset="trusttunnel-v$BENCH_TRUSTTUNNEL_VERSION-linux-x86_64.tar.gz"
+          gh release download "v$BENCH_TRUSTTUNNEL_VERSION" -R TrustTunnel/TrustTunnel -p "$asset" -D "$RUNNER_TEMP/tt-dl"
+          echo "$BENCH_TRUSTTUNNEL_SHA256  $RUNNER_TEMP/tt-dl/$asset" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/tt-dl/$asset" -C "$RUNNER_TEMP/tt-dl"
+          bin=$(find "$RUNNER_TEMP/tt-dl" -type f -name 'trusttunnel_endpoint' | head -n 1)
+          cp "$bin" ./trusttunnel_endpoint
+          chmod +x ./trusttunnel_endpoint
+          ls -lh ./trusttunnel_endpoint
+
+      - name: Run Linux E2E & speed comparison (honk vs sing-box / shoes / concord / trusttunnel)
+        env:
+          HONK_SYSCALL_PROFILE: vless-plain,ss-2022
+          BENCH_PROTOCOLS: ${{ inputs.protocols }}
+        run: |
+          mkdir -p target/bench-server
+          proto_flags=()
+          if [[ -n "$BENCH_PROTOCOLS" ]]; then
+            proto_flags=(--protocols "$BENCH_PROTOCOLS")
+          fi
+          python3 ci/unified-e2e-stress.py ./target/${{ inputs.build_profile || 'release-perf' }}/honk-box \
+            --sing-box ./sing-box \
+            --shoes ./shoes \
+            --concord ./concord \
+            --trusttunnel ./trusttunnel_endpoint \
+            --json-out target/bench-server/report.json \
+            --md-out target/bench-server/summary.md \
+            "${proto_flags[@]}"
+
+      - name: Upload server benchmark report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-server-${{ github.run_id }}
+          path: target/bench-server
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Archive server benchmark report to bench branch
+        # Filtered runs carry partial tables; only full runs are archived.
+        if: success() && !inputs.protocols
+        run: |
+          set -euo pipefail
+          bench_dir="$RUNNER_TEMP/bench-branch"
+          rm -rf "$bench_dir"
+          git clone --depth 1 --branch bench "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" "$bench_dir"
+          short_sha="${GITHUB_SHA::8}"
+          update_py="$RUNNER_TEMP/update_server_readme.py"
+          cat > "$update_py" <<'PYEOF'
+          import json, os
+
+          with open(os.environ["REPORT_JSON"]) as f:
+              r = json.load(f)
+          honk = {x["name"]: x for x in r.get("honk_server", [])}
+          sb = r.get("singbox_server", {})
+
+          def fmt(d, proto):
+              x = d.get(proto)
+              if not isinstance(x, dict) or "par4_mbs" not in x:
+                  return "-"
+              if "par4_min_mbs" in x and "par4_max_mbs" in x:
+                  return f"{x['par4_mbs']:.1f} ({x['par4_min_mbs']:.0f}–{x['par4_max_mbs']:.0f})"
+              return f"{x['par4_mbs']:.1f}"
+
+          rid = os.environ["RUN_ID"]
+          sha = os.environ["SHORT_SHA"]
+          dt = os.environ["TEST_DATE"]
+          runner = r.get("runner", {})
+          if isinstance(runner, dict) and runner.get("cpu_short"):
+              tier = runner.get("tier", "unknown")
+              cores = runner.get("cores", 0)
+              runner_cell = f"`{runner['cpu_short']}` {cores}c ({tier})" if cores else f"`{runner['cpu_short']}` ({tier})"
+          else:
+              runner_cell = "-"
+          row = (
+              f"| `server-{rid}` | `{dt}` | `{sha}` | {runner_cell} "
+              f"| {fmt(honk,'ss-aes256')} / {fmt(sb,'ss-aes256')} "
+              f"| {fmt(honk,'ss-2022')} / {fmt(sb,'ss-2022')} "
+              f"| {fmt(honk,'vless-tls-vision')} / {fmt(sb,'vless-tls-vision')} "
+              f"| {fmt(honk,'hysteria2')} / {fmt(sb,'hysteria2')} "
+              f"| {fmt(honk,'shadowtls')} / {fmt(sb,'shadowtls')} "
+              f"| {fmt(honk,'shadowtls-ss2022')} / {fmt(sb,'shadowtls-ss2022')} "
+              f"| {fmt(honk,'shadowtls-snell-v6')} / {fmt(sb,'shadowtls-snell-v6')} "
+              f"| {fmt(honk,'shadowtls-vless-plain')} / {fmt(sb,'shadowtls-vless-plain')} "
+              f"| {fmt(honk,'shadowtls-vmess')} / {fmt(sb,'shadowtls-vmess')} "
+              f"| {fmt(honk,'shadowtls-trojan')} / {fmt(sb,'shadowtls-trojan')} "
+              f"| [summary](runs/server-{rid}/summary.md) |"
+          )
+          readme_path = os.environ["README_PATH"]
+          with open(readme_path) as f:
+              text = f.read()
+          marker = "<!-- BENCH_SERVER_TABLE -->\n"
+          old_hdr = "| Run ID | Date (UTC+8) | Commit | SS AEAD (H/S) | SS-2022 (H/S) | VLESS+Vision (H/S) | Hysteria2 (H/S) | Report |\n"
+          old_sep = "|---|---|---|---:|---:|---:|---:|---|\n"
+          mid_hdr = "| Run ID | Date (UTC+8) | Commit | Runner | SS AEAD (H/S) | SS-2022 (H/S) | VLESS+Vision (H/S) | Hysteria2 (H/S) | Report |\n"
+          mid_sep = "|---|---|---|---|---:|---:|---:|---:|---|\n"
+          new_hdr = "| Run ID | Date (UTC+8) | Commit | Runner | SS AEAD (H/S) | SS-2022 (H/S) | VLESS+Vision (H/S) | Hysteria2 (H/S) | ShadowTLS (H/S) | STLS+SS2022 (H/S) | STLS+Snell (H/S) | STLS+VLESS (H/S) | STLS+VMess (H/S) | STLS+Trojan (H/S) | Report |\n"
+          new_sep = "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n"
+          if marker not in text:
+              text += (
+                  "\n## Server Comparison (`honk` vs `sing-box`, 4-Stream MB/s, 5-run median)\n\n"
+                  + marker
+                  + new_hdr
+                  + new_sep
+              )
+          elif old_hdr + old_sep in text:
+              before, rest = text.split(old_hdr + old_sep, 1)
+              out_rows = []
+              tail_lines = []
+              in_table = True
+              for line in rest.splitlines(keepends=True):
+                  if in_table and line.startswith("| `server-"):
+                      parts = line.split("|")
+                      if len(parts) >= 9:
+                          line = "|".join(parts[:4] + [" - "] + parts[4:-2] + [" - "] * 6 + parts[-2:])
+                      out_rows.append(line)
+                  else:
+                      in_table = False
+                      tail_lines.append(line)
+              text = before + new_hdr + new_sep + "".join(out_rows) + "".join(tail_lines)
+          elif mid_hdr + mid_sep in text:
+              before, rest = text.split(mid_hdr + mid_sep, 1)
+              out_rows = []
+              tail_lines = []
+              in_table = True
+              for line in rest.splitlines(keepends=True):
+                  if in_table and line.startswith("| `server-"):
+                      parts = line.split("|")
+                      if len(parts) >= 10:
+                          line = "|".join(parts[:-2] + [" - "] * 6 + parts[-2:])
+                      out_rows.append(line)
+                  else:
+                      in_table = False
+                      tail_lines.append(line)
+              text = before + new_hdr + new_sep + "".join(out_rows) + "".join(tail_lines)
+          if f"`server-{rid}`" not in text and new_sep in text:
+              text = text.replace(new_sep, new_sep + row + "\n", 1)
+          with open(readme_path, "w") as f:
+              f.write(text)
+          PYEOF
+          src_dir="$PWD/target/bench-server"
+          test_date="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')"
+          cd "$bench_dir"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          pushed=0
+          for attempt in 1 2 3 4 5; do
+            dest="$bench_dir/runs/server-${{ github.run_id }}"
+            mkdir -p "$dest"
+            cp "$src_dir/summary.md" "$dest/summary.md"
+            cp "$src_dir/report.json" "$dest/report.json"
+            RUN_ID="${{ github.run_id }}" \
+            SHORT_SHA="$short_sha" \
+            TEST_DATE="$test_date" \
+            REPORT_JSON="$dest/report.json" \
+            README_PATH="$bench_dir/README.md" \
+            python3 "$update_py"
+            git add "runs/server-${{ github.run_id }}" README.md
+            if git diff --cached --quiet; then
+              pushed=1
+              break
+            fi
+            TZ=Asia/Tokyo git commit --no-gpg-sign -m "chore(bench): archive server compare run ${GITHUB_RUN_ID} (${short_sha})"
+            if git push origin bench; then
+              pushed=1
+              break
+            fi
+            sleep "$attempt"
+            git fetch origin bench
+            git reset --hard origin/bench
+          done
+          if [[ "$pushed" -ne 1 ]]; then
+            echo "::error::Failed to push archived server benchmark results to bench branch"
+            exit 1
+          fi
+
+  windows-client-compare:
+    name: Windows Client Compare (honk vs sing-box vs concord)
+    if: ${{ inputs.platform == 'both' || inputs.platform == 'windows' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write # push results to bench branch only
+      actions: read
+      packages: read
+    env:
+      # Without a generator, cmake-rs drops /O2 and /DNDEBUG from BoringSSL.
+      CMAKE_GENERATOR: Ninja
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+
+      - name: Install build tools (nasm, ninja, llvm)
+        shell: pwsh
+        run: |
+          choco install -y nasm ninja llvm
+          echo "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          echo "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Download & verify official signed wintun.dll (0.14.1)
+        shell: pwsh
+        run: |
+          $url = "https://www.wintun.net/builds/wintun-0.14.1.zip"
+          $zip = "$env:RUNNER_TEMP\wintun.zip"
+          $dst = "$env:RUNNER_TEMP\wintun"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLower()
+          $expected = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
+          if ($hash -ne $expected) { throw "wintun.zip SHA-256 mismatch" }
+          Expand-Archive -Path $zip -DestinationPath $dst -Force
+          $dll = "$dst\wintun\bin\amd64\wintun.dll"
+          if (!(Test-Path $dll)) { throw "wintun.dll not found at $dll" }
+          echo "HONK_WINTUN_DLL=$dll" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: bench-win-client-only-x86_64
+          save-if: false
+
+      - name: Build the baseline honk-box.exe for the TUN benchmark
+        if: ${{ inputs.tun_baseline }}
+        shell: pwsh
+        env:
+          TUN_BASELINE: ${{ inputs.tun_baseline }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}\target
+        run: |
+          git fetch --depth 1 origin "$env:TUN_BASELINE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $src = Join-Path $env:RUNNER_TEMP "baseline-src"
+          git worktree add --detach $src FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location $src
+          cargo build --locked --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          $dst = Join-Path $env:RUNNER_TEMP "baseline-bin"
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+          Copy-Item "target\${{ inputs.build_profile || 'release-perf' }}\honk-box.exe" "$dst\honk-box.exe"
+          Copy-Item "$env:HONK_WINTUN_DLL" "$dst\wintun.dll"
+          echo "BASELINE_EXE=$dst\honk-box.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build client-only honk-box.exe (--no-default-features) and optional honk-server.exe
+        shell: pwsh
+        env:
+          WINDOWS_BACKEND: ${{ inputs.windows_backend || 'honk' }}
+          SERVER_HOST: ${{ inputs.server_host }}
+          TUN_ONLY: ${{ inputs.tun_only }}
+        run: |
+          $profile = "${{ inputs.build_profile || 'release-perf' }}"
+          cargo build --locked --profile $profile -p honk-box --bin honk-box --no-default-features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $clientDir = Join-Path $env:RUNNER_TEMP "honk-client"
+          New-Item -ItemType Directory -Force -Path $clientDir | Out-Null
+          $clientExe = Join-Path $clientDir "honk-box.exe"
+          Copy-Item ".\target\$profile\honk-box.exe" $clientExe -Force
+          & $clientExe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python ci/check-windows-boringssl.py $clientExe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          echo "HONK_CLIENT_EXE=$clientExe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          if ($env:TUN_ONLY -ne "true" -and [string]::IsNullOrWhiteSpace($env:SERVER_HOST) -and $env:WINDOWS_BACKEND -ne "sing-box") {
+            cargo build --locked --profile $profile -p honk-box --bin honk-box --no-default-features --features server_inbounds
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $serverDir = Join-Path $env:RUNNER_TEMP "honk-server"
+            New-Item -ItemType Directory -Force -Path $serverDir | Out-Null
+            $serverExe = Join-Path $serverDir "honk-server.exe"
+            Copy-Item ".\target\$profile\honk-box.exe" $serverExe -Force
+            echo "HONK_SERVER_EXE=$serverExe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+
+      - name: Download pinned sing-box.exe and concord.exe
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $pins = @{}
+          Get-Content .github/ci/pins.env | Where-Object { $_ -match '^BENCH_\w+=' } | ForEach-Object {
+            $name, $value = $_ -split '=', 2
+            $pins[$name] = $value
+          }
+          function Assert-Sha256($path, $expected) {
+            $actual = (Get-FileHash -Algorithm SHA256 $path).Hash
+            if (-not $expected -or $actual -ne $expected) { throw "sha256 mismatch for ${path}: $actual" }
+          }
+
+          $sbDir = Join-Path $env:RUNNER_TEMP "ref1nd-dl"
+          New-Item -ItemType Directory -Force -Path $sbDir | Out-Null
+          $version = $pins.BENCH_SING_BOX_VERSION
+          $zip = Join-Path $sbDir "sing-box-$version-windows-amd64.zip"
+          gh release download "v$version" -R reF1nd/sing-box-releases -p (Split-Path $zip -Leaf) -D $sbDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Assert-Sha256 $zip $pins.BENCH_SING_BOX_WINDOWS_SHA256
+          Expand-Archive -Path $zip -DestinationPath $sbDir -Force
+          $exe = Get-ChildItem $sbDir -Recurse -Filter 'sing-box.exe' | Select-Object -First 1
+          if (-not $exe) { throw "sing-box.exe not found after extraction" }
+          echo "SING_BOX_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          $ccDir = Join-Path $env:RUNNER_TEMP "concord-dl"
+          New-Item -ItemType Directory -Force -Path $ccDir | Out-Null
+          gh release download $pins.BENCH_CONCORD_TAG -R concord-net/concord -p $pins.BENCH_CONCORD_WINDOWS -D $ccDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $src = Join-Path $ccDir $pins.BENCH_CONCORD_WINDOWS
+          Assert-Sha256 $src $pins.BENCH_CONCORD_WINDOWS_SHA256
+          $bin = Join-Path $ccDir "concord.exe"
+          Copy-Item $src $bin -Force
+          echo "CONCORD_EXE=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Run Windows real TUN (--tun) E2E & Compare (honk vs sing-box Go stack)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path target\bench-win-client | Out-Null
+          $clientDir = Split-Path -Parent $env:HONK_CLIENT_EXE
+          Copy-Item "$env:HONK_WINTUN_DLL" "$clientDir\wintun.dll" -Force
+          $baselineArgs = @()
+          if ($env:BASELINE_EXE) {
+            $baselineArgs += @("--baseline-exe", $env:BASELINE_EXE)
+            Get-FileHash $env:HONK_CLIENT_EXE, $env:BASELINE_EXE | Format-List Hash, Path
+          }
+          python ci/windows-tun-e2e.py "$env:HONK_CLIENT_EXE" @baselineArgs `
+            --sing-box "$env:SING_BOX_EXE" `
+            --bench `
+            --md-out target\bench-win-client\tun-compare.md `
+            --json-out target\bench-win-client\tun-compare.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Windows Client Compare benchmark
+        if: ${{ !inputs.tun_only }}
+        shell: pwsh
+        env:
+          BENCH_PROTOCOLS: ${{ inputs.protocols }}
+          SERVER_HOST: ${{ inputs.server_host }}
+          TARGET_PORT: ${{ inputs.target_port }}
+          WINDOWS_BACKEND: ${{ inputs.windows_backend || 'honk' }}
+        run: |
+          New-Item -ItemType Directory -Force -Path target\bench-win-client | Out-Null
+          $extraArgs = @()
+          if (-not [string]::IsNullOrWhiteSpace($env:SERVER_HOST)) {
+            $extraArgs += @("--server-host", $env:SERVER_HOST, "--target-port", $env:TARGET_PORT)
+          } else {
+            $extraArgs += @("--server-backend", $env:WINDOWS_BACKEND)
+            if (-not [string]::IsNullOrWhiteSpace($env:HONK_SERVER_EXE)) {
+              $extraArgs += @("--server-bin", $env:HONK_SERVER_EXE)
+            }
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:BENCH_PROTOCOLS)) {
+            $extraArgs += @("--protocols", $env:BENCH_PROTOCOLS)
+          }
+          python ci/windows-e2e-smoke.py "$env:HONK_CLIENT_EXE" `
+            --sing-box "$env:SING_BOX_EXE" `
+            --concord "$env:CONCORD_EXE" `
+            --md-out target\bench-win-client\summary.md `
+            --json-out target\bench-win-client\report.json `
+            @extraArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content target\bench-win-client\summary.md | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - name: Upload Windows Client Compare report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-windows-client-${{ github.run_id }}
+          path: target/bench-win-client
+          retention-days: 30
+
+      - name: Archive windows benchmark report to bench branch
+        # Filtered protocol runs carry partial tables; full and tun_only runs are archived.
+        # A run with a baseline is an experiment, not a record of this branch.
+        if: success() && !inputs.protocols && !inputs.tun_baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          bench_dir="$RUNNER_TEMP/bench-branch-win"
+          rm -rf "$bench_dir"
+          git clone --depth 1 --branch bench "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" "$bench_dir"
+          src_dir="$PWD/target/bench-win-client"
+          found=0
+          for f in summary.md report.json tun-compare.md tun-compare.json; do
+            if [[ -f "$src_dir/$f" ]]; then
+              found=1
+              break
+            fi
+          done
+          if [[ "$found" -eq 0 ]]; then
+            echo "No Windows benchmark report files found; skipping archive."
+            exit 0
+          fi
+          short_sha="${GITHUB_SHA::8}"
+          cd "$bench_dir"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          pushed=0
+          for attempt in 1 2 3 4 5; do
+            dest="$bench_dir/runs/windows-${{ github.run_id }}"
+            mkdir -p "$dest"
+            for f in summary.md report.json tun-compare.md tun-compare.json; do
+              if [[ -f "$src_dir/$f" ]]; then
+                cp "$src_dir/$f" "$dest/$f"
+              fi
+            done
+            if command -v python3 >/dev/null 2>&1; then
+              python3 tools/generate_index.py
+            else
+              python tools/generate_index.py
+            fi
+            git add "runs/windows-${{ github.run_id }}" index.json index/ README.md
+            if git diff --cached --quiet; then
+              pushed=1
+              break
+            fi
+            TZ=Asia/Tokyo git commit --no-gpg-sign -m "chore(bench): archive windows compare run ${GITHUB_RUN_ID} (${short_sha})"
+            if git push origin bench; then
+              pushed=1
+              break
+            fi
+            sleep "$attempt"
+            git fetch origin bench
+            git reset --hard origin/bench
+          done
+          if [[ "$pushed" -ne 1 ]]; then
+            echo "::error::Failed to push archived Windows benchmark results to bench branch"
+            exit 1
+          fi
+

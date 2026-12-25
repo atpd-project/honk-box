@@ -1,0 +1,147 @@
+name: "Bench: Linux NFQUEUE 320 A/B"
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: Seconds per UDP benchmark stage
+        required: false
+        type: string
+        default: "8"
+      bench_image:
+        description: Prebuilt benchmark container image
+        required: false
+        type: string
+        default: "ghcr.io/atpd-project/honk-bench:alpine"
+
+permissions:
+  contents: write
+  packages: read
+
+concurrency:
+  group: nfqueue-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nfqueue-bench:
+    name: Linux NFQUEUE 320 A/B benchmark
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: ${{ inputs.bench_image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --privileged -v /sys/fs/bpf:/sys/fs/bpf -v /lib/modules:/lib/modules:ro
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: stress-compare-${{ inputs.bench_image }}
+          save-if: false
+
+      - name: Build eBPF object and release honk-core
+        run: |
+          set -euo pipefail
+          (cd crates/honk-ebpf && cargo build --release -Zbuild-std=core --target bpfel-unknown-none)
+          if ldd --version 2>&1 | grep -qi musl; then
+            cargo build --release --target x86_64-unknown-linux-musl -p honk-core --bin honk-core \
+              --no-default-features --features ebpf,rprx,clash_api,native_api
+            mkdir -p target/release
+            cp target/x86_64-unknown-linux-musl/release/honk-core target/release/honk-core
+          else
+            cargo build --release -p honk-core --bin honk-core \
+              --no-default-features --features ebpf,rprx,clash_api,native_api
+          fi
+
+      - name: Prepare kernel networking & bpffs
+        run: |
+          set -euo pipefail
+          modprobe -a tun veth sch_ingress cls_bpf nf_tables nfnetlink_queue nft_queue || true
+          if ! mountpoint -q /sys/fs/bpf; then
+            mount -t bpf bpf /sys/fs/bpf
+          fi
+
+      - name: Run NFQUEUE 320 A/B benchmark
+        run: |
+          set -euo pipefail
+          python3 ci/nfqueue-bench.py \
+            --honk-bin "$PWD/target/release/honk-core" \
+            --ebpf-obj "$PWD/crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf" \
+            --singbox-bin /opt/bench/bin/sing-box \
+            --shoes-bin /opt/bench/bin/shoes \
+            --out-dir "$PWD/target/nfqueue-bench" \
+            --duration "${{ inputs.duration }}"
+          cat "$PWD/target/nfqueue-bench/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean bpf pins
+        if: always()
+        run: rm -rf /sys/fs/bpf/honk_* /sys/fs/bpf/stress_* || true
+
+      - name: Upload NFQUEUE benchmark report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-nfqueue-${{ github.run_id }}
+          path: target/nfqueue-bench
+          retention-days: 30
+
+      - name: Archive NFQUEUE benchmark report to bench branch
+        if: success()
+        run: |
+          set -euo pipefail
+          bench_dir="$RUNNER_TEMP/bench-branch"
+          rm -rf "$bench_dir"
+          git clone --depth 1 --branch bench "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" "$bench_dir"
+          dest="$bench_dir/runs/nfqueue-${{ github.run_id }}"
+          mkdir -p "$dest"
+          cp -r target/nfqueue-bench/* "$dest/"
+          short_sha="${GITHUB_SHA::8}"
+          RUN_ID="${{ github.run_id }}" \
+          SHORT_SHA="$short_sha" \
+          TEST_DATE="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')" \
+          README_PATH="$bench_dir/README.md" \
+          python3 - <<'PYEOF'
+          import os
+          rid = os.environ["RUN_ID"]
+          sha = os.environ["SHORT_SHA"]
+          dt = os.environ["TEST_DATE"]
+          row = f"| `nfqueue-{rid}` | `{dt}` | `{sha}` | [summary](runs/nfqueue-{rid}/summary.md) |"
+          readme_path = os.environ["README_PATH"]
+          with open(readme_path) as f:
+              text = f.read()
+          marker = "<!-- BENCH_NFQUEUE_TABLE -->\n"
+          header = (
+              "\n## Linux NFQUEUE 320 A/B Archive\n\n"
+              "<!-- BENCH_NFQUEUE_TABLE -->\n"
+              "| Run ID | Date (UTC+8) | Commit | Report |\n"
+              "|---|---|---|---|\n"
+          )
+          sep = "|---|---|---|---|\n"
+          if marker not in text:
+              text += header
+          if f"`nfqueue-{rid}`" not in text and sep in text:
+              text = text.replace(sep, sep + row + "\n", 1)
+              with open(readme_path, "w") as f:
+                  f.write(text)
+          PYEOF
+          cd "$bench_dir"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "runs/nfqueue-${{ github.run_id }}" README.md
+          if ! git diff --cached --quiet; then
+            TZ=Asia/Tokyo git commit --no-gpg-sign -m "chore(bench): archive nfqueue run ${GITHUB_RUN_ID} (${short_sha})"
+            for attempt in 1 2 3; do
+              if git push origin bench; then exit 0; fi
+              git pull --rebase origin bench
+            done
+          fi

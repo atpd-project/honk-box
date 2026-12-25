@@ -1,0 +1,316 @@
+# honk 配置指南
+
+安装步骤以及仅直连、代理、界面/API 的起步配置见[启动指南](./how-to-start.md#最小配置)，各字段的含义见参考文档。
+
+honk-box 配置使用 JSON：同时接受标准 `honk` JSON 与原生 `sing-box` JSON。旧 `.dae` DSL 解析器已移除，见仓库根目录的 `changes/sing-box-alignment.md`。下表列出顶层 JSON 键和 CLI 入口。多个文件可用重复的 `-c`/`--config` 与 `-C`/`--config-directory` 组合（深合并：数组拼接、对象递归合并、后写标量覆盖），也可先用 `honk-box merge` 合并。
+
+| 键 | 用途 | 参考 |
+| --- | --- | --- |
+| `log` | 日志级别与输出。 | [Global 参考](./reference/global.md) |
+| `inbounds` | 流量接管与代理服务器入站；`ebpf` 入站承载接口、拨号模式、NFQUEUE、mark 与 VPN 绕过设置。 | [Global 参考](./reference/global.md) |
+| `outbounds` | 代理节点、代理组（selector/urltest/loadbalance/fallback/score）、`direct` 与 `block`。 | [节点参考](./reference/nodes.md)、[代理组参考](./reference/groups.md) |
+| `providers` | 远程订阅 provider。 | [订阅参考](./reference/subscription.md) |
+| `route` | 有序流量规则（`route.rules`）与默认出站（`route.final`）。 | [路由参考](./reference/routing.md) |
+| `dns` | DNS 服务器、请求/响应规则与缓存行为。 | [DNS 参考](./reference/dns.md) |
+| `endpoints` | WireGuard / MASQUE / Tailscale L3 endpoint。 | [Tailscale 参考](./reference/tailscale.md) |
+| `experimental` | 运行时调优（`runtime`）、原生 API、Clash API 与持久化缓存设置。 | [Experimental 参考](./reference/experimental.md) |
+| CLI | 选择配置、后端、目标文件或本地命令。 | [CLI 参考](./reference/cli.md) |
+
+`direct` 和 `block` 是内置出站，可用在组和路由规则里，不要把它们重新声明为代理节点。
+
+## 配置格式
+
+配置文件是 UTF-8 JSON。部署前用 `honk-box check -c config.json` 校验，用 `honk-box format` / `honk-box merge` 格式化或合并片段。从仓库示例 `config.min.json`（最小）与 `config.json`（完整）开始，按需修改接口、端点与凭据。
+
+## 运行时数据目录
+
+`experimental.runtime.data_dir` 是运行时状态和相对运行时资源的进程级根目录，默认 `/var/lib/honk`（Windows 上是 `%LOCALAPPDATA%\honk`），必须是非空绝对路径。修改后要重启。
+
+启动时，honk 递归创建目录，然后新建并删除一个私有文件，检查目录能不能用。`data_dir` 不可用时，只有通过同一检查的工作目录才能作为回退；`--store db` 和启用的原生 API 密码登录不允许这种回退。
+
+相对路径的可写资源和只读依赖，按顺序使用第一个存在的路径：
+
+1. `<data_dir>/<path>`。
+2. `/var/share/honk/<path>`。
+3. 调用方的旧位置：缓存使用原始配置目录，其他依赖使用工作目录。
+
+都不存在时，honk 返回 `<data_dir>/<path>` 供创建。旧根目录 `/var/share/honk` 对应常量 `LEGACY_DATA_DIR`，里面的资源仍可经这些回退路径使用，但旧缓存和订阅导入会把符合条件的状态复制到 `state/honk.db`。相对日志始终创建在 `<data_dir>/<path>`。绝对路径保持原样。
+
+Geo 资源独立按普通文件查找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`/var/share/honk`、工作目录、honk share 目录，最后是 dae share 目录。
+
+详见 [Global 参考](./reference/global.md)。
+
+## 最小配置
+
+部署前要替换 `eth0` 和示例节点地址。
+
+```json
+{
+  "log": { "level": "info" },
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "wan_interface": ["auto"],
+      "lan_interface": ["eth0"],
+      "dial_mode": "domain",
+      "auto_config_kernel_parameter": true
+    }
+  ],
+  "outbounds": [
+    { "type": "socks", "tag": "edge", "server": "192.0.2.2", "server_port": 1080 },
+    { "type": "selector", "tag": "proxy", "outbounds": ["edge"] },
+    { "type": "direct", "tag": "direct" },
+    { "type": "block", "tag": "block" }
+  ],
+  "route": {
+    "rules": [
+      { "ip_cidr": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"], "outbound": "direct", "must": true },
+      { "port": [80, 443], "outbound": "proxy" }
+    ],
+    "final": "direct"
+  },
+  "experimental": {
+    "runtime": {
+      "data_dir": "/var/lib/honk"
+    }
+  }
+}
+```
+
+## 完整配置
+
+本例组合了订阅、静态后备节点、包含两者的组、Geo 路由、经代理的 DoH、Clash API 与持久化状态。
+
+```json
+{
+  "log": { "level": "info" },
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "wan_interface": ["auto"],
+      "lan_interface": ["br-lan"],
+      "dial_mode": "domain++",
+      "auto_config_kernel_parameter": true
+    }
+  ],
+  "providers": [
+    { "tag": "paid", "type": "remote", "url": "https://subscription.example/sub", "user_agent": "clash.meta" }
+  ],
+  "outbounds": [
+    { "type": "socks", "tag": "backup", "server": "192.0.2.2", "server_port": 1080 },
+    { "type": "fallback", "tag": "proxy", "outbounds": ["backup"], "providers": ["paid"] },
+    { "type": "direct", "tag": "direct" },
+    { "type": "block", "tag": "block" }
+  ],
+  "route": {
+    "rule_set": [
+      { "tag": "geosite-cn", "type": "local", "format": "binary", "path": "/etc/honk/geosite-cn.srs" }
+    ],
+    "rules": [
+      { "ip_is_private": true, "outbound": "direct", "must": true },
+      { "rule_set": ["geosite-cn"], "outbound": "direct" }
+    ],
+    "final": "proxy"
+  },
+  "dns": {
+    "servers": [
+      { "tag": "direct_dns", "type": "udp", "server": "1.1.1.1", "server_port": 53 },
+      { "tag": "proxy_doh", "type": "https", "server": "dns.google", "path": "/dns-query", "detour": "proxy" }
+    ],
+    "rules": [
+      { "rule_set": ["geosite-cn"], "server": "direct_dns" }
+    ],
+    "final": "proxy_doh"
+  },
+  "experimental": {
+    "runtime": {
+      "data_dir": "/var/lib/honk",
+      "store_subscribe": true
+    },
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "external_ui": "ui",
+      "secret": "<a long random string>",
+      "default_mode": "Rule"
+    },
+    "cache_file": { "enabled": true, "store_dns": true }
+  }
+}
+```
+
+## 选择接口
+
+- `lan_interface` 设为接收 LAN 转发流量的接口，多个接口用逗号分隔。
+- `wan_interface` 设为承载本机发起流量的接口。`auto` 跟随 IPv4 默认路由接口；没有默认路由时保持待定，不会回退到 loopback 接口，等链路、地址或路由变化时再重新协调。
+- 只代理本机流量时省略 `lan_interface`：已配置的 WAN hook 仍会处理本机发起的 TCP 和 UDP。不要把 `lo` 当成 LAN 接口加进配置。
+
+接口不存在、被拒绝或挂接不上，都不会阻止启动。被拒绝的包括 `lo`、VRF 设备和 `dae0`。见[网卡语义](./reference/global.md#网卡语义)。
+
+接口设置详见 [Global 参考](./reference/global.md)。
+
+## 选择拨号模式
+
+| 模式 | 适用场景 |
+| --- | --- |
+| `ip` | 只按 IP 元数据路由，不做域名嗅探。 |
+| `domain` | 默认：嗅探域名并校验目的 IP，只有校验通过才重新执行路由。没命中就继续用普通 IP/端口规则。代理出站可以按校验过的名称拨号。 |
+| `domain+` | 嗅探但不做目的 IP reality check，保留初始路由，只把嗅探到的名称当作代理目标。 |
+| `domain++` | 嗅探但不校验，并强制按 SNI/HTTP Host 重新执行非保留决策。 |
+
+拨号模式详见 [Global 参考](./reference/global.md)。
+
+## 声明节点
+
+每个节点声明为一条 `outbounds` 条目，带 `type` 与 `tag`；tag 即路由/API 中使用的名称。订阅分享链接会被解码成同一出站模型。凭据、TLS/REALITY、传输与协议调优写在出站字段中（订阅节点则在分享链接的 userinfo 与 query 参数中）。格式错误的订阅链接会附诊断后跳过。[链式节点](./reference/nodes.md#链式节点)在出站配置中声明；无效链是配置错误。
+
+`direct` 和 `block` 保留给内置出站，不能用作节点名。组名不能和节点名相同。
+
+详见 [节点参考](./reference/nodes.md)。
+
+## 构建代理组
+
+按以下顺序构建组：
+
+1. 在 `outbounds` 中写明成员：节点和其他组。
+2. 用 `providers` 按订阅加入节点，用正则表达式 `filter` 和 `exclude_filter` 按名称筛选。
+3. 选择组 `type`：`selector`、`urltest`、`loadbalance`、`fallback` 或 `score`。
+
+组 tag 是 JSON 字符串，可以含空格：
+
+```json
+{
+  "outbounds": [
+    { "type": "selector", "tag": "Hong Kong", "filter": "^edge\\.example$" },
+    { "type": "selector", "tag": "proxy", "outbounds": ["Hong Kong", "edge"] }
+  ],
+  "route": {
+    "rules": [
+      { "port": ["443"], "outbound": "Hong Kong" }
+    ],
+    "final": "Hong Kong"
+  }
+}
+```
+
+Selector 的 TCP 和 UDP 都跟随已选成员，不会因健康状态切到同级成员。同一叶节点的 TCP 最后尝试也绕不过嵌套 Selector 的选择。带 [`exit`](./reference/groups.md#出口) 的组会把出口附加到选定叶节点的路径。多跳 UDP 路径的每跳（包括入口）都必须支持隧道 TCP，出口还必须支持隧道内的 UDP。折叠成单个节点的路径沿用该节点的常规 UDP 规则。
+
+每份配置最多可定义 250 个顶层用户组；更高序号由路由 ABI 保留。
+
+详见 [组参考](./reference/groups.md)。
+
+## 编写路由规则
+
+`route.rules` 中的规则按顺序求值。目标写在 `outbound` 字段：`direct`、`block`、组名或节点 tag。带 `"must": true` 的规则是最终结果：跳过嗅探，Clash Global/Direct 模式也覆盖不了 `must` 或 `block`。GeoIP/geosite 数据用 `rule_set`，兜底出站用 `route.final`。
+
+网关管理访问和私网 DNS 绕过按[显式本地路由迁移](./reference/routing.md#显式本地路由)配置；honk 不会自动生成接口规则。
+
+出站失活时通常按 fail-closed 处理：新流会被丢弃，不会漏到 `direct`。没配 `final`、只有一个唯一叶节点的 TCP 组，只能在当前 Selector 成员路径内对同一个代理做最后尝试；UDP 组和全部叶节点都失活的多叶节点组仍然 fail-closed。公网 `fallback` 要指向这样的组：多成员、`policy: fallback`、带显式 fail-closed 的 `final`；同时至少保留一个强制经 `direct` 的 DNS 上游。
+
+详见 [路由参考](./reference/routing.md)。
+
+## DNS 设置
+
+上游在 `dns.servers` 中声明，带 `type`（`udp`、`tcp`、`tls`、`https`、`quic`、`h3`、`local`、`hosts` 或 `rcode`）、`tag`，以及适用的 `server`/`server_port`。把 `detour` 设为节点或组 tag 可强制拨号路径。请求规则在 `dns.rules` 中按 tag 选择服务器，或用 `reject` 等 `action`；`dns.final` 是兜底服务器：
+
+```json
+{
+  "dns": {
+    "servers": [
+      { "tag": "home", "type": "udp", "server": "223.5.5.5", "server_port": 53, "detour": "direct" },
+      { "tag": "lan_proxy", "type": "https", "server": "dns.google", "path": "/dns-query", "detour": "proxy" }
+    ],
+    "rules": [
+      { "source_ip_cidr": ["192.168.50.0/24", "100.64.0.0/10"], "server": "lan_proxy" }
+    ],
+    "final": "home"
+  }
+}
+```
+
+`sip(...)` 只能用在 request 里，把逻辑 DNS 客户端 IP 与主机地址或 CIDR 匹配。透明 53 端口和 `dns.bind` 查询使用 socket peer；为已通过 admission 的 TCP/UDP 流做的 DNS 查询使用该流的客户端地址。内部、bootstrap、prefetch 和 Clash API 查询没有客户端来源，所以 `sip(...)` 和 `!sip(...)` 都不匹配，直接走 fallback。有来源的流查询仍然没有被拦截 DNS 服务器的原始目的地址，所以选 `asis` 会 fail-closed。
+
+`bind` 留空只关闭独立 listener，不关闭透明 53 端口拦截；[流量规则所有权](./reference/routing.md#出站目标与-must)仍然适用。
+
+独立 listener 的每种写法都要求显式端口。只有裸 `IP:port` 走 UDP，此外还可以写 `udp://host:port`、`tcp://host:port` 或 `tcp+udp://host:port`；host 为空表示绑定通配地址。除非有主机防火墙保护 LAN 侧的暴露，否则只绑定 loopback。不写 `ipversion_prefer` 时策略是 `both`；设为 `4`/`6` 会同时决定 DNS 结果和 bootstrap 解析出的上游拨号顺序，首选地址族拨号失败时会回退到另一个地址族。
+
+`client_subnet` 默认关闭。要确定性的 ECS，就写固定的 IPv4 或 IPv6 地址或 CIDR；写 `auto` 则不用 DNS 或 HTTP，而是把公网路径上的第一个公网 hop 推断成 `/24`。自动推断会在 reload 和网络变化时刷新，有界探测失败时不生成 ECS。客户端自带的 ECS 始终优先。启用前先读参考文档里的隐私警告。
+
+详见 [DNS 参考](./reference/dns.md)。
+
+## 订阅
+
+每个来源是一个 `providers` 条目，带 `tag`、`type: "remote"` 和 `url`；组的 `providers` 引用该 tag。
+
+- 共用默认值：`assets.subscription` 提供 `ua`、`interval` 和 `cache`；未单独设置下载出口时使用 `assets.route`。
+- 请求身份：请求默认使用 `honk/<version>`，条目或 `assets.subscription` 设置的 `ua` 会覆盖它。缓存 key 包含配置中的覆盖值，因此不同请求身份使用不同的已存正文。
+- 持久化：`experimental.runtime.store_subscribe` 默认为 `true`。只有它和条目生效的 `cache` 都为 `true` 时，成功获取并解析的原始正文才会存入状态数据库。修改 `store_subscribe` 后要重启。
+- 启动与 reload：启动时先恢复有效且非空的已存正文，再在后台刷新。SIGHUP 沿用活动订阅节点，不从存储恢复。
+- 失败处理：获取、解析失败或没有可用节点时，活动节点和上一次有效正文都会保留。订阅节点只存在于运行时。
+
+详见 [订阅参考](./reference/subscription.md)。
+
+## 启用 Clash API、缓存文件与首包保留 UDP
+
+要使用原生 API，编译时要加上 `native_api`：用 `--features native_api` 或 `--features native_ui` 构建，Linux 网关和 Android 发布产物已经包含它。listener 需要 `experimental.native_api.enabled: true`，还要满足下面三个条件之一：配置 bearer `secret`、设置 `password_auth: true`，或在 loopback `listen` 上设置 `allow_anonymous_loopback: true`。honk 不限制 `secret` 的最短长度，请用足够长的随机值。默认监听地址是 `127.0.0.1:9080`，匿名 loopback 访问只用于本地开发。生效的原生字段都需要重启。用户态观测、事件和有界历史独立于 Clash；流量和内存历史默认最多保留 600 点、600 秒。可选的 `ui` 目录里要已有可读的 `index.html`；也可以用 `--features native_ui` 配合 `ui: embedded`，内嵌固定版本的 doona。运行时不下载也不构建 UI。`ui: embedded-lite` 选择更轻量的 doona lite 预览版，同样需要 `native_ui`。
+
+启动时已经捕获来源的 JSON 配置，其来源元数据、离线校验和实际的 reload 操作都走现有的引擎。读取配置时返回已接受的正文，只遮蔽 listener secret 的值，重复的、被覆盖的以及出现在其他位置的值同样遮蔽。含凭据的源文件仍然只读，hash 仍按原始字节计算。源的 `path` 保持相对路径，`absolute_path` 另外给出规范化后的绝对路径。通过 admission 的匿名 loopback 请求读到和 bearer 认证请求相同的数据。`config_write` 默认 false，需要非空 secret 或 `password_auth` 才能打开。主文件里节点和 provider 的创建与删除、已授权的整源 PUT，以及对受限组的 PATCH，都复用同一套写入授权。启用 `config_write` 后，所有已被接受且不含凭据的 include 都能编辑源文件，但不能借此删除专用条目。配置的 geodata 更新会把校验过的不可变字节交给同一个 reload owner。激活失败后，已写入的字节不会自动回滚，所以要避免同时进行外部编辑。详见[原生设置](./reference/experimental.md#native_api)与 [主文件条目与 geodata 契约](./reference/api.md#主文件条目与-geodata-管理)。
+
+使用 `--store db` 时，honk 运行数据库中的当前修订；启动时仅在数据库为空时导入 `-c` 文件，见[配置数据库](./reference/api.md#配置数据库--store-db)。
+
+`experimental.clash_api.external_controller` 非空时，Clash API 服务器就会启用。没有防火墙和非空 `secret` 保护时，应只绑定 loopback；在其他地址上 secret 为空时，honk 拒绝启动。`external_ui` 写相对路径时，先在 `data_dir` 下找已有目录，再找 `/var/share/honk`，最后找工作目录；都没有就在 `data_dir` 下下载 dashboard。ZIP 来源由 `assets.ui.url` 决定，下载出口由 `assets.ui.route` 决定，没设置出口时继承 `assets.route`。URL 和出口都没配置时，分别使用内置 URL 和普通流量路由。`HONK_UI_DOWNLOAD_URL` 可以覆盖 ZIP URL。
+
+默认情况下，Selector 选择和延迟样本保存在 `<data_dir>/state/honk.db`。设置 `experimental.cache_file.enabled: true` 后，如果原生 API 没启用，还会保存 Clash 模式和 GLOBAL 选择；原生 API 启用时这两项只是临时状态，不持久化。再设置 `store_dns: true`，符合条件 DNS 应答也会持久化；设成 `false` 则这些状态都不保存。`path`、`cache_id` 和 `store_fakeip` 已不起作用；首次启动时 honk 会导入并删除旧的 `cache.db`，见[升级说明](./reference/experimental.md#从-cachedb-升级)。
+
+`inbounds[type="ebpf"].nfqueue_enable` 默认是 `true`，设成 `false` 会关闭有歧义 LAN 转发 UDP 的 NFQUEUE 暂存。修改这项设置要重启。用 mock eBPF、构建里没有 `ebpf` feature，或固定队列的前置检查失败时，honk 会记一条 warning，只在当前进程关闭 NFQUEUE，不会改写配置文件。真实实例取得锁后，启动会绑定队列 `320`，并在发布 `inet honk_nfqueue` / `udp_decision` 之前回收残留的自有 nftables table；honk 运行期间，防火墙管理器不能改这些保留对象。
+
+详见 [Global 参考](./reference/global.md)、[Experimental 参考](./reference/experimental.md)与 [UDP NFQUEUE 设计](./design/nfqueue.md)。
+
+## 预热与拨号预算
+
+这些机制彼此独立，都受已配置组或显式预算限制，不会随原始订阅规模无限增长。按需 Clash 延迟测试走另一条路径：冷的 session/QUIC 节点只在临时 runtime 里预热 transport，测量结束后关闭。
+
+| 机制 | 配置项 | 默认 | 行为 |
+| --- | --- | --- | --- |
+| 裸 TCP 预连接 | `preconnect_node_count` | `'auto'` | 启动时执行一轮。`'auto'` 最多试 8 个合格节点，优先组当前选择；`0` 关闭。显式 `N` 可覆盖全部合格节点，并发最多 8 个。带 session 的 AnyTLS/VLESS 模式、QUIC、`direct` 和 `block` 会跳过。 |
+| Selector 常驻 | — | 始终启用 | 保持每个 Selector 已配置叶节点的热态，包括不健康但被显式选中的节点。协议允许时保留可复用的 session/client 或一条到服务端的裸 TCP；切换选择和 reload 时的所有权转移不打断活动流，但 [reload 本身可能会](./design/control-plane.md#reload-之后的连接)。 |
+| UDP 预热集合 | `udp_warm_node_count` | `0` | 每组每个 IP 族取前 `min(N,3)` 个 UDP 叶节点，最多并发 4 个尝试，驻留节点不超过 `4×N`。UDP 和 Selector 的所有权互不影响。 |
+| 并发拨号上限 | `max_concurrent_dials` | `64` | 按 generation 限制物理代理连接和握手。Ready 池命中、已热 transport 上的逻辑流、`direct` 和 `block` 不占额度；重叠的 reload generation 还共用启动时的描述符 gate。 |
+
+周期 HTTP 健康检查和 Clash 延迟测试用同一条临时预热路径：冷但可复用的 transport 在计时之外预热，结束后关闭。报告的延迟是预热连接上第二个请求的耗时，也就是一次往返，不含拨号和 TLS 握手。只有预热后的目标交换成功，才报告健康并提供选择 RTT；setup 或交换失败都会更新活性和冷却，但不产生延迟样本，也不计排名 strike。扫描不会给每个节点留一条空闲隧道。
+
+详见 [组选择设计](./design/groups.md)。
+
+## 运行
+
+```bash
+# 使用内嵌目标文件的真实 eBPF。
+sudo ./target/release/honk-box --config /etc/honk/config.json
+
+# 使用外部目标文件的真实 eBPF。
+sudo ./target/release/honk-box \
+  --config /etc/honk/config.json \
+  --bpf-object /etc/honk/honk-ebpf.o
+
+# 使用 mock 后端进行非特权开发。
+cargo run --release -p honk-box --features core,ebpf -- \
+  --config config.min.json --mock-ebpf --debug
+```
+
+详见 [CLI 参考](./reference/cli.md)。
+
+## 校验建议
+
+1. 从仓库的 `config.min.json` 或 `config.json` 开始，替换其中的接口、endpoint 和凭据。
+2. 确认每条路由规则和 `fallback`、DNS `fallback`、组 `final`，以及 `->` 后面的代理目标，都按场景指向已有的组、节点、`direct` 或 `block`。
+3. 对首连域名规则使用 `dial_mode: domain`/`domain++`，或者确保客户端 DNS 经过 honk，填充域名路由 map。
+4. 修改组或策略后，SIGHUP 会重建 `GroupManager`；仍有效的 Selector 选择会迁移到新的运行时 generation。修改路由规则或组还会关闭网关上已打开的连接，见 [reload 之后的连接](./design/control-plane.md#reload-之后的连接)。
+5. 修改 `inbounds[type="ebpf"].nfqueue_enable` 后要重启；想启用暂存，就先确认真实 eBPF 后端和启动前置条件都满足，并确认防火墙管理器不会改 `inet honk_nfqueue` / `udp_decision`。
+6. 增改配置 fixture 时，运行 `cargo test -p honk-config`，保持解析器示例有效。
+
+## 相关文档
+
+- [设计总览](./design/overview.md)
+- [Global 配置参考](./reference/global.md)
+- [DNS 发布运维](./operations/dns-rollout.md)

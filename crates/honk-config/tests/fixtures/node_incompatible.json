@@ -1,0 +1,11 @@
+{
+  "tag": "secret-node-name",
+  "type": "socks",
+  "server": "secret-endpoint",
+  "server_port": 1080,
+  "password": "secret-password",
+  "tls": {
+    "server_name": "secret-tls-name",
+    "alpn": ["h2"]
+  }
+}

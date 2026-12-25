@@ -1,0 +1,8 @@
+node_modules/
+.next/
+.source/
+out/
+content/docs/
+next-env.d.ts
+!src/app/[lang]/docs/
+!src/app/[lang]/docs/**

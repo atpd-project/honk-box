@@ -1,0 +1,239 @@
+//! Startup bootstrap of the state db: opening it, and claiming it once the
+//! instance lock is held.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use honk_config::Config;
+use tracing::{debug, error, warn};
+
+use crate::{state, subscription};
+use honk_ebpf_runtime::degradations;
+
+/// Opens the state db in file mode; db mode opened it with its revisions.
+/// Returns `(db, reset)`: `reset` asks for a corrupt, non-strict db to be
+/// moved aside once the instance lock is held.
+///
+/// Unless the db is strict, a db that is unavailable, unsafe or locked by
+/// `admin reset` leaves honk running without persistence; a newer schema or a
+/// foreign file still refuses startup, because only that binary can use it.
+fn state_db_requirement(db_store: bool, config: &Config) -> (bool, bool) {
+    let strict = db_store || config.experimental.native_api.password_auth;
+    let needed = !db_store
+        && (config.experimental.cache_file.stores_selections()
+            || config.runtime().store_subscribe
+            || config.experimental.native_api.enabled
+            || config.experimental.native_api.password_auth);
+    (strict, needed)
+}
+
+fn open_state_db_inner(
+    strict: bool,
+    needed: bool,
+    data_dir: &std::path::Path,
+    degradations: &degradations::Degradations,
+) -> anyhow::Result<(Option<Arc<state::StateDb>>, bool)> {
+    if !needed {
+        return Ok((None, false));
+    }
+    match state::StateDb::open(data_dir) {
+        Ok(db) => Ok((Some(Arc::new(db)), false)),
+        Err(state::StateError::Corrupt) if !strict => {
+            debug!("state database is corrupt; it is moved aside once the instance lock is held");
+            Ok((None, true))
+        }
+        Err(
+            error @ (state::StateError::Unavailable
+            | state::StateError::Unsafe(_)
+            | state::StateError::Locked),
+        ) if !strict => {
+            debug!(%error, "continuing without persistence");
+            persistence_lost(data_dir, degradations, error);
+            Ok((None, false))
+        }
+        Err(error) => Err(anyhow::anyhow!("state database: {error}")),
+    }
+}
+
+#[cfg(any(test, feature = "test_support"))]
+pub fn open_state_db(
+    db_store: bool,
+    config: &Config,
+    data_dir: &std::path::Path,
+    degradations: &degradations::Degradations,
+) -> anyhow::Result<(Option<Arc<state::StateDb>>, bool)> {
+    let (strict, needed) = state_db_requirement(db_store, config);
+    open_state_db_inner(strict, needed, data_dir, degradations)
+}
+
+pub type StateDbOpenTask =
+    std::thread::JoinHandle<anyhow::Result<(Option<Arc<state::StateDb>>, bool)>>;
+
+pub fn spawn_open_state_db(
+    db_store: bool,
+    config: &Config,
+    data_dir: PathBuf,
+    degradations: Arc<degradations::Degradations>,
+) -> Option<StateDbOpenTask> {
+    let (strict, needed) = state_db_requirement(db_store, config);
+    if !needed {
+        return None;
+    }
+    Some(
+        std::thread::Builder::new()
+            .name("honk-state-db".into())
+            .spawn(move || open_state_db_inner(strict, true, &data_dir, &degradations))
+            .unwrap_or_else(|error| {
+                std::thread::spawn(move || Err(anyhow::anyhow!("spawn state db thread: {error}")))
+            }),
+    )
+}
+
+/// Moves a corrupt, non-strict state db aside; any failure, including another
+/// process still holding the db, leaves honk running without persistence.
+pub fn reset_non_strict(
+    data_dir: &std::path::Path,
+    degradations: &degradations::Degradations,
+) -> Option<Arc<state::StateDb>> {
+    // `Ok(None)`: an earlier corrupt copy blocks the move, so the db stays corrupt.
+    let error = match state::reset_corrupt(data_dir) {
+        Ok(Some(db)) => return Some(Arc::new(db)),
+        Ok(None) => state::StateError::Corrupt,
+        Err(error) => {
+            debug!(%error, "state database could not be reset; continuing without persistence");
+            error
+        }
+    };
+    persistence_lost(data_dir, degradations, error);
+    None
+}
+
+/// The single report of lost persistence, whatever the cause.
+fn persistence_lost(
+    data_dir: &std::path::Path,
+    degradations: &degradations::Degradations,
+    error: state::StateError,
+) {
+    let rule = match error {
+        state::StateError::Unsafe(refusal) => {
+            let path = data_dir.join(refusal.target.relative_path());
+            error!(
+                path = %path.display(),
+                rule = refusal.rule.as_str(),
+                fix = %refusal.fix(&path),
+                "state database path is unsafe"
+            );
+            Some(refusal.rule.as_str())
+        }
+        // reset_corrupt already named the earlier copy that blocks the move.
+        state::StateError::Corrupt => None,
+        _ => {
+            error!(%error, "continuing without persistence");
+            None
+        }
+    };
+    degradations.set_with_rule(
+        degradations::Component::Persistence,
+        degradations::Issue {
+            code: "persistence_unavailable",
+            message: "The state database is unavailable; runtime state is not kept across restarts.",
+            reason: error.reason(),
+        },
+        rule,
+    );
+}
+
+/// The state db and subscription store for this run.
+pub struct ClaimedState {
+    pub state_db: Option<Arc<state::StateDb>>,
+    pub subscriptions: Option<subscription::SubscriptionStore>,
+}
+
+pub struct DeferredClaimSpec {
+    owners: state::ActiveOwners,
+    store_subscribe: bool,
+    subscriptions: Vec<honk_config::subscription::Subscription>,
+}
+
+impl DeferredClaimSpec {
+    pub fn from_config(config: &Config) -> Self {
+        let experimental = &config.experimental;
+        Self {
+            owners: state::ActiveOwners {
+                cache: experimental.cache_file.stores_selections(),
+                dns: experimental.cache_file.stores_dns(),
+                clash: clash_owner_active(config),
+                subscriptions: config.runtime().store_subscribe,
+            },
+            store_subscribe: config.runtime().store_subscribe,
+            subscriptions: config.subscriptions.clone(),
+        }
+    }
+}
+
+/// Whether the Clash API owns the persisted mode and GLOBAL rows.
+pub fn clash_owner_active(config: &Config) -> bool {
+    let experimental = &config.experimental;
+    experimental.cache_file.stores_mode()
+        && cfg!(feature = "clash_api")
+        && !(cfg!(feature = "native_api") && experimental.native_api.enabled)
+        && !experimental.clash_api.external_controller.is_empty()
+}
+
+/// Startup changes to the state db, made with the instance lock held: the
+/// reset of a corrupt non-strict db, clearing disabled owners' tables, and the
+/// legacy `.sub` import and removal. The previous instance has exited, so a
+/// legacy body it wrote last is copied before its store is removed.
+pub fn claim_state(
+    state_db: Option<Arc<state::StateDb>>,
+    reset: bool,
+    config: &Config,
+    data_dir: &std::path::Path,
+    legacy_roots: impl IntoIterator<Item = PathBuf>,
+    degradations: &degradations::Degradations,
+) -> ClaimedState {
+    let spec = DeferredClaimSpec::from_config(config);
+    claim_state_with_spec(state_db, reset, &spec, data_dir, legacy_roots, degradations)
+}
+
+pub fn claim_state_with_spec(
+    state_db: Option<Arc<state::StateDb>>,
+    reset: bool,
+    spec: &DeferredClaimSpec,
+    data_dir: &std::path::Path,
+    legacy_roots: impl IntoIterator<Item = PathBuf>,
+    degradations: &degradations::Degradations,
+) -> ClaimedState {
+    let state_db = if reset {
+        reset_non_strict(data_dir, degradations)
+    } else {
+        state_db
+    };
+    if let Some(state) = state_db.as_ref()
+        && let Err(error) = state::clear_inactive(state, spec.owners)
+    {
+        warn!(%error, "state database: clearing tables of disabled owners failed");
+    }
+    let subscriptions = match state_db.as_ref().filter(|_| spec.store_subscribe) {
+        Some(state) => {
+            if let Some(legacy) = subscription::LegacySubscriptionStore::import(
+                state,
+                legacy_roots,
+                &spec.subscriptions,
+            ) {
+                legacy.remove();
+            }
+            Some(subscription::SubscriptionStore::new(Arc::clone(state)))
+        }
+        None => {
+            if spec.store_subscribe {
+                debug!("Subscription store unavailable; continuing without persistence");
+            }
+            None
+        }
+    };
+    ClaimedState {
+        state_db,
+        subscriptions,
+    }
+}

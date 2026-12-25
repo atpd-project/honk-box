@@ -1,0 +1,40 @@
+[package]
+name = "honk-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "honk_platform"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+honk-config.workspace = true
+ipnet.workspace = true
+parking_lot.workspace = true
+tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+nix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_Networking_WinSock",
+    "Win32_System_LibraryLoader",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[features]
+test_support = []
+
+[lints]
+workspace = true

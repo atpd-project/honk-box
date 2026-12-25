@@ -1,0 +1,90 @@
+[package]
+name = "honk-box"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "honk-box unified cross-platform CLI entrypoint (Linux eBPF, Android, Windows TUN, and standalone server)"
+
+[[bin]]
+name = "honk-box"
+path = "src/main.rs"
+
+[features]
+default = ["jemalloc", "server_inbounds"]
+# Multi-protocol proxy server inbounds (disabled on Windows client-only builds)
+server_inbounds = ["honk-core/server", "honk-inbound/server_inbounds"]
+# Route Rust allocations through jemalloc on Unix/musl builds
+jemalloc = ["dep:tikv-jemallocator"]
+# Full Linux/Android gateway engine backed by `honk-core`
+core = [
+    "dep:honk-ebpf-common",
+    "dep:honk-ebpf-runtime",
+    "dep:boring",
+    "dep:jiff",
+    "dep:serde",
+    "dep:url",
+]
+server = ["core", "honk-core/server"]
+ebpf = ["core", "honk-core/ebpf", "honk-native-api?/ebpf"]
+rprx = ["core", "honk-core/rprx"]
+clash_api = ["honk-core/clash_api", "dep:honk-clash-api", "honk-native-api?/clash_api"]
+native_api = ["userspace_native_api", "honk-core/native_api", "honk-native-api/gateway", "honk-clash-api?/native_api"]
+# The native API routes the userspace engine serves, without the gateway's Unix-only recording
+userspace_native_api = ["dep:honk-native-api"]
+native_ui = ["native_api", "honk-native-api/native_ui"]
+tailscale = ["honk-core/tailscale", "honk-native-api?/tailscale"]
+mcp = ["honk-core/mcp"]
+with_acme = ["honk-core/with_acme"]
+dns_syslog = ["core", "honk-core/dns_syslog"]
+
+[dependencies]
+honk-adapter.workspace = true
+honk-clash-api = { workspace = true, optional = true }
+honk-native-api = { workspace = true, optional = true }
+honk-config.workspace = true
+honk-core = { workspace = true, default-features = false, features = ["userspace", "rprx"] }
+honk-inbound = { workspace = true, default-features = false }
+honk-platform.workspace = true
+honk-provider.workspace = true
+honk-router.workspace = true
+honk-transport.workspace = true
+honk-tun.workspace = true
+
+anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+clap.workspace = true
+parking_lot.workspace = true
+ring.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+x25519-dalek.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+boring = { workspace = true, optional = true }
+jiff = { workspace = true, optional = true }
+honk-ebpf-common = { workspace = true, optional = true }
+honk-ebpf-runtime = { workspace = true, optional = true }
+libc.workspace = true
+serde = { workspace = true, optional = true }
+tikv-jemallocator = { version = "0.7", optional = true }
+url = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = { workspace = true, features = ["signal", "user"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,31 @@
+[package]
+name = "honk-proto-tailscale"
+version = "0.1.0+v1.106.7"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.upstream]
+spec = "Tailscale / Headscale"
+repo = "tailscale/tailscale"
+version = "v1.106.7"
+headscale_version = "v0.29.8"
+checked = "2026-12-21"
+
+
+[dependencies]
+honk-adapter.workspace = true
+honk-config.workspace = true
+honk-tailscale = { workspace = true, optional = true }
+honk-transport.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+parking_lot.workspace = true
+tokio.workspace = true
+
+[features]
+tailscale = ["dep:honk-tailscale"]
+
+[lints]
+workspace = true

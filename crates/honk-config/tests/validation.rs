@@ -1,0 +1,1310 @@
+mod empty_subgroups {
+    use honk_config::{Config, resolve_group_filters};
+
+    #[test]
+    fn explicit_empty_contributions_survive_roundtrip_and_refresh() {
+        let mut node = honk_config::Node::from_share_link("socks5://127.0.0.1:1080").unwrap();
+        node.name = "edge".into();
+        node.id = node.derive_id();
+        let json = serde_json::json!({
+            "outbounds": [
+                serde_json::to_value(&node).unwrap(),
+                { "tag": "empty", "type": "selector", "outbounds": ["missing"] },
+                { "tag": "blank", "type": "selector", "filter": "^$" },
+                { "tag": "nested", "type": "selector", "groups": ["empty"] },
+                { "tag": "late", "type": "selector", "providers": ["paid"] },
+                { "tag": "sibling", "type": "selector", "outbounds": ["edge"], "final": "direct" }
+            ],
+            "providers": [{ "type": "remote", "tag": "paid", "url": "https://example.test/sub" }]
+        })
+        .to_string();
+        let config =
+            Config::from_json_str_with_detailed_diagnostics(&json, &mut Vec::new()).unwrap();
+        let groups = config.groups_vec();
+        let nodes = config.nodes_vec();
+        assert!(groups[..4].iter().all(|g| g.nodes.is_empty()));
+        assert_eq!(groups[4].nodes, [nodes[0].id]);
+        assert_eq!(groups[4].final_outbound.as_deref(), Some("direct"));
+        assert_eq!(groups[0].outbounds, ["missing"]);
+        let mut restored: Config =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        let sub_id = restored.subscriptions[0].id;
+        restored.nodes_mut().next().unwrap().subscription_id = Some(sub_id);
+        let restored_nodes = restored.nodes_vec();
+        let mut restored_groups = restored.groups_vec();
+        resolve_group_filters(
+            &mut restored_groups,
+            &restored_nodes,
+            &restored.subscriptions,
+        );
+        restored.set_groups(restored_groups);
+        let groups = restored.groups_vec();
+        assert!(groups[..3].iter().all(|g| g.nodes.is_empty()));
+        assert_eq!(groups[2].groups, ["empty"]);
+        assert_eq!(groups[3].nodes, [restored_nodes[0].id]);
+        restored.nodes_mut().next().unwrap().subscription_id = None;
+        let restored_nodes = restored.nodes_vec();
+        let mut restored_groups = restored.groups_vec();
+        resolve_group_filters(
+            &mut restored_groups,
+            &restored_nodes,
+            &restored.subscriptions,
+        );
+        restored.set_groups(restored_groups);
+        let groups = restored.groups_vec();
+        assert!(groups[..4].iter().all(|g| g.nodes.is_empty()));
+        assert_eq!(groups[4].nodes, [restored_nodes[0].id]);
+    }
+}
+
+mod check_targets {
+    use honk_config::Config;
+
+    #[test]
+    fn route_dns_authority_survives_configuration_round_trips() {
+        let defaults = ["dns.google:53", "8.8.8.8", "2001:4860:4860::8888"];
+        let cases = [
+            (serde_json::json!({}), None),
+            (
+                serde_json::json!({
+                    "experimental": {"runtime": {"udp_check_dns": defaults}}
+                }),
+                Some(serde_json::json!(defaults)),
+            ),
+        ];
+        for (structured, expected) in cases {
+            let structured = structured.to_string();
+            let config = Config::from_json_str(&structured).unwrap();
+            let saved = serde_json::to_value(&config).unwrap();
+            assert!(saved.get("global").is_none());
+            assert_eq!(
+                saved
+                    .get("experimental")
+                    .and_then(|v| v.get("runtime"))
+                    .and_then(|v| v.get("udp_check_dns")),
+                expected.as_ref()
+            );
+            let reparsed = Config::from_json_str(&saved.to_string()).unwrap();
+            assert_eq!(reparsed.ebpf_inbound(), config.ebpf_inbound());
+            assert_eq!(reparsed.runtime(), config.runtime());
+        }
+        let empty =
+            Config::from_json_str(r#"{"experimental":{"runtime":{"udp_check_dns":[]}}}"#).unwrap();
+        let saved_empty = serde_json::to_value(empty).unwrap();
+        assert_eq!(
+            saved_empty["experimental"]["runtime"]["udp_check_dns"],
+            serde_json::json!([])
+        );
+        assert!(
+            Config::from_json_str(r#"{"experimental":{"runtime":{"udp_check_dns":null}}}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn malformed_udp_dns_targets_fail_validation() {
+        for value in [
+            "[::1",
+            "[::1]junk",
+            "resolver.test:PRIVATE",
+            "resolver.test:0",
+            "resolver.test:65536",
+            ":53",
+            "resolver.test:",
+        ] {
+            let mut config = Config::default();
+            config.runtime_mut().udp_check_dns = Some(vec![value.into()]);
+            assert!(config.validate().is_err(), "{value}");
+            let error = config.validate_detailed().unwrap_err();
+            assert_eq!(error.diagnostic.code, "invalid-dns-check-target");
+            assert_eq!(
+                error.diagnostic.setting.to_string(),
+                "experimental.runtime.udp_check_dns[1]"
+            );
+            assert!(!format!("{error:?}").contains("PRIVATE"));
+        }
+    }
+
+    #[test]
+    fn http_targets_preserve_caller_defaults_and_authority_boundaries() {
+        use honk_config::check::{decode_health_http_target, decode_http_check_target};
+        for (input, host, port, path) in [
+            ("http://host,1.1.1.1,::1", "host", 80, "/"),
+            ("host/generate_204", "host", 80, "/generate_204"),
+            (
+                "host/path?next=https://other/",
+                "host",
+                80,
+                "/path?next=https://other/",
+            ),
+            (
+                "http://u:PRIVATE@host:8080/path?q#fragment",
+                "host",
+                8080,
+                "/path?q",
+            ),
+            ("https://host?q=1", "host", 443, "/?q=1"),
+            (
+                "http://host/a/../health?q=1",
+                "host",
+                80,
+                "/a/../health?q=1",
+            ),
+            (
+                "http://host/a/%2e%2e/health?q=1",
+                "host",
+                80,
+                "/a/%2e%2e/health?q=1",
+            ),
+            ("[::1]:8080/path", "::1", 8080, "/path"),
+            ("https://[::1]/", "::1", 443, "/"),
+        ] {
+            let target = decode_health_http_target(input).unwrap();
+            assert_eq!(
+                (target.host(), target.port(), target.request_target()),
+                (host, port, path)
+            );
+        }
+        for (input, expected) in [
+            ("http://host", "host"),
+            ("http://host:80", "host"),
+            ("http://host:8080", "host:8080"),
+            ("https://host:443", "host"),
+            ("https://host:8443", "host:8443"),
+            ("http://[::1]", "[::1]"),
+            ("http://[::1]:8080", "[::1]:8080"),
+        ] {
+            assert_eq!(
+                decode_health_http_target(input).unwrap().authority(),
+                expected,
+                "{input}"
+            );
+        }
+        assert_eq!(
+            decode_http_check_target("host/check", true).unwrap().port(),
+            443
+        );
+        for input in ["", "https://", "http://[::1", "http://host:bad/"] {
+            assert!(decode_health_http_target(input).is_err());
+        }
+    }
+
+    #[test]
+    fn http_targets_reject_explicit_zero_ports() {
+        use honk_config::check::{decode_health_http_target, decode_http_check_target};
+        for input in [
+            "http://127.0.0.1:0/check",
+            "https://[::1]:0/",
+            "host:0/check",
+        ] {
+            assert!(decode_http_check_target(input, false).is_err(), "{input}");
+            assert!(decode_health_http_target(input).is_err(), "{input}");
+        }
+        assert_eq!(
+            decode_http_check_target("http://host:8080/", false)
+                .unwrap()
+                .port(),
+            8080
+        );
+    }
+
+    #[test]
+    fn http_targets_reject_ambiguous_authorities_before_exposing_userinfo() {
+        use honk_config::check::decode_http_check_target;
+        for input in [
+            "http:///user:PRIVATE@example.invalid/health",
+            "https:////user:PRIVATE@example.invalid/health",
+            r"http://\user:PRIVATE@example.invalid/health",
+            "http://example.invalid/health\r\nX-Private: secret",
+        ] {
+            assert!(decode_http_check_target(input, false).is_err(), "{input:?}");
+        }
+    }
+}
+
+mod node_collection_admission {
+    use honk_config::{
+        Config,
+        diagnostic::SafeValue,
+        error::ErrorCategory,
+        node::{Node, OutboundConfig},
+    };
+
+    fn canonical_socks5_node() -> Node {
+        let mut node = Node {
+            name: "endpoint".into(),
+            address: "192.0.2.10:1080".into(),
+            host: "192.0.2.10".into(),
+            port: 1080,
+            outbound: OutboundConfig::Socks5(Default::default()),
+            ..Default::default()
+        };
+        node.id = node.derive_id();
+        node
+    }
+
+    fn config_with_node(node: Node) -> Config {
+        let mut config = Config::default();
+        config.push_node(node);
+        config
+    }
+
+    #[test]
+    fn incompatible_vless_fields_are_rejected_on_non_vless_nodes() {
+        use honk_config::diagnostic::{DiagnosticSources, SettingPath};
+        use honk_config::node::NodeSeed;
+        use serde::de::DeserializeSeed as _;
+        use serde_json::json;
+
+        let canonical = canonical_socks5_node();
+        let base = serde_json::to_value(&canonical).unwrap();
+
+        let mut diagnostics = Vec::new();
+        let node = NodeSeed {
+            diagnostics: &mut diagnostics,
+            source: DiagnosticSources::new(None).root(),
+            setting: SettingPath::new("outbounds").index(1),
+        }
+        .deserialize(base.clone())
+        .unwrap();
+        assert_eq!(node.id, canonical.id);
+        assert_eq!(node.outbound, canonical.outbound);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+        for fields in [
+            json!({"packet_encoding": null, "multiplex": null}),
+            json!({"packet_encoding": "auto", "multiplex": {"protocol": "off"}}),
+            json!({"packet_encoding": "xudp", "multiplex": {"protocol": "xray", "tcp": 8}, "flow": "xtls-rprx-vision"}),
+        ] {
+            let mut input = base.clone();
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let mut diagnostics = Vec::new();
+            let result = NodeSeed {
+                diagnostics: &mut diagnostics,
+                source: DiagnosticSources::new(None).root(),
+                setting: SettingPath::new("outbounds").index(1),
+            }
+            .deserialize(input);
+            assert!(result.is_err(), "{fields}");
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        }
+    }
+
+    #[test]
+    fn incompatible_quic_mtu_discovery_fields_are_rejected() {
+        use honk_config::diagnostic::{DiagnosticSources, SettingPath};
+        use honk_config::node::NodeSeed;
+        use serde::de::DeserializeSeed as _;
+        use serde_json::json;
+
+        let hy2_only = "hop_interval";
+        let quic_shared = "disable_mtu_discovery";
+        for link in [
+            "tuic://00000000-0000-4000-8000-000000000001:p@h:443",
+            "socks5://h:1080",
+        ] {
+            let node = Node::from_share_link(link).unwrap();
+            for claim in [Some(json!(false)), None] {
+                let mut input = serde_json::to_value(&node).unwrap();
+                input[hy2_only] = claim.as_ref().map(|_| json!(10)).unwrap_or(json!(null));
+                input[quic_shared] = claim.clone().unwrap_or(json!(null));
+                let mut diagnostics = Vec::new();
+                let result = NodeSeed {
+                    diagnostics: &mut diagnostics,
+                    source: DiagnosticSources::new(None).root(),
+                    setting: SettingPath::new("outbounds").index(1),
+                }
+                .deserialize(input);
+                assert!(result.is_err(), "{link} claim={claim:?}");
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn structured_vless_mux_rejects_invalid_limits_and_missing_shared_tcp() {
+        use honk_config::diagnostic::Severity;
+        use honk_config::node::{Udp443Policy, VlessMultiplex, VlessUdpMux};
+        use std::num::NonZeroU16;
+
+        let base = Node::from_share_link(
+            "vless://00000000-0000-0000-0000-000000000001@example.com:443?security=tls",
+        )
+        .unwrap();
+        for (tcp, udp) in [
+            (NonZeroU16::new(129), VlessUdpMux::Protocol),
+            (None, VlessUdpMux::Separate(NonZeroU16::new(129).unwrap())),
+            (None, VlessUdpMux::SharedTcp),
+        ] {
+            for network in [None, Some("tcp")] {
+                let mut node = base.clone();
+                let vless = node.vless_mut().unwrap();
+                vless.multiplex = VlessMultiplex::Xray {
+                    tcp,
+                    udp,
+                    udp443: Udp443Policy::Allow,
+                };
+                vless.network = network.map(str::to_owned);
+                assert!(node.validate().is_err(), "{tcp:?}, {udp:?}, {network:?}");
+                assert!(
+                    serde_json::from_str::<Node>(&serde_json::to_string(&node).unwrap()).is_err(),
+                    "{tcp:?}, {udp:?}, {network:?}"
+                );
+
+                let config = config_with_node(node);
+                let error = config.validate_detailed().unwrap_err();
+                assert_eq!(error.diagnostic.setting.to_string(), "nodes[1].multiplex");
+                let text = serde_json::to_string(&config).unwrap();
+                let file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
+                std::fs::write(file.path(), text).unwrap();
+                let mut diagnostics = Vec::new();
+                let error = Config::from_file_with_detailed_diagnostics(
+                    file.path().to_str().unwrap(),
+                    &mut diagnostics,
+                )
+                .unwrap_err();
+                assert_eq!(error.diagnostic.code, "invalid-config-value");
+                assert_eq!(
+                    error.diagnostic.setting.to_string(),
+                    "outbounds[1].multiplex"
+                );
+                assert_eq!(error.diagnostic.entry_index, Some(1));
+                assert_eq!(error.diagnostic.severity, Severity::Error);
+                assert!(error.diagnostic.terminal);
+                assert_eq!(diagnostics.iter().filter(|d| d.terminal).count(), 1);
+                assert!(diagnostics.iter().all(|d| d.severity == Severity::Error));
+            }
+        }
+    }
+
+    #[test]
+    fn structured_reality_intent_requires_nonblank_key() {
+        use serde_json::json;
+
+        for protocol in ["trojan", "vmess"] {
+            for enabled in [false, true] {
+                let base: Node = serde_json::from_value(json!({
+                    "tag": "endpoint",
+                    "type": protocol,
+                    "server": "192.0.2.10",
+                    "server_port": 443,
+                    "password": "00000000-0000-0000-0000-000000000001",
+                    "tls": { "enabled": enabled },
+                }))
+                .unwrap();
+                for (key, short_id, spider_x, valid) in [
+                    (None, None, None, true),
+                    (Some(""), None, None, false),
+                    (Some(" \t"), None, None, false),
+                    (None, Some("a1b2"), None, false),
+                    (None, Some(""), None, false),
+                    (None, None, Some("/"), false),
+                    (None, None, Some(""), false),
+                    (Some("AAA"), None, None, true),
+                    (Some("AAA"), Some(""), None, true),
+                ] {
+                    let mut node = base.clone();
+                    let tls = node.tls_mut().unwrap();
+                    tls.reality_public_key = key.map(str::to_owned);
+                    tls.reality_short_id = short_id.map(str::to_owned);
+                    tls.reality_spider_x = spider_x.map(str::to_owned);
+                    node.id = node.derive_id();
+                    let config = config_with_node(node);
+                    let mut wire = serde_json::to_value(&config).unwrap();
+                    if !valid
+                        && let Some(reality) =
+                            wire["outbounds"][0]["tls"]["reality"].as_object_mut()
+                    {
+                        reality.insert("enabled".into(), json!(true));
+                    }
+                    let mut diagnostics = Vec::new();
+                    let loaded = Config::from_json_str_with_detailed_diagnostics(
+                        &wire.to_string(),
+                        &mut diagnostics,
+                    );
+                    if valid {
+                        config.validate().unwrap();
+                        loaded.unwrap().validate().unwrap();
+                    } else {
+                        for (error, expected_setting) in [
+                            (
+                                config.validate_detailed().unwrap_err(),
+                                "nodes[1].reality_public_key",
+                            ),
+                            (loaded.unwrap_err(), "outbounds[1].reality_public_key"),
+                        ] {
+                            assert_eq!(error.category, ErrorCategory::Validation);
+                            assert_eq!(error.diagnostic.code, "invalid-config-value");
+                            assert_eq!(error.diagnostic.setting.to_string(), expected_setting);
+                            assert_eq!(error.diagnostic.entry_index, Some(1));
+                            assert!(error.diagnostic.terminal);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn enabled_reality_without_a_key_is_rejected_at_load() {
+        use serde_json::json;
+
+        for (reality, valid) in [
+            (json!({ "enabled": true }), false),
+            (json!({ "enabled": true, "public_key": null }), false),
+            (json!({ "enabled": true, "public_key": "AAA" }), true),
+            (json!({ "enabled": false }), true),
+        ] {
+            let config = json!({ "outbounds": [{
+                "tag": "proxy",
+                "type": "trojan",
+                "server": "192.0.2.10",
+                "server_port": 443,
+                "password": "secret",
+                "tls": { "enabled": true, "reality": reality },
+            }] });
+            let mut diagnostics = Vec::new();
+            let loaded = Config::from_json_str_with_detailed_diagnostics(
+                &config.to_string(),
+                &mut diagnostics,
+            );
+            assert_eq!(loaded.is_ok(), valid, "{reality}");
+            if let Err(error) = loaded {
+                assert_eq!(
+                    error.diagnostic.setting.to_string(),
+                    "outbounds[1].reality_public_key"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn c20_config_admission_preserves_canonical_identity() {
+        let canonical = canonical_socks5_node();
+        let mut config = Config::default();
+        config.extend_nodes([
+            canonical.clone(),
+            Config::builtin_direct_node(),
+            Config::builtin_block_node(),
+        ]);
+        config.validate().unwrap();
+
+        let mut stale = canonical.clone();
+        stale.host = "192.0.2.11".into();
+        stale.address = "192.0.2.11:1080".into();
+        let mut nil = canonical.clone();
+        nil.id = uuid::Uuid::nil();
+        let mut second_id = canonical.clone();
+        second_id.id = uuid::Uuid::new_v4();
+        let mut wrong_builtin = Config::builtin_direct_node();
+        wrong_builtin.id = uuid::Uuid::new_v4();
+        for nodes in [
+            vec![stale],
+            vec![nil],
+            vec![canonical.clone(), second_id],
+            vec![canonical.clone(), canonical],
+            vec![wrong_builtin],
+        ] {
+            let mut cfg = Config::default();
+            cfg.extend_nodes(nodes);
+            assert!(cfg.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn test_config_validation_empty_node_name() {
+        let mut node = canonical_socks5_node();
+        node.name.clear();
+        let error = config_with_node(node).validate_detailed().unwrap_err();
+        assert_eq!(error.category, ErrorCategory::Validation);
+        assert_eq!(error.diagnostic.code, "invalid-config-value");
+        assert_eq!(error.diagnostic.setting.to_string(), "nodes[1].name");
+        assert_eq!(error.diagnostic.entry_index, Some(1));
+        assert_eq!(error.diagnostic.value, SafeValue::Ordinal(1));
+    }
+
+    #[test]
+    fn test_config_validation_no_address() {
+        let mut node = canonical_socks5_node();
+        node.address.clear();
+        node.host.clear();
+        node.id = node.derive_id();
+        let error = config_with_node(node).validate_detailed().unwrap_err();
+        assert_eq!(error.category, ErrorCategory::Validation);
+        assert_eq!(error.diagnostic.code, "invalid-config-value");
+        assert_eq!(error.diagnostic.setting.to_string(), "nodes[1]");
+        assert_eq!(error.diagnostic.entry_index, Some(1));
+        assert_eq!(error.diagnostic.value, SafeValue::Ordinal(1));
+    }
+}
+
+mod share_link_security {
+    use base64::Engine as _;
+    use honk_config::node::Node;
+
+    const AUTHORITY: &str = "00000000-0000-0000-0000-000000000001@example.com:443";
+    const PUBLIC_KEY: &str = "jHkr1EmJCyQxjU0HXJlNblVdXB4Z7yODHJhgJ5lqmzc";
+
+    #[test]
+    fn trojan_reality_preserves_authentication_intent() {
+        let node = Node::from_share_link(&format!(
+            "trojan://pw@example.com:443?security=reality&pbk={PUBLIC_KEY}&sid=ab&spx=%2Fmask&sni=mask.example"
+        ))
+        .unwrap();
+        let tls = node.tls().unwrap();
+        assert_eq!(tls.effective_reality_public_key(), Ok(Some(PUBLIC_KEY)));
+        assert_eq!(tls.reality_short_id.as_deref(), Some("ab"));
+        assert_eq!(tls.reality_spider_x.as_deref(), Some("/mask"));
+        assert_eq!(tls.sni.as_deref(), Some("mask.example"));
+
+        let implicit = Node::from_share_link(&format!(
+            "trojan://pw@example.com:443?pbk={PUBLIC_KEY}&tls=1"
+        ))
+        .unwrap();
+        assert_eq!(
+            implicit.tls().unwrap().effective_reality_public_key(),
+            Ok(Some(PUBLIC_KEY))
+        );
+        assert_eq!(
+            implicit.tls().unwrap().reality_spider_x.as_deref(),
+            Some("/")
+        );
+        for query in [
+            "security=reality",
+            "security=reality&pbk=",
+            "sid=ab",
+            "tls=0",
+        ] {
+            assert!(
+                Node::from_share_link(&format!("trojan://pw@example.com:443?{query}")).is_err()
+            );
+        }
+        for query in ["security=reality", "pbk=AAA"] {
+            assert!(
+                Node::from_share_link(&format!("anytls://pw@example.com:443?{query}")).is_err()
+            );
+        }
+        let default = Node::from_share_link("trojan://pw@example.com:443").unwrap();
+        let ignored_tls = Node::from_share_link("trojan://pw@example.com:443?tls=true").unwrap();
+        assert_eq!(default.outbound, ignored_tls.outbound);
+        assert_eq!(default.id, ignored_tls.id);
+    }
+
+    #[test]
+    fn repeated_tls_claims_are_order_independent() {
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(AUTHORITY);
+        for authority in [AUTHORITY, encoded.as_str()] {
+            for query in [
+                "security=tls&security=none",
+                "security=none&security=tls",
+                "tls=1&tls=0",
+                "tls=0&tls=1",
+                "security=none&tls=1",
+                "tls=0&security=tls",
+            ] {
+                let mut diagnostics = Vec::new();
+                let error = Node::from_share_link_with_detailed_diagnostics(
+                    &format!("vless://{authority}?{query}"),
+                    &mut diagnostics,
+                )
+                .unwrap_err();
+                assert_eq!(error.diagnostic.setting.to_string(), "nodes.tls");
+            }
+            for (query, enabled) in [
+                ("security=tls&security=tls&tls=1&tls=1", true),
+                ("security=none&tls=0&security=none&tls=0", false),
+            ] {
+                let node = Node::from_share_link(&format!("vless://{authority}?{query}")).unwrap();
+                assert_eq!(node.tls().unwrap().enabled, enabled);
+            }
+        }
+        let canonical = Node::from_share_link(&format!("vless://{AUTHORITY}")).unwrap();
+        let shadowrocket = Node::from_share_link(&format!("vless://{encoded}")).unwrap();
+        assert!(canonical.tls().unwrap().enabled);
+        assert!(!shadowrocket.tls().unwrap().enabled);
+    }
+}
+
+mod native_api {
+    use honk_config::Config;
+
+    #[test]
+    fn removed_destination_settings_are_rejected() {
+        let error = Config::from_json_str_with_detailed_diagnostics(
+            r#"{"experimental":{"native_api":{"probe_allowed_cidrs":"PRIVATE","probe_allowed_ports":[0,65536]}}}"#,
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert_eq!(error.diagnostic.setting.to_string(), "experimental");
+        assert!(!format!("{error:?}").contains("PRIVATE"));
+    }
+
+    #[test]
+    fn native_api_security_syntax_checks_json() {
+        let config = Config::from_json_str_with_detailed_diagnostics(
+            r#"{"experimental":{"native_api":{"allow_origins":["http://localhost:3000","https://panel.example"],"allowed_hosts":["panel.example","[::1]:9080"]}}}"#,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            config.experimental.native_api.allow_origins,
+            ["http://localhost:3000", "https://panel.example"]
+        );
+        assert!(
+            serde_json::from_value::<Config>(
+                serde_json::json!({"experimental":{"native_api":{"secrett":"PRIVATE"}}})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn native_api_security_uses_every_admission_boundary() {
+        for native in [
+            serde_json::json!({"enabled":true}),
+            serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","allow_anonymous_loopback":true}),
+            serde_json::json!({"enabled":true,"password_auth":true,"allow_anonymous":true}),
+            serde_json::json!({"enabled":true,"listen":":9080","secret":"PRIVATE"}),
+            serde_json::json!({"enabled":true,"listen":"localhost:9080","secret":"PRIVATE"}),
+            serde_json::json!({"enabled":true,"listen":"127.0.0.1:0","secret":"PRIVATE"}),
+            serde_json::json!({"enabled":true,"secret":"PRIVATE phrase"}),
+            serde_json::json!({"enabled":true,"secret":"PRIVATE,token"}),
+            serde_json::json!({"enabled":true,"secret":"PRIVATE密钥"}),
+            serde_json::json!({"allowed_hosts":["panel.example:bad"]}),
+            serde_json::json!({"allowed_hosts":["*.example"]}),
+            serde_json::json!({"allowed_hosts":["https://panel.example"]}),
+            serde_json::json!({"allowed_hosts":["user@panel.example"]}),
+            serde_json::json!({"allowed_hosts":["::1"]}),
+            serde_json::json!({"allow_origins":["null"]}),
+            serde_json::json!({"allow_origins":["https://panel.example/"]}),
+            serde_json::json!({"allow_origins":["https://panel.example?secret=PRIVATE"]}),
+            serde_json::json!({"allow_origins":["https://user:PRIVATE@panel.example"]}),
+        ] {
+            let config: Config =
+                serde_json::from_value(serde_json::json!({"experimental":{"native_api":native}}))
+                    .unwrap();
+            for error in [
+                config.validate_detailed().unwrap_err(),
+                config.validate_assembled().unwrap_err(),
+            ] {
+                assert!(
+                    error
+                        .diagnostic
+                        .setting
+                        .to_string()
+                        .starts_with("experimental.native_api")
+                );
+                assert!(!format!("{error:?}").contains("PRIVATE"));
+            }
+        }
+        for native in [
+            serde_json::json!({}),
+            serde_json::json!({"ui":"embedded"}),
+            serde_json::json!({"enabled":true,"allow_anonymous_loopback":true}),
+            serde_json::json!({"enabled":true,"listen":"[::1]:9080","allow_anonymous_loopback":true}),
+            serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","allow_anonymous":true}),
+            serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","secret":"PRIVATE-TOKEN"}),
+        ] {
+            let config: Config =
+                serde_json::from_value(serde_json::json!({"experimental":{"native_api":native}}))
+                    .unwrap();
+            config.validate_detailed().unwrap();
+            config.validate_assembled().unwrap();
+        }
+    }
+}
+
+mod routing_marks {
+    use honk_config::Config;
+
+    #[test]
+    fn reserved_marks_remain_invalid_after_structured_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::from_json_str_with_detailed_diagnostics(
+            r#"{"route":{"rules":[{"name":"r1","port":["443"],"outbound":"direct","mark":512}]}}"#,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(config.routing.rules[0].mark, 512);
+        for reserved in [0x4000_0000, 0x8000_0000, 0xc000_0000] {
+            for setting in [
+                "routing.rules[1].mark",
+                "global.routing_mark",
+                "routing.fallback",
+            ] {
+                let value = |owner: &str| if setting == owner { reserved } else { 0 };
+                config.routing.rules[0].mark = value("routing.rules[1].mark");
+                config.ebpf_inbound_mut().routing_mark = value("global.routing_mark");
+                config.routing.default_mark = value("routing.fallback");
+                let body = serde_json::to_string(&config).unwrap();
+                let path = dir.path().join("config.json");
+                std::fs::write(&path, body).unwrap();
+                let restored = Config::from_file(path.to_str().unwrap()).unwrap();
+                let error = restored.validate_detailed().unwrap_err();
+                assert_eq!(error.diagnostic.setting.to_string(), setting);
+                assert_eq!(error.diagnostic.code, "invalid-config-value");
+            }
+        }
+    }
+
+    #[test]
+    fn global_marks_keep_effective_default() {
+        for (raw, effective) in [(0u32, 0x100u32), (16, 16), (512, 512)] {
+            let config = Config::from_json_str_with_detailed_diagnostics(
+                &format!(
+                    r#"{{"inbounds":[{{"type":"ebpf","tag":"ebpf-in","routing_mark":{raw}}}]}}"#
+                ),
+                &mut Vec::new(),
+            )
+            .unwrap();
+            assert_eq!(config.ebpf_inbound().routing_mark, raw);
+            assert_eq!(config.ebpf_inbound().effective_so_mark(), effective);
+        }
+    }
+}
+
+#[test]
+fn subscription_download_detour_names_direct_routing_or_a_group() {
+    use honk_config::Config;
+    for (detour, valid) in [
+        ("", true),
+        ("direct", true),
+        ("routing", true),
+        ("proxy", true),
+        ("missing", false),
+    ] {
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "outbounds": [{"tag": "proxy", "type": "selector"}],
+            "providers": [{"type": "remote", "tag": "sub", "url": "https://example.test/sub", "download_detour": detour}],
+        }))
+        .unwrap();
+        for result in [config.validate_detailed(), config.validate_assembled()] {
+            match result {
+                Ok(()) => assert!(valid, "{detour}"),
+                Err(error) => {
+                    assert!(!valid, "{detour}: {error:?}");
+                    assert_eq!(
+                        error.diagnostic.setting.to_string(),
+                        "subscriptions[1].download_detour"
+                    );
+                }
+            }
+        }
+    }
+    let config = Config::from_json_str_with_detailed_diagnostics(
+        r#"{"providers":[{"type":"remote","tag":"own","url":"https://example.test/sub","download_detour":"direct"},{"type":"remote","tag":"other","url":"https://example.test/other"}]}"#,
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(config.subscriptions[0].download_detour, "direct");
+    assert_eq!(
+        config.subscriptions[1].download_detour, "",
+        "routing by default"
+    );
+}
+
+#[test]
+fn subscription_entry_route_is_validated_as_download_detour() {
+    use honk_config::Config;
+    let parse = |route: &str| {
+        Config::from_json_str_with_detailed_diagnostics(
+            &serde_json::json!({
+                "outbounds": [{ "tag": "proxy", "type": "urltest" }],
+                "providers": [{ "type": "remote", "tag": "own", "url": "https://example.test/sub", "download_detour": route }]
+            })
+            .to_string(),
+            &mut Vec::new(),
+        )
+        .unwrap()
+    };
+    for route in ["routing", "direct", "proxy"] {
+        let config = parse(route);
+        assert_eq!(config.subscriptions[0].download_detour, route);
+        config.validate_detailed().unwrap();
+    }
+    let error = parse("missing").validate_detailed().unwrap_err();
+    assert_eq!(
+        error.diagnostic.setting.to_string(),
+        "subscriptions[1].download_detour"
+    );
+}
+
+#[path = "validation/dns_syslog.rs"]
+mod dns_syslog;
+
+#[test]
+fn phase3_step4_multiplex_ss_trojan_socks5_validation_and_ids() {
+    use honk_config::node::{
+        MultiplexOptions, MultiplexProtocol, Node, OutboundConfig, ShadowsocksConfig, Socks5Config,
+        TrojanConfig, TrojanShadowsocksConfig,
+    };
+
+    let base_ss = Node {
+        name: "ss".into(),
+        address: "127.0.0.1:8388".into(),
+        host: "127.0.0.1".into(),
+        port: 8388,
+        outbound: OutboundConfig::Shadowsocks(ShadowsocksConfig {
+            encryption: Some("aes-128-gcm".into()),
+            password: Some("pw".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let legacy_ss_id = base_ss.derive_id();
+    assert!(base_ss.supports_tunneled_dial());
+    assert!(!base_ss.uses_tls());
+
+    let mut tls_ws_ss = base_ss.clone();
+    tls_ws_ss.shadowsocks_mut().unwrap().tls.enabled = true;
+    tls_ws_ss.shadowsocks_mut().unwrap().transport.transport = "ws".into();
+    assert!(tls_ws_ss.uses_tls());
+    assert_ne!(tls_ws_ss.derive_id(), legacy_ss_id);
+    tls_ws_ss.validate().unwrap();
+
+    let mut reality_ss = base_ss.clone();
+    reality_ss.shadowsocks_mut().unwrap().tls.enabled = true;
+    reality_ss.shadowsocks_mut().unwrap().tls.reality_public_key = Some("k".into());
+    assert!(reality_ss.validate().is_err());
+
+    let mut plugin_ws_ss = base_ss.clone();
+    plugin_ws_ss.shadowsocks_mut().unwrap().plugin = Some("simple-obfs".into());
+    plugin_ws_ss.shadowsocks_mut().unwrap().plugin_opts = Some("obfs=http".into());
+    plugin_ws_ss.shadowsocks_mut().unwrap().transport.transport = "ws".into();
+    assert!(plugin_ws_ss.validate().is_err());
+
+    let mut mux_ss = base_ss.clone();
+    mux_ss.shadowsocks_mut().unwrap().multiplex = MultiplexOptions {
+        enabled: true,
+        protocol: MultiplexProtocol::Yamux,
+        ..Default::default()
+    };
+    assert!(!mux_ss.supports_tunneled_dial());
+    mux_ss.shadowsocks_mut().unwrap().udp_over_tcp = true;
+    assert!(mux_ss.validate().is_err());
+
+    let mut trojan = Node {
+        name: "tr".into(),
+        address: "127.0.0.1:443".into(),
+        host: "127.0.0.1".into(),
+        port: 443,
+        outbound: OutboundConfig::Trojan(TrojanConfig {
+            password: Some("pw".into()),
+            shadowsocks: Some(TrojanShadowsocksConfig {
+                method: "aes-128-gcm".into(),
+                password: "inner".into(),
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    trojan.validate().unwrap();
+    trojan
+        .trojan_mut()
+        .unwrap()
+        .shadowsocks
+        .as_mut()
+        .unwrap()
+        .method = "2022-blake3-aes-128-gcm".into();
+    assert!(trojan.validate().is_err());
+
+    let socks_uot = Node {
+        name: "s5".into(),
+        address: "127.0.0.1:1080".into(),
+        host: "127.0.0.1".into(),
+        port: 1080,
+        outbound: OutboundConfig::Socks5(Socks5Config {
+            udp_over_tcp: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    socks_uot.validate().unwrap();
+}
+
+mod group_strict_validation {
+    use honk_config::{Config, Group, Node, resolve_group_filters};
+
+    #[test]
+    fn invalid_filter_and_exclude_filter_regex_are_rejected() {
+        for (field, json) in [
+            (
+                "filter",
+                r#"{"outbounds":[{"tag":"g1","type":"selector","filter":"[unclosed"}]}"#,
+            ),
+            (
+                "exclude_filter",
+                r#"{"outbounds":[{"tag":"g1","type":"selector","exclude_filter":"(unclosed"}]}"#,
+            ),
+        ] {
+            let config = Config::from_json_str(json).unwrap();
+            let err = config.validate_detailed().unwrap_err();
+            assert_eq!(err.diagnostic.code, "invalid-group-filter-regex");
+            assert_eq!(
+                err.diagnostic.setting.to_string(),
+                format!("groups[1].{field}")
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_group_outbounds_tag_is_rejected_on_assembled_validation() {
+        let mut node = Node::from_share_link("socks5://127.0.0.1:1080").unwrap();
+        node.name = "edge".into();
+        node.id = node.derive_id();
+
+        let mut ok_cfg = Config::default();
+        ok_cfg.push_node(node.clone());
+        ok_cfg.push_group(Group {
+            name: "sub".into(),
+            outbounds: vec!["edge".into()],
+            ..Default::default()
+        });
+        ok_cfg.push_group(Group {
+            name: "main".into(),
+            outbounds: vec!["edge".into(), "direct".into(), "block".into(), "sub".into()],
+            ..Default::default()
+        });
+        let assembled_ok = ok_cfg.assemble(resolve_group_filters).unwrap();
+        assembled_ok.validate_assembled().unwrap();
+
+        let mut bad_cfg = Config::default();
+        bad_cfg.push_node(node);
+        bad_cfg.push_group(Group {
+            name: "main".into(),
+            outbounds: vec!["missing".into()],
+            ..Default::default()
+        });
+        let err = bad_cfg.assemble(resolve_group_filters).unwrap_err();
+        assert_eq!(err.diagnostic.code, "invalid-group-outbound-reference");
+        assert_eq!(err.diagnostic.setting.to_string(), "groups[1].outbounds[1]");
+    }
+}
+
+mod parse_only_options {
+    use honk_config::Config;
+    use serde_json::{Value, json};
+
+    /// Load, then run whole-config admission; either stage may reject.
+    fn load_and_validate(config: &Value) -> Result<(), honk_config::DetailedConfigError> {
+        let config =
+            Config::from_json_str_with_detailed_diagnostics(&config.to_string(), &mut Vec::new())?;
+        config.validate_detailed()
+    }
+
+    fn assert_rejected_naming(config: &Value, setting: &str, field: &str) {
+        let error = load_and_validate(config)
+            .err()
+            .unwrap_or_else(|| panic!("{setting} must be rejected"));
+        assert_eq!(error.diagnostic.setting.to_string(), setting);
+        assert!(
+            error.diagnostic.message.contains(field),
+            "{}",
+            error.diagnostic.message
+        );
+    }
+
+    #[test]
+    fn non_default_dialer_options_are_rejected_naming_the_field() {
+        for (field, value) in [
+            ("reuse_addr", json!(true)),
+            ("disable_tcp_keep_alive", json!(true)),
+            ("tcp_keep_alive", json!("10m")),
+            ("tcp_keep_alive_interval", json!("30s")),
+            ("network_strategy", json!("hybrid")),
+            ("network_type", json!(["wifi"])),
+            ("fallback_network_type", json!(["ethernet"])),
+            ("fallback_delay", json!("1s")),
+        ] {
+            let mut outbound = json!({
+                "tag": "proxy",
+                "type": "trojan",
+                "server": "192.0.2.10",
+                "server_port": 443,
+                "password": "secret",
+            });
+            outbound[field] = value;
+            assert_rejected_naming(
+                &json!({ "outbounds": [outbound] }),
+                &format!("outbounds[1].{field}"),
+                field,
+            );
+        }
+    }
+
+    #[test]
+    fn non_default_listen_options_are_rejected_naming_the_field() {
+        for kind in ["mixed", "redirect", "tproxy", "direct"] {
+            for (field, value) in [
+                ("bind_interface", json!("eth0")),
+                ("routing_mark", json!(255)),
+                ("reuse_addr", json!(true)),
+                ("udp_timeout", json!("30s")),
+                ("detour", json!("other-in")),
+                ("proxy_protocol", json!(true)),
+                ("proxy_protocol_accept_no_header", json!(true)),
+            ] {
+                let mut inbound = json!({
+                    "tag": "in",
+                    "type": kind,
+                    "listen": "127.0.0.1",
+                    "listen_port": 1080,
+                });
+                inbound[field] = value;
+                assert_rejected_naming(
+                    &json!({ "inbounds": [inbound] }),
+                    &format!("inbounds[1].{field}"),
+                    field,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn non_default_tun_options_are_rejected_naming_the_field() {
+        for (field, value) in [
+            ("netns", json!("foo")),
+            ("exclude_mptcp", json!(true)),
+            ("loopback_address", json!(["10.7.0.1"])),
+            ("udp_mapping", json!("address_dependent")),
+            ("udp_filtering", json!("address_dependent")),
+            ("udp_nat_max", json!(1024)),
+        ] {
+            let mut inbound = json!({
+                "tag": "tun-in",
+                "type": "tun",
+                "address": ["172.19.0.1/30"],
+            });
+            inbound[field] = value;
+            assert_rejected_naming(
+                &json!({ "inbounds": [inbound] }),
+                &format!("inbounds[1].{field}"),
+                field,
+            );
+        }
+    }
+
+    #[test]
+    fn omitted_and_explicit_default_options_load_and_validate() {
+        let listen_defaults = json!({
+            "bind_interface": "",
+            "routing_mark": 0,
+            "reuse_addr": false,
+            "udp_timeout": "5m",
+            "detour": "",
+            "proxy_protocol": false,
+            "proxy_protocol_accept_no_header": false,
+        });
+        let mut inbounds = Vec::new();
+        for (index, kind) in ["mixed", "redirect", "tproxy", "direct"].iter().enumerate() {
+            let mut inbound = json!({
+                "tag": format!("{kind}-in"),
+                "type": kind,
+                "listen": "127.0.0.1",
+                "listen_port": 1080 + index,
+            });
+            inbound
+                .as_object_mut()
+                .unwrap()
+                .extend(listen_defaults.as_object().unwrap().clone());
+            inbounds.push(inbound);
+        }
+        inbounds.push(json!({
+            "tag": "tun-in",
+            "type": "tun",
+            "address": ["172.19.0.1/30"],
+            "netns": "",
+            "exclude_mptcp": false,
+            "loopback_address": [],
+            "udp_mapping": "endpoint_independent",
+            "udp_filtering": "endpoint_independent",
+            "udp_nat_max": 0,
+        }));
+        let config = json!({
+            "inbounds": inbounds,
+            "outbounds": [{
+                "tag": "proxy",
+                "type": "trojan",
+                "server": "192.0.2.10",
+                "server_port": 443,
+                "password": "secret",
+                "domain_resolver": "",
+                "reuse_addr": false,
+                "disable_tcp_keep_alive": false,
+                "tcp_keep_alive": "5m",
+                "tcp_keep_alive_interval": "75s",
+                "network_strategy": "default",
+                "network_type": [],
+                "fallback_network_type": [],
+                "fallback_delay": "300ms",
+            }],
+        });
+        load_and_validate(&config).expect("explicit sing-box defaults must load and validate");
+
+        let bare = json!({
+            "inbounds": [{ "tag": "in", "type": "mixed", "listen_port": 1080 }],
+            "outbounds": [{
+                "tag": "proxy",
+                "type": "trojan",
+                "server": "192.0.2.10",
+                "server_port": 443,
+                "password": "secret",
+            }],
+        });
+        load_and_validate(&bare).expect("omitted options must load and validate");
+    }
+}
+
+#[test]
+fn endpoint_validation_error_preserves_tag_reason_and_index() {
+    let config = honk_config::Config::from_json_str(
+        r#"{
+            "endpoints": [
+                {
+                    "tag": "mq_ok",
+                    "type": "masque",
+                    "listen": "0.0.0.0:443",
+                    "address": ["172.16.0.1/24"],
+                    "advertise_routes": ["10.0.0.0/8"],
+                    "tls": {"certificate_path": "c", "key_path": "k"}
+                },
+                {
+                    "tag": "mq_split_anon",
+                    "type": "masque",
+                    "listen": "0.0.0.0:8443",
+                    "address": ["172.16.1.1/24"],
+                    "advertise_routes": ["0.0.0.0/1", "128.0.0.0/1"],
+                    "tls": {"certificate_path": "c", "key_path": "k"}
+                }
+            ]
+        }"#,
+    )
+    .expect("deserialize config with endpoints");
+
+    let error = config.validate_detailed().unwrap_err();
+    assert_eq!(error.diagnostic.code, "invalid-endpoint");
+    assert_eq!(error.diagnostic.setting.to_string(), "endpoints[2]");
+    assert!(
+        error.diagnostic.message.contains("mq_split_anon"),
+        "diagnostic message must preserve endpoint tag: {}",
+        error.diagnostic.message
+    );
+    assert!(
+        error.diagnostic.message.contains("anonymous"),
+        "diagnostic message must preserve inner reason: {}",
+        error.diagnostic.message
+    );
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains("endpoints[2]")
+            && rendered.contains("mq_split_anon")
+            && rendered.contains("anonymous"),
+        "operator-facing error must contain path, tag, and reason: {rendered}"
+    );
+}
+
+#[test]
+fn silent_drop_targets_reject_unknown_fields() {
+    let cases = [
+        (
+            "direct outbound extra field",
+            r#"{"outbounds":[{"type":"direct","tag":"direct","bind_interface":"eth1"}]}"#,
+        ),
+        (
+            "inbound user unknown field",
+            r#"{"inbounds":[{"type":"vmess","tag":"v","listen":"127.0.0.1","listen_port":10086,"users":[{"name":"u1","uuid":"00000000-0000-4000-8000-000000000001","level":1}]}]}"#,
+        ),
+        (
+            "derp service unsupported sing-box field",
+            r#"{"services":[{"type":"derp","tag":"d","listen":"127.0.0.1:3340","mesh_psk":"deadbeef"}]}"#,
+        ),
+        (
+            "certificate provider unknown field",
+            r#"{"certificate_providers":[{"type":"origin_ca","tag":"cf","certificate":["C"],"key":["K"],"bogus":true}]}"#,
+        ),
+    ];
+    for (label, raw) in cases {
+        assert!(
+            honk_config::Config::from_json_str(raw).is_err(),
+            "{label} should fail closed instead of silently dropping unknown fields"
+        );
+    }
+}
+
+#[test]
+fn vmess_inbound_users_accept_only_alter_id_zero() {
+    let load = |alter_id: u32| {
+        honk_config::Config::from_json_str(&format!(
+            r#"{{"inbounds":[{{"type":"vmess","tag":"v","listen":"127.0.0.1","listen_port":10086,"users":[{{"name":"u1","uuid":"00000000-0000-4000-8000-000000000001","alterId":{alter_id}}}]}}]}}"#
+        ))
+    };
+    load(0).unwrap().validate_detailed().unwrap();
+    // The loader masks field errors, so only the value tells the cases apart.
+    assert!(load(64).is_err());
+}
+
+#[test]
+fn dangling_dns_and_node_detours_fail_on_assemble() {
+    let dns_detour = honk_config::Config::from_json_str(
+        r#"{
+            "dns": {
+                "servers": [{"type":"https","tag":"doh","server":"1.1.1.1","detour":"no-such-outbound"}]
+            },
+            "outbounds": [{"type":"direct","tag":"direct"}],
+            "route": {"final":"direct"}
+        }"#,
+    )
+    .expect("deserialize config");
+    let err = dns_detour
+        .assemble(honk_config::resolve_group_filters)
+        .unwrap_err();
+    assert_eq!(err.diagnostic.code, "invalid-dns-detour-target");
+
+    let node_detour = honk_config::Config::from_json_str(
+        r#"{
+            "outbounds": [
+                {"type":"socks","tag":"s1","server":"127.0.0.1","server_port":1080,"detour":"ghost"},
+                {"type":"direct","tag":"direct"}
+            ],
+            "route": {"final":"direct"}
+        }"#,
+    )
+    .expect("deserialize config");
+    let err = node_detour
+        .assemble(honk_config::resolve_group_filters)
+        .unwrap_err();
+    assert_eq!(err.diagnostic.code, "invalid-detour-reference");
+}
+
+#[test]
+fn wireguard_invalid_peer_key_is_redacted_in_error() {
+    let secret_like = "BAD_KEY_SECRET_1234567890_DO_NOT_LEAK";
+    let raw = format!(
+        r#"{{
+            "endpoints": [{{
+                "tag": "wg0",
+                "type": "wireguard",
+                "listen": "127.0.0.1:51820",
+                "address": ["10.0.0.1/24"],
+                "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                "peers": [{{"public_key": "{secret_like}", "allowed_ips": ["10.0.0.2/32"]}}]
+            }}]
+        }}"#
+    );
+    let err = honk_config::Config::from_json_str(&raw)
+        .expect("deserialize config")
+        .validate_detailed()
+        .unwrap_err();
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("invalid peer public_key"),
+        "the error must be about the key: {rendered}"
+    );
+    assert!(
+        !rendered.contains(secret_like),
+        "invalid WireGuard key must not appear in validation error: {rendered}"
+    );
+}

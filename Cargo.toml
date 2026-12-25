@@ -1,0 +1,345 @@
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/honk-adapter",
+    "crates/honk-config",
+    "crates/honk-ebpf-common",
+    "crates/honk-netstack",
+    "crates/honk-tun",
+    "crates/honk-nfqueue",
+    "crates/honk-transport",
+    "crates/protocol/*",
+    "crates/honk-outbound",
+    "crates/honk-group",
+    "crates/honk-inbound",
+    "crates/honk-endpoint",
+    "crates/honk-platform",
+    "crates/honk-router",
+    "crates/honk-dns",
+    "crates/honk-ebpf-runtime",
+    "crates/honk-provider",
+    "crates/honk-tailscale",
+    "crates/honk-service",
+    "crates/honk-core",
+    "crates/honk-clash-api",
+    "crates/honk-native-api",
+    "crates/honk-mcp",
+    "crates/honk-box",
+]
+exclude = [
+    "crates/honk-ebpf",
+    "fuzz",
+    "vendor/tun-rs",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+repository = "https://github.com/atpd-project/honk-box"
+authors = ["glassyiris <honk@catmint.cc> and honk contributors"]
+
+[workspace.dependencies]
+# Internal
+honk-adapter = { path = "crates/honk-adapter" }
+honk-clash-api = { path = "crates/honk-clash-api" }
+honk-native-api = { path = "crates/honk-native-api", default-features = false }
+honk-config = { path = "crates/honk-config" }
+honk-core = { path = "crates/honk-core" }
+honk-dns = { path = "crates/honk-dns" }
+honk-ebpf-common = { path = "crates/honk-ebpf-common" }
+honk-ebpf-runtime = { path = "crates/honk-ebpf-runtime" }
+honk-endpoint = { path = "crates/honk-endpoint" }
+honk-group = { path = "crates/honk-group" }
+honk-inbound = { path = "crates/honk-inbound" }
+honk-mcp = { path = "crates/honk-mcp" }
+honk-netstack = { path = "crates/honk-netstack" }
+honk-tun = { path = "crates/honk-tun" }
+honk-nfqueue = { path = "crates/honk-nfqueue" }
+honk-outbound = { path = "crates/honk-outbound" }
+honk-platform = { path = "crates/honk-platform" }
+honk-proto-anytls = { version = "0.1.0", path = "crates/protocol/honk-proto-anytls" }
+honk-proto-direct = { version = "0.1.0", path = "crates/protocol/honk-proto-direct" }
+honk-proto-http = { version = "0.1.0", path = "crates/protocol/honk-proto-http" }
+honk-proto-hysteria2 = { version = "0.1.0", path = "crates/protocol/honk-proto-hysteria2" }
+honk-proto-masque = { version = "0.1.0", path = "crates/protocol/honk-proto-masque" }
+honk-proto-naive = { version = "0.1.0", path = "crates/protocol/honk-proto-naive" }
+honk-proto-shadowsocks = { version = "0.1.0", path = "crates/protocol/honk-proto-shadowsocks" }
+honk-proto-shadowtls = { version = "0.1.0", path = "crates/protocol/honk-proto-shadowtls" }
+honk-proto-snell = { version = "0.1.0", path = "crates/protocol/honk-proto-snell" }
+honk-proto-socks = { version = "0.1.0", path = "crates/protocol/honk-proto-socks" }
+honk-proto-tailscale = { version = "0.1.0", path = "crates/protocol/honk-proto-tailscale" }
+honk-proto-trojan = { version = "0.1.0", path = "crates/protocol/honk-proto-trojan" }
+honk-proto-trusttunnel = { version = "0.1.0", path = "crates/protocol/honk-proto-trusttunnel" }
+honk-proto-tuic = { version = "0.1.0", path = "crates/protocol/honk-proto-tuic" }
+honk-proto-vless = { version = "0.1.0", path = "crates/protocol/honk-proto-vless" }
+honk-proto-vmess = { version = "0.1.0", path = "crates/protocol/honk-proto-vmess" }
+honk-proto-wireguard = { version = "0.1.0", path = "crates/protocol/honk-proto-wireguard" }
+honk-provider = { path = "crates/honk-provider" }
+honk-router = { path = "crates/honk-router" }
+honk-service = { path = "crates/honk-service" }
+honk-tailscale = { path = "crates/honk-tailscale" }
+honk-transport = { path = "crates/honk-transport" }
+
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+mio = { version = "1.1", features = ["os-poll", "os-ext", "net"] }
+async-trait = "0.1"
+futures = "0.3"
+futures-util = "0.3"
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.157"
+serde_yaml = "0.9"
+serde_path_to_error = "0.1"
+toml = "1"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# Error handling
+thiserror = "2"
+anyhow = "1"
+
+# HTTP (clash-api in honk-core, h2 probes in honk-outbound)
+axum = { version = "0.8", features = ["macros"] }
+tower = "0.5"
+tower-http = { version = "0.7", features = ["cors", "fs", "trace"] }
+reqwest = { version = "0.13", features = ["json"], default-features = false }
+h2 = "0.4"
+http = "1"
+hyper = { version = "1", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1", features = [
+    "tokio",
+    "service",
+    "client-proxy",
+] }
+
+# eBPF / Aya
+aya = "0.16"
+aya-obj = "0.6"
+aya-log = "0.4"
+aya-ebpf-bindings = "0.3"
+network-types = "0.2"
+
+# CLI
+clap = { version = "4", features = ["derive", "env"] }
+
+# TLS / crypto
+# REALITY hooks are carried by the 5.2.0 boring-sys fork below.
+boring = { version = "=5.2.0", features = ["mlkem"] }
+boring-sys = "=5.2.0"
+tokio-boring = "=5.2.0"
+brotli = "9"
+webpki-root-certs = "1"
+foreign-types = "0.5"
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "ring"] }
+aes-gcm = "0.11"
+aes = "0.9"
+chacha20 = "0.10"
+chacha20poly1305 = "0.11"
+crypto_box = { version = "0.9", default-features = false, features = ["alloc", "salsa20"] }
+sha1 = "0.11"
+sha2 = "0.11"
+sha3 = "0.12"
+shake = "0.1"
+hmac = "0.13"
+hkdf = "0.13"
+md-5 = "0.11"
+blake3 = "1"
+blake2 = "0.10"
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+subtle = "2.6.1"
+ring = "0.17"
+x25519-dalek = { version = "2", default-features = false, features = ["static_secrets"] }
+gotatun = { version = "0.10.3", default-features = false, features = ["ring"] }
+snow = { version = "0.10.3", default-features = false, features = ["ring-accelerated", "use-blake2", "use-chacha20poly1305", "use-curve25519", "use-getrandom", "risky-raw-split"] }
+
+# Networking
+socket2 = { version = "0.6", features = ["all"] }
+tun-rs = { version = "=2.8.16", default-features = false, features = ["async_tokio"] }
+route_manager = "0.2.17"
+core-foundation = "0.10"
+rtnetlink = "0.24"
+windows-sys = "0.61"
+winreg = "0.56"
+quinn = "0.11"
+quinn-proto = "0.11"
+h3 = "0.0.8"
+h3-quinn = "0.0.10"
+tokio-tungstenite = { version = "0.30", default-features = false, features = [
+    "connect",
+] }
+ipnet = "2"
+url = "2"
+percent-encoding = "2"
+
+# Persistence (state database)
+rusqlite = { version = "0.43", features = ["bundled", "blob"] }
+
+# Misc
+jiff = { version = "1.1", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
+glob = "0.3"
+base64 = "0.23"
+instant-acme = { version = "0.8.6", default-features = false, features = ["hyper-rustls", "rcgen", "ring"] }
+bytes = "1"
+rand = "0.10"
+lru = "0.19"
+libc = "0.2"
+parking_lot = "0.13"
+dashmap = "6"
+libsystemd = "0.7"
+nix = { version = "0.32", features = [
+    "time",
+    "fs",
+    "net",
+    "poll",
+    "sched",
+    "mount",
+    "resource",
+    "zerocopy",
+] }
+pin-project-lite = "0.2"
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+flate2 = "1.1"
+
+# Dev/test utilities
+tempfile = "3"
+rcgen = "0.14"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Optimize BoringSSL and AEAD/hash crypto crates for speed while keeping
+# control-plane and framing code compact under `opt-level = "s"`.
+[profile.release.package]
+aes = { opt-level = 3 }
+aes-gcm = { opt-level = 3 }
+blake3 = { opt-level = 3 }
+boring-sys = { opt-level = 3 }
+chacha20 = { opt-level = 3 }
+chacha20poly1305 = { opt-level = 3 }
+ghash = { opt-level = 3 }
+honk-group = { opt-level = 2 }
+honk-inbound = { opt-level = 2 }
+honk-netstack = { opt-level = 3 }
+honk-outbound = { opt-level = 2 }
+honk-proto-anytls = { opt-level = 2 }
+honk-proto-direct = { opt-level = 2 }
+honk-proto-http = { opt-level = 2 }
+honk-proto-hysteria2 = { opt-level = 2 }
+honk-proto-masque = { opt-level = 2 }
+honk-proto-naive = { opt-level = 2 }
+honk-proto-shadowsocks = { opt-level = 2 }
+honk-proto-shadowtls = { opt-level = 2 }
+honk-proto-snell = { opt-level = 2 }
+honk-proto-socks = { opt-level = 2 }
+honk-proto-tailscale = { opt-level = 2 }
+honk-proto-trojan = { opt-level = 2 }
+honk-proto-tuic = { opt-level = 2 }
+honk-proto-vless = { opt-level = 2 }
+honk-proto-vmess = { opt-level = 2 }
+honk-proto-wireguard = { opt-level = 2 }
+honk-transport = { opt-level = 2 }
+honk-tun = { opt-level = 2 }
+poly1305 = { opt-level = 3 }
+polyval = { opt-level = 3 }
+quinn = { opt-level = 3 }
+quinn-proto = { opt-level = 3 }
+quinn-udp = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+
+# Keep the shipping profile size-oriented; opt-in profiles isolate LTO effects
+# for controlled benchmarks.
+[profile.release-size]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[profile.release-size-thin]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Maximum-throughput profile for x86_64 server/desktop benchmarks (opt-in;
+# keeps shipping `release` compact under `opt-level = "z"`).
+[profile.release-perf]
+inherits = "release"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[profile.release-perf.package]
+honk-inbound = { opt-level = 3 }
+honk-outbound = { opt-level = 3 }
+honk-proto-anytls = { opt-level = 3 }
+honk-proto-direct = { opt-level = 3 }
+honk-proto-http = { opt-level = 3 }
+honk-proto-hysteria2 = { opt-level = 3 }
+honk-proto-masque = { opt-level = 3 }
+honk-proto-naive = { opt-level = 3 }
+honk-proto-shadowsocks = { opt-level = 3 }
+honk-proto-shadowtls = { opt-level = 3 }
+honk-proto-snell = { opt-level = 3 }
+honk-proto-socks = { opt-level = 3 }
+honk-proto-tailscale = { opt-level = 3 }
+honk-proto-trojan = { opt-level = 3 }
+honk-proto-tuic = { opt-level = 3 }
+honk-proto-vless = { opt-level = 3 }
+honk-proto-vmess = { opt-level = 3 }
+honk-proto-wireguard = { opt-level = 3 }
+honk-transport = { opt-level = 3 }
+
+# Static musl build for portable deployment (VyOS/Debian/etc.)
+[profile.release-musl]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+
+# Heap profiling profile: keeps symbols, disables strip and LTO.
+[profile.dhat]
+inherits = "release"
+lto = false
+strip = false
+debug = 1
+opt-level = 1
+
+[workspace.lints.clippy]
+# Allocation-hygiene lints (adopt per-crate via `[lints] workspace = true`).
+redundant_clone = "warn"
+clone_on_ref_ptr = "warn"
+needless_collect = "warn"
+format_push_string = "warn"
+string_add = "warn"
+useless_format = "warn"
+large_enum_variant = "warn"
+unnecessary_box_returns = "warn"
+vec_init_then_push = "warn"
+
+[patch.crates-io]
+# honk rprx fork: preset X25519 keyshare + ClientHello fixup hooks (REALITY)
+boring-sys = { git = "https://github.com/atpd-project/honk-boring-sys", rev = "187e5ff06433245d1464c6732fcce5d94fefc04b" }
+# Patched runtime/QUIC forks (Concord scheduler/timer/ConnectEx + Quinn burst/BBRv3/Brutal).
+mio = { git = "https://github.com/atpd-project/honk-mio", rev = "59a57386175f8825069e8bc2786cd876bd7c02c7" }
+tokio = { git = "https://github.com/atpd-project/honk-tokio", rev = "a1c0761aeebbccb294e4b7f963002691318e54de" }
+quinn = { git = "https://github.com/atpd-project/honk-quinn", rev = "27248df1aa5791dbbff85ed1d7e3eb427921ebc2" }
+quinn-proto = { git = "https://github.com/atpd-project/honk-quinn", rev = "27248df1aa5791dbbff85ed1d7e3eb427921ebc2" }
+tun-rs = { path = "vendor/tun-rs" }
+quinn-udp = { git = "https://github.com/atpd-project/honk-quinn", rev = "27248df1aa5791dbbff85ed1d7e3eb427921ebc2" }
