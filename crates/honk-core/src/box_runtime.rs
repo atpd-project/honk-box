@@ -42,6 +42,8 @@ impl BoxRuntime {
 
     /// Populate orthogonal managers from a parsed [`Config`].
     pub fn from_config(cfg: &Config) -> anyhow::Result<Self> {
+        // Startup derives this too; `check` gets here without starting.
+        honk_dns::policy::PolicyId::from_config(&cfg.dns)?;
         let mut rt = Self::new();
         for entry in &cfg.http_clients {
             rt.http_clients.register(HttpClientSpec {

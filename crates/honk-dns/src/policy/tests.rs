@@ -289,6 +289,30 @@ fn hosts_and_rcode_server_contents_change_identity() {
 }
 
 #[test]
+fn every_configured_server_type_has_an_identity() {
+    for mut server in [
+        serde_json::json!({ "type": "udp", "server": "192.0.2.1" }),
+        serde_json::json!({ "type": "tls", "server": "dns.example" }),
+        serde_json::json!({ "type": "https", "server": "dns.example" }),
+        serde_json::json!({ "type": "https", "server": "2001:db8::1", "path": "/q?a=1" }),
+        serde_json::json!({ "type": "h3", "server": "dns.example", "server_port": 8443 }),
+        serde_json::json!({ "type": "quic", "server": "dns.example" }),
+        serde_json::json!({ "type": "local" }),
+        serde_json::json!({ "type": "resolved" }),
+        serde_json::json!({ "type": "dhcp", "interface": "eth0" }),
+        serde_json::json!({ "type": "mdns" }),
+        serde_json::json!({ "type": "group", "servers": ["a", "b"] }),
+    ] {
+        server["tag"] = "s".into();
+        let mut config: DnsConfig =
+            serde_json::from_value(serde_json::json!({ "servers": [server.clone()] })).unwrap();
+        config.normalize();
+        let id = PolicyId::from_config(&config);
+        assert!(id.is_ok(), "{server}: {id:?}");
+    }
+}
+
+#[test]
 fn request_and_response_rule_order_change_identity() {
     // Given
     let mut base = representative_config();

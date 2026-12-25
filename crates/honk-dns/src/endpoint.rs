@@ -1,6 +1,8 @@
 //! Parse DNS upstream address strings into host/port/path/SNI.
 //!
-//! Config stores scheme-stripped fragments:
+//! Config stores DoH and DoH3 servers as `https://` URLs and the others without
+//! a scheme:
+//! - `https://dns.google:443/dns-query`
 //! - `8.8.8.8:53`
 //! - `dns.google:853`
 //! - `dns.google/dns-query`
@@ -77,15 +79,21 @@ impl DnsEndpoint {
             anyhow::bail!("empty DNS upstream address");
         }
 
+        let doh = matches!(protocol, DnsProtocol::Https | DnsProtocol::H3);
+        let address = address
+            .strip_prefix("https://")
+            .filter(|_| doh)
+            .unwrap_or(address);
         let (hostport, path_raw) = split_hostport_path(address);
         let (host, port_opt) = split_host_port(hostport)?;
 
         let default_port = default_port(protocol);
         let port = port_opt.unwrap_or(default_port);
 
-        let path = match protocol {
-            DnsProtocol::Https | DnsProtocol::H3 => normalize_path(path_raw),
-            _ => String::new(),
+        let path = if doh {
+            normalize_path(path_raw)
+        } else {
+            String::new()
         };
 
         let literal_ip = host.parse::<IpAddr>().ok();
@@ -397,6 +405,31 @@ mod tests {
         assert_eq!(ep.port, 443);
         assert_eq!(ep.path, "/dns-query");
         assert_eq!(ep.sni, "cloudflare-dns.com");
+    }
+
+    #[test]
+    fn parse_doh_url_as_the_configuration_stores_it() {
+        for (address, host, port, path) in [
+            (
+                "https://dns.example:443/dns-query",
+                "dns.example",
+                443,
+                "/dns-query",
+            ),
+            (
+                "https://[2001:db8::1]:8443/q?a=1",
+                "2001:db8::1",
+                8443,
+                "/q?a=1",
+            ),
+        ] {
+            for protocol in [DnsProtocol::Https, DnsProtocol::H3] {
+                let ep = DnsEndpoint::parse(address, protocol, None).unwrap();
+                assert_eq!((ep.host.as_str(), ep.port), (host, port));
+                assert_eq!(ep.path, path);
+                assert_eq!(ep.sni, host);
+            }
+        }
     }
 
     #[test]

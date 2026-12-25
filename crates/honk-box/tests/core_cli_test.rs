@@ -222,6 +222,18 @@ fn check_rejects_a_dangling_dns_detour_and_accepts_the_minimal_example() {
     let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.min.json");
     let output = check(&example);
     assert!(output.status.success(), "{output:?}");
+
+    for (server, valid) in [("dns.example", true), ("dns..example", false)] {
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"dns":{{"servers":[{{"tag":"d","type":"https","server":"{server}"}}]}}}}"#
+            ),
+        )
+        .unwrap();
+        let output = check(&path);
+        assert_eq!(output.status.success(), valid, "{output:?}");
+    }
 }
 
 #[test]
