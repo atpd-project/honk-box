@@ -3,6 +3,7 @@ use crate::group::observation;
 use crate::group::{DialKey, GroupMember, ScoreView, SelectorState, Target};
 
 use super::*;
+use honk_config::group::GroupPolicy;
 
 pub(in crate::group) struct ExcludedScoreLeaf<'a> {
     node_id: Uuid,
@@ -291,6 +292,26 @@ impl super::GroupManager {
         context: &ScoreSelectionContext,
         original: Option<&ScoreContinuation>,
     ) -> (ScoreSelectionPlan<'_>, RouteHealthRevision) {
+        self.retry_dial_plan_for(GroupPolicy::URLTest, group_name, context, original)
+    }
+
+    /// Fallback alternatives in member order, for a caller that dials one after another.
+    pub fn fallback_retry_dial_plan(
+        &self,
+        group_name: &str,
+        context: &ScoreSelectionContext,
+    ) -> (ScoreSelectionPlan<'_>, RouteHealthRevision) {
+        self.retry_dial_plan_for(GroupPolicy::Fallback, group_name, context, None)
+    }
+
+    /// Alternatives of the group if its policy is `policy` and no member is pinned.
+    fn retry_dial_plan_for(
+        &self,
+        policy: GroupPolicy,
+        group_name: &str,
+        context: &ScoreSelectionContext,
+        original: Option<&ScoreContinuation>,
+    ) -> (ScoreSelectionPlan<'_>, RouteHealthRevision) {
         self.capture_dial_plan(group_name, context, |selector| {
             let Some(entry) = self.groups.get(group_name) else {
                 observation::gap();
@@ -302,17 +323,21 @@ impl super::GroupManager {
                 };
             };
             let group = &entry.group;
-            let pinned = group.policy == honk_config::group::GroupPolicy::URLTest
+            let pinned = group.policy == policy
                 && self
                     .plan_selector_member(group, context.network, selector)
                     .is_some();
-            if group.policy != honk_config::group::GroupPolicy::URLTest || pinned {
+            if group.policy != policy || pinned {
                 return observation::decision(
                     group,
                     context.health_family,
                     super::SelectionEffects::Peek,
                     || {
-                        observation::reason(if pinned { "pinned" } else { "not_urltest" });
+                        observation::reason(match policy {
+                            _ if pinned => "pinned",
+                            GroupPolicy::Fallback => "not_fallback",
+                            _ => "not_urltest",
+                        });
                         self.score_selection_plan(
                             Vec::new(),
                             super::SelectionPlanMode::Authoritative,
@@ -353,18 +378,24 @@ impl super::GroupManager {
                             ..Default::default()
                         },
                     );
-                    observation::metric("sorting_latency", None);
+                    let in_member_order = policy == GroupPolicy::Fallback;
+                    if !in_member_order {
+                        observation::metric("sorting_latency", None);
+                    }
                     observation::reason("retry_candidates_pending");
-                    let candidates = self.order_by_latency(
-                        candidates,
-                        context.network,
-                        context.health_family,
-                        group.check_url.as_deref(),
-                    );
+                    let (candidates, limit) = if in_member_order {
+                        (candidates, usize::MAX)
+                    } else {
+                        let ordered = self.order_by_latency(
+                            candidates,
+                            context.network,
+                            context.health_family,
+                            group.check_url.as_deref(),
+                        );
+                        (ordered, 3)
+                    };
                     let root_has_exit = group.exit.is_some();
-                    let mut keys = [DialKey::Node(Uuid::nil()); 3];
-                    let limit = keys.len();
-                    let mut accepted = 0;
+                    let mut keys = Vec::new();
                     let targets = candidates
                         .into_iter()
                         .filter_map(|mut candidate| {
@@ -378,11 +409,10 @@ impl super::GroupManager {
                                 (candidate.node, None)
                             };
                             let key = DialKey::of(node, route.as_ref());
-                            if keys[..accepted].contains(&key) {
+                            if keys.contains(&key) {
                                 return None;
                             }
-                            keys[accepted] = key;
-                            accepted += 1;
+                            keys.push(key);
                             if !root_has_exit {
                                 candidate.selection_chain.insert(0, group.name.as_str());
                             }

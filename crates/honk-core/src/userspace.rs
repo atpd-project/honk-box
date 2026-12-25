@@ -46,6 +46,7 @@ use honk_dns::routing::DnsRouter;
 use honk_dns::upstream_pool::UpstreamPool;
 use honk_provider::state::StateDb;
 
+mod failover;
 mod reload_check;
 mod resolve;
 #[cfg(feature = "tailscale")]
@@ -1198,7 +1199,6 @@ impl UserspaceRouter {
             TargetAddr::Ip(addr) if addr.is_ipv6() => IpVersion::V6,
             _ => IpVersion::V4,
         };
-        let first = target.key();
         let mut result = self
             .dial_node(&state, &target, &dial_target, meta.src_addr, family)
             .await;
@@ -1208,34 +1208,19 @@ impl UserspaceRouter {
                 dial_failure_scope(error.as_ref()),
                 DialFailureScope::Target | DialFailureScope::LocalRejection
             )
-            && let Some(group) = groups.first().cloned()
+            && let Some(other) = self
+                .dial_other_member(
+                    &state,
+                    &target,
+                    &groups,
+                    &dial_target,
+                    meta.src_addr,
+                    family,
+                )
+                .await
         {
-            // No application byte was sent yet, so another member can take the connection.
-            let network = SelectionNetwork::Tcp;
-            let context = ScoreSelectionContext::aggregate(network, ProbeDomain::Tcp, family);
-            let others: Vec<_> = state
-                .groups
-                .urltest_retry_dial_plan(&group, &context, None)
-                .0
-                .entries
-                .into_iter()
-                .filter(|entry| ![DIRECT_NODE_ID, BLOCK_NODE_ID].contains(&entry.node.id))
-                .map(|entry| {
-                    let path = groups_on_path(&state.groups, &entry.selection_chain);
-                    let (node, route) = (entry.node, entry.route);
-                    (state.groups.own_target(Target { node, route }), path)
-                })
-                .filter(|(other, _)| other.key() != first)
-                .collect();
-            for (other, path) in others {
-                result = self
-                    .dial_node(&state, &other, &dial_target, meta.src_addr, family)
-                    .await;
-                (target, groups) = (other, path);
-                if result.is_ok() {
-                    break;
-                }
-            }
+            result = Ok(other.stream);
+            (target, groups) = (other.target, other.groups);
         }
         let proxy_stream = result.map_err(dial_io_error)?;
         Ok(self.track_tcp(
@@ -1844,14 +1829,20 @@ mod tests {
                 "tag": tag, "type": "socks", "server": addr.ip(), "server_port": addr.port()
             })
         };
-        for (policy, replaced) in [("urltest", true), ("selector", false)] {
+        for (policy, last, replaced) in [
+            ("urltest", "proxy", true),
+            ("fallback", "proxy", true),
+            ("fallback", "outer", true),
+            ("selector", "proxy", false),
+        ] {
             let router = json_router(serde_json::json!({
                 "outbounds": [
                     node("dead", closed),
                     node("live", live_addr),
-                    { "tag": "proxy", "type": policy, "outbounds": ["dead", "live"] }
+                    { "tag": "proxy", "type": policy, "outbounds": ["dead", "live"] },
+                    { "tag": "outer", "type": "selector", "outbounds": ["proxy"] }
                 ],
-                "route": { "final": "proxy" }
+                "route": { "final": last }
             }))
             .unwrap();
             let (dead, live) = (router.nodes()["dead"].id, router.nodes()["live"].id);
@@ -1874,7 +1865,7 @@ mod tests {
             let target = TargetAddr::Ip(destination);
             for _ in 0..10 {
                 let opened = router.open_tcp(&meta, &target).await;
-                assert_eq!(opened.is_ok(), replaced, "{policy}");
+                assert_eq!(opened.is_ok(), replaced, "{policy}, {last}");
                 if let Err(error) = opened {
                     assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
                 }
