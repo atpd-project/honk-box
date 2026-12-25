@@ -1,6 +1,6 @@
 [package]
 name = "honk-proto-vless"
-version = "0.1.0"
+version = "0.1.0+v26.11.9"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
