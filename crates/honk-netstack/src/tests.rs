@@ -585,10 +585,12 @@ async fn transfer_with(mut link: Link, len: usize) -> Link {
         up_task.await.unwrap() == down,
         "client received the server's bytes"
     );
+    // Losses while closing back off exponentially; only a stuck connection outlives the 60 s
+    // orphan timeout.
     drive(
         &mut link,
         |l| l.client.is_empty() && l.server.is_empty(),
-        10,
+        70,
     )
     .await;
     link
