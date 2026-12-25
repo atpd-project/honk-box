@@ -1,4 +1,5 @@
-//! Node server hosts claimed by DNS hosts aliases or `subtag()` request rules.
+//! Node server hosts claimed by DNS hosts aliases, a node's `domain_resolver`
+//! or `subtag()` request rules.
 
 use std::collections::HashMap;
 use std::io;
@@ -6,7 +7,8 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use honk_config::config::Config;
-use honk_config::dns::DnsCond;
+use honk_config::dns::{DnsCond, DnsConfig, DnsStrategy, DnsUpstream};
+use honk_config::node::Node;
 
 use super::DnsService;
 
@@ -33,12 +35,7 @@ pub fn index(config: &Config) -> NodeHosts {
         if tags.is_empty() {
             continue;
         }
-        let download = node.xhttp_download().map(|peer| peer.address.as_str());
-        for host in std::iter::once(node.host()).chain(download) {
-            let host = host.trim_end_matches('.').to_ascii_lowercase();
-            if host.is_empty() || host.parse::<IpAddr>().is_ok() {
-                continue;
-            }
+        for host in named_hosts(node) {
             let entry = hosts.entry(host).or_default();
             for tag in &tags {
                 if !entry.contains(tag) {
@@ -48,6 +45,67 @@ pub fn index(config: &Config) -> NodeHosts {
         }
     }
     hosts
+}
+
+fn named_hosts(node: &Node) -> impl Iterator<Item = String> {
+    let download = node.xhttp_download().map(|peer| peer.address.as_str());
+    std::iter::once(node.host())
+        .chain(download)
+        .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
+        .filter(|host| !host.is_empty() && host.parse::<IpAddr>().is_err())
+}
+
+/// The DNS server a claimed node host is looked up through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeHostUpstream {
+    pub upstream: String,
+    /// `None` keeps `dns.strategy`.
+    pub strategy: Option<DnsStrategy>,
+}
+
+/// The node hosts of `config` that have a `domain_resolver`.
+pub fn resolvers(config: &Config) -> HashMap<String, NodeHostUpstream> {
+    let mut hosts = HashMap::new();
+    for node in config.nodes() {
+        let Some(resolver) = node.dialer.domain_resolver() else {
+            continue;
+        };
+        let claim = NodeHostUpstream {
+            // A server that cannot be used has no direct copy, so its lookups fail.
+            upstream: config.dns.node_resolver(resolver.server()).map_or_else(
+                || DnsConfig::direct_name(resolver.server()),
+                |upstream| upstream.name,
+            ),
+            strategy: resolver.strategy(),
+        };
+        for host in named_hosts(node) {
+            let used = hosts.entry(host).or_insert_with(|| claim.clone());
+            if *used != claim {
+                tracing::warn!(
+                    node = %node.name,
+                    used = %used.upstream,
+                    "nodes with the same server name have different domain_resolver values; the first one applies"
+                );
+            }
+        }
+    }
+    hosts
+}
+
+/// The servers of `config` and the direct copies its [`resolvers`] ask.
+pub fn upstreams(config: &Config) -> Vec<DnsUpstream> {
+    let mut upstreams = config.dns.upstreams();
+    let tags: std::collections::BTreeSet<&str> = config
+        .nodes()
+        .filter_map(|node| Some(node.dialer.domain_resolver()?.server().trim()))
+        .collect();
+    let copies: Vec<_> = tags
+        .into_iter()
+        .filter_map(|tag| config.dns.node_resolver(tag))
+        .filter(|copy| !upstreams.iter().any(|upstream| upstream.name == copy.name))
+        .collect();
+    upstreams.extend(copies);
+    upstreams
 }
 
 struct NodeHostRouting(DnsService);
@@ -81,7 +139,7 @@ impl honk_transport::bootstrap::NodeHostResolver for NodeHostRouting {
                     crate::logging::warn_throttled!(
                         host = %host,
                         error = %format_args!("{error:#}"),
-                        "node host lookup through its DNS hosts alias or subtag() rule failed"
+                        "node host lookup through its DNS hosts alias, domain_resolver or subtag() rule failed"
                     );
                     Err(io::Error::other(error))
                 }
@@ -271,6 +329,80 @@ mod tests {
         );
         let hook = resolver(&DnsService::with_forwarder(Arc::new(forwarder)));
         (file, hook, pool)
+    }
+
+    #[tokio::test]
+    async fn a_domain_resolver_asks_its_server_directly_with_its_own_strategy() {
+        let mut config = honk_config::Config::from_json_str(
+            r#"{
+                "providers": [{ "type": "remote", "tag": "MyAirport", "url": "https://sub.invalid/" }],
+                "dns": {
+                    "servers": [
+                        { "tag": "plain", "type": "udp", "server": "192.0.2.53" },
+                        { "tag": "pinned", "type": "udp", "server": "192.0.2.54", "detour": "direct" }
+                    ],
+                    "rules": [{ "conditions": [{ "type": "subtag", "tags": [{ "exact": "MyAirport" }] }], "server": "pinned" }]
+                },
+                "outbounds": [
+                    { "type": "socks", "tag": "a", "server": "A.Example", "server_port": 1080, "domain_resolver": "plain" },
+                    { "type": "socks", "tag": "b", "server": "b.example", "server_port": 1080,
+                      "domain_resolver": { "server": "pinned", "strategy": "ipv4_only" } },
+                    { "type": "socks", "tag": "twin", "server": "a.example", "server_port": 1081, "domain_resolver": "pinned" },
+                    { "type": "socks", "tag": "none", "server": "none.example", "server_port": 1080 }
+                ]
+            }"#,
+        )
+        .unwrap();
+        // Both come from a subscription, whose nodes are not checked with the configuration.
+        for (host, tag) in [("foreign.example", "theirs"), ("rule.example", "")] {
+            let mut node = Node::from_share_link(&format!("socks5://{host}:1080#{host}")).unwrap();
+            node.subscription_id = Some(config.subscriptions[0].id);
+            node.dialer.domain_resolver = Some(honk_config::routing::DomainResolverConfig::Server(
+                tag.into(),
+            ));
+            config.push_node(node);
+        }
+
+        let servers: Vec<_> = upstreams(&config)
+            .into_iter()
+            .map(|server| (server.name, server.outbound))
+            .collect();
+        let direct = Some("direct".to_owned());
+        assert_eq!(
+            servers,
+            [
+                ("plain".to_owned(), None),
+                ("pinned".to_owned(), direct.clone()),
+                ("plain (direct)".to_owned(), direct),
+            ]
+        );
+
+        let pool = Arc::new(AnswerPool::default());
+        let forwarder = crate::forwarder::DnsForwarder::new(
+            Arc::clone(&pool) as _,
+            Arc::new(tokio::sync::Mutex::new(crate::cache::DnsCache::new(8))),
+            Arc::new(crate::routing::DnsRouter::new_from_dns_config(&config.dns).unwrap()),
+        )
+        .with_nodes_of(&config);
+        let hook = resolver(&DnsService::with_forwarder(Arc::new(forwarder)));
+        for (host, server, qtypes) in [
+            ("a.example", "plain (direct)", &[1, 28][..]),
+            ("B.example", "pinned", &[1]),
+            // No server of this name exists, so the real pool fails the lookup.
+            ("foreign.example", "theirs (direct)", &[1, 28]),
+            ("rule.example", "pinned", &[1, 28]),
+        ] {
+            let addresses = hook.lookup(host).expect("claimed").await.unwrap();
+            assert_eq!(addresses, [IpAddr::from([192, 0, 2, 90])], "{host}");
+            let mut asked = std::mem::take(&mut *pool.0.lock().unwrap());
+            asked.sort();
+            let expected: Vec<_> = qtypes
+                .iter()
+                .map(|qtype| (server.to_owned(), host.to_ascii_lowercase(), *qtype))
+                .collect();
+            assert_eq!(asked, expected);
+        }
+        assert!(hook.lookup("none.example").is_none());
     }
 
     #[tokio::test]

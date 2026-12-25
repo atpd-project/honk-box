@@ -69,9 +69,11 @@ On a `remote` provider, honk only reads the file at `path`. It does not write th
 
 ### `override_dialer`
 
-Replaces dial options of every node, as in sing-box: `detour`, `bind_interface`, `inet4_bind_address`, `inet6_bind_address`, `routing_mark`, `connect_timeout`, `tcp_fast_open`, `tcp_multi_path` and `udp_fragment`. An option that is not set keeps the node's value. Any other key fails `honk-box check`.
+Replaces dial options of every node, as in sing-box: `detour`, `bind_interface`, `inet4_bind_address`, `inet6_bind_address`, `routing_mark`, `connect_timeout`, `tcp_fast_open`, `tcp_multi_path`, `udp_fragment` and `domain_resolver`. An option that is not set keeps the node's value. Any other key fails `honk-box check`.
 
 `detour` must name a proxy outbound of this configuration, not a group. Nodes that cannot use a detour, such as QUIC protocols, are skipped with a warning.
+
+`domain_resolver` picks the DNS server that looks up the server names of the nodes: `"dns-direct"`, or `{ "server": "dns-direct", "strategy": "ipv4_only" }`. The rules are the same as for an outbound's own [`domain_resolver`](./dns.md#domain_resolver).
 
 On the eBPF gateway, a reload that changes `override_dialer` drops the provider's nodes and fetches them again, so no node dials with the old options. If that fetch needs one of those nodes, restart honk: startup uses the stored body.
 

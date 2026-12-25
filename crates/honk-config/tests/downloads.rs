@@ -118,6 +118,69 @@ fn override_dialer_is_validated() {
 }
 
 #[test]
+fn a_domain_resolver_names_a_dns_server_reached_directly() {
+    let config = |resolver: &serde_json::Value| {
+        serde_json::json!({
+            "dns": {"servers": [
+                {"type": "udp", "tag": "plain", "server": "192.0.2.53"},
+                {"type": "https", "tag": "pinned", "server": "192.0.2.54", "detour": "direct"},
+                {"type": "udp", "tag": "proxied", "server": "192.0.2.55", "detour": "front"},
+                {"type": "hosts", "tag": "table", "predefined": {"a.example": "192.0.2.1"}}
+            ]},
+            "outbounds": [{"type": "socks", "tag": "front", "server": "192.0.2.2", "server_port": 1080}],
+            "providers": [{"type": "remote", "tag": "p", "url": "https://192.0.2.1/sub",
+                "override_dialer": {"domain_resolver": resolver}}]
+        })
+    };
+    let on_outbound = |resolver: &serde_json::Value| {
+        let mut config = config(resolver);
+        config["outbounds"][0]["domain_resolver"] = resolver.clone();
+        config["providers"] = serde_json::json!([]);
+        config
+    };
+    for resolver in [
+        serde_json::json!("plain"),
+        serde_json::json!("pinned"),
+        serde_json::json!({"server": "plain", "strategy": "ipv4_only", "disable_cache": true, "client_subnet": ""}),
+        serde_json::json!(""),
+    ] {
+        for config in [config(&resolver), on_outbound(&resolver)] {
+            Config::check_sing_box_strict(&config.to_string())
+                .unwrap_or_else(|error| panic!("{resolver}: {error}"));
+        }
+    }
+    for (resolver, reason) in [
+        (serde_json::json!("missing"), "must name a dns server"),
+        (serde_json::json!("proxied"), "must name a dns server"),
+        (serde_json::json!("table"), "must name a dns server"),
+        (
+            serde_json::json!({"strategy": "ipv4_only"}),
+            "domain_resolver.server",
+        ),
+        (
+            serde_json::json!({"server": "plain", "strategy": "ipv5"}),
+            "not a dns strategy",
+        ),
+        (
+            serde_json::json!({"server": "plain", "rewrite_ttl": 60}),
+            "not implemented",
+        ),
+    ] {
+        for config in [config(&resolver), on_outbound(&resolver)] {
+            let error = check_error(config);
+            assert!(error.contains(reason), "{resolver}: {error}");
+        }
+    }
+
+    let typo = config(&serde_json::json!({"server": "plain", "stratgy": "ipv4_only"}));
+    assert_eq!(
+        honk_config::config::unknown_sing_box_keys(&typo),
+        ["providers[1].override_dialer.domain_resolver.stratgy"]
+    );
+    assert!(Config::from_json_str(&typo.to_string()).is_err());
+}
+
+#[test]
 fn a_provider_path_is_a_local_source_or_the_first_nodes_of_a_remote_one() {
     let config = parse(serde_json::json!({"providers": [
         {"type": "local", "tag": "a", "path": "nodes.json"},

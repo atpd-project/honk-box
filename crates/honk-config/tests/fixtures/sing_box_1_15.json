@@ -28,7 +28,10 @@
       "url": "https://sub.example/nodes",
       "path": "airport.json",
       "update_interval": "24h",
-      "http_client": "download"
+      "http_client": "download",
+      "override_dialer": {
+        "domain_resolver": { "server": "bootstrap", "strategy": "ipv4_only" }
+      }
     },
     { "tag": "home", "type": "local", "path": "home.json" }
   ],

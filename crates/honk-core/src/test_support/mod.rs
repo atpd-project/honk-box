@@ -34,6 +34,28 @@ pub fn run_exact_in_child(env: &str, name: &str) -> bool {
     true
 }
 
+/// A loopback DNS server with `answer` for every A query and no other record.
+#[cfg(test)]
+pub(crate) async fn name_server(answer: std::net::Ipv4Addr) -> std::net::SocketAddr {
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let address = socket.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut query = [0; 512];
+        while let Ok((length, peer)) = socket.recv_from(&mut query).await {
+            let mut reply = query[..length].to_vec();
+            reply[2..4].copy_from_slice(&[0x81, 0x80]);
+            if honk_dns::forwarder::parse_dns_question(&reply).is_some_and(|(_, qtype)| qtype == 1)
+            {
+                reply[6..8].copy_from_slice(&1_u16.to_be_bytes());
+                reply.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+                reply.extend_from_slice(&answer.octets());
+            }
+            socket.send_to(&reply, peer).await.unwrap();
+        }
+    });
+    address
+}
+
 /// A no-auth SOCKS5 server that relays IPv4 CONNECT requests over real
 /// sockets and records each requested target.
 pub struct Socks5Relay {

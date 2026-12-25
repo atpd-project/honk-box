@@ -17,6 +17,7 @@ use tokio::sync::{Mutex, OnceCell};
 
 use super::cache::{DnsCache, DnsCacheService};
 use super::engine::{DnsEngine, EngineError};
+use super::node_host::NodeHostUpstream;
 use super::policy::PolicyId;
 use super::response::ResponseError;
 use super::routing::DnsRouter;
@@ -145,8 +146,8 @@ pub struct DnsForwarder {
     pub stale_reply_ttl: u32,
     pub policy_id: Option<PolicyId>,
     /// Precomputed node-host policy decisions for this generation, including
-    /// indexed hosts declined by every `subtag()` rule; empty without one.
-    pub node_host_upstreams: Arc<HashMap<String, Option<String>>>,
+    /// indexed hosts declined by every `subtag()` rule.
+    pub node_host_upstreams: Arc<HashMap<String, Option<NodeHostUpstream>>>,
     pub query_timeout: Duration,
     pub dial_timeout: Duration,
     socket_budget: super::transport::DnsSocketBudget,
@@ -212,10 +213,13 @@ impl DnsForwarder {
                 node_hosts
                     .into_iter()
                     .map(|(host, tags)| {
-                        let upstream = self
-                            .routing
-                            .select_node_upstream(&host, &tags)
-                            .map(str::to_owned);
+                        let upstream =
+                            self.routing
+                                .select_node_upstream(&host, &tags)
+                                .map(|upstream| NodeHostUpstream {
+                                    upstream: upstream.to_owned(),
+                                    strategy: None,
+                                });
                         (host, upstream)
                     })
                     .collect(),
@@ -224,6 +228,21 @@ impl DnsForwarder {
             self.node_host_upstreams = Arc::default();
         }
         self
+    }
+
+    /// Compile every node-host decision of `config`: a node's own
+    /// `domain_resolver` comes before the `subtag()` rules.
+    pub fn with_nodes_of(self, config: &honk_config::Config) -> Self {
+        let mut this = self.with_node_hosts(super::node_host::index(config));
+        let resolvers = super::node_host::resolvers(config);
+        if !resolvers.is_empty() {
+            Arc::make_mut(&mut this.node_host_upstreams).extend(
+                resolvers
+                    .into_iter()
+                    .map(|(host, upstream)| (host, Some(upstream))),
+            );
+        }
+        this
     }
 
     /// Enable or disable the in-memory DNS cache (dae `optimistic_cache`).

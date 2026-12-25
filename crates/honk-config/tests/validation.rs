@@ -1010,7 +1010,6 @@ mod parse_only_options {
     #[test]
     fn non_default_dialer_options_are_rejected_naming_the_field() {
         for (field, value) in [
-            ("domain_resolver", json!("local")),
             ("reuse_addr", json!(true)),
             ("disable_tcp_keep_alive", json!(true)),
             ("tcp_keep_alive", json!("10m")),

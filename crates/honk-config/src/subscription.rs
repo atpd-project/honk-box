@@ -121,6 +121,8 @@ pub struct DialerOverride {
     pub tcp_multi_path: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub udp_fragment: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain_resolver: Option<crate::routing::DomainResolverConfig>,
 }
 
 impl DialerOverride {
@@ -141,6 +143,9 @@ impl DialerOverride {
         text(&mut dialer.detour, &self.detour);
         text(&mut dialer.bind_interface, &self.bind_interface);
         text(&mut dialer.connect_timeout, &self.connect_timeout);
+        if let Some(resolver) = &self.domain_resolver {
+            dialer.domain_resolver = Some(resolver.clone()).filter(|new| !new.is_unset());
+        }
         dialer.inet4_bind_address = self.inet4_bind_address.or(dialer.inet4_bind_address);
         dialer.inet6_bind_address = self.inet6_bind_address.or(dialer.inet6_bind_address);
         dialer.routing_mark = self.routing_mark.or(dialer.routing_mark);

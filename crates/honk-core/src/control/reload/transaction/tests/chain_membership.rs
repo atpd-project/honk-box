@@ -347,6 +347,56 @@ async fn provider_chain_indexes_only_physical_hostnames_for_subtag() {
 }
 
 #[tokio::test]
+async fn refreshed_nodes_are_looked_up_through_their_domain_resolver() {
+    let server = crate::test_support::name_server([192, 0, 2, 77].into()).await;
+    // Without a detour the server would follow the rules, here into `block`.
+    let config = Config::from_json_str(
+        &serde_json::json!({
+            "inbounds": [{ "type": "ebpf", "tag": "ebpf-in", "nfqueue_enable": false }],
+            "providers": [{ "type": "remote", "tag": "P", "url": "https://sub.invalid/" }],
+            "dns": {
+                "servers": [{
+                    "tag": "plain", "type": "udp",
+                    "server": server.ip().to_string(), "server_port": server.port()
+                }],
+                "final": "plain"
+            },
+            "route": { "final": "block" }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let provider = config.subscriptions[0].id;
+    let auth = honk_provider::subscription::SubscriptionAuthorizations::new(&config.subscriptions)
+        .unwrap();
+    let revision = auth.revision(provider).unwrap();
+    let cp = crate::control::tests::support::control_plane(config);
+    let mut node = Node::from_share_link("socks5://node.example:1080#node").unwrap();
+    node.dialer.domain_resolver = Some(honk_config::routing::DomainResolverConfig::Server(
+        "plain".into(),
+    ));
+    node.id = node.derive_id();
+    let outcome = cp
+        .merge_authorized_subscription_nodes_with_drain(
+            provider,
+            revision,
+            &auth,
+            vec![node],
+            Vec::new(),
+            &DrainTracker::new(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(outcome, ReloadOutcome::Committed { .. }));
+    let dns = cp.dns_service();
+    assert_eq!(
+        dns.resolve_node_host("node.example").await.unwrap(),
+        Some(vec![std::net::IpAddr::from([192, 0, 2, 77])])
+    );
+    assert!(!dns.claims_node_host("other.example"));
+}
+
+#[tokio::test]
 async fn chain_provider_refresh_rebinds_before_rebase_and_rejects_a_missing_hop() {
     use crate::control::tests::support::control_plane;
     use honk_provider::subscription::{SubscriptionAuthorizations, parse_subscription_content};

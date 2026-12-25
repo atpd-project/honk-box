@@ -185,6 +185,25 @@ impl Config {
         Ok(())
     }
 
+    fn validate_node_resolver(
+        &self,
+        source: &SourceRef,
+        setting: SettingPath,
+        dialer: &crate::node::DialerOptions,
+    ) -> Result<(), DetailedConfigError> {
+        match dialer.domain_resolver() {
+            Some(resolver) if self.dns.node_resolver(resolver.server()).is_none() => {
+                Err(config_validation_error(
+                    source,
+                    setting.field("domain_resolver"),
+                    "invalid-domain-resolver",
+                    "domain_resolver must name a dns server that looks names up without a proxy detour",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub(super) fn validate_reserved_names_detailed(
         &self,
         source: &SourceRef,
@@ -606,6 +625,7 @@ impl Config {
                 let mut options = crate::node::DialerOptions::default();
                 dialer.apply(&mut options);
                 options.validate_detailed_at(source, provider("override_dialer"))?;
+                self.validate_node_resolver(source, provider("override_dialer"), &options)?;
                 if options
                     .detour
                     .is_some_and(|detour| !self.nodes().any(|node| node.name == detour))
@@ -788,6 +808,13 @@ impl Config {
                     "unknown-rule-set-http-client",
                     "route.rule_set.http_client references an undeclared http_clients tag",
                 ));
+            }
+        }
+        // A fetched node has only the value of its checked `override_dialer`.
+        for (index, node) in self.nodes().enumerate() {
+            if node.subscription_id.is_none() {
+                let setting = SettingPath::new("nodes").index(index + 1);
+                self.validate_node_resolver(source, setting, &node.dialer)?;
             }
         }
         if let Some(resolver) = self.routing.default_domain_resolver.as_ref() {

@@ -173,6 +173,15 @@ const OVERRIDE_DIALER: &[&str] = &[
     "tcp_fast_open",
     "tcp_multi_path",
     "udp_fragment",
+    "domain_resolver",
+];
+
+const DOMAIN_RESOLVER: &[&str] = &[
+    "server",
+    "strategy",
+    "disable_cache",
+    "rewrite_ttl",
+    "client_subnet",
 ];
 
 const HTTP_CLIENT: &[&str] = &[
@@ -251,11 +260,13 @@ pub fn unknown_sing_box_keys(root: &Value) -> Vec<String> {
                 array_keys(&mut out, "providers", value, PROVIDER);
                 for (index, provider) in value.as_array().into_iter().flatten().enumerate() {
                     let path = format!("providers[{}].override_dialer", index + 1);
+                    let dialer = &provider["override_dialer"];
+                    object_keys(&mut out, &path, dialer, OVERRIDE_DIALER);
                     object_keys(
                         &mut out,
-                        &path,
-                        &provider["override_dialer"],
-                        OVERRIDE_DIALER,
+                        &format!("{path}.domain_resolver"),
+                        &dialer["domain_resolver"],
+                        DOMAIN_RESOLVER,
                     );
                 }
             }

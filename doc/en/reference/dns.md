@@ -399,6 +399,17 @@ Node server hosts resolve through the configured `bootstrap_resolver`, then `/et
 - Aliases are matched against every hostname that reaches the bootstrap resolver, not only node server hosts. That includes the URL host of a subscription, geodata or external UI download that names no explicit bootstrap resolver. It also includes a SOCKS5 node's UDP relay host, and the bootstrap fallback of health checks, latency tests, connectivity probes and internal name resolution. DNS upstream hostnames and ECH discovery do not reach the hook.
 - Each DNS generation precomputes node-host policy outcomes, including nonmatching hosts, from the subscription tags and ordered rules. Native flow traces report `partial` with `not_instrumented` when consuming these outcomes. The node-host rule decision is not captured.
 
+#### `domain_resolver`
+
+A proxy outbound's `domain_resolver` sends the lookup of its server names, including XHTTP download hosts, to one DNS server, as in sing-box. [`override_dialer`](./subscription.md#override_dialer) sets it for every node of a provider. The value is a server tag, or an object with `server` and an optional `strategy`, which replaces `dns.strategy` for this lookup.
+
+- The server must be in `dns.servers` and must not have a proxy `detour`. `hosts`, `rcode`, `group` and `tailscale` servers are refused. A server without a `detour` is always dialed directly for these lookups, also where `route.rules` would send it through a proxy.
+- Answers are not cached, so `disable_cache` changes nothing. `rewrite_ttl` and `client_subnet` are refused.
+- It comes before `subtag` rules and after `use_host` aliases. A failed lookup fails the connection; there is no fallback.
+- It applies to the hostname. If nodes with the same server name have different values, honk warns and uses the first. A node without `domain_resolver` that shares the name uses it too.
+- honk ignores a `domain_resolver` inside a subscription body, because it names a server of the provider's own configuration. Use `override_dialer`. The offline `delay` subcommand ignores the key too.
+- With a `detour` or an exit group, the previous hop resolves the server name, so `domain_resolver` is not used.
+
 ### Request actions
 
 | Action | Result |

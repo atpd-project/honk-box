@@ -1,5 +1,6 @@
 mod action_reasons;
 mod clash_display;
+mod domain_resolver;
 mod hijack_dns;
 mod network;
 pub(crate) mod preferred_by;
@@ -15,6 +16,7 @@ pub(crate) use action_reasons::{
 };
 pub use clash_display::ClashRuleDisplay;
 use clash_display::clash_api_rule_type;
+pub use domain_resolver::{DomainResolverConfig, DomainResolverOptions};
 pub use network::NetworkCondition;
 use network::add_private_ranges;
 pub use resolve::ResolveOptions;
@@ -1162,24 +1164,6 @@ impl RoutingOutbound {
     }
 }
 
-/// `sing-box` `route.default_domain_resolver` value (either a DNS server tag
-/// string or an options object).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum DomainResolverConfig {
-    Server(String),
-    Options(DomainResolverOptions),
-}
-
-impl DomainResolverConfig {
-    pub fn server(&self) -> &str {
-        match self {
-            Self::Server(tag) => tag.as_str(),
-            Self::Options(opts) => opts.server.as_str(),
-        }
-    }
-}
-
 impl RoutingConfig {
     pub fn default_domain_resolver_server(&self) -> &str {
         self.default_domain_resolver
@@ -1187,21 +1171,6 @@ impl RoutingConfig {
             .map(DomainResolverConfig::server)
             .unwrap_or("")
     }
-}
-
-/// Structured form of `sing-box` `route.default_domain_resolver`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct DomainResolverOptions {
-    pub server: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub strategy: Option<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub disable_cache: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rewrite_ttl: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_subnet: Option<String>,
 }
 
 /// Routing configuration (`"route"`).
