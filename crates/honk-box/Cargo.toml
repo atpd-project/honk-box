@@ -77,9 +77,11 @@ serde = { workspace = true, optional = true }
 tikv-jemallocator = { version = "0.7", optional = true }
 url = { workspace = true, optional = true }
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [target.'cfg(unix)'.dev-dependencies]
 nix = { workspace = true, features = ["signal", "user"] }
-tempfile.workspace = true
 
 [lints]
 workspace = true
