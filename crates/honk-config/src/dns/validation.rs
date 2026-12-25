@@ -1,5 +1,5 @@
 use super::{
-    DnsCond, DnsConfig, DnsRequestAction, DnsResponseAction, DnsTagMatcher, DohMethod,
+    DnsCond, DnsConfig, DnsRequestAction, DnsResponseAction, DnsServer, DnsTagMatcher, DohMethod,
     MANAGED_DOH_HEADERS,
 };
 use crate::diagnostic::{SettingPath, SourceRef};
@@ -183,6 +183,41 @@ impl DnsConfig {
     ) -> Result<(), DetailedConfigError> {
         let routing = &self.routing;
         for (index, rule) in routing.request.rules.iter().enumerate() {
+            let setting = || {
+                SettingPath::new("dns")
+                    .field("rules")
+                    .index(index + 1)
+                    .field("preferred_by")
+            };
+            let mut servers = Vec::new();
+            for condition in &rule.conditions {
+                condition.any(&mut |condition| {
+                    if let DnsCond::PreferredBy { names, .. } = condition {
+                        servers.extend(names.iter().cloned());
+                    }
+                    false
+                });
+            }
+            for tag in &servers {
+                self.check_upstream_reference(tag, source, Some(index), setting)?;
+                if self.servers.iter().any(|server| {
+                    server.tag() == tag
+                        && !matches!(
+                            server,
+                            DnsServer::Tailscale(_) | DnsServer::Hosts(_) | DnsServer::Local(_)
+                        )
+                }) {
+                    let mut error = DetailedConfigError::new(
+                        ErrorCategory::Validation,
+                        "unsupported-preferred-by",
+                        source.clone(),
+                        setting(),
+                        "preferred_by in a DNS rule must name DNS servers of type tailscale, hosts or local",
+                    );
+                    error.diagnostic.entry_index = Some(index + 1);
+                    return Err(error);
+                }
+            }
             if let DnsRequestAction::Upstream(target) = &rule.action {
                 self.check_upstream_reference(target, source, Some(index), || {
                     SettingPath::new("dns")

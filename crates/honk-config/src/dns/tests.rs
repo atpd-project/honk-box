@@ -463,6 +463,13 @@ fn dns_rule_matchers_and_actions_parse_and_round_trip() {
         (json!({ "network": "udp" }), vec![udp()]),
         (json!({ "port": 53, "invert": true }), vec![port(true, 53)]),
         (
+            json!({ "preferred_by": "ts", "invert": true }),
+            vec![DnsCond::PreferredBy {
+                not: true,
+                names: vec!["ts".into()],
+            }],
+        ),
+        (
             json!({ "network": ["tcp"], "port": [53], "invert": true }),
             vec![DnsCond::NotAll {
                 conditions: vec![tcp(), port(false, 53)],

@@ -348,6 +348,14 @@ fn conditions(writer: &mut Writer, values: &[DnsCond]) -> Result<(), PolicyError
                     writer.u16(*port);
                 }
             }
+            DnsCond::PreferredBy { not, names } => {
+                writer.byte(12);
+                writer.byte(u8::from(*not));
+                writer.len(names.len())?;
+                for name in names {
+                    writer.string(&exact(name, "condition server")?)?;
+                }
+            }
             DnsCond::AnyOf { rules } => {
                 writer.byte(11);
                 writer.len(rules.len())?;

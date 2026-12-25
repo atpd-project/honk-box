@@ -312,11 +312,11 @@ DoH 和 DoH3 預設以 `application/dns-message` 傳送 `POST` 請求，同時�
 
 Request 路由是有序的 `dns.rules[]` 陣列，回退是 `dns.final`；response 路由是 `dns.response.rules[]`，回退是 `dns.response.fallback`。第一條匹配的規則生效。
 
-Request 規則帶 matcher 欄位，外加 `server`（伺服器 tag）或 `action`（`reject`、`predefined` 或 `as_is`）二選一。matcher 欄位有 `domain`（精確）、`domain_suffix`、`domain_keyword`、`domain_regex`、`source_ip_cidr`、`clash_mode`、`query_type`、`ip_version`、`network`、`port` 和 `rule_set`；每個欄位接受單個值或陣列（`ip_version` 只接受單個值）。同一欄位內的值按 OR 組合，不同欄位按 AND 組合。`"invert": true` 對規則的 matcher 欄位整體取反。
+Request 規則帶 matcher 欄位，外加 `server`（伺服器 tag）或 `action`（`reject`、`predefined` 或 `as_is`）二選一。matcher 欄位有 `domain`（精確）、`domain_suffix`、`domain_keyword`、`domain_regex`、`source_ip_cidr`、`clash_mode`、`query_type`、`ip_version`、`network`、`port`、`preferred_by` 和 `rule_set`；每個欄位接受單個值或陣列（`ip_version` 只接受單個值）。同一欄位內的值按 OR 組合，不同欄位按 AND 組合。`"invert": true` 對規則的 matcher 欄位整體取反。
 
 邏輯規則用來組合其他規則：`{"type": "logical", "mode": "or", "rules": [...], "server": "<tag>"}`。`mode` 為 `and` 或 `or`。內層規則只能帶 matcher 欄位、`invert` 或另一條邏輯規則；外層規則自身不能帶 matcher 欄位。
 
-扁平欄位表達不了的條件——`subtag` matcher、逐條件取反、或不同條件種類各自取反——改用明確的 `conditions[]` 形式，此時 `action` 寫 `"reject"`、`"as_is"` 或 `{"upstream": "<tag>"}`。每個條件是一個物件，帶 `type`（`qname`、`qtype`、`sip`、`subtag`、`clash_mode`、`network`、`port`、`upstream`、`ip`、`rule_set`）、可選的 `"not": true` 和它的 matcher 清單；條件之間按 AND 組合，同一條件內的 matcher 按 OR 組合。Response 規則一律用這種 `conditions[]` 形式，`action` 寫 `"accept"`、`"reject"` 或 `{"upstream": "<tag>"}`。
+扁平欄位表達不了的條件——`subtag` matcher、逐條件取反、或不同條件種類各自取反——改用明確的 `conditions[]` 形式，此時 `action` 寫 `"reject"`、`"as_is"` 或 `{"upstream": "<tag>"}`。每個條件是一個物件，帶 `type`（`qname`、`qtype`、`sip`、`subtag`、`clash_mode`、`network`、`port`、`preferred_by`、`upstream`、`ip`、`rule_set`）、可選的 `"not": true` 和它的 matcher 清單；條件之間按 AND 組合，同一條件內的 matcher 按 OR 組合。Response 規則一律用這種 `conditions[]` 形式，`action` 寫 `"accept"`、`"reject"` 或 `{"upstream": "<tag>"}`。
 
 `query_type` 中未知的 QTYPE 名稱會讓載入失敗；應改正名稱或改用數字型別碼。規則或條件裡出現 honk 不支援的 key 同樣會讓載入失敗，`honk-box check` 會列出它；以 `_` 開頭的 key 是註解。沒有任何條件的 Request 規則會匹配所有查詢，因此也會被拒絕：預設伺服器請寫在 `dns.final`。同一條規則不能同時使用 matcher 欄位和 `conditions[]`。無效的 `domain_regex` 或 `subtag` 正規表示式，以及空的來源清單，能通過 JSON 載入，但會讓啟動或 reload 失敗。`source_ip_cidr` 中的無效網路同樣會讓完整設定驗證失敗，而不是把規則丟棄。
 
@@ -334,6 +334,7 @@ Request 規則帶 matcher 欄位，外加 `server`（伺服器 tag）或 `action
 | `ip_version: 4` | 僅 request | `4` 匹配 A 查詢，`6` 匹配 AAAA 查詢；其他類型永不匹配。 |
 | `network: "udp"`，或 `network` 條件的 `networks` | 僅 request | 匹配用戶端所用的傳輸：`udp` 或 `tcp`。 |
 | `port: 53`，或 `port` 條件的 `ports` | 僅 request | 匹配用戶端傳送被攔截查詢時的目的埠。傳往 `dns.bind` 的查詢沒有該值。 |
+| `preferred_by: ["ts"]`，或 `preferred_by` 條件的 `names` | 僅 request | 匹配所列 DNS 伺服器自己知道的名稱。值是伺服器 tag，類型須為 `tailscale`（已連線時該 tailnet 的名稱，含短名稱）、`hosts`（`predefined` 或其檔案中的名稱）或 `local`（系統 hosts 檔案中的名稱）。其他類型或未知 tag 無法通過校驗。 |
 | `clash_mode: ["Rule", "Google VPN"]`，或 `clash_mode` 條件的 `names` | 僅 request | 匹配目前的 Clash 模式；名稱規則同路由的 [`clash_mode`](./routing.md#clash_mode)。 |
 | `subtag` 條件的 `tags`：`[{"exact": "MyAirport"}, {"keyword": "Air"}, {"regex": "^Paid"}]` | 僅 request | 匹配[節點伺服器網域](#節點伺服器網域)查詢所屬訂閱的 tag：精確值、keyword 或 regex，區分大小寫。 |
 | `upstream` 條件的 `names` | 僅 response | 匹配產生目前應答的伺服器 tag。名稱精確比較。 |

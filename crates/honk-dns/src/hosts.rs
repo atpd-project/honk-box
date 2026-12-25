@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::net::IpAddr;
+use std::path::Path;
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context as _;
 use honk_config::dns::{DnsRcode, DnsUpstream, HostsDnsPredefinedValue, HostsDnsServer};
@@ -22,6 +24,8 @@ const QTYPE_AAAA: u16 = 28;
 const NXDOMAIN: u8 = 3;
 /// sing-box's default DNS TTL.
 const HOSTS_TTL_SECS: u32 = 600;
+/// How long [`SystemHosts`] trusts its last look at the file, as in sing-box.
+const SYSTEM_HOSTS_RECHECK: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum HostsEntry {
@@ -95,6 +99,12 @@ impl HostsTable {
         Ok(())
     }
 
+    /// Whether an entry names `domain`, whatever it points to.
+    pub fn contains(&self, domain: &str) -> bool {
+        let name = normalize_domain(domain);
+        self.predefined.contains_key(&name) || self.file_entries.contains_key(&name)
+    }
+
     /// Addresses of `domain`, `None` when no entry names it. `predefined`
     /// entries win over the files.
     pub fn lookup(&self, domain: &str) -> Result<Option<&[IpAddr]>, HostsError> {
@@ -117,6 +127,50 @@ impl HostsTable {
             }
         }
         Err(HostsError::AliasDepthExceeded(current))
+    }
+}
+
+/// Names of the system hosts file, which may change while honk runs.
+#[derive(Default)]
+pub(crate) struct SystemHosts(parking_lot::Mutex<Option<SystemHostsRead>>);
+
+struct SystemHostsRead {
+    checked: Instant,
+    modified: Option<SystemTime>,
+    table: HostsTable,
+}
+
+impl SystemHosts {
+    pub(crate) fn contains(&self, path: &Path, domain: &str) -> bool {
+        let mut read = self.0.lock();
+        if let Some(read) = read.as_ref()
+            && read.checked.elapsed() < SYSTEM_HOSTS_RECHECK
+        {
+            return read.table.contains(domain);
+        }
+        let mut modified = fs::metadata(path).and_then(|meta| meta.modified()).ok();
+        let table = match read.take() {
+            Some(old) if modified.is_some() && old.modified == modified => old.table,
+            old => match fs::read_to_string(path) {
+                Ok(content) => {
+                    let mut table = HostsTable::default();
+                    table.load_hosts_content(&content);
+                    table
+                }
+                // Without a time the next check reads the file again.
+                Err(_) => {
+                    modified = None;
+                    old.map(|old| old.table).unwrap_or_default()
+                }
+            },
+        };
+        let found = table.contains(domain);
+        *read = Some(SystemHostsRead {
+            checked: Instant::now(),
+            modified,
+            table,
+        });
+        found
     }
 }
 
@@ -272,5 +326,33 @@ mod tests {
         assert_eq!(look(&t, "localhost."), [ip("127.0.0.1"), ip("::1")]);
         assert_eq!(look(&t, "override.local"), [ip("127.0.0.99")]);
         assert!(t.lookup("ignored.local").unwrap().is_none());
+    }
+
+    #[test]
+    fn system_hosts_picks_up_a_changed_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), "192.0.2.1 old.test\n").unwrap();
+        let hosts = SystemHosts::default();
+        assert!(hosts.contains(file.path(), "old.test"));
+
+        fs::write(file.path(), "192.0.2.1 new.test\n").unwrap();
+        file.as_file()
+            .set_modified(SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
+        assert!(!hosts.contains(file.path(), "new.test"), "checked just now");
+        let earlier = Instant::now().checked_sub(SYSTEM_HOSTS_RECHECK).unwrap();
+        hosts.0.lock().as_mut().unwrap().checked = earlier;
+        assert!(hosts.contains(file.path(), "new.test"));
+        assert!(!hosts.contains(file.path(), "old.test"));
+
+        fs::write(file.path(), b"\xff").unwrap();
+        file.as_file()
+            .set_modified(SystemTime::now() + Duration::from_secs(120))
+            .unwrap();
+        hosts.0.lock().as_mut().unwrap().checked = earlier;
+        assert!(
+            hosts.contains(file.path(), "new.test"),
+            "an unreadable file keeps the names"
+        );
     }
 }

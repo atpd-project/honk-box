@@ -307,6 +307,15 @@ mod compiler {
                         ports: ports.clone(),
                     })
                 }
+                DnsCond::PreferredBy { not, names } => {
+                    if !allow_sip {
+                        anyhow::bail!("DNS preferred_by condition is request-only");
+                    }
+                    Ok(CompiledCond::PreferredBy {
+                        not: *not,
+                        servers: names.clone(),
+                    })
+                }
                 DnsCond::AnyOf { rules } => rules
                     .iter()
                     .map(|rule| compile_conditions(rule, modes, shared, allow_sip))
@@ -396,7 +405,7 @@ mod matcher {
     use honk_config::dns::DnsNetwork;
     use honk_router::{BinaryLpmTrie, CompactDomainSet, CompiledRegexSet};
 
-    use super::DnsClient;
+    use super::{DnsClient, PreferredNames};
 
     #[derive(Clone)]
     pub(super) struct CompiledQnameSet {
@@ -458,6 +467,10 @@ mod matcher {
             not: bool,
             ports: Vec<u16>,
         },
+        PreferredBy {
+            not: bool,
+            servers: Vec<String>,
+        },
         AnyOf(Vec<Vec<CompiledCond>>),
         NotAll(Vec<CompiledCond>),
     }
@@ -470,6 +483,7 @@ mod matcher {
         clash_mode: Option<u8>,
         answer_ips: &'a [IpAddr],
         from_upstream: &'a str,
+        preferred_names: Option<&'a PreferredNames>,
     }
 
     pub(super) struct ResponseContext<'a> {
@@ -483,6 +497,7 @@ mod matcher {
             qtype: u16,
             client: DnsClient,
             clash_mode: u8,
+            preferred_names: Option<&'a PreferredNames>,
         ) -> Self {
             Self {
                 domain,
@@ -492,6 +507,7 @@ mod matcher {
                 clash_mode: Some(clash_mode),
                 answer_ips: &[],
                 from_upstream: "",
+                preferred_names,
             }
         }
 
@@ -510,6 +526,7 @@ mod matcher {
                 clash_mode: Some(clash_mode),
                 answer_ips: &[],
                 from_upstream: "",
+                preferred_names: None,
             }
         }
 
@@ -522,6 +539,7 @@ mod matcher {
                 clash_mode: None,
                 answer_ips: context.answer_ips,
                 from_upstream: context.from_upstream,
+                preferred_names: None,
             }
         }
     }
@@ -618,6 +636,13 @@ mod matcher {
                 let port = value.client.port?;
                 (ports.contains(&port), *not)
             }
+            CompiledCond::PreferredBy { not, servers } => {
+                let prefers = value.preferred_names?;
+                (
+                    servers.iter().any(|server| prefers(server, value.domain)),
+                    *not,
+                )
+            }
             CompiledCond::AnyOf(rules) => {
                 let mut unknown = false;
                 for rule in rules {
@@ -640,6 +665,7 @@ mod tests;
 
 use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
+use std::sync::{Arc, OnceLock};
 
 use honk_config::dns::{
     DnsConfig, DnsNetwork, DnsRcode, DnsRequestAction, DnsResponseAction, DnsResponseRouting,
@@ -659,6 +685,9 @@ pub struct DnsClient {
     pub network: Option<DnsNetwork>,
     pub port: Option<u16>,
 }
+
+/// Whether the DNS server with the first tag prefers the second, lowercase name.
+pub(crate) type PreferredNames = dyn Fn(&str, &str) -> bool + Send + Sync;
 
 /// Output of request routing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -693,6 +722,9 @@ pub struct DnsRouter {
     fixed_domain_ttl: HashMap<String, u32>,
     default_reject_rcode: Option<DnsRcode>,
     rule_count: usize,
+    /// Set by the upstream pool, which owns the servers. Empty when no rule uses it.
+    preferred_names: OnceLock<Arc<PreferredNames>>,
+    uses_preferred_by: bool,
 }
 
 impl DnsRouter {
@@ -750,6 +782,7 @@ impl DnsRouter {
         shared: &mut SharedMatchers,
     ) -> anyhow::Result<Self> {
         let compiled = compile(request, response, modes, shared)?;
+        let uses_preferred_by = request.uses_preferred_by();
         Ok(Self {
             rule_count: request.rules.len() + response.rules.len(),
             request_rules: compiled.request_rules,
@@ -762,7 +795,19 @@ impl DnsRouter {
             response_fallback: response.fallback.clone(),
             fixed_domain_ttl: fixed_domain_ttl.clone(),
             default_reject_rcode: None,
+            preferred_names: OnceLock::new(),
+            uses_preferred_by,
         })
+    }
+
+    /// Answers `preferred_by` from `names`; without such a rule nothing is kept.
+    pub(crate) fn set_preferred_names(
+        &self,
+        names: impl Fn(&str, &str) -> bool + Send + Sync + 'static,
+    ) {
+        if self.uses_preferred_by {
+            let _ = self.preferred_names.set(Arc::new(names));
+        }
     }
 
     /// Select a request route for a domain that has already been normalized to
@@ -799,7 +844,13 @@ impl DnsRouter {
         client: DnsClient,
         clash_mode: u8,
     ) -> (DnsRequestDecision, crate::outcome::RouteSource) {
-        let evaluation = Evaluation::request(domain, qtype, client, clash_mode);
+        let evaluation = Evaluation::request(
+            domain,
+            qtype,
+            client,
+            clash_mode,
+            self.preferred_names.get().map(Arc::as_ref),
+        );
         let mut capture =
             crate::observe::flows::dns::RuleCapture::request(domain, qtype, client.source_ip);
         #[cfg(feature = "native_api")]
@@ -987,6 +1038,7 @@ impl DnsRouter {
             1,
             DnsClient::default(),
             honk_adapter::published_mode_id(),
+            self.preferred_names.get().map(Arc::as_ref),
         );
         for rule in &self.request_rules {
             if eval_conditions(&rule.conditions, &evaluation) {

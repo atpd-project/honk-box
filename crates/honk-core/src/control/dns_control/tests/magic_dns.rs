@@ -45,11 +45,29 @@ async fn magic_dns_resolves_ts_net_and_search_domain_without_upstream_io() {
     let dns_router = Arc::new(DnsRouter::new_from_dns_config(&dns_cfg).unwrap());
     let pool = Arc::new(UpstreamPool::new(&dns_cfg.upstreams(), dns_router.clone()).unwrap());
 
+    let mut split_cfg = dns_cfg.clone();
+    split_cfg.push_upstream(DnsUpstream {
+        name: "remote".into(),
+        address: "192.0.2.1:53".into(),
+        ..Default::default()
+    });
+    split_cfg.routing.request =
+        serde_json::from_str(r#"{"rules":[{"preferred_by":"ts","server":"ts"}],"final":"remote"}"#)
+            .unwrap();
+    let split_router = Arc::new(DnsRouter::new_from_dns_config(&split_cfg).unwrap());
+    let split_pool = UpstreamPool::new(&split_cfg.upstreams(), split_router.clone()).unwrap();
+    let selected = |name| match split_router.select_request(name, 1) {
+        honk_dns::routing::DnsRequestDecision::Upstream(server) => server,
+        other => panic!("{other:?}"),
+    };
+
     let identity = NodeIdentity::generate();
     let transport = Arc::new(MarkedDirectTransport::new(0, None));
     let (engine, handle, event_tx) =
         TailscaleEngine::from_manual_snapshot_for_tests(identity, transport, None);
     pool.set_tailscale_handle("ts-home", handle.clone());
+    split_pool.sync_tailscale_handles(|_| Some(handle.clone()));
+    assert_eq!(selected("nas.tailnet.ts.net"), "remote", "not ready yet");
 
     let router = Arc::new(
         Router::new(
@@ -160,6 +178,9 @@ async fn magic_dns_resolves_ts_net_and_search_domain_without_upstream_io() {
     })
     .await
     .expect("handle becomes ready");
+    assert_eq!(selected("nas.tailnet.ts.net"), "ts");
+    assert_eq!(selected("nas"), "ts");
+    assert_eq!(selected("www.example.org"), "remote");
 
     // 3. Full `.ts.net` A and AAAA resolution + DomainRouting projection.
     let admitted = controller.try_admit_query(false).unwrap();

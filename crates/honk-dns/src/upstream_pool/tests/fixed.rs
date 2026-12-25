@@ -91,3 +91,42 @@ fn hosts_server_reports_a_missing_file_and_an_alias_loop() {
         assert!(format!("{error:#}").contains("'table'"), "{error:#}");
     }
 }
+
+#[test]
+fn preferred_by_matches_the_names_of_hosts_and_local_servers() {
+    use crate::routing::DnsRequestDecision;
+
+    let config: DnsConfig = serde_json::from_value(serde_json::json!({
+        "servers": [
+            { "type": "udp", "tag": "remote", "server": "192.0.2.1" },
+            { "type": "hosts", "tag": "table", "path": "/dev/null",
+              "predefined": { "a.test": "192.0.2.2", "alias.test": "elsewhere.test" } },
+            { "type": "local", "tag": "system" }
+        ],
+        "rules": [
+            { "preferred_by": "table", "server": "table" },
+            { "preferred_by": "system", "server": "system" }
+        ],
+        "final": "remote"
+    }))
+    .unwrap();
+    let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
+    assert_eq!(
+        router.select_request("a.test", 1),
+        DnsRequestDecision::Upstream("remote".into()),
+        "no pool answers for the servers yet"
+    );
+    let _pool = UpstreamPool::new(&config.upstreams(), Arc::clone(&router)).unwrap();
+    for (name, server) in [
+        ("A.test", "table"),
+        ("alias.test", "table"),
+        ("localhost", "system"),
+        ("elsewhere.test", "remote"),
+    ] {
+        assert_eq!(
+            router.select_request(name, 1),
+            DnsRequestDecision::Upstream(server.into()),
+            "{name}"
+        );
+    }
+}

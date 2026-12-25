@@ -58,7 +58,7 @@ JSON 設定頂層的 `route` 物件定義有序流量規則（`route.rules[]`）
 | `dscp` | 匹配 DSCP 值（範例設定中為字串形式）；封包的取值為 `0` 到 `63`。 | `dscp` |
 | [`clash_mode`](#clash_mode) | 按名稱匹配目前的 Clash 模式。 | `clash_mode` |
 | `inbound`、`inbound_type`、`auth_user` | 匹配入站的 tag、類型，或入站驗證出的使用者。eBPF 路徑不提供這些值。 | `inbound`, `inbound_type`, `auth_user` |
-| `preferred_by` | 匹配所寫端點承載的位址：`wireguard` 端點的 `allowed_ips`，或 `tailscale` 端點的 tailnet 網段 `100.64.0.0/10` 和 `fd7a:115c:a1e0::/48`。它不匹配名稱。開啟 `accept_routes` 的 tailscale 端點和其他出站會被拒絕。DNS 規則不接受它。 | `ip` |
+| `preferred_by` | 匹配所寫端點承載的位址：`wireguard` 端點的 `allowed_ips`，或 `tailscale` 端點的 tailnet 網段 `100.64.0.0/10` 和 `fd7a:115c:a1e0::/48`。它不匹配名稱。開啟 `accept_routes` 的 tailscale 端點和其他出站會被拒絕。在 [DNS 規則](./dns.md#條件)中，它改為列出 DNS 伺服器。 | `ip` |
 | `domain_is_ech` | 為 `true` 時，匹配[嗅探](#嗅探)到的 ClientHello 帶有 ECH 的 TLS 或 QUIC 流量。 | `domain_is_ech` |
 | `wifi_ssid` | 比對目前連線的 Wi-Fi 名稱，須完全一致且區分大小寫。見[網路規則](#網路規則)。 | `network_state` |
 | `default_interface_address` | 列出的每個 CIDR 都與預設介面的某個網段重疊時比對成功。見[網路規則](#網路規則)。 | `network_state` |

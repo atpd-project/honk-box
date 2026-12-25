@@ -58,7 +58,7 @@ JSON 配置顶层的 `route` 对象定义有序流量规则（`route.rules[]`）
 | `dscp` | 匹配 DSCP 值（示例配置中为字符串形式）；数据包的取值为 `0` 到 `63`。 | `dscp` |
 | [`clash_mode`](#clash_mode) | 按名称匹配当前 Clash 模式。 | `clash_mode` |
 | `inbound`、`inbound_type`、`auth_user` | 匹配入站的 tag、类型，或入站认证出的用户。eBPF 路径不提供这些值。 | `inbound`, `inbound_type`, `auth_user` |
-| `preferred_by` | 匹配所写端点承载的地址：`wireguard` 端点的 `allowed_ips`，或 `tailscale` 端点的 tailnet 网段 `100.64.0.0/10` 和 `fd7a:115c:a1e0::/48`。它不匹配名称。开启 `accept_routes` 的 tailscale 端点和其他出站会被拒绝。DNS 规则不接受它。 | `ip` |
+| `preferred_by` | 匹配所写端点承载的地址：`wireguard` 端点的 `allowed_ips`，或 `tailscale` 端点的 tailnet 网段 `100.64.0.0/10` 和 `fd7a:115c:a1e0::/48`。它不匹配名称。开启 `accept_routes` 的 tailscale 端点和其他出站会被拒绝。在 [DNS 规则](./dns.md#条件)中，它改为列出 DNS 服务器。 | `ip` |
 | `domain_is_ech` | 为 `true` 时，匹配[嗅探](#嗅探)到的 ClientHello 带有 ECH 的 TLS 或 QUIC 流量。 | `domain_is_ech` |
 | `wifi_ssid` | 匹配当前连接的 Wi-Fi 名称，须完全一致且区分大小写。见[网络规则](#网络规则)。 | `network_state` |
 | `default_interface_address` | 列出的每个 CIDR 都与默认接口的某个网段重叠时匹配。见[网络规则](#网络规则)。 | `network_state` |

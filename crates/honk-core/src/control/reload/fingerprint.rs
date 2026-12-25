@@ -99,7 +99,9 @@ pub(in crate::control) fn declaring_sources_replaced(current: &Config, candidate
 }
 
 pub(in crate::control) fn dns_routing_state_reusable(current: &Config, candidate: &Config) -> bool {
-    current.dns.routing == candidate.dns.routing
+    // A router with `preferred_by` holds the servers of its own upstream pool.
+    !candidate.dns.routing.request.uses_preferred_by()
+        && current.dns.routing == candidate.dns.routing
         && current.dns.fixed_domain_ttl == candidate.dns.fixed_domain_ttl
         && current.dns.default_reject_rcode == candidate.dns.default_reject_rcode
         && current.routing.rule_set == candidate.routing.rule_set
@@ -219,6 +221,13 @@ mod tests {
 
         second.dns.fixed_domain_ttl.insert("example.com".into(), 60);
         assert!(!dns_routing_state_reusable(&first, &second));
+
+        second = first.clone();
+        second.dns = serde_json::from_str(
+            r#"{"servers":[{"tag":"h","type":"hosts"}],"rules":[{"preferred_by":"h","server":"h"}]}"#,
+        )
+        .unwrap();
+        assert!(!dns_routing_state_reusable(&second, &second));
 
         second = first.clone();
         second.dns.default_reject_rcode = Some(honk_config::dns::DnsRcode::NOERROR);

@@ -442,3 +442,41 @@ fn doh_method_and_headers_validate_and_translate_from_sing_box() {
         assert!(cfg.validate_detailed().is_err(), "{bad_json}");
     }
 }
+
+#[test]
+fn preferred_by_in_a_dns_rule_names_a_server_that_knows_its_names() {
+    let check = |rule: serde_json::Value| {
+        let mut rule = rule;
+        rule["server"] = "remote".into();
+        let config = serde_json::json!({
+            "dns": {
+                "servers": [
+                    { "tag": "remote", "type": "udp", "server": "192.0.2.1" },
+                    { "tag": "table", "type": "hosts", "predefined": { "a.test": "192.0.2.2" } },
+                    { "tag": "system", "type": "local" }
+                ],
+                "rules": [rule],
+                "final": "remote"
+            }
+        });
+        Config::from_json_str(&config.to_string())
+            .unwrap()
+            .validate_detailed()
+            .map_err(|error| (error.diagnostic.code, error.diagnostic.setting.to_string()))
+    };
+    check(serde_json::json!({ "preferred_by": ["table", "system"] })).unwrap();
+    for (tag, code) in [
+        ("remote", "unsupported-preferred-by"),
+        ("missing", "unknown-dns-upstream"),
+    ] {
+        for rule in [
+            serde_json::json!({ "preferred_by": tag }),
+            serde_json::json!({ "type": "logical", "mode": "or",
+                "rules": [{ "domain": "b.test" }, { "preferred_by": ["table", tag] }] }),
+        ] {
+            let (found, setting) = check(rule).unwrap_err();
+            assert_eq!(found, code, "{tag}");
+            assert_eq!(setting, "dns.rules[1].preferred_by");
+        }
+    }
+}
