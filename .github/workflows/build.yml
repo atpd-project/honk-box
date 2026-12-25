@@ -341,7 +341,7 @@ jobs:
       - name: Build single-binary honk-box.exe (client-only, no server-inbounds)
         shell: pwsh
         run: |
-          cargo build --locked --profile release-perf -p honk-box --bin honk-box --no-default-features
+          cargo build --locked --profile release-perf -p honk-box --bin honk-box --no-default-features --features clash_api,userspace_native_api
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\target\release-perf\honk-box.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -357,6 +357,28 @@ jobs:
           python ci/windows-tun-e2e.py .\target\release-perf\honk-box.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Query both control APIs of the single binary
+        shell: pwsh
+        run: |
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\apis"
+          '{"experimental":{"clash_api":{"external_controller":"127.0.0.1:19090"},"native_api":{"enabled":true,"listen":"127.0.0.1:19080","allow_anonymous_loopback":true}},"route":{"final":"direct"}}' | Set-Content "$dir\config.json"
+          $honk = Start-Process .\target\release-perf\honk-box.exe -ArgumentList "--config", "$dir\config.json" -PassThru -NoNewWindow
+          try {
+            foreach ($url in "http://127.0.0.1:19090/proxies", "http://127.0.0.1:19080/api/v1/health") {
+              for ($try = 1; ; $try++) {
+                try {
+                  Invoke-RestMethod $url -TimeoutSec 5 | ConvertTo-Json -Depth 5
+                  break
+                } catch {
+                  if ($honk.HasExited -or $try -ge 20) { throw }
+                  Start-Sleep 1
+                }
+              }
+            }
+          } finally {
+            $honk.Kill()
+          }
+
       - name: Package Windows x86_64 zip
         shell: pwsh
         run: |
@@ -368,6 +390,7 @@ jobs:
             "source_commit=$env:GITHUB_SHA"
             "target=x86_64-pc-windows-msvc"
             "wintun_version=0.14.1"
+            "features=clash_api,userspace_native_api"
           ) | Set-Content "$pkg\BUILD_INFO"
           $h1 = (Get-FileHash "$pkg\honk-box.exe" -Algorithm SHA256).Hash.ToLower()
           @("$h1  honk-box.exe") | Set-Content "$pkg\SHA256SUMS"
