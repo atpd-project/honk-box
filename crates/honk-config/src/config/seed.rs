@@ -743,6 +743,44 @@ fn strip_compat_dns_fields(
                 ));
             }
         }
+        if server_obj.get("type").and_then(serde_json::Value::as_str) == Some("tailscale") {
+            if !server_obj.contains_key("server")
+                && let Some(endpoint) = server_obj.remove("endpoint")
+            {
+                server_obj.insert("server".to_owned(), endpoint);
+            }
+            // honk always applies the search domains and never asks the
+            // tailnet's default resolvers.
+            for (key, built_in, message) in [
+                (
+                    "accept_search_domain",
+                    true,
+                    "honk-box always completes short names with the tailnet's search domains",
+                ),
+                (
+                    "accept_default_resolvers",
+                    false,
+                    "honk-box does not ask the tailnet's default resolvers; names outside MagicDNS fail on this server",
+                ),
+            ] {
+                let Some(wanted) = server_obj.get(key).and_then(serde_json::Value::as_bool) else {
+                    continue;
+                };
+                server_obj.remove(key);
+                if wanted != built_in {
+                    diagnostics.push(DetailedDiagnostic::warning(
+                        "ignored-dns-server-field",
+                        source.clone(),
+                        SettingPath::new("dns")
+                            .field("servers")
+                            .index(index)
+                            .field(key),
+                        crate::diagnostic::SafeValue::Redacted,
+                        message,
+                    ));
+                }
+            }
+        }
         if let Some(tls_obj) = server_obj
             .get_mut("tls")
             .and_then(serde_json::Value::as_object_mut)

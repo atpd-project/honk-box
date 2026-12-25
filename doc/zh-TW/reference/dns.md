@@ -205,7 +205,7 @@ ECS 會把近似的用戶端網路告訴上游權威伺服器。只有 CDN 本�
 | `https` | DNS over HTTPS（DoH，HTTP/2）；`path` 設定請求路徑 | `443`，path 為 `/dns-query` |
 | `h3` | DNS over HTTP/3（DoH3）；`path` 設定請求路徑 | `443`，path 為 `/dns-query` |
 | `quic` | DNS over QUIC（DoQ） | `853` |
-| `tailscale` | 記憶體 Tailscale MagicDNS（A/AAAA/PTR 與搜尋字尾）；`server` 寫實例名；參見 [Tailscale 參考](./tailscale.md#magicdns) | — |
+| `tailscale` | 記憶體 Tailscale MagicDNS（A/AAAA/PTR 與搜尋字尾）；`endpoint` 寫實例名，也可以寫成 `server`。honk 總是使用 tailnet 的搜尋網域。`accept_default_resolvers: true` 無效並給出警告；參見 [Tailscale 參考](./tailscale.md#magicdns) | — |
 | `local` | 系統的 hosts 檔案和 nameserver；見 [`local` 伺服器](#local-伺服器) | — |
 | `group` | `servers` 中按 tag 列出的其他伺服器。`strategy` 為 `parallel`（預設：同時查詢全部，採用第一個有效應答）、`fallback`（按順序）或 `round_robin` | — |
 | `hosts` | hosts 檔案和 `predefined` 中的名稱，不存取網路；見 [`hosts` 與 `rcode` 伺服器](#hosts-與-rcode-伺服器) | — |

@@ -205,7 +205,7 @@ Whole-config validation checks every effective named request and response rule o
 | `https` | DNS over HTTPS (DoH, HTTP/2); `path` sets the request path | `443`, path `/dns-query` |
 | `h3` | DNS over HTTP/3 (DoH3); `path` sets the request path | `443`, path `/dns-query` |
 | `quic` | DNS over QUIC (DoQ) | `853` |
-| `tailscale` | In-memory Tailscale MagicDNS (A/AAAA/PTR/search suffix); `server` names the instance; see [Tailscale reference](./tailscale.md#magicdns) | — |
+| `tailscale` | In-memory Tailscale MagicDNS (A/AAAA/PTR/search suffix); `endpoint` names the instance, and honk also reads it from `server`. honk always applies the tailnet's search domains. `accept_default_resolvers: true` has no effect and gives a warning; see [Tailscale reference](./tailscale.md#magicdns) | — |
 | `local` | The system's hosts file and nameservers; see [`local` server](#local-server) | — |
 | `group` | Other servers, listed by tag in `servers`. `strategy` is `parallel` (default: ask all, take the first good answer), `fallback` (in order) or `round_robin` | — |
 | `hosts` | Names from hosts files and `predefined`, without a network; see [`hosts` and `rcode` servers](#hosts-and-rcode-servers) | — |

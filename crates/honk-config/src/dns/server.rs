@@ -112,7 +112,8 @@ define_dns_server! {
 }
 
 define_dns_server! {
-    /// Tailscale MagicDNS server (`"type": "tailscale"`).
+    /// Tailscale MagicDNS server (`"type": "tailscale"`). The loader reads
+    /// sing-box's `endpoint` as `server`.
     pub struct TailscaleDnsServer {
         pub server: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
