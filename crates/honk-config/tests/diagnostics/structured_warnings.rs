@@ -595,3 +595,44 @@ fn dns_optimistic_object_matches_the_boolean_form() {
     }
     assert!(load(r#"{"enable":true}"#).is_err());
 }
+
+#[test]
+fn a_tailscale_dns_server_loads_as_sing_box_writes_it() {
+    let load = |options: &str| {
+        let mut diagnostics = Vec::new();
+        let config = Config::from_json_str_with_detailed_diagnostics(
+            &format!(
+                r#"{{"endpoints":[{{"type":"tailscale","tag":"ts"}}],
+                "dns":{{"servers":[{{"type":"tailscale","tag":"d",{options}}}],"final":"d"}}}}"#
+            ),
+            &mut diagnostics,
+        )?;
+        config.validate_detailed()?;
+        let settings: Vec<_> = diagnostics.iter().map(|d| d.setting.to_string()).collect();
+        Ok::<_, honk_config::error::DetailedConfigError>((config.dns, settings))
+    };
+    let (own, _) = load(r#""server":"ts""#).unwrap();
+    let (dns, settings) =
+        load(r#""endpoint":"ts","accept_search_domain":true,"accept_default_resolvers":false"#)
+            .unwrap();
+    assert_eq!(dns, own);
+    assert!(settings.is_empty(), "{settings:?}");
+    let (dns, settings) =
+        load(r#""endpoint":"ts","accept_search_domain":false,"accept_default_resolvers":true"#)
+            .unwrap();
+    assert_eq!(dns, own);
+    assert_eq!(
+        settings,
+        [
+            "dns.servers[1].accept_search_domain",
+            "dns.servers[1].accept_default_resolvers"
+        ]
+    );
+    for bad in [
+        r#""endpoint":"other""#,
+        r#""endpoint":"ts","server":"ts""#,
+        r#""endpoint":"ts","accept_search_domain":"yes""#,
+    ] {
+        assert!(load(bad).is_err(), "{bad}");
+    }
+}
