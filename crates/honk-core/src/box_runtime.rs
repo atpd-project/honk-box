@@ -345,17 +345,15 @@ impl Lifecycle for HealthCheckComponent {
 /// Cross-platform Tailscale/Headscale runtime lifecycle component for [`BoxRuntime`].
 #[cfg(all(feature = "userspace", feature = "tailscale"))]
 pub struct TailscaleComponent {
-    config: Config,
-    state_db: Option<Arc<honk_provider::state::StateDb>>,
+    userspace: Arc<crate::userspace::UserspaceRouter>,
     manager: tokio::sync::Mutex<Option<Arc<crate::tailscale::TailscaleManager>>>,
 }
 
 #[cfg(all(feature = "userspace", feature = "tailscale"))]
 impl TailscaleComponent {
-    pub fn new(config: Config, state_db: Option<Arc<honk_provider::state::StateDb>>) -> Self {
+    pub fn new(userspace: Arc<crate::userspace::UserspaceRouter>) -> Self {
         Self {
-            config,
-            state_db,
+            userspace,
             manager: tokio::sync::Mutex::new(None),
         }
     }
@@ -369,16 +367,9 @@ impl Lifecycle for TailscaleComponent {
     }
 
     async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
-        if stage == StartStage::Start && self.config.has_tailscales() {
-            let mgr = crate::tailscale::TailscaleManager::start_all(
-                &self.config,
-                self.state_db.clone(),
-                Arc::new(|name| {
-                    tracing::debug!(instance = %name, "tailscale liveness changed");
-                }),
-            )
-            .await?;
-            *self.manager.lock().await = Some(mgr);
+        // The TUN opens at `Start`; the engines' sockets have to know its address.
+        if stage == StartStage::PostStart {
+            *self.manager.lock().await = Some(self.userspace.start_tailscale().await?);
         }
         Ok(())
     }

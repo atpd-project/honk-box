@@ -854,27 +854,14 @@ impl TailscaleEngine {
         let pump_inner = inner.clone();
         tasks.push(tokio::spawn(async move {
             let udp = UdpProbeSockets::bind(transport.as_ref()).await.ok();
-            let v4_sock = udp.as_ref().map(|u| u.v4.clone());
-            let v6_sock = udp.and_then(|u| u.v6);
-            {
-                let mut locals = Vec::new();
-                for sock in [v4_sock.as_deref(), v6_sock.as_deref()]
-                    .into_iter()
-                    .flatten()
-                {
-                    if let Ok(addr) = sock.local_addr()
-                        && !addr.ip().is_unspecified()
-                    {
-                        locals.push(addr);
-                    }
-                }
-                *pump_inner.local_udp_addrs.write() = locals;
-                publish_merged_endpoints(&pump_inner);
-            }
+            let mut v4_sock = udp.as_ref().map(|u| u.v4.clone());
+            let mut v6_sock = udp.and_then(|u| u.v6);
+            publish_local_addrs(&pump_inner, [v4_sock.as_deref(), v6_sock.as_deref()]);
             let mut v4_buf = vec![0u8; 4096];
             let mut v6_buf = vec![0u8; 4096];
             let mut timer_interval = tokio::time::interval(Duration::from_millis(250));
             let mut last_probe_at: Option<Instant> = None;
+            let mut last_source_check = Instant::now();
             loop {
                 tokio::select! {
                     _ = shutdown_rx.changed() => return,
@@ -903,12 +890,7 @@ impl TailscaleEngine {
                             process_wg_inbound(&pump_inner, Some(src_key), &pkt, &out_tx);
                         }
                     }
-                    Ok((len, src_addr)) = async {
-                        match &v4_sock {
-                            Some(sock) => sock.recv_from(&mut v4_buf).await,
-                            None => std::future::pending().await,
-                        }
-                    } => {
+                    (len, src_addr) = recv_udp(v4_sock.as_deref(), &mut v4_buf) => {
                         handle_udp_inbound(
                             &pump_inner,
                             &v4_buf[..len],
@@ -919,12 +901,7 @@ impl TailscaleEngine {
                         )
                         .await;
                     }
-                    Ok((len, src_addr)) = async {
-                        match &v6_sock {
-                            Some(sock) => sock.recv_from(&mut v6_buf).await,
-                            None => std::future::pending().await,
-                        }
-                    } => {
+                    (len, src_addr) = recv_udp(v6_sock.as_deref(), &mut v6_buf) => {
                         handle_udp_inbound(
                             &pump_inner,
                             &v6_buf[..len],
@@ -950,6 +927,25 @@ impl TailscaleEngine {
                         sweep_pending_probes(&pump_inner, now);
                         for item in pump_inner.wg.update_timers() {
                             let _ = out_tx.send(item);
+                        }
+                        // Map updates send probes too, so this keeps its own time.
+                        if now.duration_since(last_source_check) >= DISCO_PROBE_INTERVAL {
+                            last_source_check = now;
+                            let v4_moved =
+                                follow_source(transport.as_ref(), false, &mut v4_sock).await;
+                            let v6_moved =
+                                follow_source(transport.as_ref(), true, &mut v6_sock).await;
+                            if v4_moved || v6_moved {
+                                // What STUN saw belongs to the old socket.
+                                pump_inner.observed_endpoints.write().retain(|(addr, _)| {
+                                    if addr.is_ipv4() { !v4_moved } else { !v6_moved }
+                                });
+                                publish_local_addrs(
+                                    &pump_inner,
+                                    [v4_sock.as_deref(), v6_sock.as_deref()],
+                                );
+                                last_probe_at = None;
+                            }
                         }
                         if last_probe_at.is_none_or(|prev| now.duration_since(prev) >= DISCO_PROBE_INTERVAL) {
                             last_probe_at = Some(now);
@@ -993,6 +989,47 @@ impl TailscaleEngine {
             h.abort();
         }
     }
+}
+
+/// Binds a new socket when the transport now needs another local address, for example after
+/// the host moved to another network. Returns whether it did.
+async fn follow_source(
+    transport: &dyn TailscaleTransport,
+    ipv6: bool,
+    sock: &mut Option<Arc<tokio::net::UdpSocket>>,
+) -> bool {
+    let Some(source) = transport.udp_source(ipv6) else {
+        return false;
+    };
+    let bound = sock.as_ref().and_then(|sock| sock.local_addr().ok());
+    if bound.is_some_and(|addr| addr.ip() == source) {
+        return false;
+    }
+    match transport.bind_udp(ipv6).await {
+        Ok(next) => {
+            *sock = Some(next);
+            true
+        }
+        Err(error) => {
+            tracing::debug!(%error, "failed to bind the Tailscale UDP socket again");
+            false
+        }
+    }
+}
+
+/// The next datagram. Windows reports the ICMP answer to an earlier send as a reset here,
+/// which says nothing about the datagrams that follow.
+async fn recv_udp(sock: Option<&tokio::net::UdpSocket>, buf: &mut [u8]) -> (usize, SocketAddr) {
+    if let Some(sock) = sock {
+        loop {
+            match sock.recv_from(buf).await {
+                Ok(received) => return received,
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+                Err(_) => break,
+            }
+        }
+    }
+    std::future::pending().await
 }
 
 async fn dispatch_to_peer(
@@ -1277,6 +1314,16 @@ fn sweep_pending_probes(inner: &EngineInner, now: Instant) {
         .pending_stuns
         .lock()
         .retain(|_, sent_at| now.duration_since(*sent_at) < PROBE_EXPIRY);
+}
+
+fn publish_local_addrs(inner: &EngineInner, socks: [Option<&tokio::net::UdpSocket>; 2]) {
+    *inner.local_udp_addrs.write() = socks
+        .into_iter()
+        .flatten()
+        .filter_map(|sock| sock.local_addr().ok())
+        .filter(|addr| !addr.ip().is_unspecified())
+        .collect();
+    publish_merged_endpoints(inner);
 }
 
 fn publish_merged_endpoints(inner: &EngineInner) -> bool {

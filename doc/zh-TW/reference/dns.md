@@ -75,7 +75,7 @@ JSON 設定頂層的 `dns` 物件設定 DNS：命名伺服器（`dns.servers[]`�
 
 SIGHUP reload 會把 `bind` 的主機、埠或傳輸集合變化當作需重啟項並拒絕；見 [`bind`](#獨立-listenerbind)。
 
-使用者態路由器（Windows、`tun` 與伺服端入站）透過這些伺服器解析網域。沒有 `dns` 設定時，預設伺服器失敗後會退回作業系統解析器。一旦設定了 `dns`，查詢失敗、結果為空或被拒絕都會使該連線失敗。如需使用作業系統解析器，請設定 `"type": "local"` 伺服器；`as_is` 也會使用它，因為網域查詢沒有原始 DNS 目的位址。`tailscale` 伺服器以及指向 endpoint 的 `detour` 在此不可用：honk 啟動時記錄警告，相應查詢失敗。
+使用者態路由器（Windows、`tun` 與伺服端入站）透過這些伺服器解析網域。沒有 `dns` 設定時，預設伺服器失敗後會退回作業系統解析器。一旦設定了 `dns`，查詢失敗、結果為空或被拒絕都會使該連線失敗。如需使用作業系統解析器，請設定 `"type": "local"` 伺服器；`as_is` 也會使用它，因為網域查詢沒有原始 DNS 目的位址。指向 `wireguard` 或 `masque` 端點的 `detour` 在此不可用：honk 啟動時記錄警告，相應查詢失敗。`tailscale` 伺服器需要啟用 `tailscale` feature 的建置，Windows 用戶端已啟用。
 
 ### TUN DNS 劫持
 

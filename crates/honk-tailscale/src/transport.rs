@@ -28,6 +28,12 @@ pub trait TailscaleTransport: Send + Sync + 'static {
     /// Bind a non-blocking UDP socket (`0.0.0.0:0` or `[::]:0`) with bypass mark.
     async fn bind_udp(&self, ipv6: bool) -> io::Result<Arc<UdpSocket>>;
 
+    /// The local address the UDP socket must have now, or `None` to leave it to the routes.
+    /// The engine asks again while it runs and binds a new socket after a change.
+    fn udp_source(&self, _ipv6: bool) -> Option<IpAddr> {
+        None
+    }
+
     /// Resolve a control or DERP host name. `honk-core` overrides this with its marked
     /// bootstrap resolver so lookups never go through unmarked libc NSS.
     async fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
