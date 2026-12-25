@@ -59,23 +59,23 @@ honk-tun = { path = "crates/honk-tun" }
 honk-nfqueue = { path = "crates/honk-nfqueue" }
 honk-outbound = { path = "crates/honk-outbound" }
 honk-platform = { path = "crates/honk-platform" }
-honk-proto-anytls = { path = "crates/protocol/honk-proto-anytls" }
-honk-proto-direct = { path = "crates/protocol/honk-proto-direct" }
-honk-proto-http = { path = "crates/protocol/honk-proto-http" }
-honk-proto-hysteria2 = { path = "crates/protocol/honk-proto-hysteria2" }
-honk-proto-masque = { path = "crates/protocol/honk-proto-masque" }
-honk-proto-naive = { path = "crates/protocol/honk-proto-naive" }
-honk-proto-shadowsocks = { path = "crates/protocol/honk-proto-shadowsocks" }
-honk-proto-shadowtls = { path = "crates/protocol/honk-proto-shadowtls" }
-honk-proto-snell = { path = "crates/protocol/honk-proto-snell" }
-honk-proto-socks = { path = "crates/protocol/honk-proto-socks" }
-honk-proto-tailscale = { path = "crates/protocol/honk-proto-tailscale" }
-honk-proto-trojan = { path = "crates/protocol/honk-proto-trojan" }
-honk-proto-trusttunnel = { path = "crates/protocol/honk-proto-trusttunnel" }
-honk-proto-tuic = { path = "crates/protocol/honk-proto-tuic" }
-honk-proto-vless = { path = "crates/protocol/honk-proto-vless" }
-honk-proto-vmess = { path = "crates/protocol/honk-proto-vmess" }
-honk-proto-wireguard = { path = "crates/protocol/honk-proto-wireguard" }
+honk-proto-anytls = { version = "0.1.0", path = "crates/protocol/honk-proto-anytls" }
+honk-proto-direct = { version = "0.1.0", path = "crates/protocol/honk-proto-direct" }
+honk-proto-http = { version = "0.1.0", path = "crates/protocol/honk-proto-http" }
+honk-proto-hysteria2 = { version = "0.1.0", path = "crates/protocol/honk-proto-hysteria2" }
+honk-proto-masque = { version = "0.1.0", path = "crates/protocol/honk-proto-masque" }
+honk-proto-naive = { version = "0.1.0", path = "crates/protocol/honk-proto-naive" }
+honk-proto-shadowsocks = { version = "0.1.0", path = "crates/protocol/honk-proto-shadowsocks" }
+honk-proto-shadowtls = { version = "0.1.0", path = "crates/protocol/honk-proto-shadowtls" }
+honk-proto-snell = { version = "0.1.0", path = "crates/protocol/honk-proto-snell" }
+honk-proto-socks = { version = "0.1.0", path = "crates/protocol/honk-proto-socks" }
+honk-proto-tailscale = { version = "0.1.0", path = "crates/protocol/honk-proto-tailscale" }
+honk-proto-trojan = { version = "0.1.0", path = "crates/protocol/honk-proto-trojan" }
+honk-proto-trusttunnel = { version = "0.1.0", path = "crates/protocol/honk-proto-trusttunnel" }
+honk-proto-tuic = { version = "0.1.0", path = "crates/protocol/honk-proto-tuic" }
+honk-proto-vless = { version = "0.1.0", path = "crates/protocol/honk-proto-vless" }
+honk-proto-vmess = { version = "0.1.0", path = "crates/protocol/honk-proto-vmess" }
+honk-proto-wireguard = { version = "0.1.0", path = "crates/protocol/honk-proto-wireguard" }
 honk-provider = { path = "crates/honk-provider" }
 honk-router = { path = "crates/honk-router" }
 honk-service = { path = "crates/honk-service" }
