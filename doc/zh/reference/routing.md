@@ -58,6 +58,7 @@ JSON 配置顶层的 `route` 对象定义有序流量规则（`route.rules[]`）
 | `dscp` | 匹配 DSCP 值（示例配置中为字符串形式）；数据包的取值为 `0` 到 `63`。 | `dscp` |
 | [`clash_mode`](#clash_mode) | 按名称匹配当前 Clash 模式。 | `clash_mode` |
 | `inbound`、`inbound_type`、`auth_user` | 匹配入站的 tag、类型，或入站认证出的用户。eBPF 路径不提供这些值。 | `inbound`, `inbound_type`, `auth_user` |
+| `preferred_by` | 匹配所写端点承载的地址：`wireguard` 端点的 `allowed_ips`，或 `tailscale` 端点的 tailnet 网段 `100.64.0.0/10` 和 `fd7a:115c:a1e0::/48`。它不匹配名称。开启 `accept_routes` 的 tailscale 端点和其他出站会被拒绝。DNS 规则不接受它。 | `ip` |
 | `domain_is_ech` | 为 `true` 时，匹配[嗅探](#嗅探)到的 ClientHello 带有 ECH 的 TLS 或 QUIC 流量。 | `domain_is_ech` |
 | `process_path`、`process_path_regex`、`package_name`、`package_name_regex`、`user`、`user_id`、`android_user`、`interface_name`、`client` | 可以写，但 honk 目前不提供这些值：这类条件从不匹配，取反后总是匹配。按进程匹配请用 [`process_name`](#process_name)。 | 同名 |
 

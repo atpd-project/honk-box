@@ -950,6 +950,11 @@ fn compile_condition_into(
         "logical rule nested deeper than {}",
         honk_config::routing::MAX_LOGICAL_RULE_DEPTH
     );
+    // Not every start path validates; without the condition the rule would widen.
+    anyhow::ensure!(
+        cond.preferred_by.is_empty(),
+        "route rule preferred_by names an outbound whose addresses the configuration does not tell"
+    );
     if let Some(mode) = cond.logical_mode {
         let mut children = Vec::with_capacity(cond.logical_rules.len());
         for child in &cond.logical_rules {

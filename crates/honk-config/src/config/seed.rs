@@ -350,6 +350,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         }
         resolve_provider_http_clients(&mut config);
         resolve_builtin_tags(&mut config, builtin_tags);
+        crate::routing::preferred_by::resolve(&mut config);
         declare_named_clash_modes(&mut config, self.diagnostics, &self.source);
         apply_hijack_dns_rules(&mut config, self.diagnostics, &self.source);
         record_inactive_sniff_rules(&config, self.diagnostics, &self.source);
@@ -403,6 +404,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         .map_err(A::Error::custom)?;
         resolve_builtin_tags(&mut config, builtin_tags);
         apply_hijack_dns_rules(&mut config, self.diagnostics, &self.source);
+        crate::routing::preferred_by::resolve(&mut config);
         record_inactive_sniff_rules(&config, self.diagnostics, &self.source);
         Ok(config)
     }

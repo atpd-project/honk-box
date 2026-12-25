@@ -58,6 +58,7 @@ A key honk does not support in a rule, or inside its `not` object, fails loading
 | `dscp` | Match a DSCP value (string form in the example configuration); packets carry values `0` to `63`. | `dscp` |
 | [`clash_mode`](#clash_mode) | Match the active Clash mode by name. | `clash_mode` |
 | `inbound`, `inbound_type`, `auth_user` | Match the inbound's tag, its type, or the user it authenticated. The eBPF path supplies none of them. | `inbound`, `inbound_type`, `auth_user` |
+| `preferred_by` | Match the addresses that the named endpoint carries: `allowed_ips` of a `wireguard` endpoint, or the tailnet ranges `100.64.0.0/10` and `fd7a:115c:a1e0::/48` of a `tailscale` endpoint. It matches no names. A tailscale endpoint with `accept_routes`, or any other outbound, is refused. DNS rules do not accept it. | `ip` |
 | `domain_is_ech` | `true` matches a TLS or QUIC flow whose [sniffed](#sniffing) ClientHello carries ECH. | `domain_is_ech` |
 | `process_path`, `process_path_regex`, `package_name`, `package_name_regex`, `user`, `user_id`, `android_user`, `interface_name`, `client` | Accepted, but honk does not supply these values yet: such a condition never matches, and a negated one always does. For processes, use [`process_name`](#process_name). | Same names |
 
