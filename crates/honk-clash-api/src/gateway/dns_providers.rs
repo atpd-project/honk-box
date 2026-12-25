@@ -1,5 +1,5 @@
-use super::proxies::build_node_proxy_info;
 use super::{ClashState, doh, error_response};
+use crate::proxies::{build_rule_provider_info, proxy_providers, rule_providers};
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -75,77 +75,20 @@ pub(super) async fn flush_dns(State(s): State<Arc<ClashState>>) -> StatusCode {
     }
 }
 
-/// Each group is exposed as a proxy provider holding its members — the
-/// minimal provider document dashboards (zashboard/Metacubexd) render. Nested
-/// sub-groups appear under their own tag (their representative leaf
-/// supplies the delay history), matching the `all` member list.
 pub(super) async fn get_proxy_providers(
     State(s): State<Arc<ClashState>>,
 ) -> Json<serde_json::Value> {
     let config = s.config.read().await;
     let gm = s.group_manager.read().clone();
-    let mut providers = serde_json::Map::new();
     let registry = s.runtime_registry.read();
-
-    let nodes = config.nodes_vec();
-    for group in config.groups() {
-        let members = gm.delay_test_members(&group.name);
-        // Skip empty groups (e.g. subscription-less groups at startup).
-        if members.is_empty() {
-            continue;
-        }
-        let proxies: Vec<serde_json::Value> = members
-            .iter()
-            .map(|(tag, leaf)| {
-                let mut info = build_node_proxy_info(leaf, &nodes, &s.alive_set, &registry);
-                info["name"] = serde_json::Value::String(tag.clone());
-                info
-            })
-            .collect();
-        providers.insert(
-            group.name.clone(),
-            serde_json::json!({
-                "name": group.name,
-                "type": "Proxy",
-                "vehicleType": "Compatible",
-                "updatedAt": null,
-                "proxies": proxies,
-            }),
-        );
-    }
-
-    Json(serde_json::json!({"providers": providers}))
-}
-
-fn build_rule_provider_info(rs: &honk_config::routing::RuleSetConfig) -> serde_json::Value {
-    let vehicle = if rs.kind.eq_ignore_ascii_case("remote") {
-        "HTTP"
-    } else if rs.kind.eq_ignore_ascii_case("local") {
-        "File"
-    } else {
-        "Inline"
-    };
-    let updated_at = jiff::Timestamp::now().to_string();
-    serde_json::json!({
-        "name": rs.tag,
-        "type": "Rule",
-        "vehicleType": vehicle,
-        "behavior": "classical",
-        "format": rs.format,
-        "ruleCount": rs.rules.len(),
-        "updatedAt": updated_at,
-    })
+    Json(proxy_providers(&config, &gm, &s.alive_set, &registry))
 }
 
 pub(super) async fn get_rule_providers(
     State(state): State<Arc<ClashState>>,
 ) -> Json<serde_json::Value> {
-    let cfg = state.config.read().await;
-    let mut providers = serde_json::Map::new();
-    for rs in &cfg.routing.rule_set {
-        providers.insert(rs.tag.clone(), build_rule_provider_info(rs));
-    }
-    Json(serde_json::json!({"providers": providers}))
+    let config = state.config.read().await;
+    Json(rule_providers(&config))
 }
 
 pub(super) async fn get_rule_provider(

@@ -44,7 +44,7 @@ authors = ["glassyiris <honk@catmint.cc> and honk contributors"]
 # Internal
 honk-adapter = { path = "crates/honk-adapter" }
 honk-clash-api = { path = "crates/honk-clash-api" }
-honk-native-api = { path = "crates/honk-native-api" }
+honk-native-api = { path = "crates/honk-native-api", default-features = false }
 honk-config = { path = "crates/honk-config" }
 honk-core = { path = "crates/honk-core" }
 honk-dns = { path = "crates/honk-dns" }

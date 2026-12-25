@@ -9,7 +9,8 @@ Enable the opt-in `native_api` Cargo feature with `--features native_api` (or `n
 | Release | Native API | Embedded UI | Clash API |
 | --- | --- | --- | --- |
 | `honk-box-linux-*` (gateway), `honk-box-android-arm64` | Yes | No | Yes |
-| `honk-box-server-linux-*`, `honk-box-server-windows-x86_64`, `honk-box-windows-x86_64` | No | No | No |
+| `honk-box-windows-x86_64` | [Part](#userspace-engine) | No | [Part](#userspace-engine) |
+| `honk-box-server-linux-*`, `honk-box-server-windows-x86_64` | No | No | No |
 
 No release embeds the UI. Build with `native_ui`, or point `ui` at an installed doona directory.
 
@@ -1539,6 +1540,15 @@ The optional [business-connection grace](./global.md#shutdown) does not permit d
 
 These exceptions can extend total shutdown beyond nominal per-stage or HTTP grace deadlines. See [control-plane ownership](../design/control-plane.md#native-observation-api).
 
+## Userspace engine
+
+Windows, and every build without the `core` feature, runs the userspace engine. It serves part of both APIs.
+
+- **Clash API:** every route of the [endpoint map](#endpoint-map) except `/stats`, `/dns/query`, `/cache/*` and `PUT /providers/rules/{name}`. `PUT /configs` with a `path` loads that file. `/memory` and the `memory` field are 0 on Windows. `external_ui` serves an existing folder; this engine does not download a dashboard.
+- **Native API:** `GET /api/v1/health`, `/runtime`, `/groups`, `/connections` and `/rule-sets`, `PUT /groups/{name}/select`, `DELETE /connections/{id}`, `POST /rule-sets/{tag}/refresh` and `/reload`, plus the MCP path. doona needs more than this and does not work with it; use a Clash dashboard.
+
+The Cargo features are `clash_api` and `userspace_native_api`.
+
 ## Enablement and authentication
 
 The API server starts only when `experimental.clash_api.external_controller` is non-empty and the binary includes the `clash_api` feature. The controller requires a numeric socket address such as `127.0.0.1:9090` or `[::1]:9090`, not a DNS hostname. A leading `:port` binds `0.0.0.0:port`.
@@ -1565,7 +1575,7 @@ The shipped `config.json` binds to `127.0.0.1:9090`. A non-loopback controller w
 
 ## Endpoint map
 
-The table follows the router in `crates/honk-core/src/experimental/clash_api.rs`.
+The table follows the router in `crates/honk-clash-api/src/gateway/mod.rs`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |

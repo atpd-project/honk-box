@@ -1,4 +1,6 @@
-use super::{ClashState, MaybeWs, STREAM_CHANNEL_CAPACITY, StreamSamplers, error_response, logs};
+//! `/connections`, `/traffic`, `/memory` and `/logs`, served by both engines.
+
+use crate::{MaybeWs, connection_addr_parts, error_response};
 use axum::{
     body::Body,
     extract::{
@@ -9,29 +11,66 @@ use axum::{
     response::{IntoResponse, Json, Response},
 };
 use bytes::Bytes;
+use honk_core::clash_log as logs;
+use honk_core::connection_tracker::{CloseOutcome, ConnectionTracker};
+use honk_core::stats::StatsManager;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
+
+const STREAM_CHANNEL_CAPACITY: usize = 16;
+
+/// Lazily populated fan-out for high-frequency API streams. A sampler checks
+/// receiver count before it snapshots or serializes any data.
+pub struct StreamSamplers {
+    connections: dashmap::DashMap<Duration, tokio::sync::broadcast::Sender<Arc<Bytes>>>,
+    traffic: tokio::sync::broadcast::Sender<Arc<Bytes>>,
+    traffic_started: std::sync::atomic::AtomicBool,
+    memory: tokio::sync::broadcast::Sender<Arc<Bytes>>,
+    memory_started: std::sync::atomic::AtomicBool,
+}
+
+impl StreamSamplers {
+    pub fn new() -> Self {
+        let (traffic, _) = tokio::sync::broadcast::channel(STREAM_CHANNEL_CAPACITY);
+        let (memory, _) = tokio::sync::broadcast::channel(STREAM_CHANNEL_CAPACITY);
+        Self {
+            connections: dashmap::DashMap::new(),
+            traffic,
+            traffic_started: std::sync::atomic::AtomicBool::new(false),
+            memory,
+            memory_started: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl Default for StreamSamplers {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// What the streaming endpoints read, whichever engine serves them.
+#[derive(Clone)]
+pub(crate) struct StreamContext {
+    pub(crate) tracker: Arc<ConnectionTracker>,
+    /// The eBPF gateway's counters; without them `/traffic` sums the tracker.
+    pub(crate) stats: Option<Arc<StatsManager>>,
+    pub(crate) samplers: Arc<StreamSamplers>,
+    pub(crate) log_handle: logs::ClashLogHandle,
+}
 
 const CONNECTION_INTERVAL_BUCKETS_MS: [u64; 9] =
     [100, 200, 500, 1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
 
 #[derive(Debug, serde::Deserialize)]
-pub(super) struct ConnectionsQuery {
+pub(crate) struct ConnectionsQuery {
     /// WS push interval in milliseconds (default 1000).
     #[serde(default)]
     interval: Option<u64>,
 }
 
-use crate::connection_addr_parts;
-
 /// Build the clash connections document from the tracker snapshot.
-fn connections_json(s: &ClashState) -> serde_json::Value {
-    connections_json_tracker(&s.connection_tracker)
-}
-
-fn connections_json_tracker(
-    tracker: &honk_core::connection_tracker::ConnectionTracker,
-) -> serde_json::Value {
+fn connections_json(tracker: &ConnectionTracker) -> serde_json::Value {
     let snapshots = tracker.snapshot();
     let connections: Vec<serde_json::Value> = snapshots
         .iter()
@@ -91,8 +130,8 @@ fn connections_json_tracker(
     })
 }
 
-pub(super) async fn get_connections(
-    State(s): State<Arc<ClashState>>,
+pub(crate) async fn get_connections(
+    State(s): State<StreamContext>,
     Query(query): Query<ConnectionsQuery>,
     ws: MaybeWs,
 ) -> Response {
@@ -100,12 +139,12 @@ pub(super) async fn get_connections(
         let interval = normalize_connection_interval(query.interval);
         return ws.on_upgrade(move |socket| connections_ws(socket, s, interval));
     }
-    Json(connections_json(&s)).into_response()
+    Json(connections_json(&s.tracker)).into_response()
 }
 
 /// Push the full connections snapshot every `interval` until the client
 /// disconnects.
-async fn connections_ws(mut socket: WebSocket, s: Arc<ClashState>, interval: Duration) {
+async fn connections_ws(mut socket: WebSocket, s: StreamContext, interval: Duration) {
     let mut frames = connection_sampler(&s, interval);
     loop {
         match frames.recv().await {
@@ -139,19 +178,15 @@ fn normalize_connection_interval(requested_ms: Option<u64>) -> Duration {
 }
 
 fn connection_sampler(
-    s: &Arc<ClashState>,
+    s: &StreamContext,
     interval: Duration,
 ) -> tokio::sync::broadcast::Receiver<Arc<Bytes>> {
-    subscribe_connection_sampler(
-        &s.stream_samplers,
-        Arc::clone(&s.connection_tracker),
-        interval,
-    )
+    subscribe_connection_sampler(&s.samplers, Arc::clone(&s.tracker), interval)
 }
 
 fn subscribe_connection_sampler(
     samplers: &Arc<StreamSamplers>,
-    tracker: Arc<honk_core::connection_tracker::ConnectionTracker>,
+    tracker: Arc<ConnectionTracker>,
     interval: Duration,
 ) -> tokio::sync::broadcast::Receiver<Arc<Bytes>> {
     match samplers.connections.entry(interval) {
@@ -184,7 +219,7 @@ impl Drop for ConnectionSamplerTaskGuard {
 
 fn spawn_connection_sampler(
     samplers: Weak<StreamSamplers>,
-    tracker: Arc<honk_core::connection_tracker::ConnectionTracker>,
+    tracker: Arc<ConnectionTracker>,
     interval: Duration,
     tx: tokio::sync::broadcast::Sender<Arc<Bytes>>,
 ) {
@@ -212,15 +247,15 @@ fn spawn_connection_sampler(
                     break;
                 }
             }
-            let frame = Arc::new(Bytes::from(connections_json_tracker(&tracker).to_string()));
+            let frame = Arc::new(Bytes::from(connections_json(&tracker).to_string()));
             let _ = tx.send(frame);
         }
     });
 }
 
-pub(super) async fn delete_connections(State(s): State<Arc<ClashState>>) -> StatusCode {
+pub(crate) async fn delete_connections(State(s): State<StreamContext>) -> StatusCode {
     let summary = s
-        .connection_tracker
+        .tracker
         .close_matching(None, None, usize::MAX)
         .await
         .expect("all current tracked entries fit usize");
@@ -231,29 +266,33 @@ pub(super) async fn delete_connections(State(s): State<Arc<ClashState>>) -> Stat
     }
 }
 
-pub(super) async fn delete_connection(
-    State(s): State<Arc<ClashState>>,
+pub(crate) async fn delete_connection(
+    State(s): State<StreamContext>,
     Path(id): Path<String>,
 ) -> StatusCode {
-    match s.connection_tracker.close_id(&id).await {
-        honk_core::connection_tracker::CloseOutcome::Closed
-        | honk_core::connection_tracker::CloseOutcome::Gone => StatusCode::NO_CONTENT,
-        honk_core::connection_tracker::CloseOutcome::NotClosable => StatusCode::CONFLICT,
-        honk_core::connection_tracker::CloseOutcome::Failed => StatusCode::SERVICE_UNAVAILABLE,
+    match s.tracker.close_id(&id).await {
+        CloseOutcome::Closed | CloseOutcome::Gone => StatusCode::NO_CONTENT,
+        CloseOutcome::NotClosable => StatusCode::CONFLICT,
+        CloseOutcome::Failed => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
 
-async fn traffic_totals(s: &ClashState) -> (u64, u64) {
-    traffic_totals_stats(&s.stats)
-}
-
-fn traffic_totals_stats(stats: &honk_core::stats::StatsManager) -> (u64, u64) {
+fn traffic_totals(s: &StreamContext) -> (u64, u64) {
+    let Some(stats) = &s.stats else {
+        return s
+            .tracker
+            .snapshot()
+            .iter()
+            .fold(s.tracker.closed_totals(), |(up, down), entry| {
+                (up + entry.upload, down + entry.download)
+            });
+    };
     stats.snapshot().values().fold((0, 0), |(up, down), value| {
         (up + value.tx_bytes, down + value.rx_bytes)
     })
 }
 
-pub(super) async fn get_traffic(State(s): State<Arc<ClashState>>, ws: MaybeWs) -> Response {
+pub(crate) async fn get_traffic(State(s): State<StreamContext>, ws: MaybeWs) -> Response {
     let Some(ws) = ws.0 else {
         return chunked_json_response(traffic_chunk_stream(s));
     };
@@ -285,30 +324,30 @@ async fn stream_ws_frames(
     }
 }
 
-async fn traffic_ws(socket: WebSocket, s: Arc<ClashState>) {
+async fn traffic_ws(socket: WebSocket, s: StreamContext) {
     ensure_traffic_sampler(&s);
-    stream_ws_frames(socket, s.stream_samplers.traffic.subscribe()).await
+    stream_ws_frames(socket, s.samplers.traffic.subscribe()).await
 }
 
-fn ensure_traffic_sampler(s: &Arc<ClashState>) {
-    if s.stream_samplers
+fn ensure_traffic_sampler(s: &StreamContext) {
+    if s.samplers
         .traffic_started
         .swap(true, std::sync::atomic::Ordering::AcqRel)
     {
         return;
     }
-    let state = Arc::clone(s);
-    let tx = state.stream_samplers.traffic.clone();
+    let s = s.clone();
+    let tx = s.samplers.traffic.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut previous = traffic_totals(&state).await;
+        let mut previous = traffic_totals(&s);
         loop {
             tick.tick().await;
             if tx.receiver_count() == 0 {
                 continue;
             }
-            let current = traffic_totals(&state).await;
+            let current = traffic_totals(&s);
             let frame = Arc::new(Bytes::from(
                 serde_json::json!({
                     "up": current.0.saturating_sub(previous.0),
@@ -317,7 +356,11 @@ fn ensure_traffic_sampler(s: &Arc<ClashState>) {
                 .to_string(),
             ));
             let _ = tx.send(frame);
-            previous = current;
+            previous = match s.stats {
+                Some(_) => current,
+                // A connection closing between the two tracker reads is missing from `current`.
+                None => (previous.0.max(current.0), previous.1.max(current.1)),
+            };
         }
     });
 }
@@ -338,22 +381,22 @@ fn rss_bytes() -> u64 {
         * 1024
 }
 
-pub(super) async fn get_memory(State(s): State<Arc<ClashState>>, ws: MaybeWs) -> Response {
+pub(crate) async fn get_memory(State(s): State<StreamContext>, ws: MaybeWs) -> Response {
     ensure_memory_sampler(&s);
     let Some(ws) = ws.0 else {
-        return chunked_json_response(sampler_chunk_stream(s.stream_samplers.memory.subscribe()));
+        return chunked_json_response(sampler_chunk_stream(s.samplers.memory.subscribe()));
     };
-    ws.on_upgrade(move |socket| stream_ws_frames(socket, s.stream_samplers.memory.subscribe()))
+    ws.on_upgrade(move |socket| stream_ws_frames(socket, s.samplers.memory.subscribe()))
 }
 
-fn ensure_memory_sampler(s: &Arc<ClashState>) {
-    if s.stream_samplers
+fn ensure_memory_sampler(s: &StreamContext) {
+    if s.samplers
         .memory_started
         .swap(true, std::sync::atomic::Ordering::AcqRel)
     {
         return;
     }
-    let tx = s.stream_samplers.memory.clone();
+    let tx = s.samplers.memory.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -377,10 +420,10 @@ fn ensure_memory_sampler(s: &Arc<ClashState>) {
 /// Chunked-HTTP fallback for `/traffic`: the same per-second delta frames
 /// as the WS stream, one JSON document per line.
 fn traffic_chunk_stream(
-    s: Arc<ClashState>,
+    s: StreamContext,
 ) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
     ensure_traffic_sampler(&s);
-    sampler_chunk_stream(s.stream_samplers.traffic.subscribe())
+    sampler_chunk_stream(s.samplers.traffic.subscribe())
 }
 
 fn sampler_chunk_stream(
@@ -414,13 +457,13 @@ where
 }
 
 #[derive(Debug, serde::Deserialize)]
-pub(super) struct LogsQuery {
+pub(crate) struct LogsQuery {
     #[serde(default)]
     level: Option<String>,
 }
 
-pub(super) async fn get_logs(
-    State(s): State<Arc<ClashState>>,
+pub(crate) async fn get_logs(
+    State(s): State<StreamContext>,
     Query(query): Query<LogsQuery>,
     ws: MaybeWs,
 ) -> Response {
@@ -517,11 +560,29 @@ mod sampler_tests {
         }
     }
 
+    #[test]
+    fn traffic_without_gateway_counters_is_what_the_tracker_saw() {
+        use honk_core::connection_tracker::ConnectionEntry;
+        let s = StreamContext {
+            tracker: Arc::new(ConnectionTracker::new()),
+            stats: None,
+            samplers: Arc::new(StreamSamplers::new()),
+            log_handle: logs::layer::<tracing_subscriber::Registry>().1,
+        };
+        s.tracker.enable();
+        let open = s.tracker.register(ConnectionEntry::default());
+        let closed = s.tracker.register(ConnectionEntry::default());
+        s.tracker.update_bytes(&open, 1, 20);
+        s.tracker.update_bytes(&closed, 300, 4_000);
+        s.tracker.remove(&closed);
+        assert_eq!(traffic_totals(&s), (301, 4_020));
+    }
+
     #[tokio::test]
     async fn concurrent_subscribers_share_one_sampler_and_idle_task_is_reclaimed() {
         const SUBSCRIBERS: usize = 16;
         let samplers = Arc::new(StreamSamplers::new());
-        let tracker = Arc::new(honk_core::connection_tracker::ConnectionTracker::new());
+        let tracker = Arc::new(ConnectionTracker::new());
         let barrier = Arc::new(tokio::sync::Barrier::new(SUBSCRIBERS));
         let interval = Duration::from_millis(10);
         let mut tasks = Vec::with_capacity(SUBSCRIBERS);
@@ -564,7 +625,7 @@ mod sampler_tests {
     #[tokio::test]
     async fn reconnect_after_reclamation_uses_a_new_live_channel() {
         let samplers = Arc::new(StreamSamplers::new());
-        let tracker = Arc::new(honk_core::connection_tracker::ConnectionTracker::new());
+        let tracker = Arc::new(ConnectionTracker::new());
         let interval = Duration::from_millis(10);
         let mut first = subscribe_connection_sampler(&samplers, Arc::clone(&tracker), interval);
         let old_tx = samplers.connections.get(&interval).unwrap().clone();

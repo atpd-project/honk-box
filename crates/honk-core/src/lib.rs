@@ -13,7 +13,7 @@
 //!   Clash/Native APIs, and control plane.
 
 pub mod box_runtime;
-#[cfg(all(unix, feature = "clash_api"))]
+#[cfg(feature = "clash_api")]
 pub mod clash_log;
 #[cfg(unix)]
 #[doc(hidden)]
@@ -63,6 +63,9 @@ pub mod stats;
 pub mod tailscale;
 #[cfg(feature = "userspace")]
 pub mod userspace;
+
+/// Its endpoint-driver deaths are lifecycle noise; log capture for the APIs excludes it.
+pub const QUIET_TARGET: &str = "quinn::endpoint";
 
 #[cfg(not(unix))]
 pub const VERSION: &str = env!("HONK_VERSION");

@@ -4,11 +4,25 @@
 
 #[cfg(unix)]
 pub mod gateway;
+mod proxies;
+#[cfg_attr(not(unix), allow(dead_code))]
+mod score;
+mod streams;
 pub mod userspace;
 
 pub use userspace::UserspaceClashApiComponent;
 
-use axum::http::{HeaderMap, HeaderValue, Method, header};
+use std::sync::Arc;
+
+use axum::extract::ws::WebSocketUpgrade;
+use axum::extract::{FromRequestParts, Request, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use honk_adapter::constant_time_eq;
 use honk_config::group::GroupPolicy;
 use honk_config::types::NodeProtocol;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -127,6 +141,142 @@ fn is_local(value: &HeaderValue) -> bool {
 }
 
 const FOREIGN_PAGE: &str = "the Clash API without a secret answers only this machine; to use it from another site, set experimental.clash_api.secret or list the site in access_control_allow_origin";
+
+/// Who may use the listener.
+pub(crate) struct Auth {
+    /// Bearer secret from `experimental.clash_api.secret`; empty = no auth.
+    pub(crate) secret: String,
+    pub(crate) access: AccessControl,
+}
+
+/// Optional websocket upgrade: `None` when the request has no valid WS
+/// handshake headers (plain GET). Used so endpoints can serve both the
+/// JSON document and the WS stream on the same path.
+pub(crate) struct MaybeWs(pub(crate) Option<WebSocketUpgrade>);
+
+impl<S> FromRequestParts<S> for MaybeWs
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(
+            WebSocketUpgrade::from_request_parts(parts, state)
+                .await
+                .ok(),
+        ))
+    }
+}
+
+/// When `secret` is configured, every request needs
+/// `Authorization: Bearer <secret>` — except websocket upgrades, which may
+/// pass `?token=<secret>` because browsers cannot set headers on WS
+/// handshakes. The query token is percent-decoded before comparison so
+/// secrets containing reserved characters (`+`, `=`, `&`, ...) match.
+/// Failures get 401 `{"message":"Unauthorized"}`. A page that
+/// [`AccessControl`] does not admit gets 403.
+pub(crate) async fn auth_middleware(
+    State(s): State<Arc<Auth>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if let Some(reason) = s.access.refusal(req.headers(), !s.secret.is_empty()) {
+        return error_response(StatusCode::FORBIDDEN, reason);
+    }
+    if s.secret.is_empty() {
+        return next.run(req).await;
+    }
+
+    let is_ws_upgrade = req
+        .headers()
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.eq_ignore_ascii_case("websocket"))
+        .unwrap_or(false);
+    if is_ws_upgrade
+        && let Some(token) = req
+            .uri()
+            .query()
+            .and_then(|q| query_param(q, "token"))
+            .filter(|t| !t.is_empty())
+    {
+        let decoded = percent_encoding::percent_decode_str(token).decode_utf8_lossy();
+        if constant_time_eq(decoded.as_bytes(), s.secret.as_bytes()) {
+            return next.run(req).await;
+        }
+        return unauthorized();
+    }
+
+    let ok = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .is_some_and(|token| constant_time_eq(token.as_bytes(), s.secret.as_bytes()));
+    if ok {
+        next.run(req).await
+    } else {
+        unauthorized()
+    }
+}
+
+fn unauthorized() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(serde_json::json!({"message": "Unauthorized"})),
+    )
+        .into_response()
+}
+
+/// Extract `key` from a raw `a=1&b=2` query string. The value is returned
+/// verbatim (not percent-decoded); callers decode as needed — the WS auth
+/// path percent-decodes the token before comparing it to the secret.
+fn query_param<'q>(query: &'q str, key: &str) -> Option<&'q str> {
+    query.split('&').find_map(|pair| {
+        pair.split_once('=')
+            .filter(|(k, _)| *k == key)
+            .map(|(_, v)| v)
+    })
+}
+
+/// JSON error body in the clash `{"message": ...}` shape.
+pub(crate) fn error_response(status: StatusCode, message: &str) -> Response {
+    (status, Json(serde_json::json!({"message": message}))).into_response()
+}
+
+/// `GET /`: the hello document, or the dashboard for a browser.
+pub(crate) fn hello(has_ui: bool, headers: &HeaderMap) -> Response {
+    let wants_json = [header::ACCEPT, header::CONTENT_TYPE].iter().any(|name| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("application/json"))
+    });
+    if has_ui && !wants_json {
+        // 302 Found, same as a dashboard would follow after login.
+        return Response::builder()
+            .status(StatusCode::FOUND)
+            .header(header::LOCATION, "/ui/")
+            .body(axum::body::Body::empty())
+            .expect("static redirect response");
+    }
+    Json(serde_json::json!({"hello": "clash"})).into_response()
+}
+
+/// Serves the dashboard in `dir` at `/ui/`, outside authentication like sing-box.
+pub(crate) fn serve_ui<S: Clone + Send + Sync + 'static>(app: Router<S>, dir: &str) -> Router<S> {
+    // 301 Moved Permanently, matching sing-box's RedirectHandler.
+    let redirect = || async {
+        Response::builder()
+            .status(StatusCode::MOVED_PERMANENTLY)
+            .header(header::LOCATION, "/ui/")
+            .body(axum::body::Body::empty())
+            .expect("static redirect response")
+    };
+    app.route("/ui", get(redirect))
+        .nest_service("/ui/", tower_http::services::ServeDir::new(dir))
+}
 
 /// Map a node protocol to a Clash-compatible type name.
 pub(crate) fn clash_protocol_type(protocol: NodeProtocol) -> &'static str {

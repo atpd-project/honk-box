@@ -348,6 +348,8 @@ A non-loopback bind that is explicitly enabled with an empty secret emits `unsaf
 
 ### `clash_api.external_ui`
 
+The [userspace engine](./api.md#userspace-engine) (Windows) serves an existing folder and downloads nothing; the rest of this section is about the gateway.
+
 An absolute `external_ui` path is used literally. A relative path selects the first existing path, file or directory, below `experimental.runtime.data_dir`. If nothing exists there, it tries `/var/share/honk`, then the working directory. If the first match is a file, honk uses it instead of skipping to a directory. If none exists, honk creates the target below `experimental.runtime.data_dir`.
 
 Dashboard download URL and route belong to [`assets.ui`](./assets.md). A missing or empty target triggers a background dashboard ZIP download. A non-empty `assets.ui.url` replaces the built-in zashboard URL, and `HONK_UI_DOWNLOAD_URL` has highest precedence over both.
