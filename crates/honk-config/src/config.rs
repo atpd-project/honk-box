@@ -1314,7 +1314,10 @@ mod builtin_nodes_tests {
     #[test]
     fn test_validate_requires_absolute_data_dir() {
         let mut config = Config::default();
-        assert_eq!(config.runtime().data_dir, crate::paths::DEFAULT_DATA_DIR);
+        assert_eq!(
+            std::path::Path::new(&config.runtime().data_dir),
+            crate::paths::default_data_dir()
+        );
         config.validate().unwrap();
 
         for invalid in ["", "relative/data"] {

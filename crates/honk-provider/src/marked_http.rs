@@ -136,21 +136,10 @@ impl Client {
     pub fn new() -> anyhow::Result<Self> {
         let mut builder = SslConnector::builder(SslMethod::tls())?;
         builder.set_alpn_protos(b"\x08http/1.1")?;
-        #[cfg(target_os = "android")]
-        {
-            // Standalone Android binaries have no system CA bundle at OpenSSL's
-            // default paths; load the bundled WebPKI root CAs directly instead.
-            let mut store = boring::x509::store::X509StoreBuilder::new()?;
-            let mut valid = 0usize;
-            for der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
-                if let Ok(cert) = boring::x509::X509::from_der(der.as_ref()) {
-                    store.add_cert(cert)?;
-                    valid += 1;
-                }
-            }
-            anyhow::ensure!(valid > 0, "no WebPKI root certificates loaded");
-            builder.set_cert_store(store.build());
-        }
+        // Android and Windows have no CA bundle at BoringSSL's default paths. Replacing
+        // the store also ignores a bundle another Windows user put at those paths.
+        #[cfg(any(target_os = "android", windows))]
+        builder.set_cert_store(honk_transport::tls::root_store()?);
         Ok(Self {
             tls: Some(builder.build()),
         })

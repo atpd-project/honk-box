@@ -116,7 +116,7 @@
 
 | 屬性 | 目前行為 |
 | --- | --- |
-| 位置 | 狀態資料庫 `<data_dir>/state/honk.db` 裡的 `subscription_body` 表。檔案權限 0600，目錄 0700，見 [API 參考](./api.md#設定資料庫--store-db)。`data_dir` 預設是 `/var/lib/honk`。 |
+| 位置 | 狀態資料庫 `<data_dir>/state/honk.db` 裡的 `subscription_body` 表。檔案權限 0600，目錄 0700，見 [API 參考](./api.md#設定資料庫--store-db)。`data_dir` 預設是 `/var/lib/honk`，Windows 上是 `%LOCALAPPDATA%\honk`。 |
 | Key | 對帶長度邊界的 URL、設定裡的 user agent 覆寫值，以及有序的 header key/value 對計算 SHA-256，再用 URL-safe Base64 編碼並加上 `.sub`。user agent 覆寫值未設定或為空時，按空值參與計算。版本化的預設請求 UA 不參與計算，所以預設訂閱升級後仍能沿用已存正文。請求身分不會以明文暴露。 |
 | 寫入邊界 | HTTP 請求成功且正文通過匯入驗證後，honk 在一個交易裡儲存完整的原始回應，被拒絕的條目也算在內。 |
 | 容量限制 | 單一正文最多 8 MiB，全部正文合計最多 32 MiB。寫入會讓總量超過 32 MiB 時，honk 先刪除已停用訂閱的正文；仍然超出就拒絕寫入，保留原正文，並在本次抓取中報告 `subscription-store-write-failed`。訂閱連續兩次維護都沒啟用時，honk 刪掉它的正文；維護每 60 秒一次。啟動時 `store_subscribe: false`，但因 `cache_file`、`password_auth` 或 `--store db` 仍開啟了狀態資料庫時，honk 會清空該表。 |

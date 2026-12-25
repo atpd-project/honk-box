@@ -108,7 +108,7 @@ Cross-platform runtime tuning lives under `experimental.runtime`; see the full f
 
 ## Data directory and asset paths
 
-`experimental.runtime.data_dir` (default `"/var/lib/honk"` on Linux, `"/data/adb/honk"` on Android) is the process-wide root for generated state (`<data_dir>/state/honk.db`) and relative runtime-supplied assets. Relative writable artifacts and dependencies check `<data_dir>/<path>`, `/var/share/honk/<path>`, then the legacy config/working directory. Geo assets (`geosite.dat`, `geoip.dat`) search `$DAE_LOCATION_ASSET`, `<data_dir>`, `/var/share/honk`, the working directory, honk share directories, and dae share directories.
+`experimental.runtime.data_dir` (default `"/var/lib/honk"` on Linux, `"/data/adb/honk"` on Android, `%LOCALAPPDATA%\honk` on Windows) is the process-wide root for generated state (`<data_dir>/state/honk.db`) and relative runtime-supplied assets. Relative writable artifacts and dependencies check `<data_dir>/<path>`, `/var/share/honk/<path>`, then the legacy config/working directory. Geo assets (`geosite.dat`, `geoip.dat`) search `$DAE_LOCATION_ASSET`, `<data_dir>`, `/var/share/honk`, the working directory, honk share directories, and dae share directories.
 
 ## Socket marks
 

@@ -49,7 +49,7 @@ Cross-platform runtime tuning lives under `experimental.runtime` (`ExperimentalR
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `data_dir` | `"/var/lib/honk"` (Linux), `"/data/adb/honk"` (Android) | Root for generated state and relative runtime-supplied assets. |
+| `data_dir` | `"/var/lib/honk"` (Linux), `"/data/adb/honk"` (Android), `%LOCALAPPDATA%\honk` (Windows) | Root for generated state and relative runtime-supplied assets. |
 | `store_subscribe` | `true` | Persist fetched subscription bodies under `data_dir/state/honk.db` for startup recovery. |
 | `fallback_resolver` | `"8.8.8.8:53"` | Retained compatibility key; currently unused at runtime (non-default values log a startup warning). |
 | `tcp_check_url` | `["https://www.gstatic.com/generate_204"]` | URLs used for TCP/HTTP health checks. |
