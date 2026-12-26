@@ -627,8 +627,18 @@ impl AliveDialerSet {
         };
         let cancel = permit.cancellation();
         // Refresh cached check URL IPs at start of each full cycle.
-        // Matches Go's TcpCheckOptionRaw.Reset().
-        self.refresh_check_ips().await;
+        // Matches Go's TcpCheckOptionRaw.Reset(). The builtin nodes never use
+        // the check URL, so a config without proxies needs no lookup.
+        let uses_check_url = self.registered.read().nodes.keys().any(|id| {
+            ![
+                honk_config::config::DIRECT_NODE_ID,
+                honk_config::config::BLOCK_NODE_ID,
+            ]
+            .contains(id)
+        });
+        if uses_check_url {
+            self.refresh_check_ips().await;
+        }
 
         let nodes: Vec<_> = self
             .registered

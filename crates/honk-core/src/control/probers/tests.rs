@@ -846,9 +846,7 @@ async fn native_health_distinguishes_connect_and_http_for_duplicate_names() {
                 .unwrap();
         }
     });
-    alive
-        .set_http_probe(Arc::new(prober), format!("http://{addr}/"), "HEAD".into())
-        .await;
+    alive.set_http_probe(Arc::new(prober), format!("http://{addr}/"), "HEAD".into());
     assert!(alive.probe_node(node.id, Duration::from_secs(1)).await);
     finish_server(server).await;
     let samples = alive.health_observations(node.id);
@@ -938,9 +936,7 @@ async fn health_shutdown_closes_real_http_probe_without_failure_evidence() {
         let alive = Arc::new(AliveDialerSet::new());
         alive.enable_health_history();
         alive.register_node(node, "probe".into(), Some(addr.to_string()));
-        alive
-            .set_http_probe(Arc::new(prober), format!("http://{addr}/"), "HEAD".into())
-            .await;
+        alive.set_http_probe(Arc::new(prober), format!("http://{addr}/"), "HEAD".into());
         let request = tokio::spawn({
             let alive = Arc::clone(&alive);
             async move { alive.probe_node(node, Duration::from_secs(30)).await }

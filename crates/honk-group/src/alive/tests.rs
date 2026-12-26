@@ -99,8 +99,8 @@ async fn resolver_hook_rejection_skips_system_fallback_and_health_penalty() {
         }),
         "http://localhost,127.0.0.1".into(),
         "HEAD".into(),
-    )
-    .await;
+    );
+    set.refresh_check_ips().await;
     assert_eq!(
         set.check_url_ips.read().as_slice(),
         &["127.0.0.1:80".parse::<SocketAddr>().unwrap()]
@@ -404,8 +404,7 @@ async fn test_periodic_cycle_tcp_cooldown_keeps_due_udp_probe() {
             }),
             "http://127.0.0.1/".into(),
             "HEAD".into(),
-        )
-        .await;
+        );
         set.set_udp_probe(Arc::new(MockUdpProber::ok(Duration::from_millis(5))));
         for (domain, cooling) in [
             (ProbeDomain::Tcp, tcp_cooling),
@@ -451,8 +450,7 @@ async fn test_emergency_probe_keeps_udp_cooldown() {
         }),
         "http://127.0.0.1/".into(),
         "HEAD".into(),
-    )
-    .await;
+    );
     set.register_idle_group("idle", &[node_id], Some(Duration::from_secs(3600)));
     for ipver in [IpVersion::V4, IpVersion::V6] {
         set.states.write().get_mut(&node_id).unwrap()[alive_index(ProbeDomain::Tcp, ipver)]
@@ -730,6 +728,35 @@ impl HttpProber for DelayedHttpProber {
     }
 }
 
+/// Only proxies use the check URL, so a direct-only config never looks it up.
+#[tokio::test]
+async fn check_url_is_resolved_only_when_a_proxy_is_registered() {
+    let set = Arc::new(AliveDialerSet::new());
+    let lookups = Arc::new(Mutex::new(Vec::new()));
+    set.set_resolver(Arc::new({
+        let lookups = Arc::clone(&lookups);
+        move |host, _| {
+            lookups.lock().push(host);
+            Box::pin(async { Ok(vec!["127.0.0.1:1".parse().unwrap()]) })
+        }
+    }));
+    set.set_direct_check_addr("direct.test:1".into());
+    set.set_http_probe(
+        Arc::new(MockHttpProber {
+            result: HttpProbeResult::WarmSuccess(Duration::from_millis(1)),
+        }),
+        "http://check.test/".into(),
+        "HEAD".into(),
+    );
+    set.register_node(honk_config::config::DIRECT_NODE_ID, "direct".into(), None);
+    set.run_health_check_cycle(Duration::from_millis(100)).await;
+    assert!(!lookups.lock().contains(&"check.test".to_string()));
+
+    set.register_node(id(1), "proxy".into(), None);
+    set.run_health_check_cycle(Duration::from_millis(100)).await;
+    assert!(lookups.lock().contains(&"check.test".to_string()));
+}
+
 #[tokio::test]
 async fn invalid_http_check_url_falls_back_before_probe_cycles() {
     let set = AliveDialerSet::new();
@@ -739,8 +766,7 @@ async fn invalid_http_check_url_falls_back_before_probe_cycles() {
         }),
         "http://".into(),
         "HEAD".into(),
-    )
-    .await;
+    );
 
     assert!(set.check_url.read().is_empty());
     assert!(set.check_url_ips.read().is_empty());
@@ -756,8 +782,7 @@ async fn warm_http_probe_is_the_only_result_recorded_as_latency() {
         }),
         "http://127.0.0.1/".into(),
         "HEAD".into(),
-    )
-    .await;
+    );
 
     assert!(set.probe_node(id(1), Duration::from_millis(200)).await);
     assert_eq!(
@@ -780,8 +805,7 @@ async fn warm_http_probe_is_the_only_result_recorded_as_latency() {
             Arc::new(MockHttpProber { result }),
             "http://127.0.0.1/".into(),
             "HEAD".into(),
-        )
-        .await;
+        );
         assert!(!set.probe_node(id(1), Duration::from_millis(200)).await);
         assert_eq!(
             set.get_last_real_sample(id(1), ProbeDomain::Tcp, IpVersion::V4)
@@ -810,8 +834,7 @@ async fn v4_only_check_url_leaves_v6_family_untouched() {
         }),
         "http://127.0.0.1/".into(),
         "HEAD".into(),
-    )
-    .await;
+    );
 
     for _ in 0..4 {
         assert!(set.probe_node(id(1), Duration::from_millis(200)).await);
@@ -1001,8 +1024,7 @@ async fn local_carrier_capacity_does_not_demote_or_revive_probe_health() {
         }),
         "http://127.0.0.1/".into(),
         "HEAD".into(),
-    )
-    .await;
+    );
     set.set_udp_probe(Arc::new(CapacityUdpProber));
     for domain in [ProbeDomain::Tcp, ProbeDomain::DnsUdp, ProbeDomain::DataUdp] {
         set.record_probe_latency(id(1), domain, IpVersion::V4, Duration::from_millis(7));
@@ -1129,8 +1151,7 @@ async fn late_http_probe_preserves_unregistered_traffic_health() {
             }),
             "http://127.0.0.1/".into(),
             "HEAD".into(),
-        )
-        .await;
+        );
         let probe = tokio::spawn({
             let set = Arc::clone(&set);
             async move { set.probe_node(node, Duration::from_secs(1)).await }
@@ -1237,8 +1258,7 @@ async fn scheduled_udp_probe_does_not_become_an_unregistered_probe() {
         }),
         "http://127.0.0.1/".into(),
         "HEAD".into(),
-    )
-    .await;
+    );
     set.set_udp_probe(Arc::new(MockUdpProber::ok(Duration::from_millis(11))));
     let cycle = tokio::spawn({
         let set = Arc::clone(&set);
@@ -2440,8 +2460,7 @@ async fn native_custom_probe_retains_sampled_leaf_and_rejects_old_config() {
             }),
             url.into(),
             "HEAD".into(),
-        )
-        .await;
+        );
         let probe = tokio::spawn({
             let set = set.clone();
             async move {
@@ -2670,8 +2689,7 @@ async fn health_shutdown_drains_nested_probe_and_stops_loop() {
             }),
             format!("http://{addr}/"),
             "HEAD".into(),
-        )
-        .await;
+        );
         let callbacks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         set.set_ebpf_callback(Box::new({
             let callbacks = Arc::clone(&callbacks);
@@ -2820,8 +2838,7 @@ async fn health_shutdown_preserves_completed_failure_before_cancelled_retry() {
             Arc::new(RetryProbe(Arc::clone(&started), Default::default())),
             "http://127.0.0.1,127.0.0.2".into(),
             "HEAD".into(),
-        )
-        .await;
+        );
         let probe = tokio::spawn({
             let set = Arc::clone(&set);
             async move { set.probe_node(id(1), Duration::from_secs(1)).await }
@@ -3017,8 +3034,7 @@ async fn test_http_probe_moves_a_chain_between_dead_and_alive() {
         }),
         format!("http://{check}/"),
         "HEAD".into(),
-    )
-    .await;
+    );
     set.register_node(via.id, via.name.clone(), None);
     set.node_registered_at
         .write()
@@ -3208,8 +3224,7 @@ async fn test_idle_recovery_targets_only_unreachable_automatic_groups() {
         }),
         "http://127.0.0.1/".into(),
         "HEAD".into(),
-    )
-    .await;
+    );
     set.set_udp_probe(Arc::new(RecordingUdpProber {
         calls: Arc::clone(&udp_calls),
     }));
@@ -3302,8 +3317,7 @@ async fn test_custom_check_url_idle_recovery_and_pinned_exemption() {
         }),
         "http://127.0.0.1/global".into(),
         "HEAD".into(),
-    )
-    .await;
+    );
 
     let (dead_a, dead_b, part_dead, part_alive, pin_node, pin_other) =
         (id(211), id(212), id(213), id(214), id(215), id(216));
@@ -3513,8 +3527,7 @@ async fn test_mark_group_active_wakes_custom_url_async_and_respects_zero_timeout
         }),
         "http://127.0.0.1/global".into(),
         "HEAD".into(),
-    )
-    .await;
+    );
 
     let (direct_member, sub_leaf) = (id(221), id(222));
 
@@ -3690,8 +3703,7 @@ async fn test_idle_recovery_matches_datapath_reachability() {
         }),
         "http://127.0.0.1/".into(),
         "HEAD".into(),
-    )
-    .await;
+    );
     set.set_udp_probe(Arc::new(RecordingUdpProber {
         calls: Arc::clone(&udp_calls),
     }));
@@ -3825,8 +3837,7 @@ async fn test_emergency_trigger_and_network_change_recover_all_dead_custom_check
         }),
         "http://127.0.0.1/global".into(),
         "HEAD".into(),
-    )
-    .await;
+    );
 
     let (dead_a, dead_b, part_dead, part_alive) = (id(241), id(242), id(243), id(244));
     for (node, name) in [
