@@ -1429,6 +1429,9 @@ jobs:
           key: windows-lint-${{ steps.toolchain.outputs.stable }}
           cache-on-failure: true
           save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
+      - name: Download & verify the drivers honk-box.exe embeds
+        shell: pwsh
+        run: ci/fetch-windows-drivers.ps1
       - name: Run Windows clippy (-D warnings)
         shell: pwsh
         run: |
@@ -1460,6 +1463,14 @@ jobs:
           cargo test --locked -p honk-tun --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p honk-core --no-default-features --features userspace,rprx,tailscale --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Pass packets of a TUN through the WinDivert driver
+        shell: pwsh
+        run: |
+          cargo build --locked -p honk-box --bin honk-box --no-default-features --features clash_api,userspace_native_api,tailscale
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python ci/windows-tun-e2e.py .\target\debug\honk-box.exe --only-bridge
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   android-lint:
