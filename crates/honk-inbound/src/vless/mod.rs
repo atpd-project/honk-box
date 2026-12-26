@@ -69,8 +69,41 @@ pub async fn spawn(
     let mux_enabled = cfg.multiplex.as_ref().is_some_and(|m| m.enabled);
 
     let listener = crate::bind_tcp_listener(listen).await?;
+    let actual_listen = listener.local_addr()?;
     let name = cfg.tag.clone();
+
+    let h3_guard = if let Some(xhttp_path) =
+        crate::xhttp_h3::wants_xhttp_h3(&server_transport, cfg.tls.as_ref())
+    {
+        let h3_users = Arc::clone(&users);
+        let h3_router = Arc::clone(&router);
+        let h3_name = name.clone();
+        let h3_handler: crate::transport::StreamHandler = Arc::new(move |logical| {
+            let users = Arc::clone(&h3_users);
+            let router = Arc::clone(&h3_router);
+            let name = h3_name.clone();
+            Box::pin(async move {
+                if let Err(err) =
+                    handle_client(logical, actual_listen, &users, &name, mux_enabled, router).await
+                {
+                    debug!(inbound = %name, error = %err, "vless xhttp H3 stream ended");
+                }
+            })
+        });
+        Some(crate::xhttp_h3::spawn_xhttp_h3(
+            cfg.tls.as_ref(),
+            actual_listen,
+            "vless",
+            xhttp_path.to_owned(),
+            name.clone(),
+            h3_handler,
+        )?)
+    } else {
+        None
+    };
+
     Ok(tokio::spawn(async move {
+        let _h3_guard = h3_guard;
         loop {
             let (stream, peer) = match crate::accept_with_backoff(&listener).await {
                 Ok(pair) => pair,

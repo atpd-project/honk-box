@@ -48,6 +48,8 @@ mod udp_sessions;
 mod vless;
 #[cfg(feature = "server_inbounds")]
 mod vmess;
+#[cfg(feature = "server_inbounds")]
+mod xhttp_h3;
 
 use std::collections::HashMap;
 use std::io;

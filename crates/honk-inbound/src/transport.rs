@@ -31,8 +31,8 @@ use crate::reality::PrependStream;
 const MAX_HTTP_HEAD: usize = 16 * 1024;
 const MAX_WS_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 const MAX_WS_FRAME_SIZE: usize = 4 * 1024 * 1024;
-const MAX_XHTTP_SESSIONS: usize = 1024;
-const XHTTP_SESSION_IDLE_TTL: Duration = Duration::from_secs(60);
+pub(crate) const MAX_XHTTP_SESSIONS: usize = 1024;
+pub(crate) const XHTTP_SESSION_IDLE_TTL: Duration = Duration::from_secs(60);
 /// Maximum gRPC message payload size (matches standard gRPC / `sing-box` 4 MiB default).
 const MAX_GRPC_FRAME_LEN: usize = 4 * 1024 * 1024;
 const MAX_GRPC_PENDING_BYTES: usize = 256 * 1024;
@@ -191,7 +191,7 @@ async fn read_http1_head<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Par
     })
 }
 
-fn check_path_match(expected: &str, actual: &str) -> bool {
+pub(crate) fn check_path_match(expected: &str, actual: &str) -> bool {
     expected == "/" || actual == expected || actual.starts_with(expected)
 }
 
@@ -569,18 +569,18 @@ async fn accept_grpc(
     Ok(())
 }
 
-struct XhttpSplitSession {
-    ul_tx: mpsc::Sender<io::Result<Bytes>>,
-    last_active: Instant,
+pub(crate) struct XhttpSplitSession {
+    pub(crate) ul_tx: mpsc::Sender<io::Result<Bytes>>,
+    pub(crate) last_active: Instant,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum XhttpRegisterError {
+pub(crate) enum XhttpRegisterError {
     Duplicate,
     CapacityExceeded,
 }
 
-fn prune_xhttp_sessions(
+pub(crate) fn prune_xhttp_sessions(
     sessions: &mut HashMap<String, XhttpSplitSession>,
     now: Instant,
     idle_ttl: Duration,
@@ -590,7 +590,7 @@ fn prune_xhttp_sessions(
     });
 }
 
-fn try_register_xhttp_session(
+pub(crate) fn try_register_xhttp_session(
     sessions: &mut HashMap<String, XhttpSplitSession>,
     session_id: String,
     ul_tx: mpsc::Sender<io::Result<Bytes>>,
