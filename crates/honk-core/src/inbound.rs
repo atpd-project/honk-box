@@ -230,7 +230,6 @@ impl CoreInboundRouter {
             .map_err(io::Error::other)?;
         let addrs = resolved_addrs(&decision, port);
         let dial_target = dial_target(&addrs, target);
-        let host = dial_target.host_string();
         let groups = self.group_ids(&decision.selection_chain).await;
 
         if let Some(ep) = self
@@ -340,6 +339,7 @@ impl CoreInboundRouter {
             }
             Route::Proxy { proxy, .. } => {
                 let proxy_name = proxy.target.node.name.clone();
+                let host = dial_target.host_string();
                 let tunnel = proxy
                     .tunnel(&self.outbounds.proxy_registry, (&host, port))
                     .map_err(io::Error::other)?;
