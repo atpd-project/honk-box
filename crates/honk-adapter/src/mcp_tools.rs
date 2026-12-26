@@ -32,7 +32,7 @@ pub const SHARED_MCP_TOOL_SPECS: &[McpToolSpec] = &[
     },
     McpToolSpec {
         name: "get_datapath_diagnostics",
-        description: "Inspect eBPF datapath health, hooks, interfaces, counters, and kernel diagnostics.",
+        description: "Inspect the datapath: its backend (ebpf, tun or userspace_proxy), eBPF hooks, interfaces, counters and kernel diagnostics, or the TUN adapter, inbound listeners and traffic totals.",
         schema: || {
             json!({
                 "type": "object",
@@ -785,7 +785,7 @@ pub fn build_prompt_messages(name: &str, args: &Value) -> Result<Value, String> 
                 Some(d) => format!(
                     "Run run_diagnostics(probe_domain=\"{d}\"), get_datapath_diagnostics, and trace_route(domain=\"{d}\"). Summarize any warn/fail/unknown checks and propose concrete next steps."
                 ),
-                None => "Run run_diagnostics, get_datapath_diagnostics, and list_groups. Summarize any warn/fail/unknown checks, unhealthy groups, and recent error logs from get_logs(level=\"warn\").".to_owned(),
+                None => "Run run_diagnostics, get_datapath_diagnostics, and list_groups. Summarize any warn/fail/unknown checks, unhealthy groups, and recent error logs from get_logs(level=\"warn\") where that tool is available.".to_owned(),
             }
         }
         "explain_domain_routing" => {
@@ -805,7 +805,7 @@ pub fn build_prompt_messages(name: &str, args: &Value) -> Result<Value, String> 
                 "Call query_dns(domain=\"{domain}\"), then trace_route(domain=\"{domain}\", dst_ip=<an address it returned>, dst_port={dst_port}, network=\"{network}\"). Explain the matched DNS rule, traffic rule, target group, and final outbound."
             )
         }
-        "review_config_health" => "Read honk://config, honk://groups, honk://rules, honk://rule-sets, and honk://dns/rules. Check for empty rule lists, unused or unhealthy groups, and recent warnings via get_logs(level=\"warn\").".to_owned(),
+        "review_config_health" => "Read honk://config, honk://groups, honk://rules, honk://rule-sets, and honk://dns/rules. Check for empty rule lists, unused or unhealthy groups, and recent warnings via get_logs(level=\"warn\") where that tool is available.".to_owned(),
         other => return Err(format!("unknown prompt '{other}'")),
     };
 
@@ -888,7 +888,35 @@ fn check_datapath(value: &Value) -> (&'static str, String) {
         "detached" | "failed" => "fail",
         _ => "unknown",
     };
-    (status, format!("state={state}"))
+    let detail = match (value["backend"].as_str(), state) {
+        (Some("userspace_proxy"), "active") => "userspace proxy mode (no eBPF)".to_owned(),
+        (Some("tun"), "active") => {
+            let adapter = value["tun"]["adapter_name"].as_str().unwrap_or("unnamed");
+            format!("TUN mode, adapter {adapter} is running (no eBPF)")
+        }
+        _ => format!("state={state}"),
+    };
+    let down: Vec<String> = value["inbounds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|inbound| inbound["state"] != "listening")
+        .map(|inbound| {
+            let kind = inbound["type"].as_str().unwrap_or("inbound");
+            let tag = inbound["tag"].as_str().unwrap_or_default();
+            let state = inbound["state"].as_str().unwrap_or("unknown");
+            if tag.is_empty() {
+                format!("{kind} is {state}")
+            } else {
+                format!("{kind} '{tag}' is {state}")
+            }
+        })
+        .collect();
+    if down.is_empty() {
+        (status, detail)
+    } else {
+        (status, format!("{detail}; {}", down.join(", ")))
+    }
 }
 
 fn check_nodes(value: &Value) -> (&'static str, String) {
@@ -1311,6 +1339,46 @@ mod tests {
             set(&mut inputs, name, Err("connection refused".into()));
             let overall = evaluate_diagnostics(inputs)["overall"].clone();
             assert!(overall == "warn" || overall == "fail", "{name}: {overall}");
+        }
+    }
+
+    #[test]
+    fn a_datapath_without_ebpf_is_judged_by_its_inbounds() {
+        let inbound = |state: &str| json!({ "type": "mixed", "tag": "in", "state": state });
+        let report = |backend: &str, state: &str, inbound: Value| {
+            json!({
+                "backend": backend, "state": state, "ebpf": null,
+                "tun": { "adapter_name": "honk0" }, "inbounds": [inbound]
+            })
+        };
+        for (value, status, detail) in [
+            (
+                report("userspace_proxy", "active", inbound("listening")),
+                "pass",
+                "userspace proxy mode (no eBPF)",
+            ),
+            (
+                report("userspace_proxy", "failed", inbound("stopped")),
+                "fail",
+                "state=failed; mixed 'in' is stopped",
+            ),
+            (
+                report("tun", "active", inbound("listening")),
+                "pass",
+                "TUN mode, adapter honk0 is running (no eBPF)",
+            ),
+            (
+                report("tun", "degraded", inbound("not_started")),
+                "warn",
+                "state=degraded; mixed 'in' is not_started",
+            ),
+            (
+                json!({ "backend": "ebpf", "state": "active" }),
+                "pass",
+                "state=active",
+            ),
+        ] {
+            assert_eq!(check_datapath(&value), (status, detail.to_owned()));
         }
     }
 

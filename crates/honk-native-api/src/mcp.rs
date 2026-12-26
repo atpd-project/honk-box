@@ -1,60 +1,33 @@
-//! Built-in MCP Streamable HTTP endpoint (`POST /mcp`) for `honk-core`.
-//!
-//! Reuses the in-process Native API handlers without extra network hops,
-//! external binaries, or duplicated business logic.
-
-mod dispatch;
-mod tools;
-
-use std::sync::Arc;
+//! The MCP Streamable HTTP endpoint (`POST /mcp`) of both engines: JSON-RPC over the
+//! in-process Native API handlers, without a second copy of their logic.
 
 use axum::Json;
-use axum::extract::{Extension, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::body::Body;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodRouter, post};
-use honk_adapter::mcp_dispatch::{self, ApiRequest, McpApi as _};
-use honk_adapter::{is_read_only_mcp_tool, mcp_tools};
+use honk_adapter::mcp_dispatch::{self, ApiRequest, McpApi};
+use honk_adapter::{is_read_only_mcp_tool, mcp_tools, redact_sensitive_lines};
 use serde_json::{Value, json};
-
-use self::dispatch::{Embedded, MAX_RESPONSE_BYTES};
-use self::tools::list_tools_json;
-use super::NativeState;
-use super::body;
-use super::types::RequestId;
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 
-pub(super) fn route() -> MethodRouter<Arc<NativeState>> {
-    post(handle_post)
-        .delete(|| async { StatusCode::OK })
-        .options(
-            |Extension(id): Extension<RequestId>, request: Request| async move {
-                super::security::preflight(&request, &["POST", "DELETE"], &id.0)
-                    .unwrap_or_else(IntoResponse::into_response)
-            },
-        )
-        .fallback(|| async {
-            let mut resp = StatusCode::METHOD_NOT_ALLOWED.into_response();
-            resp.headers_mut().insert(
-                header::ALLOW,
-                HeaderValue::from_static("POST, DELETE, OPTIONS"),
-            );
-            resp
-        })
+/// Bounds what one tool call, or all replies to one batch, hold in memory.
+const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+/// How an engine answers one MCP request.
+pub(crate) struct Server {
+    pub(crate) name: &'static str,
+    /// `services[type=mcp].read_only`.
+    pub(crate) read_only: bool,
+    /// The caller sent no credential.
+    pub(crate) anonymous: bool,
+    /// Shared tools this engine has no implementation of.
+    pub(crate) absent: &'static [&'static str],
 }
 
-async fn handle_post(
-    State(state): State<Arc<NativeState>>,
-    Extension(id): Extension<RequestId>,
-    request: Request,
-) -> Response {
-    let anonymous = request
-        .extensions()
-        .get::<super::security::AnonymousCaller>()
-        .is_some();
-    let raw = body::buffered(request.into_body()).await;
-    let payload: Value = match serde_json::from_slice(&raw) {
+/// Answers the JSON-RPC request or batch in `raw`.
+pub(crate) async fn answer<A: McpApi>(server: &Server, api: &A, raw: &[u8]) -> Response {
+    let payload: Value = match serde_json::from_slice(raw) {
         Ok(v) => v,
         Err(err) => {
             return (
@@ -88,7 +61,7 @@ async fn handle_post(
                 if let Some(id) = item.get("id") {
                     replies.push(id, None);
                 }
-            } else if let Some(reply) = handle_rpc(&state, &id, anonymous, item).await {
+            } else if let Some(reply) = handle_rpc(server, api, item).await {
                 replies.push(&reply["id"], Some(&reply));
             }
         }
@@ -98,10 +71,58 @@ async fn handle_post(
         };
     }
 
-    match handle_rpc(&state, &id, anonymous, &payload).await {
+    match handle_rpc(server, api, &payload).await {
         Some(reply) => (StatusCode::OK, Json(reply)).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     }
+}
+
+/// The HTTP request that carries `request` to an in-process API router.
+pub(crate) fn http_request(request: ApiRequest) -> Result<axum::extract::Request, String> {
+    let mut builder = axum::http::Request::builder()
+        .method(request.method)
+        .uri(request.path)
+        .header(header::ACCEPT, "application/json");
+    let typed = request
+        .headers
+        .iter()
+        .any(|(name, _)| *name == "content-type");
+    for (name, value) in request.headers {
+        builder = builder.header(name, value);
+    }
+    let body = if let Some(payload) = request.body {
+        if !typed {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
+        Body::from(serde_json::to_vec(&payload).map_err(|e| e.to_string())?)
+    } else {
+        Body::empty()
+    };
+    builder.body(body).map_err(|e| e.to_string())
+}
+
+/// What the API router answered, as a tool result or error.
+pub(crate) async fn tool_outcome(resp: Response) -> Result<Value, String> {
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), MAX_RESPONSE_BYTES)
+        .await
+        .map_err(|e| {
+            format!("the response could not be read ({e}); ask for less with limit, filter or detail=summary")
+        })?;
+    let text = String::from_utf8_lossy(&bytes);
+    if !status.is_success() {
+        let snippet: String = redact_sensitive_lines(&text).chars().take(600).collect();
+        return Err(format!(
+            "honk API returned HTTP {}: {}",
+            status.as_u16(),
+            snippet
+        ));
+    }
+    if text.trim().is_empty() {
+        return Ok(json!({ "ok": true, "status": status.as_u16() }));
+    }
+    serde_json::from_str::<Value>(&text)
+        .or_else(|_| Ok(json!({ "raw": redact_sensitive_lines(&text) })))
 }
 
 /// The array of replies to a batch. The first reply that does not fit and all after it become errors.
@@ -143,12 +164,12 @@ impl BatchReplies {
     }
 }
 
-async fn handle_rpc(
-    state: &Arc<NativeState>,
-    req_id: &RequestId,
-    anonymous: bool,
-    req: &Value,
-) -> Option<Value> {
+async fn handle_rpc<A: McpApi>(server: &Server, api: &A, req: &Value) -> Option<Value> {
+    let Server {
+        read_only,
+        anonymous,
+        ..
+    } = *server;
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
 
@@ -157,11 +178,6 @@ async fn handle_rpc(
         return None;
     }
     let id = id.unwrap_or(Value::Null);
-    let api = Embedded {
-        state: Arc::clone(state),
-        id: req_id.clone(),
-        anonymous,
-    };
 
     let reply = match method {
         "initialize" => {
@@ -180,7 +196,7 @@ async fn handle_rpc(
                         "prompts": {}
                     },
                     "serverInfo": {
-                        "name": "honk",
+                        "name": server.name,
                         "version": honk_core::VERSION,
                     }
                 }),
@@ -188,20 +204,15 @@ async fn handle_rpc(
         }
         "ping" => json_rpc_result(id, json!({})),
         "tools/list" => {
-            let read_only = anonymous || state.mcp.as_ref().is_some_and(|m| m.read_only);
-            let tools = if read_only {
-                list_tools_json()
-                    .into_iter()
-                    .filter(|t| {
-                        t.get("name").and_then(Value::as_str).is_some_and(|name| {
-                            is_read_only_mcp_tool(name)
-                                && !(anonymous && needs_credential(name, &Value::Null))
-                        })
-                    })
-                    .collect()
-            } else {
-                list_tools_json()
+            let offered = |tool: &Value| {
+                tool["name"].as_str().is_some_and(|name| {
+                    !server.absent.contains(&name)
+                        && (is_read_only_mcp_tool(name) || !(read_only || anonymous))
+                        && !(anonymous && needs_credential(name, &Value::Null))
+                })
             };
+            let mut tools = mcp_tools::shared_tool_specs_json(false);
+            tools.retain(offered);
             json_rpc_result(id, json!({ "tools": tools }))
         }
         "tools/call" => {
@@ -211,12 +222,15 @@ async fn handle_rpc(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let read_only = anonymous || state.mcp.as_ref().is_some_and(|m| m.read_only);
-            let outcome = if anonymous && needs_credential(tool_name, &arguments) {
+            let outcome = if server.absent.contains(&tool_name) {
+                Err(format!(
+                    "tool '{tool_name}' is not available in the userspace engine"
+                ))
+            } else if anonymous && needs_credential(tool_name, &arguments) {
                 Err(format!(
                     "tool '{tool_name}' needs a credential; set services[type=mcp].secret or experimental.native_api.secret"
                 ))
-            } else if read_only && !is_read_only_mcp_tool(tool_name) {
+            } else if (read_only || anonymous) && !is_read_only_mcp_tool(tool_name) {
                 Err(if anonymous {
                     format!("tool '{tool_name}' is disabled for anonymous callers")
                 } else {
@@ -226,7 +240,7 @@ async fn handle_rpc(
                 })
             } else {
                 match mcp_tools::validate_args(tool_name, &arguments, false) {
-                    Ok(()) => mcp_dispatch::dispatch(&api, tool_name, &arguments).await,
+                    Ok(()) => mcp_dispatch::dispatch(api, tool_name, &arguments).await,
                     Err(msg) => Err(msg),
                 }
             };
@@ -300,7 +314,6 @@ fn json_rpc_error(id: Value, code: i64, message: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use honk_adapter::redact_sensitive_lines;
 
     #[test]
     fn a_batch_stops_at_its_size_limit() {
@@ -327,7 +340,7 @@ mod tests {
 
     #[test]
     fn tool_list_exposes_core_and_extended_tools() {
-        let tools = list_tools_json();
+        let tools = mcp_tools::shared_tool_specs_json(false);
         assert!(tools.len() >= 40);
         assert!(tools.iter().any(|t| t["name"] == "get_status"));
         assert!(tools.iter().any(|t| t["name"] == "patch_config_source"));

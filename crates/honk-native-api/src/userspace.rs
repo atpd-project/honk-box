@@ -7,38 +7,72 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
-use axum::Router;
-use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Extension, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
-use honk_adapter::redact::redact_url;
+use axum::{Json, Router};
 use honk_adapter::{Lifecycle, StartStage, constant_time_eq};
 use honk_config::Config;
 use honk_config::experimental::{
     McpServiceConfig, NativeApiConfig, is_non_public_ip, parse_native_authority,
     parse_native_origin,
 };
-use honk_group::group::{SelectionNetwork, SelectorNetworks};
+use honk_core::userspace::UserspaceRouter;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_http::cors::{AllowOrigin, CorsLayer};
+use uuid::Uuid;
 
 use crate::limits::{CONNECTIONS, PeerSlots, SecretGuesses};
-use honk_core::connection_tracker::CloseOutcome;
-use honk_core::userspace::UserspaceRouter;
+
+mod config;
+mod control;
+mod datapath;
+mod dns;
+mod mcp;
+mod read;
+mod routing;
+#[cfg(test)]
+mod tests;
+
+type Reply = Result<Json<Value>, Refusal>;
+
+/// Why a request was refused.
+struct Refusal(StatusCode, Value);
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        (self.0, Json(self.1)).into_response()
+    }
+}
+
+/// What the API reads and controls, shared by its listeners.
+struct Engine {
+    userspace: Arc<UserspaceRouter>,
+    config_path: PathBuf,
+    /// False if `config_path` is a merged copy, which an edit would not outlive.
+    config_writable: bool,
+    /// Held while a reload or an edit reads and applies the file.
+    config_lock: Arc<tokio::sync::Mutex<()>>,
+    instance: Uuid,
+    started: Instant,
+}
+
+impl Engine {
+    fn generation_id(&self) -> String {
+        format!("{}:{}", self.instance, self.userspace.generation())
+    }
+}
 
 struct NativeApiState {
     guesses: SecretGuesses,
-    userspace: Arc<UserspaceRouter>,
-    config_path: PathBuf,
+    engine: Arc<Engine>,
     native: NativeApiConfig,
     /// The listener admits callers without a credential.
     anonymous: bool,
@@ -58,10 +92,12 @@ pub struct UserspaceNativeApiComponent {
 }
 
 impl UserspaceNativeApiComponent {
-    /// `config_path` is the file this process runs; `/api/v1/reload` accepts no other.
+    /// `config_path` is the file this process runs; `/api/v1/reload` accepts no other. The API
+    /// edits it only if `config_writable`.
     pub fn from_config(
         cfg: &Config,
         config_path: &std::path::Path,
+        config_writable: bool,
         userspace: Arc<UserspaceRouter>,
     ) -> Option<Self> {
         let native = &cfg.experimental.native_api;
@@ -75,6 +111,16 @@ impl UserspaceNativeApiComponent {
                 listen => listen.parse().ok(),
             }
         };
+        // Kept only from now on: `list_nodes` and the diagnostics report it.
+        userspace.alive_set().enable_health_history();
+        let engine = Arc::new(Engine {
+            userspace,
+            config_path: config_path.to_path_buf(),
+            config_writable,
+            config_lock: Arc::default(),
+            instance: Uuid::new_v4(),
+            started: Instant::now(),
+        });
         let mut listeners = Vec::new();
         let mut own_mcp = mcp;
         if native.enabled {
@@ -84,8 +130,7 @@ impl UserspaceNativeApiComponent {
             if mounted.is_some() {
                 own_mcp = None;
             }
-            let state =
-                NativeApiState::new(native.clone(), mounted, listen, config_path, &userspace);
+            let state = NativeApiState::new(native.clone(), mounted, listen, &engine);
             listeners.push((listen, Arc::new(state)));
         }
         if let Some(mcp) = own_mcp {
@@ -95,7 +140,7 @@ impl UserspaceNativeApiComponent {
                 enabled: false,
                 ..native.clone()
             };
-            let state = NativeApiState::new(native, Some(mcp), listen, config_path, &userspace);
+            let state = NativeApiState::new(native, Some(mcp), listen, &engine);
             listeners.push((listen, Arc::new(state)));
         }
         Some(Self {
@@ -110,8 +155,7 @@ impl NativeApiState {
         native: NativeApiConfig,
         mcp: Option<&McpServiceConfig>,
         listen: SocketAddr,
-        config_path: &std::path::Path,
-        userspace: &Arc<UserspaceRouter>,
+        engine: &Arc<Engine>,
     ) -> Self {
         let mcp_secret = mcp.map(|m| m.secret.clone()).unwrap_or_default();
         // This engine starts without config validation, so a loopback listener that sets no
@@ -141,8 +185,7 @@ impl NativeApiState {
             .unwrap_or_else(|| "/mcp".to_owned());
         Self {
             guesses: SecretGuesses::default(),
-            userspace: Arc::clone(userspace),
-            config_path: config_path.to_path_buf(),
+            engine: Arc::clone(engine),
             native,
             anonymous,
             deny_public,
@@ -172,7 +215,7 @@ impl Lifecycle for UserspaceNativeApiComponent {
         }
         for (listener, state) in bound {
             let listen = listener.local_addr()?;
-            state.userspace.connection_tracker().enable();
+            state.engine.userspace.connection_tracker().enable();
             if state.native.enabled && state.native.secret.is_empty() && !state.anonymous {
                 tracing::warn!(
                     %listen,
@@ -199,7 +242,7 @@ impl Lifecycle for UserspaceNativeApiComponent {
     async fn close(&self) -> anyhow::Result<()> {
         for (handle, (_, state)) in self.tasks.lock().drain(..).zip(&self.listeners) {
             handle.abort();
-            state.userspace.connection_tracker().disable_api();
+            state.engine.userspace.connection_tracker().disable_api();
         }
         Ok(())
     }
@@ -294,6 +337,10 @@ fn trusted_site(req: &Request, state: &NativeApiState) -> bool {
 #[derive(Clone, Copy)]
 struct AnonymousCaller;
 
+/// The caller holds the MCP secret, which must not lead to the native routes.
+#[derive(Clone, Copy)]
+struct McpSecretCaller;
+
 async fn auth_middleware(
     State(state): State<Arc<NativeApiState>>,
     mut req: Request,
@@ -304,7 +351,7 @@ async fn auth_middleware(
         .get::<ConnectInfo<SocketAddr>>()
         .is_some_and(|peer| !is_non_public_ip(peer.0.ip()));
     if state.deny_public && public_peer {
-        return refuse(StatusCode::FORBIDDEN, "forbidden");
+        return refuse(StatusCode::FORBIDDEN, "forbidden").into_response();
     }
     if req.method() == axum::http::Method::OPTIONS {
         return next.run(req).await;
@@ -328,9 +375,11 @@ async fn auth_middleware(
             .into_response();
     }
     let mcp = state.mcp_enabled && req.uri().path() == state.mcp_path;
-    if bearer_matches(&req, &state.native.secret)
-        || (mcp && bearer_matches(&req, &state.mcp_secret))
-    {
+    if bearer_matches(&req, &state.native.secret) {
+        return next.run(req).await;
+    }
+    if mcp && bearer_matches(&req, &state.mcp_secret) {
+        req.extensions_mut().insert(McpSecretCaller);
         return next.run(req).await;
     }
     if let Some((peer, credential)) = guess {
@@ -341,10 +390,10 @@ async fn auth_middleware(
         || req.headers().contains_key(header::AUTHORIZATION)
         || (mcp && !state.mcp_secret.is_empty())
     {
-        return refuse(StatusCode::UNAUTHORIZED, "unauthorized");
+        return refuse(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     }
     if !trusted_site(&req, &state) {
-        return refuse(StatusCode::FORBIDDEN, "forbidden");
+        return refuse(StatusCode::FORBIDDEN, "forbidden").into_response();
     }
     req.extensions_mut().insert(AnonymousCaller);
     if !mcp
@@ -353,33 +402,40 @@ async fn auth_middleware(
             &axum::http::Method::GET | &axum::http::Method::HEAD | &axum::http::Method::OPTIONS
         )
     {
-        return refuse(StatusCode::FORBIDDEN, "anonymous access is read-only");
+        return refuse(StatusCode::FORBIDDEN, "anonymous access is read-only").into_response();
     }
     next.run(req).await
 }
 
-fn refuse(status: StatusCode, error: &str) -> Response {
-    (status, axum::Json(json!({ "error": error }))).into_response()
+fn refuse(status: StatusCode, error: &str) -> Refusal {
+    Refusal(status, json!({ "error": error }))
+}
+
+fn body<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Result<T, Refusal> {
+    serde_json::from_slice(raw).map_err(|error| {
+        refuse(
+            StatusCode::BAD_REQUEST,
+            &format!("invalid JSON body: {error}"),
+        )
+    })
+}
+
+fn timestamp(at: SystemTime) -> String {
+    jiff::Timestamp::try_from(at)
+        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
 }
 
 fn build_router(state: Arc<NativeApiState>) -> Router {
     let mut router = Router::new();
     if state.native.enabled {
-        router = router
-            .route("/api/v1/health", get(get_health))
-            .route("/api/v1/runtime", get(get_runtime))
-            .route("/api/v1/groups", get(get_groups))
-            .route("/api/v1/groups/{name}/select", put(select_group_node))
-            .route("/api/v1/connections", get(get_connections))
-            .route("/api/v1/connections/{id}", delete(delete_connection))
-            .route("/api/v1/rule-sets", get(get_rule_sets))
-            .route("/api/v1/rule-sets/{tag}/refresh", post(refresh_rule_set))
-            .route("/api/v1/reload", post(post_reload));
+        router = router.merge(api_routes().with_state(Arc::clone(&state.engine)));
     }
     if state.mcp_enabled {
         router = router.route(
             &state.mcp_path,
-            post(handle_mcp_post).delete(|| async { StatusCode::OK }),
+            post(mcp::handle).delete(|| async { StatusCode::OK }),
         );
     }
     router
@@ -400,7 +456,11 @@ fn cors(native: &NativeApiConfig) -> CorsLayer {
         .collect();
     CorsLayer::new()
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
-        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::IF_MATCH,
+        ])
         .allow_origin(AllowOrigin::predicate(move |origin: &HeaderValue, _| {
             origin
                 .to_str()
@@ -410,879 +470,62 @@ fn cors(native: &NativeApiConfig) -> CorsLayer {
         }))
 }
 
-async fn get_health() -> impl IntoResponse {
-    axum::Json(json!({
-        "status": "ok",
-        "version": honk_core::VERSION,
-        "platform": std::env::consts::OS,
-    }))
-}
-
-fn runtime_status_json(u: &UserspaceRouter) -> Value {
-    let mode = u.mode_state().read().mode.clone();
-    let tracker = u.connection_tracker();
-    json!({
-        "version": honk_core::VERSION,
-        "platform": std::env::consts::OS,
-        "mode": mode,
-        "dns_enabled": u.config().dns.has_upstreams(),
-        "groups": u.group_names().len(),
-        "nodes": u.nodes().len(),
-        "active_connections": tracker.snapshot().len(),
-    })
-}
-
-async fn get_runtime(State(s): State<Arc<NativeApiState>>) -> impl IntoResponse {
-    axum::Json(runtime_status_json(&s.userspace))
-}
-
-fn groups_json(u: &UserspaceRouter) -> Value {
-    let gm = u.groups();
-    let list: Vec<Value> = u
-        .group_names()
-        .into_iter()
-        .map(|name| {
-            let all = gm.node_names_in_group(&name);
-            let current = gm
-                .get_selector_choice(&name, SelectionNetwork::Tcp)
-                .or_else(|| all.first().cloned())
-                .unwrap_or_default();
-            json!({
-                "name": name,
-                "policy": gm.get_group_policy(&name).map(|p| format!("{p:?}")).unwrap_or_default(),
-                "current": current,
-                "members": all,
-            })
-        })
-        .collect();
-    json!({ "groups": list })
-}
-
-async fn get_groups(State(s): State<Arc<NativeApiState>>) -> impl IntoResponse {
-    axum::Json(groups_json(&s.userspace))
-}
-
-#[derive(Deserialize)]
-struct SelectBody {
-    node: String,
-}
-
-async fn select_group_node(
-    State(s): State<Arc<NativeApiState>>,
-    Path(name): Path<String>,
-    body: Bytes,
-) -> Response {
-    let Ok(parsed) = serde_json::from_slice::<SelectBody>(&body) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            axum::Json(json!({ "error": "invalid JSON body" })),
+/// The REST routes, without the listener's checks: MCP tools run on them as well.
+fn api_routes() -> Router<Arc<Engine>> {
+    Router::new()
+        .route("/api/v1/health", get(read::health))
+        .route("/api/v1/version", get(read::version))
+        .route("/api/v1/capabilities", get(read::capabilities))
+        .route("/api/v1/runtime", get(read::runtime))
+        .route("/api/v1/runtime/memory", get(read::memory))
+        .route("/api/v1/runtime/outbounds", get(read::outbounds))
+        .route("/api/v1/nodes", get(read::nodes))
+        .route("/api/v1/nodes/{id}", get(read::node))
+        .route("/api/v1/groups", get(read::groups))
+        .route("/api/v1/groups/{name}", get(read::group))
+        .route("/api/v1/groups/{name}/select", put(control::select_node))
+        .route(
+            "/api/v1/groups/{name}/selection",
+            put(control::select_member),
         )
-            .into_response();
-    };
-    match s
-        .userspace
-        .groups()
-        .set_selector_choice(&name, &parsed.node, SelectorNetworks::Both)
-    {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            axum::Json(json!({ "error": format!("{err:?}") })),
+        .route(
+            "/api/v1/connections",
+            get(read::connections).delete(control::close_connections),
         )
-            .into_response(),
-    }
-}
-
-async fn get_connections(State(s): State<Arc<NativeApiState>>) -> impl IntoResponse {
-    let conns: Vec<Value> = s
-        .userspace
-        .connection_tracker()
-        .snapshot()
-        .into_iter()
-        .map(|c| {
-            json!({
-                "id": c.id,
-                "src": c.source,
-                "dst": c.destination,
-                "domain": c.domain,
-                "proxy": c.proxy,
-                "rule": c.rule,
-                "upload": c.upload,
-                "download": c.download,
-            })
-        })
-        .collect();
-    axum::Json(json!({ "connections": conns }))
-}
-
-async fn delete_connection(
-    State(s): State<Arc<NativeApiState>>,
-    Path(id): Path<String>,
-) -> Response {
-    match s.userspace.connection_tracker().close_id(&id).await {
-        CloseOutcome::Closed | CloseOutcome::Gone => StatusCode::NO_CONTENT.into_response(),
-        CloseOutcome::NotClosable => refuse(StatusCode::CONFLICT, "connection is not closable"),
-        CloseOutcome::Failed => refuse(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "connection close was not confirmed",
-        ),
-    }
-}
-
-async fn get_rule_sets(
-    State(s): State<Arc<NativeApiState>>,
-    anonymous: Option<Extension<AnonymousCaller>>,
-) -> impl IntoResponse {
-    // A subscription URL carries its token, and a path names local files.
-    let anonymous = anonymous.is_some();
-    let cfg = s.userspace.config();
-    let items: Vec<Value> = cfg
-        .routing
-        .rule_set
-        .iter()
-        .map(|rs| {
-            json!({
-                "tag": rs.tag,
-                "type": rs.kind,
-                "format": rs.format,
-                "rule_count": rs.rules.len(),
-                "url": if anonymous { redact_url(&rs.url) } else { Some(rs.url.clone()) },
-                "path": (!anonymous).then_some(&rs.path),
-                "update_interval": rs.update_interval,
-            })
-        })
-        .collect();
-    axum::Json(json!({ "rule_sets": items }))
-}
-
-async fn refresh_rule_set(
-    State(s): State<Arc<NativeApiState>>,
-    Path(tag): Path<String>,
-) -> Response {
-    let cfg = s.userspace.config();
-    if !cfg.routing.rule_set.iter().any(|rs| rs.tag == tag) {
-        return (
-            StatusCode::NOT_FOUND,
-            axum::Json(json!({ "error": format!("rule_set '{tag}' not found") })),
+        .route(
+            "/api/v1/connections/{id}",
+            delete(control::close_connection),
         )
-            .into_response();
-    }
-    match honk_provider::rule_set_remote::refresh_remote_rule_set(&cfg, &tag).await {
-        Ok(refreshed) => (
-            StatusCode::OK,
-            axum::Json(json!({ "tag": tag, "refreshed": refreshed })),
+        .route("/api/v1/providers", get(read::providers))
+        .route(
+            "/api/v1/providers/{name}/refresh",
+            post(control::refresh_provider),
         )
-            .into_response(),
-        Err(err) => (
-            StatusCode::BAD_GATEWAY,
-            axum::Json(json!({ "error": format!("rule_set refresh failed: {err}") })),
+        .route("/api/v1/probes", post(control::probe))
+        .route("/api/v1/rules", get(routing::rules))
+        .route("/api/v1/routing/trace", post(routing::trace))
+        .route("/api/v1/rule-sets", get(read::rule_sets))
+        .route(
+            "/api/v1/rule-sets/{tag}/refresh",
+            post(control::refresh_rule_set),
         )
-            .into_response(),
-    }
-}
-
-#[derive(Deserialize)]
-struct ReloadBody {
-    path: String,
-}
-
-async fn post_reload(State(s): State<Arc<NativeApiState>>, body: Bytes) -> Response {
-    let Ok(parsed) = serde_json::from_slice::<ReloadBody>(&body) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            axum::Json(json!({ "error": "invalid JSON body" })),
+        .route("/api/v1/dns/rules", get(dns::rules))
+        .route("/api/v1/dns/query", post(dns::query))
+        .route("/api/v1/dns/cache", get(dns::cache))
+        .route("/api/v1/dns/cache/flush", post(dns::flush))
+        .route("/api/v1/config", get(config::metadata))
+        .route("/api/v1/config/validate", post(config::validate))
+        .route(
+            "/api/v1/config/sources/{id}",
+            get(config::source).put(config::replace_source),
         )
-            .into_response();
-    };
-    let requested = std::fs::canonicalize(&parsed.path).ok();
-    if requested.is_none() || requested != std::fs::canonicalize(&s.config_path).ok() {
-        return refuse(
-            StatusCode::FORBIDDEN,
-            "only the configuration file this process was started with can be reloaded",
-        );
-    }
-    let cfg = match Config::from_file(&parsed.path) {
-        Ok(cfg) => cfg,
-        Err(err) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                axum::Json(json!({ "error": format!("config parse failed: {err}") })),
-            )
-                .into_response();
-        }
-    };
-    match s.userspace.reload(&cfg) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            axum::Json(json!({ "error": format!("reload failed: {err}") })),
+        .route("/api/v1/operations/reload", post(config::reload))
+        .route("/api/v1/reload", post(config::reload_path))
+        .route("/api/v1/x-honk/runtime/mode", put(control::set_mode))
+        .route("/api/v1/x-honk/tailscale", get(read::tailscale))
+        .route(
+            "/api/v1/x-honk/datapath/diagnostics",
+            get(datapath::diagnostics),
         )
-            .into_response(),
-    }
-}
-
-async fn handle_mcp_post(State(s): State<Arc<NativeApiState>>, request: Request) -> Response {
-    let anonymous = request.extensions().get::<AnonymousCaller>().is_some();
-    let read_only = anonymous || s.mcp_read_only;
-    let body = match axum::body::to_bytes(request.into_body(), 1024 * 1024).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                axum::Json(json!({
-                    "jsonrpc": "2.0",
-                    "id": Value::Null,
-                    "error": { "code": -32600, "message": "request body too large" }
-                })),
-            )
-                .into_response();
-        }
-    };
-    let Ok(req) = serde_json::from_slice::<Value>(&body) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            axum::Json(json!({
-                "jsonrpc": "2.0",
-                "id": Value::Null,
-                "error": { "code": -32700, "message": "Parse error" }
-            })),
-        )
-            .into_response();
-    };
-    let id = req.get("id").cloned().unwrap_or(Value::Null);
-    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-    let result = match method {
-        "initialize" => json!({
-            "protocolVersion": "2025-03-26",
-            "capabilities": { "tools": {} },
-            "serverInfo": { "name": "honk-box", "version": honk_core::VERSION }
-        }),
-        "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
-        "tools/list" => {
-            let mut tools = vec![
-                json!({ "name": "get_status", "description": "Get runtime status", "inputSchema": { "type": "object", "properties": {} } }),
-                json!({ "name": "list_groups", "description": "List proxy groups", "inputSchema": { "type": "object", "properties": {} } }),
-                json!({ "name": "list_connections", "description": "List active connections", "inputSchema": { "type": "object", "properties": {} } }),
-            ];
-            if !read_only {
-                tools.push(json!({
-                    "name": "select_group_node",
-                    "description": "Select active node for a selector group",
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": { "group": { "type": "string" }, "node": { "type": "string" } },
-                        "required": ["group", "node"]
-                    }
-                }));
-            }
-            json!({ "tools": tools })
-        }
-        "tools/call" => {
-            let params = req.get("params").cloned().unwrap_or(Value::Null);
-            let tool = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = params.get("arguments").cloned().unwrap_or(Value::Null);
-            let payload = match tool {
-                "get_status" => runtime_status_json(&s.userspace),
-                "list_groups" => groups_json(&s.userspace),
-                "list_connections" => json!({
-                    "count": s.userspace.connection_tracker().snapshot().len()
-                }),
-                "select_group_node" if !read_only => {
-                    let group = args.get("group").and_then(Value::as_str).unwrap_or("");
-                    let node = args.get("node").and_then(Value::as_str).unwrap_or("");
-                    match s.userspace.groups().set_selector_choice(
-                        group,
-                        node,
-                        SelectorNetworks::Both,
-                    ) {
-                        Ok(_) => json!({ "selected": node, "group": group }),
-                        Err(err) => json!({ "error": format!("{err:?}") }),
-                    }
-                }
-                _ => {
-                    return axum::Json(json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "error": { "code": -32601, "message": format!("unknown or disallowed tool '{tool}'") }
-                    }))
-                    .into_response();
-                }
-            };
-            json!({
-                "content": [{ "type": "text", "text": payload.to_string() }],
-                "isError": payload.get("error").is_some()
-            })
-        }
-        _ => {
-            return axum::Json(json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": { "code": -32601, "message": format!("method not found: {method}") }
-            }))
-            .into_response();
-        }
-    };
-    axum::Json(json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": result,
-    }))
-    .into_response()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tower::ServiceExt as _;
-
-    #[tokio::test]
-    async fn userspace_native_api_serves_health_runtime_and_mcp() {
-        let cfg = Config::from_json_str(
-            r#"{
-                "outbounds": [{ "tag": "direct", "type": "direct" }],
-                "route": { "final": "direct" },
-                "experimental": {
-                    "native_api": { "enabled": true, "listen": "127.0.0.1:18080" }
-                },
-                "services": [{
-                    "type": "mcp",
-                    "tag": "mcp-ro",
-                    "path": "/mcp",
-                    "read_only": true
-                }]
-            }"#,
-        )
-        .expect("parse config");
-        let [app]: [Router; 1] = apps(&cfg).try_into().expect("one listener");
-
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/health")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/rule-sets")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/v1/rule-sets/missing/refresh")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-
-        let mcp_req = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": { "name": "get_status", "arguments": {} }
-        });
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/mcp")
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(mcp_req.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-    }
-
-    /// The entry must not just leave the list while the connection stays open.
-    #[tokio::test]
-    async fn deleting_a_connection_closes_it() {
-        use honk_adapter::{InboundMeta, InboundRouter, TargetAddr};
-        use tokio::io::AsyncReadExt;
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let target = TargetAddr::Ip(listener.local_addr().unwrap());
-        let cfg = Config::from_json_str(
-            r#"{
-                "outbounds": [{ "tag": "direct", "type": "direct" }],
-                "route": { "final": "direct" },
-                "experimental": {
-                    "native_api": { "enabled": true, "listen": "127.0.0.1:18080" }
-                }
-            }"#,
-        )
-        .expect("parse config");
-        let userspace = Arc::new(UserspaceRouter::from_config(&cfg, None, None).expect("router"));
-        let path = std::path::Path::new("running.json");
-        let comp = UserspaceNativeApiComponent::from_config(&cfg, path, Arc::clone(&userspace))
-            .expect("component");
-        let tracker = userspace.connection_tracker();
-        tracker.enable();
-        let meta = InboundMeta {
-            inbound_name: "tun".into(),
-            inbound_type: "tun",
-            protocol: "tun",
-            auth_user: None,
-            src_addr: "127.0.0.1:50000".parse().unwrap(),
-        };
-        let mut stream = userspace.open_tcp(&meta, &target).await.unwrap();
-        let (mut server, _) = listener.accept().await.unwrap();
-        let relay = tokio::spawn(async move { stream.read_u8().await });
-        let id = tracker.snapshot().remove(0).id;
-
-        let response = delete_connection(State(Arc::clone(&comp.listeners[0].1)), Path(id)).await;
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
-        assert!(relay.await.unwrap().is_err());
-        assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
-    }
-
-    const NATIVE: &str = "native-only-secret";
-    const MCP: &str = "mcp-only-secret";
-
-    fn app(native: Value, mcp_secret: &str) -> Router {
-        let cfg = Config::from_json_str(
-            &json!({
-                "outbounds": [{ "tag": "direct", "type": "direct" }],
-                "route": { "final": "direct" },
-                "experimental": { "native_api": native },
-                "services": [{
-                    "type": "mcp", "enabled": true, "path": "/mcp",
-                    "listen": if native["enabled"] == true { "" } else { "127.0.0.1:18081" },
-                    "secret": mcp_secret
-                }]
-            })
-            .to_string(),
-        )
-        .expect("parse config");
-        let [app]: [Router; 1] = apps(&cfg).try_into().expect("one listener");
-        app
-    }
-
-    fn apps(cfg: &Config) -> Vec<Router> {
-        let userspace = Arc::new(UserspaceRouter::from_config(cfg, None, None).expect("router"));
-        let path = std::path::Path::new("running.json");
-        UserspaceNativeApiComponent::from_config(cfg, path, userspace)
-            .expect("component")
-            .listeners
-            .iter()
-            .map(|(_, state)| build_router(Arc::clone(state)))
-            .collect()
-    }
-
-    #[tokio::test]
-    async fn mcp_with_its_own_address_is_absent_from_the_native_one() {
-        let cfg = Config::from_json_str(
-            &json!({
-                "outbounds": [{ "tag": "direct", "type": "direct" }],
-                "route": { "final": "direct" },
-                "experimental": { "native_api": {
-                    "enabled": true, "listen": "0.0.0.0:18080", "secret": NATIVE
-                } },
-                "services": [{ "type": "mcp", "listen": "127.0.0.1:18081" }]
-            })
-            .to_string(),
-        )
-        .expect("parse config");
-        let [native, mcp]: [Router; 2] = apps(&cfg).try_into().expect("two listeners");
-        let bearer = format!("Bearer {NATIVE}");
-        let headers = [("authorization", bearer.as_str())];
-        for (app, path, expected) in [
-            (&native, "/mcp", StatusCode::NOT_FOUND),
-            (&native, "/api/v1/health", StatusCode::OK),
-            (&mcp, "/mcp", StatusCode::OK),
-            (&mcp, "/api/v1/health", StatusCode::NOT_FOUND),
-        ] {
-            assert_eq!(call(app, path, &headers).await.0, expected, "{path}");
-        }
-    }
-
-    #[tokio::test]
-    async fn rule_set_sources_are_hidden_from_anonymous_callers() {
-        let load = |secret: &str| {
-            let mut cfg = Config::from_json_str(
-                &json!({
-                    "outbounds": [{ "tag": "direct", "type": "direct" }],
-                    "route": { "final": "direct" },
-                    "experimental": { "native_api": {
-                        "enabled": true, "listen": "127.0.0.1:18080", "secret": secret
-                    } }
-                })
-                .to_string(),
-            )
-            .expect("parse config");
-            cfg.routing
-                .rule_set
-                .push(honk_config::routing::RuleSetConfig {
-                    tag: "ads".into(),
-                    // Loads nothing, so the router needs neither source.
-                    kind: "inline".into(),
-                    url: "https://sub.example/list?token=MARK".into(),
-                    path: "/home/MARK/ads.srs".into(),
-                    ..Default::default()
-                });
-            let [app]: [Router; 1] = apps(&cfg).try_into().expect("one listener");
-            app
-        };
-        let (status, body) = call(&load(""), "/api/v1/rule-sets", &[]).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["rule_sets"][0]["tag"], "ads");
-        assert!(!body.to_string().contains("MARK"), "{body}");
-
-        let bearer = format!("Bearer {NATIVE}");
-        let headers = [("authorization", bearer.as_str())];
-        let (_, body) = call(&load(NATIVE), "/api/v1/rule-sets", &headers).await;
-        assert!(body.to_string().contains("token=MARK"), "{body}");
-    }
-
-    #[tokio::test]
-    async fn reload_refuses_any_file_but_the_running_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let text = json!({
-            "outbounds": [{ "tag": "direct", "type": "direct" }],
-            "route": { "final": "direct" },
-            "experimental": { "native_api": {
-                "enabled": true, "listen": "127.0.0.1:18080", "secret": NATIVE
-            } }
-        })
-        .to_string();
-        let running = dir.path().join("running.json");
-        let other = dir.path().join("other.json");
-        std::fs::write(&running, &text).unwrap();
-        std::fs::write(&other, &text).unwrap();
-        let cfg = Config::from_json_str(&text).unwrap();
-        let userspace = Arc::new(UserspaceRouter::from_config(&cfg, None, None).unwrap());
-        let component =
-            UserspaceNativeApiComponent::from_config(&cfg, &running, userspace).unwrap();
-        let app = build_router(Arc::clone(&component.listeners[0].1));
-        for (path, expected) in [
-            (&running, StatusCode::NO_CONTENT),
-            (&other, StatusCode::FORBIDDEN),
-            (&dir.path().join("missing.json"), StatusCode::FORBIDDEN),
-        ] {
-            let request = Request::builder()
-                .method("POST")
-                .uri("/api/v1/reload")
-                .header("authorization", format!("Bearer {NATIVE}"))
-                .body(axum::body::Body::from(json!({ "path": path }).to_string()))
-                .unwrap();
-            let response = app.clone().oneshot(request).await.unwrap();
-            assert_eq!(response.status(), expected, "{}", path.display());
-        }
-        std::fs::write(
-            &running,
-            text.replace(r#""final":"direct""#, r#""final":"typo""#),
-        )
-        .unwrap();
-        let request = Request::builder()
-            .method("POST")
-            .uri("/api/v1/reload")
-            .header("authorization", format!("Bearer {NATIVE}"))
-            .body(axum::body::Body::from(
-                json!({ "path": running }).to_string(),
-            ))
-            .unwrap();
-        let response = app.oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    }
-
-    #[tokio::test]
-    async fn only_configured_origins_may_read_replies() {
-        let app = app(
-            json!({
-                "enabled": true, "listen": "127.0.0.1:18080", "secret": NATIVE,
-                "allow_origins": ["https://panel.example"]
-            }),
-            "",
-        );
-        for (origin, allowed) in [
-            ("https://panel.example", true),
-            ("https://site.example", false),
-        ] {
-            let request = Request::builder()
-                .method("OPTIONS")
-                .uri("/api/v1/health")
-                .header("origin", origin)
-                .header("access-control-request-method", "GET")
-                .body(axum::body::Body::empty())
-                .unwrap();
-            let response = app.clone().oneshot(request).await.unwrap();
-            let header = response.headers().get("access-control-allow-origin");
-            assert_eq!(header.is_some(), allowed, "{origin}");
-        }
-    }
-
-    async fn call(app: &Router, path: &str, headers: &[(&str, &str)]) -> (StatusCode, Value) {
-        let mut request = Request::builder().uri(path);
-        for (name, value) in headers {
-            request = request.header(*name, *value);
-        }
-        let body = if path == "/mcp" {
-            request = request.method("POST");
-            json!({
-                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": { "name": "select_group_node", "arguments": { "group": "missing", "node": "x" } }
-            })
-            .to_string()
-        } else {
-            String::new()
-        };
-        let request = request.body(axum::body::Body::from(body)).unwrap();
-        let response = app.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
-    }
-
-    #[tokio::test]
-    async fn each_secret_opens_only_its_own_paths() {
-        const API: &str = "/api/v1/health";
-        let ok = StatusCode::OK;
-        let denied = StatusCode::UNAUTHORIZED;
-        let absent = StatusCode::NOT_FOUND;
-        let on = |secret: &str| json!({ "enabled": true, "listen": "127.0.0.1:18080", "secret": secret });
-        let explicit = json!({ "enabled": true, "listen": "127.0.0.1:18080", "allow_anonymous_loopback": true });
-        let lan = json!({ "enabled": true, "listen": "0.0.0.0:18080" });
-        let password =
-            json!({ "enabled": true, "listen": "127.0.0.1:18080", "password_auth": true });
-        // (native API, MCP secret) and the status for (path, no / native / MCP / wrong bearer).
-        for (native, mcp, path, expected) in [
-            (on(NATIVE), MCP, "/mcp", [denied, ok, ok, denied]),
-            (on(NATIVE), MCP, API, [denied, ok, denied, denied]),
-            (on(NATIVE), "", "/mcp", [denied, ok, denied, denied]),
-            (on(NATIVE), "", API, [denied, ok, denied, denied]),
-            (on(""), MCP, "/mcp", [denied, denied, ok, denied]),
-            (on(""), MCP, API, [denied, denied, denied, denied]),
-            (on(""), "", "/mcp", [ok, denied, denied, denied]),
-            (
-                json!({ "secret": NATIVE }),
-                "",
-                "/mcp",
-                [denied, ok, denied, denied],
-            ),
-            (explicit.clone(), MCP, "/mcp", [denied, denied, ok, denied]),
-            (explicit.clone(), MCP, API, [ok, denied, denied, denied]),
-            (lan.clone(), "", API, [denied, denied, denied, denied]),
-            (password.clone(), "", API, [denied, denied, denied, denied]),
-            (json!({}), MCP, "/mcp", [denied, denied, ok, denied]),
-            (json!({}), MCP, API, [denied, denied, denied, denied]),
-            (json!({}), "", API, [absent, denied, denied, denied]),
-        ] {
-            let app = app(native.clone(), mcp);
-            for (token, expected) in ["", NATIVE, MCP, "wrong"].into_iter().zip(expected) {
-                let bearer = format!("Bearer {token}");
-                let headers: &[(&str, &str)] = if token.is_empty() {
-                    &[]
-                } else {
-                    &[("authorization", &bearer)]
-                };
-                let (status, _) = call(&app, path, headers).await;
-                assert_eq!(
-                    status, expected,
-                    "{native} mcp={mcp:?} {path} token={token:?}"
-                );
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn web_pages_cannot_use_a_listener_that_needs_no_credential() {
-        let app = app(
-            json!({
-                "enabled": true, "listen": "127.0.0.1:18080",
-                "allow_origins": ["https://panel.example"], "allowed_hosts": ["honk.example:18080"]
-            }),
-            "",
-        );
-        let own = ("host", "127.0.0.1:18080");
-        for path in ["/mcp", "/api/v1/health"] {
-            for (headers, expected) in [
-                (vec![own], StatusCode::OK),
-                (
-                    vec![own, ("origin", "http://127.0.0.1:18080")],
-                    StatusCode::OK,
-                ),
-                (
-                    vec![own, ("origin", "https://panel.example")],
-                    StatusCode::OK,
-                ),
-                (vec![("host", "honk.example:18080")], StatusCode::OK),
-                (
-                    vec![own, ("origin", "https://site.example")],
-                    StatusCode::FORBIDDEN,
-                ),
-                (
-                    vec![own, ("origin", "http://127.0.0.1:8000")],
-                    StatusCode::FORBIDDEN,
-                ),
-                (vec![own, ("origin", "null")], StatusCode::FORBIDDEN),
-                (vec![("host", "site.example:18080")], StatusCode::FORBIDDEN),
-                (
-                    vec![
-                        ("host", "site.example:18080"),
-                        ("origin", "http://site.example:18080"),
-                    ],
-                    StatusCode::FORBIDDEN,
-                ),
-            ] {
-                let (status, _) = call(&app, path, &headers).await;
-                assert_eq!(status, expected, "{path} {headers:?}");
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn tailscale_names_reach_a_listener_that_allows_tailscale() {
-        for (allowed, expected) in [(true, StatusCode::OK), (false, StatusCode::FORBIDDEN)] {
-            let app = app(
-                json!({ "enabled": true, "listen": "127.0.0.1:18080", "allow_tailscale": allowed }),
-                "",
-            );
-            for host in ["pc.tail1234.ts.net:18080", "pc:18080"] {
-                let (status, _) = call(&app, "/api/v1/health", &[("host", host)]).await;
-                assert_eq!(status, expected, "{host}");
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn failed_mcp_tools_are_marked_as_errors() {
-        let app_authed = app(
-            json!({ "enabled": true, "listen": "127.0.0.1:18080", "secret": NATIVE }),
-            "",
-        );
-        let auth_header = format!("Bearer {NATIVE}");
-        let (status, reply) = call(&app_authed, "/mcp", &[("authorization", &auth_header)]).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(reply["result"]["isError"], true, "{reply}");
-
-        // Anonymous callers cannot invoke write tools via MCP even when mcp.read_only is false.
-        let anon_app = app(json!({}), "");
-        let (anon_status, anon_reply) = call(&anon_app, "/mcp", &[]).await;
-        assert_eq!(anon_status, StatusCode::OK);
-        assert_eq!(anon_reply["error"]["code"], -32601, "{anon_reply}");
-    }
-
-    #[tokio::test]
-    async fn deny_public_refuses_public_peers_even_with_the_secret() {
-        let app = app(
-            json!({ "enabled": true, "listen": "0.0.0.0:18080", "secret": NATIVE, "deny_public": true }),
-            "",
-        );
-        // `deny_public` defaults to true on an MCP service that runs alone.
-        let alone = self::app(json!({}), MCP);
-        for (app, path, secret, peer, expected) in [
-            (
-                &app,
-                "/api/v1/health",
-                NATIVE,
-                "192.168.1.2:5000",
-                StatusCode::OK,
-            ),
-            (
-                &app,
-                "/api/v1/health",
-                NATIVE,
-                "203.0.113.9:5000",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                &alone,
-                "/missing",
-                MCP,
-                "192.168.1.2:5000",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                &alone,
-                "/missing",
-                MCP,
-                "203.0.113.9:5000",
-                StatusCode::FORBIDDEN,
-            ),
-        ] {
-            let request = Request::builder()
-                .uri(path)
-                .header("authorization", format!("Bearer {secret}"))
-                .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()))
-                .body(axum::body::Body::empty())
-                .unwrap();
-            let response = app.clone().oneshot(request).await.unwrap();
-            assert_eq!(response.status(), expected, "{peer}");
-        }
-    }
-
-    #[tokio::test]
-    async fn a_peer_is_limited_in_connections_and_guesses() {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let cfg = Config::from_json_str(
-            r#"{
-                "outbounds": [{ "tag": "direct", "type": "direct" }],
-                "route": { "final": "direct" },
-                "experimental": {
-                    "native_api": { "enabled": true, "secret": "long-enough-secret" }
-                }
-            }"#,
-        )
-        .expect("parse config");
-        let [app]: [Router; 1] = apps(&cfg).try_into().expect("one listener");
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(serve(listener, app));
-        let get = async |secret: String| {
-            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-            let request = format!(
-                "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nAuthorization: Bearer {secret}\r\n\r\n"
-            );
-            let _ = stream.write_all(request.as_bytes()).await;
-            let mut reply = String::new();
-            let _ = stream.read_to_string(&mut reply).await;
-            reply.get(9..12).unwrap_or_default().to_owned()
-        };
-
-        let mut held = Vec::new();
-        for _ in 0..crate::limits::PEER_CONNECTIONS {
-            held.push(tokio::net::TcpStream::connect(addr).await.unwrap());
-        }
-        let mut refused = tokio::net::TcpStream::connect(addr).await.unwrap();
-        assert!(!matches!(refused.read(&mut [0; 1]).await, Ok(1..)));
-        drop(held);
-
-        // The slots are free once the server has seen the closes.
-        let answered = async {
-            while get("long-enough-secret".into()).await != "200" {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(5), answered)
-            .await
-            .expect("a free slot");
-        for attempt in 0..20 {
-            assert_eq!(get(format!("guess-{attempt}")).await, "401");
-        }
-        assert_eq!(get("long-enough-secret".into()).await, "429");
-        server.abort();
-    }
+        .layer(DefaultBodyLimit::max(config::MAX_BODY_BYTES))
 }

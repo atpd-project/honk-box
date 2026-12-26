@@ -1009,7 +1009,7 @@ pub(super) async fn get_x_honk_diagnostics(
             state.healthy.load(Ordering::Acquire),
         )
     };
-    Ok(Json(build_x_honk_diagnostics(
+    let report = build_x_honk_diagnostics(
         diag,
         degradations,
         janitor_snapshot,
@@ -1017,8 +1017,24 @@ pub(super) async fn get_x_honk_diagnostics(
         &state.instance_id,
         healthy,
         deep,
-    ))
-    .into_response())
+    );
+    let (mut tcp, mut udp) = (0usize, 0usize);
+    state.tracker.visit(|connection, _| {
+        if connection.network == "udp" {
+            udp += 1;
+        } else {
+            tcp += 1;
+        }
+    });
+    let mut report = json!(report);
+    // The fields every engine reports, whatever its datapath.
+    report["backend"] = json!("ebpf");
+    report["ebpf"] = json!({ "kind": report["kind"], "state": report["state"] });
+    report["tun"] = Value::Null;
+    report["active_tcp"] = json!(tcp);
+    report["active_udp"] = json!(udp);
+    report["rss_bytes"] = json!(honk_platform::process_rss_bytes().map(|bytes| bytes.to_string()));
+    Ok(Json(report).into_response())
 }
 
 pub(super) fn x_honk_capability() -> Value {

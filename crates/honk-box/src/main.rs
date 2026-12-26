@@ -145,7 +145,8 @@ mod userspace_entry {
         }
     }
 
-    pub(super) fn run_with_args(args: Vec<String>) -> anyhow::Result<()> {
+    /// `own_config` is false if the arguments name a merged copy of the user's files.
+    pub(super) fn run_with_args(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
         honk_platform::configure_process_environment();
         let _timer_resolution = honk_platform::enable_high_resolution_timer();
         // The filter covers the console only: `/logs` clients choose their own level.
@@ -164,6 +165,7 @@ mod userspace_entry {
         let runtime = build_tokio_runtime()?;
         runtime.block_on(async_main(
             args,
+            own_config,
             #[cfg(feature = "clash_api")]
             log_handle,
         ))
@@ -171,6 +173,8 @@ mod userspace_entry {
 
     async fn async_main(
         args: Vec<String>,
+        #[cfg_attr(not(feature = "userspace_native_api"), allow(unused_variables))]
+        own_config: bool,
         #[cfg(feature = "clash_api")] log_handle: honk_core::clash_log::ClashLogHandle,
     ) -> anyhow::Result<()> {
         let cli = Cli::parse_from(args);
@@ -300,6 +304,7 @@ mod userspace_entry {
         if let Some(native_api) = honk_native_api::UserspaceNativeApiComponent::from_config(
             &cfg,
             &cli.config,
+            own_config,
             Arc::clone(&userspace),
         ) {
             box_rt.register_component(Arc::new(native_api));
@@ -397,7 +402,7 @@ mod userspace_entry {
 fn main() -> anyhow::Result<()> {
     match cli::dispatch_from_env() {
         cli::Dispatch::Handled(res) => res,
-        // `_merged` lives until the run ends: a reload reads that file again.
-        cli::Dispatch::Run(args, _merged) => userspace_entry::run_with_args(args),
+        // `merged` lives until the run ends: a reload reads that file again.
+        cli::Dispatch::Run(args, merged) => userspace_entry::run_with_args(args, merged.is_none()),
     }
 }

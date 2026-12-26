@@ -13,10 +13,21 @@
 | --- | --- | --- |
 | 传输方式 | Streamable HTTP（`POST /mcp`） | stdin/stdout JSON-RPC |
 | 目标设备 | 当前 `honk-core` 进程 | `config.toml` 中配置的一个或多个设备 |
-| 共享工具 | `SHARED_MCP_TOOLS` 全部 43 个 | `SHARED_MCP_TOOLS` 全部 43 个（附加可选 `device` 参数） |
+| 共享工具 | `SHARED_MCP_TOOLS` 全部 43 个（[用户态引擎为 30 个](#用户态引擎windows)） | `SHARED_MCP_TOOLS` 全部 43 个（附加可选 `device` 参数） |
 | 独有工具 | 无 | `list_devices`（列出设备名与 URL，不返回密钥） |
 | 只读门禁 | `services[type="mcp"].read_only: true` | `--read-only` 启动参数 |
 | `watch_events` 实现 | 进程内订阅 `observation.events` | 基于 `GET /api/v1/events` 的有界分块 SSE |
+
+## 用户态引擎（Windows）
+
+Windows 以及所有不含 `core` 功能的构建也提供该端点，支持 43 个工具中的 30 个，以及全部资源和提示词：
+
+- **只读：** `get_status`、`get_config`、`validate_config`、`trace_route`、`list_rules`、`list_rule_sets`、`list_dns_rules`、`list_dns_cache`、`query_dns`、`list_groups`、`get_group`、`list_nodes`、`get_node`、`list_providers`、`list_connections`、`get_memory`、`get_outbounds`、`get_tailscale_status`、`get_datapath_diagnostics` 和 `run_diagnostics`。
+- **修改：** `set_mode`、`select_group_node`、`probe_delay`（仅 `http`）、`close_connection`、`close_all_connections`、`flush_dns_cache`、`reload_config`、`refresh_provider`、`update_config_source` 和 `patch_config_source`。
+
+只持有 MCP `secret` 时，两个配置工具不能修改 `native_api`、`clash_api` 和 `services` 设置；如果文件中有 `native_api` 或 `clash_api` 的密钥，则拒绝所有修改。此时请使用原生 API 的密钥。
+
+其他工具不会列出，调用时返回错误。只要 TUN 和所有已配置的入站都在运行，`run_diagnostics` 的数据路径检查就会通过；它不要求 eBPF。结果格式见[用户态引擎的路由](./api.md#用户态引擎)。
 
 ## 安全与 `read_only` 建议
 

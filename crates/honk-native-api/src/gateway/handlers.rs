@@ -38,7 +38,7 @@ pub(super) fn routes() -> Router<Arc<NativeState>> {
             resource(
                 get(|Extension(id): Id, uri: Uri| async move {
                     respond(
-                        parse_query(&uri, &[], &id).map(|_| Json(types::version()).into_response()),
+                        parse_query(&uri, &[], &id).map(|_| Json(crate::version()).into_response()),
                         id,
                     )
                 }),
@@ -800,15 +800,6 @@ async fn unsupported(Extension(id): Id) -> Response {
     .into_response()
 }
 
-/// The login URL lets whoever opens it bind this device to a tailnet; the rest maps that tailnet.
-fn withhold_tailnet(instance: &mut serde_json::Value) {
-    if instance["auth_url"].is_string() {
-        instance["auth_url"] = "<redacted>".into();
-    }
-    instance["observed_endpoints"] = serde_json::json!([]);
-    instance["peers"] = serde_json::json!([]);
-}
-
 fn tailscale_status(
     state: &NativeState,
     uri: &Uri,
@@ -834,7 +825,7 @@ fn tailscale_status(
         Vec::new()
     };
     if anonymous {
-        instances.iter_mut().for_each(withhold_tailnet);
+        instances.iter_mut().for_each(crate::withhold_tailnet);
     }
     Ok(Json(serde_json::json!({ "instances": instances })).into_response())
 }
@@ -1006,7 +997,7 @@ mod tests {
             "name": "ts0", "ready": false, "auth_url": "https://login.example/a/MARK",
             "observed_endpoints": ["203.0.113.9:1"], "peers": [{"name": "MARK"}]
         });
-        super::withhold_tailnet(&mut instance);
+        crate::withhold_tailnet(&mut instance);
         assert_eq!(
             instance,
             json!({
@@ -1015,7 +1006,7 @@ mod tests {
             })
         );
         let mut ready = json!({"auth_url": null});
-        super::withhold_tailnet(&mut ready);
+        crate::withhold_tailnet(&mut ready);
         assert!(ready["auth_url"].is_null());
     }
 }

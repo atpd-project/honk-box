@@ -816,7 +816,7 @@ JSON 轉義會讓修訂比原始檔本身更大。單一修訂的 JSON 超過 16
 
 檔案模式下，import 與修訂路由回傳 `404 capability_not_supported`。
 
-- `GET /datapath/diagnostics?detail=summary|deep` 需要呼叫端認證，並在 `capabilities.resources.x-honk.datapath_diagnostics` 宣告 `available: true`。回應包含 `observed_at`、`instance_id`、`detail`、`kind`、`state`、`routing_generation_id`、`admission_enabled`、`admission_pressure`、`retire_active`、`flags {vpn_gate, vpn_ready, vpn_interface, raw_flags}`（`vpn_gate` 與 `vpn_ready` 是核心 `DATAPATH_FLAGS_MAP` 位元，使用者空間 VPN 旁路狀態見 `GET /datapath`）、過濾後的 `degradations`、`counters {available, observed_at, values, error}`（含 `BPF_STATS_MAP` 9 項十進位字串計數器）、`maps[]`（核心 Per-CPU 佔用與依 janitor 水位給出的 `pressure`，取 `normal`、`warning` 或 `degraded`，輔助映射表沒有 `warning` 檔；`deep` 時附帶其餘 `info_only` 映射表中繼資料）、`programs`（`summary` 為 `null`，`deep` 時列出程式 ID、名稱、類型與關聯映射表 ID）和 `errors`。未知或不合法的 `detail` 值回傳 `400 invalid_request`。
+- `GET /datapath/diagnostics?detail=summary|deep` 需要呼叫端認證，並在 `capabilities.resources.x-honk.datapath_diagnostics` 宣告 `available: true`。回應包含各引擎共有的 `backend`（此處為 `ebpf`）、`ebpf {kind, state}`、`tun`（此處為 null）、`active_tcp`、`active_udp` 與 `rss_bytes`，以及 `observed_at`、`instance_id`、`detail`、`kind`、`state`、`routing_generation_id`、`admission_enabled`、`admission_pressure`、`retire_active`、`flags {vpn_gate, vpn_ready, vpn_interface, raw_flags}`（`vpn_gate` 與 `vpn_ready` 是核心 `DATAPATH_FLAGS_MAP` 位元，使用者空間 VPN 旁路狀態見 `GET /datapath`）、過濾後的 `degradations`、`counters {available, observed_at, values, error}`（含 `BPF_STATS_MAP` 9 項十進位字串計數器）、`maps[]`（核心 Per-CPU 佔用與依 janitor 水位給出的 `pressure`，取 `normal`、`warning` 或 `degraded`，輔助映射表沒有 `warning` 檔；`deep` 時附帶其餘 `info_only` 映射表中繼資料）、`programs`（`summary` 為 `null`，`deep` 時列出程式 ID、名稱、類型與關聯映射表 ID）和 `errors`。未知或不合法的 `detail` 值回傳 `400 invalid_request`。
 
 ### Tailscale 狀態
 
@@ -1444,7 +1444,25 @@ Global 繫結的是穩定身分：目標消失後，新流量依 fail-closed 處
 Windows 以及所有未啟用 `core` feature 的建置使用使用者態引擎。它提供兩套 API 的一部分。
 
 - **Clash API：** 提供 [endpoint 表](#endpoint-表)中的全部路由，`/stats`、`/dns/query`、`/cache/*` 與 `PUT /providers/rules/{name}` 除外。`PUT /configs` 帶 `path` 時載入該檔案。檔案未通過驗證，或參照了未定義的 outbound 時回傳 400，並保留執行中的設定。可能由訂閱提供的名稱只寫入日誌；`/api/v1/reload` 也是如此。在 Windows 上，`/memory` 與 `memory` 欄位為 0。`external_ui` 只提供既有目錄，此引擎不會下載面板。
-- **原生 API：** `GET /api/v1/health`、`/runtime`、`/groups`、`/connections` 與 `/rule-sets`，`PUT /groups/{name}/select`，`DELETE /connections/{id}`，`POST /rule-sets/{tag}/refresh` 與 `/reload`，以及 MCP 路徑。doona 需要更多路由，無法搭配使用；請改用 Clash 面板。
+- **原生 API：** 下表中的路由，以及 MCP 路徑。doona 需要更多路由，無法搭配使用；請改用 Clash 面板。
+
+| 路由 | 說明 |
+| --- | --- |
+| `GET /health`、`/version`、`/capabilities`、`/runtime` | 已停止的入站會列在 `/runtime` 的 `degradations` 中。 |
+| `GET /runtime/memory`、`/runtime/outbounds` | `process.rss_bytes` 是常駐記憶體（Windows 上為工作集）；系統不提供時為 null。出站統計只包含目前開啟的連線。 |
+| `GET /nodes`、`/nodes/{id}`、`/providers`；`POST /providers/{name}/refresh` | `/nodes` 接受 `group_id`、`limit` 與 `cursor`。訂閱的 ID 是它的 tag。重新整理完成後才回傳。 |
+| `GET /groups`、`/groups/{name}`；`PUT /groups/{name}/select`、`/groups/{name}/selection` | 群組的 ID 是它的 tag。`selection` 接受 `{"member_id","network"}`，`member_id` 可以是成員名稱或節點 ID。 |
+| `POST /probes` | 只支援 `http`。測試一個節點或群組內全部成員，並直接回傳結果。 |
+| `GET /connections`；`DELETE /connections/{id}`、`/connections?all=true` | `limit` 保留最新的連線。 |
+| `GET /rules`、`/rule-sets`、`/dns/rules`；`POST /routing/trace`、`/rule-sets/{tag}/refresh` | 追蹤會套用目前的 Clash 模式：`outbound` 是流量的實際去向，`rule_outbound` 是規則所寫的出站。 |
+| `POST /dns/query`、`/dns/cache/flush`；`GET /dns/cache` | |
+| `GET /config`、`/config/sources/main`；`PUT /config/sources/main`；`POST /config/validate`、`/operations/reload`、`/reload` | 見下文。 |
+| `PUT /x-honk/runtime/mode`；`GET /x-honk/tailscale` | |
+| `GET /x-honk/datapath/diagnostics` | `backend` 為 `tun` 或 `userspace_proxy`；`ebpf` 為 null，沒有 TUN 時 `tun` 也為 null。`inbounds[]` 提供每個入站的狀態：`listening`、`stopped` 或 `not_started`。TUN 停止或所有監聽都停止時，`state` 為 `failed`；只有部分監聽停止時為 `degraded`。 |
+
+此引擎只執行一個設定檔，其來源 ID 為 `main`。`PUT` 需要 `If-Match`，值為修改所依據的 `content_sha256`。它先檢查並套用新內容，再取代檔案；任何一步失敗，檔案與執行中的設定都保持不變。`restart_required` 列出只有重新啟動才能生效的變更部分，例如 `inbounds`。如果行程啟動時使用了多個 `-c` 檔案或 `-C`，則不能透過 API 寫入該檔案。
+
+錯誤格式為 `{"error": "..."}`，不是閘道引擎的錯誤物件。沒有憑證的呼叫者只能使用 `GET` 路由，且結果中不含憑證。
 
 對應的 Cargo feature 是 `clash_api` 與 `userspace_native_api`。
 
