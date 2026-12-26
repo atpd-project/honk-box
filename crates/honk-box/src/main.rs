@@ -280,6 +280,14 @@ mod userspace_entry {
                 check_timeout,
             )));
         }
+        // Before the subscriptions, whose servers may have their certificates checked.
+        if let Some(ntp) = &cfg.ntp {
+            let userspace = Arc::clone(&userspace);
+            box_rt.register_component(Arc::new(honk_core::ntp::NtpComponent::new(
+                ntp.clone(),
+                move || userspace.shared_outbounds(),
+            )));
+        }
         // Also without subscriptions: a reload can add some.
         box_rt.register_component(Arc::new(
             honk_core::box_runtime::SubscriptionRefreshComponent::new(Arc::clone(&userspace)),

@@ -165,6 +165,21 @@ Which certificate authorities honk trusts for TLS and QUIC: proxy servers, encry
 
 honk reads the files when it starts. Unlike sing-box it does not watch them, so restart honk after changing them or this section. ACME orders and `verify_client_url` of a DERP service always use the system's list.
 
+## `ntp` fields
+
+With `enabled: true` honk asks a time server and uses that time instead of a wrong system clock. It matters for VMess, Shadowsocks 2022, Snell v6 and REALITY, whose servers refuse a client with the wrong time, and for the dates of certificates.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | Ask the server. Without it the section does nothing. |
+| `server`, `server_port` | `time.apple.com`, `123` | The time server. |
+| `interval` | `30m` | Time between two questions. After a failed one, honk asks again after a minute. |
+| `detour` | direct | Outbound or group to ask through. It has to carry UDP. |
+| `domain_resolver` | `route.default_domain_resolver` | DNS server for the name of the time server. |
+| `write_to_system` | `false` | Also set the system clock. Works on Linux and Android and needs the `CAP_SYS_TIME` capability; if it fails, honk warns and only uses the time itself. |
+
+honk refuses other dial options of sing-box here. Tailscale's WireGuard handshakes, ACME orders and the times in logs keep using the system clock. A change needs a restart.
+
 ## sing-box options honk refuses
 
 honk reads these sing-box options but does not implement them. A value other than the sing-box default fails validation, so a copied configuration cannot lose a setting silently. Remove the key.
@@ -177,7 +192,6 @@ honk reads these sing-box options but does not implement them. A value other tha
 | `mixed`, `socks`, `http`, `redirect`, `tproxy` and `direct` inbounds; other server inbounds refuse the keys at any value | `bind_interface`, `routing_mark`, `reuse_addr`, `udp_timeout`, `detour`, `proxy_protocol`, `proxy_protocol_accept_no_header` |
 | `tun` inbound | `netns`, `exclude_mptcp`, `loopback_address`, `udp_mapping`, `udp_filtering`, `udp_nat_max` |
 | `route` | `find_neighbor`, `dhcp_lease_files` |
-| Top level | `ntp` with `enabled: true` |
 
 ## Related docs
 

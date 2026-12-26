@@ -637,6 +637,9 @@ async fn dial_tcp_with_alpn(
         )?;
         let server_name = effective_server_name(node, config);
         let mut ssl_cfg = connector.configure()?;
+        if let Some(time) = honk_adapter::clock::verify_time() {
+            ssl_cfg.verify_param_mut().set_time(time);
+        }
         if mat.pin_spki_sha256().is_some() || config.tls.skip_cert_verify {
             ssl_cfg.set_verify_hostname(false);
         }

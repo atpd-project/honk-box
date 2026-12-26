@@ -597,7 +597,7 @@ fn parse_ip_nets(raw: &[String]) -> Vec<IpNet> {
 /// so they can no longer complete handshakes.
 // shortcut: expiry is checked when control sends the peer, not on a timer; control re-sends expired peers.
 fn wire_node_to_peer(node: WireNode, self_disable_hybrid: bool) -> Option<PeerInfo> {
-    let now = std::time::SystemTime::now()
+    let now = honk_adapter::clock::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs() as i64);
     if node.expired

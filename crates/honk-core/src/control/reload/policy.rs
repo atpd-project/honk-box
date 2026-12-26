@@ -185,6 +185,9 @@ pub fn restart_required_changes(
     if current.certificate != candidate.certificate {
         changed.push(field!("certificate"));
     }
+    if current.ntp != candidate.ntp {
+        changed.push(field!("ntp"));
+    }
     if old_runtime.data_dir != new_runtime.data_dir {
         changed.push(field!("global.data_dir"));
     }

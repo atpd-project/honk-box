@@ -1017,7 +1017,7 @@ impl<'de> Deserialize<'de> for Group {
     }
 }
 
-fn deserialize_opt_duration<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn deserialize_opt_duration<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<u64>, D::Error> {
     use serde::de::Error as _;

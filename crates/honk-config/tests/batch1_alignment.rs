@@ -49,18 +49,6 @@ fn services_accept_hyphenated_names_and_reject_removed_or_unknown() {
 }
 
 #[test]
-fn enabled_ntp_fails_closed() {
-    assert!(
-        Config::from_json_str(r#"{"ntp":{"enabled":true,"server":"time.apple.com"}}"#).is_err(),
-        "enabled ntp section must fail closed"
-    );
-    assert!(
-        Config::from_json_str(r#"{"ntp":{"enabled":false}}"#).is_ok(),
-        "disabled ntp section may be accepted"
-    );
-}
-
-#[test]
 fn compound_durations_match_go_sing_box_syntax() {
     assert_eq!(parse_duration_secs("1m30s"), Some(90));
     assert_eq!(parse_duration_secs("1.5s"), Some(2));
@@ -247,5 +235,47 @@ fn certificate_section_is_read_and_checked() {
     for refused in [r#"{"store":"chrome"}"#, r#"{"stores":"none"}"#, "[]"] {
         let text = format!(r#"{{"certificate":{refused}}}"#);
         assert!(config(&text).is_err(), "{refused}");
+    }
+}
+
+#[test]
+fn an_enabled_ntp_section_is_read_and_checked() {
+    let ntp = |section: &str| {
+        Config::from_json_str(&format!(r#"{{"ntp":{section}}}"#)).map(|config| config.ntp)
+    };
+    assert_eq!(
+        ntp(r#"{"enabled":false,"server":"x","detour":"gone"}"#).unwrap(),
+        None
+    );
+    let defaults = ntp(r#"{"enabled":true}"#).unwrap().unwrap();
+    assert_eq!(defaults.target(), ("time.apple.com", 123));
+    assert_eq!(
+        (defaults.interval_secs(), defaults.detour()),
+        (1800, "direct")
+    );
+    let loaded = Config::from_json_str(r#"{"ntp":{"enabled":true}}"#).unwrap();
+    loaded.validate().unwrap();
+    let own = ntp(
+        r#"{"enabled":true,"server":"192.0.2.1","server_port":1123,"interval":"5m","write_to_system":true}"#,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(own.target(), ("192.0.2.1", 1123));
+    assert!(own.interval_secs() == 300 && own.write_to_system);
+    let renamed = Config::from_json_str(
+        r#"{"outbounds":[{"type":"direct","tag":"out"}],"ntp":{"enabled":true,"detour":"out"}}"#,
+    );
+    assert_eq!(renamed.unwrap().ntp.unwrap().detour(), "direct");
+    for refused in [
+        r#"{"enabled":true,"detour":"gone"}"#,
+        r#"{"enabled":true,"domain_resolver":"gone"}"#,
+        r#"{"enabled":true,"servers":"x"}"#,
+        r#"{"enabled":true,"interval":"soon"}"#,
+    ] {
+        let loaded = Config::from_json_str(&format!(r#"{{"ntp":{refused}}}"#));
+        assert!(
+            loaded.is_err() || loaded.is_ok_and(|config| config.validate().is_err()),
+            "{refused}"
+        );
     }
 }

@@ -33,7 +33,7 @@ use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use rand::Rng;
 use tokio::io::{AsyncRead, AsyncWrite, BufReader, ReadBuf};
@@ -132,7 +132,7 @@ impl V6Codec {
 }
 
 fn unix_now() -> i64 {
-    SystemTime::now()
+    honk_adapter::clock::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }

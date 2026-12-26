@@ -67,17 +67,6 @@ impl UserspaceRouter {
         Ok(manager)
     }
 
-    fn shared_outbounds(&self) -> SharedOutbounds {
-        let state = self.state();
-        SharedOutbounds {
-            router: Arc::new(tokio::sync::RwLock::new(state.router.clone())),
-            config: Arc::new(tokio::sync::RwLock::new(Arc::clone(&state.config))),
-            group_manager: Arc::new(parking_lot::RwLock::new(Arc::clone(&state.groups))),
-            proxy_registry: Arc::clone(&self.registry),
-            runtime_registry: Arc::new(parking_lot::RwLock::new(Arc::clone(&state.runtimes))),
-        }
-    }
-
     fn attach_tailnets(&self, manager: Arc<TailscaleManager>, outbounds: SharedOutbounds) {
         manager.register_outbounds(&self.registry);
         for tailnet in self.started.tailscales() {

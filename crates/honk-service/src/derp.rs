@@ -146,7 +146,10 @@ async fn verify_client_via_url(base_url: &str, client_key: &PubKey) -> bool {
                 let builder =
                     boring::ssl::SslConnector::builder(boring::ssl::SslMethod::tls()).ok()?;
                 let connector = builder.build();
-                let cfg = connector.configure().ok()?;
+                let mut cfg = connector.configure().ok()?;
+                if let Some(time) = honk_adapter::clock::verify_time() {
+                    cfg.verify_param_mut().set_time(time);
+                }
                 let mut tls = tokio_boring::connect(cfg, &host, stream).await.ok()?;
                 tls.write_all(req.as_bytes()).await.ok()?;
                 let n = tls.read(&mut resp).await.ok()?;
