@@ -68,7 +68,7 @@ The top-level `dns` object in the JSON configuration configures DNS: named serve
 | `optimistic` | omitted (`false`) | Serves expired answers while the upstream fails; sets `cache.stale_reply_ttl` to `30` when it is zero. `sing-box` answers from the expired entry first; honk asks the upstream first. Also accepts the object form `{ "enabled": true, "timeout": "1d" }`; `timeout` has no effect and gives a warning. Cannot be combined with `disable_cache` or `disable_expire`. |
 | `independent_cache` | omitted (`false`) | Deprecated `sing-box` option without effect: honk always caches per DNS server. Setting it logs a warning. |
 | `cache_capacity` | omitted (`None`) | `sing-box` DNS cache capacity. It applies while `cache.max_size` has its default; a value below `1024` becomes `1024`, as in `sing-box`. |
-| `reverse_mapping` | omitted (`false`) | Not implemented: honk logs a warning and ignores it. On the eBPF gateway, domain rules already match connections to the addresses in honk's DNS answers. |
+| `reverse_mapping` | omitted (`false`) | A connection to an address that honk's DNS answered matches domain rules by the name asked for, while the TTL lasts. A sniffed name takes precedence. If several names share an address, the last one asked for counts. honk keeps 1024 addresses, as `sing-box` does. Traffic captured by the eBPF gateway matches this way without the key; the key adds the other inbounds. |
 | `timeout` | omitted (`None`) | Optional `sing-box` default DNS query timeout duration string (e.g. `"5s"`). |
 
 All keys are optional. `omitted` in the Default column marks a key you may leave out; the parenthesized text is its default value. See [Parsing rules](#parsing-rules) for accepted JSON types.

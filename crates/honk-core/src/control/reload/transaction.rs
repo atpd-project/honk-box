@@ -889,6 +889,10 @@ impl ControlPlane {
                     hook(&new_group_manager);
                 }
                 publication.commit();
+                self.dns_controller
+                    .dns_service()
+                    .reverse
+                    .set_enabled(new_config.dns.reverse_mapping);
                 *router_guard = new_router;
                 honk_ebpf_runtime::ebpf::record_pname_routing(
                     &router_guard,

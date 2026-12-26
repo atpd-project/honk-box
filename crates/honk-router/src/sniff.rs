@@ -44,6 +44,8 @@ pub struct Sniffed {
     pub is_ech: bool,
     /// See [`SniffPlan::by_rule`].
     pub by_rule: bool,
+    /// See [`super::ConnectionInfo::dns_name`]; also in `domain` if sniffing showed no name.
+    pub dns_name: Option<String>,
 }
 
 #[derive(Debug, Clone)]

@@ -17,7 +17,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::UdpSocket;
 
 use crate::connection_tracker::FlowPath;
-use crate::flow_sniff::FlowSniffer;
+use crate::flow_sniff::{FlowSniffer, or_dns_name};
 use honk_group::group::OwnedTarget;
 use honk_provider::download_route::{
     Decision, DownloadProxy, InboundRoutingContext, Route, SharedOutbounds,
@@ -228,15 +228,23 @@ impl AsyncWrite for GuardedStream {
 }
 
 impl CoreInboundRouter {
+    fn or_dns_name(&self, sniffed: Sniffed, target: &TargetAddr) -> Sniffed {
+        match &self.dns_service {
+            Some(dns) => or_dns_name(sniffed, &dns.reverse, target),
+            None => sniffed,
+        }
+    }
+
     async fn sniff_plan(
         &self,
         meta: &InboundMeta,
         protocol: &'static str,
         dst: SocketAddr,
     ) -> Option<honk_router::SniffPlan> {
+        let known = self.or_dns_name(Sniffed::default(), &TargetAddr::Ip(dst));
         self.outbounds
             .outbounds()
-            .inbound_sniff_plan(&routing_context(meta, protocol, Sniffed::default()), dst)
+            .inbound_sniff_plan(&routing_context(meta, protocol, known), dst)
             .await
     }
 
@@ -291,7 +299,7 @@ impl CoreInboundRouter {
             .outbounds
             .outbounds()
             .decide_inbound(
-                routing_context(meta, "tcp", sniffed),
+                routing_context(meta, "tcp", self.or_dns_name(sniffed, target)),
                 (&host, port),
                 self.dns_service.as_ref(),
             )
@@ -469,7 +477,7 @@ impl CoreInboundRouter {
             .outbounds
             .outbounds()
             .decide_inbound(
-                routing_context(meta, "udp", sniffed),
+                routing_context(meta, "udp", self.or_dns_name(sniffed, target)),
                 (&host, port),
                 self.dns_service.as_ref(),
             )
@@ -644,7 +652,9 @@ impl InboundRouter for CoreInboundRouter {
         stream: bool,
     ) -> Option<Vec<u8>> {
         let dns = self.dns_service.as_ref()?;
-        dns.answer_client(query, src_addr, stream).await.ok()
+        let answer = dns.answer_client(query, src_addr, stream).await.ok()?;
+        dns.reverse.record(&answer);
+        Some(answer)
     }
 }
 
@@ -964,6 +974,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn an_address_is_routed_by_the_name_dns_answered_it_for() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = Config::from_json_str(
+            r#"{
+                "dns": { "servers": [{ "tag": "h", "type": "hosts",
+                    "predefined": { "site.invalid": "127.0.0.1" } }] },
+                "route": { "rules": [{ "domain": "site.invalid", "outbound": "block" }],
+                    "final": "direct" }
+            }"#,
+        )
+        .unwrap();
+        let dns = honk_dns::DnsResolver::new(&config.dns).unwrap();
+        let service = honk_dns::DnsService::with_forwarder(dns.forwarder());
+        service.reverse.set_enabled(true);
+        let router = CoreInboundRouter::new(shared_outbounds(config)).with_dns_service(service);
+        let meta = InboundMeta {
+            inbound_name: "in".into(),
+            inbound_type: "socks",
+            protocol: "socks",
+            auth_user: None,
+            src_addr: "127.0.0.1:50000".parse().unwrap(),
+        };
+        let target = TargetAddr::Ip(listener.local_addr().unwrap());
+        assert!(router.open_tcp(&meta, &target).await.is_ok());
+        assert!(router.open_udp(&meta, &target).await.is_ok());
+        let query = honk_dns::forwarder::build_dns_query("site.invalid", 1);
+        router
+            .handle_dns(&query, meta.src_addr, false)
+            .await
+            .unwrap();
+        assert!(router.open_tcp(&meta, &target).await.is_err());
+        assert!(router.open_udp(&meta, &target).await.is_err());
     }
 
     /// A name that resolves nowhere must not slip past the IP rules to `direct`.

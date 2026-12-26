@@ -18,6 +18,8 @@ pub struct ConnectionInfo {
     /// The sniffed facts (domain, protocol, ECH, client) came from a `sniff`
     /// rule: rules above it are evaluated without them.
     pub sniffed_by_rule: bool,
+    /// The name DNS answered `dst_ip` for. It is what rules above the `sniff` rule see.
+    pub dns_name: Option<String>,
     pub process_name: Option<String>,
     pub mac: Option<String>,
     pub dscp: Option<u8>,
@@ -49,6 +51,7 @@ impl Default for ConnectionInfo {
             protocol: "tcp",
             sniffed_protocol: None,
             sniffed_by_rule: false,
+            dns_name: None,
             process_name: None,
             mac: None,
             dscp: None,

@@ -270,15 +270,6 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                         source: &self.source,
                     })?;
                     dns.normalize();
-                    if dns.reverse_mapping {
-                        self.diagnostics.push(DetailedDiagnostic::warning(
-                            "ignored-dns-field",
-                            self.source.clone(),
-                            SettingPath::new("dns").field("reverse_mapping"),
-                            crate::diagnostic::SafeValue::Redacted,
-                            "dns.reverse_mapping is not implemented by honk-box; this key is ignored",
-                        ));
-                    }
                     if dns.independent_cache {
                         self.diagnostics.push(DetailedDiagnostic::warning(
                             "ignored-dns-field",
@@ -1550,7 +1541,7 @@ mod tests {
             .map(|d| d.setting.to_string())
             .collect();
         named.sort();
-        assert_eq!(named, ["dns.independent_cache", "dns.reverse_mapping"]);
+        assert_eq!(named, ["dns.independent_cache"]);
 
         let error = Config::from_json_str(
             r#"{"dns":{"servers":[{"tag":"f","type":"fakeip","inet4_range":"198.18.0.0/15"}]}}"#,
