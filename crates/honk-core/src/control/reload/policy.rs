@@ -200,6 +200,9 @@ pub fn restart_required_changes(
     if current.mcp() != candidate.mcp() {
         changed.push(field!("services.mcp"));
     }
+    if !current.api_services().eq(candidate.api_services()) {
+        changed.push(field!("services.api"));
+    }
 
     let old_api = &current.experimental.clash_api;
     let new_api = &candidate.experimental.clash_api;

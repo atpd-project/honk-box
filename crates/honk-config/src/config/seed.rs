@@ -10,7 +10,6 @@ use crate::diagnostic::{
 use crate::inbound::InboundType;
 use crate::node::{Group, Node, RawNodeSeed};
 
-mod api_service;
 mod endpoints;
 use endpoints::parse_endpoints_with_diagnostics;
 
@@ -291,10 +290,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     config.dns = dns;
                 }
                 Field::Services => {
-                    let (api, sys_services) = map.next_value_seed(ServicesSeed {
-                        diagnostics: self.diagnostics,
-                        source: &self.source,
-                    })?;
+                    let (api, sys_services) = map.next_value_seed(ServicesSeed)?;
                     if api.is_some() {
                         service_native_api = api;
                     }
@@ -321,7 +317,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     self.source.clone(),
                     SettingPath::new("services"),
                     crate::diagnostic::SafeValue::Redacted,
-                    "services api entry is ignored because experimental.native_api is enabled and takes precedence",
+                    "services native_api entry is ignored because experimental.native_api is enabled and takes precedence",
                 ));
             } else {
                 config.experimental.native_api = api;
@@ -833,22 +829,29 @@ fn apply_log_and_route_hints(
 /// An undeclared tag stays in place for validation to refuse.
 fn resolve_provider_http_clients(config: &mut Config) {
     use crate::subscription::HttpClientRef;
-    for provider in &mut config.subscriptions {
-        let detour = match &provider.http_client {
-            None => continue,
-            Some(HttpClientRef::Inline { detour }) => detour.clone(),
-            Some(HttpClientRef::Tag(tag)) => {
-                let tag = tag.trim();
-                match config.http_clients.iter().find(|client| client.tag == tag) {
-                    Some(client) => client.detour.clone().unwrap_or_default(),
-                    None if tag.is_empty() => String::new(),
-                    None => continue,
-                }
+    let clients = &config.http_clients;
+    let detour = |client: &HttpClientRef| match client {
+        HttpClientRef::Inline { detour } => Some(detour.clone()),
+        HttpClientRef::Tag(tag) => {
+            let tag = tag.trim();
+            match clients.iter().find(|client| client.tag == tag) {
+                Some(client) => Some(client.detour.clone().unwrap_or_default()),
+                None => tag.is_empty().then(String::new),
             }
+        }
+    };
+    for provider in &mut config.subscriptions {
+        let Some(detour) = provider.http_client.as_ref().and_then(detour) else {
+            continue;
         };
         provider.http_client = None;
         if provider.download_detour.is_empty() {
             provider.download_detour = detour;
+        }
+    }
+    for client in crate::experimental::dashboard_clients(&mut config.services) {
+        if let Some(detour) = detour(client) {
+            *client = HttpClientRef::Inline { detour };
         }
     }
 }
@@ -893,6 +896,11 @@ fn resolve_builtin_tags(config: &mut Config, mut tags: HashMap<String, &'static 
     }
     for provider in &mut config.subscriptions {
         resolve(&mut provider.download_detour);
+    }
+    for client in crate::experimental::dashboard_clients(&mut config.services) {
+        if let crate::subscription::HttpClientRef::Inline { detour } = client {
+            resolve(detour);
+        }
     }
     for group in config.groups_mut() {
         group
@@ -1293,24 +1301,21 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
     }
 }
 
-struct ServicesSeed<'a> {
-    diagnostics: &'a mut Vec<DetailedDiagnostic>,
-    source: &'a SourceRef,
-}
+struct ServicesSeed;
 
 type ParsedServices = (
     Option<crate::experimental::NativeApiConfig>,
     Vec<crate::experimental::SystemServiceConfig>,
 );
 
-impl<'de> DeserializeSeed<'de> for ServicesSeed<'_> {
+impl<'de> DeserializeSeed<'de> for ServicesSeed {
     type Value = ParsedServices;
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         deserializer.deserialize_seq(self)
     }
 }
 
-impl<'de> Visitor<'de> for ServicesSeed<'_> {
+impl<'de> Visitor<'de> for ServicesSeed {
     type Value = ParsedServices;
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("a services sequence")
@@ -1326,18 +1331,29 @@ impl<'de> Visitor<'de> for ServicesSeed<'_> {
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_ascii_lowercase());
             match kind.as_deref() {
-                Some("api" | "native_api") => {
+                Some("api") => {
                     if let Some(obj) = item.as_object_mut() {
                         obj.remove("type");
-                        obj.remove("tag");
-                        api_service::normalize(obj, index, self.diagnostics, self.source)
-                            .map_err(|e| A::Error::custom(format!("invalid api service: {e}")))?;
                         normalize_api_listen(obj)
                             .map_err(|e| A::Error::custom(format!("invalid api service: {e}")))?;
                     }
-                    let explicit_enabled = item.get("enabled").is_some();
-                    let mut api = crate::experimental::NativeApiConfig::deserialize(item)
+                    let api = crate::experimental::ApiServiceConfig::deserialize(item)
                         .map_err(|e| A::Error::custom(format!("invalid api service: {e}")))?;
+                    system_services.push(crate::experimental::SystemServiceConfig::Api(api));
+                }
+                Some("native_api") => {
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.remove("type");
+                        obj.remove("tag");
+                        normalize_api_listen(obj).map_err(|e| {
+                            A::Error::custom(format!("invalid native_api service: {e}"))
+                        })?;
+                    }
+                    let explicit_enabled = item.get("enabled").is_some();
+                    let mut api =
+                        crate::experimental::NativeApiConfig::deserialize(item).map_err(|e| {
+                            A::Error::custom(format!("invalid native_api service: {e}"))
+                        })?;
                     if !explicit_enabled {
                         api.enabled = true;
                     }
@@ -1390,7 +1406,7 @@ impl<'de> Visitor<'de> for ServicesSeed<'_> {
                 }
                 Some(other) => {
                     return Err(A::Error::custom(format!(
-                        "services[{index}]: unsupported service type '{other}'; supported types are api, mcp, oom-killer, ssm-api, derp, resolved"
+                        "services[{index}]: unsupported service type '{other}'; supported types are api, native_api, mcp, oom-killer, ssm-api, derp, resolved"
                     )));
                 }
                 None => {

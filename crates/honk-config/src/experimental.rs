@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+mod api_service;
+pub(crate) use api_service::dashboard_clients;
+pub use api_service::{ApiDashboardConfig, ApiServiceConfig};
+
 /// Clash-compatible REST API server configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -311,6 +315,8 @@ impl McpServiceConfig {
 pub enum SystemServiceConfig {
     /// Independent opt-in MCP Streamable HTTP service (`mcp`).
     Mcp(McpServiceConfig),
+    /// sing-box's gRPC control API (`api`).
+    Api(ApiServiceConfig),
     /// Memory watermark watchdog (`oomkiller`).
     OomKiller {
         #[serde(default = "default_oomkiller_tag")]
@@ -361,6 +367,7 @@ impl SystemServiceConfig {
     pub fn tag(&self) -> &str {
         match self {
             Self::Mcp(cfg) => &cfg.tag,
+            Self::Api(cfg) => &cfg.tag,
             Self::OomKiller { tag, .. }
             | Self::SsmApi { tag, .. }
             | Self::Derp { tag, .. }

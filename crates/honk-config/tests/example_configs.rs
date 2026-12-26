@@ -138,8 +138,10 @@ fn test_pure_sing_box_schema_a_without_global_or_subscriptions() {
     assert_eq!(config.subscriptions.len(), 1);
     assert_eq!(config.subscriptions[0].name, "main-sub");
     assert_eq!(config.subscriptions[0].update_interval, 43_200);
-    assert!(config.experimental.native_api.enabled);
-    assert_eq!(config.experimental.native_api.listen, "127.0.0.1:9091");
+    assert_eq!(
+        config.api_services().next().unwrap().listen,
+        "127.0.0.1:9091"
+    );
     assert_eq!(config.routing.rule_set.len(), 1);
     assert_eq!(config.routing.rule_set[0].tag, "ads");
 }
@@ -220,8 +222,13 @@ fn services_api_accepts_sing_box_listen_split_form() {
     ] {
         let json = format!(r#"{{ "services": [{entry}] }}"#);
         let config = Config::from_json_str(&json).expect("parse services api entry");
-        assert!(config.experimental.native_api.enabled);
+        assert_eq!(config.api_services().next().unwrap().listen, expected);
+        assert!(!config.experimental.native_api.enabled);
+
+        let native = json.replace(r#""type": "api""#, r#""type": "native_api""#);
+        let config = Config::from_json_str(&native).expect("parse services native_api entry");
         assert_eq!(config.experimental.native_api.listen, expected);
+        assert!(config.experimental.native_api.enabled);
     }
 }
 

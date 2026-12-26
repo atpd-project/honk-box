@@ -61,6 +61,13 @@ impl BoxRuntime {
         for svc in &cfg.services {
             match svc {
                 honk_config::experimental::SystemServiceConfig::Mcp(_) => {}
+                // The Clash API component runs it.
+                #[cfg(feature = "clash_api")]
+                honk_config::experimental::SystemServiceConfig::Api(_) => {}
+                #[cfg(not(feature = "clash_api"))]
+                honk_config::experimental::SystemServiceConfig::Api(_) => anyhow::bail!(
+                    "services has an entry of type 'api', but this build was compiled without the clash-api feature"
+                ),
                 honk_config::experimental::SystemServiceConfig::OomKiller {
                     tag,
                     memory_limit,

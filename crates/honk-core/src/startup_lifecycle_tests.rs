@@ -680,6 +680,21 @@ fn a_refused_inbound_or_endpoint_is_named_with_its_missing_feature() {
     }
 }
 
+#[test]
+fn an_api_service_needs_the_clash_api_feature() {
+    let config = serde_json::json!({ "services": [{ "type": "api", "listen_port": 9095 }] });
+    let with = CompiledFeatures {
+        clash_api: true,
+        ..ROOTED_ANDROID
+    };
+    let without = CompiledFeatures {
+        clash_api: false,
+        ..ROOTED_ANDROID
+    };
+    assert_eq!(admission(&with, config.clone()), Ok(()));
+    assert!(admission(&without, config).unwrap_err().contains("'api'"));
+}
+
 /// The datapath comes up right after the runtime data directory, so a refusal
 /// that left no directory behind also left a running instance's dae0 alone.
 #[cfg(not(feature = "server"))]

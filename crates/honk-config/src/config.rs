@@ -494,6 +494,14 @@ impl Config {
         })
     }
 
+    /// The `type: "api"` entries of `services[]`.
+    pub fn api_services(&self) -> impl Iterator<Item = &crate::experimental::ApiServiceConfig> {
+        self.services.iter().filter_map(|svc| match svc {
+            crate::experimental::SystemServiceConfig::Api(api) => Some(api),
+            _ => None,
+        })
+    }
+
     /// Set or clear the MCP service entry inside `services[]`.
     pub fn set_mcp(&mut self, mcp: Option<crate::experimental::McpServiceConfig>) {
         self.services

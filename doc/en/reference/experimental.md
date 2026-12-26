@@ -72,7 +72,7 @@ Cross-platform runtime tuning lives under `experimental.runtime` (`ExperimentalR
 
 The `native_api` section requires the opt-in `native_api` Cargo feature. Build with `--features native_api`, or use the Linux gateway or Android release. It does not require `clash_api`. The listener is off by default, and enabling it in a build without the feature fails startup.
 
-A sing-box style `services` entry also enables this listener: `{ "type": "api", "listen": "127.0.0.1", "listen_port": 9080 }`. That entry accepts both the split `listen` + `listen_port` form and the combined `listen: "127.0.0.1:9080"` form; `experimental.native_api` itself takes only the combined form. When both are present and `experimental.native_api.enabled` is true, the `experimental` section wins and the `services` entry is ignored with a warning. The entry also reads sing-box's `access_control_allow_origin` as [`allow_origins`](#native_apiallow_origins), where an entry with `*` allows nothing. The native API serves no dashboard, so enabled `dashboard` values (non-empty string, `true`, or `enabled: true`) and `access_control_allow_private_network` are ignored with a warning. If the entry also has `allow_origins`, that key wins.
+A `services` entry of type `native_api` also enables this listener: `{ "type": "native_api", "listen": "127.0.0.1", "listen_port": 9080 }`. That entry accepts both the split `listen` + `listen_port` form and the combined `listen: "127.0.0.1:9080"` form; `experimental.native_api` itself takes only the combined form. When both are present and `experimental.native_api.enabled` is true, the `experimental` section wins and the `services` entry is ignored with a warning. An entry of type `api` is a different API; see [sing-box API service](#sing-box-api-service).
 
 These startup errors point at a misplaced setting. `native API setting belongs inside native_api { }` means the field sits directly under `experimental`; move it into `experimental.native_api`. `unknown experimental setting` means the key is not part of any experimental section; `enabled` and `secret` also produce it because they belong to several blocks. `native-api feature is required` means the build lacks the feature while `enabled` is true.
 
@@ -366,6 +366,48 @@ Without `mode_list`, the custom modes are the ones that `default_mode` and rules
 - A name is non-empty, at most 64 bytes and free of control characters (`invalid-clash-mode`), and unique ignoring case (`duplicate-clash-mode`). At most 61 custom names fit, 64 modes in total (`too-many-clash-modes`).
 - A custom mode is rule-like: routing rules decide, and direct offload behaves as in `Rule`. Only rules with [`clash_mode(...)`](./routing.md#clash_mode) and DNS request rules with [`clash_mode(...)`](./dns.md#conditions) see the difference.
 - `mode_list` is restart-required, like `default_mode`: a reload that changes the effective list is rejected.
+
+## sing-box API service
+
+A `services` entry of type `api` serves sing-box's gRPC control API, which the [sing-box dashboard](https://github.com/SagerNet/sing-box-dashboard) and other sing-box clients use. It speaks gRPC and gRPC-Web, and serves the dashboard at `/dashboard/`. It is independent of `experimental.native_api` and `experimental.clash_api`, and needs the `clash_api` Cargo feature. A build without the feature refuses to start with such an entry.
+
+```json
+{
+  "services": [
+    {
+      "type": "api",
+      "listen": "127.0.0.1",
+      "listen_port": 9095,
+      "secret": "replace-with-a-long-random-value",
+      "dashboard": true
+    }
+  ]
+}
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `tag` | `"api"` | Name in the log. |
+| `listen` | `"127.0.0.1"` | Numeric listen address. |
+| `listen_port` | required | Listen port. `listen` may include it instead. |
+| `secret` | `""` | Bearer token of every call. A non-loopback address requires one of at least 8 bytes. |
+| `access_control_allow_origin` | `[]` | Web pages that may use the API, as in [`clash_api`](#clash_apiaccess_control_allow_origin). |
+| `access_control_allow_private_network` | `false` | Tell browsers that a public site may reach the API on a private address. |
+| `dashboard` | off | `true`, a folder, or the object below. |
+
+Without a `secret`, only this machine may use the API, and only from a local page or one that `access_control_allow_origin` lists without `*`. sing-box answers every page there.
+
+| `dashboard` key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | Serve the dashboard. |
+| `path` | `"dashboard"` | Folder of the files. A relative path is below the state directory in `data_dir`. |
+| `download_url` | sing-box dashboard | ZIP archive to download. |
+| `http_client` | omitted | Tag of an `http_clients[]` entry, or an object with only `detour`. Without it, the routing rules decide. |
+| `update_interval` | `"24h"` | Time between updates. |
+
+honk downloads the dashboard into an empty or missing folder and updates only folders it downloaded, which contain an `.etag` file. Other folders are served as they are.
+
+The API reports status, traffic, log lines, groups, outbounds, connections and the Clash mode. It selects outbounds, runs delay tests, changes the mode and closes connections. Connections are read at the interval the client asks for, so one that is shorter may not be listed. Other calls answer `UNIMPLEMENTED`, among them those for Tailscale, network tests and VPN clients. The service has no TLS of its own. Changing it requires a restart, and `--store db` refuses it.
 
 ## `cache_file`
 

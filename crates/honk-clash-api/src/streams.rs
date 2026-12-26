@@ -277,7 +277,7 @@ pub(crate) async fn delete_connection(
     }
 }
 
-fn traffic_totals(s: &StreamContext) -> (u64, u64) {
+pub(crate) fn traffic_totals(s: &StreamContext) -> (u64, u64) {
     let Some(stats) = &s.stats else {
         return s
             .tracker
@@ -365,7 +365,7 @@ fn ensure_traffic_sampler(s: &StreamContext) {
     });
 }
 
-fn rss_bytes() -> u64 {
+pub(crate) fn rss_bytes() -> u64 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|status| {

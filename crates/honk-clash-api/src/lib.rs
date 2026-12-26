@@ -2,11 +2,13 @@
 
 //! Clash/Zashboard-compatible HTTP/WebSocket control-plane API layered above `honk-core`.
 
+mod archive;
 #[cfg(unix)]
 pub mod gateway;
 mod proxies;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod score;
+mod sing_api;
 mod streams;
 pub mod userspace;
 
@@ -36,13 +38,19 @@ pub struct AccessControl {
 
 impl AccessControl {
     pub fn new(config: &honk_config::experimental::ClashApiConfig) -> Self {
+        Self::from_parts(
+            &config.access_control_allow_origin,
+            config.access_control_allow_private_network,
+        )
+    }
+
+    pub(crate) fn from_parts(origins: &[String], private_network: bool) -> Self {
         Self {
-            origins: config
-                .access_control_allow_origin
+            origins: origins
                 .iter()
                 .map(|origin| origin.trim().to_ascii_lowercase())
                 .collect(),
-            private_network: config.access_control_allow_private_network,
+            private_network,
         }
     }
 

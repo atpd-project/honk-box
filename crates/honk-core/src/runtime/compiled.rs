@@ -51,6 +51,10 @@ impl CompiledFeatures {
                     .is_empty(),
             "experimental.clash_api.external_controller is configured, but this build was compiled without the clash-api feature"
         );
+        anyhow::ensure!(
+            self.clash_api || config.api_services().next().is_none(),
+            "services has an entry of type 'api', but this build was compiled without the clash-api feature"
+        );
         Ok(())
     }
 }

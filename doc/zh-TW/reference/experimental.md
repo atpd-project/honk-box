@@ -72,7 +72,7 @@
 
 原生 API 需要明確啟用的 `native_api` Cargo feature。用 `--features native_api` 建置，或直接用 Linux 閘道器、Android 發行版本。它不依賴 `clash_api`。listener 預設關閉；沒編譯該 feature 卻在設定裡啟用時，啟動會報錯。
 
-sing-box 風格的 `services` 條目也可以啟用這個監聽器：`{ "type": "api", "listen": "127.0.0.1", "listen_port": 9080 }`。該條目同時接受 `listen` + `listen_port` 分離寫法和 `listen: "127.0.0.1:9080"` 合併寫法；`experimental.native_api` 本身只接受合併寫法。兩者同時存在且 `experimental.native_api.enabled` 為 true 時，以 `experimental` 段為準，`services` 條目會被忽略並發出警告。該條目還把 sing-box 的 `access_control_allow_origin` 讀作 [`allow_origins`](#native_apiallow_origins)，其中帶 `*` 的項目不放行任何來源。原生 API 不託管面板，因此啟用的 `dashboard`（非空字串、`true` 或 `enabled: true`）以及 `access_control_allow_private_network` 都會被忽略並發出警告。條目同時寫有 `allow_origins` 時，以後者為準。
+類型為 `native_api` 的 `services` 條目也可以啟用這個監聽器：`{ "type": "native_api", "listen": "127.0.0.1", "listen_port": 9080 }`。該條目同時接受 `listen` + `listen_port` 分離寫法和 `listen: "127.0.0.1:9080"` 合併寫法；`experimental.native_api` 本身只接受合併寫法。兩者同時存在且 `experimental.native_api.enabled` 為 true 時，以 `experimental` 段為準，`services` 條目會被忽略並發出警告。類型為 `api` 的條目是另一個 API，見 [sing-box API 服務](#sing-box-api-服務)。
 
 欄位直接寫在 `experimental` 下時，啟動會回報 `native API setting belongs inside native_api { }`；把欄位移進 `experimental.native_api`。`unknown experimental setting` 表示該 key 不屬於任何 experimental 小節；`enabled` 和 `secret` 也會回報這個錯誤，因為它們屬於多個區塊。`native-api feature is required` 表示建置缺少該 feature，而 `enabled` 為 true。
 
@@ -366,6 +366,48 @@ Chrome 還會詢問公網網站能否存取私有位址或 loopback 位址。把
 - 名稱不能為空，不超過 64 位元組，不含控制字元（`invalid-clash-mode`），忽略大小寫後不能重複（`duplicate-clash-mode`）。最多 61 個自訂名稱，總計 64 個模式（`too-many-clash-modes`）。
 - 自訂模式與 `Rule` 一樣由路由規則決定，直連卸載也與 `Rule` 相同。只有含 [`clash_mode(...)`](./routing.md#clash_mode) 的路由規則和含 [`clash_mode(...)`](./dns.md#條件) 的 DNS request 規則能區分它們。
 - 與 `default_mode` 一樣，修改 `mode_list` 需要重新啟動：改變有效清單的重新載入會被拒絕。
+
+## sing-box API 服務
+
+類型為 `api` 的 `services` 條目提供 sing-box 的 gRPC 控制 API，供 [sing-box 面板](https://github.com/SagerNet/sing-box-dashboard)和其他 sing-box 用戶端使用。它支援 gRPC 和 gRPC-Web，並在 `/dashboard/` 提供面板。它獨立於 `experimental.native_api` 和 `experimental.clash_api`，需要 `clash_api` Cargo feature；沒有編譯該 feature 時，honk 遇到該條目會拒絕啟動。
+
+```json
+{
+  "services": [
+    {
+      "type": "api",
+      "listen": "127.0.0.1",
+      "listen_port": 9095,
+      "secret": "replace-with-a-long-random-value",
+      "dashboard": true
+    }
+  ]
+}
+```
+
+| Key | 預設值 | 含義 |
+| --- | --- | --- |
+| `tag` | `"api"` | 日誌中的名稱。 |
+| `listen` | `"127.0.0.1"` | 數字形式的監聽位址。 |
+| `listen_port` | 必填 | 監聽連接埠，也可以寫在 `listen` 裡。 |
+| `secret` | `""` | 每次呼叫使用的 Bearer token。非 loopback 位址必須設定，且至少 8 位元組。 |
+| `access_control_allow_origin` | `[]` | 允許使用該 API 的網頁，寫法與 [`clash_api`](#clash_apiaccess_control_allow_origin) 相同。 |
+| `access_control_allow_private_network` | `false` | 告訴瀏覽器公網網站可以存取私有位址上的該 API。 |
+| `dashboard` | 關閉 | `true`、一個目錄，或下表的物件。 |
+
+沒有 `secret` 時，只有本機可以使用該 API，並且只接受本機網頁，或 `access_control_allow_origin` 中不帶 `*` 列出的網頁。sing-box 在這種情況下會回應所有網頁。
+
+| `dashboard` 的 key | 預設值 | 含義 |
+| --- | --- | --- |
+| `enabled` | `false` | 提供面板。 |
+| `path` | `"dashboard"` | 檔案所在目錄。相對路徑位於 `data_dir` 的狀態目錄下。 |
+| `download_url` | sing-box 面板 | 要下載的 ZIP 封存檔。 |
+| `http_client` | 省略 | `http_clients[]` 條目的 tag，或只含 `detour` 的物件。省略時由路由規則決定。 |
+| `update_interval` | `"24h"` | 更新間隔。 |
+
+目錄為空或不存在時，honk 會下載面板；之後只更新由它下載的目錄（其中有 `.etag` 檔案）。其他目錄按原樣提供。
+
+該 API 提供狀態、流量、日誌、群組、出站、連線和 Clash 模式，可以選擇出站、測試延遲、切換模式和關閉連線。連線按用戶端要求的間隔讀取，比間隔更短的連線可能不會列出。其他呼叫回傳 `UNIMPLEMENTED`，例如 Tailscale、網路測試和 VPN 用戶端相關的呼叫。該服務自身不支援 TLS。修改它需要重新啟動；`--store db` 不支援它。
 
 ## `cache_file`
 
