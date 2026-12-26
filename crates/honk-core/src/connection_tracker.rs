@@ -1054,10 +1054,12 @@ impl PacketTransport for TrackedPackets {
         Ok(())
     }
     async fn recv_packet(&self, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
-        self.flow.close.check()?;
         let mut closed = std::pin::pin!(self.flow.close.closed());
         let mut recv = self.inner.recv_packet(buf);
         match std::future::poll_fn(|cx| {
+            if let Err(err) = self.flow.close.check() {
+                return Poll::Ready(Err(err));
+            }
             if let Poll::Ready(res) = recv.as_mut().poll(cx) {
                 return Poll::Ready(Ok(res));
             }
@@ -1491,6 +1493,34 @@ mod tests {
         }
         assert_eq!(tcp_peer.read(&mut [0]).await.unwrap(), 0);
         assert_eq!(duplex_peer.read(&mut [0]).await.unwrap(), 0);
+    }
+
+    /// The reader is busy with a packet when the close arrives.
+    #[tokio::test]
+    async fn a_udp_session_closed_between_two_receives_reports_the_close() {
+        use super::CloseOutcome;
+        use honk_adapter::{TargetAddr, UdpSocketTransport};
+
+        let tracker = std::sync::Arc::new(ConnectionTracker::new());
+        tracker.enable();
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let remote = "127.0.0.1:9".parse().unwrap();
+        // Held to the end, as a session table would.
+        let session = tracker.track_packets(
+            std::sync::Arc::new(UdpSocketTransport::new(std::sync::Arc::new(socket), remote)),
+            "127.0.0.1:40001".parse().unwrap(),
+            &TargetAddr::Ip(remote),
+            "node".into(),
+            "MATCH".into(),
+            None,
+            vec!["picked".into()],
+            Default::default(),
+        );
+        let selected = tracker.snapshot_group("picked", None).remove(0);
+        let close = tracker.start_close(selected);
+        session.recv_packet(&mut [0; 16]).await.unwrap_err();
+        assert!(tracker.snapshot().is_empty());
+        assert_eq!(close.wait().await, CloseOutcome::Closed);
     }
 
     #[tokio::test]
