@@ -216,11 +216,13 @@ impl ProxyRegistry {
                 .with_probeable(socks5),
         );
         let direct = Arc::new(DirectHandler::new());
-        registry.register(
-            ProtocolEntry::new(NodeProtocol::Direct, direct.clone())
-                .with_packet(direct.clone())
-                .with_probeable(direct),
-        );
+        for protocol in [NodeProtocol::Direct, NodeProtocol::Bridge] {
+            registry.register(
+                ProtocolEntry::new(protocol, direct.clone())
+                    .with_packet(direct.clone())
+                    .with_probeable(direct.clone()),
+            );
+        }
         let block = Arc::new(BlockHandler::new());
         registry.register(
             ProtocolEntry::new(NodeProtocol::Block, block.clone())

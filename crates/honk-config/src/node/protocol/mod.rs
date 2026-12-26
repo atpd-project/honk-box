@@ -222,6 +222,8 @@ pub enum OutboundConfig {
     Direct,
     Block,
     Chain(ChainConfig),
+    /// Its `interface` is the node's [`DialerOptions::bind_interface`](super::DialerOptions).
+    Bridge,
     Tailscale,
 }
 
@@ -252,6 +254,7 @@ impl OutboundConfig {
             NodeProtocol::Direct => Self::Direct,
             NodeProtocol::Block => Self::Block,
             NodeProtocol::Chain => Self::Chain(ChainConfig::new(Vec::new())),
+            NodeProtocol::Bridge => Self::Bridge,
             NodeProtocol::Tailscale => Self::Tailscale,
         }
     }
@@ -276,6 +279,7 @@ impl OutboundConfig {
             Self::Direct => NodeProtocol::Direct,
             Self::Block => NodeProtocol::Block,
             Self::Chain(_) => NodeProtocol::Chain,
+            Self::Bridge => NodeProtocol::Bridge,
             Self::Tailscale => NodeProtocol::Tailscale,
         }
     }
@@ -300,6 +304,7 @@ impl OutboundConfig {
             | Self::Direct
             | Self::Block
             | Self::Chain(_)
+            | Self::Bridge
             | Self::Tailscale => None,
         }
     }
@@ -324,6 +329,7 @@ impl OutboundConfig {
             | Self::Direct
             | Self::Block
             | Self::Chain(_)
+            | Self::Bridge
             | Self::Tailscale => None,
         }
     }
@@ -498,7 +504,9 @@ impl OutboundConfig {
                 }
                 fp
             }
-            Self::Direct | Self::Block | Self::Chain(_) | Self::Tailscale => String::new(),
+            Self::Direct | Self::Block | Self::Chain(_) | Self::Bridge | Self::Tailscale => {
+                String::new()
+            }
         }
     }
 

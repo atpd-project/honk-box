@@ -162,7 +162,7 @@ eBPF 数据路径和用户态判断的是同一个模式：通过 Clash API 切�
 
 ## 规则结构
 
-一条规则是 `route.rules[]` 中的一个对象：matcher 字段、`outbound` 目标，以及可选的 `"must": true`（`direct` 还可带策略路由 `mark`，见[策略路由 mark](#策略路由-mark)）。`route.final` 是没有规则最终确定结果时使用的回退出口；省略时解析为 `outbounds` 中第一个组、`direct` 或 `block` 条目（普通节点条目跳过），没有这样的条目时为 `direct`；只有解析结果不是 `direct` 时才给出 `implicit-route-final` warning，显式写 `route.final` 可消除该 warning。
+一条规则是 `route.rules[]` 中的一个对象：matcher 字段、`outbound` 目标，以及可选的 `"must": true`（`direct` 还可带策略路由 `mark`，见[策略路由 mark](#策略路由-mark)）。`route.final` 是没有规则最终确定结果时使用的回退出口；省略时解析为 `outbounds` 中第一个组、`direct`、`block` 或 `bridge` 条目（普通节点条目跳过），没有这样的条目时为 `direct`；只有解析结果不是 `direct` 时才给出 `implicit-route-final` warning，显式写 `route.final` 可消除该 warning。
 
 - 规则按数组顺序求值；JSON 加载器按该顺序分配内部模型的 `priority` 值 `0, 1, ...`。honk 不会自行插入本地接口路由规则。
 - 同一字段内列出的值互为备选。一条规则里每个非空字段都必须匹配。
@@ -193,6 +193,7 @@ eBPF 数据路径和用户态判断的是同一个模式：通过 Clash API 切�
 | `direct` | 内置直连出站 |
 | `block` | 内置阻断出站。`mixed` 或 `http` inbound 的 HTTP 客户端会收到 `403 Forbidden`；如果 honk 为了嗅探已先接受其 `CONNECT`，则直接关闭连接 |
 | 代理组名 | 按该出站组及其策略解析 |
+| `bridge` 出站的 tag | 直连；设置了 `interface` 时从该网卡发出 |
 
 `Config::validate` 拒绝裸节点名作出站目标。先把节点加入组，例如用 `"outbounds": ["node"]` 建一个组，再引用组名。组与节点也不允许同名。每份配置最多可定义 250 个顶层用户组；更高的路由序号由 ABI 保留。
 

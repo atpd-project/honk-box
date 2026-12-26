@@ -285,6 +285,15 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
         share_link_schemes: &[],
     },
     ProtocolDescriptor {
+        protocol: NodeProtocol::Bridge,
+        supports_udp: always,
+        pool_ready_streams: never,
+        pool_bare_tcp: never,
+        supports_warm: no_warm,
+        generation_runtime: GenerationRuntime::None,
+        share_link_schemes: &[],
+    },
+    ProtocolDescriptor {
         protocol: NodeProtocol::Block,
         supports_udp: never,
         pool_ready_streams: never,
@@ -434,6 +443,7 @@ mod tests {
             NodeProtocol::Direct,
             NodeProtocol::Block,
             NodeProtocol::Chain,
+            NodeProtocol::Bridge,
         ] {
             assert_eq!(descriptor(protocol).protocol, protocol);
         }

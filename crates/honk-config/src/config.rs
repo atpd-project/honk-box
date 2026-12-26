@@ -724,6 +724,11 @@ impl Config {
         )
     }
 
+    pub(crate) fn has_bridge(&self, name: &str) -> bool {
+        self.nodes()
+            .any(|node| node.name == name && node.protocol() == crate::types::NodeProtocol::Bridge)
+    }
+
     /// Synthesize a built-in node representing a configured `tailscale { ... }` instance.
     pub fn builtin_tailscale_node(ts: &crate::tailscale::TailscaleConfig) -> crate::node::Node {
         crate::node::Node {

@@ -307,6 +307,7 @@ pub(crate) fn clash_protocol_type(protocol: NodeProtocol) -> &'static str {
         NodeProtocol::Direct => "Direct",
         NodeProtocol::Block => "Reject",
         NodeProtocol::Chain => "Chain",
+        NodeProtocol::Bridge => "Bridge",
         NodeProtocol::Tailscale => "Tailscale",
     }
 }

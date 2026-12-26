@@ -282,6 +282,7 @@ impl DialContext {
             None
             | Some(
                 honk_config::types::NodeProtocol::Direct
+                | honk_config::types::NodeProtocol::Bridge
                 | honk_config::types::NodeProtocol::SS
                 | honk_config::types::NodeProtocol::Socks5,
             ) => Some(PacketAdmission::Physical(&self.socket_budget)),

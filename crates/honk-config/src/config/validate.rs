@@ -267,9 +267,10 @@ impl Config {
     }
 
     /// A download detour: empty or `routing` for the routing rules, `direct`,
-    /// or a group name.
+    /// a bridge or a group name.
     pub(super) fn valid_download_detour(&self, detour: &str) -> bool {
         matches!(detour, "" | Self::BUILTIN_DIRECT_NODE | "routing")
+            || self.has_bridge(detour)
             || self.groups().any(|group| group.name == detour)
     }
 
@@ -507,6 +508,7 @@ impl Config {
             if matches!(target, Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE)
                 || self.groups().any(|group| group.name == target)
                 || self.tailscales().any(|ts| ts.name == target)
+                || self.has_bridge(target)
             {
                 return Ok(());
             }

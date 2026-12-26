@@ -148,7 +148,7 @@ impl honk_group::alive::HttpProber for ProxyHttpProber {
                 .unwrap_or_default()
                 .trim_matches(['[', ']']);
             let target_domain =
-                if protocol == NodeProtocol::Direct || host.parse::<std::net::IpAddr>().is_ok() {
+                if protocol.dials_target() || host.parse::<std::net::IpAddr>().is_ok() {
                     None
                 } else {
                     Some(host.to_string())

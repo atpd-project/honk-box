@@ -26,6 +26,8 @@ pub enum NodeProtocol {
     Block,
     /// Proxy chain: an ordered list of other nodes dialed hop by hop.
     Chain,
+    /// sing-box's packet bridge. Its connections go out directly, by the interface it names.
+    Bridge,
     /// Built-in Tailscale tailnet instance; synthesized from `tailscale { ... }`.
     Tailscale,
 }
@@ -51,8 +53,14 @@ impl NodeProtocol {
             NodeProtocol::Direct => "direct",
             NodeProtocol::Block => "block",
             NodeProtocol::Chain => "chain",
+            NodeProtocol::Bridge => "bridge",
             NodeProtocol::Tailscale => "tailscale",
         }
+    }
+
+    /// Whether connections go to their target themselves, with no proxy server between.
+    pub fn dials_target(&self) -> bool {
+        matches!(self, NodeProtocol::Direct | NodeProtocol::Bridge)
     }
 }
 
@@ -79,6 +87,7 @@ impl std::str::FromStr for NodeProtocol {
             "direct" => Ok(NodeProtocol::Direct),
             "block" => Ok(NodeProtocol::Block),
             "chain" => Ok(NodeProtocol::Chain),
+            "bridge" => Ok(NodeProtocol::Bridge),
             "tailscale" => Ok(NodeProtocol::Tailscale),
             _ => Err(crate::ConfigError::UnknownProtocol(s.to_string())),
         }

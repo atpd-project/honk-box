@@ -390,6 +390,7 @@ fn tcp_connect_target(node: &honk_config::node::Node) -> Result<(), ApiError> {
     match node.protocol() {
         honk_config::types::NodeProtocol::Direct
         | honk_config::types::NodeProtocol::Block
+        | honk_config::types::NodeProtocol::Bridge
         | honk_config::types::NodeProtocol::Tailscale => Err(direct_or_block()),
         honk_config::types::NodeProtocol::Chain => Err(unsupported(
             "TCP connect probes need a node address, which chain nodes do not have",
@@ -489,7 +490,7 @@ pub(super) async fn prepare(plan: Plan) -> Result<PreparedPlan, ApiError> {
         // reached through their preceding hop, which handles any domain name.
         let needs_server = addr.is_some()
             && context.spec.kind != Kind::TcpConnect
-            && candidate.node.protocol() != honk_config::types::NodeProtocol::Direct;
+            && !candidate.node.protocol().dials_target();
         let servers = if needs_server {
             let chain = if candidate.node.dials_through_hops() {
                 Some(

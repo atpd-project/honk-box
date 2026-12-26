@@ -136,6 +136,7 @@ impl UserspaceRouter {
 mod tests {
     use super::*;
     use honk_config::Config;
+    use honk_group::alive::{IpVersion, ProbeDomain};
     use honk_inbound::InboundRouter;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -292,5 +293,42 @@ mod tests {
             let _stream = router.open_tcp(&meta(), &site(443)).await.unwrap();
             assert_eq!(proxy.await.unwrap(), asked, "{rules}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_bridge_dials_the_target_and_is_not_blamed_for_it() {
+        let config = Config::from_json_str(
+            r#"{
+                "dns": { "servers": [{ "type": "hosts", "tag": "h", "predefined": {
+                    "a.example": ["127.0.0.2", "127.0.0.1"],
+                    "b.example": ["127.0.0.1", "127.0.0.2"] } }], "final": "h" },
+                "outbounds": [{ "type": "bridge", "tag": "lan" }],
+                "route": { "final": "lan" }
+            }"#,
+        )
+        .unwrap();
+        let router = UserspaceRouter::from_config(&config, None, None).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (meta, target) = (meta(), TargetAddr::Ip(address));
+        let (dialed, accepted) = tokio::join!(router.open_tcp(&meta, &target), listener.accept());
+        dialed.unwrap();
+        accepted.unwrap();
+        for host in ["a.example", "b.example"] {
+            let named = TargetAddr::Domain(host.into(), address.port());
+            router.open_tcp(&meta, &named).await.unwrap();
+        }
+
+        drop(listener);
+        let id = router.nodes()["lan"].id;
+        for _ in 0..12 {
+            let refused = router.open_tcp(&meta, &target).await;
+            assert!(refused.is_err());
+        }
+        assert!(
+            router
+                .alive_set()
+                .is_alive_for(id, ProbeDomain::Tcp, IpVersion::V4)
+        );
     }
 }

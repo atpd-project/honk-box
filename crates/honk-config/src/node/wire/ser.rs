@@ -504,6 +504,7 @@ pub(super) enum OutboundWireSer<'a> {
     Chain(ChainOutboundSer<'a>),
     Direct(BuiltinOutboundSer<'a>),
     Block(BuiltinOutboundSer<'a>),
+    Bridge(BuiltinOutboundSer<'a>),
     Tailscale(BuiltinOutboundSer<'a>),
 }
 
@@ -750,6 +751,7 @@ impl<'a> OutboundWireSer<'a> {
             )),
             OutboundConfig::Direct => Self::Direct(ser_outbound!(BuiltinOutboundSer, node)),
             OutboundConfig::Block => Self::Block(ser_outbound!(BuiltinOutboundSer, node)),
+            OutboundConfig::Bridge => Self::Bridge(ser_outbound!(BuiltinOutboundSer, node)),
             OutboundConfig::Tailscale => Self::Tailscale(ser_outbound!(BuiltinOutboundSer, node)),
         }
     }

@@ -152,9 +152,18 @@ impl Node {
         self.chain_hops().is_some() || self.dialer.detour.is_some()
     }
 
+    /// Whether this is a `bridge` without options, whose connections are those of `direct`.
+    pub fn is_plain_bridge(&self) -> bool {
+        self.protocol() == NodeProtocol::Bridge
+            && self.dialer.uses_plain_socket()
+            && self.mark.is_none()
+    }
+
     /// Whether honk can connect to its address from where it runs.
     pub fn has_raw_address(&self) -> bool {
-        !self.dials_through_hops() && self.dialer.netns.is_none()
+        !self.dials_through_hops()
+            && self.dialer.netns.is_none()
+            && !matches!(self.outbound, OutboundConfig::Bridge)
     }
 
     pub(crate) fn bind_detour(&mut self, hops: std::sync::Arc<[uuid::Uuid]>) {
@@ -201,6 +210,7 @@ impl Node {
             | OutboundConfig::Direct
             | OutboundConfig::Block
             | OutboundConfig::Chain(_)
+            | OutboundConfig::Bridge
             | OutboundConfig::Tailscale => false,
         }
     }
@@ -637,10 +647,15 @@ impl Node {
     }
 
     pub(crate) fn identity_material(&self) -> String {
+        // A bridge has no server: only its tag tells two of them apart.
+        let host = match self.outbound {
+            OutboundConfig::Bridge => &self.name,
+            _ => self.host(),
+        };
         format!(
             "{}|{}|{}|{}|{}",
             self.protocol().as_str(),
-            identity_field(self.host()),
+            identity_field(host),
             self.port,
             self.outbound.credential_fingerprint(),
             self.outbound.dial_shape_fingerprint()

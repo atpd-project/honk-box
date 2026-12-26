@@ -5,6 +5,7 @@
 use honk_config::config::{Config, DIRECT_NODE_ID};
 use honk_config::node::Node;
 use honk_config::route::Route;
+use honk_config::types::NodeProtocol;
 use uuid::Uuid;
 
 use honk_outbound::proxy::{DialFailureScope, dial_failure_scope};
@@ -160,6 +161,10 @@ impl OwnedTarget {
 
     /// Return a UUID only when the failure identifies its owner; a stage alone is not proof.
     pub fn failure_owner(&self, error: &anyhow::Error) -> Option<Uuid> {
+        // It has no server: what failed is the target.
+        if !self.uses_route_evidence() && self.node.protocol() == NodeProtocol::Bridge {
+            return None;
+        }
         if !self.uses_route_evidence()
             && self.node.chain_hops().is_none()
             && self.node.resolved_detour_hops().is_none()

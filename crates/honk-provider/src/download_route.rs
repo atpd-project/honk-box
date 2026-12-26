@@ -503,7 +503,7 @@ impl Outbounds<'_> {
         };
         let route = match node.node.protocol() {
             // A rule for this address might have blocked or proxied it.
-            NodeProtocol::Direct
+            NodeProtocol::Direct | NodeProtocol::Bridge
                 if node.route.is_none()
                     && unchecked_ip_rules
                     && !config.endpoints.iter().any(|e| e.tag() == outbound) =>

@@ -646,12 +646,12 @@ impl ConnectionObservation {
                 _ => Some(record.destination.to_string()),
             },
             target_kind,
-            dial_ip: (record.network == Network::Udp && dialed.protocol() == NodeProtocol::Direct)
+            dial_ip: (record.network == Network::Udp && dialed.protocol().dials_target())
                 .then(|| record.destination.ip()),
             server_addr: None,
             resolution_location: if target_kind == "none" {
                 ResolutionLocation::NotApplicable
-            } else if dialed.protocol() == NodeProtocol::Direct
+            } else if dialed.protocol().dials_target()
                 || (record.network == Network::Tcp && target_kind == "ip")
             {
                 ResolutionLocation::OriginalIp
@@ -663,7 +663,7 @@ impl ConnectionObservation {
             Arc::clone(&record.flow),
             selection.generation,
             data,
-            if dialed.protocol() == NodeProtocol::Direct {
+            if dialed.protocol().dials_target() {
                 "dial_target"
             } else {
                 "proxy_server"
@@ -816,7 +816,7 @@ impl<'a> From<&'a honk_group::group::OwnedTarget> for Dialed<'a> {
 fn target_kind<'a>(dialed: impl Into<Dialed<'a>>, domain: Option<&str>) -> &'static str {
     match dialed.into().protocol() {
         NodeProtocol::Block => "none",
-        NodeProtocol::Direct => "ip",
+        NodeProtocol::Direct | NodeProtocol::Bridge => "ip",
         _ if domain.is_some() => "domain",
         _ => "ip",
     }

@@ -349,6 +349,7 @@ impl AliveDialerSet {
                 NodeProtocol::Direct
                     | NodeProtocol::Block
                     | NodeProtocol::Chain
+                    | NodeProtocol::Bridge
                     | NodeProtocol::Tailscale
             )
         {
