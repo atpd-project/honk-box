@@ -6,10 +6,10 @@ use std::net::SocketAddr;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    InboundMultiplexConfig, InboundTlsConfig, InboundUser, default_udp, deser_listable_strings,
-    effective_users_from, is_false, is_true, is_valid_uuid_str, listen_parse_only_field,
-    resolve_listen_addr, validate_inbound_network, validate_opt_tls, validate_opt_tls_required,
-    validate_opt_transport, validate_tag, validate_users,
+    InboundMultiplexConfig, InboundTlsConfig, InboundUser, TrustedProxies, default_udp,
+    deser_listable_strings, effective_users_from, is_false, is_true, is_valid_uuid_str,
+    listen_parse_only_field, resolve_listen_addr, validate_inbound_network, validate_opt_tls,
+    validate_opt_tls_required, validate_opt_transport, validate_tag, validate_users,
 };
 
 /// Combined SOCKS5 + HTTP proxy inbound (`mixed` / `socks` / `socks5` / `http`).
@@ -296,6 +296,13 @@ pub struct VlessInboundConfig {
     pub users: Vec<InboundUser>,
     #[serde(default = "default_udp", skip_serializing_if = "is_true")]
     pub udp: bool,
+    /// Proxies whose connections start with a PROXY protocol header; no other sender is accepted.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub proxy_protocol_trusted: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls: Option<InboundTlsConfig>,
     #[serde(
@@ -319,6 +326,7 @@ impl Default for VlessInboundConfig {
             flow: None,
             users: Vec::new(),
             udp: default_udp(),
+            proxy_protocol_trusted: Vec::new(),
             tls: None,
             transport: None,
             multiplex: None,
@@ -336,6 +344,7 @@ impl fmt::Debug for VlessInboundConfig {
             .field("flow", &self.flow)
             .field("users", &self.users)
             .field("udp", &self.udp)
+            .field("proxy_protocol_trusted", &self.proxy_protocol_trusted)
             .field("tls", &self.tls)
             .field("transport", &self.transport)
             .field("multiplex", &self.multiplex)
@@ -360,6 +369,8 @@ impl VlessInboundConfig {
     pub fn validate(&self) -> Result<(), String> {
         validate_tag(&self.tag)?;
         self.listen_addr()?;
+        TrustedProxies::parse(&self.proxy_protocol_trusted)
+            .map_err(|err| format!("inbound '{}': {err}", self.tag))?;
         validate_opt_transport(self.transport.as_ref(), &self.tag)?;
         validate_opt_tls(self.tls.as_ref(), &self.tag, false)?;
         let users = self.effective_users();
@@ -424,6 +435,13 @@ pub struct VmessInboundConfig {
     pub users: Vec<InboundUser>,
     #[serde(default = "default_udp", skip_serializing_if = "is_true")]
     pub udp: bool,
+    /// Proxies whose connections start with a PROXY protocol header; no other sender is accepted.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub proxy_protocol_trusted: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls: Option<InboundTlsConfig>,
     #[serde(
@@ -446,6 +464,7 @@ impl Default for VmessInboundConfig {
             uuid: None,
             users: Vec::new(),
             udp: default_udp(),
+            proxy_protocol_trusted: Vec::new(),
             tls: None,
             transport: None,
             multiplex: None,
@@ -462,6 +481,7 @@ impl fmt::Debug for VmessInboundConfig {
             .field("uuid", &self.uuid.as_ref().map(|_| "<redacted>"))
             .field("users", &self.users)
             .field("udp", &self.udp)
+            .field("proxy_protocol_trusted", &self.proxy_protocol_trusted)
             .field("tls", &self.tls)
             .field("transport", &self.transport)
             .field("multiplex", &self.multiplex)
@@ -481,6 +501,8 @@ impl VmessInboundConfig {
     pub fn validate(&self) -> Result<(), String> {
         validate_tag(&self.tag)?;
         self.listen_addr()?;
+        TrustedProxies::parse(&self.proxy_protocol_trusted)
+            .map_err(|err| format!("inbound '{}': {err}", self.tag))?;
         validate_opt_transport(self.transport.as_ref(), &self.tag)?;
         if self.multiplex.is_some() {
             return Err(format!(
@@ -516,6 +538,13 @@ pub struct TrojanInboundConfig {
     pub users: Vec<InboundUser>,
     #[serde(default = "default_udp", skip_serializing_if = "is_true")]
     pub udp: bool,
+    /// Proxies whose connections start with a PROXY protocol header; no other sender is accepted.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub proxy_protocol_trusted: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls: Option<InboundTlsConfig>,
     #[serde(
@@ -538,6 +567,7 @@ impl Default for TrojanInboundConfig {
             password: None,
             users: Vec::new(),
             udp: default_udp(),
+            proxy_protocol_trusted: Vec::new(),
             tls: None,
             transport: None,
             multiplex: None,
@@ -554,6 +584,7 @@ impl fmt::Debug for TrojanInboundConfig {
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
             .field("users", &self.users)
             .field("udp", &self.udp)
+            .field("proxy_protocol_trusted", &self.proxy_protocol_trusted)
             .field("tls", &self.tls)
             .field("transport", &self.transport)
             .field("multiplex", &self.multiplex)
@@ -573,6 +604,8 @@ impl TrojanInboundConfig {
     pub fn validate(&self) -> Result<(), String> {
         validate_tag(&self.tag)?;
         self.listen_addr()?;
+        TrustedProxies::parse(&self.proxy_protocol_trusted)
+            .map_err(|err| format!("inbound '{}': {err}", self.tag))?;
         validate_opt_transport(self.transport.as_ref(), &self.tag)?;
         if self.transport.is_none() {
             validate_opt_tls_required(self.tls.as_ref(), &self.tag, true)?;

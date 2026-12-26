@@ -68,6 +68,7 @@ pub async fn spawn(
     let server_transport = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
     let mux_enabled = cfg.multiplex.as_ref().is_some_and(|m| m.enabled);
 
+    let proxy_protocol = crate::proxy_protocol::ProxyProtocol::new(&cfg.proxy_protocol_trusted)?;
     let listener = crate::bind_tcp_listener(listen).await?;
     let actual_listen = listener.local_addr()?;
     let name = cfg.tag.clone();
@@ -113,12 +114,16 @@ pub async fn spawn(
                 }
             };
             let _ = stream.set_nodelay(true);
+            let proxy_protocol = proxy_protocol.clone();
             let router = Arc::clone(&router);
             let name = name.clone();
             let tls_acceptor = tls_acceptor.clone();
             let server_transport = server_transport.clone();
             let users = Arc::clone(&users);
             tokio::spawn(async move {
+                let Some((stream, peer)) = proxy_protocol.accept(stream, peer, &name).await else {
+                    return;
+                };
                 if matches!(server_transport, crate::transport::ServerTransport::Raw) {
                     let res = match tls_acceptor {
                         Some(acceptor) => match acceptor.accept(stream).await {

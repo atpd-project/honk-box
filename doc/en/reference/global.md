@@ -142,6 +142,16 @@ honk captures `check_interval_secs`, the first `tcp_check_url`, `tcp_check_http_
 
 `inbounds[type="tun"].congestion` selects the controller for the connections honk terminates from the TUN device: `bbr` (default), `bbr3`, `cubic` or `reno`. Other values fail validation. `bbr3` loses far less than `bbr` where buffers are shallow, but gives up most of the bandwidth on a path that loses 2% or more for other reasons.
 
+## Inbounds behind a TCP load balancer
+
+Behind HAProxy, nginx `stream` or a cloud load balancer, honk sees the address of the balancer instead of the client's. `proxy_protocol_trusted` makes a `vless`, `vmess`, `trojan` or `anytls` inbound read the client address from a PROXY protocol header, version 1 or 2. Routing rules and logs then use that address.
+
+```json
+{ "type": "trojan", "tag": "trojan-in", "listen": "0.0.0.0:443", "proxy_protocol_trusted": ["10.0.0.5", "fd00::/8"] }
+```
+
+The example leaves out users and TLS. The value is one address or network, or a list of them. Once it is set, honk drops every TCP connection that comes from another address or does not send a valid header within 5 seconds, so clients can no longer connect directly. Turn the header on at the balancer at the same time. HTTP/3 connections of a VLESS XHTTP inbound carry no header and are not restricted.
+
 ## sing-box options honk refuses
 
 honk reads these sing-box options but does not implement them. A value other than the sing-box default fails validation, so a copied configuration cannot lose a setting silently. Remove the key.
