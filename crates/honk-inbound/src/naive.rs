@@ -370,7 +370,7 @@ impl AsyncWrite for H2ConnectStream {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        let max = buf.len().min(256 * 1024);
+        let max = buf.len().min(64 * 1024);
         self.send.reserve_capacity(max);
         match self.send.poll_capacity(cx) {
             Poll::Ready(Some(Ok(cap))) => {
