@@ -3,7 +3,9 @@
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aes_gcm::Aes128Gcm;
@@ -13,7 +15,7 @@ use boring::aead::{AeadCtx, Algorithm as BoringAeadAlgorithm};
 use honk_config::inbound::VmessInboundConfig;
 use md5::Md5;
 use sha2::{Digest as _, Sha256};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::task::JoinHandle;
 use tracing::debug;
 
@@ -604,6 +606,28 @@ fn encode_chunk_into(
     cipher.seal_into(plain, out)
 }
 
+/// Reads from `reader`, flushing `writer` once there is nothing to read. Streams such as
+/// WebSocket hold written data back until a flush, and one per write would slow bulk data.
+async fn read_or_flush<R, W>(reader: &mut R, writer: &mut W, buf: &mut [u8]) -> io::Result<usize>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut flushed = false;
+    std::future::poll_fn(|cx| {
+        let mut read = ReadBuf::new(buf);
+        if let Poll::Ready(res) = Pin::new(&mut *reader).poll_read(cx, &mut read) {
+            return Poll::Ready(res.map(|()| read.filled().len()));
+        }
+        if !flushed && let Poll::Ready(res) = Pin::new(&mut *writer).poll_flush(cx) {
+            res?;
+            flushed = true;
+        }
+        Poll::Pending
+    })
+    .await
+}
+
 async fn handle_client<S>(
     stream: S,
     peer: SocketAddr,
@@ -652,6 +676,9 @@ where
                     if !chunk.is_empty() {
                         out_w.write_all(&chunk).await?;
                     }
+                    if client_r.buffer().is_empty() {
+                        out_w.flush().await?;
+                    }
                 }
                 let _ = out_w.shutdown().await;
                 Ok::<_, io::Error>(())
@@ -660,7 +687,7 @@ where
                 let mut plain_buf = vec![0u8; 64 * 1024];
                 let mut wire_buf = Vec::with_capacity(64 * 1024 + 256);
                 loop {
-                    let n = out_r.read(&mut plain_buf).await?;
+                    let n = read_or_flush(&mut out_r, &mut client_w, &mut plain_buf).await?;
                     if n == 0 {
                         wire_buf.clear();
                         if encode_chunk_into(&mut resp_cipher, &mut resp_mask, &[], &mut wire_buf)
@@ -750,7 +777,8 @@ mod tests {
                     }
                 }
             });
-            Ok(Box::new(client))
+            // Holds writes back until a flush, as a WebSocket does.
+            Ok(Box::new(tokio::io::BufStream::new(client)))
         }
 
         async fn open_udp(
@@ -911,6 +939,29 @@ mod tests {
     async fn vmess_serves_udp_over_tcp() {
         use crate::uot::tests::{UdpEchoRouter, uot_v2_ping, uot_v2_pong};
 
+        let host = crate::uot::UOT_V2_MAGIC_HOST;
+        assert_replies(
+            host,
+            Arc::new(UdpEchoRouter),
+            &uot_v2_ping(),
+            &uot_v2_pong(),
+        )
+        .await;
+    }
+
+    /// #310
+    #[tokio::test]
+    async fn an_open_tcp_stream_is_not_held_back() {
+        assert_replies("example.com", Arc::new(EchoRouter), b"ping", b"ping").await;
+    }
+
+    /// Sends `request` and leaves the upload open; both ends buffer what is not flushed.
+    async fn assert_replies(
+        host: &str,
+        router: Arc<dyn InboundRouter>,
+        request: &[u8],
+        expected: &[u8],
+    ) {
         let uuid = parse_uuid_bytes("b831381d-6324-4d53-ad4f-8cda48b30811").unwrap();
         let cmd_key = derive_cmd_key(&uuid);
         let users = vec![VmessUserKey {
@@ -924,16 +975,16 @@ mod tests {
             .as_secs();
         let (mut client, server) = tokio::io::duplex(64 * 1024);
         let peer: SocketAddr = "127.0.0.1:47000".parse().unwrap();
+        let server = tokio::io::BufStream::new(server);
         tokio::spawn(async move {
-            let _ = handle_client(server, peer, &users, "vmess-in", Arc::new(UdpEchoRouter)).await;
+            let _ = handle_client(server, peer, &users, "vmess-in", router).await;
         });
 
         let (key, iv) = ([0x11u8; 16], [0x22u8; 16]);
-        let host = crate::uot::UOT_V2_MAGIC_HOST;
         let mut wire =
             build_aead_request(&cmd_key, now, key, iv, 0x5a, SEC_AES_128_GCM, false, host);
         let mut up = BodyCipher::new(SEC_AES_128_GCM, &key, &iv).unwrap();
-        encode_chunk_into(&mut up, &mut None, &uot_v2_ping(), &mut wire).unwrap();
+        encode_chunk_into(&mut up, &mut None, request, &mut wire).unwrap();
         client.write_all(&wire).await.unwrap();
 
         let key: [u8; 16] = Sha256::digest(key)[..16].try_into().unwrap();
@@ -943,7 +994,7 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             client.read_exact(&mut [0; 38]).await.unwrap();
             let mut chunk = Vec::new();
-            while reply.len() < uot_v2_pong().len() {
+            while reply.len() < expected.len() {
                 let more = read_chunk_into(&mut client, &mut down, &mut None, &mut chunk).await;
                 assert!(more.unwrap());
                 reply.extend_from_slice(&chunk);
@@ -951,7 +1002,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(reply, uot_v2_pong());
+        assert_eq!(reply, expected);
     }
 
     #[test]
