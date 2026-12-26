@@ -597,6 +597,7 @@ async fn trojan_ss_opts_encrypts_trojan_header_over_carrier() {
     let n = server.read(&mut first_bytes).await.unwrap();
     assert!(n > 16);
     // Outer wire begins with SS salt + AEAD tag, never raw ASCII SHA224 password hash.
-    assert!(!first_bytes[..n].windows(2).any(|w| w == b"\r\n"));
+    // Random bytes may well contain a CRLF, but not 16 hex digits in a row.
+    assert!(!first_bytes[..16].iter().all(u8::is_ascii_hexdigit));
     drop(proxy.stream.shutdown().await);
 }
