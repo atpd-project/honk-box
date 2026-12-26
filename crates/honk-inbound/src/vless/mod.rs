@@ -288,7 +288,7 @@ where
             .await
         }
         CMD_TCP => {
-            let mut upstream = router.open_tcp(&meta, &target).await?;
+            let mut upstream = crate::uot::open_tcp_or_uot(&router, &meta, &target).await?;
             let (mut stream, head_buf, pos, len) = reader.into_parts();
             let leftover = &head_buf[pos..len];
             if use_vision {

@@ -519,7 +519,7 @@ async fn handle_tcp<S: ClientSplit>(
         return res;
     }
 
-    let upstream = router.open_tcp(&meta, &target).await?;
+    let upstream = crate::uot::open_tcp_or_uot(&router, &meta, &target).await?;
 
     if (*upstream).as_any().is::<TcpStream>() {
         let tcp = *upstream

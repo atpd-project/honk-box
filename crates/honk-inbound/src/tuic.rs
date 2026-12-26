@@ -504,7 +504,7 @@ async fn serve_connection(
                 auth_user: Some(user),
                 src_addr: peer,
             };
-            let Ok(outbound) = router.open_tcp(&meta, &target).await else {
+            let Ok(outbound) = crate::uot::open_tcp_or_uot(&router, &meta, &target).await else {
                 let _ = send.finish();
                 return;
             };
