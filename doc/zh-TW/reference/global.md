@@ -142,6 +142,16 @@ honk 在啟動時擷取 `check_interval_secs`、首個 `tcp_check_url`、`tcp_ch
 
 `inbounds[type="tun"].congestion` 選擇 honk 終結 TUN 裝置上的連線時使用的演算法：`bbr`（預設）、`bbr3`、`cubic` 或 `reno`。其他值會使驗證失敗。緩衝區較淺時，`bbr3` 的丟包遠少於 `bbr`；但路徑因其他原因丟包 2% 或更多時，它會放棄大部分頻寬。
 
+## TCP 負載平衡之後的入站
+
+在 HAProxy、nginx `stream` 或雲端負載平衡之後，honk 看到的是負載平衡的位址，而不是用戶端的位址。設定 `proxy_protocol_trusted` 後，`vless`、`vmess`、`trojan` 或 `anytls` 入站從 PROXY protocol 標頭（版本 1 或 2）讀取用戶端位址，路由規則和日誌都使用該位址。
+
+```json
+{ "type": "trojan", "tag": "trojan-in", "listen": "0.0.0.0:443", "proxy_protocol_trusted": ["10.0.0.5", "fd00::/8"] }
+```
+
+範例省略了使用者和 TLS。值是一個位址或網段，或它們的清單。設定後，來自其他位址的 TCP 連線，以及 5 秒內沒有送出有效標頭的 TCP 連線都會被丟棄，因此用戶端不能再直接連線。請同時在負載平衡上啟用該標頭。VLESS XHTTP 入站的 HTTP/3 連線沒有該標頭，不受此限制。
+
 ## honk 拒絕的 sing-box 選項
 
 honk 能識別下列 sing-box 選項，但沒有實作。取值不是 sing-box 預設值時驗證失敗，這樣照搬的設定不會悄悄丟掉設定值。請刪除對應的 key。
