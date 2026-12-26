@@ -2682,13 +2682,11 @@ async fn pinned_custom_check_url_automatic_group_probes_and_recovers_pin_only() 
 
     let alive = Arc::new(AliveDialerSet::new());
     let calls = Arc::new(Mutex::new(Vec::new()));
-    alive
-        .set_http_probe(
-            Arc::new(UrlRecorder(Arc::clone(&calls))),
-            "http://127.0.0.1/global".into(),
-            "HEAD".into(),
-        )
-        .await;
+    alive.set_http_probe(
+        Arc::new(UrlRecorder(Arc::clone(&calls))),
+        "http://127.0.0.1/global".into(),
+        "HEAD".into(),
+    );
     for (id, name) in [(a, "a"), (b, "b"), (c, "c"), (sub_leaf, "sub_leaf")] {
         alive.register_node(id, name.into(), Some("127.0.0.1:1".into()));
     }

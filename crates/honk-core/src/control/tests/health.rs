@@ -85,13 +85,11 @@ async fn raw_health_only_skips_virtual_chains() {
         let alive = Arc::new(AliveDialerSet::new());
         let (http_attempts, mut probed) = tokio::sync::mpsc::unbounded_channel();
         if let Some(url) = check_url {
-            alive
-                .set_http_probe(
-                    Arc::new(PeriodProbe(http_attempts)),
-                    url.into(),
-                    "HEAD".into(),
-                )
-                .await;
+            alive.set_http_probe(
+                Arc::new(PeriodProbe(http_attempts)),
+                url.into(),
+                "HEAD".into(),
+            );
         }
         alive.set_resolver(Arc::new(|host, port| {
             assert_eq!((host.as_str(), port), ("", 80));
@@ -164,13 +162,11 @@ async fn c28_health_reload_retains_old_period_after_rejection() {
     let cp = control_plane(old.clone());
     let alive = cp.alive_set();
     let (calls, mut observations) = tokio::sync::mpsc::unbounded_channel();
-    alive
-        .set_http_probe(
-            Arc::new(PeriodProbe(calls)),
-            old.runtime().tcp_check_url[0].clone(),
-            "HEAD".into(),
-        )
-        .await;
+    alive.set_http_probe(
+        Arc::new(PeriodProbe(calls)),
+        old.runtime().tcp_check_url[0].clone(),
+        "HEAD".into(),
+    );
     // Measure the period alone: without idle suspension, and without the
     // wake-up probes that marking the group active would queue.
     alive.sync_idle_groups(&[]);
@@ -244,13 +240,11 @@ async fn http_fixture() -> (
         "HEAD".into(),
         cp.group_manager(),
     ));
-    cp.alive_set()
-        .set_http_probe(
-            prober,
-            old.runtime().tcp_check_url[0].clone(),
-            "HEAD".into(),
-        )
-        .await;
+    cp.alive_set().set_http_probe(
+        prober,
+        old.runtime().tcp_check_url[0].clone(),
+        "HEAD".into(),
+    );
     (cp, requests, task)
 }
 

@@ -481,8 +481,10 @@ pub struct AliveDialerSet {
     /// [`DEFAULT_DIRECT_CHECK_ADDR`].
     direct_check_addr: RwLock<String>,
     /// Cached resolved IPs from the check URL hostname (Go: TcpCheckOption.Ip46).
-    /// Resolved once at startup; refreshed on `refresh_check_ips()`.
+    /// Filled by `refresh_check_ips()` or by the first probe that needs it.
     check_url_ips: RwLock<Vec<SocketAddr>>,
+    /// The last refresh found no address; keeps the warning to one per outage.
+    check_url_unresolved: AtomicBool,
     /// UDP health check prober (Go: UdpCheckOption) installed by honk-core.
     /// When set, each periodic probe cycle runs a DNS-over-UDP exchange
     /// through the node's UDP data path after the TCP probe.
@@ -591,6 +593,7 @@ impl AliveDialerSet {
             check_url: RwLock::new(String::new()),
             direct_check_addr: RwLock::new(DEFAULT_DIRECT_CHECK_ADDR.to_string()),
             check_url_ips: RwLock::new(Vec::new()),
+            check_url_unresolved: AtomicBool::new(false),
             udp_prober: RwLock::new(None),
             score_feedback: RwLock::new(None),
             node_registered_at: RwLock::new(HashMap::new()),
@@ -627,45 +630,22 @@ impl AliveDialerSet {
 
     /// Configure HTTP-based health checks from config (Go: TcpCheckOption).
     ///
-    /// Resolves the check URL's hostname once at startup and caches the IPs.
-    /// Probes reuse the cached IPs without repeated DNS lookups, matching
-    /// Go's `TcpCheckOptionRaw.Option()` pattern.
-    pub async fn set_http_probe(
-        &self,
-        prober: HttpProberRef,
-        check_url: String,
-        check_method: String,
-    ) {
+    /// Does no DNS lookup, so an offline start is not delayed: each health
+    /// cycle, or a probe that runs before the first one, resolves the host.
+    pub fn set_http_probe(&self, prober: HttpProberRef, check_url: String, check_method: String) {
         *self.http_prober.write() = Some(prober);
-
-        let Ok(target) = honk_config::check::decode_health_http_target(&check_url) else {
+        self.check_url_ips.write().clear();
+        if honk_config::check::decode_health_http_target(&check_url).is_err() {
             tracing::warn!("Invalid health check URL; falling back to TCP probe");
             *self.check_url.write() = String::new();
-            self.check_url_ips.write().clear();
             return;
-        };
-        let (hostname, port) = (target.host(), target.port());
-        *self.check_url.write() = check_url.clone();
-
-        // Resolve the check URL hostname once at startup; dae-format literal
-        // fallback IPs (comma-separated) are merged in so probes still have
-        // targets even when DNS resolution fails.
-        let addrs = self.resolve_host(hostname, port).await.unwrap_or_default();
-        if addrs.is_empty() {
-            tracing::warn!("Failed to resolve health check URL '{}'", hostname);
         }
-        let ips = Self::merge_check_addrs(addrs, &check_url, port);
-        tracing::debug!(
-            "Health check DNS resolved '{}' → {} IPs",
-            hostname,
-            ips.len()
-        );
-        *self.check_url_ips.write() = ips;
         tracing::info!(
             "HTTP health check enabled (url={}, method={})",
             check_url,
             check_method
         );
+        *self.check_url.write() = check_url;
     }
 
     /// Install the UDP health check prober (Go: UdpCheckOption).
@@ -737,7 +717,17 @@ impl AliveDialerSet {
         let check_url = self.check_url.read().clone();
         if let Ok(target) = honk_config::check::decode_health_http_target(&check_url) {
             let port = target.port();
-            let ips = match self.resolve_host(target.host(), port).await {
+            let resolved = self.resolve_host(target.host(), port).await;
+            if matches!(&resolved, Err(error) if error.is::<HealthCheckError>()) {
+                return;
+            }
+            let unresolved = resolved.as_ref().map_or(true, Vec::is_empty);
+            if unresolved && !self.check_url_unresolved.load(Ordering::Relaxed) {
+                tracing::warn!("Failed to resolve health check URL '{}'", target.host());
+            }
+            self.check_url_unresolved
+                .store(unresolved, Ordering::Relaxed);
+            let ips = match resolved {
                 Ok(addrs) => Self::merge_check_addrs(addrs, &check_url, port),
                 Err(_) => {
                     *self.check_url_ips.write() =

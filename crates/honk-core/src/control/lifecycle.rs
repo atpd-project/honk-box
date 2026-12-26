@@ -285,9 +285,7 @@ impl ControlPlane {
             );
             alive_set.set_route_http_probe(prober.clone());
             if !check_url.is_empty() {
-                alive_set
-                    .set_http_probe(prober, check_url, check_method)
-                    .await;
+                alive_set.set_http_probe(prober, check_url, check_method);
             } else {
                 info!(
                     "HTTP health check disabled (no tcp_check_url configured), using TCP connect"
@@ -321,10 +319,6 @@ impl ControlPlane {
                 })
             };
             let dns_probe = UdpDnsProbeTarget::new(dns_raw, Some(resolver.clone()));
-            match tokio::time::timeout(check_timeout, dns_probe.resolve()).await {
-                Ok(Ok((target, _))) => info!("UDP health check enabled (dns={})", target),
-                _ => info!("UDP DNS health target initialization deferred to later health checks"),
-            }
             self.quic_score_target = quic_url.map(|url| {
                 Arc::new(QuicScoreProbeTarget::new(
                     url,
@@ -973,6 +967,41 @@ impl ControlPlane {
 
 #[cfg(all(test, feature = "native_api"))]
 mod tests;
+
+/// Traffic admission and shutdown both wait for this step, so DNS must not hold it.
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn health_setup_and_shutdown_do_not_wait_for_dns() {
+    use crate::control::tests::support::{canonical_socks5, control_plane};
+
+    let mut config = Config::default();
+    let node = canonical_socks5("proxy", "127.0.0.1", 1, None);
+    config.set_groups(vec![Group {
+        name: "target".into(),
+        nodes: vec![node.id],
+        ..Default::default()
+    }]);
+    config.push_node(node);
+    let mut plane = control_plane(config);
+    let (started, mut lookups) = mpsc::unbounded_channel();
+    plane.alive_set.set_resolver(Arc::new(move |host, _| {
+        let _ = started.send(host);
+        Box::pin(std::future::pending())
+    }));
+    let limit = Duration::from_secs(1);
+    tokio::time::timeout(limit, plane.configure_health_loop())
+        .await
+        .expect("health setup waited for DNS");
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while lookups.recv().await.unwrap() != "www.gstatic.com" {}
+    })
+    .await
+    .expect("the health loop never looked up the check URL");
+    tokio::time::timeout(limit, plane.alive_set.shutdown_health_checks())
+        .await
+        .expect("shutdown waited for DNS")
+        .unwrap();
+}
 
 #[cfg(test)]
 #[tokio::test]
