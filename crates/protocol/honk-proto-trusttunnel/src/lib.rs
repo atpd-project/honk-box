@@ -26,7 +26,7 @@ pub use auth::{
     verify_client_random_auth_key,
 };
 pub use codec::{
-    CodecError, MAX_APP_NAME_LEN, MAX_UDP_FRAME_LEN, UdpPacket, decode_udp_frame,
+    CodecError, MAX_APP_NAME_LEN, MAX_UDP_FRAME_LEN, UdpPacket, UdpReply, decode_udp_frame,
     decode_udp_frame_from, decode_udp_reply_from, encode_udp_frame, encode_udp_reply,
 };
 pub use h2_client::{connect_tcp, expand_header_value, open_udp2, send_connect};
