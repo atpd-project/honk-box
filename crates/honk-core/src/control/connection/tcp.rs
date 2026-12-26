@@ -743,11 +743,10 @@ impl ControlPlaneHandle {
                     );
                     if let Some(conn_id) = flow.track_if_enabled(
                         || {
-                            let id = uuid::Uuid::new_v4().to_string();
                             let (rule, rule_payload) = matched_rule
                                 .unwrap_or_else(|| ("Fallback".to_string(), String::new()));
                             crate::connection_tracker::ConnectionEntry {
-                                id,
+                                id: String::new(),
                                 source: client_addr.to_string(),
                                 destination: original_dst.to_string(),
                                 proxy: node.name.clone(),
@@ -801,7 +800,23 @@ impl ControlPlaneHandle {
                 );
 
                 let mut intentionally_closed = false;
-                let prefix_result = {
+                let prefix_result = if sniff_result.buffered.is_empty() {
+                    if close.as_ref().is_some_and(|c| c.0.is_closing())
+                        || reload.is_outdated(
+                            &dial_key,
+                            &runtime_generation,
+                            &self.runtime_registry,
+                        )
+                    {
+                        intentionally_closed = true;
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::Interrupted,
+                            "connection closed",
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                } else {
                     let operation = async {
                         tokio::select! {
                             biased;

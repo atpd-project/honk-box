@@ -62,6 +62,9 @@ impl StreamClose {
 
     /// Ready once closed; only the latest caller is woken.
     pub fn poll_closed(&self, cx: &mut Context<'_>) -> Poll<io::Error> {
+        if let Err(err) = self.check() {
+            return Poll::Ready(err);
+        }
         self.waker.register(cx.waker());
         // Checked after registering, so a close in between is not lost.
         self.check().map_or_else(Poll::Ready, |()| Poll::Pending)

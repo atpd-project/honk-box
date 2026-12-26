@@ -902,12 +902,11 @@ impl ControlPlaneHandle {
                 &self.connection_tracker,
                 groups,
                 || {
-                    let id = uuid::Uuid::new_v4().to_string();
                     let (rule, rule_payload) =
                         matched_rule.unwrap_or_else(|| ("Fallback".to_string(), String::new()));
                     let (upload, download) = endpoint.byte_counters();
                     crate::connection_tracker::ConnectionEntry {
-                        id,
+                        id: String::new(),
                         source: client_addr.to_string(),
                         destination: original_dst.to_string(),
                         proxy: node.name.clone(),
