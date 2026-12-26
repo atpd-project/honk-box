@@ -3,10 +3,18 @@
 //! The connection tracker lists flows only while an API or an interrupting
 //! group needs them, so reload cannot rely on it to reach every relay.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use crate::connection_tracker::changed;
 use honk_group::group::DialKey;
 use honk_outbound::runtime::{OutboundRuntimeRegistry, SharedRuntimeRegistry};
 use tokio::sync::watch;
+
+const SHARDS: usize = 64;
+
+#[derive(Default)]
+#[repr(align(64))]
+struct Shard(watch::Sender<u64>);
 
 /// Whether `current` still dials every hop of `key` over the runtimes `previous` used.
 pub(in crate::control) fn dial_survives(
@@ -24,22 +32,36 @@ pub(in crate::control) fn dial_survives(
 }
 
 /// Counts policy changes. Every committed reload is announced, also one that changes no policy.
-#[derive(Default)]
-pub(in crate::control) struct ReloadSignal(watch::Sender<u64>);
+pub(in crate::control) struct ReloadSignal {
+    shards: Box<[Shard]>,
+    next: AtomicUsize,
+}
+
+impl Default for ReloadSignal {
+    fn default() -> Self {
+        Self {
+            shards: (0..SHARDS).map(|_| Shard::default()).collect(),
+            next: AtomicUsize::new(0),
+        }
+    }
+}
 
 impl ReloadSignal {
     /// Call before a flow is routed: a reload committed while it is still being
     /// routed or dialed then ends it as soon as it relays.
     pub(in crate::control) fn subscribe(&self) -> ReloadWatch {
-        let mut commits = self.0.subscribe();
+        let idx = self.next.fetch_add(1, Ordering::Relaxed) & (SHARDS - 1);
+        let mut commits = self.shards[idx].0.subscribe();
         let policy = *commits.borrow_and_update();
         ReloadWatch { commits, policy }
     }
 
     /// Call once the new runtime registry is published. Does not wait for the flows to end.
     pub(in crate::control) fn committed(&self, policy_changed: bool) {
-        self.0
-            .send_modify(|policy| *policy += u64::from(policy_changed));
+        let delta = u64::from(policy_changed);
+        for shard in &self.shards {
+            shard.0.send_modify(|policy| *policy += delta);
+        }
     }
 }
 

@@ -5,13 +5,16 @@ pub(super) async fn wait_for_close(
     close: Option<&CloseCompletion>,
     outdated: impl Future<Output = ()>,
 ) {
-    let requested = async {
-        match close {
-            Some(close) => close.0.cancelled().await,
-            None => std::future::pending().await,
+    match close {
+        Some(close) => {
+            futures::future::select(
+                std::pin::pin!(close.0.cancelled()),
+                std::pin::pin!(outdated),
+            )
+            .await;
         }
-    };
-    futures::future::select(std::pin::pin!(requested), std::pin::pin!(outdated)).await;
+        None => outdated.await,
+    }
 }
 
 pub(super) async fn write_sniff_prefix(
