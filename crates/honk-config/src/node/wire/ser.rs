@@ -54,6 +54,8 @@ macro_rules! outbound_ser_struct {
             #[serde(skip_serializing_if = "Option::is_none")]
             udp_fragment: Option<bool>,
             #[serde(skip_serializing_if = "Option::is_none")]
+            netns: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
             domain_resolver: Option<&'a crate::routing::DomainResolverConfig>,
             #[serde(skip_serializing_if = "is_false")]
             reuse_addr: bool,
@@ -101,6 +103,7 @@ macro_rules! ser_outbound {
             tcp_fast_open: $node.dialer.tcp_fast_open,
             tcp_multi_path: $node.dialer.tcp_multi_path,
             udp_fragment: $node.dialer.udp_fragment,
+            netns: $node.dialer.netns.as_deref(),
             domain_resolver: $node.dialer.domain_resolver.as_ref(),
             reuse_addr: $node.dialer.reuse_addr,
             disable_tcp_keep_alive: $node.dialer.disable_tcp_keep_alive,

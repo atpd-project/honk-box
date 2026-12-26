@@ -180,6 +180,36 @@ With `enabled: true` honk asks a time server and uses that time instead of a wro
 
 honk refuses other dial options of sing-box here. Tailscale's WireGuard handshakes, ACME orders and the times in logs keep using the system clock. A change needs a restart.
 
+## `network_namespaces` fields
+
+On Linux and Android, honk can listen and connect in other network namespaces than its own.
+
+```json
+{
+  "network_namespaces": [
+    { "tag": "lab", "path": "lab" },
+    { "type": "unshare", "tag": "own", "pid_file": "own.pid" }
+  ],
+  "inbounds": [
+    { "type": "mixed", "tag": "in", "listen": "127.0.0.1", "listen_port": 1080, "netns": "own" }
+  ],
+  "outbounds": [
+    { "type": "socks", "tag": "out", "server": "10.0.0.2", "server_port": 1080, "netns": "lab" }
+  ]
+}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `tag` | required | Name for the `netns` options. |
+| `type` | `default` | `default` uses a namespace that exists. `unshare` makes a new one, with only the loopback interface, that lives as long as honk. |
+| `path` | required for `default` | Path of the namespace, or its name below `/run/netns` (`ip netns add <name>`). It has to exist when honk starts. |
+| `pid_file` | none | Only for `unshare`: file for the ID of the thread that holds the namespace. `nsenter -n -t <id>` enters it. A relative path is below the data directory. |
+
+`netns` takes a tag, a path or a name below `/run/netns`. Proxy outbounds and all inbounds except `tun` and `ebpf` have it. For an outbound it places the connections to its server; names are still looked up in honk's own namespace. The group health check that only opens a TCP connection skips these nodes; the URL test covers them. `direct` outbounds take no options, `netns` included.
+
+honk needs the `CAP_SYS_ADMIN` capability to use another namespace. Other systems refuse to start with this section. A change of the section needs a restart.
+
 ## sing-box options honk refuses
 
 honk reads these sing-box options but does not implement them. A value other than the sing-box default fails validation, so a copied configuration cannot lose a setting silently. Remove the key.

@@ -152,6 +152,11 @@ impl Node {
         self.chain_hops().is_some() || self.dialer.detour.is_some()
     }
 
+    /// Whether honk can connect to its address from where it runs.
+    pub fn has_raw_address(&self) -> bool {
+        !self.dials_through_hops() && self.dialer.netns.is_none()
+    }
+
     pub(crate) fn bind_detour(&mut self, hops: std::sync::Arc<[uuid::Uuid]>) {
         self.dialer.resolved_detour = Some(hops);
     }
@@ -726,6 +731,9 @@ impl Node {
             let resolver = serde_json::to_vec(&("domain-resolver", resolver))
                 .expect("Domain resolver options are JSON serializable");
             id = uuid::Uuid::new_v5(&id, &resolver);
+        }
+        if let Some(netns) = &self.dialer.netns {
+            id = uuid::Uuid::new_v5(&id, format!("netns|{netns}").as_bytes());
         }
         id
     }

@@ -94,7 +94,7 @@ mod platform {
         } else {
             Some(Protocol::UDP)
         };
-        let sock = Socket::new(domain, ty, proto)?;
+        let sock = honk_transport::netns::listening(|| Socket::new(domain, ty, proto))?;
         sock.set_reuse_address(true)?;
         sock.set_nonblocking(true)?;
         let fd = sock.as_raw_fd();
@@ -283,88 +283,94 @@ mod platform {
             let sock = Arc::new(UdpSocket::from_std(sock.into())?);
             let bound_listen = sock.local_addr().unwrap_or(listen);
             let name = cfg.tag;
-            tasks.push(tokio::spawn(async move {
-                let mut sessions = UdpSessions::new(MAX_UDP_SESSIONS, UDP_IDLE_TIMEOUT);
-                let mut buf = vec![0u8; 65535];
-                loop {
-                    let recv_res = sock
-                        .async_io(Interest::READABLE, || {
-                            try_recv_with_orig_dst(sock.as_raw_fd(), &mut buf)
-                        })
-                        .await;
-                    let (n, src_addr, orig_dst) = match recv_res {
-                        Ok(res) => res,
-                        Err(err) => {
-                            warn!(inbound = %name, error = %err, "tproxy UDP recvmsg error");
+            // The replies need sockets of their own.
+            let netns = honk_transport::netns::current();
+            tasks.push(tokio::spawn(honk_transport::netns::scope(
+                netns,
+                async move {
+                    let mut sessions = UdpSessions::new(MAX_UDP_SESSIONS, UDP_IDLE_TIMEOUT);
+                    let mut buf = vec![0u8; 65535];
+                    loop {
+                        let recv_res = sock
+                            .async_io(Interest::READABLE, || {
+                                try_recv_with_orig_dst(sock.as_raw_fd(), &mut buf)
+                            })
+                            .await;
+                        let (n, src_addr, orig_dst) = match recv_res {
+                            Ok(res) => res,
+                            Err(err) => {
+                                warn!(inbound = %name, error = %err, "tproxy UDP recvmsg error");
+                                continue;
+                            }
+                        };
+                        let orig_dst = normalize_socket_addr(orig_dst);
+                        if is_self_connect(orig_dst, bound_listen) {
+                            debug!(
+                                inbound = %name,
+                                %src_addr,
+                                %orig_dst,
+                                "ignoring direct non-redirected UDP packet to tproxy listener"
+                            );
                             continue;
                         }
-                    };
-                    let orig_dst = normalize_socket_addr(orig_dst);
-                    if is_self_connect(orig_dst, bound_listen) {
-                        debug!(
-                            inbound = %name,
-                            %src_addr,
-                            %orig_dst,
-                            "ignoring direct non-redirected UDP packet to tproxy listener"
-                        );
-                        continue;
-                    }
-                    let key = (src_addr, orig_dst);
-                    let transport = match sessions.live(&key) {
-                        Some(t) => t,
-                        None => {
-                            let meta = InboundMeta {
-                                inbound_name: name.clone(),
-                                inbound_type: "tproxy",
-                                protocol: "tproxy",
-                                auth_user: None,
-                                src_addr,
-                            };
-                            let Ok(t) = router
-                                .open_udp_with_sniff(
-                                    &meta,
-                                    &TargetAddr::Ip(orig_dst),
-                                    &mut vec![buf[..n].to_vec()],
-                                    None,
-                                )
-                                .await
-                            else {
-                                continue;
-                            };
-                            let Ok(reply_raw) =
-                                bind_transparent_socket(orig_dst, Type::DGRAM, false)
-                            else {
-                                continue;
-                            };
-                            let Ok(reply_sock) = UdpSocket::from_std(reply_raw.into()) else {
-                                continue;
-                            };
-                            let last_active = Arc::new(Mutex::new(Instant::now()));
-                            let reply_t = Arc::clone(&t);
-                            let reply_active = Arc::clone(&last_active);
-                            let reply_task = tokio::spawn(async move {
-                                let mut rbuf = vec![0u8; 65535];
-                                while let Ok((rn, _)) = reply_t.recv_packet(&mut rbuf).await {
-                                    *reply_active.lock() = Instant::now();
-                                    if reply_sock.send_to(&rbuf[..rn], src_addr).await.is_err() {
-                                        break;
+                        let key = (src_addr, orig_dst);
+                        let transport = match sessions.live(&key) {
+                            Some(t) => t,
+                            None => {
+                                let meta = InboundMeta {
+                                    inbound_name: name.clone(),
+                                    inbound_type: "tproxy",
+                                    protocol: "tproxy",
+                                    auth_user: None,
+                                    src_addr,
+                                };
+                                let Ok(t) = router
+                                    .open_udp_with_sniff(
+                                        &meta,
+                                        &TargetAddr::Ip(orig_dst),
+                                        &mut vec![buf[..n].to_vec()],
+                                        None,
+                                    )
+                                    .await
+                                else {
+                                    continue;
+                                };
+                                let Ok(reply_raw) =
+                                    bind_transparent_socket(orig_dst, Type::DGRAM, false)
+                                else {
+                                    continue;
+                                };
+                                let Ok(reply_sock) = UdpSocket::from_std(reply_raw.into()) else {
+                                    continue;
+                                };
+                                let last_active = Arc::new(Mutex::new(Instant::now()));
+                                let reply_t = Arc::clone(&t);
+                                let reply_active = Arc::clone(&last_active);
+                                let reply_task = tokio::spawn(async move {
+                                    let mut rbuf = vec![0u8; 65535];
+                                    while let Ok((rn, _)) = reply_t.recv_packet(&mut rbuf).await {
+                                        *reply_active.lock() = Instant::now();
+                                        if reply_sock.send_to(&rbuf[..rn], src_addr).await.is_err()
+                                        {
+                                            break;
+                                        }
                                     }
-                                }
-                            });
-                            sessions.insert(
-                                key,
-                                UdpSession {
-                                    transport: Arc::clone(&t),
-                                    last_active,
-                                    reply_task,
-                                },
-                            );
-                            t
-                        }
-                    };
-                    let _ = transport.send_packet(&buf[..n]).await;
-                }
-            }));
+                                });
+                                sessions.insert(
+                                    key,
+                                    UdpSession {
+                                        transport: Arc::clone(&t),
+                                        last_active,
+                                        reply_task,
+                                    },
+                                );
+                                t
+                            }
+                        };
+                        let _ = transport.send_packet(&buf[..n]).await;
+                    }
+                },
+            )));
         }
 
         Ok(tasks)

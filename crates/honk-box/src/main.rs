@@ -181,6 +181,7 @@ mod userspace_entry {
         let mut cfg = honk_config::Config::from_file(cli.config.to_str().unwrap())
             .with_context(|| format!("failed to parse config '{}'", cli.config.display()))?;
         honk_core::install_roots(&cfg)?;
+        let _namespaces = honk_transport::netns::install(&cfg.network_namespaces)?;
         honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut cfg)
             .await
             .context("failed to prepare remote rule_sets")?;

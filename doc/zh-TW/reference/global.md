@@ -180,6 +180,36 @@ honk 在啟動時讀取這些檔案。與 sing-box 不同，它不監看檔案�
 
 honk 拒絕 sing-box 在此處的其他撥號選項。Tailscale 的 WireGuard 交握、ACME 申請和日誌時間仍使用系統時鐘。變更後需要重新啟動。
 
+## `network_namespaces` 欄位
+
+在 Linux 和 Android 上，honk 可以在自身以外的網路命名空間中監聽和連線。
+
+```json
+{
+  "network_namespaces": [
+    { "tag": "lab", "path": "lab" },
+    { "type": "unshare", "tag": "own", "pid_file": "own.pid" }
+  ],
+  "inbounds": [
+    { "type": "mixed", "tag": "in", "listen": "127.0.0.1", "listen_port": 1080, "netns": "own" }
+  ],
+  "outbounds": [
+    { "type": "socks", "tag": "out", "server": "10.0.0.2", "server_port": 1080, "netns": "lab" }
+  ]
+}
+```
+
+| 欄位 | 預設值 | 含義 |
+| --- | --- | --- |
+| `tag` | 必填 | 供 `netns` 選項引用的名稱。 |
+| `type` | `default` | `default` 使用已存在的命名空間。`unshare` 新建一個只有迴路介面的命名空間，隨 honk 結束而消失。 |
+| `path` | `default` 必填 | 命名空間的路徑，或 `/run/netns` 下的名稱（`ip netns add <name>`）。honk 啟動時必須已存在。 |
+| `pid_file` | 無 | 僅用於 `unshare`：儲存持有該命名空間的執行緒 ID 的檔案。用 `nsenter -n -t <id>` 進入。相對路徑位於資料目錄下。 |
+
+`netns` 的值是 tag、路徑或 `/run/netns` 下的名稱。代理出站以及除 `tun`、`ebpf` 外的所有入站都支援它。對出站來說，它決定到伺服器的連線所在的命名空間；網域名稱仍在 honk 自己的命名空間中解析。只建立 TCP 連線的群組健康檢查會略過這些節點，由 URL 測試負責檢查。`direct` 出站不接受任何選項，包括 `netns`。
+
+使用其他命名空間需要 `CAP_SYS_ADMIN` 權限。在其他系統上，設定了該段的 honk 會拒絕啟動。修改該段需要重新啟動。
+
 ## honk 拒絕的 sing-box 選項
 
 honk 能識別下列 sing-box 選項，但沒有實作。取值不是 sing-box 預設值時驗證失敗，這樣照搬的設定不會悄悄丟掉設定值。請刪除對應的 key。

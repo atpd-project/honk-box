@@ -64,6 +64,7 @@ pub async fn spawn_with_mode(
         anyhow::bail!("mixed inbound username and password must both be set or both omitted");
     }
     let listener = crate::bind_tcp_listener(listen).await?;
+    let netns = honk_transport::netns::current();
     let name = cfg.tag.clone();
     let allow_udp = cfg.udp && mode != ProtocolMode::HttpOnly;
     let users: Arc<Vec<(String, String)>> = Arc::new(
@@ -82,13 +83,15 @@ pub async fn spawn_with_mode(
             let router = Arc::clone(&router);
             let name = name.clone();
             let users = Arc::clone(&users);
-            tokio::spawn(async move {
+            // A SOCKS5 UDP association listens too.
+            let netns = netns.clone();
+            tokio::spawn(honk_transport::netns::scope(netns, async move {
                 if let Err(err) =
                     handle_conn(stream, src_addr, &name, &users, router, mode, allow_udp).await
                 {
                     debug!(inbound = %name, %src_addr, error = %err, "mixed inbound error");
                 }
-            });
+            }));
         }
     }))
 }
@@ -537,7 +540,7 @@ async fn handle_socks5_udp_associate_with_limits(
 ) -> io::Result<()> {
     let client_hint = read_socks_addr(&mut stream).await?;
     let bind_addr = SocketAddr::new(stream.local_addr()?.ip(), 0);
-    let udp_sock = Arc::new(UdpSocket::bind(bind_addr).await?);
+    let udp_sock = Arc::new(honk_transport::netns::bind_udp(bind_addr).await?);
     let local_udp = udp_sock.local_addr()?;
 
     let mut reply = Vec::with_capacity(24);

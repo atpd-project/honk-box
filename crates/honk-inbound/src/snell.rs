@@ -134,7 +134,7 @@ pub async fn spawn(
     let users: Arc<Vec<InboundUser>> = Arc::new(cfg.users.clone());
     let listener = crate::bind_tcp_listener(listen).await?;
     let udp_sock = if cfg.udp && cfg.quic_proxy && version >= 5 {
-        Some(Arc::new(UdpSocket::bind(listen).await?))
+        Some(Arc::new(honk_transport::netns::bind_udp(listen).await?))
     } else {
         None
     };

@@ -30,6 +30,8 @@ pub struct DialerOptions {
     pub tcp_fast_open: bool,
     pub tcp_multi_path: bool,
     pub udp_fragment: Option<bool>,
+    /// Tag, path or name of the network namespace its sockets belong to (Linux).
+    pub netns: Option<String>,
     /// Per-outbound DNS resolver (`sing-box` `DialerOptions.domain_resolver`).
     pub domain_resolver: Option<DomainResolverConfig>,
     pub reuse_addr: bool,
@@ -68,6 +70,7 @@ impl DialerOptions {
             && self.routing_mark.is_none()
             && !self.tcp_fast_open
             && !self.tcp_multi_path
+            && self.netns.is_none()
     }
 
     /// The configured `domain_resolver`; its explicit sing-box defaults set none.

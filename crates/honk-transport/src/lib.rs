@@ -13,6 +13,7 @@ pub mod h2_connect;
 pub mod h3_wire;
 pub mod headroom;
 pub mod mux;
+pub mod netns;
 pub mod obfs;
 pub mod quic;
 pub mod reality;

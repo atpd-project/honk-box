@@ -279,3 +279,70 @@ fn an_enabled_ntp_section_is_read_and_checked() {
         );
     }
 }
+
+#[test]
+fn network_namespaces_are_named_by_outbounds_and_inbounds() {
+    let input = |namespaces: serde_json::Value, netns: &str| {
+        serde_json::json!({
+            "network_namespaces": namespaces,
+            "inbounds": [{ "type": "mixed", "tag": "in", "listen": "127.0.0.1", "listen_port": 1080, "netns": netns }],
+            "outbounds": [{ "type": "socks", "tag": "out", "server": "192.0.2.1", "server_port": 1080, "netns": netns }],
+            "route": { "final": "out" }
+        })
+        .to_string()
+    };
+    let both = serde_json::json!([
+        { "tag": "lab", "path": "lab" },
+        { "type": "unshare", "tag": "own", "pid_file": "own.pid" }
+    ]);
+    let mut diagnostics = Vec::new();
+    let config = Config::from_json_str_with_detailed_diagnostics(
+        &input(both.clone(), "lab"),
+        &mut diagnostics,
+    )
+    .unwrap();
+    assert!(
+        diagnostics
+            .iter()
+            .all(|d| d.code != "ignored-config-section"),
+        "{diagnostics:?}"
+    );
+    assert_eq!(config.network_namespaces.len(), 2);
+    assert_eq!(config.inbounds[0].netns(), Some("lab"));
+    let node = config.nodes().find(|node| node.name == "out").unwrap();
+    assert_eq!(node.dialer.netns.as_deref(), Some("lab"));
+
+    let written = serde_json::to_string(&config).unwrap();
+    let again = Config::from_json_str(&written).unwrap();
+    assert_eq!(again.network_namespaces, config.network_namespaces);
+    assert_eq!(again.inbounds, config.inbounds);
+    let same = again.nodes().find(|node| node.name == "out").unwrap();
+    assert_eq!(same.dialer.netns, node.dialer.netns);
+
+    // A node elsewhere is another node; an empty value sets nothing.
+    let id = |netns| {
+        let config = Config::from_json_str(&input(both.clone(), netns)).unwrap();
+        config
+            .nodes()
+            .find(|node| node.name == "out")
+            .unwrap()
+            .derive_id()
+    };
+    assert_ne!(id("lab"), id("own"));
+    assert_ne!(id("lab"), id(""));
+
+    for bad in [
+        serde_json::json!([{ "tag": "lab" }]),
+        serde_json::json!([{ "path": "lab" }]),
+        serde_json::json!([{ "tag": "", "path": "lab" }]),
+        serde_json::json!([{ "tag": "lab", "path": "a" }, { "tag": "lab", "path": "b" }]),
+        serde_json::json!([{ "tag": "lab", "path": "a", "pid_file": "p" }]),
+        serde_json::json!([{ "type": "unshare", "tag": "lab", "path": "a" }]),
+        serde_json::json!([{ "type": "other", "tag": "lab" }]),
+    ] {
+        assert!(
+            Config::from_json_str(&input(bad.clone(), "")).is_err(),
+            "{bad}"
+        );
+    }
+}

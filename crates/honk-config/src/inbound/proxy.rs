@@ -23,6 +23,8 @@ pub struct MixedInboundConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netns: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
@@ -54,6 +56,7 @@ impl Default for MixedInboundConfig {
             tag: String::new(),
             listen: None,
             listen_port: None,
+            netns: None,
             username: None,
             password: None,
             users: Vec::new(),
@@ -153,6 +156,8 @@ pub struct SsInboundConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netns: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub managed: bool,
@@ -186,6 +191,7 @@ impl Default for SsInboundConfig {
             tag: String::new(),
             listen: None,
             listen_port: None,
+            netns: None,
             method: None,
             managed: false,
             password: None,
@@ -289,6 +295,8 @@ pub struct VlessInboundConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netns: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uuid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<String>,
@@ -322,6 +330,7 @@ impl Default for VlessInboundConfig {
             tag: String::new(),
             listen: None,
             listen_port: None,
+            netns: None,
             uuid: None,
             flow: None,
             users: Vec::new(),
@@ -426,6 +435,8 @@ pub struct VmessInboundConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netns: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uuid: Option<String>,
     #[serde(
         default,
@@ -461,6 +472,7 @@ impl Default for VmessInboundConfig {
             tag: String::new(),
             listen: None,
             listen_port: None,
+            netns: None,
             uuid: None,
             users: Vec::new(),
             udp: default_udp(),
@@ -533,6 +545,8 @@ pub struct TrojanInboundConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netns: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<InboundUser>,
@@ -564,6 +578,7 @@ impl Default for TrojanInboundConfig {
             tag: String::new(),
             listen: None,
             listen_port: None,
+            netns: None,
             password: None,
             users: Vec::new(),
             udp: default_udp(),

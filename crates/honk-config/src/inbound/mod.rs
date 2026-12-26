@@ -425,6 +425,31 @@ impl InboundConfig {
         }
     }
 
+    /// Tag, path or name of the network namespace it listens in (Linux).
+    pub fn netns(&self) -> Option<&str> {
+        match self {
+            Self::Mixed(c) | Self::Socks(c) | Self::Http(c) => &c.netns,
+            Self::Ss(c) => &c.netns,
+            Self::Hysteria2(c) => &c.netns,
+            Self::Vless(c) => &c.netns,
+            Self::Vmess(c) => &c.netns,
+            Self::Trojan(c) => &c.netns,
+            Self::AnyTls(c) => &c.netns,
+            Self::Tuic(c) => &c.netns,
+            Self::Naive(c) => &c.netns,
+            Self::TrustTunnel(c) => &c.netns,
+            Self::Snell(c) => &c.netns,
+            Self::ShadowTls(c) => &c.netns,
+            Self::Redirect(c) => &c.netns,
+            Self::TProxy(c) => &c.netns,
+            Self::Direct(c) => &c.netns,
+            Self::Cloudflared(c) => &c.netns,
+            Self::Tun(_) | Self::Ebpf(_) => return None,
+        }
+        .as_deref()
+        .filter(|netns| !netns.trim().is_empty())
+    }
+
     pub fn allows_tcp(&self) -> bool {
         match self {
             Self::Ss(c) => c.allows_tcp(),

@@ -196,7 +196,7 @@ impl UserspaceState {
                 let is_exit = cfg_groups
                     .iter()
                     .any(|g| g.exit.as_deref() == Some(n.name.as_str()));
-                let address = (!is_exit && !n.dials_through_hops() && n.accepts_tcp())
+                let address = (!is_exit && n.has_raw_address() && n.accepts_tcp())
                     .then_some(n.address.as_str());
                 (n.id, (n.name.as_str(), address))
             })
@@ -1470,7 +1470,8 @@ mod tests {
             r#"{
             "outbounds": [
                 { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
-                { "tag": "land", "type": "socks", "server": "127.0.0.1", "server_port": 1081, "detour": "front" }
+                { "tag": "land", "type": "socks", "server": "127.0.0.1", "server_port": 1081, "detour": "front" },
+                { "tag": "elsewhere", "type": "socks", "server": "127.0.0.1", "server_port": 1082, "netns": "lab" }
             ]
         }"#,
         )
@@ -1485,6 +1486,7 @@ mod tests {
             .collect();
         assert_eq!(raw.get("front"), Some(&true));
         assert_eq!(raw.get("land"), Some(&false));
+        assert_eq!(raw.get("elsewhere"), Some(&false));
     }
 
     #[test]

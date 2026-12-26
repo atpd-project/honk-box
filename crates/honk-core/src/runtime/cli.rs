@@ -325,9 +325,9 @@ pub async fn handle_clash_command_with_native(
 
             let addr = if let Some(u) = url {
                 u.clone()
-            } else if target_node.dials_through_hops() {
+            } else if !target_node.has_raw_address() {
                 anyhow::bail!(
-                    "Node '{}' is only reached through a proxy chain or detour; pass a URL",
+                    "Node '{}' is only reached through a proxy chain, a detour or another network namespace; pass a URL",
                     node
                 );
             } else {

@@ -381,7 +381,7 @@ pub(crate) async fn spawn(
     }));
 
     if cfg.udp_enabled() && cipher.is_aes() {
-        let udp_sock = Arc::new(UdpSocket::bind(listen).await?);
+        let udp_sock = Arc::new(honk_transport::netns::bind_udp(listen).await?);
         let udp_key = Arc::clone(&key);
         let udp_router = router;
         let udp_name = cfg.tag.clone();

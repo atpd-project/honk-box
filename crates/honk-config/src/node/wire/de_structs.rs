@@ -66,6 +66,7 @@ pub(super) struct NodeMeta {
     pub(super) tcp_fast_open: bool,
     pub(super) tcp_multi_path: bool,
     pub(super) udp_fragment: Option<bool>,
+    pub(super) netns: Option<String>,
     pub(super) domain_resolver: Option<crate::routing::DomainResolverConfig>,
     pub(super) reuse_addr: bool,
     pub(super) disable_tcp_keep_alive: bool,
@@ -126,6 +127,8 @@ macro_rules! outbound_de_struct {
             #[serde(default)]
             udp_fragment: Option<bool>,
             #[serde(default)]
+            netns: Option<String>,
+            #[serde(default)]
             domain_resolver: Option<crate::routing::DomainResolverConfig>,
             #[serde(default)]
             reuse_addr: bool,
@@ -172,6 +175,7 @@ macro_rules! outbound_de_struct {
                     tcp_fast_open: self.tcp_fast_open,
                     tcp_multi_path: self.tcp_multi_path,
                     udp_fragment: self.udp_fragment.take(),
+                    netns: self.netns.take(),
                     domain_resolver: self.domain_resolver.take(),
                     reuse_addr: self.reuse_addr,
                     disable_tcp_keep_alive: self.disable_tcp_keep_alive,
