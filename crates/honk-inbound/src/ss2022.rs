@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aes_gcm::aes::cipher::{BlockCipherDecrypt as _, BlockCipherEncrypt as _, KeyInit as _};
@@ -653,6 +654,37 @@ where
     Ok(())
 }
 
+/// Server side of one client UDP session. All targets of the session share it,
+/// because clients refuse a third server session within a minute.
+struct UdpReplySession {
+    client_sid: [u8; 8],
+    user_psk: Vec<u8>,
+    server_sid: [u8; 8],
+    aead: AeadCtx,
+    next_packet_id: AtomicU64,
+}
+
+impl UdpReplySession {
+    fn new(cipher: Ss2022Cipher, user_psk: &[u8], client_sid: [u8; 8]) -> io::Result<Self> {
+        let mut server_sid = [0u8; 8];
+        rand::rng().fill(&mut server_sid);
+        let subkey = derive_subkey(
+            "shadowsocks 2022 session subkey",
+            user_psk,
+            &server_sid,
+            cipher.key_len(),
+        );
+        Ok(Self {
+            client_sid,
+            user_psk: user_psk.to_vec(),
+            server_sid,
+            aead: AeadCtx::new_default_tag(&cipher.boring_alg(), &subkey)
+                .map_err(io::Error::other)?,
+            next_packet_id: AtomicU64::new(0),
+        })
+    }
+}
+
 async fn run_udp_loop(
     sock: Arc<UdpSocket>,
     key: Arc<Ss2022ServerKey>,
@@ -663,6 +695,7 @@ async fn run_udp_loop(
         transport: Arc<dyn honk_adapter::PacketTransport>,
         last_active: Arc<Mutex<Instant>>,
         reply_task: JoinHandle<()>,
+        reply: Arc<UdpReplySession>,
     }
 
     let sessions: Arc<Mutex<HashMap<(SocketAddr, TargetAddr), UdpSession>>> =
@@ -700,14 +733,11 @@ async fn run_udp_loop(
         let (user_psk, body_off, udp_user_name) = if key.is_multi_user() {
             let mut eih = [0u8; 16];
             eih.copy_from_slice(&buf[16..32]);
-            let mut xored = eih;
-            for i in 0..16 {
-                xored[i] ^= sep_hdr[i];
-            }
-            if aes_ecb_decrypt(&key.server_psk, &mut xored).is_err() {
+            if aes_ecb_decrypt(&key.server_psk, &mut eih).is_err() {
                 continue;
             }
-            let Some((user_name, psk)) = key.users_by_hash.get(&xored) else {
+            let user_hash: [u8; 16] = std::array::from_fn(|i| eih[i] ^ sep_hdr[i]);
+            let Some((user_name, psk)) = key.users_by_hash.get(&user_hash) else {
                 continue;
             };
             (psk.as_slice(), 32, Some(user_name.as_str()))
@@ -779,40 +809,37 @@ async fn run_udp_loop(
             };
             let reply_t = Arc::clone(&t);
             let reply_sock = Arc::clone(&sock);
-            let reply_server_psk = key.server_psk.clone();
-            let reply_user_psk = user_psk.to_vec();
-            let reply_cipher = key.cipher;
             let client_sid: [u8; 8] = client_session_id.try_into().unwrap();
+            let known = sessions
+                .lock()
+                .values()
+                .find(|s| s.reply.client_sid == client_sid && s.reply.user_psk == user_psk)
+                .map(|s| Arc::clone(&s.reply));
+            let reply = match known {
+                Some(reply) => reply,
+                None => match UdpReplySession::new(key.cipher, user_psk, client_sid) {
+                    Ok(reply) => Arc::new(reply),
+                    Err(_) => continue,
+                },
+            };
+            let task_reply = Arc::clone(&reply);
             let last_active = Arc::new(Mutex::new(Instant::now()));
             let reply_active = Arc::clone(&last_active);
             let reply_task = tokio::spawn(async move {
-                let mut srv_sid = [0u8; 8];
-                rand::rng().fill(&mut srv_sid);
-                let srv_subkey = derive_subkey(
-                    "shadowsocks 2022 session subkey",
-                    &reply_user_psk,
-                    &srv_sid,
-                    reply_cipher.key_len(),
-                );
-                let Ok(srv_aead) =
-                    AeadCtx::new_default_tag(&reply_cipher.boring_alg(), &srv_subkey)
-                else {
-                    return;
-                };
-                let mut pkt_id = 0u64;
+                let reply = task_reply;
                 let mut rbuf = vec![0u8; 65535];
                 while let Ok((rn, src_addr)) = reply_t.recv_packet(&mut rbuf).await {
                     *reply_active.lock() = Instant::now();
                     let mut sep = [0u8; 16];
-                    sep[..8].copy_from_slice(&srv_sid);
-                    sep[8..16].copy_from_slice(&pkt_id.to_be_bytes());
-                    pkt_id = pkt_id.wrapping_add(1);
+                    sep[..8].copy_from_slice(&reply.server_sid);
+                    let packet_id = reply.next_packet_id.fetch_add(1, Ordering::Relaxed);
+                    sep[8..16].copy_from_slice(&packet_id.to_be_bytes());
                     let resp_nonce: [u8; 12] = sep[4..16].try_into().unwrap();
 
                     let mut body = Vec::with_capacity(19 + 32 + rn);
                     body.push(HEADER_TYPE_SERVER);
                     body.extend_from_slice(&unix_timestamp().to_be_bytes());
-                    body.extend_from_slice(&client_sid);
+                    body.extend_from_slice(&reply.client_sid);
                     body.extend_from_slice(&0u16.to_be_bytes()); // pad_len = 0
                     encode_socket_addr(src_addr, &mut body);
                     body.extend_from_slice(&rbuf[..rn]);
@@ -822,10 +849,11 @@ async fn run_udp_loop(
                     enc_body.extend_from_slice(&body);
                     enc_body.resize(body_len + TAG_LEN, 0);
                     let (pt, tag) = enc_body.split_at_mut(body_len);
-                    if srv_aead.seal_in_place(&resp_nonce, pt, tag, b"").is_err() {
+                    if reply.aead.seal_in_place(&resp_nonce, pt, tag, b"").is_err() {
                         continue;
                     }
-                    if aes_ecb_encrypt(&reply_server_psk, &mut sep).is_err() {
+                    // Unlike a request, a reply uses the key of the user here too.
+                    if aes_ecb_encrypt(&reply.user_psk, &mut sep).is_err() {
                         continue;
                     }
                     let mut packet = Vec::with_capacity(16 + enc_body.len());
@@ -861,6 +889,7 @@ async fn run_udp_loop(
                     transport: Arc::clone(&t),
                     last_active,
                     reply_task,
+                    reply,
                 },
             ) {
                 old.reply_task.abort();
@@ -1262,6 +1291,60 @@ mod tests {
             users_by_hash: HashMap::new(),
             salt_replay: SaltReplayFilter::new(SALT_REPLAY_TTL, SALT_REPLAY_MAX_ENTRIES),
         }
+    }
+
+    /// #307
+    #[tokio::test]
+    async fn udp_replies_to_a_user_use_its_key_and_one_server_session() {
+        const SERVER_PSK: [u8; 16] = [1; 16];
+        const USER_PSK: [u8; 16] = [2; 16];
+        let mut key = server_key(&SERVER_PSK);
+        let mut user_hash = [0; 16];
+        user_hash.copy_from_slice(&blake3::hash(&USER_PSK).as_bytes()[..16]);
+        key.users_by_hash
+            .insert(user_hash, ("alice".into(), USER_PSK.to_vec()));
+        let server = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let server_addr = server.local_addr().unwrap();
+        let router = Arc::new(crate::uot::tests::UdpEchoRouter);
+        let task = tokio::spawn(run_udp_loop(server, Arc::new(key), "in".into(), router));
+
+        let aead = |session: &[u8]| {
+            let subkey = derive_subkey("shadowsocks 2022 session subkey", &USER_PSK, session, 16);
+            AeadCtx::new_default_tag(&Ss2022Cipher::Aes128Gcm.boring_alg(), &subkey).unwrap()
+        };
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut server_sessions = Vec::new();
+        for target in [1u8, 2] {
+            let mut body = vec![HEADER_TYPE_CLIENT];
+            body.extend_from_slice(&unix_timestamp().to_be_bytes());
+            body.extend_from_slice(&[0, 0, 1, 192, 0, 2, target, 0, 53]);
+            body.extend_from_slice(b"ping");
+            let mut header = [7u8; 16];
+            header[15] = target;
+            let mut nonce: [u8; 12] = header[4..].try_into().unwrap();
+            let body = aead_seal(&aead(&header[..8]), &mut nonce, &body).unwrap();
+            let mut identity: [u8; 16] = std::array::from_fn(|i| user_hash[i] ^ header[i]);
+            aes_ecb_encrypt(&SERVER_PSK, &mut identity).unwrap();
+            aes_ecb_encrypt(&SERVER_PSK, &mut header).unwrap();
+            let packet = [&header[..], &identity[..], &body[..]].concat();
+            client.send_to(&packet, server_addr).await.unwrap();
+
+            let mut buf = [0; 256];
+            let received = tokio::time::timeout(Duration::from_secs(5), client.recv(&mut buf))
+                .await
+                .unwrap();
+            let reply = &buf[..received.unwrap()];
+            let mut header: [u8; 16] = reply[..16].try_into().unwrap();
+            aes_ecb_decrypt(&USER_PSK, &mut header).unwrap();
+            let mut nonce: [u8; 12] = header[4..].try_into().unwrap();
+            let plain = aead_open(&aead(&header[..8]), &mut nonce, &reply[16..]).unwrap();
+            assert_eq!(plain[0], HEADER_TYPE_SERVER);
+            assert!(plain.ends_with(b"echo:ping"));
+            assert_eq!(header[8..], u64::from(target - 1).to_be_bytes());
+            server_sessions.push(header[..8].to_vec());
+        }
+        assert_eq!(server_sessions[0], server_sessions[1]);
+        task.abort();
     }
 
     #[tokio::test]
