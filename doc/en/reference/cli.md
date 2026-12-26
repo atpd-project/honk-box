@@ -33,7 +33,7 @@ Engine options:
 | `-d`, `--debug` | Omitted; off | Use `debug` as the default console filter when `RUST_LOG` gives no valid filter. |
 | `--mock-ebpf` | Omitted; off | Use `MockEbpfBackend` instead of loading kernel eBPF. See [`--mock-ebpf`](#--mock-ebpf). |
 | `--store file\|db` | Omitted; `file` | Run from the revisions in `<data-dir>/state/honk.db`. See [`--store`](#--store). |
-| `--data-dir PATH` | Omitted; `/var/lib/honk` | Data directory holding `state/honk.db`. See [`--data-dir`](#--data-dir). |
+| `--data-dir PATH` | Omitted; `/var/lib/honk` | Data directory for generated state. See [`--data-dir`](#--data-dir). |
 
 `honk-box version` prints the version, environment, and build tags; `-h`/`--help` is available on the engine and diagnostic subcommands.
 
@@ -97,9 +97,9 @@ honk-box --store db --data-dir /var/lib/honk
 honk-box --store db --data-dir /var/lib/honk
 ```
 
-Data directory holding the state db, `state/honk.db`. Used by `--store db`, `config export`, and `admin reset`.
+Data directory for generated state: the state db `state/honk.db`, downloaded rule sets and the [`reload`](#reload) lock. Also used by `--store db`, `config export`, and `admin reset`.
 
-With `--store db` the value must equal `global.data_dir`. In file mode, an instance without the kernel datapath only keeps its [`reload`](#reload) lock there.
+With `--store db` the value must equal `global.data_dir`. In file mode it replaces `experimental.runtime.data_dir`, unless it is the default directory: then the configuration decides.
 
 ### Log-level precedence
 

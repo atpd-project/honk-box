@@ -35,10 +35,28 @@ pub fn default_data_dir() -> PathBuf {
 pub const LEGACY_DATA_DIR: &str = "/var/share/honk";
 
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+static INSTALLED: OnceLock<()> = OnceLock::new();
 
 /// Return the configured process-wide runtime data directory.
 pub fn data_dir() -> &'static Path {
     DATA_DIR.get_or_init(default_data_dir).as_path()
+}
+
+/// The directory for generated state of an instance whose configuration says `configured`.
+///
+/// The installed directory wins, because `--data-dir` or the fallback for an unusable
+/// directory may have replaced the configured one.
+pub fn state_dir_for(configured: &str) -> PathBuf {
+    let installed = INSTALLED.get().map(|()| data_dir());
+    state_dir_from(installed, configured)
+}
+
+fn state_dir_from(installed: Option<&Path>, configured: &str) -> PathBuf {
+    match (installed, configured.trim()) {
+        (Some(installed), _) => installed.to_path_buf(),
+        (None, "") => data_dir().to_path_buf(),
+        (None, configured) => PathBuf::from(configured),
+    }
 }
 
 /// Install the process-wide runtime data directory.
@@ -48,18 +66,11 @@ pub fn data_dir() -> &'static Path {
 /// have started.
 pub fn set_data_dir(path: impl Into<PathBuf>) -> Result<(), PathBuf> {
     let requested = path.into();
-    if let Some(configured) = DATA_DIR.get() {
-        return if configured == &requested {
-            Ok(())
-        } else {
-            Err(requested)
-        };
+    if DATA_DIR.get_or_init(|| requested.clone()) != &requested {
+        return Err(requested);
     }
-    match DATA_DIR.set(requested) {
-        Ok(()) => Ok(()),
-        Err(requested) if DATA_DIR.get() == Some(&requested) => Ok(()),
-        Err(requested) => Err(requested),
-    }
+    INSTALLED.get_or_init(|| ());
+    Ok(())
 }
 
 /// Resolve an artifact path for creation or mutation.
@@ -153,6 +164,16 @@ mod tests {
         let config = crate::Config::from_json_str("{}").unwrap();
         assert_eq!(Path::new(&config.runtime().data_dir), expected);
         config.validate().unwrap();
+    }
+
+    #[test]
+    fn an_installed_state_directory_replaces_the_configured_one() {
+        let installed = Path::new("/srv/honk");
+        assert_eq!(state_dir_from(Some(installed), "/var/lib/honk"), installed);
+        assert_eq!(
+            state_dir_from(None, " /srv/other "),
+            Path::new("/srv/other")
+        );
     }
 
     #[test]

@@ -33,7 +33,7 @@ honk-box [GLOBAL OPTIONS] [run] [OPTIONS] [COMMAND]
 | `-d`, `--debug` | 省略，關 | `RUST_LOG` 沒提供有效過濾器時，用 `debug` 作預設主控台過濾器。 |
 | `--mock-ebpf` | 省略，關 | 用 `MockEbpfBackend`，不載入核心 eBPF。見 [`--mock-ebpf`](#--mock-ebpf)。 |
 | `--store file\|db` | 省略，`file` | 從 `<data-dir>/state/honk.db` 裡的修訂版本載入設定。見 [`--store`](#--store)。 |
-| `--data-dir PATH` | 省略，`/var/lib/honk` | 資料目錄，狀態資料庫在它下面的 `state/honk.db`。見 [`--data-dir`](#--data-dir)。 |
+| `--data-dir PATH` | 省略，`/var/lib/honk` | 存放產生狀態的資料目錄。見 [`--data-dir`](#--data-dir)。 |
 
 `honk-box version` 列印版本、環境和建置標籤；引擎和診斷子命令都提供 `-h`/`--help`。
 
@@ -97,9 +97,9 @@ honk-box --store db --data-dir /var/lib/honk
 honk-box --store db --data-dir /var/lib/honk
 ```
 
-資料目錄，狀態資料庫在它下面的 `state/honk.db`。`--store db`、`config export` 和 `admin reset` 會用到。
+存放產生狀態的資料目錄：狀態資料庫 `state/honk.db`、下載的規則集和 [`reload`](#reload) 用的鎖定檔。`--store db`、`config export` 和 `admin reset` 也會用到。
 
-用 `--store db` 時必須和 `global.data_dir` 相同。檔案模式下，沒有核心資料面的執行個體只在這裡存放 [`reload`](#reload) 用的鎖定檔。
+用 `--store db` 時必須和 `global.data_dir` 相同。檔案模式下，它會取代 `experimental.runtime.data_dir`；如果指定的就是預設目錄，則以設定為準。
 
 ### 日誌等級優先順序
 

@@ -134,7 +134,7 @@ pub struct Cli {
     #[arg(skip)]
     pub merged_config: bool,
 
-    /// Runtime data directory holding the state db; must equal `global.data_dir`
+    /// Runtime data directory, instead of the configured one; with `--store db` both must be equal
     #[arg(long, value_name = "PATH", default_value = honk_config::paths::DEFAULT_DATA_DIR, global = true)]
     pub data_dir: PathBuf,
 }
@@ -157,6 +157,13 @@ impl Cli {
     pub(super) fn explicit_data_dir(&self) -> Option<&std::path::Path> {
         let default = std::path::Path::new(honk_config::paths::DEFAULT_DATA_DIR);
         (self.data_dir != default).then_some(&self.data_dir)
+    }
+
+    pub(crate) fn requested_data_dir(&self, config: &Config) -> PathBuf {
+        self.explicit_data_dir().map_or_else(
+            || PathBuf::from(&config.runtime().data_dir),
+            std::path::Path::to_path_buf,
+        )
     }
 }
 
