@@ -239,7 +239,7 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
     },
     ProtocolDescriptor {
         protocol: NodeProtocol::TrustTunnel,
-        supports_udp: never,
+        supports_udp: always,
         pool_ready_streams: never,
         pool_bare_tcp: never,
         supports_warm: no_warm,

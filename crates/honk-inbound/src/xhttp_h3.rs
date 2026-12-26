@@ -669,33 +669,6 @@ mod tests {
         assert_eq!(wants_xhttp_h3(&xhttp, Some(&tls)), None);
     }
 
-    fn self_signed() -> (String, String) {
-        use boring::asn1::Asn1Time;
-        use boring::ec::{EcGroup, EcKey};
-        use boring::x509::{X509Builder, X509NameBuilder};
-
-        let group = EcGroup::from_curve_name(boring::nid::Nid::X9_62_PRIME256V1).unwrap();
-        let key = boring::pkey::PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
-        let mut name = X509NameBuilder::new().unwrap();
-        name.append_entry_by_text("CN", "localhost").unwrap();
-        let name = name.build();
-        let mut cert = X509Builder::new().unwrap();
-        cert.set_version(2).unwrap();
-        cert.set_subject_name(&name).unwrap();
-        cert.set_issuer_name(&name).unwrap();
-        cert.set_pubkey(&key).unwrap();
-        cert.set_not_before(&Asn1Time::days_from_now(0).unwrap())
-            .unwrap();
-        cert.set_not_after(&Asn1Time::days_from_now(30).unwrap())
-            .unwrap();
-        cert.sign(&key, boring::hash::MessageDigest::sha256())
-            .unwrap();
-        (
-            String::from_utf8(cert.build().to_pem().unwrap()).unwrap(),
-            String::from_utf8(key.private_key_to_pem_pkcs8().unwrap()).unwrap(),
-        )
-    }
-
     struct Client {
         sender: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
         local: SocketAddr,
@@ -709,7 +682,7 @@ mod tests {
         async fn start(on_stream: H3StreamHandler) -> Self {
             use honk_transport::quic::boring::{BoringQuicClientConfig, BoringQuicOptions};
 
-            let (certificate, key) = self_signed();
+            let (certificate, key) = crate::test_certificate();
             let tls = InboundTlsConfig {
                 enabled: Some(true),
                 alpn: vec!["h2".into(), "h3".into()],

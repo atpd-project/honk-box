@@ -80,9 +80,10 @@ pub async fn send_connect(
             io::ErrorKind::PermissionDenied,
             "TrustTunnel proxy authentication failed (407)",
         )),
-        status => Err(io::Error::other(format!(
-            "TrustTunnel CONNECT rejected with status {status}"
-        ))),
+        status => Err(io::Error::new(
+            io::ErrorKind::ConnectionRefused,
+            format!("TrustTunnel CONNECT rejected with status {status}"),
+        )),
     }
 }
 

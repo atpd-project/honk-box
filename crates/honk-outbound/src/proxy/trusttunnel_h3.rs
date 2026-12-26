@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use honk_config::node::{Node, TrustTunnelConfig};
-use honk_proto_http::{H3Session, dial_h3_session_with_options, open_h3_connect_stream};
+use honk_proto_http::{
+    H3ConnectRejected, H3Session, dial_h3_session_with_options, open_h3_connect_stream,
+};
 use parking_lot::Mutex;
 use uuid::Uuid;
 
@@ -158,7 +160,7 @@ pub(super) async fn dial(pool: &H3Pool, req: H3ConnectRequest<'_>) -> anyhow::Re
     let max_conns = req.config.effective_max_connections() as usize;
     let node_pool = pool.pool_for(req.node.id);
     if let Some((session, idx)) = node_pool.pick(max_conns) {
-        if let Ok(stream) = connect_via_h3(
+        match connect_via_h3(
             &session,
             req.authority,
             req.auth_header,
@@ -169,9 +171,10 @@ pub(super) async fn dial(pool: &H3Pool, req: H3ConnectRequest<'_>) -> anyhow::Re
         )
         .await
         {
-            return Ok(stream);
+            Ok(stream) => return Ok(stream),
+            Err(err) if err.is::<H3ConnectRejected>() => return Err(err),
+            Err(_) => node_pool.evict(idx),
         }
-        node_pool.evict(idx);
     }
 
     let session = open_h3_session(req.node, req.config, req.connect_timeout)
