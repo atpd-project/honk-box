@@ -9,13 +9,17 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use honk_inbound::{InboundMeta, InboundRouter, TargetAddr};
-use honk_outbound::proxy::{AsyncReadWrite, PacketTransport, UdpSocketTransport};
+use honk_outbound::proxy::{
+    AsyncReadWrite, DialFailureScope, PacketTransport, UdpSocketTransport, dial_failure_scope,
+};
 use honk_outbound::runtime::EphemeralRuntimeGuard;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::UdpSocket;
 
 use crate::flow_sniff::FlowSniffer;
-use honk_provider::download_route::{Decision, InboundRoutingContext, Route, SharedOutbounds};
+use honk_provider::download_route::{
+    Decision, DownloadProxy, InboundRoutingContext, Route, SharedOutbounds,
+};
 use honk_router::Sniffed;
 
 /// Routes accepted inbound connections through `honk-core`'s `Router`,
@@ -157,6 +161,15 @@ impl CoreInboundRouter {
     }
 }
 
+type OpenTunnel = (Box<dyn AsyncReadWrite>, Option<EphemeralRuntimeGuard>);
+
+fn blames_no_node(error: &anyhow::Error) -> bool {
+    matches!(
+        dial_failure_scope(error.as_ref()),
+        DialFailureScope::Target | DialFailureScope::LocalRejection
+    )
+}
+
 struct GuardedStream {
     inner: Box<dyn AsyncReadWrite>,
     _guard: Option<EphemeralRuntimeGuard>,
@@ -207,6 +220,43 @@ impl CoreInboundRouter {
             .outbounds()
             .inbound_sniff_plan(&routing_context(meta, protocol, Sniffed::default()), dst)
             .await
+    }
+
+    async fn dial_tunnel(
+        &self,
+        proxy: &DownloadProxy,
+        target: (&str, u16),
+    ) -> anyhow::Result<OpenTunnel> {
+        let tunnel = proxy.tunnel(&self.outbounds.proxy_registry, target)?;
+        let dialed = tunnel.dial_with_guard().await;
+        // A refused destination or a local refusal says nothing about the node.
+        if !dialed.as_ref().is_err_and(blames_no_node) {
+            proxy.report_dial(dialed.as_ref().map(|_| ()));
+        }
+        dialed
+    }
+
+    /// Dials the alternatives to `failed`, which was selected through `chain`. Returns the
+    /// member's name and selection chain. No application byte was sent yet, so another
+    /// member can take the connection.
+    async fn dial_other_member(
+        &self,
+        failed: &DownloadProxy,
+        chain: &[String],
+        target: (&str, u16),
+    ) -> Option<(String, Vec<String>, OpenTunnel)> {
+        let dials = async {
+            for (proxy, chain) in failed.alternatives(chain) {
+                if let Ok(tunnel) = self.dial_tunnel(&proxy, target).await {
+                    return Some((proxy.target.node.name, chain, tunnel));
+                }
+            }
+            None
+        };
+        tokio::time::timeout(self.connect_timeout * 3, dials)
+            .await
+            .ok()
+            .flatten()
     }
 
     async fn connect_tcp(
@@ -338,12 +388,21 @@ impl CoreInboundRouter {
                 ))
             }
             Route::Proxy { proxy, .. } => {
-                let proxy_name = proxy.target.node.name.clone();
+                let mut proxy_name = proxy.target.node.name.clone();
+                let mut groups = groups;
                 let host = dial_target.host_string();
-                let tunnel = proxy
-                    .tunnel(&self.outbounds.proxy_registry, (&host, port))
-                    .map_err(io::Error::other)?;
-                let (stream, guard) = tunnel.dial_with_guard().await.map_err(io::Error::other)?;
+                let mut dialed = self.dial_tunnel(&proxy, (&host, port)).await;
+                let replaceable = dialed.as_ref().is_err_and(|error| !blames_no_node(error));
+                if replaceable
+                    && let Some((name, chain, tunnel)) = self
+                        .dial_other_member(&proxy, &decision.selection_chain, (&host, port))
+                        .await
+                {
+                    groups = self.group_ids(&chain).await;
+                    proxy_name = name;
+                    dialed = Ok(tunnel);
+                }
+                let (stream, guard) = dialed.map_err(io::Error::other)?;
                 let stream: Box<dyn AsyncReadWrite> = if guard.is_some() {
                     Box::new(GuardedStream {
                         inner: stream,
@@ -551,6 +610,7 @@ mod tests {
     use crate::flow_sniff::test_packets::{quic_hello, tls_hello};
     use crate::test_support::routed_udp::{PASSWORD, Peer, dns_reply, front, trojan_peer};
     use honk_config::{Config, group::Group, node::Node};
+    use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
     use honk_group::group::GroupManager;
     use honk_outbound::{proxy::ProxyRegistry, runtime::OutboundRuntimeRegistry};
     use tokio::io::AsyncWriteExt;
@@ -667,6 +727,80 @@ mod tests {
             ))),
             config: Arc::new(tokio::sync::RwLock::new(Arc::new(config))),
             proxy_registry: Arc::new(ProxyRegistry::default_resolver().unwrap()),
+        }
+    }
+
+    #[tokio::test]
+    async fn another_member_takes_a_connection_the_first_could_not_open() {
+        let closed = {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            listener.local_addr().unwrap()
+        };
+        let echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let destination = echo.local_addr().unwrap();
+        let live = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live_addr = live.local_addr().unwrap();
+        let _live = Peer::start(live, move |stream, _| front(stream, destination, false));
+        let node = |tag: &str, addr: SocketAddr| {
+            serde_json::json!({
+                "tag": tag, "type": "socks", "server": addr.ip(), "server_port": addr.port()
+            })
+        };
+        let meta = InboundMeta {
+            inbound_name: "in".into(),
+            inbound_type: "mixed",
+            protocol: "mixed",
+            auth_user: None,
+            src_addr: "127.0.0.1:50000".parse().unwrap(),
+        };
+        for (policy, last, replaced) in [
+            ("fallback", "proxy", true),
+            ("fallback", "outer", true),
+            ("urltest", "proxy", true),
+            ("selector", "proxy", false),
+        ] {
+            let config = Config::from_json_str(
+                &serde_json::json!({
+                    "outbounds": [
+                        node("dead", closed),
+                        node("live", live_addr),
+                        { "tag": "proxy", "type": policy, "outbounds": ["dead", "live"] },
+                        { "tag": "outer", "type": "selector", "outbounds": ["proxy"] }
+                    ],
+                    "route": { "final": last }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let nodes = config.nodes_vec();
+            let mut outbounds = shared_outbounds(config.clone());
+            let alive = Arc::new(AliveDialerSet::new());
+            let id = |tag: &str| nodes.iter().find(|node| node.name == tag).unwrap().id;
+            // URLTest prefers the dead one too.
+            for (tag, latency) in [("dead", 1), ("live", 500)] {
+                let latency = Duration::from_millis(latency);
+                alive.restore_latency(id(tag), latency, std::time::SystemTime::now());
+            }
+            outbounds.group_manager = Arc::new(parking_lot::RwLock::new(Arc::new(
+                GroupManager::with_alive_set(
+                    &config.groups_vec(),
+                    &nodes,
+                    Some(Arc::clone(&alive)),
+                ),
+            )));
+            outbounds.runtime_registry = Arc::new(parking_lot::RwLock::new(Arc::new(
+                OutboundRuntimeRegistry::build(&nodes).unwrap(),
+            )));
+            let router = CoreInboundRouter::new(outbounds);
+            let demoted =
+                |tag: &str| alive.is_failure_demoted(id(tag), ProbeDomain::Tcp, IpVersion::V4);
+            // One failure may be chance; the second in a row counts against the member.
+            for repeated in [false, true] {
+                let opened = router.open_tcp(&meta, &TargetAddr::Ip(destination)).await;
+                assert_eq!(opened.is_ok(), replaced, "{policy}, {last}");
+                assert_eq!(demoted("dead"), repeated, "{policy}, {last}");
+            }
+            assert!(!demoted("live"));
         }
     }
 

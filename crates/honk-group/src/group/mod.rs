@@ -807,6 +807,7 @@ impl GroupManager {
     }
 }
 
+mod alternatives;
 mod exit;
 mod filter;
 pub mod observation;

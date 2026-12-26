@@ -89,6 +89,10 @@ pub struct DownloadProxy {
     generation: std::sync::Arc<OutboundRuntimeRegistry>,
     connect_timeout: Duration,
     health: Option<DownloadHealthRoute>,
+    #[cfg(feature = "server")]
+    manager: std::sync::Arc<GroupManager>,
+    #[cfg(feature = "server")]
+    family: IpVersion,
 }
 
 struct DownloadHealthRoute {
@@ -499,6 +503,10 @@ impl Outbounds<'_> {
             NodeProtocol::Block => Route::Block,
             _ => Route::Proxy {
                 proxy: Box::new(DownloadProxy {
+                    #[cfg(feature = "server")]
+                    manager: std::sync::Arc::clone(&group_manager),
+                    #[cfg(feature = "server")]
+                    family: health_family,
                     health: group
                         .as_ref()
                         .filter(|_| node.uses_route_evidence())
@@ -572,6 +580,36 @@ impl DownloadProxy {
                 );
             }
         }
+    }
+
+    /// Counts the result of dialing this proxy in the health of its node.
+    #[cfg(feature = "server")]
+    pub fn report_dial(&self, outcome: Result<(), &anyhow::Error>) {
+        if !self.generation.is_shutdown() {
+            self.manager
+                .report_tcp_dial(&self.target, outcome, self.family);
+        }
+    }
+
+    /// The same connection through each other member that can take it, with the member's
+    /// selection chain. `chain` is the one this proxy was selected through.
+    #[cfg(feature = "server")]
+    pub fn alternatives(&self, chain: &[String]) -> Vec<(Self, Vec<String>)> {
+        self.manager
+            .other_members(&self.target, chain, self.family)
+            .into_iter()
+            .map(|(target, chain)| {
+                let proxy = Self {
+                    target,
+                    generation: std::sync::Arc::clone(&self.generation),
+                    connect_timeout: self.connect_timeout,
+                    health: None,
+                    manager: std::sync::Arc::clone(&self.manager),
+                    family: self.family,
+                };
+                (proxy, chain)
+            })
+            .collect()
     }
 
     /// Framed UDP through `target`. Dialing by its reference keeps the group
