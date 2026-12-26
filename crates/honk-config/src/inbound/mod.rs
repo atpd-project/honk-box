@@ -9,8 +9,9 @@ mod tls;
 mod transparent;
 
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
+use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 
 pub use protocols::{
@@ -223,6 +224,37 @@ pub(crate) fn deser_listable_strings<'de, D: serde::Deserializer<'de>>(
             })
             .collect(),
         _ => Err(serde::de::Error::custom("expected string or array")),
+    }
+}
+
+/// Addresses and networks of the proxies that may send a PROXY protocol header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedProxies(Vec<IpNet>);
+
+impl TrustedProxies {
+    pub fn parse(items: &[String]) -> Result<Self, String> {
+        items
+            .iter()
+            .map(|item| {
+                let item = item.trim();
+                item.parse::<IpNet>()
+                    .or_else(|_| item.parse::<IpAddr>().map(IpNet::from))
+                    .map_err(|_| {
+                        format!("invalid address or network '{item}' in proxy_protocol_trusted")
+                    })
+            })
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        // A dual-stack listener reports IPv4 peers as `::ffff:a.b.c.d`.
+        let ip = ip.to_canonical();
+        self.0.iter().any(|net| net.contains(&ip))
     }
 }
 

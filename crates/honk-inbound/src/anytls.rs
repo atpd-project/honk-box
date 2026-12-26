@@ -86,6 +86,7 @@ pub async fn spawn(
     }
     let padding_scheme = ServerPaddingScheme::from_lines(&cfg.padding_scheme);
     let tls_acceptor = crate::tls::ServerTlsAcceptor::from_tls_config(cfg.tls.as_ref(), "anytls")?;
+    let proxy_protocol = crate::proxy_protocol::ProxyProtocol::new(&cfg.proxy_protocol_trusted)?;
     let listener = crate::bind_tcp_listener(listen).await?;
     let name = cfg.tag.clone();
 
@@ -99,12 +100,16 @@ pub async fn spawn(
                 }
             };
             let _ = stream.set_nodelay(true);
+            let proxy_protocol = proxy_protocol.clone();
             let tls_acceptor = tls_acceptor.clone();
             let router = Arc::clone(&router);
             let user_hashes = Arc::clone(&user_hashes);
             let padding_scheme = padding_scheme.clone();
             let name = name.clone();
             tokio::spawn(async move {
+                let Some((stream, peer)) = proxy_protocol.accept(stream, peer, &name).await else {
+                    return;
+                };
                 let carrier: Box<dyn honk_adapter::AsyncReadWrite> = match tls_acceptor {
                     Some(acceptor) => match acceptor.accept(stream).await {
                         Ok(Some(crate::tls::AcceptedTlsStream::Standard(s))) => Box::new(s),

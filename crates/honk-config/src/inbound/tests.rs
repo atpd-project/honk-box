@@ -730,3 +730,37 @@ fn trusttunnel_inbound_parse_validate_and_redact() {
     let cfg = crate::Config::from_json_str(&bad_fb).expect("parse bad fallback");
     assert!(cfg.inbounds[0].validate().is_err());
 }
+
+#[test]
+fn proxy_protocol_trusted_takes_addresses_and_networks() {
+    let parse = |kind: &str, value: serde_json::Value| {
+        serde_json::from_value::<InboundConfig>(serde_json::json!({
+            "type": kind,
+            "tag": "in",
+            "listen": "0.0.0.0:443",
+            "users": [{ "name": "a", "credential": "b831381d-6324-4d53-ad4f-8cda48b30811" }],
+            "proxy_protocol_trusted": value,
+        }))
+        .unwrap()
+        .validate()
+    };
+    for kind in ["vless", "vmess"] {
+        parse(kind, serde_json::json!(["10.0.0.0/8", "2001:db8::1"])).unwrap();
+        parse(kind, serde_json::json!("10.0.0.1")).unwrap();
+    }
+    for kind in ["vless", "vmess", "trojan", "anytls"] {
+        let err = parse(kind, serde_json::json!(["proxy.example"])).unwrap_err();
+        assert!(err.contains("proxy_protocol_trusted"), "{kind}: {err}");
+    }
+
+    let trusted = TrustedProxies::parse(&["10.0.0.0/8".into(), "2001:db8::1".into()]).unwrap();
+    for (ip, expected) in [
+        ("10.1.2.3", true),
+        ("::ffff:10.1.2.3", true),
+        ("11.0.0.1", false),
+        ("2001:db8::1", true),
+        ("2001:db8::2", false),
+    ] {
+        assert_eq!(trusted.contains(ip.parse().unwrap()), expected, "{ip}");
+    }
+}

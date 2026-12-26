@@ -653,3 +653,55 @@ async fn vision_flow_is_rejected(req: Vec<u8>) {
         "unexpected error: {err}"
     );
 }
+
+#[tokio::test]
+async fn routing_sees_the_client_address_from_the_proxy_protocol() {
+    struct SourceRouter(tokio::sync::mpsc::UnboundedSender<SocketAddr>);
+
+    #[async_trait::async_trait]
+    impl InboundRouter for SourceRouter {
+        async fn open_tcp(
+            &self,
+            meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+            self.0.send(meta.src_addr).unwrap();
+            Err(io::ErrorKind::Unsupported.into())
+        }
+
+        async fn open_udp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listen = probe.local_addr().unwrap();
+    drop(probe);
+    let cfg = honk_config::inbound::VlessInboundConfig {
+        tag: "in".into(),
+        uuid: Some("11111111-1111-1111-1111-111111111111".into()),
+        proxy_protocol_trusted: vec!["127.0.0.1".into()],
+        ..Default::default()
+    };
+    let (sources, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let inbound = super::spawn(cfg, listen, Arc::new(SourceRouter(sources)))
+        .await
+        .unwrap();
+
+    let mut wire = b"PROXY TCP4 198.51.100.10 203.0.113.20 54321 443\r\n".to_vec();
+    wire.push(VLESS_VERSION);
+    wire.extend_from_slice(&[0x11; 16]);
+    wire.extend_from_slice(&[0, CMD_TCP, 0, 80, ATYP_IPV4, 192, 0, 2, 1]);
+    let mut client = tokio::net::TcpStream::connect(listen).await.unwrap();
+    client.write_all(&wire).await.unwrap();
+    let source = tokio::time::timeout(std::time::Duration::from_secs(5), seen.recv()).await;
+    assert_eq!(
+        source.unwrap().unwrap(),
+        "198.51.100.10:54321".parse().unwrap()
+    );
+    inbound.abort();
+}
