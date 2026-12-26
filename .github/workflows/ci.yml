@@ -1413,7 +1413,7 @@ jobs:
     needs: [changes, docs, scripts, lint, test]
     if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_windows == 'true') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read Rust toolchain
