@@ -6,7 +6,6 @@ use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use bytes::{Buf, Bytes, BytesMut};
@@ -18,21 +17,20 @@ use honk_transport::transport::{
     H2_MAX_HEADER_LIST_SIZE, H2_MAX_WRITE, H2_PREFACE, H2_STREAM_WINDOW, H2WindowDemand, WS_MAGIC,
     grpc_service_path, normalize_transport_path, try_acquire_large_h2_window,
 };
-use parking_lot::Mutex;
 use sha1::{Digest as _, Sha1};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::sync::mpsc;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 use crate::reality::PrependStream;
+use crate::xhttp_session::{
+    ClientGone, DownloadBody, Sessions, UploadBody, run_session, session_and_seq, start_handler,
+};
 
 const MAX_HTTP_HEAD: usize = 16 * 1024;
 const MAX_WS_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 const MAX_WS_FRAME_SIZE: usize = 4 * 1024 * 1024;
-const MAX_XHTTP_SESSIONS: usize = 1024;
-const XHTTP_SESSION_IDLE_TTL: Duration = Duration::from_secs(60);
 /// Maximum gRPC message payload size (matches standard gRPC / `sing-box` 4 MiB default).
 const MAX_GRPC_FRAME_LEN: usize = 4 * 1024 * 1024;
 const MAX_GRPC_PENDING_BYTES: usize = 256 * 1024;
@@ -60,6 +58,8 @@ pub(crate) enum ServerTransport {
     },
     Xhttp {
         path: String,
+        /// Shared by all connections of the listener.
+        sessions: Arc<Sessions>,
     },
 }
 
@@ -93,6 +93,7 @@ impl ServerTransport {
                     .or(cfg.ws_path.as_deref());
                 Ok(Self::Xhttp {
                     path: normalize_transport_path(p, "/"),
+                    sessions: Arc::default(),
                 })
             }
             other => anyhow::bail!("unsupported inbound transport '{other}'"),
@@ -126,7 +127,7 @@ impl ServerTransport {
             }
             Self::Http { path } => accept_http(stream, path, on_stream).await,
             Self::Grpc { path } => accept_grpc(stream, path, on_stream).await,
-            Self::Xhttp { path } => accept_xhttp(stream, path, on_stream).await,
+            Self::Xhttp { path, sessions } => accept_xhttp(stream, path, sessions, on_stream).await,
         }
     }
 }
@@ -569,69 +570,19 @@ async fn accept_grpc(
     Ok(())
 }
 
-#[derive(Clone)]
-pub(crate) struct XhttpSplitSession {
-    pub(crate) ul_tx: mpsc::Sender<io::Result<Bytes>>,
-    pub(crate) last_active: Instant,
-    /// Sequence number of the `packet-up` upload whose turn it is. Only HTTP/3 needs it.
-    pub(crate) next_upload: Arc<tokio::sync::watch::Sender<u64>>,
-    /// Read-locked by each upload whose body is being read. Only HTTP/3 needs it.
-    pub(crate) uploading: Arc<tokio::sync::RwLock<()>>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum XhttpRegisterError {
-    Duplicate,
-    CapacityExceeded,
-}
-
-fn prune_xhttp_sessions(
-    sessions: &mut HashMap<String, XhttpSplitSession>,
-    now: Instant,
-    idle_ttl: Duration,
-) {
-    sessions.retain(|_, s| {
-        !s.ul_tx.is_closed() && now.saturating_duration_since(s.last_active) < idle_ttl
-    });
-}
-
-pub(crate) fn try_register_xhttp_session(
-    sessions: &mut HashMap<String, XhttpSplitSession>,
-    session_id: String,
-    ul_tx: mpsc::Sender<io::Result<Bytes>>,
-    now: Instant,
-    max_sessions: usize,
-    idle_ttl: Duration,
-) -> Result<(), XhttpRegisterError> {
-    prune_xhttp_sessions(sessions, now, idle_ttl);
-    if sessions.contains_key(&session_id) {
-        return Err(XhttpRegisterError::Duplicate);
-    }
-    if sessions.len() >= max_sessions {
-        return Err(XhttpRegisterError::CapacityExceeded);
-    }
-    sessions.insert(
-        session_id,
-        XhttpSplitSession {
-            ul_tx,
-            last_active: now,
-            next_upload: Arc::new(tokio::sync::watch::Sender::new(0)),
-            uploading: Arc::default(),
-        },
-    );
-    Ok(())
+fn h2_status(status: http::StatusCode) -> http::Response<()> {
+    let mut response = http::Response::new(());
+    *response.status_mut() = status;
+    response
 }
 
 async fn accept_xhttp(
     stream: Box<dyn AsyncReadWrite>,
     expected_path: &str,
+    sessions: &Arc<Sessions>,
     on_stream: StreamHandler,
 ) -> io::Result<()> {
     let mut h2_conn = H2Server::handshake(stream).await?;
-
-    let split_sessions: Arc<Mutex<HashMap<String, XhttpSplitSession>>> =
-        Arc::new(Mutex::new(HashMap::new()));
-
     while let Some(res) = h2_conn.accept().await {
         let (req, mut respond) = match res {
             Ok(pair) => pair,
@@ -639,19 +590,34 @@ async fn accept_xhttp(
         };
         let path = req.uri().path().to_owned();
         if !check_path_match(expected_path, &path) {
-            let resp = http::Response::builder()
-                .status(http::StatusCode::NOT_FOUND)
-                .body(())
-                .expect("valid response");
-            let _ = respond.send_response(resp, true);
+            let _ = respond.send_response(h2_status(http::StatusCode::NOT_FOUND), true);
             continue;
         }
-        let suffix = path
-            .strip_prefix(expected_path)
-            .unwrap_or("")
-            .trim_matches('/');
-
-        if req.method() == http::Method::POST && suffix.is_empty() {
+        let (session_id, seq) = session_and_seq(expected_path, &path);
+        let method = req.method().clone();
+        if method == http::Method::GET {
+            let session_id = session_id.unwrap_or("default").to_owned();
+            serve_h2_download(respond, session_id, sessions, &on_stream);
+        } else if method != http::Method::POST {
+            let _ = respond.send_response(h2_status(http::StatusCode::METHOD_NOT_ALLOWED), true);
+        } else if let Some(session_id) = session_id {
+            let seq = match seq.transpose() {
+                Ok(seq) => seq,
+                Err(_) => {
+                    let _ = respond.send_response(h2_status(http::StatusCode::BAD_REQUEST), true);
+                    continue;
+                }
+            };
+            let body = H2Upload {
+                recv: req.into_body(),
+                demand: H2WindowDemand::new(Arc::clone(&h2_conn.demand)),
+            };
+            let session_id = session_id.to_owned();
+            let sessions = Arc::clone(sessions);
+            tokio::spawn(async move {
+                serve_h2_upload(body, respond, &session_id, seq, &sessions).await;
+            });
+        } else {
             // `stream-one`: single bidirectional H2 POST request/response body.
             let resp = http::Response::builder()
                 .status(http::StatusCode::OK)
@@ -669,154 +635,107 @@ async fn accept_xhttp(
                 ))
                 .await;
             });
-            continue;
-        }
-
-        // Split modes (`stream-up` / `packet-up`): suffix is `<session>` (GET/POST) or `<session>/<seq>` (POST).
-        let session_id = suffix
-            .split('/')
-            .next()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("default")
-            .to_owned();
-
-        if req.method() == http::Method::GET {
-            let (ul_tx, mut ul_rx) = mpsc::channel::<io::Result<Bytes>>(128);
-            let register_res = {
-                let mut sessions = split_sessions.lock();
-                try_register_xhttp_session(
-                    &mut sessions,
-                    session_id.clone(),
-                    ul_tx.clone(),
-                    Instant::now(),
-                    MAX_XHTTP_SESSIONS,
-                    XHTTP_SESSION_IDLE_TTL,
-                )
-            };
-            if let Err(err) = register_res {
-                let status = match err {
-                    XhttpRegisterError::Duplicate => http::StatusCode::CONFLICT,
-                    XhttpRegisterError::CapacityExceeded => http::StatusCode::TOO_MANY_REQUESTS,
-                };
-                let resp = http::Response::builder()
-                    .status(status)
-                    .body(())
-                    .expect("valid response");
-                let _ = respond.send_response(resp, true);
-                continue;
-            }
-            let resp = http::Response::builder()
-                .status(http::StatusCode::OK)
-                .body(())
-                .expect("valid response");
-            let Ok(mut send) = respond.send_response(resp, false) else {
-                let mut sessions = split_sessions.lock();
-                if sessions
-                    .get(&session_id)
-                    .is_some_and(|s| s.ul_tx.same_channel(&ul_tx))
-                {
-                    sessions.remove(&session_id);
-                }
-                continue;
-            };
-            let (dl_tx, mut dl_rx) = mpsc::channel::<Bytes>(128);
-            let (bridge_a, bridge_b) = tokio::io::duplex(256 * 1024);
-            let handler = Arc::clone(&on_stream);
-            tokio::spawn(async move {
-                handler(Box::new(bridge_a)).await;
-            });
-            let (mut br, mut bw) = tokio::io::split(bridge_b);
-            tokio::spawn(async move {
-                while let Some(chunk) = ul_rx.recv().await {
-                    match chunk {
-                        // The marker below: the client finished its upload.
-                        Ok(data) if data.is_empty() => break,
-                        Ok(data) => {
-                            if bw.write_all(&data).await.is_err() {
-                                break;
-                            }
-                        }
-                        Err(_) => break,
-                    }
-                }
-                let _ = bw.shutdown().await;
-            });
-            let sessions_ref = Arc::clone(&split_sessions);
-            tokio::spawn(async move {
-                let mut pump_task = tokio::spawn(async move {
-                    let mut buf = vec![0u8; 16 * 1024];
-                    while let Ok(n) = br.read(&mut buf).await {
-                        if n == 0 {
-                            break;
-                        }
-                        if dl_tx.send(Bytes::copy_from_slice(&buf[..n])).await.is_err() {
-                            break;
-                        }
-                    }
-                });
-                while let Some(data) = dl_rx.recv().await {
-                    if send_h2_bytes(&mut send, data, false).await.is_err() {
-                        break;
-                    }
-                }
-                let _ = send.send_data(Bytes::new(), true);
-                pump_task.abort();
-                let _ = (&mut pump_task).await;
-                let mut sessions = sessions_ref.lock();
-                if sessions
-                    .get(&session_id)
-                    .is_some_and(|s| s.ul_tx.same_channel(&ul_tx))
-                {
-                    sessions.remove(&session_id);
-                }
-            });
-        } else if req.method() == http::Method::POST {
-            let now = Instant::now();
-            let ul_tx = {
-                let mut sessions = split_sessions.lock();
-                prune_xhttp_sessions(&mut sessions, now, XHTTP_SESSION_IDLE_TTL);
-                sessions.get_mut(&session_id).map(|s| {
-                    s.last_active = now;
-                    s.ul_tx.clone()
-                })
-            };
-            let resp = http::Response::builder()
-                .status(http::StatusCode::OK)
-                .body(())
-                .expect("valid response");
-            let Ok(_send) = respond.send_response(resp, true) else {
-                continue;
-            };
-            if let Some(tx) = ul_tx {
-                // Only the one upload of `stream-up` marks the end of the stream; the numbered
-                // ones of `packet-up` end with each packet.
-                let ends_upload = !suffix.contains('/');
-                let mut body = req.into_body();
-                let mut demand = H2WindowDemand::new(Arc::clone(&h2_conn.demand));
-                tokio::spawn(async move {
-                    while let Some(res) = body.data().await {
-                        match res {
-                            Ok(chunk) => {
-                                let _ = body.flow_control().release_capacity(chunk.len());
-                                demand.consume(chunk.len());
-                                if !chunk.is_empty() && tx.send(Ok(chunk)).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Err(err) => {
-                                let _ = tx.send(Err(io::Error::other(err))).await;
-                                return;
-                            }
-                        }
-                    }
-                    if ends_upload {
-                        let _ = tx.send(Ok(Bytes::new())).await;
-                    }
-                });
-            }
         }
     }
     Ok(())
+}
+
+fn serve_h2_download(
+    mut respond: h2::server::SendResponse<Bytes>,
+    session_id: String,
+    sessions: &Arc<Sessions>,
+    on_stream: &StreamHandler,
+) {
+    let (registered, uploads) = match sessions.register(session_id) {
+        Ok(session) => session,
+        Err(code) => {
+            let _ = respond.send_response(h2_status(code), true);
+            return;
+        }
+    };
+    let Ok(send) = respond.send_response(h2_status(http::StatusCode::OK), false) else {
+        return;
+    };
+    let bridge = start_handler(&**on_stream);
+    let download = H2Download {
+        send,
+        finished: false,
+    };
+    tokio::spawn(run_session(registered, uploads, bridge, download));
+}
+
+async fn serve_h2_upload(
+    mut body: H2Upload,
+    mut respond: h2::server::SendResponse<Bytes>,
+    session_id: &str,
+    seq: Option<u64>,
+    sessions: &Sessions,
+) {
+    let Some(session) = sessions.wait_for(session_id).await else {
+        let _ = respond.send_response(h2_status(http::StatusCode::NOT_FOUND), true);
+        return;
+    };
+    if seq.is_none() {
+        // A `stream-up` client may wait for the headers, and stop when the response ends.
+        let Ok(mut send) = respond.send_response(h2_status(http::StatusCode::OK), false) else {
+            return;
+        };
+        let _ = session.upload(&mut body, seq).await;
+        let _ = send.send_data(Bytes::new(), true);
+    } else {
+        let delivered = session.upload(&mut body, seq).await;
+        let code = delivered.err().unwrap_or(http::StatusCode::OK);
+        let _ = respond.send_response(h2_status(code), true);
+    }
+}
+
+struct H2Upload {
+    recv: h2::RecvStream,
+    demand: H2WindowDemand,
+}
+
+impl UploadBody for H2Upload {
+    async fn next(&mut self) -> io::Result<Option<Bytes>> {
+        let Some(chunk) = self.recv.data().await else {
+            return Ok(None);
+        };
+        let chunk = chunk.map_err(io::Error::other)?;
+        let _ = self.recv.flow_control().release_capacity(chunk.len());
+        self.demand.consume(chunk.len());
+        Ok(Some(chunk))
+    }
+}
+
+struct H2Download {
+    send: h2::SendStream<Bytes>,
+    finished: bool,
+}
+
+impl DownloadBody for H2Download {
+    async fn send(&mut self, data: Bytes) -> Result<(), ClientGone> {
+        send_h2_bytes(&mut self.send, data, false)
+            .await
+            .map_err(|_| ClientGone)
+    }
+
+    async fn finish(&mut self) -> Result<(), ClientGone> {
+        self.finished = true;
+        self.send
+            .send_data(Bytes::new(), true)
+            .map_err(|_| ClientGone)
+    }
+
+    async fn stopped(&mut self) {
+        let _ = poll_fn(|cx| self.send.poll_reset(cx)).await;
+    }
+}
+
+impl Drop for H2Download {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.send.send_reset(h2::Reason::CANCEL);
+        }
+    }
 }
 
 async fn send_h2_bytes(
@@ -1252,8 +1171,11 @@ fn varint_len(mut value: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use tokio::io::duplex;
+    use tokio::sync::mpsc;
 
     async fn echo_roundtrip(
         transport: ServerTransport,
@@ -1361,6 +1283,7 @@ mod tests {
 
         let xhttp = ServerTransport::Xhttp {
             path: "/xhttp".into(),
+            sessions: Arc::default(),
         };
         echo_roundtrip(xhttp, async |cli| {
             let (mut sender, conn) = h2::client::handshake(cli).await.unwrap();
@@ -1398,7 +1321,7 @@ mod tests {
         });
         let (client, server) = duplex(128 * 1024);
         tokio::spawn(async move {
-            let _ = accept_xhttp(Box::new(server), "/xhttp", handler).await;
+            let _ = accept_xhttp(Box::new(server), "/xhttp", &Arc::default(), handler).await;
         });
         let (mut sender, conn) = h2::client::handshake(client).await.unwrap();
         tokio::spawn(conn);
@@ -1443,7 +1366,7 @@ mod tests {
         });
         let (client, server) = duplex(128 * 1024);
         tokio::spawn(async move {
-            let _ = accept_xhttp(Box::new(server), "/xhttp", handler).await;
+            let _ = accept_xhttp(Box::new(server), "/xhttp", &Arc::default(), handler).await;
         });
         let (mut sender, conn) = h2::client::handshake(client).await.unwrap();
         tokio::spawn(conn);
@@ -1469,6 +1392,198 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(&reply[..], b"ab");
+    }
+
+    /// One client connection to the listener that `transport` serves.
+    async fn xhttp_client(
+        transport: &ServerTransport,
+        handler: &StreamHandler,
+    ) -> h2::client::SendRequest<Bytes> {
+        let (client, server) = duplex(128 * 1024);
+        let (transport, handler) = (transport.clone(), Arc::clone(handler));
+        tokio::spawn(async move {
+            let _ = transport.serve_connection(Box::new(server), handler).await;
+        });
+        let (sender, conn) = h2::client::handshake(client).await.unwrap();
+        tokio::spawn(conn);
+        sender
+    }
+
+    async fn xhttp_request(
+        sender: &mut h2::client::SendRequest<Bytes>,
+        method: http::Method,
+        path: &str,
+    ) -> (h2::client::ResponseFuture, h2::SendStream<Bytes>) {
+        poll_fn(|cx| sender.poll_ready(cx)).await.unwrap();
+        let end = method == http::Method::GET;
+        let request = http::Request::builder()
+            .method(method)
+            .uri(format!("https://localhost{path}"))
+            .body(())
+            .unwrap();
+        sender.send_request(request, end).unwrap()
+    }
+
+    fn xhttp_listener() -> ServerTransport {
+        let options = StreamTransportOptions {
+            transport: "xhttp".into(),
+            ws_path: Some("/xhttp".into()),
+            ..Default::default()
+        };
+        ServerTransport::from_config(Some(&options)).unwrap()
+    }
+
+    /// Echoes the whole upload once it has ended.
+    fn echo_at_end() -> StreamHandler {
+        Arc::new(|mut stream: Box<dyn AsyncReadWrite>| {
+            Box::pin(async move {
+                let mut upload = Vec::new();
+                stream.read_to_end(&mut upload).await.unwrap();
+                stream.write_all(&upload).await.unwrap();
+                stream.shutdown().await.unwrap();
+            })
+        })
+    }
+
+    async fn read_download(response: h2::client::ResponseFuture) -> Vec<u8> {
+        let mut body = response.await.unwrap().into_body();
+        let mut data = Vec::new();
+        while let Some(chunk) = body.data().await {
+            data.extend_from_slice(&chunk.unwrap());
+        }
+        data
+    }
+
+    /// #303: the client opens a connection for each request, and the upload arrives first.
+    #[tokio::test]
+    async fn stream_up_joins_requests_of_two_connections() {
+        let (listener, handler) = (xhttp_listener(), echo_at_end());
+        let mut uploads = xhttp_client(&listener, &handler).await;
+        let mut downloads = xhttp_client(&listener, &handler).await;
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let (response, mut upload) =
+                xhttp_request(&mut uploads, http::Method::POST, "/xhttp/id").await;
+            upload
+                .send_data(Bytes::from_static(b"hello"), true)
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let (download, _) = xhttp_request(&mut downloads, http::Method::GET, "/xhttp/id").await;
+            assert_eq!(read_download(download).await, b"hello");
+            assert_eq!(response.await.unwrap().status(), 200);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn packet_up_orders_uploads_of_several_connections() {
+        let handler: StreamHandler = Arc::new(|mut stream: Box<dyn AsyncReadWrite>| {
+            Box::pin(async move {
+                let mut upload = [0; 3];
+                stream.read_exact(&mut upload).await.unwrap();
+                stream.write_all(&upload).await.unwrap();
+                stream.shutdown().await.unwrap();
+            })
+        });
+        let listener = xhttp_listener();
+        let mut downloads = xhttp_client(&listener, &handler).await;
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let (download, _) = xhttp_request(&mut downloads, http::Method::GET, "/xhttp/id").await;
+            let mut responses = Vec::new();
+            for (path, data) in [("id/2", "c"), ("id/1", "b"), ("id/0", "a")] {
+                let mut sender = xhttp_client(&listener, &handler).await;
+                let path = format!("/xhttp/{path}");
+                let (response, mut upload) =
+                    xhttp_request(&mut sender, http::Method::POST, &path).await;
+                upload.send_data(Bytes::from(data), true).unwrap();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                responses.push((response, sender));
+            }
+            assert_eq!(read_download(download).await, b"abc");
+            for (response, _sender) in responses {
+                assert_eq!(response.await.unwrap().status(), 200);
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    /// A client may repeat an upload on a new connection before the server has the first whole.
+    #[tokio::test]
+    async fn packet_up_delivers_a_repeated_upload_once() {
+        let handler: StreamHandler = Arc::new(|mut stream: Box<dyn AsyncReadWrite>| {
+            Box::pin(async move {
+                let mut upload = [0; 3];
+                stream.read_exact(&mut upload).await.unwrap();
+                stream.write_all(&upload).await.unwrap();
+                stream.shutdown().await.unwrap();
+            })
+        });
+        let listener = xhttp_listener();
+        let mut first = xhttp_client(&listener, &handler).await;
+        let mut second = xhttp_client(&listener, &handler).await;
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let (download, _) = xhttp_request(&mut first, http::Method::GET, "/xhttp/id").await;
+            let (response, mut upload) =
+                xhttp_request(&mut first, http::Method::POST, "/xhttp/id/0").await;
+            upload.send_data(Bytes::from_static(b"a"), false).unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let (repeated, mut again) =
+                xhttp_request(&mut second, http::Method::POST, "/xhttp/id/0").await;
+            again.send_data(Bytes::from_static(b"ab"), true).unwrap();
+            assert_eq!(repeated.await.unwrap().status(), 409);
+            upload.send_data(Bytes::from_static(b"bc"), true).unwrap();
+            assert_eq!(response.await.unwrap().status(), 200);
+            assert_eq!(read_download(download).await, b"abc");
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn uploads_without_a_session_are_refused() {
+        let (listener, handler) = (xhttp_listener(), echo_at_end());
+        let mut sender = xhttp_client(&listener, &handler).await;
+        tokio::time::timeout(Duration::from_secs(8), async {
+            for (path, status) in [("id", 404), ("id/0", 404), ("id/x", 400)] {
+                let path = format!("/xhttp/{path}");
+                let (response, mut upload) =
+                    xhttp_request(&mut sender, http::Method::POST, &path).await;
+                upload.send_data(Bytes::from_static(b"lost"), true).unwrap();
+                assert_eq!(response.await.unwrap().status(), status, "{path}");
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    /// The target gets what the client sent before it left, and then the end.
+    #[tokio::test]
+    async fn a_client_that_resets_the_download_ends_the_session() {
+        let (uploads, mut upload) = mpsc::unbounded_channel();
+        let handler: StreamHandler = Arc::new(move |mut stream: Box<dyn AsyncReadWrite>| {
+            let uploads = uploads.clone();
+            Box::pin(async move {
+                let mut upload = Vec::new();
+                stream.read_to_end(&mut upload).await.unwrap();
+                let _ = uploads.send(upload);
+            })
+        });
+        let listener = xhttp_listener();
+        let mut sender = xhttp_client(&listener, &handler).await;
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let (download, _) = xhttp_request(&mut sender, http::Method::GET, "/xhttp/id").await;
+            let download = download.await.unwrap();
+            let (response, mut send) =
+                xhttp_request(&mut sender, http::Method::POST, "/xhttp/id/0").await;
+            send.send_data(Bytes::from_static(b"hello"), true).unwrap();
+            assert_eq!(response.await.unwrap().status(), 200);
+            assert!(upload.try_recv().is_err());
+            drop(download);
+            assert_eq!(upload.recv().await.unwrap(), b"hello");
+        })
+        .await
+        .unwrap();
     }
 
     /// The handler reads everything of a stream that starts with `r`, and nothing more of one
@@ -1498,7 +1613,7 @@ mod tests {
         });
         let (client, server) = tokio::io::duplex(1024 * 1024);
         tokio::spawn(async move {
-            let _ = accept_xhttp(Box::new(server), "/xhttp", handler).await;
+            let _ = accept_xhttp(Box::new(server), "/xhttp", &Arc::default(), handler).await;
         });
         let large = H2_LARGE_STREAM_WINDOW as usize;
         let (mut sender, conn) = h2::client::Builder::new()
@@ -1553,70 +1668,6 @@ mod tests {
         })
         .await
         .expect("stalled uploads blocked another stream");
-    }
-
-    #[test]
-    fn xhttp_split_session_enforces_cap_overwrite_and_ttl() {
-        let mut sessions = HashMap::new();
-        let base = Instant::now();
-        let ttl = Duration::from_secs(60);
-
-        let (tx1, _rx1) = mpsc::channel(4);
-        assert_eq!(
-            try_register_xhttp_session(&mut sessions, "s1".into(), tx1, base, 2, ttl),
-            Ok(())
-        );
-
-        // Rejects overwriting an active session with the same session ID.
-        let (tx1_dup, _rx1_dup) = mpsc::channel(4);
-        assert_eq!(
-            try_register_xhttp_session(
-                &mut sessions,
-                "s1".into(),
-                tx1_dup,
-                base + Duration::from_secs(1),
-                2,
-                ttl,
-            ),
-            Err(XhttpRegisterError::Duplicate)
-        );
-
-        // Second distinct session fills the cap of 2.
-        let (tx2, _rx2) = mpsc::channel(4);
-        assert_eq!(
-            try_register_xhttp_session(&mut sessions, "s2".into(), tx2, base, 2, ttl),
-            Ok(())
-        );
-
-        // Third distinct session exceeds the cap while both are active.
-        let (tx3, _rx3) = mpsc::channel(4);
-        assert_eq!(
-            try_register_xhttp_session(
-                &mut sessions,
-                "s3".into(),
-                tx3,
-                base + Duration::from_secs(10),
-                2,
-                ttl,
-            ),
-            Err(XhttpRegisterError::CapacityExceeded)
-        );
-
-        // After idle TTL elapses, stale sessions are pruned and new registration succeeds.
-        let (tx3_retry, _rx3_retry) = mpsc::channel(4);
-        assert_eq!(
-            try_register_xhttp_session(
-                &mut sessions,
-                "s3".into(),
-                tx3_retry,
-                base + ttl + Duration::from_secs(1),
-                2,
-                ttl,
-            ),
-            Ok(())
-        );
-        assert_eq!(sessions.len(), 1);
-        assert!(sessions.contains_key("s3"));
     }
 
     #[test]

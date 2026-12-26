@@ -52,6 +52,8 @@ mod vless;
 mod vmess;
 #[cfg(feature = "server_inbounds")]
 mod xhttp_h3;
+#[cfg(feature = "server_inbounds")]
+mod xhttp_session;
 
 use std::collections::HashMap;
 use std::io;
