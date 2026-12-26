@@ -907,6 +907,11 @@ async fn x_honk_datapath_diagnostics_discovery_and_detail_modes() {
     .await;
     assert_eq!(summary["detail"], "summary");
     assert_eq!(summary["kind"], "mock");
+    assert_eq!(summary["backend"], "ebpf");
+    assert_eq!(summary["ebpf"]["kind"], "mock");
+    assert_eq!(summary["tun"], Value::Null);
+    assert_eq!(summary["active_tcp"], 0);
+    assert!(summary["rss_bytes"].is_string());
     assert_eq!(summary["counters"]["available"], true);
     assert!(summary["counters"]["values"]["udp_conn_overflow"].is_string());
     assert!(summary["programs"].is_null());

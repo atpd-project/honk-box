@@ -13,10 +13,21 @@ Both modes share the same canonical tool definitions (`honk_adapter::mcp_tools::
 | --- | --- | --- |
 | Transport | Streamable HTTP (`POST /mcp`) | JSON-RPC over stdin/stdout |
 | Target devices | Local `honk-core` instance | One or more remote profiles in `config.toml` |
-| Shared tools | All 43 tools in `SHARED_MCP_TOOLS` | All 43 tools in `SHARED_MCP_TOOLS` (with optional `device` parameter) |
+| Shared tools | All 43 tools in `SHARED_MCP_TOOLS` ([30 in the userspace engine](#userspace-engine-windows)) | All 43 tools in `SHARED_MCP_TOOLS` (with optional `device` parameter) |
 | Extra tools | None | `list_devices` (lists configured device names and URLs without secrets) |
 | Read-only gate | `services[type="mcp"].read_only: true` | `--read-only` CLI flag |
 | `watch_events` transport | In-process subscription on `observation.events` | Bounded chunked SSE over `GET /api/v1/events` |
+
+## Userspace Engine (Windows)
+
+Windows, and every build without the `core` feature, serves the same endpoint with 30 of the 43 tools, all resources and all prompts:
+
+- **Read-only:** `get_status`, `get_config`, `validate_config`, `trace_route`, `list_rules`, `list_rule_sets`, `list_dns_rules`, `list_dns_cache`, `query_dns`, `list_groups`, `get_group`, `list_nodes`, `get_node`, `list_providers`, `list_connections`, `get_memory`, `get_outbounds`, `get_tailscale_status`, `get_datapath_diagnostics` and `run_diagnostics`.
+- **Mutating:** `set_mode`, `select_group_node`, `probe_delay` (kind `http`), `close_connection`, `close_all_connections`, `flush_dns_cache`, `reload_config`, `refresh_provider`, `update_config_source` and `patch_config_source`.
+
+With the MCP `secret` alone, the two configuration tools cannot change the `native_api`, `clash_api` or `services` settings, and refuse every edit while the file holds a `native_api` or `clash_api` secret; use the Native API secret for that.
+
+The other tools are not listed, and a call to one is an error. `run_diagnostics` passes the datapath check when the TUN and every configured inbound run; it does not expect eBPF. The [userspace routes](./api.md#userspace-engine) describe the results.
 
 ## Security & `read_only` Recommendation
 

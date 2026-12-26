@@ -460,16 +460,6 @@ pub(super) fn discovery(auth: AuthDiscovery, admitted: bool) -> Value {
     })
 }
 
-pub(super) fn version() -> Value {
-    let optional = |value: &str| (!value.is_empty()).then(|| Value::from(value));
-    json!({
-        "api": {"name": "daeuniverse/native", "major": 1, "status": "draft"},
-        "engine": {"name": "honk", "version": honk_core::VERSION},
-        // No build timestamp: the binary carries none, and inventing one would mislead.
-        "build": {"revision": optional(honk_core::REVISION), "target": optional(honk_core::TARGET), "built_at": null},
-    })
-}
-
 pub(super) async fn capabilities(state: &super::NativeState) -> Value {
     let config = &state.observation.configuration;
     let telemetry = &state.observation.telemetry;

@@ -872,7 +872,7 @@ Admitted discovery links these extensions, including `datapath_diagnostics`, in 
 
 In file mode, import and the revision routes return `404 capability_not_supported`.
 
-- `GET /datapath/diagnostics?detail=summary|deep` requires caller authentication and is advertised as `capabilities.resources.x-honk.datapath_diagnostics` with `available: true`. The response carries `observed_at`, `instance_id`, `detail`, `kind`, `state`, `routing_generation_id`, `admission_enabled`, `admission_pressure`, `retire_active`, `flags {vpn_gate, vpn_ready, vpn_interface, raw_flags}`, filtered `degradations`, `counters {available, observed_at, values, error}` (the nine `BPF_STATS_MAP` counters as decimal strings), `maps[]`, `programs` and `errors`. `vpn_gate` and `vpn_ready` are the kernel `DATAPATH_FLAGS_MAP` bits; the userspace VPN bypass state is in `GET /datapath`. `maps[]` lists the core per-CPU occupancy estimates with a `pressure` of `normal`, `warning` or `degraded` at the janitor's watermarks; the auxiliary maps have no `warning` band. `deep` appends the remaining loaded maps as `info_only` metadata. `programs` is null for `summary` and lists program IDs, names, types and map IDs for `deep`. An unknown or invalid `detail` returns `400 invalid_request`.
+- `GET /datapath/diagnostics?detail=summary|deep` requires caller authentication and is advertised as `capabilities.resources.x-honk.datapath_diagnostics` with `available: true`. It carries the fields every engine reports, `backend` (`ebpf` here), `ebpf {kind, state}`, `tun` (null here), `active_tcp`, `active_udp` and `rss_bytes`, and also `observed_at`, `instance_id`, `detail`, `kind`, `state`, `routing_generation_id`, `admission_enabled`, `admission_pressure`, `retire_active`, `flags {vpn_gate, vpn_ready, vpn_interface, raw_flags}`, filtered `degradations`, `counters {available, observed_at, values, error}` (the nine `BPF_STATS_MAP` counters as decimal strings), `maps[]`, `programs` and `errors`. `vpn_gate` and `vpn_ready` are the kernel `DATAPATH_FLAGS_MAP` bits; the userspace VPN bypass state is in `GET /datapath`. `maps[]` lists the core per-CPU occupancy estimates with a `pressure` of `normal`, `warning` or `degraded` at the janitor's watermarks; the auxiliary maps have no `warning` band. `deep` appends the remaining loaded maps as `info_only` metadata. `programs` is null for `summary` and lists program IDs, names, types and map IDs for `deep`. An unknown or invalid `detail` returns `400 invalid_request`.
 
 ### Tailscale status (`x-honk`)
 
@@ -1545,7 +1545,25 @@ These exceptions can extend total shutdown beyond nominal per-stage or HTTP grac
 Windows, and every build without the `core` feature, runs the userspace engine. It serves part of both APIs.
 
 - **Clash API:** every route of the [endpoint map](#endpoint-map) except `/stats`, `/dns/query`, `/cache/*` and `PUT /providers/rules/{name}`. `PUT /configs` with a `path` loads that file. A file that fails validation or names an undefined outbound gets a 400 and the running configuration stays. A name that a subscription may provide is only logged; `/api/v1/reload` does the same. `/memory` and the `memory` field are 0 on Windows. `external_ui` serves an existing folder; this engine does not download a dashboard.
-- **Native API:** `GET /api/v1/health`, `/runtime`, `/groups`, `/connections` and `/rule-sets`, `PUT /groups/{name}/select`, `DELETE /connections/{id}`, `POST /rule-sets/{tag}/refresh` and `/reload`, plus the MCP path. doona needs more than this and does not work with it; use a Clash dashboard.
+- **Native API:** the routes below, plus the MCP path. doona needs more than this and does not work with it; use a Clash dashboard.
+
+| Route | Notes |
+| --- | --- |
+| `GET /health`, `/version`, `/capabilities`, `/runtime` | `/runtime` lists an inbound that stopped under `degradations`. |
+| `GET /runtime/memory`, `/runtime/outbounds` | `process.rss_bytes` is the resident memory (the working set on Windows), or null if the system does not tell. Outbounds cover the connections that are open now. |
+| `GET /nodes`, `/nodes/{id}`, `/providers`; `POST /providers/{name}/refresh` | `/nodes` takes `group_id`, `limit` and `cursor`. A provider's ID is its tag. The refresh answers when it is done. |
+| `GET /groups`, `/groups/{name}`; `PUT /groups/{name}/select`, `/groups/{name}/selection` | A group's ID is its tag. `selection` takes `{"member_id","network"}`, where `member_id` is a member's name or a node ID. |
+| `POST /probes` | Kind `http` only. Tests one node or every member of a group and answers with the results. |
+| `GET /connections`; `DELETE /connections/{id}`, `/connections?all=true` | `limit` keeps the newest. |
+| `GET /rules`, `/rule-sets`, `/dns/rules`; `POST /routing/trace`, `/rule-sets/{tag}/refresh` | The trace applies the current Clash mode: `outbound` is where the flow goes, `rule_outbound` what the rule says. |
+| `POST /dns/query`, `/dns/cache/flush`; `GET /dns/cache` | |
+| `GET /config`, `/config/sources/main`; `PUT /config/sources/main`; `POST /config/validate`, `/operations/reload`, `/reload` | See below. |
+| `PUT /x-honk/runtime/mode`; `GET /x-honk/tailscale` | |
+| `GET /x-honk/datapath/diagnostics` | `backend` is `tun` or `userspace_proxy`; `ebpf` is null, and `tun` is null without a TUN. `inbounds[]` gives the state of each inbound: `listening`, `stopped` or `not_started`. `state` is `failed` if a TUN or every listener is down, and `degraded` if only some listeners are. |
+
+This engine runs one configuration file, whose source ID is `main`. A `PUT` needs `If-Match` with the `content_sha256` it is based on. It checks and applies the new text, then replaces the file; if any step fails, the file and the running configuration stay as they were. `restart_required` names the changed sections that only a restart applies, such as `inbounds`. The file is not writable through the API if the process was started with several `-c` files or `-C`.
+
+An error is `{"error": "..."}`, not the error object of the gateway. Callers without a credential get only `GET` routes, with credentials removed.
 
 The Cargo features are `clash_api` and `userspace_native_api`.
 
