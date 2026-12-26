@@ -164,8 +164,7 @@ where
     }
     debug!(inbound = inbound_name, user = %user_name, %peer, "anytls session authenticated");
 
-    let (read_half, mut write_half) = tokio::io::split(stream);
-    let mut read_half = tokio::io::BufReader::with_capacity(256 * 1024, read_half);
+    let (mut read_half, mut write_half) = tokio::io::split(stream);
     let (writer_tx, mut writer_rx) = mpsc::channel::<OutboundFrame>(WRITER_QUEUE_CAP);
 
     let writer_task = tokio::spawn(async move {
@@ -199,7 +198,7 @@ where
     });
 
     let mut streams: HashMap<u32, mpsc::Sender<Bytes>> = HashMap::new();
-    const RX_SLAB_CAP: usize = 256 * 1024;
+    const RX_SLAB_CAP: usize = 512 * 1024;
     let mut rx_slab = BytesMut::with_capacity(RX_SLAB_CAP);
     let inbound_name_owned = inbound_name.to_owned();
 
@@ -437,7 +436,10 @@ impl AsyncRead for AnyTlsLogicalStream {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        if self.pending.is_empty() {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        while self.pending.is_empty() {
             match self.rx.poll_recv(cx) {
                 Poll::Ready(Some(chunk)) => {
                     self.pending = chunk;
@@ -446,9 +448,18 @@ impl AsyncRead for AnyTlsLogicalStream {
                 Poll::Pending => return Poll::Pending,
             }
         }
-        let n = buf.remaining().min(self.pending.len());
-        buf.put_slice(&self.pending[..n]);
-        self.pending.advance(n);
+        loop {
+            let n = buf.remaining().min(self.pending.len());
+            buf.put_slice(&self.pending[..n]);
+            self.pending.advance(n);
+            if buf.remaining() == 0 || !self.pending.is_empty() {
+                break;
+            }
+            match self.rx.try_recv() {
+                Ok(chunk) => self.pending = chunk,
+                Err(_) => break,
+            }
+        }
         Poll::Ready(Ok(()))
     }
 }

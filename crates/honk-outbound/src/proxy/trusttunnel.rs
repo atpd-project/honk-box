@@ -290,6 +290,7 @@ where
             .initial_window_size(16 * 1024 * 1024)
             .initial_connection_window_size(32 * 1024 * 1024)
             .max_frame_size(64 * 1024)
+            .max_send_buffer_size(2 * 1024 * 1024)
             .handshake::<_, Bytes>(tls_stream),
     )
     .await

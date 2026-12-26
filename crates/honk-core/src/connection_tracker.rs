@@ -8,12 +8,47 @@ use futures::task::AtomicWaker;
 use honk_adapter::{PacketTransport, QuicSendToken, StreamClose, normalize_ip};
 use honk_group::group::DialKey;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::task::{Context, Poll, Wake, Waker};
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+#[cfg(test)]
+use std::task::{Context, Wake};
+use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::OnceLock;
+use tokio::sync::Notify;
+
+#[cfg(test)]
 use tokio::sync::watch;
+
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// Generates a unique RFC 4122 UUID v4 string seeded once from OS CSPRNG,
+/// avoiding per-connection `getrandom` overhead under 30k+ CPS.
+pub(crate) fn fast_uuid_v4_string() -> String {
+    static STATE: OnceLock<(u64, u64, AtomicU64)> = OnceLock::new();
+    let (hi_seed, lo_key, seq) = STATE.get_or_init(|| {
+        let (a, b) = uuid::Uuid::new_v4().as_u64_pair();
+        let (c, _) = uuid::Uuid::new_v4().as_u64_pair();
+        (a, b, AtomicU64::new(c))
+    });
+    let n = seq.fetch_add(1, Ordering::Relaxed);
+    let lo = splitmix64(n) ^ *lo_key;
+    let hi = *hi_seed ^ splitmix64(n.rotate_left(32));
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&hi.to_le_bytes());
+    bytes[8..].copy_from_slice(&lo.to_le_bytes());
+    let id = uuid::Builder::from_random_bytes(bytes).into_uuid();
+    let mut buf = [0u8; uuid::fmt::Hyphenated::LENGTH];
+    id.hyphenated().encode_lower(&mut buf).to_owned()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseOutcome {
@@ -31,20 +66,19 @@ pub struct CloseSummary {
     pub failed: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ClosePhase {
-    Active,
-    Closing,
-    Closed,
-    Failed,
-}
+const CLOSE_ACTIVE: u8 = 0;
+const CLOSE_CLOSING: u8 = 1;
+const CLOSE_CLOSED: u8 = 2;
+const CLOSE_FAILED: u8 = 3;
 
 /// Passes a wake-up on to the task and remembers it.
+#[cfg(test)]
 struct WakeFlag {
     woken: AtomicBool,
     task: AtomicWaker,
 }
 
+#[cfg(test)]
 impl Wake for WakeFlag {
     fn wake(self: Arc<Self>) {
         self.woken.store(true, Ordering::Release);
@@ -54,6 +88,7 @@ impl Wake for WakeFlag {
 
 /// [`watch::Receiver::changed`] for a wait that is polled along with a busy relay: tokio locks
 /// the channel's waiter list on every poll, this only after a wake-up from the channel.
+#[cfg(test)]
 pub(crate) async fn changed<T>(
     receiver: &mut watch::Receiver<T>,
 ) -> Result<(), watch::error::RecvError> {
@@ -80,54 +115,93 @@ pub(crate) async fn changed<T>(
     .await
 }
 
-pub(crate) struct CloseSignal(watch::Sender<ClosePhase>);
+pub(crate) struct CloseSignal {
+    phase: AtomicU8,
+    cancelled_waker: AtomicWaker,
+    completed_notify: Notify,
+}
 
 impl CloseSignal {
     pub(crate) fn new() -> Arc<Self> {
-        Arc::new(Self(watch::channel(ClosePhase::Active).0))
-    }
-
-    pub(crate) fn claim(&self) -> bool {
-        self.0.send_if_modified(|phase| {
-            if *phase != ClosePhase::Active {
-                return false;
-            }
-            *phase = ClosePhase::Closing;
-            true
+        Arc::new(Self {
+            phase: AtomicU8::new(CLOSE_ACTIVE),
+            cancelled_waker: AtomicWaker::new(),
+            completed_notify: Notify::new(),
         })
     }
 
+    pub(crate) fn is_closing(&self) -> bool {
+        self.phase.load(Ordering::Acquire) != CLOSE_ACTIVE
+    }
+
+    pub(crate) fn claim(&self) -> bool {
+        if self
+            .phase
+            .compare_exchange(
+                CLOSE_ACTIVE,
+                CLOSE_CLOSING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            self.cancelled_waker.wake();
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) async fn cancelled(&self) {
-        let mut receiver = self.0.subscribe();
-        while *receiver.borrow_and_update() == ClosePhase::Active {
-            if changed(&mut receiver).await.is_err() {
-                return;
+        let mut registered: Option<Waker> = None;
+        std::future::poll_fn(|cx| {
+            if self.is_closing() {
+                return Poll::Ready(());
+            }
+            if registered
+                .as_ref()
+                .is_some_and(|waker| waker.will_wake(cx.waker()))
+            {
+                return Poll::Pending;
+            }
+            self.cancelled_waker.register(cx.waker());
+            if self.is_closing() {
+                return Poll::Ready(());
+            }
+            registered = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await;
+    }
+
+    pub(crate) fn finish(&self, success: bool) {
+        let next = if success { CLOSE_CLOSED } else { CLOSE_FAILED };
+        let mut cur = self.phase.load(Ordering::Acquire);
+        while cur == CLOSE_ACTIVE || cur == CLOSE_CLOSING {
+            match self
+                .phase
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => {
+                    self.cancelled_waker.wake();
+                    self.completed_notify.notify_waiters();
+                    return;
+                }
+                Err(actual) => cur = actual,
             }
         }
     }
 
-    pub(crate) fn finish(&self, success: bool) {
-        self.0.send_if_modified(|phase| {
-            if matches!(*phase, ClosePhase::Closed | ClosePhase::Failed) {
-                return false;
-            }
-            *phase = if success {
-                ClosePhase::Closed
-            } else {
-                ClosePhase::Failed
-            };
-            true
-        });
-    }
-
     async fn completed(&self) -> CloseOutcome {
-        let mut receiver = self.0.subscribe();
-        match receiver
-            .wait_for(|phase| matches!(phase, ClosePhase::Closed | ClosePhase::Failed))
-            .await
-        {
-            Ok(phase) if *phase == ClosePhase::Closed => CloseOutcome::Closed,
-            _ => CloseOutcome::Failed,
+        loop {
+            let notified = self.completed_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            match self.phase.load(Ordering::Acquire) {
+                CLOSE_CLOSED => return CloseOutcome::Closed,
+                CLOSE_FAILED => return CloseOutcome::Failed,
+                _ => notified.await,
+            }
         }
     }
 }
@@ -449,15 +523,16 @@ impl ConnectionTracker {
     /// Keeps an entry already using this id by giving the new one another.
     fn insert(&self, mut entry: ConnectionEntry, owner: Option<Arc<ConnectionOwner>>) -> String {
         if entry.id.is_empty() {
-            entry.id = uuid::Uuid::new_v4().to_string();
+            entry.id = fast_uuid_v4_string();
         }
         loop {
-            match self.entries.entry(entry.id.clone()) {
+            let key = entry.id.clone();
+            match self.entries.entry(key) {
                 dashmap::mapref::entry::Entry::Occupied(_) => {
-                    entry.id = uuid::Uuid::new_v4().to_string();
+                    entry.id = fast_uuid_v4_string();
                 }
                 dashmap::mapref::entry::Entry::Vacant(slot) => {
-                    let id = entry.id.clone();
+                    let id = slot.key().clone();
                     slot.insert(TrackedConnection {
                         entry,
                         owner,
@@ -842,12 +917,12 @@ impl ConnectionTracker {
         let upload = Arc::new(AtomicU64::new(0));
         let download = Arc::new(AtomicU64::new(0));
         let entry = ConnectionEntry {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: String::new(),
             source: src.to_string(),
             destination: destination.clone(),
             proxy: proxy.clone(),
             #[cfg(feature = "native_api")]
-            routed_outbound: Some(proxy.clone()),
+            routed_outbound: self.native_enabled().then(|| proxy.clone()),
             #[cfg(feature = "native_api")]
             native_flow_id: None,
             rule,
@@ -979,17 +1054,29 @@ impl PacketTransport for TrackedPackets {
         Ok(())
     }
     async fn recv_packet(&self, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
-        tokio::select! {
-            biased;
-            error = self.flow.close.closed() => {
-                // Session tables may hold this transport for longer; no packet passes any more.
-                self.flow.guard.finish();
-                Err(error)
+        self.flow.close.check()?;
+        let mut closed = std::pin::pin!(self.flow.close.closed());
+        let mut recv = self.inner.recv_packet(buf);
+        match std::future::poll_fn(|cx| {
+            if let Poll::Ready(res) = recv.as_mut().poll(cx) {
+                return Poll::Ready(Ok(res));
             }
-            received = self.inner.recv_packet(buf) => {
+            if let Poll::Ready(err) = closed.as_mut().poll(cx) {
+                return Poll::Ready(Err(err));
+            }
+            Poll::Pending
+        })
+        .await
+        {
+            Ok(received) => {
                 let (len, from) = received?;
                 self.flow.download.fetch_add(len as u64, Ordering::Relaxed);
                 Ok((len, from))
+            }
+            Err(error) => {
+                // Session tables may hold this transport for longer; no packet passes any more.
+                self.flow.guard.finish();
+                Err(error)
             }
         }
     }
@@ -1092,6 +1179,18 @@ impl Default for ConnectionTracker {
 #[cfg(test)]
 mod tests {
     use super::ConnectionTracker;
+
+    #[test]
+    fn fast_uuid_v4_produces_unique_rfc4122_v4_ids() {
+        let a = super::fast_uuid_v4_string();
+        let b = super::fast_uuid_v4_string();
+        assert_ne!(a, b);
+        for raw in [&a, &b] {
+            let parsed = uuid::Uuid::parse_str(raw).expect("valid UUID string");
+            assert_eq!(parsed.get_version(), Some(uuid::Version::Random));
+            assert_eq!(parsed.get_variant(), uuid::Variant::RFC4122);
+        }
+    }
 
     #[test]
     fn a_reused_id_does_not_replace_the_other_connection() {
