@@ -2,7 +2,7 @@ use std::net::IpAddr;
 
 use honk_config::routing::ResolveOptions;
 
-use super::{CompiledCondition, ConnectionInfo, Router};
+use super::{CompiledCondition, ConnectionInfo, Facts, Router};
 
 /// The addresses one `resolve` rule found for the destination name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,10 +83,11 @@ impl Router {
             .resolves
             .get(from..)
             .filter(|rules| !rules.is_empty())?;
+        let facts = Facts::new(conn);
         let routed_at = self
             .routes
             .iter()
-            .position(|route| self.matches_route(route, conn, None, |_, _| {}))
+            .position(|route| self.matches_route(route, &facts, None, |_, _| {}))
             .unwrap_or(usize::MAX);
         pending
             .iter()
@@ -98,7 +99,7 @@ impl Router {
                         &rule.conditions,
                         rule.invert,
                         rule.position,
-                        conn,
+                        &facts,
                         None,
                         |_, _| {},
                     )

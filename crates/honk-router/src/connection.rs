@@ -1,8 +1,10 @@
 //! What the rules are matched against.
 
+use std::borrow::Cow;
 use std::net::IpAddr;
 
 use super::ResolvedName;
+use super::resolve::seen_from;
 
 #[derive(Debug, Clone)]
 pub struct ConnectionInfo {
@@ -93,4 +95,58 @@ pub struct PredicateInput<'a> {
     pub client: Option<&'a str>,
     /// Addresses of `domain`; when known, they stand in for `dst_ip`.
     pub resolved: &'a [IpAddr],
+}
+
+/// What every rule is matched against, built once per pass over the rules.
+pub(super) struct Facts<'a> {
+    input: PredicateInput<'a>,
+    found: &'a [ResolvedName],
+}
+
+impl<'a> Facts<'a> {
+    pub(super) fn new(conn: &'a ConnectionInfo) -> Self {
+        Self {
+            input: PredicateInput {
+                domain: conn.domain.as_deref(),
+                dst_ip: Some(conn.dst_ip),
+                dst_port: Some(conn.dst_port),
+                src_ip: Some(conn.src_ip),
+                src_port: Some(conn.src_port),
+                protocol: conn.protocol,
+                sniffed_protocol: conn.sniffed_protocol,
+                process_name: conn.process_name.as_deref(),
+                mac: conn.mac.as_deref(),
+                dscp: conn.dscp,
+                clash_mode: Some(conn.clash_mode),
+                inbound: conn.inbound.as_deref(),
+                inbound_type: conn.inbound_type.as_deref(),
+                auth_user: conn.auth_user.as_deref(),
+                user_id: conn.user_id,
+                android_user: conn.android_user,
+                package_name: conn.package_name.as_deref(),
+                process_path: conn.process_path.as_deref(),
+                domain_is_ech: Some(conn.domain_is_ech),
+                interface_name: conn.interface_name.as_deref(),
+                user: conn.user.as_deref(),
+                client: conn.client.as_deref(),
+                resolved: &[],
+            },
+            found: &conn.resolved,
+        }
+    }
+
+    pub(super) fn protocol(&self) -> &str {
+        self.input.protocol
+    }
+
+    /// The input as the rule at `position` sees it.
+    pub(super) fn at(&self, position: usize) -> Cow<'_, PredicateInput<'a>> {
+        if self.found.is_empty() {
+            return Cow::Borrowed(&self.input);
+        }
+        Cow::Owned(PredicateInput {
+            resolved: seen_from(self.found, position),
+            ..self.input
+        })
+    }
 }
