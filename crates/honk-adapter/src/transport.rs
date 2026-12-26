@@ -6,7 +6,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -68,7 +68,26 @@ impl StreamClose {
     }
 
     pub async fn closed(&self) -> io::Error {
-        std::future::poll_fn(|cx| self.poll_closed(cx)).await
+        let mut registered: Option<Waker> = None;
+        std::future::poll_fn(|cx| {
+            if let Err(err) = self.check() {
+                return Poll::Ready(err);
+            }
+            if registered
+                .as_ref()
+                .is_some_and(|waker| waker.will_wake(cx.waker()))
+            {
+                return Poll::Pending;
+            }
+            self.waker.register(cx.waker());
+            // Checked after registering, so a close in between is not lost.
+            if let Err(err) = self.check() {
+                return Poll::Ready(err);
+            }
+            registered = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
     }
 
     /// Runs one read of a stream this can end, including while it waits for data.
