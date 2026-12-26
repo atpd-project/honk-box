@@ -1,3 +1,4 @@
+mod bridged;
 mod dispatch;
 mod rx;
 #[cfg(test)]
@@ -33,6 +34,7 @@ use super::stats::report;
 use super::udp::{TABLE_LIMIT, UdpTable};
 use super::{DnsConfig, FlowSink, StackOptions};
 use crate::device::{Device, MAX_BATCH};
+use bridged::Bridging;
 use tx::{BlockedFrame, DeviceEgress, PoolEgress};
 
 const RX_BATCH: usize = 64;
@@ -234,6 +236,7 @@ struct Driver<D: Device> {
     udp_reported: usize,
     icmp_inflight: Arc<std::sync::atomic::AtomicUsize>,
     dns_inflight: Arc<std::sync::atomic::AtomicUsize>,
+    bridging: Option<Bridging>,
     drained: bool,
 }
 
@@ -279,6 +282,7 @@ impl<D: Device> Driver<D> {
         let mut replies = ReplySources::new(Arc::clone(&pool), mtu, Arc::clone(&stats));
         replies.watch_with(dev.socket_watcher());
         let udp_limit = udp_table_limit(&queue);
+        let bridging = Bridging::new(&dev, &queue);
         Driver {
             dev,
             tcp,
@@ -306,6 +310,7 @@ impl<D: Device> Driver<D> {
             udp_reported: 0,
             icmp_inflight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             dns_inflight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            bridging,
             drained: true,
         }
     }
@@ -326,10 +331,18 @@ impl<D: Device> Driver<D> {
             self.udp.set_now(self.tcp.now());
             busy = false;
             let sink = Arc::clone(&self.sink);
+            if let Some(bridging) = &mut self.bridging {
+                bridging.begin_round(&*sink);
+            }
             let mut drained = Ok(false);
             sink.udp_round(&mut || {
-                drained = self.drain_rx(cx).map(|read| self.drain_handoffs() | read);
+                drained = self
+                    .drain_rx(cx)
+                    .map(|read| self.drain_handoffs() | self.drain_verdicts(cx) | read);
             });
+            if let Some(bridging) = &mut self.bridging {
+                bridging.end_round();
+            }
             match drained {
                 Ok(read) => busy |= read,
                 Err(err) => return Poll::Ready(Err(err)),
@@ -353,6 +366,10 @@ impl<D: Device> Driver<D> {
         if now >= self.next_sweep {
             let now_i = i64::try_from(now).unwrap_or(i64::MAX);
             self.udp.sweep(now_i);
+            if let Some(bridging) = &mut self.bridging {
+                let timeout = self.options.udp_timeout.as_micros();
+                bridging.sweep(now, u64::try_from(timeout).unwrap_or(u64::MAX));
+            }
             report(
                 &self.pool.stats.udp_sessions,
                 &mut self.udp_reported,

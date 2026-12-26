@@ -68,7 +68,7 @@ fn echo_reply(pool: &TxPool, stats: &StackStats, view: &IpView<'_>) {
     }
 }
 
-fn is_echo_request(view: &IpView<'_>) -> bool {
+pub(super) fn is_echo_request(view: &IpView<'_>) -> bool {
     matches!(
         (view.dst, view.l4.first()),
         (IpAddr::V4(_), Some(8)) | (IpAddr::V6(_), Some(128))
@@ -160,6 +160,9 @@ impl<D: Device> Driver<D> {
     }
 
     fn dispatch<'a>(&mut self, view: &IpView<'a>, gather: &mut Gather<'a>) {
+        if self.bridge(view) {
+            return;
+        }
         match view.kind {
             L4Kind::Icmp => self.on_icmp(view, gather),
             L4Kind::Udp => match self.parse_udp(view) {
