@@ -145,16 +145,16 @@ Adding, changing or clearing an entry publishes `runtime.updated`.
 | --- | --- | --- |
 | `persistence` | The state database could not be opened or reset at startup. | Restart |
 | `state_cache` | The state database's cache tables could not be opened. | Restart |
-| `quic_probe` | A Score group needs QUIC probes, but the startup target or client is unavailable; see below. | Clears when an applied configuration has no Score group, or on restart once the target resolves. |
+| `quic_probe` | A Score group needs QUIC probes, but their target or client is unavailable; see below. | Clears when an applied configuration has no Score group, or when the next probe resolves the host. Other causes need a restart. |
 | `pname_routing` | A rule uses `pname()`, but cgroup v2 hooks are absent or only thread names are available. | Every configuration application |
 | `iface_watch` | The real backend could not subscribe to rtnetlink or register polling. | Restart |
 | `interface_binding` | A configured `lan_interface` or `wan_interface` entry is not fully bound. | Clears automatically when every entry is bound. |
 | `udp_trace` | Kernel UDP receive tracing is unavailable during flow recording. | Every UDP listener start |
 
-For `quic_probe`, the startup target or client failed in one of these ways:
+For `quic_probe`, the target or client failed in one of these ways:
 
 - The first `tcp_check_url` is not an HTTPS URL.
-- Its host does not resolve.
+- Its host does not resolve. Later probes try again.
 - The QUIC client cannot be built.
 
 The probe target is chosen at startup. Reason `restart_required` means a reload added a Score group to a process that started without one.

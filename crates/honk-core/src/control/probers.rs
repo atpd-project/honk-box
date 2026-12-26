@@ -4,6 +4,7 @@ use honk_group::group::{
     ScoreFeedback, ScoreOutcome, ScoreReporter, ScoreSelectionContext, ScoreSource, ScoreTarget,
     SelectionNetwork,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) mod http;
 
@@ -96,12 +97,18 @@ pub(super) struct QuicScoreProbeTarget {
     resolver: Option<honk_group::alive::ResolveHook>,
     /// `Err` holds the reason QUIC probes are disabled.
     resolved: tokio::sync::OnceCell<Result<QuicScoreTarget, &'static str>>,
+    /// The last lookup found no address; the next probe tries again.
+    unresolved: AtomicBool,
     /// Whether the applied configuration has a Score group; the target is
     /// built at startup, so a reload only changes this. Held while
     /// publishing, so a probe cannot republish what a reload just cleared.
     needed: parking_lot::Mutex<bool>,
     degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("tcp_check_url host did not resolve")]
+struct QuicTargetUnresolved;
 
 impl QuicScoreProbeTarget {
     /// Lists `quic_probe` in `degradations` while the probes are disabled.
@@ -119,6 +126,7 @@ impl QuicScoreProbeTarget {
             port,
             resolver,
             resolved: tokio::sync::OnceCell::new(),
+            unresolved: AtomicBool::new(false),
             needed: parking_lot::Mutex::new(true),
             degradations,
         };
@@ -127,12 +135,23 @@ impl QuicScoreProbeTarget {
     }
 
     pub(super) async fn resolve(&self) -> anyhow::Result<Option<&QuicScoreTarget>> {
-        let target = self
+        let target = match self
             .resolved
             .get_or_try_init(|| resolve_quic_score_target(&self.url, self.resolver.clone()))
-            .await?;
-        // A usable target never becomes disabled, and `new` already published that.
-        if target.is_err() {
+            .await
+        {
+            Ok(target) => target,
+            Err(error) if error.is::<QuicTargetUnresolved>() => {
+                if !self.unresolved.swap(true, Ordering::Relaxed) {
+                    warn!("Score QUIC probe disabled until DNS works: {error}");
+                }
+                self.report();
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        // A usable target never becomes disabled; report only what changed.
+        if target.is_err() || self.unresolved.swap(false, Ordering::Relaxed) {
             self.report();
         }
         Ok(target.as_ref().ok())
@@ -156,9 +175,13 @@ impl QuicScoreProbeTarget {
         let disabled = if self.port.is_none() {
             Some("unsupported_url")
         } else {
-            self.resolved
-                .get()
-                .and_then(|target| target.as_ref().err().copied())
+            match self.resolved.get() {
+                Some(target) => target.as_ref().err().copied(),
+                None => self
+                    .unresolved
+                    .load(Ordering::Relaxed)
+                    .then_some("resolution_failed"),
+            }
         };
         match disabled.filter(|_| needed) {
             Some(reason) => self
@@ -683,10 +706,7 @@ async fn resolve_quic_score_target(
                 Err(error) if honk_outbound::proxy::is_packet_rejection(&error) => {
                     return Err(error);
                 }
-                Err(_) => {
-                    warn!("Score QUIC probe disabled: tcp_check_url host resolution failed");
-                    return Ok(Err("resolution_failed"));
-                }
+                Err(_) => return Err(QuicTargetUnresolved.into()),
             },
             None => honk_transport::bootstrap::resolve(&host)
                 .await
@@ -698,13 +718,7 @@ async fn resolve_quic_score_target(
                 .unwrap_or_default(),
         }
     };
-    let addr = match addrs.into_iter().next() {
-        Some(addr) => addr,
-        None => {
-            warn!("Score QUIC probe disabled: tcp_check_url host did not resolve");
-            return Ok(Err("resolution_failed"));
-        }
-    };
+    let addr = addrs.into_iter().next().ok_or(QuicTargetUnresolved)?;
     let identity = host
         .parse::<std::net::IpAddr>()
         .map_or_else(|_| ScoreTarget::domain(&host, port), |_| addr.into());
