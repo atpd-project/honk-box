@@ -65,7 +65,7 @@ impl NativeObservation {
         ));
         let configuration = Arc::new(super::config::ConfigService::new(
             config.experimental.native_api.clone(),
-            config.experimental.clash_api.secret.clone(),
+            super::secrets::ListenerSecrets::from_config(config),
             instance_id.clone(),
             Arc::clone(&operations),
         ));

@@ -51,8 +51,18 @@ impl ListenerSecrets {
 
     /// Adds the effective secrets of `config`.
     pub(crate) fn with_config(self, config: &Config) -> Self {
-        self.with_secret(&config.experimental.native_api.secret)
-            .with_secret(&config.experimental.clash_api.secret)
+        config.api_services().fold(
+            self.with_secret(&config.experimental.native_api.secret)
+                .with_secret(&config.experimental.clash_api.secret),
+            |secrets, api| secrets.with_secret(&api.secret),
+        )
+    }
+
+    pub(crate) fn merged(self, other: &Self) -> Self {
+        other
+            .values
+            .iter()
+            .fold(self, |secrets, value| secrets.with_secret(value))
     }
 
     /// Adds both effective secrets the configuration db holds.

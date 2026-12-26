@@ -78,7 +78,9 @@ pub(super) async fn source(
 fn holds_api_secret(config: Option<&Config>) -> bool {
     config.is_none_or(|config| {
         let apis = &config.experimental;
-        !apis.native_api.secret.is_empty() || !apis.clash_api.secret.is_empty()
+        !apis.native_api.secret.is_empty()
+            || !apis.clash_api.secret.is_empty()
+            || config.api_services().any(|api| !api.secret.is_empty())
     })
 }
 

@@ -572,7 +572,25 @@ fn merge_object(dst: &mut Map<String, Value>, src: Map<String, Value>) {
     }
 }
 
+pub(crate) fn is_api_service(service: &Value) -> bool {
+    service["type"]
+        .as_str()
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("api"))
+}
+
+/// The `services[]` entries of type `api` in a source document.
+pub(crate) fn api_service_values(value: &Value) -> impl Iterator<Item = &Value> {
+    let services = value.get("services").and_then(Value::as_array);
+    services
+        .into_iter()
+        .flatten()
+        .filter(|service| is_api_service(service))
+}
+
 pub(crate) fn value_contains_api_secret(value: &Value) -> bool {
+    if api_service_values(value).any(|service| service.get("secret").is_some()) {
+        return true;
+    }
     let Some(exp) = value.get("experimental").and_then(Value::as_object) else {
         return false;
     };
