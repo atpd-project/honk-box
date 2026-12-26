@@ -1,3 +1,3 @@
 Added
 
-- Server-side VLESS inbounds with `transport: xhttp` and TLS ALPN containing `"h3"` now also accept XHTTP over HTTP/3 (QUIC) on the same UDP port, supporting both `stream-one` and split (`stream-up`/`packet-up`) sessions.
+- VLESS inbounds with `transport: xhttp` and `h3` in `tls.alpn` also accept XHTTP over HTTP/3 (QUIC), in all three modes, on the UDP port with the number of their TCP port. honk does not start if that UDP port is in use. REALITY inbounds are not affected.

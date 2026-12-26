@@ -7,6 +7,8 @@ mod auto_redirect;
 mod cloudflared;
 mod direct;
 #[cfg(feature = "server_inbounds")]
+mod h3_stop;
+#[cfg(feature = "server_inbounds")]
 mod hysteria2;
 mod mixed;
 #[cfg(feature = "server_inbounds")]
