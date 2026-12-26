@@ -271,6 +271,7 @@ async fn relay_tun_direct_io(
     close: Option<&honk_adapter::StreamClose>,
     label: &str,
 ) -> (u64, u64) {
+    use std::future::Future as _;
     use std::pin::Pin;
     use std::task::Poll;
     use tokio::io::AsyncWrite as _;
@@ -281,6 +282,7 @@ async fn relay_tun_direct_io(
     let mut down_bytes = 0u64;
     let mut up_done = false;
     let mut down_done = false;
+    let mut closed = std::pin::pin!(close.map(honk_adapter::StreamClose::closed));
 
     let res = tokio::task::coop::unconstrained(std::future::poll_fn(|cx| {
         if let Some(Err(err)) = close.map(honk_adapter::StreamClose::check) {
@@ -339,8 +341,8 @@ async fn relay_tun_direct_io(
         }
         if up_done && down_done {
             Poll::Ready(Ok(()))
-        } else if let Some(close) = close {
-            close.poll_closed(cx).map(Err)
+        } else if let Some(closed) = closed.as_mut().as_pin_mut() {
+            closed.poll(cx).map(Err)
         } else {
             Poll::Pending
         }
@@ -418,9 +420,15 @@ async fn relay_tun_tcp(
                     .as_direct_io()
                     .and_then(|io| io.attach_owned(&mut owned))
                 {
-                    let res = std::future::poll_fn(|cx| match guarded.close.poll_closed(cx) {
-                        std::task::Poll::Ready(err) => std::task::Poll::Ready(Err(err)),
-                        std::task::Poll::Pending => attached.poll_done(cx),
+                    let mut closed = std::pin::pin!(guarded.close.closed());
+                    let res = std::future::poll_fn(|cx| {
+                        if let Err(err) = guarded.close.check() {
+                            return std::task::Poll::Ready(Err(err));
+                        }
+                        if let std::task::Poll::Ready(res) = attached.poll_done(cx) {
+                            return std::task::Poll::Ready(res);
+                        }
+                        closed.as_mut().poll(cx).map(Err)
                     })
                     .await;
                     let (up, down) = attached.moved();
