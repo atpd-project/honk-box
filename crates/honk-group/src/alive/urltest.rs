@@ -471,9 +471,12 @@ impl AliveDialerSet {
             }
             Err(_) => Self::merge_check_addrs(Vec::new(), url, 80),
         };
-        self.url_check_ips
-            .write()
-            .insert(url.to_string(), ips.clone());
+        // An empty list would keep the members dead after DNS recovers.
+        if !ips.is_empty() {
+            self.url_check_ips
+                .write()
+                .insert(url.to_string(), ips.clone());
+        }
         Ok(ips)
     }
 

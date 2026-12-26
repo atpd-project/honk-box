@@ -144,7 +144,7 @@ TCP 在 copy 读取成功或 splice 写入目标 socket 成功时立即计数，
 | --- | --- | --- |
 | `persistence` | 启动时无法打开或重置状态数据库。 | 重启 |
 | `state_cache` | 无法打开状态数据库的缓存表。 | 重启 |
-| `quic_probe` | Score 组需要 QUIC 探测，但启动时的目标或客户端不可用，详见下文。 | 已应用的配置不再含 Score 组，或重启后目标解析成功时清除。 |
+| `quic_probe` | Score 组需要 QUIC 探测，但探测目标或客户端不可用，详见下文。 | 已应用的配置不再含 Score 组，或后续探测成功解析主机时清除。其他原因需要重启。 |
 | `pname_routing` | 规则使用 `pname()`，但缺少 cgroup v2 hook 或只能获取线程名。 | 每次应用配置 |
 | `iface_watch` | 真实后端无法订阅 rtnetlink 事件或注册轮询。 | 重启 |
 | `interface_binding` | 某个已配置的 `lan_interface` 或 `wan_interface` 条目尚未完全绑定。 | 所有条目绑定后自动清除。 |
@@ -153,7 +153,7 @@ TCP 在 copy 读取成功或 splice 写入目标 socket 成功时立即计数，
 `quic_probe` 的目标或客户端故障包括：
 
 - 第一个 `tcp_check_url` 不是 HTTPS URL。
-- 目标主机无法解析。
+- 目标主机无法解析。后续探测会重试。
 - 无法创建 QUIC 客户端。
 
 探测目标在启动时确定。原因 `restart_required` 表示进程启动时还没有 Score 组，是 reload 之后才加进来的。

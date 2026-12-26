@@ -728,6 +728,31 @@ impl HttpProber for DelayedHttpProber {
     }
 }
 
+#[tokio::test]
+async fn failed_group_check_url_lookup_is_retried() {
+    let set = AliveDialerSet::new();
+    let online = Arc::new(AtomicBool::new(false));
+    set.set_resolver(Arc::new({
+        let online = Arc::clone(&online);
+        move |_, port| {
+            let online = online.load(Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(online
+                    .then(|| SocketAddr::from(([127, 0, 0, 1], port)))
+                    .into_iter()
+                    .collect())
+            })
+        }
+    }));
+    let url = "http://check.invalid/";
+    assert!(set.check_ips_for_url(url).await.unwrap().is_empty());
+    online.store(true, Ordering::SeqCst);
+    assert_eq!(
+        set.check_ips_for_url(url).await.unwrap(),
+        ["127.0.0.1:80".parse::<SocketAddr>().unwrap()]
+    );
+}
+
 /// Only proxies use the check URL, so a direct-only config never looks it up.
 #[tokio::test]
 async fn check_url_is_resolved_only_when_a_proxy_is_registered() {

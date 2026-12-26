@@ -981,8 +981,17 @@ async fn disabled_quic_probes_are_reported_while_a_score_group_needs_them() {
     assert_eq!(reason(), Some("unsupported_url"));
     drop(plain);
 
-    let unresolved: honk_group::alive::ResolveHook =
-        Arc::new(|_, _| Box::pin(async { Err(anyhow::anyhow!("no answer")) }));
+    let online = Arc::new(AtomicBool::new(false));
+    let unresolved: honk_group::alive::ResolveHook = Arc::new({
+        let online = Arc::clone(&online);
+        move |_, port| {
+            let online = online.load(Ordering::SeqCst);
+            Box::pin(async move {
+                anyhow::ensure!(online, "no answer");
+                Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
+            })
+        }
+    });
     let target = QuicScoreProbeTarget::new(
         "https://quic.example/".into(),
         Some(unresolved),
@@ -994,6 +1003,11 @@ async fn disabled_quic_probes_are_reported_while_a_score_group_needs_them() {
     assert_eq!(reason(), None);
     assert!(target.resolve().await.unwrap().is_none());
     assert_eq!(reason(), None, "an unneeded target stays unlisted");
+    target.set_needed(true);
+    assert_eq!(reason(), Some("resolution_failed"));
+    online.store(true, Ordering::SeqCst);
+    assert!(target.resolve().await.unwrap().is_some());
+    assert_eq!(reason(), None, "a failed lookup is not permanent");
 
     let literal = QuicScoreProbeTarget::new(
         "https://127.0.0.1:9443/".into(),

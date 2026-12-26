@@ -325,7 +325,7 @@ impl AliveDialerSet {
         };
         let hostname = target.host();
 
-        // Use cached IPs from startup (Go: TcpCheckOption.Ip46).
+        // Use the IPs cached by the health cycle (Go: TcpCheckOption.Ip46).
         // Avoids repeated DNS resolution which can fail transiently and
         // cascade into all nodes being marked dead simultaneously.
         // Configured dae-format literal fallbacks remain usable when DNS
