@@ -268,6 +268,10 @@ fn no_clash_api(config: &Config) -> anyhow::Result<()> {
         config.experimental.clash_api.external_controller.is_empty(),
         "experimental.clash_api.external_controller is set; --store db runs without the Clash API"
     );
+    ensure!(
+        config.api_services().next().is_none(),
+        "services has an entry of type 'api'; --store db runs without the sing-box API"
+    );
     Ok(())
 }
 

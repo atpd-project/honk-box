@@ -62,8 +62,8 @@ fn source_path(accepted: &Accepted, index: usize) -> &Path {
 
 pub(crate) struct ConfigService {
     settings: NativeApiConfig,
-    /// Restart-required like every listener secret, so the startup value masks every response.
-    clash_secret: String,
+    /// Restart-required like every listener secret, so the startup values mask every response.
+    startup_secrets: ListenerSecrets,
     instance_id: String,
     operations: Arc<OperationStore>,
     pub(crate) sources: Arc<AcceptedSources>,
@@ -131,13 +131,13 @@ enum Work {
 impl ConfigService {
     pub(crate) fn new(
         settings: NativeApiConfig,
-        clash_secret: String,
+        startup_secrets: ListenerSecrets,
         instance_id: String,
         operations: Arc<OperationStore>,
     ) -> Self {
         Self {
             settings,
-            clash_secret,
+            startup_secrets,
             instance_id,
             operations,
             sources: Arc::new(AcceptedSources::default()),
@@ -291,9 +291,7 @@ impl ConfigService {
     /// The secret set for `accepted`, rebuilt only when its sources are a new `SourceUpdate`.
     pub(crate) fn secrets(&self, accepted: Option<&Accepted>) -> Arc<ListenerSecrets> {
         let Some(accepted) = accepted else {
-            return Arc::new(
-                ListenerSecrets::new(&[], &self.settings.secret).with_secret(&self.clash_secret),
-            );
+            return Arc::new(self.startup_secrets.clone());
         };
         let mut cached = self.secrets.lock();
         if let Some((update, secrets)) = cached.as_ref()
@@ -301,8 +299,8 @@ impl ConfigService {
         {
             return Arc::clone(secrets);
         }
-        let mut secrets = ListenerSecrets::new(&accepted.update.sources, &self.settings.secret)
-            .with_secret(&self.clash_secret);
+        let mut secrets =
+            ListenerSecrets::new(&accepted.update.sources, "").merged(&self.startup_secrets);
         // Db sources are stripped, so the stored values are the only record of them.
         if let Some(SourceStore::Db(database)) = &*self.store.read() {
             secrets = secrets.with_all(&database.listener_secrets());

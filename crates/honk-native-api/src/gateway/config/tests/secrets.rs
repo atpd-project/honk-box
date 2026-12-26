@@ -139,7 +139,10 @@ async fn every_masked_listener_secret_is_refused_in_written_content() {
                 "experimental": {
                     "native_api": {"secret": "overridden-listener-token"},
                     "clash_api": {"secret": QUOTED}
-                }
+                },
+                "services": [
+                    {"type": "api", "listen": "127.0.0.1:9095", "secret": "api-service-token"}
+                ]
             }))
             .unwrap(),
         );
@@ -162,7 +165,13 @@ async fn every_masked_listener_secret_is_refused_in_written_content() {
     let config = fixture.get(CONFIG).await;
     let locked = source(&config, &fixture.originals["locked.json"]);
     assert_eq!(locked["writable"], true);
-    for value in [SECRET, CLASH, "overridden-listener-token", QUOTED] {
+    for value in [
+        SECRET,
+        CLASH,
+        "overridden-listener-token",
+        QUOTED,
+        "api-service-token",
+    ] {
         let copied = format!(
             "{}\n",
             serde_json::to_string(&json!({"_note": format!("{value} copied here")})).unwrap()

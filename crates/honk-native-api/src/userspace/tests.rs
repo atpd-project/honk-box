@@ -968,6 +968,15 @@ async fn the_mcp_secret_neither_finds_nor_changes_what_opens_the_native_api() {
 
     let mut anonymous = with_mcp_secret("");
     anonymous["experimental"]["native_api"]["allow_anonymous_loopback"] = json!(true);
+
+    let mut other = anonymous.clone();
+    let api = json!({ "type": "api", "listen": "127.0.0.1:9095", "secret": "api-service-token" });
+    other["services"].as_array_mut().unwrap().push(api);
+    let engine = running(&other, true);
+    let guess = patch("api-service-token", "guessed-by-search", true);
+    let reply = tool(&engine.app, MCP, "patch_config_source", guess).await;
+    assert_eq!(reply["isError"], true, "{reply}");
+
     let engine = running(&anonymous, true);
     let before = engine.text();
     for (target, replacement) in [

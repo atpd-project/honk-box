@@ -7,7 +7,10 @@ use serde_json::{Map, Value};
 
 use crate::diagnostic::DiagnosticSources;
 use crate::node::Node;
-use crate::sources::{SourceSnapshot, merge_json_values, value_contains_api_secret};
+use crate::sources::{
+    SourceSnapshot, api_service_values, is_api_service, merge_json_values,
+    value_contains_api_secret,
+};
 use crate::subscription::Subscription;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -383,7 +386,8 @@ pub fn remove_subscription_source(
         .map_err(|_| SourceEditError::default())
 }
 
-/// Remove every `secret` key inside `experimental.native_api` and `experimental.clash_api`.
+/// Remove every `secret` key inside `experimental.native_api`, `experimental.clash_api`
+/// and the `services[]` of type `api`.
 pub fn strip_listener_secrets(content: &str) -> Result<String, SourceEditError> {
     let mut root: Value = serde_json::from_str(content).map_err(|_| SourceEditError::default())?;
     if let Some(exp) = root
@@ -395,6 +399,18 @@ pub fn strip_listener_secrets(content: &str) -> Result<String, SourceEditError> 
             if let Some(section) = exp.get_mut(key).and_then(Value::as_object_mut) {
                 section.remove("secret");
             }
+        }
+    }
+    for service in root
+        .get_mut("services")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if is_api_service(service)
+            && let Some(service) = service.as_object_mut()
+        {
+            service.remove("secret");
         }
     }
     if value_contains_api_secret(&root) {
@@ -409,6 +425,11 @@ pub fn visit_listener_secret_values(
 ) -> Result<(), SourceEditError> {
     let root: Value =
         serde_json::from_str(&source.content).map_err(|_| SourceEditError::default())?;
+    for service in api_service_values(&root) {
+        if let Some(secret) = service["secret"].as_str() {
+            visit(secret);
+        }
+    }
     let Some(exp) = root.get("experimental").and_then(Value::as_object) else {
         return Ok(());
     };

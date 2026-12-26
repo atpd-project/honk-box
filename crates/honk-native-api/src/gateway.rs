@@ -161,19 +161,26 @@ impl NativeState {
         started: Instant,
     ) -> anyhow::Result<Self> {
         let config = control.config_handle();
-        let (settings, mcp, clash_secret, data_dir) = {
+        let (settings, mcp, clash_secret, api_secrets, data_dir) = {
             let config = config.read().await;
             (
                 config.experimental.native_api.clone(),
                 config.mcp().cloned(),
                 config.experimental.clash_api.secret.clone(),
+                config
+                    .api_services()
+                    .map(|api| api.secret.clone())
+                    .collect::<Vec<_>>(),
                 honk_config::paths::state_dir_for(&config.runtime().data_dir),
             )
         };
         for (api, secret) in [
             ("native_api", &settings.secret),
             ("clash_api", &clash_secret),
-        ] {
+        ]
+        .into_iter()
+        .chain(api_secrets.iter().map(|secret| ("services.api", secret)))
+        {
             if !secret.is_empty() && secret.len() < secrets::MIN_MASKED_SECRET {
                 tracing::warn!(
                     api,

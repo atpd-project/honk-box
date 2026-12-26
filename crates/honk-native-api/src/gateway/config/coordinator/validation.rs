@@ -173,6 +173,7 @@ impl CandidateCheck {
             (validated.config.experimental.native_api != active.experimental.native_api
                 || validated.config.experimental.clash_api.secret
                     != active.experimental.clash_api.secret
+                || !validated.config.api_services().eq(active.api_services())
                 || (matches!(self.store, SourceStore::Db(_))
                     && validated.config.runtime().data_dir != active.runtime().data_dir))
                 .then_some(WriteRefusal::ListenerSettingsChanged)
