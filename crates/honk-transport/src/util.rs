@@ -224,6 +224,46 @@ fn bind_socket_interface(
     Ok(())
 }
 
+/// The local address `opts` sets for a socket to `peer`.
+pub(crate) fn configured_source(
+    opts: &SocketDialOptions,
+    peer: IpAddr,
+) -> io::Result<Option<IpAddr>> {
+    let address = match peer {
+        IpAddr::V4(_) => opts.bind_addr_v4.map(IpAddr::V4),
+        IpAddr::V6(_) => opts.bind_addr_v6.map(IpAddr::V6),
+    };
+    // Windows sends by the interface that has the source address.
+    #[cfg(windows)]
+    if address.is_none()
+        && let Some(name) = opts.bind_interface.as_deref()
+        && !peer.to_canonical().is_loopback()
+    {
+        let found = honk_platform::interface::addresses_of(name);
+        return interface_source(found.iter().map(|net| net.addr()), peer.is_ipv4())
+            .map(Some)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::AddrNotAvailable,
+                    format!("interface '{name}' has no usable address"),
+                )
+            });
+    }
+    Ok(address)
+}
+
+/// The address of an interface that connections out of it use.
+#[cfg(any(windows, test))]
+fn interface_source(mut addresses: impl Iterator<Item = IpAddr>, ipv4: bool) -> Option<IpAddr> {
+    addresses.find(|address| {
+        address.is_ipv4() == ipv4
+            && match address {
+                IpAddr::V4(v4) => !v4.is_link_local() && !v4.is_loopback(),
+                IpAddr::V6(v6) => !v6.is_unicast_link_local() && !v6.is_loopback(),
+            }
+    })
+}
+
 /// Create a nonblocking TCP socket for `addr`, applying mark, interface/source
 /// bind, TFO, and optional MPTCP from `opts`.
 fn new_tcp_socket_with_options(
@@ -293,11 +333,7 @@ fn new_tcp_socket_with_options(
         }
         apply_tcp_keepalive(&socket)?;
     }
-    let configured = match addr {
-        SocketAddr::V4(_) => opts.bind_addr_v4.map(IpAddr::V4),
-        SocketAddr::V6(_) => opts.bind_addr_v6.map(IpAddr::V6),
-    };
-    let source = match configured {
+    let source = match configured_source(opts, addr.ip())? {
         Some(ip) => Some(ip),
         None if opts.netns.is_some() => None,
         None => source_for(addr.ip())?,
@@ -528,14 +564,11 @@ pub fn marked_udp_socket_with_options(
     bind_addr: SocketAddr,
     opts: &SocketDialOptions,
 ) -> io::Result<std::net::UdpSocket> {
-    let effective_bind = match bind_addr {
-        SocketAddr::V4(v4) if v4.ip().is_unspecified() => {
-            SocketAddr::new(IpAddr::V4(opts.bind_addr_v4.unwrap_or(*v4.ip())), v4.port())
-        }
-        SocketAddr::V6(v6) if v6.ip().is_unspecified() => {
-            SocketAddr::new(IpAddr::V6(opts.bind_addr_v6.unwrap_or(*v6.ip())), v6.port())
-        }
-        other => other,
+    let effective_bind = if bind_addr.ip().is_unspecified() {
+        let source = configured_source(opts, bind_addr.ip())?;
+        SocketAddr::new(source.unwrap_or(bind_addr.ip()), bind_addr.port())
+    } else {
+        bind_addr
     };
     let domain = if effective_bind.is_ipv4() {
         socket2::Domain::IPV4
@@ -685,6 +718,16 @@ pub async fn udp_marked_bind(bind_addr: SocketAddr) -> io::Result<tokio::net::Ud
 #[cfg(test)]
 mod wan_device_tests {
     use super::*;
+
+    #[test]
+    fn an_interface_sends_from_its_routable_address() {
+        let addresses = ["169.254.7.1", "fe80::1", "192.0.2.5", "2001:db8::5"]
+            .map(|address| address.parse::<IpAddr>().unwrap());
+        let source = |ipv4| interface_source(addresses.into_iter(), ipv4);
+        assert_eq!(source(true), Some(addresses[2]));
+        assert_eq!(source(false), Some(addresses[3]));
+        assert_eq!(interface_source(addresses[..2].iter().copied(), true), None);
+    }
 
     #[test]
     fn only_bypass_marked_sockets_off_loopback_bind_the_wan_device() {

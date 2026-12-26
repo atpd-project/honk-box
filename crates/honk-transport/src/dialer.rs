@@ -9,8 +9,9 @@ use honk_config::node::Node;
 use tokio::net::{TcpStream, UdpSocket};
 
 use crate::util::{
-    SocketDialOptions, bypass_mark, connect_addr_with_options, connect_addrs_with_options,
-    connect_with_options, marked_udp_socket_with_options, udp_bind_addr,
+    SocketDialOptions, bypass_mark, configured_source, connect_addr_with_options,
+    connect_addrs_with_options, connect_with_options, marked_udp_socket_with_options,
+    udp_bind_addr,
 };
 
 pub use honk_adapter::Dialer;
@@ -27,11 +28,7 @@ pub struct OutboundDialer {
 impl OutboundDialer {
     /// Binds a UDP socket for `peer`, off honk's own TUN unless the node sets its own address.
     pub fn bind_udp_to(&self, peer: SocketAddr) -> io::Result<UdpSocket> {
-        let configured = match peer {
-            SocketAddr::V4(_) => self.socket.bind_addr_v4.map(IpAddr::V4),
-            SocketAddr::V6(_) => self.socket.bind_addr_v6.map(IpAddr::V6),
-        };
-        self.bind_udp(match configured {
+        self.bind_udp(match configured_source(&self.socket, peer.ip())? {
             Some(ip) => SocketAddr::new(ip, 0),
             None if self.socket.netns.is_some() => match peer {
                 SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
