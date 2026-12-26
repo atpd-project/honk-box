@@ -342,6 +342,7 @@ Identity is stable across rename, reload, and subscription refresh when the dial
 | `anytls` | — | Yes | Yes* | Multiplexed TLS sessions and UoT v2 |
 | `http` | `https` | Yes | No | HTTP/1.1 and HTTP/2 CONNECT |
 | `naive` | `naive+https` | Yes | Configurable | Pooled H2 CONNECT with Chrome TLS, Variant 1 padding, and opt-in UoT v2 |
+| `trusttunnel` | `tt` | Yes | Yes | HTTP/2 CONNECT, or HTTP/3 with `h3` |
 | `shadowtls` | `shadow-tls` | Yes | No | ShadowTLS v3 TLSv1.3 carrier wrapper and chain hop |
 | `wireguard` | `wg` | Yes | Yes* | Userspace Noise + netstack WireGuard peer (`tailscale` feature) |
 | `masque` | `masque://` | Yes | Yes* | Standard RFC 9484 `CONNECT-IP` over H3 (QUIC Datagram + Capsule fallback) -> H2 -> H1 with userspace netstack (`tailscale` feature); imports sing-box `masque-client` endpoints |
@@ -357,8 +358,11 @@ Identity is stable across rename, reload, and subscription refresh when the dial
 | AnyTLS | Reject payloads above 16 KiB, matching anytls-go 0.0.13's relay buffer. Non-connect UoT v2 carries each datagram's destination and the server's real source address. One stream serves all destinations of a client source; unsolicited replies retain their real source. |
 | Trojan | One associate stream serves every destination of a client source and returns each reply's real source. A cooperating server can provide EIM/EIF behavior. Destinations share the stream's head-of-line blocking and fail together. |
 | VMess UoT v2 | Addressed datagrams travel over a VMess TCP stream. Loopback tests with a sing-box 1.12.4 inbound cover a single VMess node and a SOCKS5 → VMess chain. |
+| TrustTunnel | Each flow uses its own `_udp2` stream on a pooled HTTP/2 or HTTP/3 session. Frames carry only IP addresses, so honk resolves a domain first. The server must support `_udp2`; one that offers only TCP CONNECT refuses the flow. |
 
 SOCKS5 UDP ASSOCIATE keeps one control TCP connection and one relay socket per client source, shared by every destination of that source. Each reply returns the real remote peer named in its header. Whether a peer the client never contacted can reach it depends on the server: Dante's default `udp.connectdst: yes` connects its outbound socket only while a single destination has been used.
+
+**TCP half-close.** An application can close its sending side and still wait for the reply. AnyTLS cannot carry that: its FIN frame closes both directions, so honk sends it only when the whole connection ends, and a server that waits for the end of the request never answers. XHTTP in `packet-up` mode, which `auto` selects for ordinary TLS and cleartext, has no end-of-upload mark either; use `stream-up` or `stream-one` there.
 
 **UDP full-cone.** These UDP-capable proxy protocols share one association across all destinations of a client source and return each reply's real remote peer:
 
