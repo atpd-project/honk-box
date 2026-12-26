@@ -354,14 +354,14 @@ Auto、native、XUDP、Mux.Cool 与关闭 UDP 的节点 ID 不变。直接选择
 | `block` | — | 否 | 否 | 保留的内置拒绝出站；没有分享链接协议方案 |
 | `chain` | — | 是 | 需要合格的前序跳和出口 | 按顺序经过两个至四个节点拨号。见[链式节点](#链式节点)。 |
 
-`network` 可独立于流传输方式关闭 Trojan、AnyTLS、VLESS 和 VMess 的 UDP。VMess 默认只使用 TCP。对端为支持 UoT v2 的 sing-box 或 mihomo 时才应开启此选项。原版 Xray 和 v2ray 的 VMess 使用不同的 UDP 封装，应保持关闭。honk 的 VMess 不支持原生 `CMD_UDP` 或 XUDP。
+`network` 可独立于流传输方式关闭 Trojan、AnyTLS、TrustTunnel、VLESS 和 VMess 的 UDP。VMess 默认只使用 TCP。对端为支持 UoT v2 的 sing-box 或 mihomo 时才应开启此选项。原版 Xray 和 v2ray 的 VMess 使用不同的 UDP 封装，应保持关闭。honk 的 VMess 不支持原生 `CMD_UDP` 或 XUDP。
 
 | 协议 | UDP 行为 |
 | --- | --- |
 | AnyTLS | 拒绝超过 16 KiB 的载荷，与 anytls-go 0.0.13 的中继缓冲区一致。非连接模式 UoT v2 逐数据报携带目的地和服务端的真实源地址。一条流服务一个客户端源的全部目的地；未经请求的回复也保留真实源地址。 |
 | Trojan | 每个客户端源使用一条 associate 流承载全部目的地，返回每个回复的真实源地址。配合服务端可获得 EIM/EIF 行为。各目的地共享队头阻塞，且流故障会影响全部目的地。 |
 | VMess UoT v2 | 带地址的数据报通过 VMess TCP 流传输。与 sing-box 1.12.4 入站的回环测试覆盖单跳 VMess 和 SOCKS5 → VMess 链。 |
-| TrustTunnel | 每个流在复用的 HTTP/2 或 HTTP/3 会话上使用自己的 `_udp2` 流。帧只能携带 IP 地址，因此 honk 会先解析域名。服务端必须支持 `_udp2`；只提供 TCP CONNECT 的服务端会拒绝该流。 |
+| TrustTunnel | 在复用的 HTTP/2 或 HTTP/3 会话上使用一条 `_udp2` 流。帧只能携带 IP 地址，因此 honk 会先解析域名。服务端必须支持 `_udp2`；对于只提供 TCP CONNECT 的服务端，请把 `network` 设为 `tcp`。 |
 
 SOCKS5 UDP ASSOCIATE 为每个客户端源保持一条控制 TCP 连接和一个中继 socket，该源的所有目的地共用它，并返回每个应答头中的真实远端对端。从未联系过的对端能否到达客户端取决于服务器：Dante 默认的 `udp.connectdst: yes` 仅在只使用过单一目的地期间才会连接其出站 socket。
 
@@ -370,7 +370,7 @@ SOCKS5 UDP ASSOCIATE 为每个客户端源保持一条控制 TCP 连接和一个
 以下支持 UDP 的代理协议实现 UDP 全锥形：一个客户端源的全部目的地共用一个 association，每个回复都带上真实的远端地址。
 
 - Hysteria2、TUIC、SOCKS5，以及 AEAD 与 2022 两种 Shadowsocks；
-- Trojan、AnyTLS，以及开启 UoT v2 的 VMess；
+- Trojan、AnyTLS、TrustTunnel，以及开启 UoT v2 的 VMess；
 - VLESS XUDP/Mux.Cool、UoT v2、H2MUX。
 
 VLESS 原生 UDP 是例外，其流只指定一个目标。这包括显式 `native`，以及未启用 Vision 时 UDP/53 和 UDP/443 上的 `auto`。
@@ -382,7 +382,7 @@ VLESS 原生 UDP 是例外，其流只指定一个目标。这包括显式 `nati
 - 协议回退路径不由 H2MUX 或 Xray UDP 池承载。未启用 Vision 的节点里，`packetEncoding=auto` 在 53 和 443 端口使用已连接的原生 UDP。这类流只指定一个目标，所以这两个端口无法实现全锥形。Vision 节点和其他端口使用 Single XUDP。设置 `packetEncoding=xudp`，可以在原本走原生路径的地方显式启用 Single XUDP。
 - Single XUDP 未设为默认值，原因是测得的性能成本。在 loopback 环境中对 sing-box 1.12.4 使用不限速的 1200 字节数据报时，吞吐约为原生路径的一半。每 MB 客户端 CPU 消耗是原生路径的 1.9–3.3 倍，p99.9 尾延迟也更高。中位数与冷启动延迟没有可测量差异。XUDP 还会拒绝超过 7,526 字节的数据报。
 - 当 VLESS 源在不同端口上选了不同路径时，即使在同一节点上，也会按所选路径各有一条 association。例如 Xray UDP 池加上 UDP/443 的 `skip`，443 就走协议回退，而不是池。
-- Trojan、AnyTLS 和 VMess UoT v2 把一个源的全部目的地放在一条可靠流上。某个目的地停滞会拖慢同流的其他目的地，写失败会终止所有目的地。数据报 carrier 没有这个问题，例如 Hysteria2、TUIC、Shadowsocks 和 SOCKS5。
+- Trojan、AnyTLS、TrustTunnel 和 VMess UoT v2 把一个源的全部目的地放在一条可靠流上。某个目的地停滞会拖慢同流的其他目的地，写失败会终止所有目的地。数据报 carrier 没有这个问题，例如 Hysteria2、TUIC、Shadowsocks 和 SOCKS5。
 - 53 端口的流不会在数据路径里发布客户端回复的 framing，因此针对 53 端口流的主动回复要靠宿主机转发。
 - 所有客户端源共用一个进程级的外来回复 socket 池，每个对端地址一个 socket。上限按 endpoint 容量算，每个 endpoint 对应七个 socket。达到上限后，新的外来对端会淘汰最久未使用的 socket。清理任务会关闭超过一个 NAT 超时时间未使用的 socket。
 - 一个源最近关闭的 64 个目的地，其回复会被丢弃，honk 不会把它们当作外来回复投递。连接关闭和不可用节点清理都算在内。重新绑定会把目的地移出列表；第 65 次关闭会移除最早的记录。空闲超时和传输错误不加入记录，因此只要源仍存在，这些对端仍可发送外来回复。仍绑定的流不受影响。

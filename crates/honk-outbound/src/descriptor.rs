@@ -239,7 +239,7 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
     },
     ProtocolDescriptor {
         protocol: NodeProtocol::TrustTunnel,
-        supports_udp: always,
+        supports_udp: network_allows_udp,
         pool_ready_streams: never,
         pool_bare_tcp: never,
         supports_warm: no_warm,
@@ -436,6 +436,23 @@ mod tests {
             NodeProtocol::Chain,
         ] {
             assert_eq!(descriptor(protocol).protocol, protocol);
+        }
+    }
+
+    #[test]
+    fn a_trusttunnel_node_can_be_limited_to_tcp() {
+        for (network, udp) in [("", true), (r#""network": "tcp","#, false)] {
+            let config = honk_config::Config::from_json_str(&format!(
+                r#"{{"outbounds": [{{ {network} "tag": "tt", "type": "trusttunnel",
+                    "server": "192.0.2.1", "server_port": 443,
+                    "username": "alice", "password": "secret" }}]}}"#
+            ))
+            .unwrap();
+            let node = config.nodes().next().unwrap();
+            assert_eq!(
+                (descriptor(NodeProtocol::TrustTunnel).supports_udp)(node),
+                udp
+            );
         }
     }
 

@@ -487,6 +487,7 @@ impl OutboundWireDe {
                 let meta = c.take_meta();
                 let (host, port) = extract_host_port(&meta);
                 let mut headers = BTreeMap::new();
+                let network = normalize_network(c.network, source, setting)?;
                 parse_headers(c.headers, &mut headers, source, setting, "headers")?;
                 let mut tls = c.tls.map(WireTls::into_options).unwrap_or_default();
                 tls.enabled = true;
@@ -501,6 +502,7 @@ impl OutboundWireDe {
                 let mut config = TrustTunnelConfig {
                     username: c.username,
                     password: c.password,
+                    network,
                     tls,
                     headers,
                     quic: c.quic.unwrap_or(false),

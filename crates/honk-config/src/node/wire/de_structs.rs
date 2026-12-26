@@ -458,6 +458,8 @@ outbound_de_struct! {
         #[serde(default)]
         password: Option<String>,
         #[serde(default)]
+        network: Option<String>,
+        #[serde(default)]
         headers: Option<BTreeMap<String, serde_json::Value>>,
         #[serde(default, alias = "h3")]
         quic: Option<bool>,
