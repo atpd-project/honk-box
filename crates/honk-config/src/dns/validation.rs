@@ -177,6 +177,45 @@ impl DnsConfig {
         Err(error)
     }
 
+    /// The server that looks up another's name must exist, and must not need
+    /// that other server itself.
+    pub(crate) fn validate_server_resolvers_detailed(
+        &self,
+        source: &SourceRef,
+    ) -> Result<(), DetailedConfigError> {
+        let upstreams = self.upstreams();
+        for (index, server) in self.servers.iter().enumerate() {
+            let Some(resolver) = server.to_upstream().and_then(|u| u.domain_resolver) else {
+                continue;
+            };
+            let mut chain = super::lookup_chain(&upstreams, resolver.server()).peekable();
+            let message = if let Some(message) = resolver.node_rejection() {
+                message
+            } else if let Some(first) = chain.peek() {
+                if first.protocol == DnsProtocol::Group {
+                    "domain_resolver cannot name a dns server group"
+                } else if chain.any(|upstream| upstream.name == server.tag()) {
+                    "domain_resolver leads back to this dns server"
+                } else {
+                    continue;
+                }
+            } else {
+                "domain_resolver references an undeclared dns server tag"
+            };
+            return Err(DetailedConfigError::new(
+                ErrorCategory::Validation,
+                "invalid-domain-resolver",
+                source.clone(),
+                SettingPath::new("dns")
+                    .field("servers")
+                    .index(index + 1)
+                    .field("domain_resolver"),
+                message,
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_upstream_references_detailed(
         &self,
         source: &SourceRef,

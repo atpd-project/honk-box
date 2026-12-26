@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::is_false;
 use super::routing::StringOrVec;
 use super::upstream::{DnsUpstream, DohMethod};
+use crate::routing::DomainResolverConfig;
 use crate::types::DnsProtocol;
 
 /// TLS settings for a DNS server (`dns.servers[].tls`).
@@ -54,6 +55,8 @@ define_dns_server! {
         pub server_port: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub detour: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub domain_resolver: Option<DomainResolverConfig>,
         #[serde(skip)]
         pub tls_server_name: Option<String>,
         #[serde(default, skip_serializing)]
@@ -75,6 +78,8 @@ define_dns_server! {
         pub server_port: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub detour: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub domain_resolver: Option<DomainResolverConfig>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub tls: Option<DnsServerTlsConfig>,
         #[serde(default, skip_serializing)]
@@ -98,6 +103,8 @@ define_dns_server! {
         pub path: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub detour: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub domain_resolver: Option<DomainResolverConfig>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub tls: Option<DnsServerTlsConfig>,
         #[serde(default, skip_serializing_if = "DohMethod::is_post")]
@@ -363,6 +370,7 @@ impl DnsServer {
                 server,
                 server_port,
                 detour: u.outbound.clone(),
+                domain_resolver: u.domain_resolver.clone(),
                 tls_server_name: u.tls_server_name.clone(),
                 method: u.method,
                 headers: u.headers.clone(),
@@ -372,6 +380,7 @@ impl DnsServer {
                 server,
                 server_port,
                 detour: u.outbound.clone(),
+                domain_resolver: u.domain_resolver.clone(),
                 tls_server_name: u.tls_server_name.clone(),
                 method: u.method,
                 headers: u.headers.clone(),
@@ -381,6 +390,7 @@ impl DnsServer {
                 server,
                 server_port,
                 detour: u.outbound.clone(),
+                domain_resolver: u.domain_resolver.clone(),
                 tls,
                 method: u.method,
                 headers: u.headers.clone(),
@@ -390,6 +400,7 @@ impl DnsServer {
                 server,
                 server_port,
                 detour: u.outbound.clone(),
+                domain_resolver: u.domain_resolver.clone(),
                 tls,
                 method: u.method,
                 headers: u.headers.clone(),
@@ -400,6 +411,7 @@ impl DnsServer {
                 server_port,
                 path,
                 detour: u.outbound.clone(),
+                domain_resolver: u.domain_resolver.clone(),
                 tls,
                 method: u.method,
                 headers: u.headers.clone(),
@@ -410,6 +422,7 @@ impl DnsServer {
                 server_port,
                 path,
                 detour: u.outbound.clone(),
+                domain_resolver: u.domain_resolver.clone(),
                 tls,
                 method: u.method,
                 headers: u.headers.clone(),
@@ -566,6 +579,7 @@ impl DnsServer {
                 protocol: DnsProtocol::Udp,
                 tls_server_name: w.tls_server_name.clone(),
                 outbound: w.detour.clone().filter(|d| !d.trim().is_empty()),
+                domain_resolver: w.domain_resolver.clone().filter(|r| !r.is_unset()),
                 method: w.method,
                 headers: w.headers.clone(),
                 ..Default::default()
@@ -576,6 +590,7 @@ impl DnsServer {
                 protocol: DnsProtocol::Tcp,
                 tls_server_name: w.tls_server_name.clone(),
                 outbound: w.detour.clone().filter(|d| !d.trim().is_empty()),
+                domain_resolver: w.domain_resolver.clone().filter(|r| !r.is_unset()),
                 method: w.method,
                 headers: w.headers.clone(),
                 ..Default::default()
@@ -588,6 +603,7 @@ impl DnsServer {
                 tls_insecure: w.tls.as_ref().is_some_and(|t| t.insecure),
                 tls_alpn: w.tls.as_ref().map(|t| t.alpn.clone()).unwrap_or_default(),
                 outbound: w.detour.clone().filter(|d| !d.trim().is_empty()),
+                domain_resolver: w.domain_resolver.clone().filter(|r| !r.is_unset()),
                 method: w.method,
                 headers: w.headers.clone(),
             }),
@@ -599,6 +615,7 @@ impl DnsServer {
                 tls_insecure: w.tls.as_ref().is_some_and(|t| t.insecure),
                 tls_alpn: w.tls.as_ref().map(|t| t.alpn.clone()).unwrap_or_default(),
                 outbound: w.detour.clone().filter(|d| !d.trim().is_empty()),
+                domain_resolver: w.domain_resolver.clone().filter(|r| !r.is_unset()),
                 method: w.method,
                 headers: w.headers.clone(),
             }),
@@ -615,6 +632,7 @@ impl DnsServer {
                     tls_insecure: w.tls.as_ref().is_some_and(|t| t.insecure),
                     tls_alpn: w.tls.as_ref().map(|t| t.alpn.clone()).unwrap_or_default(),
                     outbound: w.detour.clone().filter(|d| !d.trim().is_empty()),
+                    domain_resolver: w.domain_resolver.clone().filter(|r| !r.is_unset()),
                     method: w.method,
                     headers: w.headers.clone(),
                 })
@@ -632,6 +650,7 @@ impl DnsServer {
                     tls_insecure: w.tls.as_ref().is_some_and(|t| t.insecure),
                     tls_alpn: w.tls.as_ref().map(|t| t.alpn.clone()).unwrap_or_default(),
                     outbound: w.detour.clone().filter(|d| !d.trim().is_empty()),
+                    domain_resolver: w.domain_resolver.clone().filter(|r| !r.is_unset()),
                     method: w.method,
                     headers: w.headers.clone(),
                 })

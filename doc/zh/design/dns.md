@@ -259,7 +259,7 @@ DNS client task owner 和捕获的 runtime owner 保留同一份 packet-adapter 
 
 直连 UDP 查询的 future 只为直连交换保留状态。经路由的 transport 交换，包括 `TC` fallback 和代理 UDP，以及 endpoint 地址解析，只在实际走到时才把状态装箱；否则每次缓存未命中都要为用不到的路径分配并复制几十 KB 状态。
 
-直连上游 socket 带 bypass mark，流量不会重新进入透明拦截。主机名 endpoint 通过 generation 捕获的 bootstrap resolver 解析；拨号从不依赖 honk 被拦截的 resolver 路径。
+直连上游 socket 带 bypass mark，流量不会重新进入透明拦截。主机名 endpoint 通过 generation 捕获的 bootstrap resolver 或 `domain_resolver` 指定的服务器解析；拨号从不依赖 honk 被拦截的 resolver 路径。
 
 拨号、TLS、QUIC、HTTP session 建立用 dial/handshake timeout，请求和响应交换用独立的 query timeout。一次查询尝试只有一个绝对的交换 deadline。每个 transport 失败后最多重试一次，需要时重置无效的可复用 session，所以总查询工作有界。Transport slot 对并发初始化做 singleflight，每个正在关闭的资源保留唯一的 teardown future。池关闭先停止 admission，等已通过 admission 的查询结束（包括在途的上游 bootstrap 解析及其 socket 额度释放），再关闭空闲资源，并显式 join 每个 receive 或协议 driver task。
 

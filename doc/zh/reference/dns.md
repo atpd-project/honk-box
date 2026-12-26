@@ -225,6 +225,22 @@ ECS 会把近似的客户端网络告诉上游权威服务器。只有 CDN 本�
 }
 ```
 
+主机名由 bootstrap 解析器解析，或由 `domain_resolver` 指定的服务器解析：
+
+```json
+{
+  "dns": {
+    "servers": [
+      { "tag": "bootstrap", "type": "udp", "server": "223.5.5.5" },
+      { "tag": "google_doh", "type": "https", "server": "dns.google",
+        "domain_resolver": { "server": "bootstrap", "strategy": "ipv4_only" } }
+    ]
+  }
+}
+```
+
+值是服务器 tag，或包含 `server` 和可选 `strategy` 的对象；`strategy` 在这次查询中替代 `dns.strategy`。被指定的网络服务器没有 `detour` 时，这次查询总是直接拨号，即使 `route.rules` 会把它送进代理。需要自己的应答才能解析的服务器会使校验失败；`group` 服务器、未声明的 tag、`rewrite_ttl` 和 `client_subnet` 也一样。查询失败后，honk 最多在 10 分钟内继续使用上次的地址；没有这些地址时，原查询失败。不会退回 bootstrap 解析器。其他类型的服务器会忽略 `domain_resolver` 并发出警告。
+
 基于 TLS 的类型（`tls`、`https`、`h3`、`quic`）用 `tls.server_name` 设置 SNI 和证书校验，默认取 `server` 主机名。`tls.insecure` 接受任何证书，`tls.alpn` 替换 honk 提供的协议名称。证书校验需要 DNS 名称时，IP 字面量 endpoint 要显式写 `tls.server_name`：
 
 ```json
@@ -394,7 +410,7 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 - 接管按域名生效，不是端到端的下载目标解析策略。下载时为选路而预先解析 URL 域名，只是尽力而为；代理下载的 URL 域名仍由代理解析，而承载代理自身的节点服务器解析遵守这条规则。显式使用 bootstrap 解析器的下载绕过这个 hook。
 - tag 属于主机名，不属于节点：不同订阅里共用同一主机名的节点，各自的 tag 会合并，所以第一条匹配的规则就为这个主机名选定一个上游。
 - 这条规则只能和 `qname` 条件组合，而且所选服务器的每条声明都必须设置 `"detour": "direct"`，否则校验报错：`subtag-dns-condition`、`subtag-dns-action` 或 `subtag-dns-upstream-route`。
-- 上游自身的域名、ECH 发现和离线 `delay` 子命令仍使用 bootstrap 解析器。
+- ECH 发现和离线 `delay` 子命令仍使用 bootstrap 解析器；上游自身的域名在没有 `domain_resolver` 时也是如此。
 - 域名匹配到 `use_host` 中的[别名](#hosts-快照use_host)时，honk 改为解析别名目标。别名链停在地址条目上，就直接用这些地址；否则把目标域名当作节点域名解析，也就是交给接管该目标的 `subtag` 规则，没有接管就走 bootstrap。直接匹配原始域名的地址条目不会经这个 hook 接管；honk 用的是别名链终点的地址条目。所有被接管的查询，包括本地地址结果和 bootstrap 目标，都遵守 DNS 运行时 admission 与取消机制。目标或 subtag 路径一旦选定，该路径失败就是最终结果。查询执行前 reload 删掉了这个别名时，原域名按没有别名的情况解析。
 - 别名匹配所有交给 bootstrap 解析器的域名，不限于节点服务器域名：没有指定显式 bootstrap 解析器的订阅、Geo 数据和外部 UI 下载的 URL 域名，SOCKS5 节点的 UDP 中继域名，以及健康检查、延迟测试、连通性探测和内部解析回退到 bootstrap 时的域名。DNS 上游自身的域名和 ECH 发现不走这个 hook。
 - 每个 DNS generation 根据订阅 tag 和有序规则，预先算出节点域名的策略结果，包括没匹配上的结果。用到这些结果时，原生流追踪会以 `not_instrumented` 标成 `partial`：节点域名的规则决策证据还没有采集。

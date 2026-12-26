@@ -225,6 +225,22 @@ ECS 會把近似的用戶端網路告訴上游權威伺服器。只有 CDN 本�
 }
 ```
 
+主機名稱由 bootstrap 解析器解析，或由 `domain_resolver` 指定的伺服器解析：
+
+```json
+{
+  "dns": {
+    "servers": [
+      { "tag": "bootstrap", "type": "udp", "server": "223.5.5.5" },
+      { "tag": "google_doh", "type": "https", "server": "dns.google",
+        "domain_resolver": { "server": "bootstrap", "strategy": "ipv4_only" } }
+    ]
+  }
+}
+```
+
+值是伺服器 tag，或包含 `server` 和可選 `strategy` 的物件；`strategy` 在這次查詢中取代 `dns.strategy`。被指定的網路伺服器沒有 `detour` 時，這次查詢總是直接撥號，即使 `route.rules` 會把它送進代理。需要自己的應答才能解析的伺服器會使驗證失敗；`group` 伺服器、未宣告的 tag、`rewrite_ttl` 和 `client_subnet` 也一樣。查詢失敗後，honk 最多在 10 分鐘內繼續使用上次的位址；沒有這些位址時，原查詢失敗。不會退回 bootstrap 解析器。其他類型的伺服器會忽略 `domain_resolver` 並發出警告。
+
 基於 TLS 的類型（`tls`、`https`、`h3`、`quic`）用 `tls.server_name` 設定 SNI 和憑證驗證，預設取 `server` 主機名。`tls.insecure` 接受任何憑證，`tls.alpn` 取代 honk 提供的協定名稱。憑證驗證需要 DNS 名稱時，IP 字面量 endpoint 要明確寫 `tls.server_name`：
 
 ```json
@@ -394,7 +410,7 @@ Request 規則帶 matcher 欄位，外加 `server`（伺服器 tag）或 `action
 - 接管按網域生效，不是端到端的下載目標解析策略。下載時為選路而預先解析 URL 網域，只是盡力而為；代理下載的 URL 網域仍由代理解析，而承載代理自身的節點伺服器解析遵守這條規則。明確使用 bootstrap 解析器的下載繞過這個 hook。
 - tag 屬於主機名，不屬於節點：不同訂閱裡共用同一主機名的節點，各自的 tag 會合併，所以第一條匹配的規則就為這個主機名選定一個上游。
 - 這條規則只能和 `qname` 條件組合，而且所選伺服器的每條宣告都必須設定 `"detour": "direct"`，否則驗證報錯：`subtag-dns-condition`、`subtag-dns-action` 或 `subtag-dns-upstream-route`。
-- 上游自身的網域、ECH 發現和離線 `delay` 子命令仍使用 bootstrap 解析器。
+- ECH 發現和離線 `delay` 子命令仍使用 bootstrap 解析器；上游自身的網域在沒有 `domain_resolver` 時也是如此。
 - 網域匹配到 `use_host` 中的[別名](#hosts-快照use_host)時，honk 改為解析別名目標。別名鏈停在位址條目上，就直接用這些位址；否則把目標網域當作節點網域解析，也就是交給接管該目標的 `subtag` 規則，沒有接管就走 bootstrap。直接匹配原始網域的位址條目不會經這個 hook 接管；honk 用的是別名鏈終點的位址條目。所有被接管的查詢，包括本機位址結果和 bootstrap 目標，都遵守 DNS 執行時 admission 與取消機制。目標或 subtag 路徑一旦選定，該路徑失敗就是最終結果。查詢執行前 reload 刪掉了這個別名時，原網域按沒有別名的情況解析。
 - 別名匹配所有交給 bootstrap 解析器的網域，不限於節點伺服器網域：沒有指定明確 bootstrap 解析器的訂閱、Geo 資料和外部 UI 下載的 URL 網域，SOCKS5 節點的 UDP 中繼網域，以及健康檢查、延遲測試、連通性探測和內部解析回退到 bootstrap 時的網域。DNS 上游自身的網域和 ECH 發現不走這個 hook。
 - 每個 DNS generation 根據訂閱 tag 和有序規則，預先算出節點網域的策略結果，包括沒匹配上的結果。用到這些結果時，原生流追蹤會以 `not_instrumented` 標成 `partial`：節點網域的規則決策證據還沒有收集。

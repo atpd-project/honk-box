@@ -269,7 +269,7 @@ DNS client task owner 和捕獲的 runtime owner 保留同一份 packet-adapter 
 
 直連 UDP 查詢的 future 只為直連交換保留狀態。經路由的 transport 交換，包括 `TC` fallback 和代理 UDP，以及 endpoint 位址解析，只在實際走到時才把狀態裝箱；否則每次快取未命中都要為用不到的路徑配置並複製幾十 KB 狀態。
 
-直連上游 socket 帶 bypass mark，流量不會重新進入透明攔截。主機名 endpoint 透過 generation 捕獲的 bootstrap resolver 解析；撥號從不依賴 honk 被攔截的 resolver 路徑。
+直連上游 socket 帶 bypass mark，流量不會重新進入透明攔截。主機名 endpoint 透過 generation 捕獲的 bootstrap resolver 或 `domain_resolver` 指定的伺服器解析；撥號從不依賴 honk 被攔截的 resolver 路徑。
 
 撥號、TLS、QUIC、HTTP session 建立用 dial/handshake 逾時，請求和回應交換用獨立的 query 逾時。一次查詢嘗試只有一個絕對的交換 deadline。每個 transport 失敗後最多重試一次，需要時重置無效的可重用 session，所以總查詢工作有界。Transport slot 對併發初始化做 singleflight，每個正在關閉的資源保留唯一的 teardown future。池關閉先停止 admission，等已通過 admission 的查詢結束（包括在途的上游 bootstrap 解析及其 socket 額度釋放），再關閉空閒資源，並顯式 join 每個 receive 或協定 driver task。
 

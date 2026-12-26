@@ -105,6 +105,7 @@ impl Config {
             ));
         }
         self.dns.validate_upstream_options_detailed(source)?;
+        self.dns.validate_server_resolvers_detailed(source)?;
         self.dns.validate_upstream_references_detailed(source)?;
         self.dns.validate_node_host_rules_detailed(source)?;
         if runtime.check_interval_secs == 0 {
