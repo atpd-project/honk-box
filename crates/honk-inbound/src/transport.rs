@@ -1430,6 +1430,47 @@ mod tests {
         assert_eq!(reply, b"hello, done");
     }
 
+    /// Every `packet-up` upload ends its request, which says nothing about the ones to come.
+    #[tokio::test]
+    async fn packet_up_goes_on_after_each_upload() {
+        let handler: StreamHandler = Arc::new(|mut stream: Box<dyn AsyncReadWrite>| {
+            Box::pin(async move {
+                let mut upload = [0; 2];
+                stream.read_exact(&mut upload).await.unwrap();
+                stream.write_all(&upload).await.unwrap();
+                stream.shutdown().await.unwrap();
+            })
+        });
+        let (client, server) = duplex(128 * 1024);
+        tokio::spawn(async move {
+            let _ = accept_xhttp(Box::new(server), "/xhttp", handler).await;
+        });
+        let (mut sender, conn) = h2::client::handshake(client).await.unwrap();
+        tokio::spawn(conn);
+
+        poll_fn(|cx| sender.poll_ready(cx)).await.unwrap();
+        let get = http::Request::get("https://localhost/xhttp/id")
+            .body(())
+            .unwrap();
+        let (download, _) = sender.send_request(get, true).unwrap();
+        let mut download = download.await.unwrap().into_body();
+        for (path, data) in [("id/0", "a"), ("id/1", "b")] {
+            poll_fn(|cx| sender.poll_ready(cx)).await.unwrap();
+            let post = http::Request::post(format!("https://localhost/xhttp/{path}"))
+                .body(())
+                .unwrap();
+            let (response, mut upload) = sender.send_request(post, false).unwrap();
+            upload.send_data(Bytes::from(data), true).unwrap();
+            assert!(response.await.unwrap().status().is_success());
+        }
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(10), download.data())
+            .await
+            .expect("both uploads reach the target")
+            .unwrap()
+            .unwrap();
+        assert_eq!(&reply[..], b"ab");
+    }
+
     /// The handler reads everything of a stream that starts with `r`, and nothing more of one
     /// that starts with `s`, like a destination that stopped reading.
     #[tokio::test]
