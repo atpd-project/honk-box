@@ -22,7 +22,7 @@ pub enum DropReason {
     Martian,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum L4Kind {
     Tcp,
     Udp,

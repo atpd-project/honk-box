@@ -9,13 +9,16 @@ mod udp;
 
 use std::future::Future;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::compat::{BoxStream, FlowKey, IcmpAnswer, Network, Tasks, UdpReply};
+use futures_util::future::BoxFuture;
+use honk_netstack::wire::L4Kind;
 use tokio_util::sync::CancellationToken;
 
+use crate::bridge::BridgedFlow;
 use crate::device::Device;
 use crate::dns::{DnsHijack, DnsMatcher};
 
@@ -44,6 +47,24 @@ pub trait FlowSink: Send + Sync + 'static {
     /// the destination had.
     fn icmp(&self, _dst: IpAddr, _message: &[u8], _answer: IcmpAnswer) -> bool {
         false
+    }
+
+    /// Whether [`bridge`](Self::bridge) may now take a flow.
+    fn may_bridge(&self) -> bool {
+        false
+    }
+
+    /// Decides whether the packets of a new flow leave the host by themselves. An echo flow has
+    /// its identifier as the port of `src`, and `first` is a datagram's payload. `None`, now or
+    /// later, leaves the flow to the stack.
+    fn bridge(
+        &self,
+        _kind: L4Kind,
+        _src: SocketAddr,
+        _dst: SocketAddr,
+        _first: &[u8],
+    ) -> Option<BoxFuture<'static, Option<BridgedFlow>>> {
+        None
     }
 
     /// One receive round, so the sink can send that round's datagrams together.
@@ -144,10 +165,6 @@ impl IpStack for NetStack {
     }
 }
 
-pub(crate) fn flow_key(
-    network: Network,
-    src: std::net::SocketAddr,
-    dst: std::net::SocketAddr,
-) -> FlowKey {
+pub(crate) fn flow_key(network: Network, src: SocketAddr, dst: SocketAddr) -> FlowKey {
     FlowKey { network, src, dst }
 }

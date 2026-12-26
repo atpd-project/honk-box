@@ -10,6 +10,7 @@ use std::task::{Context, Poll};
 
 use crate::compat::sync::lock;
 use futures_util::task::AtomicWaker;
+use honk_netstack::DirectTxSink;
 use honk_netstack::wire::{
     L4Kind, PROTO_TCP, PROTO_UDP, Parsed, finish, parse_packet, pseudo_header, sum_bytes,
 };
@@ -128,6 +129,11 @@ impl Device for FakeDevice {
 }
 
 impl FakeDevice {
+    /// Lets other threads write to it, as Wintun does.
+    pub fn direct(self) -> DirectFakeDevice {
+        DirectFakeDevice(self)
+    }
+
     pub fn batched(self) -> BatchedFakeDevice {
         BatchedFakeDevice(self)
     }
@@ -140,6 +146,40 @@ impl FakeDevice {
             placed: Arc::clone(&placed),
         };
         (device, placed)
+    }
+}
+
+pub struct DirectFakeDevice(FakeDevice);
+
+struct FakeDirectTx(Arc<Inner>);
+
+impl DirectTxSink for FakeDirectTx {
+    fn try_send_tcp_with(
+        &self,
+        total: usize,
+        fill: &mut dyn FnMut(&mut [u8]),
+    ) -> io::Result<usize> {
+        let mut packet = vec![0; total];
+        fill(&mut packet);
+        if !lock(&self.0.from_stack).push(&packet) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.0.test_rx.wake();
+        Ok(total)
+    }
+}
+
+impl Device for DirectFakeDevice {
+    fn poll_recv(&self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
+        self.0.poll_recv(cx, buf)
+    }
+
+    fn poll_send(&self, cx: &mut Context<'_>, packet: &[u8]) -> Poll<io::Result<usize>> {
+        self.0.poll_send(cx, packet)
+    }
+
+    fn direct_tx_sink(&self) -> Option<Arc<dyn DirectTxSink>> {
+        Some(Arc::new(FakeDirectTx(Arc::clone(&self.0.inner))))
     }
 }
 
