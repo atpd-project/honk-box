@@ -383,7 +383,7 @@ UI 和 geodata 的生效設定裡，包含從 `assets.route` 繼承來的值。�
 
 ## 原生觀測 API
 
-`native_api` 是獨立且需要顯式編譯的 feature，用 `--features native_api` 或 `native_ui` 建構；Linux 閘道器和 Android 發行產物也包含它。它提供一個預設關閉的 listener，啟用後在控制面 admission 之前繫結。可選的 phase watch 只在 admission 開放後才報 running，在關閉 fence 之前報 draining；現有的 health handle 可以把 running 細化為 degraded。讀取 generation 和 health 期間會保留 config 發布屏障，但不改變發布鎖序。HTTP 可用並不代表資料面健康。
+`native_api` 是獨立且需要顯式編譯的 feature，用 `--features native_api` 建構；Linux 閘道器和 Android 發行產物也包含它。它提供一個預設關閉的 listener，啟用後在控制面 admission 之前繫結。可選的 phase watch 只在 admission 開放後才報 running，在關閉 fence 之前報 draining；現有的 health handle 可以把 running 細化為 degraded。讀取 generation 和 health 期間會保留 config 發布屏障，但不改變發布鎖序。HTTP 可用並不代表資料面健康。
 
 `native_api/server.rs` 完整持有 listener、64 連線的 JoinSet、唯一的一秒 sampler 和 native tracker consumer，直到關閉時 join。header 預算五秒。30 秒讀空閒期限只在這條連線沒有進行中的請求時生效；請求從 body 結束算到回應完成都算進行中。停滯的寫入另有獨立的 30 秒期限；健康 SSE 和慢 handler 可以超過 30 秒。accept 出錯時記日誌後重試，EMFILE、ENFILE、ENOBUFS、ENOMEM 退避 100 ms；連線任務失敗只記日誌，不終止 server。HTTP 關閉共享五秒 grace，然後等已通過 admission 的真實阻塞憑據任務結束。
 

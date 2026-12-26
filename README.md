@@ -49,16 +49,7 @@ Follow the [startup guide](doc/en/how-to-start.md) for kernel checks, installati
 
 ## Web interface
 
-honk works with two kinds of web UI:
-
-- [doona](https://github.com/Zakkaus/doona) uses the native API, which adds observations, diagnostics and configuration editing. doona lite is a lighter preview edition. Try the [demo](https://demo.daeuniverse.org/) or the [lite demo](https://demo.daeuniverse.org/lite/).
-- Clash dashboards such as [zashboard](https://github.com/Zephyruso/zashboard) use the Clash-compatible API.
-
-![doona Activity page with traffic charts and status cards](https://daeuniverse.org/doona/screenshots/en/activity-light.webp)
-
-![doona lite Nodes page](https://daeuniverse.org/doona/images/lite-nodes-light.webp)
-
-For doona, enable `experimental.native_api` and set `ui: 'embedded'` in a `native_ui` build, or `ui: 'embedded-lite'` for doona lite; the [doona quick start](https://daeuniverse.org/doona/quick-start) walks through it. A `native_api` build can serve a separately [installed doona](https://daeuniverse.org/doona/install) from its directory instead. For a Clash dashboard, set `experimental.clash_api`; honk downloads zashboard on first start (on Windows, unpack it into the `external_ui` folder yourself). The [experimental settings](doc/en/reference/experimental.md) list every field of both.
+honk works with Clash dashboards such as [zashboard](https://github.com/Zephyruso/zashboard) via `experimental.clash_api`. On Linux, honk downloads zashboard on first start when `external_ui` is configured (on Windows, unpack it into the `external_ui` folder yourself). External dashboards and automation clients can also connect directly to `experimental.native_api` (`/api/v1/*`) and MCP (`/mcp`). The [experimental settings](doc/en/reference/experimental.md) list every field of both APIs.
 
 ## Documentation
 
@@ -79,7 +70,7 @@ Use [mock mode](doc/en/how-to-start.md#unprivileged-development) for unprivilege
 
 ## Report problems
 
-Report proxy, routing, and DNS problems in [honk-box issues](https://github.com/atpd-project/honk-box/issues); report web interface problems in [doona issues](https://github.com/Zakkaus/doona/issues).
+Report proxy, routing, and DNS problems in [honk-box issues](https://github.com/atpd-project/honk-box/issues).
 
 For vulnerabilities, follow [SECURITY.md](.github/SECURITY.md).
 

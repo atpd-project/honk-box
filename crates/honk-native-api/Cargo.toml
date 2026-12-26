@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Native control-plane HTTP API, Streamable HTTP MCP endpoint, and optional embedded UI layered above honk-core"
+description = "Native control-plane HTTP API and Streamable HTTP MCP endpoint layered above honk-core"
 
 [lib]
 name = "honk_native_api"
@@ -15,8 +15,6 @@ path = "src/lib.rs"
 default = ["gateway"]
 # Full Unix gateway Native API (observation, config coordinator, probes, DNS, auth, MCP)
 gateway = ["honk-core/native_api"]
-# Embed pinned doona from HONK_DOONA_DIR and doona lite from its -lite sibling.
-native_ui = ["gateway", "dep:brotli", "dep:flate2"]
 tailscale = ["honk-core/tailscale"]
 clash_api = ["honk-core/clash_api"]
 ebpf = ["honk-core/ebpf"]
@@ -50,7 +48,6 @@ uuid.workspace = true
 [target.'cfg(unix)'.dependencies]
 base64.workspace = true
 bytes.workspace = true
-flate2 = { workspace = true, optional = true }
 futures.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
@@ -69,18 +66,12 @@ thiserror.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
 
-[build-dependencies]
-brotli = { workspace = true, optional = true }
-flate2 = { workspace = true, optional = true }
-
 [dev-dependencies]
 honk-core = { workspace = true, features = ["test_support"] }
 h2.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
-brotli.workspace = true
-flate2.workspace = true
 honk-clash-api.workspace = true
 honk-core = { workspace = true, default-features = false, features = ["userspace", "native_api", "test_support"] }
 honk-mcp.workspace = true

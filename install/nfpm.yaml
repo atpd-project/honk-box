@@ -33,7 +33,6 @@ overrides:
   rpm:
     conflicts: [honk]
     replaces: [honk]
-# build-packages.sh appends each embedded doona edition's notices as further entries.
 contents:
   - src: ./honk-core
     dst: /usr/bin/honk-core

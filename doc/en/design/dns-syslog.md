@@ -8,7 +8,7 @@ features:
 cargo build --release -p honk-box --features dns_syslog
 ```
 
-The feature is off by default and is not implied by `native_api` or `native_ui`.
+The feature is off by default and is not implied by `native_api`.
 A build without the feature rejects a configuration that enables DNS audit at
 startup. In that build the audit hooks are zero-sized and create no queue or
 sender. Release capability sets are unchanged, so build with this feature

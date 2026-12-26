@@ -374,7 +374,7 @@ OpenWrt 上改为在 LAN 区域开启 IP 动态伪装。以上 iptables 规则�
 
 把下面任意一种配置加入配置文件，然后重启 honk。这些示例只监听本机地址；其他字段和反向代理要求见 [experimental 参考](reference/experimental.md)。
 
-doona 通过原生 API 提供。下例需要用 `native_ui` 构建的版本，界面已内嵌；构建时启用 `native_api` 的版本也可以用单独安装的 doona 目录，把 `ui` 设为该目录的路径即可。
+原生 API（`/api/v1/*` 与 MCP）可供外部面板或自动化客户端连接。使用启用了 `native_api` 的构建（例如 Linux 网关或 Android 发布版本）：
 
 ```json
 {
@@ -383,35 +383,15 @@ doona 通过原生 API 提供。下例需要用 `native_ui` 构建的版本，�
       "enabled": true,
       "listen": "127.0.0.1:9080",
       "password_auth": true,
-      "config_write": true,
-      "ui": "embedded"
+      "config_write": true
     }
   }
 }
 ```
-
-启动后打开 `http://127.0.0.1:9080/ui/`。
 
 - `enabled` 启用原生 API listener；`listen` 指定监听地址和端口。
-- `password_auth` 启用密码登录。按 doona 手册的[首次登录](https://daeuniverse.org/doona/first-sign-in)创建管理员账号；账号保存在 `data_dir` 下的 `state/honk.db` 里，不在配置文件中。
+- `password_auth` 启用密码登录（通过 `POST /api/v1/auth/setup` 创建管理员账号；账号保存在 `data_dir` 下的 `state/honk.db` 里，不在配置文件中）。
 - `config_write` 允许通过认证的用户写入配置并 reload。含 listener 凭据的源文件仍然只读。
-- `ui: 'embedded'` 提供二进制程序内嵌的标准版 doona，启动时不下载面板。
-
-doona lite 是更轻量的预览版，构建要求、访问地址和登录步骤与上面的内嵌示例相同。用下面的配置替换标准版 doona 配置：
-
-```json
-{
-  "experimental": {
-    "native_api": {
-      "enabled": true,
-      "listen": "127.0.0.1:9080",
-      "password_auth": true,
-      "config_write": true,
-      "ui": "embedded-lite"
-    }
-  }
-}
-```
 
 Clash 面板要通过 Clash API 访问。使用启用了 `clash_api` 的构建，例如 Linux 发布版本，并把 secret 换成一个足够长的随机字符串：
 

@@ -37,14 +37,6 @@ build-musl features="ebpf,native_api":
     fi
     ci/build-musl.sh honk-core --features "{{features}}"
 
-# build-musl with the pinned doona UI embedded (native_ui implies native_api);
-# fetches it unless HONK_DOONA_DIR is set
-build-musl-embedded-ui:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    doona="${HONK_DOONA_DIR:-$(ci/fetch-doona.sh)}"
-    HONK_DOONA_DIR="$doona" {{just_executable()}} build-musl "ebpf,native_ui"
-
 # Native-api-only musl build (no clash-api), matching the release asset.
 # Unlike build-musl, this passes --no-default-features for an exact set.
 build-musl-native: build-ebpf
@@ -70,9 +62,9 @@ build-all: build-core
 check:
     cargo check
 
-# Clippy lint all (fetches the pinned doona for native-ui unless HONK_DOONA_DIR is set)
+# Clippy lint all
 lint:
-    HONK_DOONA_DIR="${HONK_DOONA_DIR:-$(ci/fetch-doona.sh)}" cargo clippy --all --all-targets --features honk-box/native_ui,honk-core/dns_syslog,honk-core/udp_bench,honk-core/dns_bench -- -D warnings
+    cargo clippy --all --all-targets --features honk-box/native_api,honk-core/dns_syslog,honk-core/udp_bench,honk-core/dns_bench -- -D warnings
 
 # Format all
 fmt:
@@ -90,8 +82,8 @@ test:
 
 # Workspace CI gate (requires cargo-nextest).
 test-ci:
-    # Without nextest: cargo test --workspace --features honk-native-api/native_ui,honk-core/dns_syslog --no-fail-fast
-    HONK_DOONA_DIR="${HONK_DOONA_DIR:-$(ci/fetch-doona.sh)}" cargo nextest run --workspace --features honk-native-api/native_ui,honk-core/dns_syslog --profile ci
+    # Without nextest: cargo test --workspace --features honk-native-api/gateway,honk-core/dns_syslog --no-fail-fast
+    cargo nextest run --workspace --features honk-native-api/gateway,honk-core/dns_syslog --profile ci
     cargo test -p honk-core --no-default-features --lib audit_feature_tests::
     cargo test -p honk-core --no-default-features --features dns_syslog --lib -- audit:: syslog
 

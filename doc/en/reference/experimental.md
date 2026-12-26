@@ -70,9 +70,9 @@ Cross-platform runtime tuning lives under `experimental.runtime` (`ExperimentalR
 
 ## `native_api`
 
-The `native_api` section requires the opt-in `native_api` Cargo feature. Build with `--features native_api` or `--features native_ui`, or use the Linux gateway or Android release. It does not require `clash_api`. The listener is off by default, and enabling it in a build without the feature fails startup.
+The `native_api` section requires the opt-in `native_api` Cargo feature. Build with `--features native_api`, or use the Linux gateway or Android release. It does not require `clash_api`. The listener is off by default, and enabling it in a build without the feature fails startup.
 
-A sing-box style `services` entry also enables this listener: `{ "type": "api", "listen": "127.0.0.1", "listen_port": 9080 }`. That entry accepts both the split `listen` + `listen_port` form and the combined `listen: "127.0.0.1:9080"` form; `experimental.native_api` itself takes only the combined form. When both are present and `experimental.native_api.enabled` is true, the `experimental` section wins and the `services` entry is ignored with a warning. The entry also reads sing-box's `access_control_allow_origin` as [`allow_origins`](#native_apiallow_origins), where an entry with `*` allows nothing, and `dashboard` written as a string as [`ui`](#native_apiui). honk downloads no dashboard here, so `true` and the object form serve none, and it ignores `access_control_allow_private_network`. A warning names each of these. If the entry also has `allow_origins` or `ui`, that key wins.
+A sing-box style `services` entry also enables this listener: `{ "type": "api", "listen": "127.0.0.1", "listen_port": 9080 }`. That entry accepts both the split `listen` + `listen_port` form and the combined `listen: "127.0.0.1:9080"` form; `experimental.native_api` itself takes only the combined form. When both are present and `experimental.native_api.enabled` is true, the `experimental` section wins and the `services` entry is ignored with a warning. The entry also reads sing-box's `access_control_allow_origin` as [`allow_origins`](#native_apiallow_origins), where an entry with `*` allows nothing. The native API serves no dashboard, so enabled `dashboard` values (non-empty string, `true`, or `enabled: true`) and `access_control_allow_private_network` are ignored with a warning. If the entry also has `allow_origins`, that key wins.
 
 These startup errors point at a misplaced setting. `native API setting belongs inside native_api { }` means the field sits directly under `experimental`; move it into `experimental.native_api`. `unknown experimental setting` means the key is not part of any experimental section; `enabled` and `secret` also produce it because they belong to several blocks. `native-api feature is required` means the build lacks the feature while `enabled` is true.
 
@@ -90,7 +90,6 @@ Boolean keys take JSON `true` or `false`; any other value produces an `invalid-c
 | `allow_anonymous` | `false` | Explicit credential-free requests on any listening IP (use only behind trusted firewall/LAN boundaries). See [`native_api.allow_anonymous`](#native_apiallow_anonymous). |
 | `allow_origins` | `Omitted` | Additional HTTP(S) origins allowed for browser pages. See [`native_api.allow_origins`](#native_apiallow_origins). |
 | `allowed_hosts` | `Omitted` | Additional HTTP Host authorities accepted. See [`native_api.allowed_hosts`](#native_apiallowed_hosts). |
-| `ui` | `""` | Local dashboard directory or embedded assets. See [`native_api.ui`](#native_apiui). |
 | `record_flows` | `true` | Permit bounded userspace flow recording under flow diagnostic demand or an explicit runtime pin. |
 | `record_traffic` | `true` | Keep up to 600 traffic samples for 600 seconds, even without clients. |
 | `record_memory` | `true` | Keep up to 600 memory samples for 600 seconds, even without clients. |
@@ -105,8 +104,7 @@ Boolean keys take JSON `true` or `false`; any other value produces an `invalid-c
       "enabled": true,
       "listen": "127.0.0.1:9080",
       "secret": "operator-supplied-random-token",
-      "allow_anonymous_loopback": false,
-      "ui": "/usr/share/doona"
+      "allow_anonymous_loopback": false
     }
   }
 }
@@ -179,20 +177,6 @@ Additional explicit HTTP Host authorities accepted, without URL schemes, paths, 
 }
 ```
 
-### `native_api.ui`
-
-`""` disables hosting. Otherwise the value is a trusted local directory with a readable `index.html`, or `embedded` / `embedded-lite` with the default-off `native_ui` feature. `embedded-lite` is the lighter doona lite edition (preview). honk performs no download, extraction or frontend build at startup.
-
-```json
-{
-  "experimental": {
-    "native_api": {
-      "ui": "/usr/share/doona"
-    }
-  }
-}
-```
-
 ### `native_api.config_write`
 
 Allow whole-source replacement and reload of the accepted main file and of every accepted include, and allow creating new JSON files that an include loads. Listener-credential-bearing sources are excluded. The key requires a nonempty `secret` or `"password_auth": true`.
@@ -223,14 +207,6 @@ Forwarded headers do not grant authorization.
 A host in either list is an IPv4 address, a bracketed IPv6 address such as `[::1]:9527`, or an ASCII DNS name. A DNS name uses letters, digits and inner hyphens only: no underscores, empty labels or trailing dot. An explicit port is 1 to 65535.
 
 Lists are JSON arrays of strings, such as `"allow_origins": ["http://localhost:3000", "https://panel.example"]`. Omit a list to leave it empty.
-
-### UI directory search
-
-A relative `ui` path follows the existing dependency search: an existing path under `experimental.runtime.data_dir`, then `/var/share/honk`, then the working directory. A missing dependency resolves under `experimental.runtime.data_dir` and fails startup. The administrator owns the directory and any symlink targets. See the [native API contract](./api.md#native-api).
-
-### Embedded UI
-
-To serve the UI from a single binary, build with `HONK_DOONA_DIR=$(ci/fetch-doona.sh) cargo build -p honk-box --features native_ui`, then set `"ui": "embedded"` or `"ui": "embedded-lite"`. The `native_ui` feature includes `native_api` without requiring Clash. Enabled embedded hosting fails startup in a build without it. The assets receive no injected credentials; sign-in and administrator setup are described in the [doona manual](https://daeuniverse.org/doona/). The [API reference](./api.md#embedded-doona-provenance) documents asset and source identities, corresponding-source distribution, and the management contract.
 
 ### Geodata sources
 

@@ -49,16 +49,7 @@
 
 ## 网页界面
 
-honk 可配合以下两类网页界面使用：
-
-- [doona](https://github.com/Zakkaus/doona)：基于原生 API，提供运行观测、诊断与配置编辑功能。doona lite 为其轻量预览版。在线演示见[标准版](https://demo.daeuniverse.org/)与 [lite 版](https://demo.daeuniverse.org/lite/)。
-- Clash 面板：基于 Clash 兼容 API，例如 [zashboard](https://github.com/Zephyruso/zashboard)。
-
-![doona 活动页的流量图表与状态卡片](https://daeuniverse.org/doona/screenshots/zh-CN/activity-light.webp)
-
-![doona lite 节点页](https://daeuniverse.org/doona/images/lite-nodes-light.webp)
-
-使用 `native_ui` 构建时，在 `experimental.native_api` 中将 `ui` 设为 `'embedded'` 即可启用 doona，设为 `'embedded-lite'` 则启用 doona lite。`native_api` 构建可将 `ui` 设为另行[安装的 doona](https://daeuniverse.org/zh-CN/doona/install) 所在目录。配置步骤见 [doona 快速入门](https://daeuniverse.org/zh-CN/doona/quick-start)。启用 Clash 面板需配置 `experimental.clash_api`，honk 首次启动时自动下载 zashboard（在 Windows 上，请自行解压到 `external_ui` 目录）。各设置项的说明见 [experimental 设置](doc/zh/reference/experimental.md)。
+honk 通过 `experimental.clash_api` 兼容 [zashboard](https://github.com/Zephyruso/zashboard) 等 Clash 面板：在 Linux 上配置 `external_ui` 后首次启动会自动下载 zashboard（在 Windows 上请自行解压到 `external_ui` 目录）。外部面板与自动化客户端也可以直接连接 `experimental.native_api`（`/api/v1/*`）与 MCP（`/mcp`）。各设置项的说明见 [experimental 设置](doc/zh/reference/experimental.md)。
 
 ## 文档
 
@@ -79,7 +70,7 @@ honk 可配合以下两类网页界面使用：
 
 ## 报告问题
 
-代理、路由和 DNS 问题请提交至 [honk-box issues](https://github.com/atpd-project/honk-box/issues)；网页界面问题请提交至 [doona issues](https://github.com/Zakkaus/doona/issues)。
+代理、路由和 DNS 问题请提交至 [honk-box issues](https://github.com/atpd-project/honk-box/issues)。
 
 安全漏洞请按 [SECURITY.md](.github/SECURITY.md) 报告。
 

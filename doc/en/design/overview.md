@@ -11,7 +11,7 @@ The TC datapath derives from dae. Configuration is JSON (canonical `honk` JSON a
 - Intercept Linux/Android LAN-forwarded and host-originated traffic with an eBPF transparent-proxy datapath, and Windows traffic through a Windows userspace TUN datapath.
 - Use JSON configuration (canonical `honk` JSON and native `sing-box` JSON) as the only documented configuration format.
 - Provide multi-protocol outbounds and inbounds, Selector/URLTest/LoadBalance/Fallback/Score groups, health checks, and Clash-compatible and native control APIs.
-- Ship one `honk-box` binary (gateway, userspace server, endpoint, and management CLI) rather than a separate GraphQL service; optionally embed the pinned doona client with `native_ui`.
+- Ship one `honk-box` binary (gateway, userspace server, endpoint, and management CLI) rather than a separate GraphQL service.
 
 ### Non-goals
 
@@ -125,7 +125,6 @@ The table lists the features of the `honk-box` binary crate. A plain `cargo buil
 | `ebpf` | no | Pulls in `aya`, `aya-obj`, `aya-log`, and optional `honk-nfqueue`. `build.rs` embeds the static `honk-ebpf` object, and userspace compiles policy extensions at runtime. Requires Linux kernel 6.12+ at runtime. |
 | `clash_api` | no | Pulls in optional `axum` and `tower-http` for the Clash-compatible REST/WebSocket service. |
 | `native_api` | no | Independent HTTP/1.1 native observations, opt-in accepted-source administration, and a local-directory UI. It owns bounded connections, checks bearer/Host/Origin strictly, and does not depend on Clash. |
-| `native_ui` | no | Includes `native_api` and embeds assets from the pinned doona distribution for `ui: embedded`. `ui: embedded-lite` selects the lighter doona lite edition (preview) with the same feature requirement. No runtime extraction, download, or frontend build. |
 | `jemalloc` | yes | Pulls in `tikv-jemallocator` and installs jemalloc as the `honk-box` binary allocator; the crate builds jemalloc from C source. On Linux, startup disables transparent huge pages for the process before starting Tokio. Runtime options use `_RJEM_MALLOC_CONF`, not `MALLOC_CONF`, because the crate prefixes jemalloc symbols with `_rjem_`. |
 | `rprx` | always | Enables `honk-outbound/rprx`, which registers the VLESS and VMess handlers, including the supported VLESS Encryption and `xtls-rprx-vision` paths. |
 | `tailscale` | no | Enables `honk-outbound/tailscale` and links `honk-tailscale` for pure-Rust zero-TUN Tailscale/Headscale outbounds, MagicDNS, `exit_node`, and inbound forwarding; see [Tailscale design](./tailscale.md). |

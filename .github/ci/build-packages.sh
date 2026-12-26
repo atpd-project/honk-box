@@ -12,8 +12,8 @@ version=${tag#v}
 date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 summary='Transparent proxy engine built on eBPF'
 details='Reads JSON configuration and proxies the traffic of a Linux host or gateway
-through eBPF programs attached to its interfaces. This build embeds the doona
-web UI and serves both the Clash API and the native API.'
+through eBPF programs attached to its interfaces. This build serves both the
+Clash API and the native API.'
 
 for arch in x86_64 aarch64; do
   name="honk-core-$tag-$arch-unknown-linux-musl-full"
@@ -21,10 +21,6 @@ for arch in x86_64 aarch64; do
   cp "$repo"/install/{honk-core.service,copyright,package-after-install.sh,package-before-remove.sh,package-after-remove.sh} "$repo/config.json" "$work/$name/"
   config="$work/$name/nfpm.yaml"
   cp "$repo/install/nfpm.yaml" "$config"
-  # rpm marks documentation per file, so list the notices one by one.
-  (cd "$work/$name" && find doona doona-lite -type f | sort) | while read -r file; do
-    printf '  - src: ./%s\n    dst: /usr/share/doc/honk-core/%s\n    type: doc\n' "$file" "$file" >> "$config"
-  done
   # nfpm translates the architecture into each packager's own spelling.
   case $arch in
     x86_64) export PKG_ARCH=amd64 ;;

@@ -1,7 +1,7 @@
 #![recursion_limit = "256"]
 
-//! Native control-plane HTTP API, Streamable HTTP MCP endpoint, and optional
-//! embedded Doona UI layered above `honk-core`.
+//! Native control-plane HTTP API and Streamable HTTP MCP endpoint layered
+//! above `honk-core`.
 
 mod dns_rule_text;
 #[cfg(all(unix, feature = "gateway"))]

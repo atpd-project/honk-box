@@ -374,7 +374,7 @@ On OpenWrt, enable masquerading on the LAN zone instead. Neither iptables rule p
 
 Add one of the following blocks to the configuration, then restart honk. These examples listen only on the local machine. See the [experimental reference](reference/experimental.md) for all other fields and reverse-proxy requirements.
 
-**doona (native API).** The example below requires a `native_ui` build, which embeds the UI. A build with `native_api` can instead serve a separately installed doona directory: set `ui` to that directory's path.
+**Native API.** Enable `experimental.native_api` (requires a build with `native_api`, such as the Linux gateway or Android release) to expose `/api/v1/*` and MCP for external dashboards or automation clients:
 
 ```json
 {
@@ -383,35 +383,15 @@ Add one of the following blocks to the configuration, then restart honk. These e
       "enabled": true,
       "listen": "127.0.0.1:9080",
       "password_auth": true,
-      "config_write": true,
-      "ui": "embedded"
+      "config_write": true
     }
   }
 }
 ```
-
-Open `http://127.0.0.1:9080/ui/` after startup.
 
 - `enabled` starts the native API listener; `listen` sets its address and port.
-- `password_auth` enables password login. Follow doona's [First sign-in](https://daeuniverse.org/doona/first-sign-in) to create the administrator account; honk stores it under `data_dir` in `state/honk.db`, not in the configuration file.
+- `password_auth` enables password login (`POST /api/v1/auth/setup` creates the administrator account; honk stores it under `data_dir` in `state/honk.db`, not in the configuration file).
 - `config_write` permits authenticated configuration writes and reloads. Sources containing listener credentials remain read-only.
-- `ui: 'embedded'` serves the standard doona bundled in the binary; it does not download a dashboard at startup.
-
-**doona lite.** The embedded example uses the same build requirements, address and login procedure. This lighter edition is a preview. Choose this block instead of the standard doona block:
-
-```json
-{
-  "experimental": {
-    "native_api": {
-      "enabled": true,
-      "listen": "127.0.0.1:9080",
-      "password_auth": true,
-      "config_write": true,
-      "ui": "embedded-lite"
-    }
-  }
-}
-```
 
 **Clash API for Clash dashboards.** Use a build with `clash_api` enabled, such as the Linux release build. Replace the secret with a long random string:
 

@@ -6,7 +6,7 @@
 cargo build --release -p honk-box --features dns_syslog
 ```
 
-這個 feature 預設關閉，`native_api` 和 `native_ui` 都不會自動帶上它。如果二進位檔
+這個 feature 預設關閉，`native_api` 不會自動帶上它。如果二進位檔
 沒編入這個 feature，又開啟了 DNS 稽核，啟動會報錯；稽核入口是空實作，不建立佇列，
 也不建立傳送任務。釋出版的 feature 清單保持不變，要用 DNS 稽核，得換成明確啟用
 該 feature 的建置。

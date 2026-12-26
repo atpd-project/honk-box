@@ -666,15 +666,13 @@ fn an_api_service_loads_as_sing_box_writes_it() {
     )
     .unwrap();
     assert_eq!(api.allow_origins, ["https://panel.example"]);
-    assert_eq!(api.ui, "/srv/ui");
-    assert!(settings.is_empty(), "{settings:?}");
+    assert_eq!(settings, ["services[1].dashboard"]);
 
     let (api, settings) = load(
         r#""access_control_allow_origin":["*","https://panel.example"],"access_control_allow_private_network":true,"dashboard":{"enabled":true,"path":"/srv/ui","download_url":"https://192.0.2.1/ui.zip"}"#,
     )
     .unwrap();
     assert_eq!(api.allow_origins, ["https://panel.example"]);
-    assert_eq!(api.ui, "");
     assert_eq!(
         settings,
         [
@@ -687,14 +685,11 @@ fn an_api_service_loads_as_sing_box_writes_it() {
     for (dashboard, warnings) in [
         ("true", 1),
         ("false", 0),
+        (r#""""#, 0),
         (r#"{"enabled":false,"path":"/srv/ui"}"#, 0),
     ] {
-        let (api, settings) = load(&format!(r#""dashboard":{dashboard}"#)).unwrap();
-        assert_eq!(
-            (api.ui.as_str(), settings.len()),
-            ("", warnings),
-            "{dashboard}"
-        );
+        let (_api, settings) = load(&format!(r#""dashboard":{dashboard}"#)).unwrap();
+        assert_eq!(settings.len(), warnings, "{dashboard}");
     }
     for bad in [r#"{"enable":true}"#, r#"{"enabled":"true"}"#, "1"] {
         assert!(load(&format!(r#""dashboard":{bad}"#)).is_err(), "{bad}");

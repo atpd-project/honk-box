@@ -6,7 +6,7 @@
 cargo build --release -p honk-box --features dns_syslog
 ```
 
-这个 feature 默认关闭，`native_api` 和 `native_ui` 都不会自动带上它。如果二进制
+这个 feature 默认关闭，`native_api` 不会自动带上它。如果二进制
 没编入这个 feature，又开启了 DNS 审计，启动会报错；审计入口是空实现，不创建队列，
 也不创建发送任务。发布构建的 feature 列表保持不变，要用 DNS 审计，得换成显式启用
 了该 feature 的构建。

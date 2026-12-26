@@ -4,15 +4,13 @@
 
 ## 原生 API
 
-原生 API 不是預設功能，建置時要明確啟用 `native_api` feature：加上 `--features native_api`，或改用 `native_ui`。不需要 Clash API 時，用 `--no-default-features --features native_api` 單獨建置。各發行產物包含的介面不同：
+原生 API 不是預設功能，建置時要明確啟用 `native_api` feature：加上 `--features native_api`。不需要 Clash API 時，用 `--no-default-features --features native_api` 單獨建置。各發行產物包含的介面不同：
 
-| 發行產物 | 原生 API | 內嵌 UI | Clash API |
-| --- | --- | --- | --- |
-| `honk-box-linux-*`（閘道器）、`honk-box-android-arm64` | 有 | 無 | 有 |
-| `honk-box-windows-x86_64` | [部分](#使用者態引擎) | 無 | [部分](#使用者態引擎) |
-| `honk-box-server-linux-*`、`honk-box-server-windows-x86_64` | 無 | 無 | 無 |
-
-發行產物都不內嵌 UI。請用 `native_ui` 自行建置，或把 `ui` 指向已安裝的 doona 目錄。
+| 發行產物 | 原生 API | Clash API |
+| --- | --- | --- |
+| `honk-box-linux-*`（閘道器）、`honk-box-android-arm64` | 有 | 有 |
+| `honk-box-windows-x86_64` | [部分](#使用者態引擎) | [部分](#使用者態引擎) |
+| `honk-box-server-linux-*`、`honk-box-server-windows-x86_64` | 無 | 無 |
 
 listener 預設關閉，需要在設定裡明確啟用 [`experimental.native_api`](./experimental.md#native_api)。設定格式是 JSON。取得寫入授權後，原生 API 可以讀取並替換 `-c` 指定的已接受原始檔；也可以加上 `--store db`，把修訂記錄存進 SQLite 設定資料庫，見[設定資料庫](#設定資料庫--store-db)。
 
@@ -225,17 +223,7 @@ HTTP 傳輸邊界：Hyper 可能在應用處理之前就以 400/414/431 或斷�
 
 原始輸入仍然受 Hyper 的傳輸處理約束。這是已接受的邊界差異：honk 不另寫 HTTP 解析器，也不承諾原始 wire 大小上的限制。內容限制仍然涵蓋實際交付的全部內容位元組。
 
-設定 `ui` 後，`/` 與 `/ui` 都重新導向到 `/ui/`。外部 UI 目錄託管會保留無副檔名的 SPA fallback。靜態資產、fonts/icons、manifest 或 service worker 缺少時回傳 404，不回傳 HTML。
-
-建置時加上 `--features native_ui`，完整發行產物已經包含這個 feature。再設定 `ui: embedded`，就能直接提供固定的 doona 正式發行版，不解壓到磁碟，也不連網。`ui: embedded-lite` 選用更輕的 doona lite 預覽版，同樣需要 `native_ui`。兩個版本都連線與頁面同源的原生 API。
-
-內嵌 UI 的 hash router 使用 `/ui/#/...`。其他合法的內嵌導覽路徑都重新導向回 `/ui/`，這樣相對資產與 service worker 的路徑才會正確。內嵌 UI 以預先壓縮的形式儲存，瀏覽器接受時以 brotli 或 gzip 傳輸。
-
-外部 UI 目錄託管也依同樣方式提供管理員放好的同名 `.br`/`.gz` 檔案。`assets/` 下檔名帶內容 hash 的依 immutable 快取一年，其他靜態回應使用 `no-cache`。靜態回應帶 `nosniff`，但不帶 framing header，方便 LuCI 之類的面板嵌入 UI。
-
-要防範 clickjacking，請在反向代理上加 `X-Frame-Options` 或 `Content-Security-Policy: frame-ancestors`。公開資產仍要經過 Host/Origin 驗證。發現介面與密碼 setup/login 適用前面說的公開例外；其他 API 請求要求靜態 Bearer 或 session Bearer，明確啟用匿名 loopback 存取時例外。
-
-不向 UI 注入憑證。
+發現介面與密碼 setup/login 適用前面說的公開例外；其他 API 請求要求靜態 Bearer 或 session Bearer，明確啟用匿名 loopback 存取時例外。
 
 ### 認證發現與密碼 session
 
@@ -415,7 +403,7 @@ flow 清單接受 `network/state/connection_id/detail/limit/cursor`。最多保�
 
 `Node.stream_transport` 是可選、可為 null 的字串，反映已接受的 Trojan/VMess/VLESS 設定：`tcp`、`ws`、`grpc` 或 `xhttp`，包括 `splithttp` 別名。無法識別或不適用時，honk 回傳 null。這個欄位表示設定中的傳輸方式，不表示協商結果或健康狀態。
 
-`protocol` 與 TCP/UDP 健康傳輸欄位的意義不變。`stream_transport` 不暴露憑證、host、路徑、extra 選項或連結。測試 fixture 來自 doona 契約包，並包含 `read_only_reason`、geodata cron 排程等本地擴充；本地檔案的 SHA-256 是 `444a9e4f6c8d35617cc36590e9d3fb985a164c8fb898cc70696ad1de66b1d0ab`。
+`protocol` 與 TCP/UDP 健康傳輸欄位的意義不變。`stream_transport` 不暴露憑證、host、路徑、extra 選項或連結。測試 fixture 來自 api-standardize 契約包，並包含 `read_only_reason`、geodata cron 排程等本地擴充；本地檔案的 SHA-256 是 `444a9e4f6c8d35617cc36590e9d3fb985a164c8fb898cc70696ad1de66b1d0ab`。
 
 這個固定版本不代表已發行的前端版本。
 
@@ -1335,54 +1323,6 @@ geodata owner 存在時，`GET /geodata` 還會報告下面這些欄位：
 
 成功後恢復正常排程。
 
-### 內嵌 doona 來源
-
-預設關閉的 `native_ui` 隱含啟用 `native_api`。建置時內嵌以下兩個版本：
-
-| 版本 | 資產絕對目錄 |
-| --- | --- |
-| 標準版 doona | `HONK_DOONA_DIR` |
-| doona lite | `${HONK_DOONA_DIR}-lite`，忽略 `HONK_DOONA_DIR` 的末尾斜槓 |
-
-兩個目錄都必須含 `index.html`。只需設定 `HONK_DOONA_DIR` 這一個環境變數。
-
-| `.github/ci/pins.env` 中的固定項 | 值 |
-| --- | --- |
-| doona 版本 | `0.1.0-rc.7` |
-| 提交 | `4e8d50407298bb71338181607ea3f6ede5689124` |
-| 壓縮檔檢查碼 | `DOONA_SHA256`、`DOONA_LITE_SHA256` |
-
-在倉庫根目錄執行 `export HONK_DOONA_DIR=$(ci/fetch-doona.sh)`。指令碼依序執行：
-
-1. 從固定發行版本下載兩種壓縮檔。
-2. 分別核對壓縮檔的檢查碼。
-3. 檢查各包中的 `THIRD-PARTY-NOTICES.txt` 及其 `NOTICE` 引用的全部 `LICENSES/` 檔案。
-4. 刪除字型，將標準版解壓到指定目錄，將 lite 解壓到其 `-lite` 同級目錄。
-5. 只輸出標準版目錄。
-
-未設定該變數時，`just lint` 與 `just test-ci` 自動執行指令碼。
-
-發行產物不含內嵌 UI。`native_ui` 建置的二進位檔中內嵌兩個版本各自的宣告。lite 版使用系統字型。
-
-兩個版本共用的 GPL-3.0-only 原始碼，是 doona 標籤 [`v0.1.0-rc.7`](https://github.com/Zakkaus/doona/tree/v0.1.0-rc.7)。對應原始碼包 `doona-source-0.1.0-rc.7.tar.gz` 由 `ci/fetch-doona.sh --source` 產生：先確認標籤仍指向固定的提交，再執行 `git archive --format=tar --prefix=doona/ v0.1.0-rc.7 | gzip -n`，使用 GNU gzip。
-
-再散布 `native_ui` 二進位檔時，要保留宣告，並依 GPL-3.0 第 6 條允許的方式提供對應的原始碼。
-
-重現時，把原始碼包解壓到獨立目錄，使用符合 `^22.13.0 || ^24.0.0 || >=26.0.0` 的 Node 與 `pnpm@11.15.1`。在解壓後的原始碼目錄中依序執行：
-
-1. `pnpm install --frozen-lockfile`。
-2. `pnpm build`。
-3. `pnpm -C apps/lite build`。
-4. `SOURCE_DATE_EPOCH=1793194168 pnpm package`。
-
-這個時間戳記是固定上游提交的時間。原始碼包中沒有 Git 歷史。需要安裝 brotli，`PATH` 中必須是 GNU tar 與 GNU gzip；已驗證的是 tar 1.35 與 gzip 1.15。
-
-換成別的 gzip 實作，即使壓縮的是同樣的 tar 位元組，也可能得到不同的包摘要。Cargo 建置只內嵌 `HONK_DOONA_DIR` 與它 `-lite` 同級目錄中的檔案，既不建置也不下載前端。這份原始碼的檢查器是 `tools/conformance.mjs`。
-
-即時 walk 是唯讀的，會跳過控制、診斷與缺少已觀測 ID 的資源。基礎契約與管理契約要分別核對，瀏覽器操作另外驗收。模式檢查通過，不等於完整的 UI、核心或部署矩陣都通過了。
-
-字型、UI 安裝與打包見 [doona 手冊](https://daeuniverse.org/doona/)。
-
 ### 連線關閉、模式與資料面生命週期
 
 單項 DELETE 的 `204` 表示已經確認對應的 owner 完成關閉，而不只是刪掉了連線追蹤記錄：
@@ -1444,7 +1384,7 @@ Global 繫結的是穩定身分：目標消失後，新流量依 fail-closed 處
 Windows 以及所有未啟用 `core` feature 的建置使用使用者態引擎。它提供兩套 API 的一部分。
 
 - **Clash API：** 提供 [endpoint 表](#endpoint-表)中的全部路由，`/stats`、`/dns/query`、`/cache/*` 與 `PUT /providers/rules/{name}` 除外。`PUT /configs` 帶 `path` 時載入該檔案。檔案未通過驗證，或參照了未定義的 outbound 時回傳 400，並保留執行中的設定。可能由訂閱提供的名稱只寫入日誌；`/api/v1/reload` 也是如此。在 Windows 上，`/memory` 與 `memory` 欄位為 0。`external_ui` 只提供既有目錄，此引擎不會下載面板。
-- **原生 API：** 下表中的路由，以及 MCP 路徑。doona 需要更多路由，無法搭配使用；請改用 Clash 面板。
+- **原生 API：** 下表中的路由，以及 MCP 路徑。如需完整 Web 面板請改用 Clash API 面板。
 
 | 路由 | 說明 |
 | --- | --- |

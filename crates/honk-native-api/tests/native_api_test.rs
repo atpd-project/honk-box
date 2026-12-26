@@ -22,7 +22,7 @@ use honk_router::Router;
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
 const SECRET: &str = "native-test-only-secret";
@@ -133,10 +133,6 @@ impl TestApp {
 fn api_headers(response: &Response) {
     assert_eq!(response.headers()["cache-control"], "no-store");
     assert_eq!(response.headers()["x-content-type-options"], "nosniff");
-}
-
-fn error_body(body: &Value, code: &str) {
-    error_details(body, code, Value::Null);
 }
 
 /// Boundary details name the header or request part, never a submitted value.
@@ -677,8 +673,6 @@ mod contract;
 mod observations;
 #[path = "native_api_test/security.rs"]
 mod security;
-#[path = "native_api_test/ui.rs"]
-mod ui;
 
 #[path = "native_api_test/password_auth.rs"]
 mod password_auth;

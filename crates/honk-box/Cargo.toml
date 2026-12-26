@@ -32,7 +32,6 @@ clash_api = ["honk-core/clash_api", "dep:honk-clash-api", "honk-native-api?/clas
 native_api = ["userspace_native_api", "honk-core/native_api", "honk-native-api/gateway", "honk-clash-api?/native_api"]
 # The native API routes the userspace engine serves, without the gateway's Unix-only recording
 userspace_native_api = ["dep:honk-native-api"]
-native_ui = ["native_api", "honk-native-api/native_ui"]
 tailscale = ["honk-core/tailscale", "honk-native-api?/tailscale"]
 mcp = ["honk-core/mcp"]
 with_acme = ["honk-core/with_acme"]

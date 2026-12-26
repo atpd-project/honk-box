@@ -4,15 +4,13 @@ honk provides a native HTTP API, a Clash-compatible HTTP API and a userspace sta
 
 ## Native API
 
-Enable the opt-in `native_api` Cargo feature with `--features native_api` (or `native_ui`). `--no-default-features --features native_api` works without Clash. The release artifacts differ:
+Enable the opt-in `native_api` Cargo feature with `--features native_api`. `--no-default-features --features native_api` works without Clash. The release artifacts differ:
 
-| Release | Native API | Embedded UI | Clash API |
-| --- | --- | --- | --- |
-| `honk-box-linux-*` (gateway), `honk-box-android-arm64` | Yes | No | Yes |
-| `honk-box-windows-x86_64` | [Part](#userspace-engine) | No | [Part](#userspace-engine) |
-| `honk-box-server-linux-*`, `honk-box-server-windows-x86_64` | No | No | No |
-
-No release embeds the UI. Build with `native_ui`, or point `ui` at an installed doona directory.
+| Release | Native API | Clash API |
+| --- | --- | --- |
+| `honk-box-linux-*` (gateway), `honk-box-android-arm64` | Yes | Yes |
+| `honk-box-windows-x86_64` | [Part](#userspace-engine) | [Part](#userspace-engine) |
+| `honk-box-server-linux-*`, `honk-box-server-windows-x86_64` | No | No |
 
 The listener stays disabled until you enable [`experimental.native_api`](./experimental.md#native_api). The configuration format is JSON: source administration edits the `-c` files. With `--store db`, source administration records revisions in a SQLite configuration db instead; see [Configuration db](#configuration-db---store-db).
 
@@ -231,17 +229,7 @@ The application target and header budgets apply to Hyper's parsed, normalized re
 
 Raw input stays subject to Hyper's transport handling. This is an accepted boundary difference; it is not a second HTTP parser or a raw-wire size guarantee. Body limits still cover every delivered body byte.
 
-With `ui` configured, `/` and `/ui` redirect to `/ui/`. Directory hosting retains extensionless SPA fallback. Missing static assets, fonts, icons, the manifest and the service worker return 404, never HTML.
-
-Build with `--features native_ui`, then set `ui: embedded` to serve the pinned doona distribution without filesystem extraction or network access. `ui: embedded-lite` selects the lighter doona lite edition, which is in preview and also requires `native_ui`. Both editions connect to the native API on the page origin.
-
-The hash router uses `/ui/#/...`. Other safe embedded navigation paths redirect to `/ui/` so relative assets and the service worker resolve correctly. The embedded UI is stored precompressed and served as brotli or gzip when the browser accepts it.
-
-Directory hosting serves the administrator's `.br`/`.gz` siblings the same way. Content-hashed files under `assets/` are cached as immutable for a year. Other static responses use `no-cache`.
-
-Static responses use `nosniff` and carry no framing header, so dashboards such as LuCI can embed the UI. A deployment that needs clickjacking protection adds `X-Frame-Options` or `Content-Security-Policy: frame-ancestors` at its reverse proxy. Assets remain public behind Host/Origin admission.
-
-Discovery, password setup and login use the public exceptions above. Other API requests need a static or session bearer unless explicit anonymous loopback access is enabled. honk injects no credentials into the UI.
+Discovery, password setup and login use the public exceptions above. Other API requests need a static or session bearer unless explicit anonymous loopback access is enabled.
 
 ### Authentication discovery and password sessions
 
@@ -432,7 +420,7 @@ Unrepresentable or oversized text, and step or byte overflow, stay explicit part
 
 `Node.stream_transport` is an optional nullable string projected from accepted Trojan, VMess or VLESS configuration. Its values are `tcp`, `ws`, `grpc` or `xhttp`, and `splithttp` is accepted as an alias for `xhttp`. honk returns null when the value is unrecognized or inapplicable. The field describes configured transport, not negotiation or health.
 
-`protocol` and the TCP and UDP health transports keep their existing meanings. `stream_transport` exposes no credentials, host, path, extra options or link. The fixture comes from the doona contract bundle and adds local extensions such as `read_only_reason` and geodata cron schedules. The local fixture's SHA-256 is `444a9e4f6c8d35617cc36590e9d3fb985a164c8fb898cc70696ad1de66b1d0ab`.
+`protocol` and the TCP and UDP health transports keep their existing meanings. `stream_transport` exposes no credentials, host, path, extra options or link. The fixture comes from the api-standardize contract bundle and adds local extensions such as `read_only_reason` and geodata cron schedules. The local fixture's SHA-256 is `444a9e4f6c8d35617cc36590e9d3fb985a164c8fb898cc70696ad1de66b1d0ab`.
 
 The fixture pin does not identify a published frontend release.
 
@@ -1399,52 +1387,6 @@ Automatic updates queue the same `geodata_update` operation. A manual update whi
 
 A success restores the schedule.
 
-### Embedded doona provenance
-
-Default-off `native_ui` implies `native_api`. The build embeds both editions:
-
-| Edition | Absolute asset directory |
-| --- | --- |
-| Standard doona | `HONK_DOONA_DIR` |
-| doona lite | `${HONK_DOONA_DIR}-lite`, ignoring trailing slashes on `HONK_DOONA_DIR` |
-
-Both directories must contain `index.html`. `HONK_DOONA_DIR` is the only required environment variable.
-
-| Pin in `.github/ci/pins.env` | Value |
-| --- | --- |
-| doona release | `0.1.0-rc.7` |
-| Commit | `4e8d50407298bb71338181607ea3f6ede5689124` |
-| Archive checksums | `DOONA_SHA256`, `DOONA_LITE_SHA256` |
-
-From the repository root, run `export HONK_DOONA_DIR=$(ci/fetch-doona.sh)`. The script:
-
-1. Downloads both program archives from the pinned release.
-2. Checks each archive against its checksum.
-3. Checks for `THIRD-PARTY-NOTICES.txt` and every `LICENSES/` file named by that edition's `NOTICE`.
-4. Removes fonts and extracts standard into the requested directory, and lite into its `-lite` sibling.
-5. Prints only the standard directory.
-
-`just lint` and `just test-ci` run the script when the variable is unset.
-
-Published releases do not include the embedded UI. A `native_ui` binary embeds each edition's own notices.
-
-To obtain the corresponding source, `ci/fetch-doona.sh --source` checks that the tag still points at the pinned commit and generates `doona-source-0.1.0-rc.7.tar.gz` with `git archive --format=tar --prefix=doona/ v0.1.0-rc.7 | gzip -n` (GNU gzip). Redistributors of a `native_ui` binary must preserve the notices and provide corresponding source through a method permitted by GPL-3.0 section 6.
-
-To reproduce the assets, extract the source archive into its own directory, use Node matching `^22.13.0 || ^24.0.0 || >=26.0.0` and `pnpm@11.15.1`. From the extracted source directory:
-
-1. `pnpm install --frozen-lockfile`.
-2. `pnpm build`.
-3. `pnpm -C apps/lite build`.
-4. `SOURCE_DATE_EPOCH=1793194168 pnpm package`.
-
-The epoch is the pinned upstream commit's timestamp. The source archive has no Git history. Install brotli and use GNU tar and GNU gzip on `PATH`. The reproduction was verified with tar 1.35 and gzip 1.15.
-
-Another gzip implementation can produce different archive hashes from identical tar bytes. Cargo builds embed only the files in `HONK_DOONA_DIR` and its `-lite` sibling and never build or download the frontend. That source's checker is `tools/conformance.mjs`.
-
-Its live walk is read-only and skips controls, diagnostics and missing observed IDs. Check base and management contracts, and exercise browser actions separately: schema passes alone are not full UI, kernel or platform acceptance.
-
-For fonts, UI installation and packaging, see the [doona manual](https://daeuniverse.org/doona/).
-
 ### Native logs and runtime settings
 
 `GET /logs` serves SSE to authenticated callers and admitted anonymous loopback callers. Optional filters set a minimum `level` and a `target` prefix. Capture is a separate structured tracing layer, not formatted console or Clash text. Records contain actual `ts`, `level` and `target`.
@@ -1545,7 +1487,7 @@ These exceptions can extend total shutdown beyond nominal per-stage or HTTP grac
 Windows, and every build without the `core` feature, runs the userspace engine. It serves part of both APIs.
 
 - **Clash API:** every route of the [endpoint map](#endpoint-map) except `/stats`, `/dns/query`, `/cache/*` and `PUT /providers/rules/{name}`. `PUT /configs` with a `path` loads that file. A file that fails validation or names an undefined outbound gets a 400 and the running configuration stays. A name that a subscription may provide is only logged; `/api/v1/reload` does the same. `/memory` and the `memory` field are 0 on Windows. `external_ui` serves an existing folder; this engine does not download a dashboard.
-- **Native API:** the routes below, plus the MCP path. doona needs more than this and does not work with it; use a Clash dashboard.
+- **Native API:** the routes below, plus the MCP path. Use a Clash dashboard via `clash_api` for a full web UI.
 
 | Route | Notes |
 | --- | --- |
