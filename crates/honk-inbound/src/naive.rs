@@ -251,7 +251,7 @@ where
                 auth_user: Some(user_name.clone()),
                 src_addr: peer,
             };
-            let Ok(outbound) = router.open_tcp(&meta, &target).await else {
+            let Ok(outbound) = crate::uot::open_tcp_or_uot(&router, &meta, &target).await else {
                 let resp = http::Response::builder()
                     .status(http::StatusCode::BAD_GATEWAY)
                     .body(())

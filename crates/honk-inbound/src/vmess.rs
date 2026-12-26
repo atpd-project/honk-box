@@ -632,7 +632,7 @@ where
 
     match req.command {
         CMD_TCP => {
-            let outbound = router.open_tcp(&meta, &req.target).await?;
+            let outbound = crate::uot::open_tcp_or_uot(&router, &meta, &req.target).await?;
             let resp_hdr = seal_response_header(&req.resp_key, &req.resp_iv, req.resp_header);
             client_w.write_all(&resp_hdr).await?;
             client_w.flush().await?;
@@ -757,6 +757,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_aead_request(
         cmd_key: &[u8; 16],
         now_secs: u64,
@@ -765,6 +766,7 @@ mod tests {
         resp_header: u8,
         security: u8,
         chunk_masking: bool,
+        host: &str,
     ) -> Vec<u8> {
         let mut auth_block = [0u8; 16];
         auth_block[..8].copy_from_slice(&now_secs.to_be_bytes());
@@ -788,8 +790,8 @@ mod tests {
         plain.push(CMD_TCP);
         plain.extend_from_slice(&443u16.to_be_bytes());
         plain.push(ATYP_DOMAIN);
-        plain.push(11);
-        plain.extend_from_slice(b"example.com");
+        plain.push(host.len() as u8);
+        plain.extend_from_slice(host.as_bytes());
         plain.extend_from_slice(&fnv1a32(&plain).to_be_bytes());
 
         let extra: [&[u8]; 2] = [&auth_block, &conn_nonce];
@@ -854,6 +856,7 @@ mod tests {
                 resp_hdr_byte,
                 security,
                 masking,
+                "example.com",
             );
             client.write_all(&wire_req).await.unwrap();
 
@@ -896,6 +899,54 @@ mod tests {
             drop(client);
             srv_task.await.unwrap().unwrap();
         }
+    }
+
+    /// #308
+    #[tokio::test]
+    async fn vmess_serves_udp_over_tcp() {
+        use crate::uot::tests::{UdpEchoRouter, uot_v2_ping, uot_v2_pong};
+
+        let uuid = parse_uuid_bytes("b831381d-6324-4d53-ad4f-8cda48b30811").unwrap();
+        let cmd_key = derive_cmd_key(&uuid);
+        let users = vec![VmessUserKey {
+            name: "alice".to_owned(),
+            cmd_key,
+            auth_id_key: kdf16(&cmd_key, KDF_SALT_AUTH_ID, &[]),
+        }];
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let peer: SocketAddr = "127.0.0.1:47000".parse().unwrap();
+        tokio::spawn(async move {
+            let _ = handle_client(server, peer, &users, "vmess-in", Arc::new(UdpEchoRouter)).await;
+        });
+
+        let (key, iv) = ([0x11u8; 16], [0x22u8; 16]);
+        let host = crate::uot::UOT_V2_MAGIC_HOST;
+        let mut wire =
+            build_aead_request(&cmd_key, now, key, iv, 0x5a, SEC_AES_128_GCM, false, host);
+        let mut up = BodyCipher::new(SEC_AES_128_GCM, &key, &iv).unwrap();
+        encode_chunk_into(&mut up, &mut None, &uot_v2_ping(), &mut wire).unwrap();
+        client.write_all(&wire).await.unwrap();
+
+        let key: [u8; 16] = Sha256::digest(key)[..16].try_into().unwrap();
+        let iv: [u8; 16] = Sha256::digest(iv)[..16].try_into().unwrap();
+        let mut down = BodyCipher::new(SEC_AES_128_GCM, &key, &iv).unwrap();
+        let mut reply = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            client.read_exact(&mut [0; 38]).await.unwrap();
+            let mut chunk = Vec::new();
+            while reply.len() < uot_v2_pong().len() {
+                let more = read_chunk_into(&mut client, &mut down, &mut None, &mut chunk).await;
+                assert!(more.unwrap());
+                reply.extend_from_slice(&chunk);
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(reply, uot_v2_pong());
     }
 
     #[test]
