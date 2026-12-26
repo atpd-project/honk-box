@@ -116,16 +116,17 @@ impl Router {
             return None;
         }
         let facts = Facts::new(conn);
-        // The rule that matches now counts too: a negated condition can stop matching.
-        let reachable = self
-            .routes
-            .iter()
-            .position(|route| self.matches_route(route, &facts, None, |_, _| {}))
-            .map_or(self.routes.len(), |at| at + 1);
-        self.routes[..reachable]
-            .iter()
-            .any(|route| self.depends_on_sniffing(route, &facts))
-            .then_some(SniffPlan::ALL)
+        for route in self.routes.iter() {
+            // Asked first: the rule that matches now counts too, as a negated condition can
+            // stop matching.
+            if self.depends_on_sniffing(route, &facts) {
+                return Some(SniffPlan::ALL);
+            }
+            if self.matches_route(route, &facts, None, |_, _| {}) {
+                return None;
+            }
+        }
+        None
     }
 
     /// Whether sniffing `conn` can change the result of `route`: a condition
