@@ -14,9 +14,9 @@ use futures_util::{Sink, Stream};
 use honk_adapter::AsyncReadWrite;
 use honk_config::node::StreamTransportOptions;
 use honk_transport::transport::{
-    H2_LARGE_WINDOW, H2_MAX_CONCURRENT_STREAMS, H2_MAX_HEADER_LIST_SIZE, H2_MAX_WRITE, H2_PREFACE,
-    H2_SMALL_WINDOW, H2WindowDemand, WS_MAGIC, grpc_service_path, normalize_transport_path,
-    try_acquire_large_h2_window,
+    H2_CONNECTION_WINDOW_FACTOR, H2_LARGE_STREAM_WINDOW, H2_MAX_CONCURRENT_STREAMS,
+    H2_MAX_HEADER_LIST_SIZE, H2_MAX_WRITE, H2_PREFACE, H2_STREAM_WINDOW, H2WindowDemand, WS_MAGIC,
+    grpc_service_path, normalize_transport_path, try_acquire_large_h2_window,
 };
 use parking_lot::Mutex;
 use sha1::{Digest as _, Sha1};
@@ -481,36 +481,62 @@ async fn accept_http(
     Ok(())
 }
 
+type H2Request = (
+    http::Request<h2::RecvStream>,
+    h2::server::SendResponse<Bytes>,
+);
+
+/// An HTTP/2 server connection whose receive windows grow with sustained uploads.
+struct H2Server {
+    conn: h2::server::Connection<Box<dyn AsyncReadWrite>, Bytes>,
+    demand: Arc<tokio::sync::Notify>,
+    large_window: Option<tokio::sync::SemaphorePermit<'static>>,
+}
+
+impl H2Server {
+    async fn handshake(stream: Box<dyn AsyncReadWrite>) -> io::Result<Self> {
+        let conn = h2::server::Builder::new()
+            .initial_window_size(H2_STREAM_WINDOW)
+            .initial_connection_window_size(H2_CONNECTION_WINDOW_FACTOR * H2_STREAM_WINDOW)
+            .max_concurrent_streams(H2_MAX_CONCURRENT_STREAMS)
+            .max_header_list_size(H2_MAX_HEADER_LIST_SIZE)
+            .handshake(stream)
+            .await
+            .map_err(io::Error::other)?;
+        Ok(Self {
+            conn,
+            demand: Arc::new(tokio::sync::Notify::new()),
+            large_window: None,
+        })
+    }
+
+    async fn accept(&mut self) -> Option<Result<H2Request, h2::Error>> {
+        loop {
+            tokio::select! {
+                res = self.conn.accept() => return res,
+                () = self.demand.notified(), if self.large_window.is_none() => {
+                    // The peer may still owe an acknowledgement; the next signal tries again.
+                    if let Some(permit) = try_acquire_large_h2_window()
+                        && self.conn.set_initial_window_size(H2_LARGE_STREAM_WINDOW).is_ok()
+                    {
+                        self.conn.set_target_window_size(
+                            H2_CONNECTION_WINDOW_FACTOR * H2_LARGE_STREAM_WINDOW,
+                        );
+                        self.large_window = Some(permit);
+                    }
+                }
+            }
+        }
+    }
+}
+
 async fn accept_grpc(
     stream: Box<dyn AsyncReadWrite>,
     expected_path: &str,
     on_stream: StreamHandler,
 ) -> io::Result<()> {
-    let mut h2_conn = h2::server::Builder::new()
-        .initial_window_size(H2_SMALL_WINDOW)
-        .initial_connection_window_size(2 * H2_SMALL_WINDOW)
-        .max_concurrent_streams(H2_MAX_CONCURRENT_STREAMS)
-        .max_header_list_size(H2_MAX_HEADER_LIST_SIZE)
-        .handshake::<_, Bytes>(stream)
-        .await
-        .map_err(io::Error::other)?;
-    let window_signal = Arc::new(tokio::sync::Notify::new());
-    let mut large_window_credit = None;
-    loop {
-        let next = tokio::select! {
-            res = h2_conn.accept() => res,
-            _ = window_signal.notified(), if large_window_credit.is_none() => {
-                if let Some(permit) = try_acquire_large_h2_window() {
-                    h2_conn.set_target_window_size(H2_LARGE_WINDOW);
-                    let _ = h2_conn.set_initial_window_size(H2_LARGE_WINDOW);
-                    large_window_credit = Some(permit);
-                }
-                continue;
-            }
-        };
-        let Some(res) = next else {
-            break;
-        };
+    let mut h2_conn = H2Server::handshake(stream).await?;
+    while let Some(res) = h2_conn.accept().await {
         let (req, mut respond) = match res {
             Ok(pair) => pair,
             Err(_) => break,
@@ -534,7 +560,7 @@ async fn accept_grpc(
             continue;
         };
         let handler = Arc::clone(&on_stream);
-        let signal = Arc::clone(&window_signal);
+        let signal = Arc::clone(&h2_conn.demand);
         tokio::spawn(async move {
             let grpc = ServerGrpcStream::new(req.into_body(), send).with_demand(signal);
             handler(Box::new(grpc)).await;
@@ -594,35 +620,12 @@ async fn accept_xhttp(
     expected_path: &str,
     on_stream: StreamHandler,
 ) -> io::Result<()> {
-    let mut h2_conn = h2::server::Builder::new()
-        .initial_window_size(H2_SMALL_WINDOW)
-        .initial_connection_window_size(2 * H2_SMALL_WINDOW)
-        .max_concurrent_streams(H2_MAX_CONCURRENT_STREAMS)
-        .max_header_list_size(H2_MAX_HEADER_LIST_SIZE)
-        .handshake::<_, Bytes>(stream)
-        .await
-        .map_err(io::Error::other)?;
+    let mut h2_conn = H2Server::handshake(stream).await?;
 
     let split_sessions: Arc<Mutex<HashMap<String, XhttpSplitSession>>> =
         Arc::new(Mutex::new(HashMap::new()));
-    let window_signal = Arc::new(tokio::sync::Notify::new());
-    let mut large_window_credit = None;
 
-    loop {
-        let next = tokio::select! {
-            res = h2_conn.accept() => res,
-            _ = window_signal.notified(), if large_window_credit.is_none() => {
-                if let Some(permit) = try_acquire_large_h2_window() {
-                    h2_conn.set_target_window_size(H2_LARGE_WINDOW);
-                    let _ = h2_conn.set_initial_window_size(H2_LARGE_WINDOW);
-                    large_window_credit = Some(permit);
-                }
-                continue;
-            }
-        };
-        let Some(res) = next else {
-            break;
-        };
+    while let Some(res) = h2_conn.accept().await {
         let (req, mut respond) = match res {
             Ok(pair) => pair,
             Err(_) => break,
@@ -652,7 +655,7 @@ async fn accept_xhttp(
                 continue;
             };
             let handler = Arc::clone(&on_stream);
-            let signal = Arc::clone(&window_signal);
+            let signal = Arc::clone(&h2_conn.demand);
             tokio::spawn(async move {
                 handler(Box::new(
                     H2BodyStream::new(req.into_body(), send).with_demand(signal),
@@ -777,7 +780,7 @@ async fn accept_xhttp(
             };
             if let Some(tx) = ul_tx {
                 let mut body = req.into_body();
-                let mut demand = H2WindowDemand::new(Arc::clone(&window_signal));
+                let mut demand = H2WindowDemand::new(Arc::clone(&h2_conn.demand));
                 tokio::spawn(async move {
                     while let Some(res) = body.data().await {
                         match res {
@@ -1364,6 +1367,90 @@ mod tests {
             assert_eq!(&chunk[..], b"xhttp-ok");
         })
         .await;
+    }
+
+    /// The handler reads everything of a stream that starts with `r`, and nothing more of one
+    /// that starts with `s`, like a destination that stopped reading.
+    #[tokio::test]
+    async fn stalled_uploads_leave_a_grown_window_to_the_others() {
+        const STALLED: usize = 4;
+        let handler: StreamHandler = Arc::new(|mut stream: Box<dyn AsyncReadWrite>| {
+            Box::pin(async move {
+                let Ok(first) = stream.read_u8().await else {
+                    return;
+                };
+                if first == b's' {
+                    std::future::pending::<()>().await;
+                }
+                let mut total = 1;
+                let mut buf = vec![0u8; 64 * 1024];
+                loop {
+                    match stream.read(&mut buf).await.unwrap() {
+                        0 => break,
+                        n => total += n as u64,
+                    }
+                }
+                stream.write_u64(total).await.unwrap();
+                stream.shutdown().await.unwrap();
+            })
+        });
+        let (client, server) = tokio::io::duplex(1024 * 1024);
+        tokio::spawn(async move {
+            let _ = accept_xhttp(Box::new(server), "/xhttp", handler).await;
+        });
+        let large = H2_LARGE_STREAM_WINDOW as usize;
+        let (mut sender, conn) = h2::client::Builder::new()
+            .max_send_buffer_size(2 * large)
+            .handshake::<_, Bytes>(client)
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let mut open = async || {
+            poll_fn(|cx| sender.poll_ready(cx)).await.unwrap();
+            let request = http::Request::post("https://localhost/xhttp")
+                .body(())
+                .unwrap();
+            sender.send_request(request, false).unwrap()
+        };
+        let upload = async |send: &mut h2::SendStream<Bytes>, first: u8, len: usize, end: bool| {
+            let mut data = vec![b'x'; len];
+            data[0] = first;
+            send_h2_bytes(send, data.into(), end).await.unwrap();
+        };
+        let received = async |response: h2::client::ResponseFuture| {
+            let mut body = response.await.unwrap().into_body();
+            let data = body.data().await.unwrap().unwrap();
+            u64::from_be_bytes(data[..].try_into().unwrap()) as usize
+        };
+
+        tokio::time::timeout(Duration::from_secs(20), async {
+            // Uploads until a new stream is offered the large window.
+            loop {
+                let (response, mut send) = open().await;
+                upload(&mut send, b'r', 2 * large, true).await;
+                assert_eq!(received(response).await, 2 * large);
+                let (_response, mut probe) = open().await;
+                probe.reserve_capacity(large);
+                poll_fn(|cx| probe.poll_capacity(cx))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if probe.capacity() == large {
+                    break;
+                }
+            }
+            let mut stalled = Vec::new();
+            for _ in 0..STALLED {
+                let (response, mut send) = open().await;
+                upload(&mut send, b's', large, false).await;
+                stalled.push((response, send));
+            }
+            let (response, mut send) = open().await;
+            upload(&mut send, b'r', large, true).await;
+            assert_eq!(received(response).await, large);
+        })
+        .await
+        .expect("stalled uploads blocked another stream");
     }
 
     #[test]
