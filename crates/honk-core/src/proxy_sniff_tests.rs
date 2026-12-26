@@ -188,7 +188,8 @@ pub(crate) async fn ip_requests_are_routed_by_what_the_client_sends(
             .await
             .expect("the plain HTTP request hangs");
         let forwarded = format!("GET / HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n");
-        let expected = if blocked { "" } else { forwarded.as_str() };
+        let refused = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let expected = if blocked { refused } else { forwarded.as_str() };
         assert_eq!(String::from_utf8(answer).unwrap(), expected);
     }
 

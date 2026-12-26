@@ -7,6 +7,8 @@ use std::net::SocketAddr;
 /// Look up the executable basename (e.g. `"chrome.exe"`) owning `local_addr`.
 #[cfg(windows)]
 pub fn lookup_process_name(local_addr: SocketAddr, is_udp: bool) -> Option<String> {
+    // An IPv4 client of a dual-stack listener is listed by its IPv4 address.
+    let local_addr = SocketAddr::new(local_addr.ip().to_canonical(), local_addr.port());
     let pid = if is_udp {
         find_udp_pid(local_addr)?
     } else {
@@ -291,3 +293,30 @@ mod win {
 
 #[cfg(windows)]
 use win::{find_tcp_pid, find_udp_pid, pid_to_process_name};
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream, UdpSocket};
+
+    /// #291: the client of a proxy listener is found by the address the listener sees.
+    #[test]
+    fn loopback_sockets_belong_to_this_process() {
+        let this = std::env::current_exe().unwrap();
+        let this = this.file_name().unwrap().to_str().unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (_server, peer) = listener.accept().unwrap();
+        assert_eq!(lookup_process_name(peer, false).as_deref(), Some(this));
+        let mapped = IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped());
+        let mapped = SocketAddr::new(mapped, peer.port());
+        assert_eq!(lookup_process_name(mapped, false).as_deref(), Some(this));
+
+        for bind in ["127.0.0.1:0", "0.0.0.0:0"] {
+            let port = UdpSocket::bind(bind).unwrap();
+            let peer = SocketAddr::from(([127, 0, 0, 1], port.local_addr().unwrap().port()));
+            assert_eq!(lookup_process_name(peer, true).as_deref(), Some(this));
+        }
+    }
+}
