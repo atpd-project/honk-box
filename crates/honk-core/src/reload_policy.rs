@@ -69,8 +69,8 @@ pub(crate) fn normalize_reload_metadata(current: &Config, candidate: &mut Config
 }
 
 /// Whether a flow routed through `current` may take another group member now. Reordered
-/// groups and new members leave it valid; a member that still exists but left its group does
-/// not. Group ids must match, see [`normalize_reload_metadata`].
+/// groups and new members leave it valid; a node or subgroup that still exists but left its
+/// group does not. Group ids must match, see [`normalize_reload_metadata`].
 pub(crate) fn groups_changed(
     current: &[Group],
     candidate: &[Group],
@@ -78,6 +78,9 @@ pub(crate) fn groups_changed(
 ) -> bool {
     let definition = |group: &Group| Group {
         nodes: Vec::new(),
+        // The tags `nodes` was resolved from.
+        outbounds: Vec::new(),
+        groups: Vec::new(),
         icon: None,
         created_at: Default::default(),
         ..group.clone()
@@ -93,5 +96,9 @@ pub(crate) fn groups_changed(
                     .nodes
                     .iter()
                     .any(|id| !members.contains(id) && survives(id))
+                || group
+                    .groups
+                    .iter()
+                    .any(|tag| !replacement.groups.contains(tag))
         })
 }
