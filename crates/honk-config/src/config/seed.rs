@@ -12,7 +12,7 @@ use crate::node::{Group, Node, RawNodeSeed};
 
 mod api_service;
 mod endpoints;
-use endpoints::parse_endpoints_with_diagnostics;
+use endpoints::parse_endpoints;
 
 pub(crate) const CONFIG_FIELDS: &[&str] = &[
     "log",
@@ -214,28 +214,26 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 }
                 Field::Endpoints => {
                     let raw: Vec<serde_json::Value> = map.next_value()?;
-                    config.endpoints =
-                        match parse_endpoints_with_diagnostics(raw, self.diagnostics, &self.source)
-                        {
-                            Ok(endpoints) => endpoints,
-                            Err((idx, field, message)) => {
-                                let mut setting = SettingPath::new("endpoints").index(idx + 1);
-                                if !field.is_empty() {
-                                    setting = setting.field(field);
-                                }
-                                let mut diag = DetailedDiagnostic::warning(
-                                    "unsupported-endpoint-option",
-                                    self.source.clone(),
-                                    setting,
-                                    crate::diagnostic::SafeValue::Redacted,
-                                    message,
-                                );
-                                diag.severity = crate::diagnostic::Severity::Error;
-                                diag.terminal = true;
-                                self.diagnostics.push(diag);
-                                return Err(serde::de::Error::custom(message));
+                    config.endpoints = match parse_endpoints(raw) {
+                        Ok(endpoints) => endpoints,
+                        Err((idx, field, message)) => {
+                            let mut setting = SettingPath::new("endpoints").index(idx + 1);
+                            if !field.is_empty() {
+                                setting = setting.field(field);
                             }
-                        };
+                            let mut diag = DetailedDiagnostic::warning(
+                                "unsupported-endpoint-option",
+                                self.source.clone(),
+                                setting,
+                                crate::diagnostic::SafeValue::Redacted,
+                                message,
+                            );
+                            diag.severity = crate::diagnostic::Severity::Error;
+                            diag.terminal = true;
+                            self.diagnostics.push(diag);
+                            return Err(serde::de::Error::custom(message));
+                        }
+                    };
                 }
                 Field::Providers => {
                     let mut providers: Vec<crate::subscription::Subscription> = map.next_value()?;

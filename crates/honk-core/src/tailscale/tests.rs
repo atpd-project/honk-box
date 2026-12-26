@@ -8,6 +8,52 @@ use super::*;
 use crate::control::reload::restart_required_fields;
 use honk_provider::state::StateDb;
 
+#[test]
+fn a_state_directory_takes_over_the_identity_and_is_opened_once() {
+    let dir = tempdir().unwrap();
+    let data_dir = dir.path();
+    let instance = |name: &str, state_directory: Option<&str>| TailscaleConfig {
+        name: name.into(),
+        state_directory: state_directory.map(str::to_owned),
+        ..Default::default()
+    };
+    let shared = Arc::new(StateDb::open(data_dir).unwrap());
+    let before =
+        load_or_create_identity(&instance("a", None), Some(&*shared), Some(&*shared), true)
+            .unwrap();
+
+    let configs = [
+        instance("a", Some("own")),
+        instance("b", Some("./own/")),
+        instance("c", Some(".")),
+        instance("d", None),
+    ];
+    let configs: Vec<_> = configs.iter().collect();
+    let states = instance_states(&configs, data_dir, Some(&shared)).unwrap();
+    let states: Vec<_> = states.into_iter().map(Option::unwrap).collect();
+    assert!(Arc::ptr_eq(&states[0], &states[1]));
+    assert!(!Arc::ptr_eq(&states[0], &shared));
+    assert!(Arc::ptr_eq(&states[2], &shared) && Arc::ptr_eq(&states[3], &shared));
+
+    let moved =
+        load_or_create_identity(configs[0], Some(&*states[0]), Some(&*shared), true).unwrap();
+    assert_eq!(moved, before);
+    drop(states);
+    let alone = instance_states(&configs[..1], data_dir, None).unwrap();
+    let alone = load_or_create_identity(configs[0], alone[0].as_deref(), None, true).unwrap();
+    assert_eq!(alone, before, "the identity was not copied");
+
+    // Keys made while the shared database is unreadable do not take the place of its keys.
+    let named = instance("d", Some("later"));
+    let own = instance_states(&[&named], data_dir, None).unwrap();
+    let own = own[0].as_deref();
+    let unsaved = load_or_create_identity(&named, own, None, false).unwrap();
+    let kept = load_or_create_identity(&named, own, None, true).unwrap();
+    assert_ne!(unsaved, kept);
+    let again = load_or_create_identity(&named, own, None, true).unwrap();
+    assert_eq!(kept, again);
+}
+
 #[tokio::test]
 async fn tailscale_manager_preserves_instance_across_routing_reload() {
     let dir = tempdir().unwrap();

@@ -30,7 +30,7 @@ flowchart TB
 4. **Outbound and Core integration (`honk-outbound`, `honk-core`)**:
    - Each `tailscale` block synthesizes a reserved internal outbound (`TailscaleHandler` implementing TCP, UDP, and probe checks) usable by explicit routing rules and `filter: name('...')`.
    - `CoreTailscaleTransport` applies `bypass_mark()` to all underlay TCP/UDP sockets when `detour` is `direct`, or delegates TCP through `SharedOutbounds` when `detour` targets an outbound node/group while returning `Unsupported` for raw direct UDP so traffic never leaks around the detour chain. A detour that resolves to a Tailscale outbound is refused, so control and DERP never depend on a tailnet. Control and DERP hostnames resolve through honk's marked bootstrap resolver, not libc NSS.
-   - Machine, node, and Disco keys persist in `<data_dir>/state/honk.db` (`SCHEMA_VERSION = 4`, table `tailscale_state`) when `ephemeral` is `false`.
+   - Machine, node, and Disco keys persist in `<data_dir>/state/honk.db`, or below `state_directory` (`SCHEMA_VERSION = 4`, table `tailscale_state`) when `ephemeral` is `false`.
 
 ## Security and routing invariants
 

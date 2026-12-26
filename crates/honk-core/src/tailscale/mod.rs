@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use anyhow::Context as _;
 use bytes::Bytes;
 use honk_config::Config;
 use honk_config::tailscale::TailscaleConfig;
@@ -747,11 +748,30 @@ impl TailscaleManager {
         let mut watchers = Vec::with_capacity(tailscales.len());
 
         // Load every identity before starting any engine, so a failure leaves none running.
+        let data_dir = honk_config::paths::state_dir_for(&config.runtime().data_dir);
+        // Without the shared database a new identity could replace one that is only there.
+        let moves = tailscales.iter().any(|ts| ts.state_directory.is_some());
+        let (state, keep_new) = match state {
+            None if moves && data_dir.join("state/honk.db").exists() => {
+                match StateDb::open(&data_dir) {
+                    Ok(shared) => (Some(Arc::new(shared)), true),
+                    Err(error) => {
+                        warn!(%error, "cannot look for the keys Tailscale used before state_directory; new keys last until honk stops");
+                        (None, false)
+                    }
+                }
+            }
+            state => (state, true),
+        };
+        let states = instance_states(&tailscales, &data_dir, state.as_ref())?;
         let identities = tailscales
             .iter()
-            .map(|ts| load_or_create_identity(ts, state.as_deref()))
+            .zip(&states)
+            .map(|(ts, own)| {
+                load_or_create_identity(ts, own.as_deref(), state.as_deref(), keep_new)
+            })
             .collect::<anyhow::Result<Vec<_>>>()?;
-        for (ts, identity) in tailscales.into_iter().zip(identities) {
+        for ((ts, identity), state) in tailscales.into_iter().zip(identities).zip(states) {
             let hostname = ts
                 .hostname
                 .clone()
@@ -1048,25 +1068,69 @@ fn default_hostname(instance_name: &str) -> String {
     format!("honk-{instance_name}")
 }
 
+/// The database of each instance: the one in its `state_directory`, else `shared`.
+fn instance_states(
+    tailscales: &[&TailscaleConfig],
+    data_dir: &std::path::Path,
+    shared: Option<&Arc<StateDb>>,
+) -> anyhow::Result<Vec<Option<Arc<StateDb>>>> {
+    // One process must not open a database twice, so each directory is opened once.
+    let mut opened = HashMap::new();
+    if let Some(shared) = shared
+        && let Ok(dir) = data_dir.canonicalize()
+    {
+        opened.insert(dir, Arc::clone(shared));
+    }
+    let mut own = |ts: &TailscaleConfig| -> anyhow::Result<Option<Arc<StateDb>>> {
+        let Some(dir) = ts.own_state_dir(data_dir).filter(|_| !ts.ephemeral) else {
+            return Ok(shared.cloned());
+        };
+        std::fs::create_dir_all(&dir)?;
+        let same = dir.canonicalize()?;
+        if let Some(state) = opened.get(&same) {
+            return Ok(Some(Arc::clone(state)));
+        }
+        let state = Arc::new(StateDb::open(&dir)?);
+        opened.insert(same, Arc::clone(&state));
+        Ok(Some(state))
+    };
+    tailscales
+        .iter()
+        .map(|ts| own(ts).with_context(|| format!("state_directory of Tailscale '{}'", ts.name)))
+        .collect()
+}
+
+/// `shared` holds the identity from before the instance had a `state_directory`.
 fn load_or_create_identity(
     ts: &TailscaleConfig,
     state: Option<&StateDb>,
+    shared: Option<&StateDb>,
+    keep_new: bool,
 ) -> anyhow::Result<NodeIdentity> {
-    if ts.ephemeral || state.is_none() {
+    let Some(db) = state.filter(|_| !ts.ephemeral) else {
         return Ok(NodeIdentity::generate());
-    }
-    let db = state.expect("checked Some above");
-    if let Some(raw) = load_tailscale_identity(db, &ts.name)? {
-        return NodeIdentity::from_json_bytes(&raw).map_err(|err| {
+    };
+    let parse = |raw: Vec<u8>| {
+        NodeIdentity::from_json_bytes(&raw).map_err(|err| {
             anyhow::anyhow!(
                 "corrupt persisted Tailscale identity for '{}': {err}",
                 ts.name
             )
-        });
+        })
+    };
+    if let Some(raw) = load_tailscale_identity(db, &ts.name)? {
+        return parse(raw);
+    }
+    if let Some(shared) = shared.filter(|shared| !std::ptr::eq(*shared, db))
+        && let Some(raw) = load_tailscale_identity(shared, &ts.name)?
+    {
+        save_tailscale_identity(db, &ts.name, &raw)?;
+        return parse(raw);
     }
     let identity = NodeIdentity::generate();
-    let encoded = identity.to_json_bytes()?;
-    save_tailscale_identity(db, &ts.name, &encoded)?;
+    if keep_new {
+        save_tailscale_identity(db, &ts.name, &identity.to_json_bytes()?)?;
+    }
     Ok(identity)
 }
 
