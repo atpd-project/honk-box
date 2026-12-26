@@ -414,18 +414,24 @@ pub(crate) async fn serve_udp2_stream(
 mod tests {
     use super::*;
     use honk_adapter::PacketTransport;
-    use honk_outbound::proxy::PacketOutbound;
     use honk_outbound::proxy::trusttunnel::TrustTunnelHandler;
+    use honk_outbound::proxy::{PacketOutbound, SharedSourceOutbound, TcpOutbound};
+    use honk_outbound::runtime::OutboundRuntimeRegistry;
 
-    struct UdpRouter;
+    /// Carries UDP and refuses TCP, noting the connection each refused request came on.
+    #[derive(Default)]
+    struct UdpRouter {
+        refused: Mutex<Vec<SocketAddr>>,
+    }
 
     #[async_trait::async_trait]
     impl InboundRouter for UdpRouter {
         async fn open_tcp(
             &self,
-            _meta: &InboundMeta,
+            meta: &InboundMeta,
             _target: &TargetAddr,
         ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+            self.refused.lock().push(meta.src_addr);
             Err(io::Error::from(io::ErrorKind::Unsupported))
         }
 
@@ -445,24 +451,27 @@ mod tests {
         }
     }
 
-    /// #297: honk's client and server carry UDP over both HTTP versions.
+    /// #297: honk's client and server carry UDP over both HTTP versions, for several
+    /// destinations in one stream, and a refused connection does not cost the session.
     #[tokio::test]
     async fn udp_round_trip_over_h2_and_h3() {
-        let echo = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let echo_addr = echo.local_addr().unwrap();
-        let echo = tokio::spawn(async move {
-            let mut buf = [0u8; 2048];
-            loop {
-                let (len, from) = echo.recv_from(&mut buf).await.unwrap();
-                echo.send_to(&buf[..len], from).await.unwrap();
-            }
-        });
+        let mut echoes = Vec::new();
+        for _ in 0..2 {
+            let echo = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            echoes.push(echo.local_addr().unwrap());
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                loop {
+                    let (len, from) = echo.recv_from(&mut buf).await.unwrap();
+                    echo.send_to(&buf[..len], from).await.unwrap();
+                }
+            });
+        }
+        let [echo_addr, other_addr] = echoes[..] else {
+            unreachable!()
+        };
 
         let (certificate, key) = crate::test_certificate();
-        let listen = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
         let inbound = TrustTunnelInboundConfig {
             tag: "in".into(),
             users: vec![honk_config::inbound::InboundUser {
@@ -479,28 +488,47 @@ mod tests {
             ..Default::default()
         };
         let (_stop, shutdown) = crate::InboundShutdown::new_pair();
-        let server = spawn(inbound, listen, Arc::new(UdpRouter), shutdown)
-            .await
-            .unwrap();
+        let router = Arc::new(UdpRouter::default());
+        // Another test can hold the UDP port of a free TCP port.
+        let mut started = None;
+        for _ in 0..10 {
+            let listen = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap();
+            let router = Arc::clone(&router) as Arc<dyn InboundRouter>;
+            if let Ok(server) = spawn(inbound.clone(), listen, router, shutdown.clone()).await {
+                started = Some((listen, server));
+                break;
+            }
+        }
+        let (listen, server) = started.unwrap();
 
         for h3 in [false, true] {
             let config = honk_config::Config::from_json_str(&format!(
                 r#"{{"outbounds": [{{
                     "tag": "tt", "type": "trusttunnel", "server": "127.0.0.1",
                     "server_port": {}, "username": "alice", "password": "secret",
-                    "h3": {h3}, "sni": "localhost", "skip-cert-verify": true
+                    "h3": {h3}, "max_connections": 1, "sni": "localhost", "skip-cert-verify": true
                 }}]}}"#,
                 listen.port()
             ))
             .unwrap();
+            let node = config.nodes().next().unwrap();
+            let runtimes = OutboundRuntimeRegistry::build(std::slice::from_ref(node)).unwrap();
             let handler = TrustTunnelHandler::new();
+            for _ in 0..3 {
+                handler
+                    .dial(node, echo_addr, None, Duration::from_secs(10))
+                    .await
+                    .map(drop)
+                    .unwrap_err();
+            }
+            let refused = std::mem::take(&mut *router.refused.lock());
+            assert_eq!(refused, [refused[0]; 3], "one connection, h3: {h3}");
+
             let transport = handler
-                .dial_udp_transport(
-                    config.nodes().next().unwrap(),
-                    echo_addr,
-                    None,
-                    Duration::from_secs(10),
-                )
+                .dial_udp_transport(node, echo_addr, None, Duration::from_secs(10))
                 .await
                 .unwrap();
             let mut buf = [0u8; 2048];
@@ -527,8 +555,28 @@ mod tests {
                     .unwrap()
                     .unwrap();
             assert_eq!(&buf[..len], b"admitted", "h3: {h3}");
+
+            let runtime = runtimes.get(&node.id).unwrap();
+            let shared = handler
+                .prepare_shared_source(runtime, echo_addr, None, Duration::from_secs(10), false)
+                .await
+                .unwrap()
+                .commit()
+                .await
+                .unwrap();
+            for target in [echo_addr, other_addr] {
+                shared
+                    .send_to(target, None, b"shared", false, None)
+                    .await
+                    .unwrap();
+                let (len, from) =
+                    tokio::time::timeout(Duration::from_secs(10), shared.recv_packet(&mut buf))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                assert_eq!((&buf[..len], from), (&b"shared"[..], target), "h3: {h3}");
+            }
         }
         server.abort();
-        echo.abort();
     }
 }

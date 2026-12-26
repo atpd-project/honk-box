@@ -22,8 +22,9 @@ use tracing::debug;
 use uuid::Uuid;
 
 use super::{
-    AsyncReadWrite, PacketOutbound, PacketTransport, ProbeableOutbound, ProxyStream, TcpOutbound,
-    TunnelDialOptions,
+    AsyncReadWrite, MultiTargetTransport, PacketOutbound, PacketTransport, PreparedUdpTransport,
+    ProbeableOutbound, ProxyStream, SharedSourceOutbound, TcpOutbound, TunnelDialOptions,
+    trusttunnel_udp::Udp2Transport,
 };
 use crate::runtime::flow_observation::{Milestone, milestone};
 
@@ -159,9 +160,39 @@ impl TrustTunnelHandler {
             target_domain,
             connect_timeout,
         )
-        .await?;
-        pool.insert(sender, max_conns);
-        Ok(stream)
+        .await;
+        if !matches!(&stream, Err(err) if !err.is::<ConnectRejected>()) {
+            pool.insert(sender, max_conns);
+        }
+        stream
+    }
+
+    async fn open_udp2(
+        &self,
+        node: &Node,
+        requested: SocketAddr,
+        target_domain: Option<&str>,
+        connect_timeout: Duration,
+    ) -> anyhow::Result<Arc<Udp2Transport>> {
+        // A `_udp2` frame can only name an address.
+        let target = match target_domain {
+            Some(domain) if requested.ip().is_unspecified() => {
+                let ip = honk_transport::bootstrap::resolve(domain)
+                    .await?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("no address found for '{domain}'"))?;
+                SocketAddr::new(ip, requested.port())
+            }
+            _ => requested,
+        };
+        let authority = honk_proto_trusttunnel::UDP_PSEUDO_HOST;
+        let stream = self
+            .connect(node, authority, target, None, connect_timeout)
+            .await?
+            .stream;
+        milestone(Milestone::TransportReady);
+        Ok(Arc::new(Udp2Transport::new(stream, requested, target)))
     }
 }
 
@@ -402,27 +433,29 @@ impl PacketOutbound for TrustTunnelHandler {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-        // A `_udp2` frame can only name an address.
-        let target = match target_domain {
-            Some(domain) if target.ip().is_unspecified() => {
-                let ip = honk_transport::bootstrap::resolve(domain)
-                    .await?
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| anyhow::anyhow!("no address found for '{domain}'"))?;
-                SocketAddr::new(ip, target.port())
-            }
-            _ => target,
-        };
-        let authority = honk_proto_trusttunnel::UDP_PSEUDO_HOST;
-        let stream = self
-            .connect(node, authority, target, None, connect_timeout)
-            .await?
-            .stream;
-        milestone(Milestone::TransportReady);
-        Ok(Arc::new(super::trusttunnel_udp::Udp2Transport::new(
-            stream, target,
-        )))
+        let transport = self
+            .open_udp2(node, target, target_domain, connect_timeout)
+            .await?;
+        Ok(transport)
+    }
+}
+
+#[async_trait]
+impl SharedSourceOutbound for TrustTunnelHandler {
+    async fn prepare_shared_source(
+        &self,
+        runtime: Arc<crate::runtime::NodeRuntime>,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        connect_timeout: Duration,
+        _speculative: bool,
+    ) -> anyhow::Result<PreparedUdpTransport<dyn MultiTargetTransport>> {
+        let transport = self
+            .open_udp2(&runtime.node, target, target_domain, connect_timeout)
+            .await?;
+        Ok(PreparedUdpTransport::ready(
+            transport as Arc<dyn MultiTargetTransport>,
+        ))
     }
 }
 

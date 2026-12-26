@@ -194,7 +194,9 @@ pub(super) async fn dial(pool: &H3Pool, req: H3ConnectRequest<'_>) -> anyhow::Re
     .await
     .inspect_err(|err| {
         tracing::warn!(node = %req.node.name, error = %err, "TrustTunnel H3 CONNECT failed");
-    })?;
-    node_pool.insert(session, max_conns);
-    Ok(stream)
+    });
+    if !matches!(&stream, Err(err) if !err.is::<H3ConnectRejected>()) {
+        node_pool.insert(session, max_conns);
+    }
+    stream
 }

@@ -391,6 +391,7 @@ impl OutboundConfig {
             Self::Snell(config) => config.network.as_deref(),
             Self::WireGuard(config) => config.network.as_deref(),
             Self::Masque(config) => config.network.as_deref(),
+            Self::TrustTunnel(config) => config.network.as_deref(),
             _ => None,
         }
     }

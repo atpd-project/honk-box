@@ -1,7 +1,8 @@
-//! One UDP flow in its own TrustTunnel `_udp2` stream.
+//! UDP of one client source in a TrustTunnel `_udp2` stream.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::AtomicBool;
 
 use async_trait::async_trait;
 use bytes::{Buf, BytesMut};
@@ -9,37 +10,72 @@ use honk_proto_trusttunnel::{CodecError, decode_udp_reply_from, encode_udp_frame
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::sync::Mutex;
 
-use super::{AsyncReadWrite, FramePoison, PacketRejection, PacketTransport};
+use super::{AsyncReadWrite, FramePoison, MultiTargetTransport, PacketRejection, PacketTransport};
 use crate::runtime::flow_observation::request_write;
 
 type Stream = Box<dyn AsyncReadWrite>;
 
-/// Tells the flows of one stream apart, and this stream has only one.
+/// Tells the sources of one stream apart, and this stream has only one.
 const SOURCE: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
 
 pub(super) struct Udp2Transport {
     reader: Mutex<(ReadHalf<Stream>, BytesMut)>,
     writer: Mutex<WriteHalf<Stream>>,
     poison: FramePoison,
+    /// The destination it was dialed for; its address is unspecified when only a name is known.
+    requested: SocketAddr,
+    /// `requested` with the address its name resolved to.
     target: SocketAddr,
 }
 
 impl Udp2Transport {
-    pub(super) fn new(stream: Stream, target: SocketAddr) -> Self {
+    pub(super) fn new(stream: Stream, requested: SocketAddr, target: SocketAddr) -> Self {
         let (reader, writer) = tokio::io::split(stream);
         Self {
             reader: Mutex::new((reader, BytesMut::new())),
             writer: Mutex::new(writer),
             poison: FramePoison::default(),
+            requested,
             target,
         }
     }
 
-    fn frame(&self, data: &[u8]) -> io::Result<BytesMut> {
+    async fn send_inner(
+        &self,
+        target: SocketAddr,
+        data: &[u8],
+        confirmed: bool,
+        admitted: Option<&AtomicBool>,
+        current: Option<&(dyn Fn() -> bool + Send + Sync)>,
+    ) -> io::Result<()> {
+        let target = if target == self.requested {
+            self.target
+        } else {
+            target
+        };
         let mut frame = BytesMut::new();
-        encode_udp_frame(SOURCE, self.target, "", data, &mut frame)
+        encode_udp_frame(SOURCE, target, "", data, &mut frame)
             .map_err(|_| PacketRejection::InvalidSize)?;
-        Ok(frame)
+        let mut writer = self.writer.lock().await;
+        let write = async {
+            if let Some(current) = current {
+                // Both HTTP versions report the bytes they queued, so nothing is sent before that.
+                return self
+                    .poison
+                    .write_checked(&mut *writer, &frame, admitted, false, current)
+                    .await;
+            }
+            let guard = self.poison.begin(admitted)?;
+            writer.write_all(&frame).await?;
+            writer.flush().await?;
+            guard.complete();
+            Ok(())
+        };
+        if confirmed {
+            request_write(std::pin::pin!(write)).await
+        } else {
+            write.await
+        }
     }
 }
 
@@ -57,18 +93,16 @@ impl PacketTransport for Udp2Transport {
         self.target
     }
 
+    fn allows_full_cone_replies(&self) -> bool {
+        true
+    }
+
     async fn send_packet(&self, data: &[u8]) -> io::Result<()> {
-        let frame = self.frame(data)?;
-        let mut writer = self.writer.lock().await;
-        let guard = self.poison.begin(None)?;
-        writer.write_all(&frame).await?;
-        writer.flush().await?;
-        guard.complete();
-        Ok(())
+        self.send_inner(self.target, data, false, None, None).await
     }
 
     async fn send_packet_confirmed(&self, data: &[u8]) -> io::Result<()> {
-        request_write(std::pin::pin!(self.send_packet(data))).await
+        self.send_inner(self.target, data, true, None, None).await
     }
 
     async fn send_packet_checked(
@@ -76,13 +110,8 @@ impl PacketTransport for Udp2Transport {
         data: &[u8],
         current: &(dyn Fn() -> bool + Send + Sync),
     ) -> io::Result<()> {
-        let frame = self.frame(data)?;
-        let mut writer = self.writer.lock().await;
-        // Both HTTP versions report the bytes they queued, so nothing is sent before that.
-        let write = self
-            .poison
-            .write_checked(&mut *writer, &frame, None, false, current);
-        request_write(std::pin::pin!(write)).await
+        self.send_inner(self.target, data, true, None, Some(current))
+            .await
     }
 
     async fn recv_packet(&self, output: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
@@ -102,5 +131,36 @@ impl PacketTransport for Udp2Transport {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
         }
+    }
+}
+
+#[async_trait]
+impl MultiTargetTransport for Udp2Transport {
+    async fn send_to(
+        &self,
+        target: SocketAddr,
+        _domain: Option<&str>,
+        data: &[u8],
+        confirmed: bool,
+        admitted: Option<&AtomicBool>,
+    ) -> io::Result<()> {
+        self.send_inner(target, data, confirmed, admitted, None)
+            .await
+    }
+
+    async fn send_to_checked(
+        &self,
+        target: SocketAddr,
+        _domain: Option<&str>,
+        data: &[u8],
+        admitted: Option<&AtomicBool>,
+        current: &(dyn Fn() -> bool + Send + Sync),
+    ) -> io::Result<()> {
+        self.send_inner(target, data, true, admitted, Some(current))
+            .await
+    }
+
+    fn frame_stream_torn(&self) -> bool {
+        self.poison.is_set()
     }
 }

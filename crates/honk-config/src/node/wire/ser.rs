@@ -375,6 +375,8 @@ outbound_ser_struct! {
         #[serde(skip_serializing_if = "Option::is_none")]
         password: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        network: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         headers: Option<&'a BTreeMap<String, String>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         quic: Option<bool>,
@@ -679,6 +681,7 @@ impl<'a> OutboundWireSer<'a> {
                 node,
                 username: c.username.as_deref(),
                 password: c.password.as_deref(),
+                network: c.network.as_deref(),
                 headers: (!c.headers.is_empty()).then_some(&c.headers),
                 quic: c.quic.then_some(true),
                 congestion_controller: c.congestion_controller.as_deref(),

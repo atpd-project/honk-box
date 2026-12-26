@@ -294,6 +294,7 @@ impl NaiveConfig {
 pub struct TrustTunnelConfig {
     pub username: Option<String>,
     pub password: Option<String>,
+    pub network: Option<String>,
     pub tls: TlsOptions,
     pub headers: BTreeMap<String, String>,
     pub quic: bool,

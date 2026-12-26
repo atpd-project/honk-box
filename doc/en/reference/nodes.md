@@ -351,14 +351,14 @@ Identity is stable across rename, reload, and subscription refresh when the dial
 | `block` | — | No | No | Reserved built-in reject outbound; no share-link scheme |
 | `chain` | — | Yes | Requires an eligible prefix and exit | Dials through two to four nodes in order. See [Proxy chains](#proxy-chains). |
 
-`network` can disable packet dialing for Trojan, AnyTLS, VLESS and VMess independently of the stream transport. VMess defaults to TCP-only. Enable UoT v2 only with a compatible sing-box or mihomo peer. Stock Xray and v2ray VMess peers use different UDP framing, so leave UoT off for them. honk supports neither VMess `CMD_UDP` nor XUDP.
+`network` can disable packet dialing for Trojan, AnyTLS, TrustTunnel, VLESS and VMess independently of the stream transport. VMess defaults to TCP-only. Enable UoT v2 only with a compatible sing-box or mihomo peer. Stock Xray and v2ray VMess peers use different UDP framing, so leave UoT off for them. honk supports neither VMess `CMD_UDP` nor XUDP.
 
 | Protocol | UDP behavior |
 | --- | --- |
 | AnyTLS | Reject payloads above 16 KiB, matching anytls-go 0.0.13's relay buffer. Non-connect UoT v2 carries each datagram's destination and the server's real source address. One stream serves all destinations of a client source; unsolicited replies retain their real source. |
 | Trojan | One associate stream serves every destination of a client source and returns each reply's real source. A cooperating server can provide EIM/EIF behavior. Destinations share the stream's head-of-line blocking and fail together. |
 | VMess UoT v2 | Addressed datagrams travel over a VMess TCP stream. Loopback tests with a sing-box 1.12.4 inbound cover a single VMess node and a SOCKS5 → VMess chain. |
-| TrustTunnel | Each flow uses its own `_udp2` stream on a pooled HTTP/2 or HTTP/3 session. Frames carry only IP addresses, so honk resolves a domain first. The server must support `_udp2`; one that offers only TCP CONNECT refuses the flow. |
+| TrustTunnel | Uses a `_udp2` stream on a pooled HTTP/2 or HTTP/3 session. Frames carry only IP addresses, so honk resolves a domain first. The server must support `_udp2`; for one that offers only TCP CONNECT, set `network` to `tcp`. |
 
 SOCKS5 UDP ASSOCIATE keeps one control TCP connection and one relay socket per client source, shared by every destination of that source. Each reply returns the real remote peer named in its header. Whether a peer the client never contacted can reach it depends on the server: Dante's default `udp.connectdst: yes` connects its outbound socket only while a single destination has been used.
 
@@ -367,7 +367,7 @@ SOCKS5 UDP ASSOCIATE keeps one control TCP connection and one relay socket per c
 **UDP full-cone.** These UDP-capable proxy protocols share one association across all destinations of a client source and return each reply's real remote peer:
 
 - Hysteria2, TUIC, Shadowsocks (AEAD and 2022), and SOCKS5;
-- Trojan, AnyTLS, and VMess with UoT v2 enabled;
+- Trojan, AnyTLS, TrustTunnel, and VMess with UoT v2 enabled;
 - VLESS XUDP/Mux.Cool, UoT v2, and H2MUX.
 
 VLESS native UDP is the exception: its stream names one target. This applies to explicit `native` and to `auto` on UDP/53 and UDP/443 without Vision.
@@ -379,7 +379,7 @@ A reply from a previously uncontacted peer is delivered with that peer's source 
 - With protocol fallback, neither H2MUX nor an Xray UDP pool owns the path. For non-Vision nodes, `packetEncoding=auto` uses connected native UDP on ports 53 and 443. Its stream names one target, so those ports cannot be full-cone. Vision nodes and other ports use Single XUDP. Set `packetEncoding=xudp` to opt in on the native paths.
 - Single XUDP is not the default because of its measured cost. Against sing-box 1.12.4 on loopback with unpaced 1200-byte datagrams, it delivered about half of native's goodput and used 1.9–3.3 times the client CPU per MB. Its p99.9 latency tail was heavier; median and cold-start latency showed no measurable difference. XUDP also rejects datagrams above 7,526 bytes.
 - A VLESS source whose selected paths differ per port gets one association per selected path, even on one node. An example is an Xray UDP pool with UDP/443 `skip`, where 443 takes the protocol fallback instead of the pool.
-- Trojan, AnyTLS and VMess UoT v2 carry all destinations of a source on one reliable stream. A stalled destination therefore delays its siblings, and a failed write ends all of them. Datagram carriers (Hysteria2, TUIC, Shadowsocks, SOCKS5) do not.
+- Trojan, AnyTLS, TrustTunnel and VMess UoT v2 carry all destinations of a source on one reliable stream. A stalled destination therefore delays its siblings, and a failed write ends all of them. Datagram carriers (Hysteria2, TUIC, Shadowsocks, SOCKS5) do not.
 - Port-53 flows do not publish client reply framing in the datapath, so an unsolicited reply to a port-53 flow depends on host forwarding.
 - All client sources share one process-wide foreign-reply socket pool, with one socket per peer address and a cap of seven sockets per endpoint of capacity. A new foreign peer above the cap evicts the least recently used socket. The janitor closes a socket unused for one NAT timeout.
 - Replies from a source's 64 most recently closed destinations are dropped instead of delivered as foreign replies. This covers connection closure and dead-node purges. Rebinding removes a destination from the list; the 65th closure removes the oldest entry. Idle expiry and transport errors do not add entries, so those peers can still send foreign replies while the source lives. Bound flows are unaffected.
