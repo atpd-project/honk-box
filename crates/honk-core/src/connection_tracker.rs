@@ -6,6 +6,7 @@
 use dashmap::DashMap;
 use futures::task::AtomicWaker;
 use honk_adapter::{PacketTransport, QuicSendToken, StreamClose, normalize_ip};
+use honk_group::group::DialKey;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
@@ -148,7 +149,10 @@ pub(crate) enum CloseAction {
     /// The relay task watches [`ConnectionOwner::signal`] itself.
     Tcp,
     /// A flow from [`ConnectionTracker::track_stream`] or `track_packets`.
-    Stream(Arc<StreamClose>),
+    Stream {
+        close: Arc<StreamClose>,
+        dial: Option<DialKey>,
+    },
     #[cfg(unix)]
     Udp {
         pool: std::sync::Weak<crate::control::udp_endpoint::UdpEndpointPool>,
@@ -157,6 +161,15 @@ pub(crate) enum CloseAction {
         token: u32,
         generation: u64,
     },
+}
+
+/// What a reload checks a flow against.
+#[derive(Default)]
+pub struct FlowPath {
+    /// The proxy dial; `None` for direct traffic and endpoints.
+    pub dial: Option<DialKey>,
+    /// [`ConnectionTracker::reloads`] from before the flow was routed.
+    pub reloads: u64,
 }
 
 pub(crate) struct ConnectionOwner {
@@ -329,6 +342,7 @@ pub struct ConnectionTracker {
     consumer_transition: parking_lot::Mutex<()>,
     closed_upload: AtomicU64,
     closed_download: AtomicU64,
+    reloads: AtomicU64,
 }
 
 const API_CONSUMER: u8 = 1;
@@ -345,6 +359,7 @@ impl ConnectionTracker {
             consumer_transition: parking_lot::Mutex::new(()),
             closed_upload: AtomicU64::new(0),
             closed_download: AtomicU64::new(0),
+            reloads: AtomicU64::new(0),
         }
     }
 
@@ -563,6 +578,46 @@ impl ConnectionTracker {
         self.start_close(selected).wait().await
     }
 
+    /// Counts the committed reloads.
+    pub fn reloads(&self) -> u64 {
+        self.reloads.load(Ordering::Acquire)
+    }
+
+    /// Ends the tracked flows the configuration published before this call no longer covers:
+    /// all of them if `policy_changed`, else those dialed over a path that is gone. Returns
+    /// how many. Does not wait for them.
+    // shortcut: flows are listed only while an API or an interrupting group needs them, so
+    // others outlast a reload; close them here too once relays can be tracked for free.
+    pub fn close_after_reload(
+        &self,
+        policy_changed: bool,
+        survives: impl Fn(&DialKey) -> bool,
+    ) -> usize {
+        self.reloads.fetch_add(1, Ordering::AcqRel);
+        let outdated: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|tracked| {
+                let owner = tracked.owner.as_ref()?;
+                let CloseAction::Stream { dial, .. } = &owner.action else {
+                    return None;
+                };
+                (policy_changed || dial.as_ref().is_some_and(|dial| !survives(dial))).then(|| {
+                    SelectedConnection {
+                        id: tracked.entry.id.clone(),
+                        owner: Some(Arc::clone(owner)),
+                    }
+                })
+            })
+            .collect();
+        let count = outdated.len();
+        for selected in outdated {
+            // Each stream's relay finishes its own close.
+            drop(self.start_close(selected));
+        }
+        count
+    }
+
     pub(crate) fn start_close(&self, selected: SelectedConnection) -> CloseRequest {
         let claimed = {
             let Some(tracked) = self.entries.get(&selected.id) else {
@@ -583,7 +638,7 @@ impl ConnectionTracker {
             return CloseRequest::Immediate(CloseOutcome::Gone);
         }
         let owner = selected.owner.expect("claimed transport owner");
-        if let CloseAction::Stream(close) = &owner.action {
+        if let CloseAction::Stream { close, .. } = &owner.action {
             close.close();
         }
         #[cfg(unix)]
@@ -691,6 +746,7 @@ impl ConnectionTracker {
         rule: String,
         process: Option<String>,
         groups: Vec<String>,
+        path: FlowPath,
     ) -> Box<dyn honk_outbound::proxy::AsyncReadWrite> {
         if !self.is_enabled() {
             return inner;
@@ -709,6 +765,7 @@ impl ConnectionTracker {
             rule,
             process,
             groups,
+            path,
         );
         if (*inner).as_any().is::<tokio::net::TcpStream>() {
             let tcp = *inner
@@ -744,6 +801,7 @@ impl ConnectionTracker {
         rule: String,
         process: Option<String>,
         groups: Vec<String>,
+        path: FlowPath,
     ) -> Arc<dyn PacketTransport> {
         if !self.is_enabled() {
             return inner;
@@ -763,6 +821,7 @@ impl ConnectionTracker {
             rule,
             process,
             groups,
+            path,
         );
         Arc::new(TrackedPackets { inner, flow })
     }
@@ -778,6 +837,7 @@ impl ConnectionTracker {
         rule: String,
         process: Option<String>,
         groups: Vec<String>,
+        path: FlowPath,
     ) -> TrackedFlow {
         let upload = Arc::new(AtomicU64::new(0));
         let download = Arc::new(AtomicU64::new(0));
@@ -807,10 +867,17 @@ impl ConnectionTracker {
             entry,
             ConnectionOwner {
                 signal: Arc::clone(&signal),
-                action: CloseAction::Stream(Arc::clone(&close)),
+                action: CloseAction::Stream {
+                    close: Arc::clone(&close),
+                    dial: path.dial,
+                },
                 groups,
             },
         );
+        // Routed by a configuration that was replaced before the flow was listed here.
+        if self.reloads() != path.reloads {
+            close.close();
+        }
         TrackedFlow {
             upload,
             download,
@@ -1146,6 +1213,7 @@ mod tests {
             "MATCH".into(),
             None,
             Vec::new(),
+            Default::default(),
         );
         let stream_b = tracker.track_stream(
             Box::new(b_client),
@@ -1156,6 +1224,7 @@ mod tests {
             "MATCH".into(),
             None,
             Vec::new(),
+            Default::default(),
         );
 
         let snap = tracker.snapshot();
@@ -1282,6 +1351,7 @@ mod tests {
             "MATCH".into(),
             None,
             vec!["picked".into()],
+            Default::default(),
         )
     }
 
@@ -1342,6 +1412,7 @@ mod tests {
             "MATCH".into(),
             None,
             vec!["picked".into()],
+            Default::default(),
         );
         session.send_packet(b"ping").await.unwrap();
         let mut buf = [0; 16];

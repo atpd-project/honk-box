@@ -38,7 +38,7 @@ use honk_router::{
 use tokio::net::TcpStream;
 use tokio::net::UdpSocket;
 
-use crate::connection_tracker::ConnectionTracker;
+use crate::connection_tracker::{ConnectionTracker, FlowPath};
 use crate::flow_sniff::FlowSniffer;
 use crate::mode::{ModeState, SharedModeState};
 use crate::stats::StatsManager;
@@ -49,6 +49,7 @@ use honk_provider::state::StateDb;
 
 mod failover;
 mod inspect;
+mod reload;
 mod reload_check;
 mod resolve;
 #[cfg(feature = "tailscale")]
@@ -135,6 +136,8 @@ struct UserspaceState {
     config: Arc<Config>,
     router: Router,
     groups: Arc<GroupManager>,
+    /// The configured groups with their members resolved.
+    group_configs: Vec<honk_config::node::Group>,
     group_names: Vec<String>,
     rule_summaries: Vec<(String, String, String)>,
     nodes: Arc<HashMap<String, Node>>,
@@ -286,6 +289,7 @@ impl UserspaceState {
             config: Arc::new(cfg.clone()),
             router,
             groups,
+            group_configs: cfg_groups,
             group_names,
             rule_summaries,
             nodes,
@@ -353,48 +357,6 @@ struct Sources {
     config: Config,
     /// Nodes fetched last, by subscription name, without `override_dialer`.
     subscribed: HashMap<String, Vec<Node>>,
-}
-
-impl Sources {
-    fn with_config(&self, cfg: &Config) -> Self {
-        Self {
-            config: with_tailnet_nodes(cfg),
-            subscribed: self.subscribed.clone(),
-        }
-    }
-
-    /// The configuration plus the nodes of its enabled subscriptions; a name
-    /// already taken wins over a fetched node.
-    fn merged(&self) -> (Config, usize) {
-        let mut merged = self.config.clone();
-        let mut names: std::collections::HashSet<String> =
-            merged.nodes().map(|node| node.name.clone()).collect();
-        let mut added = 0;
-        let fetched = self
-            .config
-            .subscriptions
-            .iter()
-            .filter(|subscription| subscription.enabled)
-            .filter_map(|subscription| {
-                Some((subscription, self.subscribed.get(&subscription.name)?))
-            });
-        for (subscription, nodes) in fetched {
-            for node in nodes {
-                let mut node = node.clone();
-                if let Some(dialer) = &subscription.override_dialer
-                    && !dialer.apply_to_node(&mut node)
-                {
-                    tracing::warn!(node = %node.name, "subscription node cannot be dialed through a detour; ignored");
-                    continue;
-                }
-                if names.insert(node.name.clone()) {
-                    merged.push_node(node);
-                    added += 1;
-                }
-            }
-        }
-        (merged, added)
-    }
 }
 
 /// `cfg` with every Tailscale endpoint also listed as a node, so rules, groups and DNS
@@ -646,46 +608,6 @@ impl UserspaceRouter {
         Ok(added)
     }
 
-    fn apply(&self, cfg: &Config) -> anyhow::Result<()> {
-        // The mode list is fixed for the process; its ids must match `self.mode`.
-        let modes = self.mode.read().modes().to_vec();
-        let new_state = UserspaceState::build(cfg, &self.alive, &self.registry, &modes)?;
-        self.warn_unusable_references(&new_state);
-        let old_state = self.state();
-        for group in &old_state.group_names {
-            if let Some(choice) = old_state
-                .groups
-                .get_selector_choice(group, SelectionNetwork::Tcp)
-            {
-                let _ = new_state
-                    .groups
-                    .set_selector_choice(group, &choice, SelectorNetworks::Tcp);
-            }
-            if let Some(choice) = old_state
-                .groups
-                .get_selector_choice(group, SelectionNetwork::Udp)
-            {
-                let _ = new_state
-                    .groups
-                    .set_selector_choice(group, &choice, SelectorNetworks::Udp);
-            }
-        }
-        self.interrupt_flows_on_change(&new_state.groups);
-        install_node_host_resolver(&new_state);
-        #[cfg(feature = "tailscale")]
-        if let Some(tailnets) = self.tailnets.get() {
-            tailnets.serve_dns(&new_state);
-        }
-        *self.state.write() = Arc::new(new_state);
-        self.generation.fetch_add(1, Ordering::Relaxed);
-        #[cfg(feature = "tailscale")]
-        if let Some(tailnets) = self.tailnets.get() {
-            tailnets.publish(&self.state);
-        }
-        honk_transport::bootstrap::clear_bootstrap_cache();
-        Ok(())
-    }
-
     pub fn config(&self) -> Arc<Config> {
         Arc::clone(&self.state().config)
     }
@@ -925,6 +847,7 @@ impl UserspaceRouter {
         rule: String,
         process: Option<String>,
         groups: Vec<String>,
+        path: FlowPath,
     ) -> Box<dyn AsyncReadWrite> {
         if !self.tracker.is_enabled() {
             return stream;
@@ -942,6 +865,7 @@ impl UserspaceRouter {
             rule,
             process,
             groups,
+            path,
         )
     }
 
@@ -1118,6 +1042,7 @@ impl UserspaceRouter {
         pname: Option<String>,
         sniff: &Sniffed,
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
+        let reloads = self.tracker.reloads();
         let state = self.state();
         let effective_target = target;
         let (domain, dst_ip) = match effective_target {
@@ -1186,6 +1111,10 @@ impl UserspaceRouter {
                     rule_desc,
                     pname,
                     groups,
+                    FlowPath {
+                        dial: None,
+                        reloads,
+                    },
                 ));
             }
             RouteDecision::Block => {
@@ -1209,6 +1138,10 @@ impl UserspaceRouter {
                     rule_desc,
                     pname,
                     groups,
+                    FlowPath {
+                        dial: None,
+                        reloads,
+                    },
                 ));
             }
             RouteDecision::Node(n) => *n,
@@ -1241,6 +1174,10 @@ impl UserspaceRouter {
             (target, groups) = (other.target, other.groups);
         }
         let proxy_stream = result.map_err(dial_io_error)?;
+        let path = FlowPath {
+            dial: Some(target.key()),
+            reloads,
+        };
         Ok(self.track_tcp(
             proxy_stream.stream,
             meta,
@@ -1249,6 +1186,7 @@ impl UserspaceRouter {
             rule_desc,
             pname,
             groups,
+            path,
         ))
     }
 }
@@ -1312,6 +1250,7 @@ impl UserspaceRouter {
             }
             TargetAddr::Domain(..) => Sniffed::default(),
         };
+        let reloads = self.tracker.reloads();
         let state = self.state();
         let found = self
             .run_resolve_rules(&state, meta, target, "udp", pname.as_deref())
@@ -1351,6 +1290,10 @@ impl UserspaceRouter {
                     rule,
                     pname,
                     groups,
+                    FlowPath {
+                        dial: None,
+                        reloads,
+                    },
                 ));
             }
             RouteDecision::Block => {
@@ -1369,6 +1312,10 @@ impl UserspaceRouter {
                     rule,
                     pname,
                     groups,
+                    FlowPath {
+                        dial: None,
+                        reloads,
+                    },
                 ));
             }
             RouteDecision::Node(n) => *n,
@@ -1396,6 +1343,10 @@ impl UserspaceRouter {
             self.report_dial_failure(&state, &target, &error, ProbeDomain::DataUdp, family);
             dial_io_error(error)
         })?;
+        let path = FlowPath {
+            dial: Some(target.key()),
+            reloads,
+        };
         Ok(self.tracker.track_packets(
             transport,
             meta.src_addr,
@@ -1404,6 +1355,7 @@ impl UserspaceRouter {
             rule,
             pname,
             groups,
+            path,
         ))
     }
 }

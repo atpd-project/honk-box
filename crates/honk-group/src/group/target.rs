@@ -208,6 +208,14 @@ pub enum DialKey {
 }
 
 impl DialKey {
+    /// Every node the dial goes through, entry first.
+    pub fn hops(&self) -> &[Uuid] {
+        match self {
+            Self::Node(id) => std::slice::from_ref(id),
+            Self::Route(route) => route.hops(),
+        }
+    }
+
     pub fn success_owner(&self) -> Uuid {
         match self {
             Self::Node(id) => *id,

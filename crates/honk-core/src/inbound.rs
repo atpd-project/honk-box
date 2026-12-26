@@ -16,7 +16,9 @@ use honk_outbound::runtime::EphemeralRuntimeGuard;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::UdpSocket;
 
+use crate::connection_tracker::FlowPath;
 use crate::flow_sniff::FlowSniffer;
+use honk_group::group::OwnedTarget;
 use honk_provider::download_route::{
     Decision, DownloadProxy, InboundRoutingContext, Route, SharedOutbounds,
 };
@@ -115,6 +117,11 @@ impl CoreInboundRouter {
         crate::connection_tracker::captured_groups(chain, leaf, &config, native_ids)
     }
 
+    fn reloads(&self) -> u64 {
+        self.tracker.as_ref().map_or(0, |tracker| tracker.reloads())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn track_tcp(
         &self,
         stream: Box<dyn AsyncReadWrite>,
@@ -123,6 +130,7 @@ impl CoreInboundRouter {
         proxy: String,
         rule: String,
         groups: Vec<String>,
+        path: FlowPath,
     ) -> Box<dyn AsyncReadWrite> {
         let Some(tracker) = &self.tracker else {
             return stream;
@@ -140,9 +148,11 @@ impl CoreInboundRouter {
             rule,
             None,
             groups,
+            path,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn track_udp(
         &self,
         transport: Arc<dyn PacketTransport>,
@@ -151,11 +161,19 @@ impl CoreInboundRouter {
         proxy: String,
         rule: String,
         groups: Vec<String>,
+        path: FlowPath,
     ) -> Arc<dyn PacketTransport> {
         match &self.tracker {
-            Some(tracker) => {
-                tracker.track_packets(transport, meta.src_addr, target, proxy, rule, None, groups)
-            }
+            Some(tracker) => tracker.track_packets(
+                transport,
+                meta.src_addr,
+                target,
+                proxy,
+                rule,
+                None,
+                groups,
+                path,
+            ),
             None => transport,
         }
     }
@@ -237,18 +255,18 @@ impl CoreInboundRouter {
     }
 
     /// Dials the alternatives to `failed`, which was selected through `chain`. Returns the
-    /// member's name and selection chain. No application byte was sent yet, so another
+    /// member and its selection chain. No application byte was sent yet, so another
     /// member can take the connection.
     async fn dial_other_member(
         &self,
         failed: &DownloadProxy,
         chain: &[String],
         target: (&str, u16),
-    ) -> Option<(String, Vec<String>, OpenTunnel)> {
+    ) -> Option<(OwnedTarget, Vec<String>, OpenTunnel)> {
         let dials = async {
             for (proxy, chain) in failed.alternatives(chain) {
                 if let Ok(tunnel) = self.dial_tunnel(&proxy, target).await {
-                    return Some((proxy.target.node.name, chain, tunnel));
+                    return Some((proxy.target, chain, tunnel));
                 }
             }
             None
@@ -268,6 +286,7 @@ impl CoreInboundRouter {
         let effective_target = target;
         let host = effective_target.host_string();
         let port = effective_target.port();
+        let reloads = self.reloads();
         let decision = self
             .outbounds
             .outbounds()
@@ -307,6 +326,10 @@ impl CoreInboundRouter {
                 ep.tag().to_owned(),
                 decision.rule_desc,
                 groups,
+                FlowPath {
+                    dial: None,
+                    reloads,
+                },
             ));
         }
 
@@ -385,21 +408,27 @@ impl CoreInboundRouter {
                     "direct".to_owned(),
                     decision.rule_desc,
                     groups,
+                    FlowPath {
+                        dial: None,
+                        reloads,
+                    },
                 ))
             }
             Route::Proxy { proxy, .. } => {
                 let mut proxy_name = proxy.target.node.name.clone();
+                let mut dial = proxy.target.key();
                 let mut groups = groups;
                 let host = dial_target.host_string();
                 let mut dialed = self.dial_tunnel(&proxy, (&host, port)).await;
                 let replaceable = dialed.as_ref().is_err_and(|error| !blames_no_node(error));
                 if replaceable
-                    && let Some((name, chain, tunnel)) = self
+                    && let Some((member, chain, tunnel)) = self
                         .dial_other_member(&proxy, &decision.selection_chain, (&host, port))
                         .await
                 {
                     groups = self.group_ids(&chain).await;
-                    proxy_name = name;
+                    dial = member.key();
+                    proxy_name = member.node.name;
                     dialed = Ok(tunnel);
                 }
                 let (stream, guard) = dialed.map_err(io::Error::other)?;
@@ -418,6 +447,10 @@ impl CoreInboundRouter {
                     proxy_name,
                     decision.rule_desc,
                     groups,
+                    FlowPath {
+                        dial: Some(dial),
+                        reloads,
+                    },
                 ))
             }
         }
@@ -431,6 +464,7 @@ impl CoreInboundRouter {
     ) -> io::Result<Arc<dyn PacketTransport>> {
         let host = target.host_string();
         let port = target.port();
+        let reloads = self.reloads();
         let decision = self
             .outbounds
             .outbounds()
@@ -466,6 +500,10 @@ impl CoreInboundRouter {
                 ep.tag().to_owned(),
                 decision.rule_desc,
                 groups,
+                FlowPath {
+                    dial: None,
+                    reloads,
+                },
             ));
         }
 
@@ -497,6 +535,10 @@ impl CoreInboundRouter {
                     "direct".to_owned(),
                     decision.rule_desc,
                     groups,
+                    FlowPath {
+                        dial: None,
+                        reloads,
+                    },
                 ))
             }
             Route::Proxy { proxy, .. } => {
@@ -514,6 +556,7 @@ impl CoreInboundRouter {
                     TargetAddr::Ip(_) => None,
                 };
                 let proxy_name = proxy.target.node.name.clone();
+                let dial = Some(proxy.target.key());
                 let transport = proxy
                     .dial_udp(
                         &self.outbounds.proxy_registry,
@@ -530,6 +573,7 @@ impl CoreInboundRouter {
                     proxy_name,
                     decision.rule_desc,
                     groups,
+                    FlowPath { dial, reloads },
                 ))
             }
         }
