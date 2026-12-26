@@ -22,6 +22,7 @@ import os
 import platform
 import shutil
 import socket
+import ssl
 import statistics
 import struct
 import subprocess
@@ -599,13 +600,42 @@ def honk_tun(honk_exe: Path, adapter: str, tun_ip: str, socks_port: int, tmpdir:
             wait_for_adapter_gone(adapter, timeout_s=15.0)
 
 
-def verify_direct_stays_off_tun(honk_exe: Path, tmpdir: Path, target: str = "1.1.1.1") -> None:
+def verify_bulk_download(ip: str, host: str, size: int = 20_000_000) -> None:
+    """Reads `size` bytes over HTTPS, enough for the network card to merge received packets."""
+    context = ssl.create_default_context()
+    with socket.create_connection((ip, 443), timeout=10.0) as raw:
+        with context.wrap_socket(raw, server_hostname=host) as s:
+            s.settimeout(30.0)
+            path = f"/__down?bytes={size}"
+            s.sendall(f"GET {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: curl/8\r\n\r\n".encode())
+            data = bytearray()
+            while chunk := s.recv(65536):
+                data += chunk
+    head, _, body = bytes(data).partition(b"\r\n\r\n")
+    status = head.split(b"\r\n")[0]
+    # The server limits how often one address may ask; the TLS exchange has passed by then.
+    if b" 200" in status and len(body) != size:
+        raise OSError(f"got {len(body)} of {size} bytes")
+    result = "PASS" if b" 200" in status else "SKIP"
+    print(f"[{result}] HTTPS download: {status.decode(errors='replace')}, {len(body)} bytes")
+
+
+def verify_direct_stays_off_tun(
+    honk_exe: Path, tmpdir: Path, target: str = "1.1.1.1", bridge: bool = False
+) -> None:
     """Route one public address into an auto-routed TUN and reach it through `direct`.
+
+    With `bridge`, through a `bridge` outbound, whose packets WinDivert carries.
 
     honk's own direct sockets must leave by the physical interface; sent back into the TUN they
     loop and no reply ever arrives.
     """
-    adapter, tun_ip = "honk-direct", "198.18.9.1"
+    kind = "bridge" if bridge else "direct"
+    adapter, tun_ip = f"honk-{kind}", "198.18.10.1" if bridge else "198.18.9.1"
+    bulk_host = "speed.cloudflare.com"
+    targets = [target]
+    if bridge:
+        targets.append(socket.getaddrinfo(bulk_host, 443, socket.AF_INET)[0][4][0])
     cfg = {
         "inbounds": [
             {
@@ -614,25 +644,29 @@ def verify_direct_stays_off_tun(honk_exe: Path, tmpdir: Path, target: str = "1.1
                 "interface_name": adapter,
                 "address": [f"{tun_ip}/30"],
                 "auto_route": True,
-                "route_address": [f"{target}/32"],
+                "route_address": [f"{address}/32" for address in targets],
             }
         ],
-        "outbounds": [{"type": "direct", "tag": "direct"}],
-        "route": {"final": "direct"},
+        "outbounds": [{"type": kind, "tag": kind}],
+        "route": {"final": kind},
     }
-    cfg_path = tmpdir / "direct.json"
-    log_path = tmpdir / "direct.log"
+    cfg_path = tmpdir / f"{kind}.json"
+    log_path = tmpdir / f"{kind}.log"
     cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     with open(log_path, "wb") as log_file:
         proc = subprocess.Popen(
-            [str(honk_exe), "--config", str(cfg_path)], stdout=log_file, stderr=subprocess.STDOUT
+            [str(honk_exe), "--config", str(cfg_path)],
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            env={**os.environ, "RUST_LOG": "info,honk_tun=debug"},
         )
         try:
             wait_for_adapter(adapter)
             time.sleep(2.0)
             failures = []
             try:
-                with socket.create_connection((target, 80), timeout=10.0) as s:
+                # A bridge loads its driver first.
+                with socket.create_connection((target, 80), timeout=30.0 if bridge else 10.0) as s:
                     if s.getsockname()[0] != tun_ip:
                         failures.append(f"TCP left from {s.getsockname()[0]}, not through the TUN")
                     s.sendall(b"HEAD / HTTP/1.0\r\n\r\n")
@@ -654,11 +688,24 @@ def verify_direct_stays_off_tun(honk_exe: Path, tmpdir: Path, target: str = "1.1
                     except OSError as err:
                         if attempt == 2:
                             failures.append(f"UDP: {err}")
+            if bridge:
+                for attempt in range(3):
+                    try:
+                        verify_bulk_download(targets[1], bulk_host)
+                        break
+                    except OSError as err:
+                        if attempt == 2:
+                            failures.append(f"bulk download: {err}")
+                # A flow the bridge refuses connects directly and works just as well.
+                log = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                for flow in (("Tcp", f"{target}:80"), ("Udp", f"{target}:53"), ("Tcp", f"{targets[1]}:443")):
+                    if not any("flow is bridged" in line and all(part in line for part in flow) for line in log):
+                        failures.append(f"{' '.join(flow)} was not bridged")
             if failures:
                 log_file.flush()
                 print(log_path.read_text(encoding="utf-8", errors="replace")[-8000:], file=sys.stderr)
-                raise RuntimeError("direct traffic through the TUN failed: " + "; ".join(failures))
-            print(f"[PASS] Direct TCP and UDP to {target} through the TUN did not loop")
+                raise RuntimeError(f"{kind} traffic through the TUN failed: " + "; ".join(failures))
+            print(f"[PASS] {kind} TCP and UDP to {target} through the TUN did not loop")
         finally:
             proc.kill()
             proc.wait(timeout=10)
@@ -754,6 +801,7 @@ def main() -> int:
     parser.add_argument("--tun-ip", default="198.18.0.1", help="TUN interface IPv4 address")
     parser.add_argument("--peer-ip", default="198.18.0.2", help="In-subnet peer IPv4 target")
     parser.add_argument("--sing-box", dest="singbox_exe", default=None, help="Optional path to sing-box.exe for TUN Go stack comparison")
+    parser.add_argument("--only-bridge", action="store_true", help="Only run the `bridge` outbound check")
     parser.add_argument("--bench", action="store_true", help="Run throughput/latency/memory TUN benchmark")
     parser.add_argument("--bulk-mb", type=int, default=512, help="Per-stream bulk transfer size in MiB")
     parser.add_argument("--par4-mb", type=int, default=256, help="Per-stream parallel-4 transfer size in MiB")
@@ -776,6 +824,11 @@ def main() -> int:
             if not exe.is_file():
                 print(f"ERROR: {exe} not found", file=sys.stderr)
                 return 1
+
+    if args.only_bridge:
+        with tempfile.TemporaryDirectory(prefix="honk-win-tun-e2e-") as tmpdir:
+            verify_direct_stays_off_tun(honk_exe, Path(tmpdir), bridge=True)
+        return 0
 
     socks_port, stop_srv, srv_sock, handled = start_socks5_backend()
     print(f"[INFO] Local SOCKS5 backend listening on 127.0.0.1:{socks_port}")
@@ -844,6 +897,7 @@ def main() -> int:
         if not args.bench:
             try:
                 verify_direct_stays_off_tun(honk_exe, tmpdir)
+                verify_direct_stays_off_tun(honk_exe, tmpdir, bridge=True)
             except Exception as exc:
                 print(f"[FAIL] {exc}", file=sys.stderr)
                 rows.append(("Direct traffic under auto_route", "FAIL", str(exc)))
