@@ -93,6 +93,8 @@ Copyright (c) 2025, glassyiris <honk@catmint.cc> and honk contributors
 
 ### 第三方声明
 
+- Windows x64 发布包内嵌 [WinDivert](https://github.com/basil00/WinDivert) `2.2.2` 未经修改的签名驱动，依 GNU LGPL 第 3 版使用，许可证随包附带为 `LICENSE.WinDivert`。
+
 `crates/honk-outbound/src/proxy/snell/` 中的 Snell 编解码与 simple-obfs 客户端移植自 [meow-rs](https://github.com/meow-rs/meow-rs)，其 Snell 客户端源自 [opensnell](https://github.com/missuo/opensnell)（GPLv3）。opensnell 的 TCP 协议层移植自 [mihomo](https://github.com/MetaCubeX/mihomo)（GPL-3.0，PR #2817），obfs 代码源自 open-snell / [clash](https://github.com/Dreamacro/clash) 项目。这些 GPL 授权部分在本仓库中按 GPL-3.0-only 分发，下方 MIT 许可不能取代该义务。meow-rs 依以下许可证分发：
 
 ```text

@@ -4,28 +4,45 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn main() {
-    println!("cargo::rustc-check-cfg=cfg(honk_embedded_wintun)");
-    println!("cargo:rerun-if-env-changed=HONK_WINTUN_DLL");
-
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
 
-    if let Ok(raw_path) = env::var("HONK_WINTUN_DLL") {
-        let src = PathBuf::from(raw_path.trim());
-        if !src.as_os_str().is_empty() {
-            println!("cargo:rerun-if-changed={}", src.display());
-            let dst = out_dir.join("wintun.dll");
-            fs::copy(&src, &dst).unwrap_or_else(|err| {
-                panic!(
-                    "failed to copy HONK_WINTUN_DLL '{}' to '{}': {err}",
-                    src.display(),
-                    dst.display()
-                )
-            });
-            println!("cargo:rustc-cfg=honk_embedded_wintun");
-        }
-    }
+    embed(
+        &out_dir,
+        "HONK_WINTUN_DLL",
+        "wintun.dll",
+        "honk_embedded_wintun",
+    );
+    embed(
+        &out_dir,
+        "HONK_WINDIVERT_SYS",
+        "WinDivert64.sys",
+        "honk_embedded_windivert",
+    );
 
     generate_protocol_versions(&out_dir);
+}
+
+/// Copies the file `variable` names to `OUT_DIR` and sets `cfg`, so that the binary includes it.
+fn embed(out_dir: &Path, variable: &str, name: &str, cfg: &str) {
+    println!("cargo::rustc-check-cfg=cfg({cfg})");
+    println!("cargo:rerun-if-env-changed={variable}");
+    let Ok(raw_path) = env::var(variable) else {
+        return;
+    };
+    let src = PathBuf::from(raw_path.trim());
+    if src.as_os_str().is_empty() {
+        return;
+    }
+    println!("cargo:rerun-if-changed={}", src.display());
+    let dst = out_dir.join(name);
+    fs::copy(&src, &dst).unwrap_or_else(|err| {
+        panic!(
+            "failed to copy {variable} '{}' to '{}': {err}",
+            src.display(),
+            dst.display()
+        )
+    });
+    println!("cargo:rustc-cfg={cfg}");
 }
 
 #[derive(Default)]

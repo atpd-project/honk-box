@@ -997,7 +997,7 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
                     self.source.clone(),
                     SettingPath::new("outbounds").index(idx).field("type"),
                     crate::diagnostic::SafeValue::Redacted,
-                    "honk-box has no packet bridge; this outbound connects directly, by its 'interface' if set",
+                    "packets are forwarded only from a TUN of the Windows x64 client; elsewhere this outbound connects directly, by its 'interface' if set",
                 ));
             }
             if builtin.is_some() || kind == "dns" {

@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -14,9 +15,10 @@ use honk_adapter::PacketTransport;
 use honk_config::inbound::TunInboundConfig;
 use honk_outbound::proxy::{PacketErrorClass, packet_error_class};
 use honk_transport::error::send_size_refusal;
+use honk_tun::bridge::BridgedFlow;
 use honk_tun::compat::{Address, BoxStream, FlowKey, Tasks, UdpReply};
 use honk_tun::{
-    Congestion, DeviceSource, DnsHijack, FlowSink, IdRange, Prefix, StackStats, TunDeps,
+    Congestion, DeviceSource, DnsHijack, FlowSink, IdRange, L4Kind, Prefix, StackStats, TunDeps,
     TunOptions, TunRunner,
 };
 use parking_lot::Mutex;
@@ -28,6 +30,9 @@ use tokio_util::task::TaskTracker;
 use tracing::{debug, error, info, warn};
 
 use crate::{InboundMeta, InboundRouter, InboundStatus, TargetAddr, relay_bidirectional};
+
+mod bridge;
+use bridge::BridgeSlot;
 
 const DEFAULT_UDP_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_UDP_SESSIONS: usize = 4096;
@@ -189,6 +194,7 @@ pub struct RouterFlowSink {
     router: Arc<dyn InboundRouter>,
     udp_timeout: Duration,
     udp_sessions: Arc<Mutex<UdpSessions>>,
+    bridge: Option<Arc<BridgeSlot>>,
 }
 
 impl RouterFlowSink {
@@ -202,6 +208,7 @@ impl RouterFlowSink {
             router,
             udp_timeout,
             udp_sessions: Arc::new(Mutex::new(HashMap::new())),
+            bridge: BridgeSlot::for_system().map(Arc::new),
         }
     }
 
@@ -272,7 +279,6 @@ async fn relay_tun_direct_io(
     label: &str,
 ) -> (u64, u64) {
     use std::future::Future as _;
-    use std::pin::Pin;
     use std::task::Poll;
     use tokio::io::AsyncWrite as _;
 
@@ -509,6 +515,27 @@ impl FlowSink for RouterFlowSink {
                 }
             }
         });
+    }
+
+    fn may_bridge(&self) -> bool {
+        self.bridge.as_ref().is_some_and(|slot| slot.usable()) && self.router.may_bridge()
+    }
+
+    fn bridge(
+        &self,
+        kind: L4Kind,
+        src: SocketAddr,
+        dst: SocketAddr,
+        first: &[u8],
+    ) -> Option<Pin<Box<dyn Future<Output = Option<BridgedFlow>> + Send>>> {
+        let slot = Arc::clone(self.bridge.as_ref()?);
+        let router = Arc::clone(&self.router);
+        let (name, first) = (self.inbound_name.clone(), first.to_vec());
+        let timeout = self.udp_timeout;
+        Some(Box::pin(async move {
+            slot.flow(&*router, name, (kind, src, dst), &first, timeout)
+                .await
+        }))
     }
 
     fn udp(&self, flow: FlowKey, payload: &[u8], reply: &Arc<dyn UdpReply>) {

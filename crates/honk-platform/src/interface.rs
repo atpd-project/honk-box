@@ -186,8 +186,8 @@ pub fn detect_default_interface(excluded: &[String]) -> Option<DefaultInterface>
             let family = unsafe { route.DestinationPrefix.Prefix.si_family };
             let name = interface_alias(&route.InterfaceLuid, route.InterfaceIndex);
             let usable = !excluded.iter().any(|ex| ex.eq_ignore_ascii_case(&name));
-            let metric = interface_metric(family, route.InterfaceLuid).filter(|_| usable)?;
-            let rank = (family != AF_INET, metric.saturating_add(route.Metric));
+            let row = interface_row(family, route.InterfaceLuid).filter(|_| usable)?;
+            let rank = (family != AF_INET, row.Metric.saturating_add(route.Metric));
             Some((rank, route.InterfaceIndex, name))
         })
         .min();
@@ -215,10 +215,10 @@ fn interface_alias(
 
 /// `None` for an interface that is not connected, whose routes carry nothing.
 #[cfg(windows)]
-fn interface_metric(
+fn interface_row(
     family: windows_sys::Win32::Networking::WinSock::ADDRESS_FAMILY,
     luid: windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH,
-) -> Option<u32> {
+) -> Option<windows_sys::Win32::NetworkManagement::IpHelper::MIB_IPINTERFACE_ROW> {
     use windows_sys::Win32::Foundation::NO_ERROR;
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetIpInterfaceEntry, MIB_IPINTERFACE_ROW,
@@ -231,27 +231,45 @@ fn interface_metric(
     };
     // SAFETY: the key fields the call reads are filled in.
     let code = unsafe { GetIpInterfaceEntry(&mut row) };
-    (code == NO_ERROR && row.Connected).then_some(row.Metric)
+    (code == NO_ERROR && row.Connected).then_some(row)
+}
+
+/// The largest packet the interface that has the address `ip` sends.
+#[cfg(windows)]
+pub fn mtu_of(ip: std::net::IpAddr) -> Option<u32> {
+    unicast_addresses(|row, net| {
+        // SAFETY: every variant of the union starts with the address family.
+        let family = unsafe { row.Address.si_family };
+        let interface = || interface_row(family, row.InterfaceLuid);
+        (net.addr() == ip).then(interface)?.map(|row| row.NlMtu)
+    })
+    .into_iter()
+    .next()
 }
 
 /// The addresses of `interface` with their prefix lengths.
 #[cfg(windows)]
 pub(crate) fn addresses(interface: &DefaultInterface) -> Vec<ipnet::IpNet> {
-    unicast_addresses(|row| row.InterfaceIndex == interface.index)
+    unicast_addresses(|row, net| (row.InterfaceIndex == interface.index).then_some(net))
 }
 
 /// The addresses of the interface called `name` in Windows' own list, with their prefix lengths.
 #[cfg(windows)]
 pub fn addresses_of(name: &str) -> Vec<ipnet::IpNet> {
-    unicast_addresses(|row| {
-        interface_alias(&row.InterfaceLuid, row.InterfaceIndex).eq_ignore_ascii_case(name)
+    unicast_addresses(|row, net| {
+        interface_alias(&row.InterfaceLuid, row.InterfaceIndex)
+            .eq_ignore_ascii_case(name)
+            .then_some(net)
     })
 }
 
 #[cfg(windows)]
-fn unicast_addresses(
-    wanted: impl Fn(&windows_sys::Win32::NetworkManagement::IpHelper::MIB_UNICASTIPADDRESS_ROW) -> bool,
-) -> Vec<ipnet::IpNet> {
+fn unicast_addresses<T>(
+    pick: impl Fn(
+        &windows_sys::Win32::NetworkManagement::IpHelper::MIB_UNICASTIPADDRESS_ROW,
+        ipnet::IpNet,
+    ) -> Option<T>,
+) -> Vec<T> {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use windows_sys::Win32::Foundation::NO_ERROR;
     use windows_sys::Win32::NetworkManagement::IpHelper::{
@@ -275,7 +293,6 @@ fn unicast_addresses(
     };
     let addresses = rows
         .iter()
-        .filter(|row| wanted(row))
         .filter_map(|row| {
             // SAFETY: every variant of the union starts with the address family, which names the
             // variant that is filled in.
@@ -288,7 +305,7 @@ fn unicast_addresses(
                     _ => return None,
                 }
             };
-            ipnet::IpNet::new(ip, row.OnLinkPrefixLength).ok()
+            pick(row, ipnet::IpNet::new(ip, row.OnLinkPrefixLength).ok()?)
         })
         .collect();
     // SAFETY: the table came from `GetUnicastIpAddressTable` and `rows` is not read again.

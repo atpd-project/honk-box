@@ -350,7 +350,7 @@ Auto、native、XUDP、Mux.Cool 与关闭 UDP 的节点 ID 不变。直接选择
 | `wireguard` | `wg` | 是 | 是* | 用户态 Noise + netstack WireGuard 节点（需 `tailscale` feature） |
 | `masque` | `masque://` | 是 | 是* | 标准 RFC 9484 `CONNECT-IP` 客户端（H3 QUIC Datagram/Capsule 回退 -> H2 -> H1，用户态 netstack，需 `tailscale` feature）；支持导入 sing-box `masque-client` endpoint |
 | `direct` | — | 是 | 是 | 保留的内置直连出站；没有分享链接协议方案 |
-| `bridge` | — | 是 | 是 | 直连；设置 `interface` 时从该网卡发出。加载时给出警告，因为 honk 不像 sing-box 的 bridge 那样转发数据包。`bridge_name`、`iproute2_table_index` 和 `iproute2_rule_index` 会被忽略。 |
+| `bridge` | — | 是 | 是 | 直连；设置 `interface` 时从该网卡发出。Windows x64 客户端则直接转发 TUN 流量的数据包，见 [Windows 上的数据包转发](#windows-上的数据包转发)。加载时会有说明这一点的警告。`bridge_name`、`iproute2_table_index` 和 `iproute2_rule_index` 会被忽略。 |
 | `block` | — | 否 | 否 | 保留的内置拒绝出站；没有分享链接协议方案 |
 | `chain` | — | 是 | 需要合格的前序跳和出口 | 按顺序经过两个至四个节点拨号。见[链式节点](#链式节点)。 |
 
@@ -392,6 +392,27 @@ VLESS 原生 UDP 是例外，其流只指定一个目标。这包括显式 `nati
 未启用 Cargo feature `rprx` 时，VMess 与 VLESS 节点仍能解析，但不会注册 handler，拨号以 `No handler for protocol` 失败；未启用该 feature 的正常构建不会分配 VLESS 池或 carrier 信号量。`honk-box`（唯一二进制；`honk-core` 是库 crate）默认启用 `rprx`。
 
 honk-box 引擎在启动和 reload 时注入具有固定保留 ID 的 `direct` 与 `block`。用户节点不得使用这些名称或协议。组不会自动从节点池纳入它们；只有在 `outbounds` 中写明 `direct` 或 `block` 的组才以它为成员，见[组参考](./groups.md#过滤解析)。
+
+### Windows 上的数据包转发
+
+在 64 位 x86 Windows 上，TUN inbound 收到的流量若由规则送往 `bridge` 出站，会以应用发出的原始数据包离开本机。只有源地址和源端口会改变，与路由器的 NAT 相同。TCP 保持端到端行为，`ping` 由真实主机应答。
+
+该功能使用 [WinDivert](https://github.com/basil00/WinDivert) 2.2.2 内核驱动：
+
+- 发布版程序内含该驱动，在首个此类流量出现时加载。不含驱动的构建需要把该版本的 `WinDivert64.sys` 放在 `honk-box.exe` 旁边。不接受其他版本。
+- honk 必须以管理员身份运行。
+- 驱动会保持加载，直到 Windows 重启，或在 honk 停止后执行 `sc stop WinDivert`。
+- 杀毒软件和反作弊软件可能会对该驱动告警，因为其他程序也用它修改流量。没有 `bridge` 出站或没有 TUN 的配置不会加载它。
+
+如果驱动无法加载，honk 会记录警告，让这些流量直连，并在一分钟后重试。没有被转发的 `ping` 由 honk 自己应答，无论目标是否在线。以下流量同样直连：
+
+- 来自 TUN 以外 inbound 的流量；
+- 规则需要嗅探的 TCP，因为客户端在连接被接受之前不会发送数据；以及服务器名称无法放进首个数据包的 QUIC；
+- 经由负载均衡或 `score` 策略的组到达 bridge 的流量；
+- 设置了 `inet4_bind_address` 或 `inet6_bind_address` 的出站；
+- 其他系统以及 ARM 版 Windows 上的全部流量。
+
+以 IP 分片形式到达的回复会丢失，例如 `ping -l 2000` 的回复。
 
 ## 协议参数
 

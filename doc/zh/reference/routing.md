@@ -193,7 +193,7 @@ eBPF 数据路径和用户态判断的是同一个模式：通过 Clash API 切�
 | `direct` | 内置直连出站 |
 | `block` | 内置阻断出站。`mixed` 或 `http` inbound 的 HTTP 客户端会收到 `403 Forbidden`；如果 honk 为了嗅探已先接受其 `CONNECT`，则直接关闭连接 |
 | 代理组名 | 按该出站组及其策略解析 |
-| `bridge` 出站的 tag | 直连；设置了 `interface` 时从该网卡发出 |
+| `bridge` 出站的 tag | 直连；设置了 `interface` 时从该网卡发出。在 Windows x64 上[直接转发](nodes.md#windows-上的数据包转发) TUN 流量的数据包 |
 
 `Config::validate` 拒绝裸节点名作出站目标。先把节点加入组，例如用 `"outbounds": ["node"]` 建一个组，再引用组名。组与节点也不允许同名。每份配置最多可定义 250 个顶层用户组；更高的路由序号由 ABI 保留。
 

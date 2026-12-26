@@ -196,6 +196,8 @@ mod userspace_entry {
             let dll = crate::dll::resolve_wintun_dll_path()?;
             info!(dll = %dll.display(), "using wintun.dll");
             honk_tun::wintun::set_path(dll);
+            #[cfg(target_arch = "x86_64")]
+            honk_tun::bridge::set_driver(crate::dll::open_windivert);
         }
         let _iface_watch_task = if has_tun {
             let mut excluded_ifaces = Vec::new();
