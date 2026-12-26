@@ -41,6 +41,9 @@ pub struct TailscaleConfig {
     /// Optional UDP port for Tailscale Peer Relay (`relay_server_port`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_server_port: Option<u16>,
+    /// Directory that keeps the identity of this instance instead of `data_dir`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_directory: Option<String>,
     /// Optional local directory for incoming Taildrop file transfers.
     #[serde(
         default,
@@ -76,6 +79,7 @@ impl Default for TailscaleConfig {
             advertise_routes: Vec::new(),
             advertise_tags: Vec::new(),
             relay_server_port: None,
+            state_directory: None,
             taildrop_dir: None,
             ssh: false,
             system_interface: false,
@@ -87,6 +91,14 @@ impl Default for TailscaleConfig {
 
 fn is_false(v: &bool) -> bool {
     !*v
+}
+
+impl TailscaleConfig {
+    /// `state_directory`, with a relative path below `data_dir`.
+    pub fn own_state_dir(&self, data_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+        let configured = self.state_directory.as_deref()?.trim();
+        (!configured.is_empty()).then(|| data_dir.join(configured))
+    }
 }
 
 impl std::fmt::Debug for TailscaleConfig {
@@ -103,6 +115,7 @@ impl std::fmt::Debug for TailscaleConfig {
             .field("advertise_exit_node", &self.advertise_exit_node)
             .field("advertise_routes", &self.advertise_routes)
             .field("advertise_tags", &self.advertise_tags)
+            .field("state_directory", &self.state_directory)
             .field("id", &self.id)
             .finish()
     }

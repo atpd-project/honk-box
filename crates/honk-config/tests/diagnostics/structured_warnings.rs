@@ -556,11 +556,6 @@ fn sing_box_options_without_effect_load_with_a_warning() {
             "inbounds[1].endpoint_independent_nat",
         ),
         (
-            r#"{"endpoints":[{"type":"tailscale","tag":"ts","state_directory":"/x"}]}"#,
-            "ignored-endpoint-field",
-            "endpoints[1].state_directory",
-        ),
-        (
             r#"{"dns":{"optimistic":{"enabled":true,"timeout":"1d"}}}"#,
             "ignored-dns-field",
             "dns.optimistic.timeout",

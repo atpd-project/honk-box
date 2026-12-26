@@ -156,7 +156,7 @@ The example leaves out users and TLS. The value is one address or network, or a 
 
 honk reads these sing-box options but does not implement them. A value other than the sing-box default fails validation, so a copied configuration cannot lose a setting silently. Remove the key.
 
-Two keys only give a warning, because removing them changes nothing: `endpoint_independent_nat` of a `tun` inbound, which sing-box itself removed, and `state_directory` of a `tailscale` endpoint, whose state is always in `<data_dir>/state/honk.db`.
+`endpoint_independent_nat` of a `tun` inbound, which sing-box itself removed, only gives a warning, because removing it changes nothing.
 
 | Where | Options |
 | --- | --- |

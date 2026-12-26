@@ -3,7 +3,7 @@
 //! Queries honk's Native API (`/api/v1/x-honk/tailscale*`) for live status,
 //! dynamic `exit_node` switching, and on-demand NodeKey re-authentication.
 //! `--config <path>` provides an offline read-only fallback that inspects
-//! parsed config and `<data_dir>/state/honk.db` public keys only (never printing
+//! parsed config and persisted public keys only (never printing
 //! `auth_key` or private key material).
 
 use std::fmt::Write as _;
@@ -46,7 +46,7 @@ pub enum TailscaleCommand {
     Status {
         #[command(flatten)]
         api: NativeApiFlags,
-        /// Inspect offline configuration and `<data_dir>/state/honk.db` public keys instead of calling the Native API.
+        /// Inspect offline configuration and persisted public keys instead of calling the Native API.
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
         /// Print raw JSON output.
@@ -188,7 +188,16 @@ fn build_offline_report(config_path: &Path) -> anyhow::Result<OfflineReport> {
 
     let mut instances = Vec::new();
     for ts in cfg.tailscales() {
-        let state_entry = persisted.iter().find(|item| item.name == ts.name).cloned();
+        let own = match ts.own_state_dir(data_dir).filter(|_| !ts.ephemeral) {
+            Some(dir) => inspect_tailscale_state(&dir)
+                .with_context(|| format!("failed to inspect state in {}", dir.display()))?,
+            None => Vec::new(),
+        };
+        let state_entry = own
+            .iter()
+            .chain(&persisted)
+            .find(|item| item.name == ts.name)
+            .cloned();
         instances.push(OfflineInstanceReport {
             name: ts.name.clone(),
             control_url: ts.effective_control_url().to_owned(),
