@@ -253,6 +253,73 @@ mod tests {
         );
     }
 
+    /// #302
+    #[tokio::test]
+    async fn new_and_deleted_group_members_leave_the_other_flows_open() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = server.local_addr().unwrap().port();
+        let config = |nodes: &[&str], members: &[&str], inner: &[&str]| {
+            let mut outbounds: Vec<_> = nodes
+                .iter()
+                .enumerate()
+                .map(|(i, tag)| {
+                    // Every node but the used one has a port of its own, so ids differ.
+                    let port = if *tag == "used" { port } else { 1 + i as u16 };
+                    serde_json::json!({
+                        "tag": tag, "type": "socks", "server": "127.0.0.1", "server_port": port
+                    })
+                })
+                .collect();
+            outbounds.extend([
+                serde_json::json!({ "tag": "edited", "type": "selector", "outbounds": members }),
+                serde_json::json!({ "tag": "outer", "type": "selector", "outbounds": inner }),
+                serde_json::json!({ "tag": "inner", "type": "selector", "outbounds": ["used"] }),
+                serde_json::json!({ "tag": "other", "type": "selector", "outbounds": ["used"] }),
+            ]);
+            let config = serde_json::json!({
+                "outbounds": outbounds, "route": { "final": "other" }
+            });
+            Config::from_json_str(&config.to_string()).unwrap()
+        };
+        let first = config(&["used", "a"], &["used", "a"], &["used"]);
+        let router = UserspaceRouter::from_config(&first, None, None).unwrap();
+        router.connection_tracker().enable();
+        let target = "192.0.2.1:80".parse().unwrap();
+        let mut flow = Flow::open(&router, target, &server, true).await;
+
+        for (step, next) in [
+            (
+                "new node",
+                config(&["used", "a", "b"], &["used", "a", "b"], &["used"]),
+            ),
+            (
+                "new order",
+                config(&["used", "a", "b"], &["b", "a", "used"], &["used"]),
+            ),
+            (
+                "deleted node",
+                config(&["used", "a"], &["a", "used"], &["used"]),
+            ),
+            (
+                "new subgroup",
+                config(&["used", "a"], &["a", "used"], &["used", "inner"]),
+            ),
+        ] {
+            router.reload(&next).unwrap();
+            assert!(flow.is_open().await, "{step}");
+        }
+
+        // The subgroup still exists but left its group.
+        let next = config(&["used", "a"], &["a", "used"], &["used"]);
+        router.reload(&next).unwrap();
+        assert!(!flow.is_open().await);
+        let mut flow = Flow::open(&router, target, &server, true).await;
+        // So does the node.
+        let next = config(&["used", "a"], &["used"], &["used"]);
+        router.reload(&next).unwrap();
+        assert!(!flow.is_open().await);
+    }
+
     /// Parsing the file again gives its subscriptions new ids, which must not empty the groups
     /// that take their nodes.
     #[tokio::test]
