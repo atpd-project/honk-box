@@ -132,10 +132,24 @@ pub(super) fn condition_display(
     compiled: &CompiledCondition,
     configured: &honk_config::routing::RoutingCondition,
 ) -> String {
+    let display = display_values(compiled, configured, compiled.not);
+    // Compiling folds `invert` into a sole condition, whose values stay where they were written.
+    if configured.invert && display.ends_with("()") {
+        return display_values(compiled, configured, !compiled.not);
+    }
+    display
+}
+
+/// `negated` picks the values of `configured.not`.
+fn display_values(
+    compiled: &CompiledCondition,
+    configured: &honk_config::routing::RoutingCondition,
+    negated: bool,
+) -> String {
     {
         macro_rules! field {
             ($name:ident $(. $field:ident)?) => {
-                if compiled.not {
+                if negated {
                     configured.not.$name$(.$field)?.as_slice()
                 } else {
                     configured.$name$(.$field)?.as_slice()
@@ -296,6 +310,13 @@ impl Router {
                     MatchResult::Matched | MatchResult::Skipped => {}
                 }
             }
+            if route.invert {
+                result = match result {
+                    MatchResult::Matched => MatchResult::NotMatched,
+                    MatchResult::NotMatched => MatchResult::Matched,
+                    unknown => unknown,
+                };
+            }
             if matches!(result, MatchResult::Matched | MatchResult::Indeterminate) {
                 add_candidate(&mut candidate, &mut disagreement, &route.action.outbound);
             }
@@ -399,5 +420,88 @@ pub(super) fn join_expressions(expressions: impl Iterator<Item = impl AsRef<str>
         "empty rule (never matches)".into()
     } else {
         joined
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_trace_agrees_with_live_routing_on_an_inverted_rule() {
+        let config = honk_config::Config::from_json_str(
+            r#"{
+                "outbounds": [
+                    { "tag": "direct", "type": "direct" },
+                    { "tag": "block", "type": "block" }
+                ],
+                "route": {
+                    "rules": [{
+                        "domain_suffix": ["example.com"],
+                        "port": [443],
+                        "invert": true,
+                        "outbound": "block"
+                    }],
+                    "final": "direct"
+                }
+            }"#,
+        )
+        .unwrap();
+        let router = Router::from_config(&config.routing).unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        for (domain, outbound) in [("www.example.com", "direct"), ("other.test", "block")] {
+            let live = router.route_action(&ConnectionInfo {
+                domain: Some(domain.to_owned()),
+                dst_port: 443,
+                ..Default::default()
+            });
+            assert_eq!(live.0.outbound, outbound);
+            let input = PredicateInput {
+                domain: Some(domain),
+                dst_port: Some(443),
+                protocol: "tcp",
+                ..Default::default()
+            };
+            let traced = router.simulate(input, 100, deadline).unwrap();
+            assert_eq!(traced.outbound, Some(outbound), "{domain}");
+        }
+        let unknown = PredicateInput {
+            domain: Some("www.example.com"),
+            protocol: "tcp",
+            ..Default::default()
+        };
+        let traced = router.simulate(unknown, 100, deadline).unwrap();
+        assert_eq!(traced.outbound, None);
+        assert_eq!(traced.rules[0].result, MatchResult::Indeterminate);
+    }
+
+    #[test]
+    fn expressions_show_what_an_inverted_rule_negates() {
+        let config = honk_config::Config::from_json_str(
+            r#"{
+                "outbounds": [{ "tag": "direct", "type": "direct" }],
+                "route": {
+                    "rules": [
+                        { "domain": ["a.test"], "invert": true, "outbound": "direct" },
+                        { "domain": ["a.test"], "port": [443], "invert": true, "outbound": "direct" }
+                    ],
+                    "final": "direct"
+                }
+            }"#,
+        )
+        .unwrap();
+        let router = Router::from_config(&config.routing).unwrap();
+        let shown: Vec<_> = router
+            .compiled_routes()
+            .iter()
+            .map(|route| route.expression.as_str())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "!domain(full: a.test)",
+                "!(domain(full: a.test) && dport(443))"
+            ]
+        );
     }
 }
