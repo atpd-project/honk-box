@@ -515,7 +515,7 @@ pub async fn run_with_apis(
             &config,
             cfg!(target_os = "android") && !mock_mode,
         )?;
-        let requested_data_dir = PathBuf::from(&config.runtime().data_dir);
+        let requested_data_dir = cli.requested_data_dir(&config);
         let (runtime_data_dir, data_dir_creation_error) =
             prepare_runtime_data_dir(&requested_data_dir)?;
         #[cfg(feature = "native_api")]
@@ -1619,10 +1619,7 @@ pub async fn run_with_apis(
         let _ = cmd_tx.send(control::ControlCommand::Shutdown).await;
     });
 
-    let _published = mock_mode.then(|| {
-        let explicit = cli.explicit_data_dir();
-        publish_userspace_instance(explicit.unwrap_or(honk_config::paths::data_dir()))
-    });
+    let _published = mock_mode.then(|| publish_userspace_instance(honk_config::paths::data_dir()));
     // Under a service manager nobody is at a terminal to press it.
     if std::io::IsTerminal::is_terminal(&std::io::stdin())
         || std::io::IsTerminal::is_terminal(&std::io::stdout())

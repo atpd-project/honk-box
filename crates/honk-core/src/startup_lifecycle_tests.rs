@@ -7,6 +7,22 @@ use super::{
 use crate::logging::open_log_file;
 use clap::Parser;
 
+#[test]
+fn an_explicit_data_dir_replaces_the_configured_one() {
+    let mut config = honk_config::Config::default();
+    config.runtime_mut().data_dir = "/srv/configured".into();
+    let requested = |args: &[&str]| {
+        Cli::try_parse_from([&["honk-core"], args].concat())
+            .unwrap()
+            .requested_data_dir(&config)
+    };
+    assert_eq!(requested(&[]), std::path::Path::new("/srv/configured"));
+    assert_eq!(
+        requested(&["--data-dir", "/srv/explicit"]),
+        std::path::Path::new("/srv/explicit")
+    );
+}
+
 #[tokio::test]
 async fn android_check_refuses_mock_before_reading_any_paths() {
     let directory = tempfile::tempdir().unwrap();

@@ -615,11 +615,7 @@ fn sanitize_tag_filename(tag: &str) -> String {
 }
 
 fn resolve_data_dir(config: &Config) -> PathBuf {
-    if !config.runtime().data_dir.trim().is_empty() {
-        PathBuf::from(config.runtime().data_dir.trim())
-    } else {
-        honk_config::paths::data_dir().to_path_buf()
-    }
+    honk_config::paths::state_dir_for(&config.runtime().data_dir)
 }
 
 fn resolve_cache_path(rs: &RuleSetConfig, tag: &str, data_dir: &Path) -> PathBuf {

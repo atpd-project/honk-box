@@ -4,6 +4,8 @@
 /// Strips comments and trailing commas outside JSON string literals while
 /// preserving every `\n` so line numbers in downstream parse errors stay exact.
 pub fn strip_jsonc(input: &str) -> String {
+    // Windows editors and PowerShell 5.1 start UTF-8 files with a byte order mark.
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     let bytes = input.as_bytes();
     let len = bytes.len();
     let mut out = String::with_capacity(len);
@@ -129,6 +131,15 @@ mod tests {
         assert_eq!(val["a"], serde_json::json!([1, 2]));
         assert_eq!(val["b"], "x,}");
         assert_eq!(val["c"]["d"], 1);
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_is_dropped() {
+        let src = "\u{feff}{\"a\": \"\u{feff}\"}";
+        assert_eq!(strip_jsonc(src), "{\"a\": \"\u{feff}\"}");
+        let content = "\u{feff}{\"route\": {\"final\": \"direct\"}} // end\n";
+        let config = crate::Config::from_json_str(content).expect("valid configuration");
+        assert_eq!(config.routing.default_outbound, "direct");
     }
 
     #[test]

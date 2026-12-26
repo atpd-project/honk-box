@@ -167,7 +167,7 @@ impl NativeState {
                 config.experimental.native_api.clone(),
                 config.mcp().cloned(),
                 config.experimental.clash_api.secret.clone(),
-                std::path::PathBuf::from(&config.runtime().data_dir),
+                honk_config::paths::state_dir_for(&config.runtime().data_dir),
             )
         };
         for (api, secret) in [
