@@ -63,8 +63,9 @@ use session::{
 };
 use verify::sha256_bytes;
 pub use verify::{
-    apply_client_identity, build_custom_ca_store, build_mtls_ssl_connector, load_pem_bundle,
-    parse_pin_sha256, pin_sha256_custom_verify, pin_spki_sha256_custom_verify, root_store,
+    apply_client_identity, build_custom_ca_store, build_mtls_ssl_connector, configured_roots,
+    has_configured_roots, install_roots, load_pem_bundle, parse_pin_sha256,
+    pin_sha256_custom_verify, pin_spki_sha256_custom_verify, root_store,
 };
 
 /// TLS client stream produced by [`TlsConnector::connect`].

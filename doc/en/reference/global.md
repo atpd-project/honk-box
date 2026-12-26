@@ -152,6 +152,19 @@ Behind HAProxy, nginx `stream` or a cloud load balancer, honk sees the address o
 
 The example leaves out users and TLS. The value is one address or network, or a list of them. Once it is set, honk drops every TCP connection that comes from another address or does not send a valid header within 5 seconds, so clients can no longer connect directly. Turn the header on at the balancer at the same time. HTTP/3 connections of a VLESS XHTTP inbound carry no header and are not restricted.
 
+## `certificate` fields
+
+Which certificate authorities honk trusts for TLS and QUIC: proxy servers, encrypted DNS, downloads and Tailscale. Without this section honk uses the Mozilla list built into it; on Linux, downloads use the system's list. A `tls.certificate` on an outbound still replaces the list for that outbound.
+
+| Field | Meaning |
+| --- | --- |
+| `store` | Where the list starts: `system` (default when the section is present), `mozilla` or `none`. sing-box's `chrome` is refused, because honk does not include that list. |
+| `certificate` | More CA certificates, as PEM text. |
+| `certificate_path` | PEM files with more CA certificates. A missing file or one without a certificate fails validation. |
+| `certificate_directory_path` | Directories with such files. Other files in them and a missing directory are ignored. |
+
+honk reads the files when it starts. Unlike sing-box it does not watch them, so restart honk after changing them or this section. ACME orders and `verify_client_url` of a DERP service always use the system's list.
+
 ## sing-box options honk refuses
 
 honk reads these sing-box options but does not implement them. A value other than the sing-box default fails validation, so a copied configuration cannot lose a setting silently. Remove the key.
@@ -164,7 +177,7 @@ Two keys only give a warning, because removing them changes nothing: `endpoint_i
 | `mixed`, `socks`, `http`, `redirect`, `tproxy` and `direct` inbounds; other server inbounds refuse the keys at any value | `bind_interface`, `routing_mark`, `reuse_addr`, `udp_timeout`, `detour`, `proxy_protocol`, `proxy_protocol_accept_no_header` |
 | `tun` inbound | `netns`, `exclude_mptcp`, `loopback_address`, `udp_mapping`, `udp_filtering`, `udp_nat_max` |
 | `route` | `find_neighbor`, `dhcp_lease_files` |
-| Top level | `ntp` with `enabled: true`, `certificate` |
+| Top level | `ntp` with `enabled: true` |
 
 ## Related docs
 

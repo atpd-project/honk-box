@@ -49,11 +49,7 @@ fn services_accept_hyphenated_names_and_reject_removed_or_unknown() {
 }
 
 #[test]
-fn certificate_and_enabled_ntp_fail_closed() {
-    assert!(
-        Config::from_json_str(r#"{"certificate":{"store":"none"}}"#).is_err(),
-        "non-empty certificate section must fail closed"
-    );
+fn enabled_ntp_fails_closed() {
     assert!(
         Config::from_json_str(r#"{"ntp":{"enabled":true,"server":"time.apple.com"}}"#).is_err(),
         "enabled ntp section must fail closed"
@@ -234,4 +230,22 @@ fn group_without_members_warns_unless_final_covers_it() {
         .map(|d| d.setting.to_string())
         .collect();
     assert_eq!(warned, ["outbounds[1]"]);
+}
+
+#[test]
+fn certificate_section_is_read_and_checked() {
+    let config = |text: &str| Config::from_json_str(text).map(|config| config.certificate);
+    assert_eq!(config("{}").unwrap(), None);
+    assert_eq!(config(r#"{"certificate":{}}"#).unwrap(), None);
+    assert_eq!(
+        config(r#"{"certificate":{"certificate_path":"ca.pem"}}"#).unwrap(),
+        Some(honk_config::config::CertificateConfig {
+            certificate_path: vec!["ca.pem".into()],
+            ..Default::default()
+        })
+    );
+    for refused in [r#"{"store":"chrome"}"#, r#"{"stores":"none"}"#, "[]"] {
+        let text = format!(r#"{{"certificate":{refused}}}"#);
+        assert!(config(&text).is_err(), "{refused}");
+    }
 }

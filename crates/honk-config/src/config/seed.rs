@@ -174,11 +174,16 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 }
                 Field::Certificate => {
                     let val: serde_json::Value = map.next_value()?;
-                    let non_empty = val.as_object().is_some_and(|o| !o.is_empty());
-                    if non_empty {
-                        return Err(A::Error::custom(
-                            "top-level 'certificate' section is not supported by honk-box; configure TLS certificates per outbound/inbound or remove 'certificate'",
-                        ));
+                    match &val {
+                        serde_json::Value::Null => {}
+                        serde_json::Value::Object(section) if section.is_empty() => {}
+                        serde_json::Value::Object(_) => {
+                            config.certificate =
+                                Some(serde_json::from_value(val).map_err(|error| {
+                                    A::Error::custom(format!("certificate: {error}"))
+                                })?);
+                        }
+                        _ => return Err(A::Error::custom("certificate must be an object")),
                     }
                 }
                 Field::NetworkNamespaces => {
@@ -398,6 +403,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             http_clients: Vec::new(),
             services: Vec::new(),
             certificate_providers: Vec::new(),
+            certificate: None,
         };
         apply_log_and_route_hints(
             &mut config,

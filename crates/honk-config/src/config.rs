@@ -57,6 +57,38 @@ pub struct HttpClientConfig {
     pub idle_timeout_ms: Option<u64>,
 }
 
+/// The CA certificates honk trusts instead of its built-in Mozilla list
+/// (`certificate` section).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CertificateConfig {
+    pub store: CertificateStore,
+    #[serde(
+        deserialize_with = "crate::inbound::deser_listable_strings",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub certificate: Vec<String>,
+    #[serde(
+        deserialize_with = "crate::inbound::deser_listable_strings",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub certificate_path: Vec<String>,
+    #[serde(
+        deserialize_with = "crate::inbound::deser_listable_strings",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub certificate_directory_path: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CertificateStore {
+    #[default]
+    System,
+    Mozilla,
+    None,
+}
+
 /// Operational logging and DNS syslog audit configuration (`log` section).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -193,6 +225,8 @@ pub struct Config {
     pub services: Vec<crate::experimental::SystemServiceConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub certificate_providers: Vec<crate::experimental::CertificateProviderConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<CertificateConfig>,
 }
 
 fn is_false_bool(v: &bool) -> bool {

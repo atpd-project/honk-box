@@ -47,6 +47,7 @@ impl UserspaceRouter {
                 self.started.http_clients != cfg.http_clients,
             ),
             ("services", self.started.services != cfg.services),
+            ("certificate", self.started.certificate != cfg.certificate),
             (
                 "certificate_providers",
                 self.started.certificate_providers != cfg.certificate_providers,
@@ -101,6 +102,9 @@ impl UserspaceRouter {
     /// Checks `cfg` as a reload would, without applying it. False if a rule set was never
     /// downloaded, so that the rules could not be compiled.
     pub fn check(&self, cfg: &Config) -> anyhow::Result<bool> {
+        if let Some(certificate) = &cfg.certificate {
+            honk_transport::tls::configured_roots(certificate)?;
+        }
         let mut merged = {
             let sources = self.sources.lock();
             let merged = sources.with_config(cfg).merged().0;

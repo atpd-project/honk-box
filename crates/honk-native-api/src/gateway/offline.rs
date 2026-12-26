@@ -391,6 +391,9 @@ fn tls_files(config: &Config) -> Vec<(&'static str, &str)> {
             files.push(("certificate_providers", path));
         }
     }
+    for path in config.certificate.iter().flat_map(|c| &c.certificate_path) {
+        files.push(("certificate", path));
+    }
     let mut seen = std::collections::HashSet::new();
     files.retain(|(_, path)| seen.insert(*path));
     files

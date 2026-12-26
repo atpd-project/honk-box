@@ -180,6 +180,7 @@ mod userspace_entry {
         let cli = Cli::parse_from(args);
         let mut cfg = honk_config::Config::from_file(cli.config.to_str().unwrap())
             .with_context(|| format!("failed to parse config '{}'", cli.config.display()))?;
+        honk_core::install_roots(&cfg)?;
         honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut cfg)
             .await
             .context("failed to prepare remote rule_sets")?;

@@ -837,7 +837,11 @@ async fn fetch_masquerade_proxy(
     if is_https {
         let mut builder = SslConnector::builder(SslMethod::tls())
             .map_err(|e| std::io::Error::other(e.to_string()))?;
-        builder.set_default_verify_paths().ok();
+        if honk_transport::tls::has_configured_roots() {
+            builder.set_cert_store(honk_transport::tls::root_store()?);
+        } else {
+            builder.set_default_verify_paths().ok();
+        }
         let cfg = builder
             .build()
             .configure()

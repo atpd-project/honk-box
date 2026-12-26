@@ -152,6 +152,19 @@ honk 在啟動時擷取 `check_interval_secs`、首個 `tcp_check_url`、`tcp_ch
 
 範例省略了使用者和 TLS。值是一個位址或網段，或它們的清單。設定後，來自其他位址的 TCP 連線，以及 5 秒內沒有送出有效標頭的 TCP 連線都會被丟棄，因此用戶端不能再直接連線。請同時在負載平衡上啟用該標頭。VLESS XHTTP 入站的 HTTP/3 連線沒有該標頭，不受此限制。
 
+## `certificate` 欄位
+
+honk 在 TLS 與 QUIC 中信任哪些憑證授權單位：代理伺服器、加密 DNS、下載和 Tailscale。沒有此段時使用內建的 Mozilla 清單；在 Linux 上，下載使用系統清單。出站自己的 `tls.certificate` 仍會取代該出站使用的清單。
+
+| 欄位 | 含義 |
+| --- | --- |
+| `store` | 起始清單：`system`（存在此段時的預設值）、`mozilla` 或 `none`。sing-box 的 `chrome` 會被拒絕，因為 honk 不包含該清單。 |
+| `certificate` | 更多 CA 憑證，PEM 文字。 |
+| `certificate_path` | 含有更多 CA 憑證的 PEM 檔案。檔案不存在或其中沒有憑證時驗證失敗。 |
+| `certificate_directory_path` | 存放此類檔案的目錄。目錄中的其他檔案以及不存在的目錄會被忽略。 |
+
+honk 在啟動時讀取這些檔案。與 sing-box 不同，它不監看檔案變化，因此變更檔案或此段後需要重新啟動 honk。ACME 申請和 DERP 服務的 `verify_client_url` 一律使用系統清單。
+
 ## honk 拒絕的 sing-box 選項
 
 honk 能識別下列 sing-box 選項，但沒有實作。取值不是 sing-box 預設值時驗證失敗，這樣照搬的設定不會悄悄丟掉設定值。請刪除對應的 key。
@@ -164,7 +177,7 @@ honk 能識別下列 sing-box 選項，但沒有實作。取值不是 sing-box �
 | `mixed`、`socks`、`http`、`redirect`、`tproxy` 和 `direct` 入站；其他伺服器入站不論取值都拒絕這些 key | `bind_interface`、`routing_mark`、`reuse_addr`、`udp_timeout`、`detour`、`proxy_protocol`、`proxy_protocol_accept_no_header` |
 | `tun` 入站 | `netns`、`exclude_mptcp`、`loopback_address`、`udp_mapping`、`udp_filtering`、`udp_nat_max` |
 | `route` | `find_neighbor`、`dhcp_lease_files` |
-| 頂層 | `enabled: true` 的 `ntp`、`certificate` |
+| 頂層 | `enabled: true` 的 `ntp` |
 
 ## 相關文件
 

@@ -356,6 +356,15 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
         }
     })?;
 
+    if let Some(certificate) = &config.certificate {
+        // Relative paths are below it when the gateway runs.
+        let data_dir = config.runtime().data_dir.trim();
+        if config.has_ebpf_inbound() && !data_dir.is_empty() {
+            let _ = honk_config::paths::set_data_dir(data_dir);
+        }
+        honk_transport::tls::configured_roots(certificate)?;
+    }
+
     // Dry-run outbound reference check (sing-box `check` parity).
     let is_valid_outbound = |name: &str| {
         let trimmed = name.trim();

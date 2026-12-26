@@ -10,29 +10,134 @@ use boring::ssl::{
 };
 use boring::x509::X509;
 use boring::x509::store::{X509Store, X509StoreBuilder};
+use honk_config::config::{CertificateConfig, CertificateStore};
+use parking_lot::RwLock;
 
-/// Mozilla root CAs (full DER certs) loaded into a BoringSSL store.
+/// The store built from the `certificate` section; the Mozilla roots without one.
+static CONFIGURED: RwLock<Option<X509Store>> = RwLock::new(None);
+
+/// Trust the CA certificates of the `certificate` section. Connectors that exist
+/// already keep the store they were built with, so this belongs before the first one.
+pub fn install_roots(config: Option<&CertificateConfig>) -> anyhow::Result<()> {
+    let store = config
+        .map(|config| anyhow::Ok(store_of(configured_roots(config)?)?))
+        .transpose()?;
+    *CONFIGURED.write() = store;
+    Ok(())
+}
+
+/// The CA certificates that the `certificate` section names.
+pub fn configured_roots(config: &CertificateConfig) -> anyhow::Result<Vec<X509>> {
+    let mut roots = match config.store {
+        CertificateStore::System => system_roots()?,
+        CertificateStore::Mozilla => mozilla_roots().collect(),
+        CertificateStore::None => Vec::new(),
+    };
+    let mut add = |pem: &[u8], setting: &str| {
+        let found = X509::stack_from_pem(pem)
+            .with_context(|| format!("{setting} is not a valid PEM certificate"))?;
+        anyhow::ensure!(!found.is_empty(), "{setting} holds no PEM certificate");
+        roots.extend(found);
+        anyhow::Ok(())
+    };
+    if !config.certificate.is_empty() {
+        add(
+            config.certificate.join("\n").as_bytes(),
+            "certificate.certificate",
+        )?;
+    }
+    for path in &config.certificate_path {
+        let path = honk_config::paths::resolve_dependency_path(path);
+        let setting = format!("certificate.certificate_path {}", path.display());
+        let pem = std::fs::read(&path).with_context(|| setting.clone())?;
+        add(&pem, &setting)?;
+    }
+    for path in &config.certificate_directory_path {
+        let path = honk_config::paths::resolve_dependency_path(path);
+        match directory_roots(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            found => roots.extend(found.with_context(|| {
+                format!("certificate.certificate_directory_path {}", path.display())
+            })?),
+        }
+    }
+    Ok(roots)
+}
+
+/// As in sing-box, files without a certificate are not an error.
+fn directory_roots(path: &std::path::Path) -> std::io::Result<Vec<X509>> {
+    Ok(std::fs::read_dir(path)?
+        .flatten()
+        .filter_map(|entry| std::fs::read(entry.path()).ok())
+        .filter_map(|pem| X509::stack_from_pem(&pem).ok())
+        .flatten()
+        .collect())
+}
+
+#[cfg(target_os = "android")]
+fn system_roots() -> anyhow::Result<Vec<X509>> {
+    // Since Android 14 the list comes with a module that is updated by itself.
+    [
+        "/apex/com.android.conscrypt/cacerts",
+        "/system/etc/security/cacerts",
+    ]
+    .iter()
+    .filter_map(|path| directory_roots(std::path::Path::new(path)).ok())
+    .find(|roots| !roots.is_empty())
+    .context("certificate.store 'system': this device has no CA certificates")
+}
+
+#[cfg(not(target_os = "android"))]
+fn system_roots() -> anyhow::Result<Vec<X509>> {
+    let found = rustls_native_certs::load_native_certs();
+    let roots: Vec<_> = found
+        .certs
+        .iter()
+        .filter_map(|der| X509::from_der(der).ok())
+        .collect();
+    anyhow::ensure!(
+        !roots.is_empty(),
+        "certificate.store 'system': this system has no CA certificates ({:?}); set 'mozilla' for the list built into honk",
+        found.errors
+    );
+    Ok(roots)
+}
+
+fn mozilla_roots() -> impl Iterator<Item = X509> {
+    webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .filter_map(|der| X509::from_der(der.as_ref()).ok())
+}
+
+fn store_of(roots: impl IntoIterator<Item = X509>) -> Result<X509Store, ErrorStack> {
+    let mut builder = X509StoreBuilder::new()?;
+    for root in roots {
+        builder.add_cert(root)?;
+    }
+    Ok(builder.build())
+}
+
+/// Whether the `certificate` section replaces the default trust.
+pub fn has_configured_roots() -> bool {
+    CONFIGURED.read().is_some()
+}
+
+/// The CA certificates to trust, loaded into a BoringSSL store.
 ///
 /// The store is built once per process (~150 parsed certs, ~0.8 MiB) and
 /// every caller gets a refcounted clone (`X509_STORE_up_ref`) — with a
 /// per-node-per-probe-cycle call pattern, building it fresh each time would
 /// pin hundreds of megabytes in connector caches.
 pub fn root_store() -> Result<X509Store, ErrorStack> {
-    static ROOT_STORE: LazyLock<Option<X509Store>> = LazyLock::new(|| build_root_store().ok());
+    static ROOT_STORE: LazyLock<Option<X509Store>> =
+        LazyLock::new(|| store_of(mozilla_roots()).ok());
+    if let Some(store) = &*CONFIGURED.read() {
+        return Ok(store.clone());
+    }
     match &*ROOT_STORE {
         Some(store) => Ok(store.clone()),
-        None => build_root_store(),
+        None => store_of(mozilla_roots()),
     }
-}
-
-fn build_root_store() -> Result<X509Store, ErrorStack> {
-    let mut builder = X509StoreBuilder::new()?;
-    for der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
-        if let Ok(cert) = X509::from_der(der.as_ref()) {
-            builder.add_cert(cert)?;
-        }
-    }
-    Ok(builder.build())
 }
 
 /// Parse a `pinSHA256` value (hex, optionally colon-separated) into 32 bytes.
