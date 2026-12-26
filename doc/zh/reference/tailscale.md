@@ -124,7 +124,7 @@ Tailscale endpoint 的所有字段在配置重载（`SIGHUP` 或 Native API）�
 
 - **运行时修改 `advertise_*` 或实例拓扑**：暂不支持在不重启的情况下动态增删 Tailscale endpoint 或修改 `advertise_exit_node` / `advertise_routes` / `advertise_tags`（endpoint 字段仍为 `restart-required`，运行时修改涵盖 `exit_node` 与 `reauth`）。
 - **Capability ACL 与宿主服务暴露**：控制面 `PacketFilter` / `PacketFilters` 已强制生效（见[入站转发](#入站转发)），但 `cap:` 选择器与对端 capability 授权暂不匹配任何规则；以 honk 宿主自身尾网 IP 为目标的入站服务、Taildrop、Tailscale SSH、Serve 与 Funnel 尚未实现。
-- **Web UI 面板**：外部 `doona` UI 面板独立维护于本仓库之外。
+- **Web UI 面板**：外部 Web UI 面板独立维护于本仓库之外。
 - **真实上游 Tailscale/Headscale 端到端测试**：CI 已离线验证回环 TS2021/DERP/STUN、`gotatun` + `stack_go`、`exit_node`/入站转发、密钥轮换、Android 与 eBPF VM；针对真实线上协调服务器的自动化互通测试暂未接入。
 
 关于控制面、WireGuard、分片用户态协议栈与安全边界细节，请参阅 [Tailscale 架构设计](../../en/design/tailscale.md)。

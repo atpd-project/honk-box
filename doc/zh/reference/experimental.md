@@ -70,9 +70,9 @@
 
 ## `native_api`
 
-原生 API 需要显式启用的 `native_api` Cargo feature。用 `--features native_api` 或 `--features native_ui` 构建，或直接用 Linux 网关、Android 发布版本。它不依赖 `clash_api`。listener 默认关闭；没编译该 feature 却在配置里启用时，启动会报错。
+原生 API 需要显式启用的 `native_api` Cargo feature。用 `--features native_api` 构建，或直接用 Linux 网关、Android 发布版本。它不依赖 `clash_api`。listener 默认关闭；没编译该 feature 却在配置里启用时，启动会报错。
 
-sing-box 风格的 `services` 条目也可以启用这个监听器：`{ "type": "api", "listen": "127.0.0.1", "listen_port": 9080 }`。该条目同时接受 `listen` + `listen_port` 分离写法和 `listen: "127.0.0.1:9080"` 合并写法；`experimental.native_api` 本身只接受合并写法。两者同时存在且 `experimental.native_api.enabled` 为 true 时，以 `experimental` 段为准，`services` 条目会被忽略并发出警告。该条目还把 sing-box 的 `access_control_allow_origin` 读作 [`allow_origins`](#native_apiallow_origins)，其中带 `*` 的项不放行任何来源；把写成字符串的 `dashboard` 读作 [`ui`](#native_apiui)。honk 在这里不下载面板，因此 `true` 和对象写法不提供面板；`access_control_allow_private_network` 也被忽略。这些情况都会给出警告。条目同时写有 `allow_origins` 或 `ui` 时，以后者为准。
+sing-box 风格的 `services` 条目也可以启用这个监听器：`{ "type": "api", "listen": "127.0.0.1", "listen_port": 9080 }`。该条目同时接受 `listen` + `listen_port` 分离写法和 `listen: "127.0.0.1:9080"` 合并写法；`experimental.native_api` 本身只接受合并写法。两者同时存在且 `experimental.native_api.enabled` 为 true 时，以 `experimental` 段为准，`services` 条目会被忽略并发出警告。该条目还把 sing-box 的 `access_control_allow_origin` 读作 [`allow_origins`](#native_apiallow_origins)，其中带 `*` 的项不放行任何来源。原生 API 不托管面板，因此启用的 `dashboard`（非空字符串、`true` 或 `enabled: true`）以及 `access_control_allow_private_network` 都会被忽略并发出警告。条目同时写有 `allow_origins` 时，以后者为准。
 
 字段直接写在 `experimental` 下时，启动会报 `native API setting belongs inside native_api { }`；把字段移进 `experimental.native_api`。`unknown experimental setting` 表示该 key 不属于任何 experimental 小节；`enabled` 和 `secret` 也会报这个错误，因为它们属于多个块。`native-api feature is required` 表示构建缺少该 feature，而 `enabled` 为 true。
 
@@ -90,7 +90,6 @@ sing-box 风格的 `services` 条目也可以启用这个监听器：`{ "type": 
 | `allow_anonymous` | `false` | 允许在任意监听 IP 上无凭据访问（仅限受信任局域网/隔离边界使用）。见 [`native_api.allow_anonymous`](#native_apiallow_anonymous)。 |
 | `allow_origins` | `省略` | 额外放行给浏览器页面的 HTTP(S) Origin。见 [`native_api.allow_origins`](#native_apiallow_origins)。 |
 | `allowed_hosts` | `省略` | 额外放行的 HTTP Host 地址。见 [`native_api.allowed_hosts`](#native_apiallowed_hosts)。 |
-| `ui` | `""` | 本地面板目录或内嵌静态资源。见 [`native_api.ui`](#native_apiui)。 |
 | `record_flows` | `true` | 在流诊断需求或显式运行时设置下，允许记录有界的用户态流。 |
 | `record_traffic` | `true` | 即使没有客户端，也保留 600 秒内的 600 个流量采样点。 |
 | `record_memory` | `true` | 即使没有客户端，也保留 600 秒内的 600 个内存采样点。 |
@@ -105,8 +104,7 @@ sing-box 风格的 `services` 条目也可以启用这个监听器：`{ "type": 
       "enabled": true,
       "listen": "127.0.0.1:9080",
       "secret": "operator-supplied-random-token",
-      "allow_anonymous_loopback": false,
-      "ui": "/usr/share/doona"
+      "allow_anonymous_loopback": false
     }
   }
 }
@@ -179,20 +177,6 @@ token 至少 16 字节，并且不可预测。token 模式下，已启用的 lis
 }
 ```
 
-### `native_api.ui`
-
-`""` 关闭托管。其他值可以是本地目录，要求目录可信并含可读的 `index.html`；也可以是启用默认关闭的 `native_ui` feature 后的 `embedded` 或 `embedded-lite`。`embedded-lite` 是更轻量的 doona lite 预览版。启动阶段不下载、不解压，也不构建前端。
-
-```json
-{
-  "experimental": {
-    "native_api": {
-      "ui": "/usr/share/doona"
-    }
-  }
-}
-```
-
 ### `native_api.config_write`
 
 允许整源替换并 reload 已接受的主文件和每个已接受的 `include`，也允许新建由 `include` 加载的 JSON 文件。含 listener secret 的源除外。本键要求 `secret` 非空或 `"password_auth": true`。
@@ -223,14 +207,6 @@ Host 和 Origin 的检查独立于认证：
 两个列表里的主机可以写 IPv4 地址、带方括号的 IPv6 地址（例如 `[::1]:9527`），或 ASCII DNS 名称。名称只能含字母、数字和中间的连字符，不能有下划线、空标签或末尾点。显式端口的范围是 1 到 65535。
 
 列表是 JSON 字符串数组，例如 `"allow_origins": ["http://localhost:3000", "https://panel.example"]`。省略该项就是空列表。
-
-### UI 目录查找
-
-相对的 `ui` 路径沿用现有的依赖搜索顺序：先在 `experimental.runtime.data_dir` 下找已存在的路径，再找 `/var/share/honk` 下，最后找工作目录。三处都没有时，路径定位到 `experimental.runtime.data_dir`，启动时报错。目录本身和它的符号链接目标都由可信管理员负责。参见[原生 API 契约](./api.md#原生-api)。
-
-### 内嵌 UI
-
-单文件部署可以执行 `HONK_DOONA_DIR=$(ci/fetch-doona.sh) cargo build -p honk-box --features native_ui` 自行构建，然后把 `ui` 设为 `"embedded"` 或 `"embedded-lite"`。`native_ui` 隐含 `native_api`，不需要 Clash。构建里没有 `native_ui` 却启用内嵌托管，启动会失败。静态资源里不注入凭据；登录和管理员设置见 [doona 手册](https://daeuniverse.org/doona/)。产物与源码的身份、对应源码的分发方式和管理契约见 [API 参考](./api.md#内嵌-doona-来源)。
 
 ### Geodata 来源
 

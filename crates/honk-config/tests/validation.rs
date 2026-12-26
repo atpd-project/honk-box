@@ -702,7 +702,6 @@ mod native_api {
         }
         for native in [
             serde_json::json!({}),
-            serde_json::json!({"ui":"embedded"}),
             serde_json::json!({"enabled":true,"allow_anonymous_loopback":true}),
             serde_json::json!({"enabled":true,"listen":"[::1]:9080","allow_anonymous_loopback":true}),
             serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","allow_anonymous":true}),

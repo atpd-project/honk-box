@@ -13,8 +13,6 @@ commit() {
 }
 commit 'old release'
 git -C "$repo" tag v0.1.0-beta.1
-mkdir -p "$repo/.github/ci"
-printf 'DOONA_VERSION=0.1.0-rc.1\n' > "$repo/.github/ci/pins.env"
 cat > "$repo/CHANGELOG.md" <<'EOF'
 # Changelog
 
@@ -48,7 +46,6 @@ Entries live in [changes/](changes/) until release.
 EOF
 commit 'feat(core): this commit subject is not a release entry'
 git -C "$repo" tag v0.1.0-beta.2
-printf 'DOONA_VERSION=9.9.9\n' > "$repo/.github/ci/pins.env"
 printf '# Unrelated working tree changelog\n' > "$repo/CHANGELOG.md"
 
 printf '## Downloads\n\nAsset table.\n' > "$work/assets.md"
@@ -60,13 +57,12 @@ for value in ['<summary>Added (1)</summary>', '<summary>Fixed (2)</summary>',
               '<summary>Internal (1)</summary>', '- Serve a local UI. (#12)',
               '- Keep quoted node names. (#13)', '- Preserve cached answers. (#14)',
               '- Collect release entries from fragments. (#15)',
-              'https://github.com/Zakkaus/doona/releases/tag/v0.1.0-rc.1',
               'https://github.com/o/r/compare/v0.1.0-beta.1...v0.1.0-beta.2',
               'honk 0.1.0-beta.2. This is a pre-release.', '## Downloads\n\nAsset table.',
               '[OpenWrt feed](https://openwrt.daeuniverse.org/)']:
     assert value in notes, value
-assert notes.index('## Pairing with doona') < notes.index('## Downloads') < notes.index('[Full changelog]')
-for value in ['Old release entry', 'Unrelated working tree', '9.9.9', 'this commit subject']:
+assert notes.index('## Changes') < notes.index('## Downloads') < notes.index('[Full changelog]')
+for value in ['Old release entry', 'Unrelated working tree', 'this commit subject']:
     assert value not in notes, value
 assert notes.count('<details>') == notes.count('</details>') == 3
 PY

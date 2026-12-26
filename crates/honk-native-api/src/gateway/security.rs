@@ -1,4 +1,4 @@
-//! Shared HTTP boundary for the native API and its public static UI.
+//! Shared HTTP boundary for the native API.
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -443,7 +443,6 @@ pub(super) async fn boundary(
     let path = request.uri().path();
     let public = public_route(&method, path);
     let is_api = path == "/api" || path.starts_with("/api/") || security.mcp_access(path).is_some();
-    let is_ui = state.ui.is_some() && (matches!(path, "/" | "/ui") || path.starts_with("/ui/"));
     let route = request.extensions().get::<MatchedPath>().cloned();
     let template = route.as_ref().map_or("unmatched", MatchedPath::as_str);
     request
@@ -549,11 +548,6 @@ pub(super) async fn boundary(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
         );
-    }
-    if is_ui && boundary_error {
-        response
-            .headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     }
     if is_api && response.status() == StatusCode::UNAUTHORIZED {
         response

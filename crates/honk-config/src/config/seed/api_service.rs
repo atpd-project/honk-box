@@ -48,17 +48,9 @@ pub(super) fn normalize(
     let Some(dashboard) = api.remove("dashboard") else {
         return Ok(());
     };
-    if api.contains_key("ui") {
-        return Ok(());
-    }
     let wanted = match dashboard {
-        Value::String(path) => {
-            api.insert("ui".to_owned(), path.into());
-            return Ok(());
-        }
+        Value::String(path) => !path.is_empty(),
         Value::Bool(enabled) => enabled,
-        // `path` is where sing-box keeps its download, so it may not exist yet,
-        // and the native API does not start with a missing `ui` directory.
         Value::Object(options) => {
             if options.keys().any(|key| {
                 !matches!(
@@ -80,7 +72,7 @@ pub(super) fn normalize(
     if wanted {
         warn(
             "dashboard",
-            "the native API downloads no dashboard, so none is served; set 'ui' to a local directory or to 'embedded'",
+            "the native API serves no dashboard; use clash_api.external_ui or an external dashboard pointed at native_api instead",
         );
     }
     Ok(())

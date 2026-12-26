@@ -124,7 +124,7 @@ Declare a `dns.servers` entry with `"type": "tailscale"` and `"endpoint": "<name
 
 - **Runtime `advertise_*` / instance topology mutations**: dynamically adding/removing Tailscale endpoints or modifying `advertise_exit_node` / `advertise_routes` / `advertise_tags` without restarting is not implemented (endpoint fields remain `restart-required`; runtime switching covers `exit_node` and `reauth`).
 - **Capability ACLs and host-service exposure**: the control `PacketFilter` / `PacketFilters` is enforced (see [Inbound forwarding](#inbound-forwarding)), but `cap:` selectors and peer capability grants match nothing. Inbound services targeting the honk host's own tailnet IP, Taildrop, Tailscale SSH, Serve, and Funnel are not implemented.
-- **Web UI panels**: external `doona` UI panels live outside this repository.
+- **Web UI panels**: external web UI panels live outside this repository.
 - **Live upstream Tailscale/Headscale E2E tests**: CI verifies loopback TS2021/DERP/STUN, `gotatun` + `stack_go`, `exit_node`/inbound forwarding, key rotation, Android, and eBPF VMs offline; live coordination-server interop remains unautomated.
 
 See the [Tailscale architecture design](../design/tailscale.md) for control-plane, WireGuard, sharded netstack, and security-boundary details.

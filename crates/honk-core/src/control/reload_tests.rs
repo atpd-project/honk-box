@@ -173,7 +173,6 @@ fn native_api_settings_require_restart() {
             "allow_origins",
             serde_json::json!(["https://panel.example"]),
         ),
-        ("ui", serde_json::json!("/srv/ui")),
         ("record_flows", serde_json::json!(false)),
     ] {
         let mut replacement = current.clone();

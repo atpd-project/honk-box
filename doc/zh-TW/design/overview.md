@@ -11,7 +11,7 @@ TC 資料路徑來自 dae。設定使用 JSON（標準 `honk` JSON 與原生 `si
 - 在 Linux/Android 上透過 eBPF 透明代理資料路徑代理 LAN 轉送與本機流量，在 Windows 上透過使用者態 TUN 資料路徑代理流量。
 - 以 JSON 設定（標準 `honk` JSON 與原生 `sing-box` JSON）作為唯一寫入文件的設定格式。
 - 提供多協定出站與入站、Selector/URLTest/LoadBalance/Fallback/Score 群組、健康檢查，以及 Clash 相容與原生控制 API。
-- 只發行一個 `honk-box` 二進位檔（閘道器、使用者態伺服器、endpoint 與管理 CLI），不另設 GraphQL 服務。`native_ui` 可選內嵌固定版本的 doona 用戶端。
+- 只發行一個 `honk-box` 二進位檔（閘道器、使用者態伺服器、endpoint 與管理 CLI），不另設 GraphQL 服務。
 
 ### 非目標
 
@@ -76,7 +76,7 @@ flowchart LR
 - `src/share_link.rs` 是唯一的 `Node::from_share_link` 解析器。`src/share_link/options.rs` 把 URI 封包編碼和獨立的多工控制項歸入規範協定模型，先正規化和驗證，再衍生身分，不保留第二套 VLESS 模式模型。
 - `src/node/wire.rs` 是唯一的扁平 serde 配接器。VLESS 輸入只要含有已移除的舊欄位，即使值為 `null`，也會被拒絕。同一欄位在非 VLESS 輸入上僅為相容而保留。`VlessConfig.network`、`udp_encoding` 與 `multiplex` 參與身分衍生，因此切換規範模型會改變 VLESS `Node.id`，但不會改變 VMess 的行為或身分。
 - 行為概要見[出站設計](./outbound.md#vless-wire-契約)，欄位語法見[節點參考](../reference/nodes.md)。
-- `src/experimental.rs`：`ExperimentalConfig` 持有 `clash_api: ClashApiConfig`、`cache_file: CacheFileConfig` 和 `native_api`。原生設定嚴格驗證、獨立啟用，而且都需要重啟。`native_api` 要明確編譯，可用 `--features native_api` 或 `native_ui` 建置，Linux 閘道器與 Android 發行產物都包含它。它提供使用者態觀測、有界歷史、由原始檔管理的群組 PATCH 和主檔案條目管理，以及已驗證 geodata 的啟用。listener 仍預設關閉。JSON 是唯一的設定權威。原文揭露與寫入權限彼此獨立。帶憑證的來源只讀。介面返回正文時會遮蔽 listener secret 的值，而不是省略整段正文。按網路的自動策略 pin/clear 已啟用；pin 歸屬於當前 `GroupManager`，啟用後失效。原生 mode 與完整核心透明仍未開放。`native_ui` 預設關閉，打包時透過 `ci/fetch-doona.sh` 和 `.github/ci/pins.env` 取得帶授權及版本記錄的 doona 發行資產。`build.rs` 讀取絕對路徑 `HONK_DOONA_DIR`，執行時不會取得資產或建置前端。JSON 設定在 `experimental` 下明確允許 `clash_api` 和 `cache_file` 這兩個巢狀物件。舊的 `udp_nfqueue` 只作為遷移輸入：解析時發出 warning，且只在沒有設定 `global.nfqueue_enable` 時，把 `enabled` 複製到 `GlobalConfig::nfqueue_enable`。
+- `src/experimental.rs`：`ExperimentalConfig` 持有 `clash_api: ClashApiConfig`、`cache_file: CacheFileConfig` 和 `native_api`。原生設定嚴格驗證、獨立啟用，而且都需要重啟。`native_api` 要明確編譯，可用 `--features native_api` 建置，Linux 閘道器與 Android 發行產物都包含它。它提供使用者態觀測、有界歷史、由原始檔管理的群組 PATCH 和主檔案條目管理，以及已驗證 geodata 的啟用。listener 仍預設關閉。JSON 是唯一的設定權威。原文揭露與寫入權限彼此獨立。帶憑證的來源只讀。介面返回正文時會遮蔽 listener secret 的值，而不是省略整段正文。按網路的自動策略 pin/clear 已啟用；pin 歸屬於當前 `GroupManager`，啟用後失效。原生 mode 與完整核心透明仍未開放。JSON 設定在 `experimental` 下明確允許 `clash_api` 和 `cache_file` 這兩個巢狀物件。舊的 `udp_nfqueue` 只作為遷移輸入：解析時發出 warning，且只在沒有設定 `global.nfqueue_enable` 時，把 `enabled` 複製到 `GlobalConfig::nfqueue_enable`。
 - `src/subscription.rs`、`src/types.rs`、`src/error.rs`。`src/types.rs` 裡 `NodeProtocol` 的 `Direct` 和 `Block` 留給內建節點，`Chain` 用於鏈式節點。`DialMode` 為 `ip`、`domain`、`domain+` 或 `domain++`。該檔案也定義 `SubscriptionType`、`DnsProtocol` 以及共享的 `default_true`/`parse_duration_secs` helper。`src/error.rs` 定義 `ConfigError`。
 
 ## 高層資料路徑
@@ -140,7 +140,6 @@ flowchart TB
 | `ebpf` | 否 | 引入 `aya`、`aya-obj`、`aya-log` 和可選 `honk-nfqueue`；`build.rs` 嵌入靜態 `honk-ebpf` 物件，使用者態在執行時編譯 policy extension。執行時要求 Linux kernel 6.12+。 |
 | `clash_api` | 否 | 引入可選 `axum` 與 `tower-http`，提供 Clash 相容 REST/WebSocket 服務。 |
 | `native_api` | 否 | 獨立的 HTTP/1.1 原生觀測、可選歷史、管理已接受來源的 reload API，以及本機目錄 UI。連線有界並由它管理生命週期，嚴格驗證 bearer/Host/Origin，不依賴 Clash。 |
-| `native_ui` | 否 | 隱含 `native_api`，讓 `ui: embedded` 內嵌固定版本的 doona 發行資產；`ui: embedded-lite` 選擇更輕量的 doona lite 預覽版，同樣需要這個 feature。執行時不解壓、不下載、不建置前端。 |
 | `jemalloc` | 是 | 引入 `tikv-jemallocator`，把 jemalloc 安裝為 `honk-box` 二進位檔的 allocator；該 crate 從 C 原始碼建置 jemalloc。在 Linux 上，程式會在啟動 Tokio 之前對當前行程停用透明大頁。執行期選項使用 `_RJEM_MALLOC_CONF`，不用 `MALLOC_CONF`：crate 以 `_rjem_` 字首建置 jemalloc，環境變數名也被加上該字首。 |
 | `rprx` | 一律 | 啟用 `honk-outbound/rprx`，註冊 VLESS 與 VMess handler，包括受支援的 VLESS Encryption 和 `xtls-rprx-vision` 路徑。 |
 | `tailscale` | 否 | 啟用 `honk-outbound/tailscale` 並連結 `honk-tailscale`，提供純 Rust 零 TUN 的 Tailscale/Headscale 出站、MagicDNS、`exit_node` 與入站轉送；見 [Tailscale 設計（英文）](../../en/design/tailscale.md)。 |

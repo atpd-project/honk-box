@@ -9,7 +9,6 @@
 #   HONK_CARGO_PROFILE         Cargo profile to build (default: release; supported: release, release-perf)
 #   HONK_CONTAINER_ENGINE      Container CLI to use (default: docker, fallback: podman)
 #   HONK_MUSL_BUILDER_IMAGE    Prebuilt builder image tag (default: auto-built from ci/musl-builder.Dockerfile)
-#   HONK_DOONA_DIR             Absolute path to standard doona dir (required with native-ui; expects <dir>-lite sibling)
 set -euo pipefail
 
 usage() {
@@ -145,32 +144,6 @@ if [[ "$pkg" == "honk-box" ]] && has_feature ebpf; then
   fi
 fi
 
-# Pre-flight: doona standard + -lite sibling directories for native-ui.
-doona_args=()
-if [[ "$pkg" == "honk-box" ]] && has_feature native_ui; then
-  if [[ -z "${HONK_DOONA_DIR:-}" ]]; then
-    echo "error: native-ui requires HONK_DOONA_DIR (run 'export HONK_DOONA_DIR=\$(ci/fetch-doona.sh)')" >&2
-    exit 1
-  fi
-  doona_dir=${HONK_DOONA_DIR%/}
-  if [[ "$doona_dir" != /* ]]; then
-    echo "error: HONK_DOONA_DIR must be an absolute path: $HONK_DOONA_DIR" >&2
-    exit 1
-  fi
-  doona_lite="${doona_dir}-lite"
-  if [[ ! -f "$doona_dir/index.html" ]]; then
-    echo "error: missing $doona_dir/index.html" >&2
-    exit 1
-  fi
-  if [[ ! -f "$doona_lite/index.html" ]]; then
-    echo "error: missing sibling $doona_lite/index.html" >&2
-    exit 1
-  fi
-  doona_parent=$(dirname "$doona_dir")
-  doona_base=$(basename "$doona_dir")
-  doona_args=(-v "$doona_parent:/doona:ro" -e "HONK_DOONA_DIR=/doona/$doona_base")
-fi
-
 # Resolve Git metadata and external worktree gitdir mounts before entering the container.
 host_rev=""
 expected_version=""
@@ -250,7 +223,6 @@ fi
   -v "$host_cargo_home/registry:/cargo/registry" \
   -v "$host_cargo_home/git:/cargo/git" \
   "${git_mounts[@]}" \
-  "${doona_args[@]}" \
   "${extra_env[@]}" \
   -e "HOME=/tmp" \
   -e "CARGO_TERM_COLOR=${CARGO_TERM_COLOR:-auto}" \

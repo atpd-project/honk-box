@@ -9,8 +9,7 @@ mkdir "$work/dist"
 
 touch "$work/dist/honk-core-v1.2.3-x86_64-unknown-linux-gnu-full.tar.gz" \
   "$work/dist/honk-core-v1.2.3-aarch64-unknown-linux-musl-stock-native-api.tar.gz" \
-  "$work/dist/honk-core-debug-x86_64-unknown-linux-musl-clash-api.tar.gz" \
-  "$work/dist/doona-source-0.1.0.tar.gz"
+  "$work/dist/honk-core-debug-x86_64-unknown-linux-musl-clash-api.tar.gz"
 touch "$work/dist/honk-core-v1.2.3-x86_64.deb" "$work/dist/honk-core-v1.2.3-aarch64.pkg.tar.zst"
 bash "$ci_dir/release-assets.sh" "$work/dist" > "$work/notes.md"
 

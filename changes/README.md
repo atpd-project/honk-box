@@ -12,7 +12,7 @@ Fixed
 
 Use `Internal` for contributor-facing changes. The renderer groups entries in the type order above and sorts filenames within each group. `README.md` is not a fragment.
 
-PRs touching `crates/`, `Cargo.toml`, `Cargo.lock`, `ci/fetch-doona.sh`, or `.github/ci/pins.env` must add a new fragment. Modifying or renaming an existing fragment does not count. Files under `crates/*/tests/` and Markdown files do not require one; a test edited inside a production `.rs` file does. Maintainers can apply `no-changelog` when an entry is unnecessary.
+PRs touching `crates/`, `Cargo.toml`, `Cargo.lock`, or `.github/ci/pins.env` must add a new fragment. Modifying or renaming an existing fragment does not count. Files under `crates/*/tests/` and Markdown files do not require one; a test edited inside a production `.rs` file does. Maintainers can apply `no-changelog` when an entry is unnecessary.
 
 CI validates every added or changed fragment from the PR head, including fragment-only PRs and PRs labeled `no-changelog`. Invalid fragments fail with their filename and the parser's reason.
 

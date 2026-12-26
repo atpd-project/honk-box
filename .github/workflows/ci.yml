@@ -379,26 +379,8 @@ jobs:
           arch_upper=$(uname -m | tr '[:lower:]' '[:upper:]')
           echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-      - name: Read doona cache key
-        id: doona-pins
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          echo "key=$DOONA_SHA256-$DOONA_LITE_SHA256" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/doona
-          key: doona-${{ runner.os }}-${{ steps.doona-pins.outputs.key }}
-      - name: Fetch doona for the native-ui feature
-        run: |
-          set -euo pipefail
-          doona_dir="$RUNNER_TEMP/doona/doona"
-          if ! test -f "$doona_dir/index.html" || ! test -f "${doona_dir}-lite/index.html"; then
-            ci/fetch-doona.sh "$doona_dir"
-          fi
-          echo "HONK_DOONA_DIR=$doona_dir" >> "$GITHUB_ENV"
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked --all --all-targets --features honk-box/native_ui,honk-core/dns_syslog,honk-core/udp_bench,honk-core/dns_bench,honk-core/server -- -D warnings
+      - run: cargo clippy --locked --all --all-targets --features honk-box/native_api,honk-core/dns_syslog,honk-core/udp_bench,honk-core/dns_bench,honk-core/server -- -D warnings
       - name: Write lint CI report
         if: always()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -446,7 +428,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      WORKSPACE_FEATURES: honk-native-api/native_ui,honk-core/dns_syslog,honk-core/server
+      WORKSPACE_FEATURES: honk-native-api/gateway,honk-core/dns_syslog,honk-core/server
       CARGO_PROFILE_TEST_DEBUG: 0
       CARGO_INCREMENTAL: 0
     steps:
@@ -506,24 +488,6 @@ jobs:
           echo "$GEOIP_SHA256  $geo_dir/geoip.dat" | sha256sum -c -
           sudo install -D -m 0644 "$geo_dir/geosite.dat" /etc/dae/geosite.dat
           sudo install -D -m 0644 "$geo_dir/geoip.dat" /etc/dae/geoip.dat
-      - name: Read doona cache key
-        id: doona-pins
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          echo "key=$DOONA_SHA256-$DOONA_LITE_SHA256" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/doona
-          key: doona-${{ runner.os }}-${{ steps.doona-pins.outputs.key }}
-      - name: Fetch doona for the native-ui feature
-        run: |
-          set -euo pipefail
-          doona_dir="$RUNNER_TEMP/doona/doona"
-          if ! test -f "$doona_dir/index.html" || ! test -f "${doona_dir}-lite/index.html"; then
-            ci/fetch-doona.sh "$doona_dir"
-          fi
-          echo "HONK_DOONA_DIR=$doona_dir" >> "$GITHUB_ENV"
       - name: List workspace tests and assert golden suite present
         run: |
           set -euo pipefail
@@ -1358,24 +1322,6 @@ jobs:
           echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-      - name: Read doona cache key
-        id: doona-pins
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          echo "key=$DOONA_SHA256-$DOONA_LITE_SHA256" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/doona
-          key: doona-${{ runner.os }}-${{ steps.doona-pins.outputs.key }}
-      - name: Fetch doona for the native-ui feature
-        run: |
-          set -euo pipefail
-          doona_dir="$RUNNER_TEMP/doona/doona"
-          if ! test -f "$doona_dir/index.html" || ! test -f "${doona_dir}-lite/index.html"; then
-            ci/fetch-doona.sh "$doona_dir"
-          fi
-          echo "HONK_DOONA_DIR=$doona_dir" >> "$GITHUB_ENV"
       # The `test` lane runs the whole suite with every feature on. Each build here
       # runs only the case that its own feature set changes.
       - name: Test independent native API
@@ -1386,9 +1332,8 @@ jobs:
             test "$(cargo test --locked -p honk-native-api --no-default-features --features "$features" --test native_api_test "$test_name" -- --exact --list --format terse)" = "$test_name: test"
             env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY cargo test --locked -p honk-native-api --no-default-features --features "$features" --test native_api_test "$test_name" -- --exact
           }
-          run_one gateway ui::ui_without_available_assets_rejects_startup
+          run_one gateway disabled_actions_unknown_resources_and_methods_are_distinct_json_errors
           run_one gateway,clash_api security::native_and_clash_tokens_do_not_cross_authorize
-          run_one native_ui ui::embedded_ui_preserves_assets_head_and_safe_navigation
 
   features-boundaries:
     name: Independent feature sets (rprx & dns-syslog)

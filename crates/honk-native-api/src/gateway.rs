@@ -12,7 +12,6 @@ pub(crate) mod events;
 pub(crate) mod flows;
 mod groups;
 mod handlers;
-mod hashed_asset;
 pub(crate) mod logs;
 mod management;
 mod mcp;
@@ -31,7 +30,6 @@ mod startup;
 pub(crate) mod store;
 pub(crate) mod telemetry;
 mod types;
-mod ui;
 
 pub use server::NativeServer;
 pub use startup::GatewayNativeApiBridge;
@@ -63,7 +61,6 @@ pub struct NativeState {
     security: Arc<security::Security>,
     /// Present only in password mode: the administrator record, the live sessions and login admission.
     pub(crate) auth: Option<Arc<auth::Auth>>,
-    ui: Option<ui::Ui>,
     instance_id: String,
     started_at: SystemTime,
     started: Instant,
@@ -236,7 +233,6 @@ impl NativeState {
                 ),
             ),
             auth,
-            ui: ui::load(&settings.ui).await?,
             settings,
             mcp,
             instance_id: observation.core.instance_id.clone(),
@@ -357,12 +353,8 @@ pub fn router(state: Arc<NativeState>) -> Router {
     {
         router = router.route(&mcp_cfg.path, mcp::route());
     }
-    let router = if state.settings.ui.is_empty() {
-        router.fallback(not_found)
-    } else {
-        router.fallback(ui_fallback)
-    };
     router
+        .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&state),
             observation_request,
@@ -426,28 +418,6 @@ async fn observation_request(
         state.observation.settings.renew(&state.observation, demand);
     }
     response
-}
-
-async fn ui_fallback(
-    State(state): State<Arc<NativeState>>,
-    Extension(id): Extension<RequestId>,
-    request: Request,
-) -> Response {
-    if matches!(request.uri().path(), "/" | "/ui") || request.uri().path().starts_with("/ui/") {
-        return state
-            .ui
-            .as_ref()
-            .expect("configured UI was validated at startup")
-            .serve(request)
-            .await;
-    }
-    error(
-        StatusCode::NOT_FOUND,
-        ErrorCode::ResourceNotFound,
-        "Resource not found",
-        &id,
-    )
-    .into_response()
 }
 
 fn error(status: StatusCode, code: ErrorCode, message: &'static str, id: &RequestId) -> ApiError {

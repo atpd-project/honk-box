@@ -16,8 +16,8 @@ The proxy engine (library `honk_core` + `honk-core` binary). Cargo features:
 - `default = ["clash_api", "jemalloc", "rprx"]`
 - `ebpf` — aya real backend + `honk-nfqueue`, requires Linux kernel 6.12+ (Android NDK builds: 6.1+ via `clsact` TC fallback when `TCX` is unavailable); otherwise `MockEbpfBackend`. NFQUEUE activation follows `configuration.md`.
 - `clash_api` — Clash-compatible REST/WS API (pulls in optional axum/tower-http).
-- `native_api` — independent, opt-in native HTTP observations/control with a default-off listener; build with `--features native_api` (or `native_ui`); the Linux gateway and Android releases include it. It can run with mock or real eBPF and without Clash; real-kernel CI enables it for lifecycle regression coverage.
-- `jemalloc` — shipped binary allocates through jemalloc (see Technology stack in `AGENTS.md`); build with `--no-default-features --features "clash_api,ebpf,rprx,native_ui"` for the release capabilities with stock malloc. `native_ui` embeds both pinned doona editions and requires the absolute standard directory `HONK_DOONA_DIR` plus its `-lite` sibling (`export HONK_DOONA_DIR=$(ci/fetch-doona.sh)`); use `native_api` instead only when embedded hosting (`ui: embedded` or `ui: embedded-lite`, the lighter doona lite preview edition; both need `native_ui`) is not needed.
+- `native_api` — independent, opt-in native HTTP observations/control with a default-off listener; build with `--features native_api`; the Linux gateway and Android releases include it. It can run with mock or real eBPF and without Clash; real-kernel CI enables it for lifecycle regression coverage.
+- `jemalloc` — shipped binary allocates through jemalloc (see Technology stack in `AGENTS.md`); build with `--no-default-features --features "clash_api,ebpf,rprx,native_api"` for the release capabilities with stock malloc.
 - `rprx` — forwards to `honk-outbound/rprx`: registers VLESS (VLESS Encryption and xtls-rprx-vision) and VMess handlers; without it VLESS/VMess nodes parse fine but fail at dial with "No handler for protocol".
 
 Score is always compiled, without a Cargo feature; omitted policy selects Selector.
