@@ -37,6 +37,17 @@ where
     }
 }
 
+/// Leave to pass on the packets of one flow.
+pub struct BridgeGrant {
+    /// The interface to send from instead of the one the routes give.
+    pub interface: Option<String>,
+    pub upload: Arc<AtomicU64>,
+    pub download: Arc<AtomicU64>,
+    pub close: Arc<StreamClose>,
+    /// Lists the flow while it lives.
+    pub guard: Box<dyn Send + Sync>,
+}
+
 /// Ends a stream from outside the task that relays it.
 #[derive(Default)]
 pub struct StreamClose {
@@ -391,6 +402,24 @@ pub trait InboundRouter: Send + Sync + 'static {
         _more: Option<&mut tokio::sync::mpsc::Receiver<Vec<u8>>>,
     ) -> io::Result<Arc<dyn PacketTransport>> {
         self.open_udp(meta, target).await
+    }
+
+    /// Whether [`bridge_flow`](Self::bridge_flow) may now take any flow. Asked very often.
+    fn may_bridge(&self) -> bool {
+        false
+    }
+
+    /// Whether the packets of a new `tcp`, `udp` or `icmp` flow leave the host by themselves,
+    /// and where. `first` is a datagram's payload. An inbound that gets `None`, or cannot do it,
+    /// opens the flow as usual.
+    async fn bridge_flow(
+        &self,
+        _meta: &InboundMeta,
+        _network: &'static str,
+        _dst: SocketAddr,
+        _first: &[u8],
+    ) -> Option<BridgeGrant> {
+        None
     }
 
     /// Told of every inbound that starts; a TUN that starts again replaces its earlier status.

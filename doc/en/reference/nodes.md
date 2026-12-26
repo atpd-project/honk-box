@@ -347,7 +347,7 @@ Identity is stable across rename, reload, and subscription refresh when the dial
 | `wireguard` | `wg` | Yes | Yes* | Userspace Noise + netstack WireGuard peer (`tailscale` feature) |
 | `masque` | `masque://` | Yes | Yes* | Standard RFC 9484 `CONNECT-IP` over H3 (QUIC Datagram + Capsule fallback) -> H2 -> H1 with userspace netstack (`tailscale` feature); imports sing-box `masque-client` endpoints |
 | `direct` | — | Yes | Yes | Reserved built-in bypass outbound; no share-link scheme |
-| `bridge` | — | Yes | Yes | Connects directly, by the interface that `interface` names if it is set. Loads with a warning, because honk does not forward packets as sing-box's bridge does. `bridge_name`, `iproute2_table_index` and `iproute2_rule_index` are ignored. |
+| `bridge` | — | Yes | Yes | Connects directly, by the interface that `interface` names if it is set. The Windows x64 client forwards the packets of TUN flows instead; see [Packet bridge on Windows](#packet-bridge-on-windows). Loads with a warning that says so. `bridge_name`, `iproute2_table_index` and `iproute2_rule_index` are ignored. |
 | `block` | — | No | No | Reserved built-in reject outbound; no share-link scheme |
 | `chain` | — | Yes | Requires an eligible prefix and exit | Dials through two to four nodes in order. See [Proxy chains](#proxy-chains). |
 
@@ -389,6 +389,27 @@ For protocols that own `network`, flat structured input accepts comma-separated 
 VMess and VLESS nodes still parse without the `rprx` Cargo feature, but no handler is registered and dialing fails with `No handler for protocol`. Normal feature-off builds do not allocate VLESS pools or carrier semaphores. `honk-box` (the sole binary; `honk-core` is a library crate) enables `rprx` by default.
 
 The honk-box engine injects `direct` and `block` at startup and reload with fixed reserved IDs. User nodes may use neither those names nor those protocols. Groups do not draw them from the pool: only a group that names `direct` or `block` in `outbounds` has it as a member; see the [group reference](./groups.md#filter-resolution).
+
+### Packet bridge on Windows
+
+On 64-bit x86 Windows, a flow that a TUN inbound receives and the rules send to a `bridge` outbound leaves the host as the packets the application sent. Only the source address and port change, as on a router with NAT. TCP keeps its end-to-end behavior, and a `ping` is answered by the real host.
+
+This uses the [WinDivert](https://github.com/basil00/WinDivert) 2.2.2 kernel driver:
+
+- The release binary contains the driver and loads it with the first such flow. A build without it needs `WinDivert64.sys` of that version beside `honk-box.exe`. No other version is accepted.
+- honk must run as administrator.
+- The driver stays loaded until Windows restarts or `sc stop WinDivert` runs with honk stopped.
+- Antivirus and anti-cheat software may object to the driver, because other programs also use it to change traffic. A configuration without a `bridge` outbound or without a TUN never loads it.
+
+If the driver cannot be loaded, honk logs a warning, connects these flows directly and tries again after a minute. A `ping` that is not passed on is answered by honk itself, whether or not the target is up. These flows also connect directly:
+
+- traffic from inbounds other than TUN;
+- TCP whose rules need sniffing, because the client sends nothing before its connection is accepted, and QUIC whose server name does not fit in the first packet;
+- flows that reach the bridge through a group with a load-balancing or `score` policy;
+- outbounds with `inet4_bind_address` or `inet6_bind_address`;
+- everything on other systems and on Windows on ARM.
+
+Replies that arrive in IP fragments, such as those to `ping -l 2000`, are lost.
 
 ## Protocol parameters
 

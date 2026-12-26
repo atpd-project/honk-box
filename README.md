@@ -94,6 +94,7 @@ Copyright (c) 2025, glassyiris <honk@catmint.cc> and honk contributors
 ### Third-party notices
 
 - `vendor/tun-rs/` vendors [`tun-rs`](https://crates.io/crates/tun-rs) `2.8.16` under the Apache-2.0 license with local Windows/checksum patches (see [vendor/tun-rs/PATCHES.md](vendor/tun-rs/PATCHES.md)).
+- The Windows x64 release embeds the unmodified, signed driver of [WinDivert](https://github.com/basil00/WinDivert) `2.2.2`, used under the GNU LGPL version 3. Its license ships as `LICENSE.WinDivert`.
 
 The Snell codecs and simple-obfs client in `crates/honk-outbound/src/proxy/snell/` are ported from [meow-rs](https://github.com/meow-rs/meow-rs), whose Snell client is itself derived from [opensnell](https://github.com/missuo/opensnell) (GPLv3). opensnell ports its TCP protocol layer from [mihomo](https://github.com/MetaCubeX/mihomo) (GPL-3.0, PR #2817), and its obfs code originates from the open-snell / [clash](https://github.com/Dreamacro/clash) projects. Those GPL-licensed portions are distributed here under this repository's GPL-3.0-only license, which the MIT grant below does not replace. meow-rs is distributed under the following license:
 

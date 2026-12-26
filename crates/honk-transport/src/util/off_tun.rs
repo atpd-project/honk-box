@@ -67,6 +67,32 @@ pub fn udp_bind_addr(peer: SocketAddr) -> io::Result<SocketAddr> {
     Ok(SocketAddr::new(ip, 0))
 }
 
+/// The address of the host that a packet to `peer` leaves from, out of `interface` if given and
+/// never into the TUN.
+pub fn egress_source(peer: IpAddr, interface: Option<&str>) -> io::Result<IpAddr> {
+    if let Some(name) = interface {
+        let opts = super::SocketDialOptions {
+            bind_interface: Some(name.to_owned()),
+            ..Default::default()
+        };
+        if let Some(source) = super::configured_source(&opts, peer)? {
+            return Ok(source);
+        }
+    }
+    source_for(peer)?.map_or_else(|| route_source(peer), Ok)
+}
+
+/// The largest packet the interface that has the address `source` sends.
+pub fn egress_mtu(source: IpAddr) -> usize {
+    const ETHERNET: usize = 1500;
+    #[cfg(windows)]
+    if let Some(mtu) = honk_platform::interface::mtu_of(source) {
+        return usize::try_from(mtu).unwrap_or(ETHERNET);
+    }
+    let _ = source;
+    ETHERNET
+}
+
 fn unspecified(v4: bool) -> IpAddr {
     if v4 {
         Ipv4Addr::UNSPECIFIED.into()

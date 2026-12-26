@@ -6,7 +6,7 @@
 //! userspace servers — eliminating the legacy `StandaloneRouter` /
 //! `StandaloneRuleEngine` dual-track.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -47,6 +47,8 @@ use honk_dns::routing::DnsRouter;
 use honk_dns::upstream_pool::UpstreamPool;
 use honk_provider::state::StateDb;
 
+mod bridge;
+mod decide;
 mod failover;
 mod inspect;
 mod reload;
@@ -141,6 +143,8 @@ struct UserspaceState {
     group_names: Vec<String>,
     rule_summaries: Vec<(String, String, String)>,
     nodes: Arc<HashMap<String, Node>>,
+    /// What may lead to a `bridge` outbound.
+    bridges: HashSet<String>,
     needs_process_lookup: bool,
     runtimes: Arc<OutboundRuntimeRegistry>,
     dns_resolver: Arc<DnsResolver>,
@@ -286,6 +290,7 @@ impl UserspaceState {
         groups.bind_transport_quality(&runtimes);
         dns_pool.set_group_manager_snapshot(Arc::clone(&groups));
 
+        let bridges = bridge::names(&nodes, &cfg_groups);
         Ok(Self {
             config: Arc::new(cfg.clone()),
             router,
@@ -294,6 +299,7 @@ impl UserspaceState {
             group_names,
             rule_summaries,
             nodes,
+            bridges,
             needs_process_lookup,
             runtimes,
             dns_resolver: Arc::new(dns_resolver),
@@ -786,8 +792,8 @@ impl UserspaceRouter {
         sniff: &Sniffed,
         resolved: &[ResolvedName],
     ) -> (RouteDecision, String, Vec<String>) {
-        let mode_snapshot = self.mode.read().clone();
-        let mut info = Self::build_conn_info(
+        let (target, rule_desc) = self.route_target(
+            state,
             domain,
             dst_ip,
             dst_port,
@@ -795,21 +801,10 @@ impl UserspaceRouter {
             protocol,
             process_name,
             meta,
-            mode_snapshot.mode_id,
             sniff,
+            resolved,
         );
-        info.resolved = resolved.to_vec();
-        if !resolved.is_empty() {
-            // Rules above the `resolve` rule must not see an address.
-            info.dst_ip = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
-        }
         let dst_ip = dst_ip.or_else(|| dial_addrs(resolved)?.first().copied());
-        let (action, matched) = state.router.route_action(&info);
-        let rule_desc = matched
-            .as_ref()
-            .map(|m| format!("{}:{}", m.rule_type, m.rule_payload))
-            .unwrap_or_else(|| "Fallback".to_owned());
-        let target = self.override_target(state, &mode_snapshot, action, matched.is_some());
         let probe_domain = if protocol.eq_ignore_ascii_case("udp") {
             ProbeDomain::DataUdp
         } else {
@@ -822,28 +817,6 @@ impl UserspaceRouter {
         let (decision, groups) =
             self.resolve_outbound_name(state, &target, (dst_ip, dst_port), probe_domain, ipver);
         (decision, rule_desc, groups)
-    }
-
-    /// The outbound to use for `action` after `--outbound` and the Clash mode had their say.
-    fn override_target(
-        &self,
-        state: &UserspaceState,
-        mode: &ModeState,
-        action: &honk_router::RouteAction,
-        matched: bool,
-    ) -> String {
-        let base_target = match &self.outbound_override {
-            Some(over) if !matched => over.as_str(),
-            _ => action.outbound.as_str(),
-        };
-        let global_sel = mode.global_selection();
-        let selection_resolvable = !global_sel.is_empty()
-            && (global_sel.eq_ignore_ascii_case("direct")
-                || global_sel.eq_ignore_ascii_case("block")
-                || state.nodes.contains_key(global_sel)
-                || self.endpoints.get(global_sel).is_some()
-                || state.groups.get_group_policy(global_sel).is_some());
-        mode.override_outbound(base_target, action.must, selection_resolvable)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1440,6 +1413,20 @@ impl InboundRouter for UserspaceRouter {
         more: Option<&mut tokio::sync::mpsc::Receiver<Vec<u8>>>,
     ) -> io::Result<Arc<dyn PacketTransport>> {
         self.open_udp_internal(meta, target, held, more).await
+    }
+
+    fn may_bridge(&self) -> bool {
+        !self.state.read().bridges.is_empty()
+    }
+
+    async fn bridge_flow(
+        &self,
+        meta: &InboundMeta,
+        network: &'static str,
+        dst: SocketAddr,
+        first: &[u8],
+    ) -> Option<honk_inbound::BridgeGrant> {
+        self.grant_bridge(meta, network, dst, first).await
     }
 
     fn inbound_started(&self, status: InboundStatus) {

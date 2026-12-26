@@ -850,6 +850,49 @@ impl ConnectionTracker {
         Arc::new(TrackedPackets { inner, flow })
     }
 
+    /// [`track_stream`](Self::track_stream) for a flow that an inbound passes on as packets.
+    #[allow(clippy::too_many_arguments)]
+    pub fn track_bridged(
+        self: &Arc<Self>,
+        network: &str,
+        src: std::net::SocketAddr,
+        destination: String,
+        proxy: String,
+        rule: String,
+        process: Option<String>,
+        groups: Vec<String>,
+        path: FlowPath,
+        interface: Option<String>,
+    ) -> honk_adapter::BridgeGrant {
+        if !self.is_enabled() {
+            return honk_adapter::BridgeGrant {
+                interface,
+                upload: Arc::default(),
+                download: Arc::default(),
+                close: Arc::default(),
+                guard: Box::new(()),
+            };
+        }
+        let flow = self.track_flow(
+            network,
+            src,
+            destination,
+            None,
+            proxy,
+            rule,
+            process,
+            groups,
+            path,
+        );
+        honk_adapter::BridgeGrant {
+            interface,
+            upload: flow.upload,
+            download: flow.download,
+            close: flow.close,
+            guard: Box::new(flow.guard),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn track_flow(
         self: &Arc<Self>,

@@ -26,8 +26,9 @@ pub use redact::{
     refuse_placeholder,
 };
 pub use transport::{
-    AsyncReadWrite, GuardedPlainTcp, InboundMeta, InboundRouter, InboundStatus, PacketRejection,
-    PacketTransport, QuicSendToken, StreamClose, TargetAddr, is_proxy_request_inbound,
+    AsyncReadWrite, BridgeGrant, GuardedPlainTcp, InboundMeta, InboundRouter, InboundStatus,
+    PacketRejection, PacketTransport, QuicSendToken, StreamClose, TargetAddr,
+    is_proxy_request_inbound,
 };
 
 use std::collections::HashMap;
