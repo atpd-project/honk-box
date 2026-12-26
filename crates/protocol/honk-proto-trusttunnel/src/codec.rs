@@ -169,9 +169,12 @@ pub fn decode_udp_frame_from(buf: &[u8]) -> Result<Option<(UdpPacket, usize)>, C
     Ok(Some((decode_udp_frame(body)?, 4 + body.len())))
 }
 
-/// Try to decode one reply of the endpoint from the start of `buf`: who sent the datagram,
-/// its payload and the bytes used. Returns `Ok(None)` when more bytes are needed.
-pub fn decode_udp_reply_from(buf: &[u8]) -> Result<Option<(SocketAddr, &[u8], usize)>, CodecError> {
+/// Who sent a datagram, its payload, and the bytes its frame takes.
+pub type UdpReply<'a> = (SocketAddr, &'a [u8], usize);
+
+/// Try to decode one reply of the endpoint from the start of `buf`. Returns `Ok(None)` when
+/// more bytes are needed.
+pub fn decode_udp_reply_from(buf: &[u8]) -> Result<Option<UdpReply<'_>>, CodecError> {
     let Some(body) = first_body(buf)? else {
         return Ok(None);
     };
