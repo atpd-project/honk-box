@@ -70,6 +70,7 @@ impl PreparedControlPlane {
         );
         alive_set.sync_idle_groups(&idle_group_registrations(&config));
         alive_set.sync_group_check_urls(&group_check_url_registrations(&config));
+        sync_probe_intervals(&alive_set, &config);
         let config_nodes = config.nodes_vec();
         let config_groups = config.groups_vec();
         let group_manager = GroupManager::with_alive_set(

@@ -2,6 +2,7 @@
 
 pub mod collection;
 mod health;
+mod intervals;
 pub mod latencies;
 mod observations;
 mod probe;
@@ -524,6 +525,7 @@ pub struct AliveDialerSet {
     /// each probe cycle through `url_member_resolver` — sub-group picks
     /// change over time, a static list would go stale.
     group_check_urls: RwLock<HashMap<String, String>>,
+    probe_intervals: Mutex<intervals::ProbeIntervals>,
     /// Resolves a group's member tags to `(tag, current leaf node)` pairs
     /// for custom-URL probing (installed by honk-core via the group
     /// manager; direct members map to themselves).
@@ -609,6 +611,7 @@ impl AliveDialerSet {
             pending_url_group_wakes: Mutex::new(HashSet::new()),
             url_group_wake_notify: tokio::sync::Notify::new(),
             group_check_urls: RwLock::new(HashMap::new()),
+            probe_intervals: Mutex::default(),
             url_member_resolver: RwLock::new(None),
             url_states: RwLock::new(HashMap::new()),
             url_collections: RwLock::new(HashMap::new()),
@@ -995,6 +998,7 @@ impl AliveDialerSet {
     /// success satisfy the recovery hysteresis immediately.
     pub fn notify_network_change(&self) {
         let node_ids: Vec<Uuid> = self.registered.read().nodes.keys().copied().collect();
+        self.reset_probe_intervals();
         let now = Instant::now();
         {
             let mut states = self.states.write();

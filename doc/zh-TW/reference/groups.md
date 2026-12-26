@@ -51,7 +51,7 @@ JSON key 以下表為準。其他 key 會被 `honk-box check` 拒絕，而 `honk
 | `idle_timeout` | `null` | 群組連續多少秒沒有被選用後暫停成員探測，見 [`idle_timeout`](#idle_timeout)。 |
 | `interrupt_exist_connections` | `false` | 選擇變化時關閉受影響的使用者態傳輸，見 [`interrupt_exist_connections`](#interrupt_exist_connections)。 |
 | `icon` | `null` | 原生群組讀取傳回的群組圖示，見 [`icon`](#icon)。 |
-| `interval` | `null` | 接受但給出 warning，且不使用；健康檢查採用全域間隔。 |
+| `interval` | `null` | 成員健康檢查的間隔，例如 `"3m"`。`null` 和 `0` 使用[全域間隔](./experimental.md)。見 [`interval`](#interval)。 |
 
 本文區分三個詞：健康檢查是代理群組週期性執行的檢查；延遲測試是透過 API 或介面按需觸發的測試；探測是一次測量，前兩者都由探測組成。
 
@@ -130,6 +130,16 @@ URLTest 群組會保留目前成員，直到另一個成員的延遲比它低出
   ]
 }
 ```
+
+### interval
+
+檢查群組成員的間隔，與 sing-box 的 `urltest` 相同。該值是秒數，或 `"3m"` 這樣的時長字串。巢狀群組的成員也包括在內。預設 `null`：該群組使用全域的 `check_interval_secs`，即 30 秒。
+
+- 屬於多個群組的節點依其中最短的間隔檢查。沒有 `interval` 的 `selector` 不計入。
+- 設定了 [`url`](#url) 時，該間隔也用於對該目標的檢查。
+- 檢查失敗後，會在全域間隔內重新檢查；死亡節點依自己的節奏重試。因此較長的間隔不會延後這兩者。
+- 檢查可能提前或延後最多半個週期。週期等於設定中最短的間隔，全域間隔也計算在內。
+- [`score`](#score-策略) 群組會忽略 `interval` 並發出警告，因為它的證據視窗跟隨全域間隔。
 
 ### interrupt_exist_connections
 

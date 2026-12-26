@@ -179,17 +179,24 @@ pub(in crate::control) fn group_check_url_registrations(config: &Config) -> Vec<
         .collect()
 }
 
+pub(in crate::control) fn sync_probe_intervals(alive_set: &AliveDialerSet, config: &Config) {
+    let global = std::time::Duration::from_secs(config.runtime().check_interval_secs);
+    alive_set.sync_probe_intervals(global, &config.groups_vec());
+}
+
 /// Publish idle-group membership, custom `check_url` targets, and fixed probe
 /// selections under the caller's publication guards. Call `wake()` on the
 /// returned token only after dropping those guards.
 pub(in crate::control) fn publish_group_probe_state(
     alive_set: &AliveDialerSet,
     group_manager: &GroupManager,
+    config: &Config,
     idle_groups: &[honk_group::alive::IdleGroupRegistration],
     check_urls: &[(String, String)],
 ) -> honk_group::group::SelectedProbeWake {
     alive_set.sync_idle_groups(idle_groups);
     alive_set.sync_group_check_urls(check_urls);
+    sync_probe_intervals(alive_set, config);
     group_manager.stage_selected_probe_wake()
 }
 
@@ -473,8 +480,13 @@ impl ControlPlane {
             let _after_unlock = self.clash_publication_pause.lock().take();
             let mut group_manager = self.group_manager.write();
             new_gm.publish_score_membership();
-            let probe_wake =
-                publish_group_probe_state(&self.alive_set, &new_gm, &idle_groups, &check_urls);
+            let probe_wake = publish_group_probe_state(
+                &self.alive_set,
+                &new_gm,
+                &config,
+                &idle_groups,
+                &check_urls,
+            );
             let retain_delay = |id: &uuid::Uuid| new_gm.retains_manual_delay(id, &runtimes);
             let changes = if owns_udp_routes || group_manager.has_udp_route_health() {
                 let changes = self.alive_set.sync_registrations_retaining_routes(

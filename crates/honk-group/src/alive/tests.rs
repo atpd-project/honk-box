@@ -3539,6 +3539,64 @@ fn test_notify_network_change_skips_healthy_idle_nodes_and_resets_url_backoff() 
     );
 }
 
+#[tokio::test]
+async fn a_long_group_interval_skips_cycles_until_a_check_fails() {
+    let set = Arc::new(AliveDialerSet::new());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    set.set_http_probe(
+        Arc::new(RecordingHttpProber {
+            calls: Arc::clone(&calls),
+        }),
+        "http://127.0.0.1/global".into(),
+        "HEAD".into(),
+    );
+    let node = id(231);
+    set.register_node(node, "slow".into(), Some("127.0.0.1:1".into()));
+    let url = "http://127.0.0.1/own";
+    set.sync_group_check_urls(&[("auto".into(), url.into())]);
+    set.set_url_member_resolver(Some(Arc::new(move |_| {
+        vec![UrlProbeMember {
+            tag: "slow".into(),
+            leaf: node,
+            native: None,
+        }]
+    })));
+    let global = Duration::from_secs(30);
+    let group = honk_config::node::Group {
+        name: "auto".into(),
+        policy: honk_config::node::GroupPolicy::URLTest,
+        check_interval: Some(600),
+        nodes: vec![node],
+        ..Default::default()
+    };
+    set.sync_probe_intervals(global, &[group]);
+    set.probe_tick(global);
+
+    let cycle = async || {
+        calls.lock().clear();
+        set.run_health_check_cycle(Duration::from_secs(1)).await;
+        let calls = calls.lock();
+        let of = |target: &str| calls.iter().filter(|(_, url)| url == target).count();
+        (of("http://127.0.0.1/global"), of(url))
+    };
+    assert_eq!(cycle().await, (1, 1));
+    assert_eq!(cycle().await, (1, 0), "a new node is checked every cycle");
+    set.node_registered_at.write().remove(&node);
+    assert_eq!(cycle().await, (1, 0));
+    assert_eq!(cycle().await, (0, 0));
+
+    set.record_url_probe_failure("slow", url);
+    if let Some(state) = set
+        .url_states
+        .write()
+        .get_mut(&("slow".to_string(), url.to_string()))
+    {
+        state.cooldown_until = Instant::now();
+    }
+    assert_eq!(cycle().await, (0, 1));
+    assert_eq!(cycle().await, (0, 0));
+}
+
 #[tokio::test(start_paused = true)]
 async fn test_mark_group_active_wakes_custom_url_async_and_respects_zero_timeout_and_builtins() {
     use honk_config::config::{BLOCK_NODE_ID, DIRECT_NODE_ID};

@@ -425,7 +425,7 @@ Score 的 `previous_leaf_node_id` 和 `previous_member_id` 分开记录：仅有
 | 运行时选择 | `null` 或 `{member_id,resolved_leaf_node_id,source}`；`source` 为 `runtime`、`override`、`health` 或 `policy` |
 | `capabilities` | `can_select`、`can_override`、`supports_nested_groups`、`mutable_config`、`probe_transports` |
 
-`config.check_interval` 是只读的：周期检查用全局间隔，值为 0 时读出来是 `null`。
+`config.check_interval` 是只读的。`null` 表示使用全局间隔，值为 0 时读出来是 `null`。`score` 组会显示自己的值，但使用全局间隔。
 
 组的 [`exit`](./groups.md#出口) 只能在配置文件中设置：组文档不显示它，也没有补丁路径可以修改它。
 

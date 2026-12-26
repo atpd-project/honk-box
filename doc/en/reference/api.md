@@ -444,7 +444,7 @@ Group IDs are not positional configuration UUIDs or name hashes.
 | Runtime selection | Null or `{member_id,resolved_leaf_node_id,source}`; `source` is `runtime`, `override`, `health` or `policy` |
 | `capabilities` | `can_select`, `can_override`, `supports_nested_groups`, `mutable_config`, `probe_transports` |
 
-`config.check_interval` is read-only: periodic checks use the global interval, and zero reads as null.
+`config.check_interval` is read-only. Null means the global interval, and zero reads as null. A `score` group shows its value but uses the global interval.
 
 A group's [`exit`](./groups.md#exit) is set only in the configuration file: the group document does not show it, and no patch path changes it.
 

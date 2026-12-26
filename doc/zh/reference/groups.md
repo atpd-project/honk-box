@@ -51,7 +51,7 @@ JSON key 以下表为准。其他 key 会被 `honk-box check` 拒绝，而 `honk
 | `idle_timeout` | `null` | 组连续多少秒没有被选用后暂停成员探测，见 [`idle_timeout`](#idle_timeout)。 |
 | `interrupt_exist_connections` | `false` | 选择变化时关闭受影响的用户态传输，见 [`interrupt_exist_connections`](#interrupt_exist_connections)。 |
 | `icon` | `null` | 原生组读取返回的组图标，见 [`icon`](#icon)。 |
-| `interval` | `null` | 接受但给出 warning，且不使用；健康检查采用全局间隔。 |
+| `interval` | `null` | 成员健康检查的间隔，例如 `"3m"`。`null` 和 `0` 使用[全局间隔](./experimental.md)。见 [`interval`](#interval)。 |
 
 本文区分三个词：健康检查是代理组周期性执行的检查；延迟测试是通过 API 或界面按需触发的测试；探测是一次测量，前两者都由探测组成。
 
@@ -130,6 +130,16 @@ URLTest 组会保留当前成员，直到另一个成员的延迟比它低出 `m
   ]
 }
 ```
+
+### interval
+
+检查组成员的间隔，与 sing-box 的 `urltest` 相同。该值是秒数，或 `"3m"` 这样的时长字符串。嵌套组的成员也包括在内。默认 `null`：该组使用全局的 `check_interval_secs`，即 30 秒。
+
+- 属于多个组的节点按其中最短的间隔检查。没有 `interval` 的 `selector` 不计入。
+- 设置了 [`url`](#url) 时，该间隔也用于对该目标的检查。
+- 检查失败后，会在全局间隔内重新检查；死亡节点按自己的节奏重试。因此较长的间隔不会推迟这两者。
+- 检查可能提前或推迟最多半个周期。周期等于配置中最短的间隔，全局间隔也计算在内。
+- [`score`](#score-策略) 组会忽略 `interval` 并发出警告，因为它的证据窗口跟随全局间隔。
 
 ### interrupt_exist_connections
 
