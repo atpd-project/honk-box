@@ -382,8 +382,8 @@ where
                             break;
                         }
                         if eof {
-                            c2u = C2uState::Done;
-                            break;
+                            c2u = C2uState::Shutdown;
+                            continue;
                         }
                         if constant_time_eq(buf, &uuid) {
                             c2u = C2uState::NeedHdr {
@@ -442,8 +442,8 @@ where
                             break;
                         }
                         if eof {
-                            c2u = C2uState::Done;
-                            break;
+                            c2u = C2uState::Shutdown;
+                            continue;
                         }
                         let cmd = buf[0];
                         let content_len = u16::from_be_bytes([buf[1], buf[2]]) as usize;
