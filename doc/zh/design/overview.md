@@ -145,7 +145,7 @@ flowchart TB
 | `rprx` | 始终 | 启用 `honk-outbound/rprx`，注册 VLESS 与 VMess handler，包括受支持的 VLESS Encryption 和 `xtls-rprx-vision` 路径。 |
 | `tailscale` | 否 | 启用 `honk-outbound/tailscale` 并链接 `honk-tailscale`，提供纯 Rust 零 TUN 的 Tailscale/Headscale 出站、MagicDNS、`exit_node` 与入站转发；见 [Tailscale 设计（英文）](../../en/design/tailscale.md)。 |
 
-`mock-ebpf` 不是 Cargo feature。不带 `ebpf` 的构建使用 `MockEbpfBackend`，`--mock-ebpf` 则显式选择无特权开发路径。若请求 `global.nfqueue_enable = true`，启动会记录 warning，仅在本进程关闭 NFQUEUE 暂存，配置文件保持不变。
+`mock-ebpf` 不是 Cargo feature。不带 `ebpf` 的构建使用 `MockEbpfBackend`，`--mock-ebpf` 则显式选择无特权开发路径。没有 `ebpf` 入站的配置也使用它，且不打开 TPROXY 监听。若请求 `global.nfqueue_enable = true`，启动会记录 warning，仅在本进程关闭 NFQUEUE 暂存，配置文件保持不变。
 
 嵌入 eBPF 时，`build.rs` 使用内核 crate 固定的编译器和独立的 release 策略重建，不继承 host 的 `RUSTFLAGS`、`CARGO_ENCODED_RUSTFLAGS` 或 `CARGO_PROFILE_*` 性能分析覆盖。编译器 sidecar 不能早于嵌入构建脚本，所以修改嵌入策略会使既有对象失效。显式 `--bpf-object` 资产和手动内核构建仍由调用方负责。
 

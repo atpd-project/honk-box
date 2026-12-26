@@ -1,8 +1,8 @@
 //! Unix process resource limits, host memory/interface probing, and single-instance locking.
 
-#[cfg(test)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use super::cli::{Cli, ConfigStore};
 use crate::control;
 #[cfg(all(target_os = "android", feature = "ebpf"))]
 use honk_ebpf_runtime::ebpf;
@@ -232,6 +232,90 @@ pub(crate) fn request_reload_file(
         );
     }
     Ok(pid)
+}
+
+/// Asks the running instance to reload its configuration file. The host has at most one
+/// instance with the kernel datapath; one without it is found through its data directory.
+/// Returns its PID and lock file, since a wrong `-c` can lead to another instance.
+pub(crate) fn reload_running_instance(cli: &Cli) -> anyhow::Result<(libc::pid_t, PathBuf)> {
+    let config = (cli.store == ConfigStore::File)
+        .then(|| super::cli::load_startup_config(&cli.config))
+        .flatten();
+    let userspace_only = cli.mock_ebpf
+        || config
+            .as_ref()
+            .is_some_and(|config| !config.has_ebpf_inbound());
+    let explicit = cli.explicit_data_dir();
+    let directories = match explicit {
+        Some(directory) => vec![directory.to_path_buf()],
+        None => {
+            let configured = config.map_or_else(
+                || cli.data_dir.clone(),
+                |config| PathBuf::from(&config.runtime().data_dir),
+            );
+            // Startup falls back to the working directory.
+            std::iter::once(configured)
+                .chain(std::env::current_dir().ok())
+                .collect()
+        }
+    };
+    // `None` is the host-wide lock. It comes last for a file without an `ebpf` inbound,
+    // which may just have been removed from the file of a running gateway.
+    let mut locks: Vec<_> = directories.into_iter().map(Some).collect();
+    if !userspace_only && explicit.is_none() {
+        locks.insert(0, None);
+    } else if !cli.mock_ebpf {
+        locks.push(None);
+    }
+    let mut failures = Vec::new();
+    for directory in locks {
+        let opened = match directory {
+            Some(directory) => platform::open_data_dir_lock(&directory, false),
+            None => platform::open_instance_lock(false),
+        };
+        let signalled = opened.and_then(|lock| {
+            let path = lock.path.clone();
+            Ok((request_reload_file(lock)?, path))
+        });
+        match signalled {
+            Ok(instance) => return Ok(instance),
+            Err(error) => failures.push(format!("{error:#}")),
+        }
+    }
+    anyhow::bail!("{}", failures.join("; "))
+}
+
+/// Publishes the PID of an instance without the kernel datapath for `honk-box reload`.
+/// The lock protects nothing else, so a failure does not stop the instance.
+pub(crate) fn publish_userspace_instance(data_dir: &Path) -> Option<InstanceLockGuard> {
+    let publish = || -> anyhow::Result<InstanceLockGuard> {
+        use nix::fcntl::{Flock, FlockArg};
+
+        std::fs::create_dir_all(data_dir)?;
+        let platform::OpenedInstanceLock {
+            file,
+            directory,
+            path,
+        } = platform::open_data_dir_lock(data_dir, true)?;
+        let mut lock =
+            Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(|(_, error)| {
+                anyhow::anyhow!("another instance may hold {}: {error}", path.display())
+            })?;
+        platform::verify_instance_lock(&directory, &lock, &path)?;
+        publish_instance_pid(&mut lock)?;
+        Ok(InstanceLockGuard {
+            _lock: lock,
+            _directory: Some(directory),
+        })
+    };
+    publish()
+        .inspect_err(|error| {
+            warn!(
+                error = format_args!("{error:#}"),
+                "`honk-box reload` cannot reach this instance"
+            );
+        })
+        .ok()
 }
 
 /// Take the process-wide instance lock: the datapath uses fixed names

@@ -1600,7 +1600,7 @@ The table follows the router in `crates/honk-clash-api/src/gateway/mod.rs`.
 | GET | `/` | Return the Clash hello document, or redirect a non-JSON client to `/ui/` when external UI hosting is enabled. |
 | GET | `/version` | Return `honk <build-version>` (including the release tag, using the same build identity as the CLI) and Clash premium and meta capability flags. |
 | GET | `/configs` | Return the current mode, the implemented Clash-compatible configuration snapshot, and safe active-generation diagnostics under `honk-diagnostics`. |
-| PUT | `/configs` | Compatibility no-op; accepts the request and returns `204 No Content`. |
+| PUT | `/configs` | Reload the running configuration file, as `SIGHUP` does, and return `204 No Content` once it is active. `path` may be empty or name that file; another path or a `payload` gets a 400, and so does a configuration that is rejected. An instance started from several sources (`-C`, more than one `-c`, or `-c stdin`) runs from a merged copy made at startup and always answers 400. |
 | PATCH | `/configs` | Set `mode` to any `mode-list` entry: `Rule`, `Global`, `Direct` or a custom [`mode_list`](./experimental.md#clash_apimode_list) name; matching is case-insensitive. |
 | GET | `/proxies` | Return every node and group plus the synthetic `GLOBAL` selector. |
 | GET | `/proxies/{name}` | Return one node, group, or `GLOBAL` selector. |

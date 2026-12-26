@@ -15,12 +15,24 @@ pub struct LogFiles {
 #[derive(Clone, Debug, Default)]
 pub struct StartupDowngrades {
     nfqueue: Arc<std::sync::atomic::AtomicBool>,
+    userspace_only: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl StartupDowngrades {
     pub fn record_nfqueue_unavailable(&self) {
         self.nfqueue
             .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The process started without an `ebpf` inbound, so it has no datapath to give one.
+    pub fn record_userspace_only(&self) {
+        self.userspace_only
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(in crate::control) fn userspace_only(&self) -> bool {
+        self.userspace_only
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn nfqueue_unavailable(&self) -> bool {
@@ -86,6 +98,12 @@ pub(super) fn restart_required_fields_with_udp_dns(
     );
     if downgrades.nfqueue_unavailable() {
         changed.retain(|field| *field != field!("global.nfqueue_enable"));
+    }
+    if downgrades.userspace_only() && candidate.has_ebpf_inbound() {
+        changed.push(RestartField {
+            path: "inbounds",
+            message: "Adding an ebpf inbound requires restarting honk",
+        });
     }
     changed
 }

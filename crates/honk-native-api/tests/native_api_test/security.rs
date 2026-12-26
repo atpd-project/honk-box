@@ -496,6 +496,7 @@ async fn native_and_clash_tokens_do_not_cross_authorize() {
         mode_state: mode,
         datapath_flags: app.control.datapath_flags_handle().unwrap(),
         control: Some(app.control.control_client()),
+        reload: honk_core::configuration::ReloadRequester::new(None).0,
         ui_download: app.control.ui_download_handle(),
         access: honk_clash_api::AccessControl::default(),
         secret: "clash-test-only-secret".into(),

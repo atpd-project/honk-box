@@ -33,7 +33,7 @@ honk 在初始化 tracing 之前就收集設定診斷。載入或設定驗證提
 
 啟動時保持核心 admission 關閉，直到使用者態能夠接收每個重新導向流：
 
-1. 真實模式取得 `/run/honk-core.lock`，最多等待 240 秒讓前一個執行個體退出，並把行程 PID 發布到已鎖檔案；`honk-box reload` 讀取該 PID 並送出 `SIGHUP`。未取得鎖的後繼執行個體在讀取設定和開啟狀態資料庫之前退出。Mock 模式不取得行程全域鎖。
+1. 真實模式取得 `/run/honk-core.lock`，最多等待 240 秒讓前一個執行個體退出，並把行程 PID 發布到已鎖檔案；`honk-box reload` 讀取該 PID 並送出 `SIGHUP`。未取得鎖的後繼執行個體在開啟狀態資料庫之前退出。沒有核心資料面的執行個體不取得這把鎖，而是把 PID 發布到 `<data-dir>/run/honk-userspace.lock`。
 2. 載入並驗證設定、選擇 `global.data_dir`，在任何網路 I/O 前初始化行程 bypass mark，提升 `RLIMIT_NOFILE`，並取得一次不可變的描述符預算快照。
 3. 在網路重新整理前恢復持久化訂閱。只有沒有有效已恢復內容的訂閱，才參與五秒首次拉取寬限期。
 4. 真實執行個體完成鎖交接後，再探測固定 NFQUEUE 佇列的前置條件。mock 模式、不帶 `ebpf` 的模式，或前置檢查失敗時，記錄一則 warning，只在目前行程關閉 NFQUEUE；前置檢查不會拒絕保留的 nftables table，因為安裝階段會回收殘留的自有狀態。

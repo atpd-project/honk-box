@@ -657,7 +657,7 @@ sudo /usr/local/bin/honk-box reload
 
 控制面还会为同一请求记录 `SIGHUP reload request <id> started`，以及 `SIGHUP reload request <id> applied` 或 `SIGHUP reload request <id> rejected`。
 
-`honk-box reload` 向持有 `/run/honk-core.lock` 的进程发送信号。没有进程持有时，命令报告 `no running honk-core instance` 并以非零状态退出；前台 `--mock-ebpf` 进程不持有该锁。命令只负责发送信号；候选配置是否通过校验，应查看进程日志。
+`honk-box reload` 向持有 `/run/honk-core.lock` 的进程发送信号。没有进程持有时，命令报告 `no running honk-core instance` 并以非零状态退出；没有内核数据面的实例[通过数据目录查找](./reference/cli.md#reload)。命令只负责发送信号；候选配置是否通过校验，应查看进程日志。
 
 | 操作 | systemd | OpenWrt procd |
 | --- | --- | --- |

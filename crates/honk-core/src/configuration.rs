@@ -44,6 +44,39 @@ pub enum ActivationFailure {
 
 pub type ActivationCompletion = Result<ReloadOutcome, ActivationFailure>;
 
+/// Receives the outcome of a requested reload.
+pub type ReloadAnswer = oneshot::Sender<ActivationCompletion>;
+
+/// Reloads the running configuration file as SIGHUP does, and reports the outcome.
+#[derive(Clone)]
+pub struct ReloadRequester {
+    config: Option<std::path::PathBuf>,
+    requests: mpsc::Sender<ReloadAnswer>,
+}
+
+impl ReloadRequester {
+    /// `config` is `None` if the running file is a merged copy, which no reload updates.
+    pub fn new(config: Option<std::path::PathBuf>) -> (Self, mpsc::Receiver<ReloadAnswer>) {
+        let (requests, receiver) = mpsc::channel(1);
+        (Self { config, requests }, receiver)
+    }
+
+    pub fn config(&self) -> Option<&std::path::Path> {
+        self.config.as_deref()
+    }
+
+    pub async fn reload(&self) -> ActivationCompletion {
+        let (answer, completion) = oneshot::channel();
+        self.requests
+            .send(answer)
+            .await
+            .map_err(|_| ActivationFailure::EngineUnavailable)?;
+        completion
+            .await
+            .unwrap_or(Err(ActivationFailure::Unconfirmed))
+    }
+}
+
 pub struct Activation {
     commands: mpsc::Sender<ControlCommand>,
     subscriptions: SubscriptionSupervisorHandle,

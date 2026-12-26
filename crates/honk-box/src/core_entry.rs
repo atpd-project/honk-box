@@ -32,14 +32,17 @@ where
     runtime.block_on(runtime.spawn(future))?
 }
 
-pub fn run_with_args(args: Vec<String>) -> anyhow::Result<()> {
+/// `own_config` is false if the arguments name a merged copy of the user's files.
+pub fn run_with_args(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
     honk_core::configure_process_environment();
     honk_core::register_allocator_purge(crate::purge_allocator_pages);
 
     #[cfg(all(feature = "jemalloc", target_os = "linux"))]
     disable_transparent_huge_pages()?;
 
-    let cli = Cli::parse_from(args);
+    let mut cli = Cli::parse_from(args);
+    cli.merged_config = !own_config;
+    cli.select_datapath();
     honk_core::preload_startup_btf(&cli);
 
     let mut builder = tokio::runtime::Builder::new_multi_thread();

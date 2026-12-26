@@ -47,7 +47,7 @@ honk-box --config /etc/honk/config.json
 
 用 `--store db` 時，只在資料庫為空或由 API 匯入設定時讀取。檔案模式下，`mode`、`proxy` 和 `delay` 也讀這個路徑。
 
-`reload` 忽略此項，只向執行中的執行個體送出訊號；執行中的執行個體按啟動時用的路徑執行 reload。
+`reload` 只用它來尋找執行中的執行個體；該執行個體按啟動時用的路徑執行 reload。
 
 ### --log-file
 
@@ -79,6 +79,8 @@ honk-box --mock-ebpf
 
 使用 `MockEbpfBackend`，不載入核心 eBPF。
 
+設定中沒有 `ebpf` 入站時不需要此選項：honk 會在沒有核心資料面的情況下執行，不需要 `/sys/fs/bpf` 和 root，也不開啟 TPROXY 埠。之後新增 `ebpf` 入站需要重新啟動，不能靠 reload 生效。`--store db` 不做此檢查，從管道啟動（如 `-c /dev/stdin`）時也不做；這兩種情況請加 `--mock-ebpf`。
+
 設定要求 `global.nfqueue_enable: true` 時，honk 會記一條 warning，然後只在本行程關閉 NFQUEUE 暫存。
 
 ### --store
@@ -97,7 +99,7 @@ honk-box --store db --data-dir /var/lib/honk
 
 資料目錄，狀態資料庫在它下面的 `state/honk.db`。`--store db`、`config export` 和 `admin reset` 會用到。
 
-用 `--store db` 時必須和 `global.data_dir` 相同；檔案模式啟動忽略此選項。
+用 `--store db` 時必須和 `global.data_dir` 相同。檔案模式下，沒有核心資料面的執行個體只在這裡存放 [`reload`](#reload) 用的鎖定檔。
 
 ### 日誌等級優先順序
 
@@ -174,11 +176,18 @@ Android 實模式只支援本機 WAN 攔截，在啟動和重新載入時拒絕 
 honk-box reload
 ```
 
-從已加鎖的 `/run/honk-core.lock` 讀取 PID，送出 `SIGHUP`。
+透過鎖定檔找到執行中的執行個體，從中讀取 PID 並送出 `SIGHUP`。
 
-只報告訊號已成功送達；執行中的行程隨後記錄 `applied` 或 `rejected`。改動了路由規則、群組或節點的 reload 生效後，會[關閉受影響的連線](../design/control-plane.md#reload-之後的連線)。mock 執行個體不持有這把鎖。
+| 執行個體 | 鎖定檔 |
+| --- | --- |
+| 有核心資料面 | `/run/honk-core.lock`，每部主機一個，與 `--data-dir` 無關 |
+| 沒有核心資料面：沒有 `ebpf` 入站，或使用 `--mock-ebpf` | `<data-dir>/run/honk-userspace.lock` |
 
-真實資料面行程在整個生命週期裡持有這把鎖，`reload` 會先確認檔案仍被鎖定，再信任裡面的 PID。`kill(2)` 成功送達，並不表示候選設定通過了驗證，也不表示需重啟欄位檢查過。
+指定了 `--data-dir` 時，`<data-dir>` 取其值，否則取 `-c` 檔案中的 `data_dir`。執行 `reload` 時，`--data-dir` 和 `-c` 要與該執行個體相同。沒有核心資料面的執行個體應各用自己的資料目錄：兩個執行個體共用一個目錄時，`reload` 只能找到先啟動的那個。如果沒有這樣的執行個體持有鎖，`reload` 還會嘗試 `/run/honk-core.lock`，除非指定了 `--mock-ebpf`。命令會輸出所用的鎖定檔。無法建立鎖定檔時，執行個體記錄一條 warning，並在沒有鎖的情況下執行。
+
+只報告訊號已成功送達；執行中的行程隨後記錄 `applied` 或 `rejected`。改動了路由規則、群組或節點的 reload 生效後，會[關閉受影響的連線](../design/control-plane.md#reload-之後的連線)。
+
+行程在整個生命週期裡持有自己的鎖，`reload` 會先確認檔案仍被鎖定，再信任裡面的 PID。`kill(2)` 成功送達，並不表示候選設定通過了驗證，也不表示需重啟欄位檢查過。
 
 #### mode
 

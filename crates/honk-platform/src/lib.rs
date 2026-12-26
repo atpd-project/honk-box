@@ -335,6 +335,16 @@ pub fn open_instance_lock(create: bool) -> anyhow::Result<OpenedInstanceLock> {
     open_lock_file(&path, private_parent, create)
 }
 
+/// The lock of an instance without the kernel datapath. Its own name keeps it apart
+/// from the datapath lock, which lives in the same directory on Android.
+#[cfg(unix)]
+pub fn open_data_dir_lock(data_dir: &Path, create: bool) -> anyhow::Result<OpenedInstanceLock> {
+    let data_dir = data_dir
+        .canonicalize()
+        .with_context(|| format!("open data directory {}", data_dir.display()))?;
+    open_lock_file(&data_dir.join("run/honk-userspace.lock"), true, create)
+}
+
 #[cfg(unix)]
 fn android_ca_dir() -> Option<&'static str> {
     [

@@ -1499,7 +1499,7 @@ API 自身不提供 TLS。请把它绑定到 localhost，或在前面放一个 T
 | GET | `/` | 返回 Clash hello 文档；启用外部 UI 托管时，将非 JSON 客户端重定向到 `/ui/`。 |
 | GET | `/version` | 返回 `honk <build-version>`（包含发布标签，与 CLI 共用构建版本）及 Clash premium/meta capability 标志。 |
 | GET | `/configs` | 返回当前模式、已实现的 Clash 兼容配置快照，以及 `honk-diagnostics` 下当前配置的安全诊断。 |
-| PUT | `/configs` | 兼容性 no-op；接受请求并返回 `204 No Content`。 |
+| PUT | `/configs` | 像 `SIGHUP` 一样重新加载运行中的配置文件，生效后返回 `204 No Content`。`path` 可以为空或指向该文件；其他路径或 `payload` 返回 400，配置被拒绝时也返回 400。由多个来源（`-C`、多个 `-c` 或 `-c stdin`）启动的实例使用启动时生成的合并副本，始终返回 400。 |
 | PATCH | `/configs` | 将 `mode` 设为 `mode-list` 中的任一项：`Rule`、`Global`、`Direct` 或自定义的 [`mode_list`](./experimental.md#clash_apimode_list) 名称；匹配不区分大小写。 |
 | GET | `/proxies` | 返回所有节点和组，以及合成的 `GLOBAL` Selector。 |
 | GET | `/proxies/{name}` | 返回一个节点、组或 `GLOBAL` Selector。 |

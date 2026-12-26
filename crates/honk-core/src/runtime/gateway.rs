@@ -69,7 +69,9 @@ use super::compiled::CompiledFeatures;
 use super::process::detect_default_interface;
 #[cfg(feature = "ebpf")]
 use super::process::raise_memlock_rlimit;
-use super::process::{instance_lock, raise_nofile_rlimit, total_memory_bytes};
+use super::process::{
+    instance_lock, publish_userspace_instance, raise_nofile_rlimit, total_memory_bytes,
+};
 
 /// Returns whether NFQUEUE was requested but disabled because it is unavailable.
 pub(crate) fn prepare_nfqueue_startup(config: &mut Config, mock_mode: bool) -> bool {
@@ -399,6 +401,7 @@ pub struct ClashApiLaunch {
     pub mode_state: mode::SharedModeState,
     pub datapath_flags: mode::DatapathFlagsHandle,
     pub control: Option<control::ControlClient>,
+    pub reload: configuration::ReloadRequester,
     pub ui_download: Arc<tokio::sync::Mutex<Option<control::ui_download::UiDownloadTask>>>,
     pub settings: honk_config::experimental::ClashApiConfig,
     pub connection_pool: Arc<pool::ConnectionPool>,
@@ -503,6 +506,10 @@ pub async fn run_with_apis(
         );
         #[cfg(not(feature = "dns_syslog"))]
         audit::validate_config(&config.log)?;
+        anyhow::ensure!(
+            !(cli.userspace_only && config.has_ebpf_inbound()),
+            "the configuration got an ebpf inbound while honk was starting; start honk again"
+        );
         CompiledFeatures::THIS_BUILD.admit(&config)?;
         platform::validate_android_datapath_config(
             &config,
@@ -825,7 +832,8 @@ pub async fn run_with_apis(
     // The old instance owns queue 320 until this lock is released. Check
     // NFQUEUE only after the handoff so a transient busy result cannot turn
     // a healthy restart into a permanently degraded process.
-    let nfqueue_unavailable = prepare_nfqueue_startup(&mut config, mock_mode);
+    let nfqueue_unavailable =
+        !cli.userspace_only && prepare_nfqueue_startup(&mut config, mock_mode);
     #[cfg(feature = "ebpf")]
     let nfqueue_prebind =
         (!mock_mode && !platform::is_android_host() && config.ebpf_inbound().nfqueue_enable)
@@ -868,7 +876,11 @@ pub async fn run_with_apis(
         {
             _dae0_guard = None;
         }
-        info!("Using mock eBPF backend");
+        if cli.userspace_only {
+            info!("No ebpf inbound configured; running without the kernel datapath");
+        } else {
+            info!("Using mock eBPF backend");
+        }
         Box::new(ebpf::mock::MockEbpfBackend::new())
     } else {
         #[cfg(feature = "ebpf")]
@@ -1041,6 +1053,9 @@ pub async fn run_with_apis(
     honk_transport::bootstrap::set_node_host_resolver(Some(honk_dns::node_host::resolver(
         &control_plane.dns_service(),
     )));
+    if cli.userspace_only {
+        control_plane.startup_downgrades().record_userspace_only();
+    }
     if nfqueue_unavailable {
         control_plane
             .startup_downgrades()
@@ -1385,6 +1400,9 @@ pub async fn run_with_apis(
         false
     };
 
+    #[cfg_attr(not(feature = "clash_api"), allow(unused_variables))]
+    let (reload_requester, mut reload_requests) =
+        configuration::ReloadRequester::new((!cli.merged_config).then(|| cli.config.clone()));
     // Starts only when external_controller is configured; bind/parse
     // failures are logged and never abort startup.
     #[cfg(feature = "clash_api")]
@@ -1430,6 +1448,7 @@ pub async fn run_with_apis(
                         .datapath_flags_handle()
                         .expect("datapath flags writer started above"),
                     control: Some(control_plane.control_client()),
+                    reload: reload_requester.clone(),
                     ui_download: control_plane.ui_download_handle(),
                     settings: clash_cfg.clone(),
                     connection_pool: control_plane.connection_pool(),
@@ -1500,9 +1519,10 @@ pub async fn run_with_apis(
     let reload_tx = cmd_tx.clone();
     let mut activation =
         configuration::Activation::new(reload_tx.clone(), reload_subscription_supervisor);
+    // Registered before `honk-box reload` can find this process: SIGHUP would kill it.
+    let sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup());
     let sighup_handle = tokio::spawn(async move {
-        let mut sighup = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
-        {
+        let mut sighup = match sighup {
             Ok(s) => s,
             Err(e) => {
                 warn!("failed to register SIGHUP handler: {}", e);
@@ -1511,12 +1531,15 @@ pub async fn run_with_apis(
         };
         let mut request_id = 0u64;
         loop {
-            sighup.recv().await;
+            let answer = tokio::select! {
+                _ = sighup.recv() => None,
+                Some(answer) = reload_requests.recv() => Some(answer),
+            };
             request_id = request_id.wrapping_add(1).max(1);
             info!("SIGHUP reload request {request_id} received");
             #[cfg(feature = "native_api")]
             if let Some(service) = &native_configuration {
-                if service.request_sighup().is_err() {
+                if service.request_sighup(answer).is_err() {
                     warn!("SIGHUP reload coordinator is unavailable or busy");
                 }
                 continue;
@@ -1527,10 +1550,10 @@ pub async fn run_with_apis(
                 &mut diagnostics,
             );
             report_detailed_diagnostics(&diagnostics);
-            match result {
+            let completion = match result {
                 Ok(mut new_config) => {
                     new_config.ensure_builtin_nodes();
-                    match activation
+                    activation
                         .activate(configuration::ActivationRequest {
                             candidate: new_config,
                             diagnostics,
@@ -1542,24 +1565,28 @@ pub async fn run_with_apis(
                             deferred_provider: None,
                         })
                         .await
-                    {
-                        Ok(_) | Err(configuration::ActivationFailure::Rejected) => {}
-                        Err(configuration::ActivationFailure::Degraded(generation)) => {
-                            warn!(generation, "SIGHUP reload committed with degraded datapath");
-                        }
-                        Err(configuration::ActivationFailure::Reconciliation(generation)) => {
-                            error!(generation, "SIGHUP reload worker reconciliation failed");
-                            break;
-                        }
-                        Err(failure) => {
-                            error!(?failure, "SIGHUP reload request {request_id} failed");
-                            let _ = reload_tx.send(control::ControlCommand::Shutdown).await;
-                            break;
-                        }
-                    }
                 }
                 Err(error) => {
-                    warn!("SIGHUP reload request {request_id} rejected: {error}")
+                    warn!("SIGHUP reload request {request_id} rejected: {error}");
+                    Err(configuration::ActivationFailure::Rejected)
+                }
+            };
+            if let Some(answer) = answer {
+                let _ = answer.send(completion);
+            }
+            match completion {
+                Ok(_) | Err(configuration::ActivationFailure::Rejected) => {}
+                Err(configuration::ActivationFailure::Degraded(generation)) => {
+                    warn!(generation, "SIGHUP reload committed with degraded datapath");
+                }
+                Err(configuration::ActivationFailure::Reconciliation(generation)) => {
+                    error!(generation, "SIGHUP reload worker reconciliation failed");
+                    break;
+                }
+                Err(failure) => {
+                    error!(?failure, "SIGHUP reload request {request_id} failed");
+                    let _ = reload_tx.send(control::ControlCommand::Shutdown).await;
+                    break;
                 }
             }
         }
@@ -1592,6 +1619,10 @@ pub async fn run_with_apis(
         let _ = cmd_tx.send(control::ControlCommand::Shutdown).await;
     });
 
+    let _published = mock_mode.then(|| {
+        let explicit = cli.explicit_data_dir();
+        publish_userspace_instance(explicit.unwrap_or(honk_config::paths::data_dir()))
+    });
     // Under a service manager nobody is at a terminal to press it.
     if std::io::IsTerminal::is_terminal(&std::io::stdin())
         || std::io::IsTerminal::is_terminal(&std::io::stdout())

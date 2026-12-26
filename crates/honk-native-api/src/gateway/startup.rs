@@ -306,8 +306,8 @@ impl honk_core::native_bridge::NativeApiBridge for GatewayNativeApiBridge {
             None
         };
         drop(guard);
-        honk_core::native_bridge::NativeSighupHandle::new(move || match &service {
-            Some(service) => service.request_sighup().map_err(|_| ()),
+        honk_core::native_bridge::NativeSighupHandle::new(move |answer| match &service {
+            Some(service) => service.request_sighup(answer).map_err(|_| ()),
             None => Err(()),
         })
     }
