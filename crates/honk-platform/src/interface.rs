@@ -237,6 +237,21 @@ fn interface_metric(
 /// The addresses of `interface` with their prefix lengths.
 #[cfg(windows)]
 pub(crate) fn addresses(interface: &DefaultInterface) -> Vec<ipnet::IpNet> {
+    unicast_addresses(|row| row.InterfaceIndex == interface.index)
+}
+
+/// The addresses of the interface called `name` in Windows' own list, with their prefix lengths.
+#[cfg(windows)]
+pub fn addresses_of(name: &str) -> Vec<ipnet::IpNet> {
+    unicast_addresses(|row| {
+        interface_alias(&row.InterfaceLuid, row.InterfaceIndex).eq_ignore_ascii_case(name)
+    })
+}
+
+#[cfg(windows)]
+fn unicast_addresses(
+    wanted: impl Fn(&windows_sys::Win32::NetworkManagement::IpHelper::MIB_UNICASTIPADDRESS_ROW) -> bool,
+) -> Vec<ipnet::IpNet> {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use windows_sys::Win32::Foundation::NO_ERROR;
     use windows_sys::Win32::NetworkManagement::IpHelper::{
@@ -260,7 +275,7 @@ pub(crate) fn addresses(interface: &DefaultInterface) -> Vec<ipnet::IpNet> {
     };
     let addresses = rows
         .iter()
-        .filter(|row| row.InterfaceIndex == interface.index)
+        .filter(|row| wanted(row))
         .filter_map(|row| {
             // SAFETY: every variant of the union starts with the address family, which names the
             // variant that is filled in.

@@ -178,16 +178,14 @@ impl DialerOptions {
             ));
         }
         if let Some(iface) = &self.bind_interface {
-            let trimmed = iface.trim();
-            let valid = !trimmed.is_empty()
-                && trimmed.len() <= 15
-                && trimmed
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+            // Windows names have spaces and any script, up to 256 characters.
+            let valid = !iface.trim().is_empty()
+                && iface.chars().count() <= 256
+                && !iface.chars().any(char::is_control);
             if !valid {
                 return Err(ValidationFailure::new(
                     Some("bind_interface"),
-                    "bind_interface must be a valid interface name (1..=15 ASCII chars)",
+                    "bind_interface must be an interface name of 1 to 256 characters",
                 ));
             }
         }

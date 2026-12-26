@@ -1665,7 +1665,7 @@ fn dialer_options_wire_validation_identity_and_detour_binding() {
     super::validate_node_collection(&nodes).unwrap();
 
     let mut bad_iface = entry.clone();
-    bad_iface.dialer.bind_interface = Some("bad iface/0".into());
+    bad_iface.dialer.bind_interface = Some("bad\niface".into());
     assert!(bad_iface.validate().is_err());
 
     let mut cycle = entry.clone();

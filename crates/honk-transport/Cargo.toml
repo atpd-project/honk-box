@@ -54,6 +54,7 @@ webpki-root-certs.workspace = true
 nix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+honk-platform.workspace = true
 winreg.workspace = true
 
 [dev-dependencies]
