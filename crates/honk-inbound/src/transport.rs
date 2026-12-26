@@ -729,6 +729,8 @@ async fn accept_xhttp(
             tokio::spawn(async move {
                 while let Some(chunk) = ul_rx.recv().await {
                     match chunk {
+                        // The marker below: the client finished its upload.
+                        Ok(data) if data.is_empty() => break,
                         Ok(data) => {
                             if bw.write_all(&data).await.is_err() {
                                 break;
@@ -786,6 +788,9 @@ async fn accept_xhttp(
                 continue;
             };
             if let Some(tx) = ul_tx {
+                // Only the one upload of `stream-up` marks the end of the stream; the numbered
+                // ones of `packet-up` end with each packet.
+                let ends_upload = !suffix.contains('/');
                 let mut body = req.into_body();
                 let mut demand = H2WindowDemand::new(Arc::clone(&h2_conn.demand));
                 tokio::spawn(async move {
@@ -800,9 +805,12 @@ async fn accept_xhttp(
                             }
                             Err(err) => {
                                 let _ = tx.send(Err(io::Error::other(err))).await;
-                                break;
+                                return;
                             }
                         }
+                    }
+                    if ends_upload {
+                        let _ = tx.send(Ok(Bytes::new())).await;
                     }
                 });
             }
@@ -1374,6 +1382,52 @@ mod tests {
             assert_eq!(&chunk[..], b"xhttp-ok");
         })
         .await;
+    }
+
+    /// #298: the target sees the end of the upload while the download stays open.
+    #[tokio::test]
+    async fn stream_up_passes_the_end_of_the_upload_on() {
+        let handler: StreamHandler = Arc::new(|mut stream: Box<dyn AsyncReadWrite>| {
+            Box::pin(async move {
+                let mut upload = Vec::new();
+                stream.read_to_end(&mut upload).await.unwrap();
+                upload.extend_from_slice(b", done");
+                stream.write_all(&upload).await.unwrap();
+                stream.shutdown().await.unwrap();
+            })
+        });
+        let (client, server) = duplex(128 * 1024);
+        tokio::spawn(async move {
+            let _ = accept_xhttp(Box::new(server), "/xhttp", handler).await;
+        });
+        let (mut sender, conn) = h2::client::handshake(client).await.unwrap();
+        tokio::spawn(conn);
+
+        poll_fn(|cx| sender.poll_ready(cx)).await.unwrap();
+        let get = http::Request::get("https://localhost/xhttp/id")
+            .body(())
+            .unwrap();
+        let (download, _) = sender.send_request(get, true).unwrap();
+        let mut download = download.await.unwrap().into_body();
+
+        poll_fn(|cx| sender.poll_ready(cx)).await.unwrap();
+        let post = http::Request::post("https://localhost/xhttp/id")
+            .body(())
+            .unwrap();
+        let (_response, mut upload) = sender.send_request(post, false).unwrap();
+        upload
+            .send_data(Bytes::from_static(b"hello"), true)
+            .unwrap();
+
+        let mut reply = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while let Some(chunk) = download.data().await {
+                reply.extend_from_slice(&chunk.unwrap());
+            }
+        })
+        .await
+        .expect("a reply after the end of the upload");
+        assert_eq!(reply, b"hello, done");
     }
 
     /// The handler reads everything of a stream that starts with `r`, and nothing more of one

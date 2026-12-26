@@ -345,6 +345,7 @@ Auto、native、XUDP、Mux.Cool 与关闭 UDP 的节点 ID 不变。直接选择
 | `anytls` | — | 是 | 是* | 多路复用 TLS session 与 UoT v2 |
 | `http` | `https` | 是 | 否 | HTTP/1.1 与 HTTP/2 CONNECT |
 | `naive` | `naive+https` | 是 | 可配置 | 复用 H2 CONNECT、Chrome TLS、Variant 1 填充与可选 UoT v2 |
+| `trusttunnel` | `tt` | 是 | 是 | HTTP/2 CONNECT，设置 `h3` 时使用 HTTP/3 |
 | `shadowtls` | `shadow-tls` | 是 | 否 | ShadowTLS v3 TLSv1.3 载体封装与链式前序跳 |
 | `wireguard` | `wg` | 是 | 是* | 用户态 Noise + netstack WireGuard 节点（需 `tailscale` feature） |
 | `masque` | `masque://` | 是 | 是* | 标准 RFC 9484 `CONNECT-IP` 客户端（H3 QUIC Datagram/Capsule 回退 -> H2 -> H1，用户态 netstack，需 `tailscale` feature）；支持导入 sing-box `masque-client` endpoint |
@@ -360,8 +361,11 @@ Auto、native、XUDP、Mux.Cool 与关闭 UDP 的节点 ID 不变。直接选择
 | AnyTLS | 拒绝超过 16 KiB 的载荷，与 anytls-go 0.0.13 的中继缓冲区一致。非连接模式 UoT v2 逐数据报携带目的地和服务端的真实源地址。一条流服务一个客户端源的全部目的地；未经请求的回复也保留真实源地址。 |
 | Trojan | 每个客户端源使用一条 associate 流承载全部目的地，返回每个回复的真实源地址。配合服务端可获得 EIM/EIF 行为。各目的地共享队头阻塞，且流故障会影响全部目的地。 |
 | VMess UoT v2 | 带地址的数据报通过 VMess TCP 流传输。与 sing-box 1.12.4 入站的回环测试覆盖单跳 VMess 和 SOCKS5 → VMess 链。 |
+| TrustTunnel | 每个流在复用的 HTTP/2 或 HTTP/3 会话上使用自己的 `_udp2` 流。帧只能携带 IP 地址，因此 honk 会先解析域名。服务端必须支持 `_udp2`；只提供 TCP CONNECT 的服务端会拒绝该流。 |
 
 SOCKS5 UDP ASSOCIATE 为每个客户端源保持一条控制 TCP 连接和一个中继 socket，该源的所有目的地共用它，并返回每个应答头中的真实远端对端。从未联系过的对端能否到达客户端取决于服务器：Dante 默认的 `udp.connectdst: yes` 仅在只使用过单一目的地期间才会连接其出站 socket。
+
+**TCP 半关闭。** 应用可以关闭自己的发送方向，同时继续等待回复。AnyTLS 无法传递这种状态：它的 FIN 帧会关闭两个方向，因此 honk 只在整条连接结束时发送 FIN；等待请求结束的服务器不会作出回复。XHTTP 的 `packet-up` 模式（`auto` 在普通 TLS 和明文下的选择）也没有上传结束标记；需要半关闭时请使用 `stream-up` 或 `stream-one`。
 
 以下支持 UDP 的代理协议实现 UDP 全锥形：一个客户端源的全部目的地共用一个 association，每个回复都带上真实的远端地址。
 
