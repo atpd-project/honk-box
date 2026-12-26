@@ -23,6 +23,7 @@ use honk_config::node::Node;
 use honk_core::clash_log::ClashLogHandle;
 use honk_group::group::{GroupManager, SelectorNetworks};
 use honk_outbound::runtime::OutboundRuntimeRegistry;
+use honk_provider::download_route::SharedOutbounds;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -31,6 +32,7 @@ use crate::proxies::{
     build_rule_provider_info, group_delay, health_probe_error, proxy_delay, proxy_providers,
     rule_providers,
 };
+use crate::sing_api::{Engine, Listeners};
 use crate::streams::{self, StreamContext, StreamSamplers};
 use crate::{Auth, auth_middleware, error_response, serve_ui};
 use honk_core::userspace::UserspaceRouter;
@@ -68,8 +70,32 @@ impl FromRef<Arc<ApiState>> for StreamContext {
     }
 }
 
-/// Cross-platform Clash REST API hosted inside [`honk_core::box_runtime::BoxRuntime`].
+/// What the `type: "api"` services run on.
+fn sing_api_engine(state: &Arc<ApiState>) -> Engine {
+    let userspace = Arc::clone(&state.userspace);
+    Engine {
+        routes: routes().with_state(Arc::clone(state)),
+        streams: state.streams.clone(),
+        outbounds: Arc::new(move || {
+            let (config, router) = userspace.routing_view();
+            let (_, groups, runtimes) = userspace.outbound_view();
+            SharedOutbounds {
+                router: Arc::new(tokio::sync::RwLock::new(router)),
+                config: Arc::new(tokio::sync::RwLock::new(config)),
+                group_manager: Arc::new(parking_lot::RwLock::new(groups)),
+                proxy_registry: Arc::clone(userspace.proxy_registry()),
+                runtime_registry: Arc::new(parking_lot::RwLock::new(runtimes)),
+            }
+        }),
+    }
+}
+
+/// Cross-platform Clash REST API hosted inside [`honk_core::box_runtime::BoxRuntime`],
+/// and the `type: "api"` services.
 pub struct UserspaceClashApiComponent {
+    /// The configuration the services are started from.
+    config: Arc<Config>,
+    /// Empty = no Clash API.
     listen: String,
     secret: String,
     access: crate::AccessControl,
@@ -77,6 +103,7 @@ pub struct UserspaceClashApiComponent {
     log_handle: ClashLogHandle,
     userspace: Arc<UserspaceRouter>,
     task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    sing_api: parking_lot::Mutex<Listeners>,
 }
 
 impl UserspaceClashApiComponent {
@@ -86,7 +113,7 @@ impl UserspaceClashApiComponent {
         log_handle: ClashLogHandle,
     ) -> Option<Self> {
         let listen = cfg.experimental.clash_api.external_controller.trim();
-        if listen.is_empty() {
+        if listen.is_empty() && cfg.api_services().next().is_none() {
             return None;
         }
         let settings = &cfg.experimental.clash_api;
@@ -102,6 +129,7 @@ impl UserspaceClashApiComponent {
             .into_owned(),
         };
         Some(Self {
+            config: Arc::new(cfg.clone()),
             listen: match listen.strip_prefix(':') {
                 Some(port) => format!("0.0.0.0:{port}"),
                 None => listen.to_owned(),
@@ -112,20 +140,11 @@ impl UserspaceClashApiComponent {
             log_handle,
             userspace,
             task: parking_lot::Mutex::new(None),
+            sing_api: parking_lot::Mutex::default(),
         })
     }
-}
 
-#[async_trait]
-impl Lifecycle for UserspaceClashApiComponent {
-    fn name(&self) -> &str {
-        "userspace-clash-api"
-    }
-
-    async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
-        if stage != StartStage::PostStart {
-            return Ok(());
-        }
+    async fn start_clash_api(&self, state: Arc<ApiState>) -> anyhow::Result<()> {
         let addr: SocketAddr = self.listen.parse().map_err(|e| {
             anyhow::anyhow!(
                 "invalid clash_api external_controller '{}': {e}",
@@ -147,11 +166,6 @@ impl Lifecycle for UserspaceClashApiComponent {
                 "external_ui has no dashboard, and this engine does not download one; unpack it there"
             );
         }
-        let state = Arc::new(ApiState::new(
-            Arc::clone(&self.userspace),
-            self.external_ui.clone(),
-            self.log_handle.clone(),
-        ));
         let app = build_router(
             state,
             Auth {
@@ -166,19 +180,43 @@ impl Lifecycle for UserspaceClashApiComponent {
         *self.task.lock() = Some(handle);
         Ok(())
     }
+}
+
+#[async_trait]
+impl Lifecycle for UserspaceClashApiComponent {
+    fn name(&self) -> &str {
+        "userspace-clash-api"
+    }
+
+    async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
+        if stage != StartStage::PostStart {
+            return Ok(());
+        }
+        let state = Arc::new(ApiState::new(
+            Arc::clone(&self.userspace),
+            self.external_ui.clone(),
+            self.log_handle.clone(),
+        ));
+        let listeners = Listeners::start(&self.config, &sing_api_engine(&state)).await?;
+        *self.sing_api.lock() = listeners;
+        if !self.listen.is_empty() {
+            self.start_clash_api(state).await?;
+        }
+        Ok(())
+    }
 
     async fn close(&self) -> anyhow::Result<()> {
+        *self.sing_api.lock() = Listeners::default();
         if let Some(handle) = self.task.lock().take() {
             handle.abort();
-            self.userspace.connection_tracker().disable_api();
         }
+        self.userspace.connection_tracker().disable_api();
         Ok(())
     }
 }
 
-fn build_router(state: Arc<ApiState>, auth: Auth) -> Router {
-    let cors = auth.access.cors(!auth.secret.is_empty());
-    let app = Router::new()
+fn routes() -> Router<Arc<ApiState>> {
+    Router::new()
         .route("/", get(hello))
         .route("/version", get(version))
         .route(
@@ -203,10 +241,14 @@ fn build_router(state: Arc<ApiState>, auth: Auth) -> Router {
         .route("/providers/proxies", get(get_proxy_providers))
         .route("/providers/rules", get(get_rule_providers))
         .route("/providers/rules/{name}", get(get_rule_provider))
-        .route_layer(middleware::from_fn_with_state(
-            Arc::new(auth),
-            auth_middleware,
-        ));
+}
+
+fn build_router(state: Arc<ApiState>, auth: Auth) -> Router {
+    let cors = auth.access.cors(!auth.secret.is_empty());
+    let app = routes().route_layer(middleware::from_fn_with_state(
+        Arc::new(auth),
+        auth_middleware,
+    ));
     let app = match state.external_ui.as_str() {
         "" => app,
         dir => serve_ui(app, dir),
@@ -554,6 +596,17 @@ async fn get_rules(State(s): State<Arc<ApiState>>) -> impl IntoResponse {
         })
         .collect();
     axum::Json(json!({ "rules": rules }))
+}
+
+#[cfg(test)]
+pub(crate) fn test_engine(config: &Config) -> Engine {
+    let userspace = Arc::new(UserspaceRouter::from_config(config, None, None).unwrap());
+    let log_handle = honk_core::clash_log::layer::<tracing_subscriber::Registry>().1;
+    sing_api_engine(&Arc::new(ApiState::new(
+        userspace,
+        String::new(),
+        log_handle,
+    )))
 }
 
 #[cfg(test)]

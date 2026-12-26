@@ -185,13 +185,13 @@ fn ignored_sing_box_settings_warn_instead_of_dropping_silently() {
 }
 
 #[test]
-fn ebpf_entry_and_api_service_shadowed_by_explicit_sections_warn() {
+fn ebpf_entry_and_native_api_service_shadowed_by_explicit_sections_warn() {
     let input = r#"{
         "inbounds": [
             { "type": "ebpf", "tag": "ebpf-1", "wan_interface": ["eth0"] },
             { "type": "ebpf", "tag": "ebpf-2", "wan_interface": ["eth1"] }
         ],
-        "services": [{ "type": "api", "listen": "127.0.0.1", "listen_port": 9091 }],
+        "services": [{ "type": "native_api", "listen": "127.0.0.1", "listen_port": 9091 }],
         "experimental": {
             "native_api": { "enabled": true, "listen": "127.0.0.1:9080" }
         }
@@ -656,44 +656,63 @@ fn warned_settings(json: &str) -> Result<(Config, Vec<String>), String> {
 #[test]
 fn an_api_service_loads_as_sing_box_writes_it() {
     let load = |options: &str| {
-        warned_settings(&format!(
-            r#"{{"services":[{{"type":"api","listen":"127.0.0.1","listen_port":9080,"secret":"0123456789abcdef",{options}}}]}}"#
-        ))
-        .map(|(config, settings)| (config.experimental.native_api, settings))
+        let (config, warnings) = warned_settings(&format!(
+            r#"{{"http_clients":[{{"tag":"via","detour":"group"}}],
+            "outbounds":[{{"type":"direct","tag":"node"}},{{"type":"selector","tag":"group","outbounds":["node"]}}],
+            "services":[{{"type":"api","listen_port":9080{options}}}]}}"#
+        ))?;
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!config.experimental.native_api.enabled);
+        let written = config.to_json_string().map_err(|error| error.to_string())?;
+        let again = Config::from_json_str(&written).map_err(|error| error.to_string())?;
+        assert_eq!(again.services, config.services);
+        let api = config.api_services().next().unwrap().clone();
+        Ok::<_, String>(api)
     };
-    let (api, settings) = load(
-        r#""access_control_allow_origin":"https://panel.example","access_control_allow_private_network":false,"dashboard":"/srv/ui""#,
+    let api = load("").unwrap();
+    assert_eq!((&*api.listen, &*api.tag), ("127.0.0.1:9080", "api"));
+    assert_eq!(api.dashboard, None);
+    let api = load(
+        r#","access_control_allow_origin":"https://panel.example","access_control_allow_private_network":true"#,
     )
     .unwrap();
-    assert_eq!(api.allow_origins, ["https://panel.example"]);
-    assert_eq!(settings, ["services[1].dashboard"]);
+    assert_eq!(api.access_control_allow_origin, ["https://panel.example"]);
+    assert!(api.access_control_allow_private_network);
 
-    let (api, settings) = load(
-        r#""access_control_allow_origin":["*","https://panel.example"],"access_control_allow_private_network":true,"dashboard":{"enabled":true,"path":"/srv/ui","download_url":"https://192.0.2.1/ui.zip"}"#,
+    let dashboard = |value: &str| {
+        let api = load(&format!(r#","dashboard":{value}"#));
+        api.map(|api| api.dashboard.unwrap())
+    };
+    assert!(dashboard("true").unwrap().enabled);
+    assert!(!dashboard("false").unwrap().enabled);
+    let folder = dashboard(r#""/srv/ui""#).unwrap();
+    assert_eq!((folder.enabled, &*folder.path), (true, "/srv/ui"));
+    let full = dashboard(
+        r#"{"enabled":true,"path":"ui","download_url":"https://192.0.2.1/ui.zip","http_client":"via","update_interval":"12h"}"#,
     )
     .unwrap();
-    assert_eq!(api.allow_origins, ["https://panel.example"]);
+    assert_eq!(full.update_interval, 43_200);
     assert_eq!(
-        settings,
-        [
-            "services[1].access_control_allow_origin",
-            "services[1].access_control_allow_private_network",
-            "services[1].dashboard"
-        ]
+        full.http_client,
+        Some(honk_config::subscription::HttpClientRef::Inline {
+            detour: "group".to_owned()
+        })
     );
 
-    for (dashboard, warnings) in [
-        ("true", 1),
-        ("false", 0),
-        (r#""""#, 0),
-        (r#"{"enabled":false,"path":"/srv/ui"}"#, 0),
+    for bad in [
+        r#","listen":"0.0.0.0""#,
+        r#","listen":"0.0.0.0","secret":"short""#,
+        r#","tls":{"enabled":true}"#,
+        r#","dashboard":{"enable":true}"#,
+        r#","dashboard":{"enabled":"true"}"#,
+        r#","dashboard":1"#,
+        r#","dashboard":{"enabled":true,"download_url":"ftp://192.0.2.1/ui.zip"}"#,
+        r#","dashboard":{"enabled":true,"http_client":"unknown"}"#,
+        r#","dashboard":{"enabled":true,"http_client":{"detour":"unknown"}}"#,
     ] {
-        let (_api, settings) = load(&format!(r#""dashboard":{dashboard}"#)).unwrap();
-        assert_eq!(settings.len(), warnings, "{dashboard}");
+        assert!(load(bad).is_err(), "{bad}");
     }
-    for bad in [r#"{"enable":true}"#, r#"{"enabled":"true"}"#, "1"] {
-        assert!(load(&format!(r#""dashboard":{bad}"#)).is_err(), "{bad}");
-    }
+    assert!(load(r#","listen":"0.0.0.0","secret":"0123456789abcdef""#).is_ok());
 }
 
 #[test]

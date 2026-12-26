@@ -18,6 +18,7 @@ mod proxies;
 mod stats;
 
 use crate::proxies::DelayContext;
+use crate::sing_api::{Engine, Listeners};
 pub use crate::streams::StreamSamplers;
 use crate::streams::{self, StreamContext};
 use crate::{Auth, auth_middleware, error_response, score, serve_ui};
@@ -31,6 +32,7 @@ use honk_config::Config;
 use honk_core::mode::{DatapathFlagsHandle, SharedModeState};
 use honk_group::alive::AliveDialerSet;
 use honk_group::group::SharedGroupManager;
+use honk_provider::download_route::SharedOutbounds;
 use std::sync::Arc;
 
 pub struct ClashState {
@@ -100,7 +102,8 @@ impl FromRef<Arc<ClashState>> for DelayContext {
 /// Managed [`honk_adapter::Lifecycle`] component for the Unix gateway Clash API.
 pub struct GatewayClashApiComponent {
     state: Arc<ClashState>,
-    listen: std::net::SocketAddr,
+    /// `None` runs only the `type: "api"` services.
+    listen: Option<std::net::SocketAddr>,
     ready_rx: parking_lot::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     stop_tx: parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -190,8 +193,24 @@ pub fn from_launch(
     GatewayClashApiComponent::from_launch(launch)
 }
 
-pub fn router(state: Arc<ClashState>) -> Router {
-    let mut app = Router::new()
+/// What the `type: "api"` services run on.
+fn sing_api_engine(state: &Arc<ClashState>) -> Engine {
+    let outbounds = SharedOutbounds {
+        router: Arc::clone(&state.router),
+        config: Arc::clone(&state.config),
+        group_manager: Arc::clone(&state.group_manager),
+        proxy_registry: Arc::clone(&state.proxy_registry),
+        runtime_registry: Arc::clone(&state.runtime_registry),
+    };
+    Engine {
+        routes: routes().with_state(Arc::clone(state)),
+        streams: StreamContext::from_ref(state),
+        outbounds: Arc::new(move || outbounds.clone()),
+    }
+}
+
+fn routes() -> Router<Arc<ClashState>> {
+    Router::new()
         .route("/", get(config::hello))
         .route("/version", get(config::version))
         .route(
@@ -231,13 +250,16 @@ pub fn router(state: Arc<ClashState>) -> Router {
             "/providers/rules/{name}",
             get(dns_providers::get_rule_provider).put(dns_providers::refresh_rule_provider),
         )
-        .route_layer(middleware::from_fn_with_state(
-            Arc::new(Auth {
-                secret: state.secret.clone(),
-                access: state.access.clone(),
-            }),
-            auth_middleware,
-        ));
+}
+
+pub fn router(state: Arc<ClashState>) -> Router {
+    let mut app = routes().route_layer(middleware::from_fn_with_state(
+        Arc::new(Auth {
+            secret: state.secret.clone(),
+            access: state.access.clone(),
+        }),
+        auth_middleware,
+    ));
 
     // External UI hosting (outside auth, mirroring sing-box).
     if !state.external_ui.is_empty() {
@@ -306,7 +328,7 @@ pub async fn serve_when_ready(
 
 async fn serve_when_ready_with_shutdown(
     state: Arc<ClashState>,
-    listen: std::net::SocketAddr,
+    listen: Option<std::net::SocketAddr>,
     ready: tokio::sync::oneshot::Receiver<()>,
     mut stop: tokio::sync::oneshot::Receiver<()>,
 ) {
@@ -318,11 +340,23 @@ async fn serve_when_ready_with_shutdown(
         }
         _ = &mut stop => return,
     }
-    let Some(listener) = bind_listener(listen, &state.connection_tracker).await else {
+    let config = Arc::clone(&*state.config.read().await);
+    // Kept until the end of this function, which stops them.
+    let _sing_api = Listeners::start(&config, &sing_api_engine(&state))
+        .await
+        .inspect_err(|error| tracing::error!("{error:#}"));
+    let listener = match listen {
+        Some(listen) => bind_listener(listen, &state.connection_tracker).await,
+        None => None,
+    };
+    let Some(listener) = listener else {
+        let _ = stop.await;
         return;
     };
     let app = router(Arc::clone(&state));
-    tracing::info!("clash API listening on http://{listen}");
+    if let Ok(listen) = listener.local_addr() {
+        tracing::info!("clash API listening on http://{listen}");
+    }
     if let Err(error) = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let _ = stop.await;
@@ -331,7 +365,6 @@ async fn serve_when_ready_with_shutdown(
     {
         tracing::error!("clash API server error: {}", error);
     }
-    state.connection_tracker.disable_api();
 }
 
 #[cfg(test)]

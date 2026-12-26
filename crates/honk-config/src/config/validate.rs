@@ -997,7 +997,7 @@ impl Config {
                             source,
                             SettingPath::new("services").field("mcp").field("listen"),
                             "invalid-config-value",
-                            "MCP service without listen requires services[type=api] / native_api to be enabled",
+                            "MCP service without listen requires experimental.native_api to be enabled",
                         ));
                     }
                 }
@@ -1061,6 +1061,36 @@ impl Config {
                     }
                 }
                 crate::experimental::SystemServiceConfig::OomKiller { .. } => {}
+                crate::experimental::SystemServiceConfig::Api(api) => {
+                    use crate::subscription::HttpClientRef;
+                    let client = api
+                        .dashboard
+                        .as_ref()
+                        .and_then(|dashboard| dashboard.http_client.as_ref());
+                    let invalid = api.invalid_field().or(match client {
+                        Some(HttpClientRef::Tag(_)) => Some((
+                            "dashboard",
+                            "dashboard.http_client references an undeclared http_clients tag",
+                        )),
+                        Some(HttpClientRef::Inline { detour })
+                            if !self.valid_download_detour(detour) =>
+                        {
+                            Some((
+                                "dashboard",
+                                "dashboard.http_client detour must be direct, routing or a group",
+                            ))
+                        }
+                        _ => None,
+                    });
+                    if let Some((field, message)) = invalid {
+                        return Err(config_validation_error(
+                            source,
+                            SettingPath::new("services").index(index + 1).field(field),
+                            "invalid-config-value",
+                            message,
+                        ));
+                    }
+                }
             }
         }
         let mut seen_cert_providers = std::collections::HashSet::new();

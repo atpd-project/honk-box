@@ -86,6 +86,19 @@ fn clash_mode_list_requires_restart_unless_only_builtins_differ() {
 }
 
 #[test]
+fn an_api_service_change_requires_restart() {
+    let current = Config::default();
+    let replacement =
+        Config::from_json_str(r#"{"services":[{"type":"api","listen_port":9095}]}"#).unwrap();
+    let mut candidate = current.clone();
+    candidate.services = replacement.services;
+    assert_eq!(
+        restart_required_changes(&current, &candidate),
+        vec!["services.api"]
+    );
+}
+
+#[test]
 fn udp_nfqueue_toggle_requires_restart() {
     let current = Config::default();
     let mut replacement = current.clone();
