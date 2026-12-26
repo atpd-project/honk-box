@@ -1488,6 +1488,10 @@ pub async fn run_with_apis(
     };
     subscription_supervisor.route_through(updater_outbounds.clone());
     subscription_supervisor.start(cmd_tx.clone());
+    if let Some(ntp) = control_plane.config_handle().read().await.ntp.clone() {
+        let outbounds = updater_outbounds.clone();
+        crate::ntp::spawn(ntp, move || outbounds.clone());
+    }
     let _rule_set_updater_handle =
         rule_set_remote::spawn_rule_set_updater(updater_outbounds, cmd_tx.clone());
     #[cfg(feature = "native_api")]

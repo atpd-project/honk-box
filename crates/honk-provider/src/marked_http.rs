@@ -184,6 +184,9 @@ impl Client {
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("HTTPS needs a TLS client"))?;
                 let mut config = tls.configure()?;
+                if let Some(time) = honk_adapter::clock::verify_time() {
+                    config.verify_param_mut().set_time(time);
+                }
                 config.set_use_server_name_indication(host.parse::<std::net::IpAddr>().is_err());
                 config.set_verify_hostname(true);
                 let connected = tokio_boring::connect(config, host, stream)

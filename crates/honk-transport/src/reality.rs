@@ -341,7 +341,7 @@ pub extern "C" fn reality_fixup_cb(
         let mut client_random = [0u8; 32];
         client_random.copy_from_slice(&msg[6..38]);
         msg[SESSION_ID_OFFSET..SESSION_ID_OFFSET + SESSION_ID_LEN].fill(0);
-        let timestamp = std::time::SystemTime::now()
+        let timestamp = crate::clock::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as u32)
             .unwrap_or(0);

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use honk_config::config::Config;
 use honk_config::dns::{DnsCond, DnsConfig, DnsStrategy, DnsUpstream};
 use honk_config::node::Node;
+use honk_config::routing::DomainResolverConfig;
 
 use super::DnsService;
 
@@ -51,8 +52,13 @@ fn named_hosts(node: &Node) -> impl Iterator<Item = String> {
     let download = node.xhttp_download().map(|peer| peer.address.as_str());
     std::iter::once(node.host())
         .chain(download)
-        .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
-        .filter(|host| !host.is_empty() && host.parse::<IpAddr>().is_err())
+        .filter_map(host_name)
+}
+
+/// `host` as it is looked up; `None` for an address.
+fn host_name(host: &str) -> Option<String> {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    (!host.is_empty() && host.parse::<IpAddr>().is_err()).then_some(host)
 }
 
 /// The DNS server a claimed node host is looked up through.
@@ -63,13 +69,29 @@ pub struct NodeHostUpstream {
     pub strategy: Option<DnsStrategy>,
 }
 
+/// The `domain_resolver` of each node and of the time server, with the names it is for.
+fn declared(config: &Config) -> impl Iterator<Item = (&str, &DomainResolverConfig, Vec<String>)> {
+    let nodes = config.nodes().filter_map(|node| {
+        let resolver = node.dialer.domain_resolver()?;
+        Some((node.name.as_str(), resolver, named_hosts(node).collect()))
+    });
+    let ntp = config.ntp.iter().filter_map(|ntp| {
+        let resolver = ntp.domain_resolver.as_ref()?;
+        (!resolver.server().trim().is_empty()).then(|| {
+            (
+                "ntp",
+                resolver,
+                host_name(ntp.target().0).into_iter().collect(),
+            )
+        })
+    });
+    nodes.chain(ntp)
+}
+
 /// The node hosts of `config` that have a `domain_resolver`.
 pub fn resolvers(config: &Config) -> HashMap<String, NodeHostUpstream> {
     let mut hosts = HashMap::new();
-    for node in config.nodes() {
-        let Some(resolver) = node.dialer.domain_resolver() else {
-            continue;
-        };
+    for (name, resolver, names) in declared(config) {
         let claim = NodeHostUpstream {
             // A server that cannot be used has no direct copy, so its lookups fail.
             upstream: config.dns.node_resolver(resolver.server()).map_or_else(
@@ -78,11 +100,11 @@ pub fn resolvers(config: &Config) -> HashMap<String, NodeHostUpstream> {
             ),
             strategy: resolver.strategy(),
         };
-        for host in named_hosts(node) {
+        for host in names {
             let used = hosts.entry(host).or_insert_with(|| claim.clone());
             if *used != claim {
                 tracing::warn!(
-                    node = %node.name,
+                    node = %name,
                     used = %used.upstream,
                     "nodes with the same server name have different domain_resolver values; the first one applies"
                 );
@@ -95,9 +117,8 @@ pub fn resolvers(config: &Config) -> HashMap<String, NodeHostUpstream> {
 /// The servers of `config` and the direct copies its [`resolvers`] ask.
 pub fn upstreams(config: &Config) -> Vec<DnsUpstream> {
     let mut upstreams = config.dns.upstreams();
-    let tags: std::collections::BTreeSet<&str> = config
-        .nodes()
-        .filter_map(|node| Some(node.dialer.domain_resolver()?.server().trim()))
+    let tags: std::collections::BTreeSet<&str> = declared(config)
+        .map(|(_, resolver, _)| resolver.server().trim())
         .collect();
     let copies: Vec<_> = tags
         .into_iter()
@@ -192,6 +213,18 @@ mod tests {
 
         config.dns.routing.request.rules.clear();
         assert!(index(&config).is_empty());
+    }
+
+    #[test]
+    fn the_ntp_server_is_looked_up_through_its_own_resolver() {
+        let config = honk_config::Config::from_json_str(
+            r#"{
+                "ntp": { "enabled": true, "server": "time.example", "domain_resolver": "clockdns" },
+                "dns": { "servers": [{ "tag": "clockdns", "type": "udp", "server": "192.0.2.53" }] }
+            }"#,
+        )
+        .unwrap();
+        assert!(resolvers(&config).contains_key("time.example"));
     }
 
     #[test]

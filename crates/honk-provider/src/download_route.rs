@@ -16,9 +16,7 @@ use honk_group::group::{
     GroupManager, OwnedTarget, ScoreAttempt, ScoreBusinessGuard, ScoreContinuation, ScoreOutcome,
     ScoreSelectionContext, ScoreTarget, SelectionNetwork, SharedGroupManager, Target,
 };
-use honk_outbound::proxy::{AsyncReadWrite, ProxyRegistry, TcpOutbound};
-#[cfg(feature = "server")]
-use honk_outbound::proxy::{DialRef, PacketTransport};
+use honk_outbound::proxy::{AsyncReadWrite, DialRef, PacketTransport, ProxyRegistry, TcpOutbound};
 use honk_outbound::runtime::{
     EphemeralRuntimeGuard, NodeRuntime, OutboundRuntimeRegistry, SharedRuntimeRegistry,
 };
@@ -226,6 +224,7 @@ impl Outbounds<'_> {
         strict_resolver: Option<&str>,
     ) -> anyhow::Result<Decision> {
         self.decide_with_inbound(
+            "tcp",
             detour,
             setting,
             purpose,
@@ -235,6 +234,18 @@ impl Outbounds<'_> {
             None,
         )
         .await
+    }
+
+    /// [`Self::decide`] for datagrams, which a group may send through another member.
+    pub async fn decide_udp(
+        &self,
+        detour: Option<&str>,
+        setting: &str,
+        purpose: &str,
+        target: (&str, u16),
+    ) -> anyhow::Result<Decision> {
+        self.decide_with_inbound("udp", detour, setting, purpose, target, None, None, None)
+            .await
     }
 
     /// What to sniff a flow to `dst` for before [`Self::decide_inbound`].
@@ -315,6 +326,7 @@ impl Outbounds<'_> {
     ) -> anyhow::Result<Decision> {
         let resolved = self.resolve_inbound(&inbound_ctx, target, dns).await?;
         self.decide_with_inbound(
+            "tcp",
             None,
             "inbound",
             inbound_ctx.inbound,
@@ -329,6 +341,8 @@ impl Outbounds<'_> {
     #[allow(clippy::too_many_arguments)]
     async fn decide_with_inbound(
         &self,
+        // An inbound brings its own.
+        protocol: &'static str,
         detour: Option<&str>,
         setting: &str,
         purpose: &str,
@@ -373,7 +387,7 @@ impl Outbounds<'_> {
                 dst_port: port,
                 src_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
                 src_port: 0,
-                protocol: "tcp",
+                protocol,
                 clash_mode: honk_adapter::published_mode_id(),
                 ..Default::default()
             },
@@ -614,7 +628,6 @@ impl DownloadProxy {
 
     /// Framed UDP through `target`. Dialing by its reference keeps the group
     /// exits, chain hops or detour the target was selected with.
-    #[cfg(feature = "server")]
     pub async fn dial_udp(
         &self,
         registry: &ProxyRegistry,

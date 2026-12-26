@@ -45,6 +45,8 @@ pub use experimental::mode;
 mod flow_sniff;
 #[cfg(all(unix, feature = "native_api"))]
 pub mod native_bridge;
+#[cfg(any(unix, feature = "userspace"))]
+pub mod ntp;
 #[cfg_attr(not(feature = "native_api"), path = "observe/inert.rs")]
 #[doc(hidden)]
 pub mod observe;

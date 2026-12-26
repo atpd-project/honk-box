@@ -9,7 +9,7 @@ use rand::{Rng as _, RngExt as _};
 use sha2::Sha256;
 use std::io;
 use std::net::SocketAddr;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// VMess protocol version byte.
@@ -517,7 +517,7 @@ pub fn request_header_with_cmd_options(
     let session = Session::with_options(security, ambiguous_header_io, options);
 
     let mut rng = rand::rng();
-    let ts = SystemTime::now()
+    let ts = honk_transport::clock::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();

@@ -22,6 +22,8 @@ use sha2::Digest as _;
 const CERT_LIFETIME_SECS: i64 = 24 * 60 * 60;
 const CERT_BACKDATE_SECS: i64 = 5 * 60;
 const CERT_ROTATE_MARGIN: Duration = Duration::from_secs(60 * 60);
+const CERT_LONGEST_LEFT: Duration =
+    Duration::from_secs((CERT_LIFETIME_SECS + CERT_BACKDATE_SECS) as u64);
 
 /// Default Cloudflare WARP MASQUE SNI / `:authority` (`reF1nd-testing`).
 pub(super) const WARP_DEFAULT_SNI: &str = "consumer-masque.cloudflareclient.com";
@@ -70,16 +72,17 @@ impl WarpTlsMaterial {
     }
 
     /// Return `(cert_pem, key_pem)`, regenerating the 24h self-signed X.509 cert
-    /// if absent or within 1 hour of expiry.
+    /// if absent, within 1 hour of expiry or not valid yet.
     pub(super) fn current_client_cert_and_key(&self) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
-        let now = SystemTime::now();
+        let now = honk_adapter::clock::now();
         {
             let guard = self.cached.lock();
             if let Some(entry) = guard.as_ref()
                 && entry
                     .expires_at
-                    .checked_sub(CERT_ROTATE_MARGIN)
-                    .is_some_and(|rotate_at| now < rotate_at)
+                    .duration_since(now)
+                    // More is left only if the clock was set back since: not valid yet.
+                    .is_ok_and(|left| left > CERT_ROTATE_MARGIN && left <= CERT_LONGEST_LEFT)
             {
                 return Ok((entry.cert_pem.clone(), entry.key_pem.clone()));
             }
@@ -193,6 +196,9 @@ mod tests {
         let (cert2, key2) = mat.current_client_cert_and_key().unwrap();
         assert_eq!(cert1, cert2, "cached cert should be reused within 23h");
         assert_eq!(key1, key2);
+        // As if the clock had been ahead when it was made.
+        mat.cached.lock().as_mut().unwrap().expires_at += Duration::from_secs(48 * 60 * 60);
+        assert_ne!(mat.current_client_cert_and_key().unwrap().0, cert1);
         let parsed = boring::x509::X509::from_pem(&cert1).unwrap();
         assert_eq!(
             parsed.public_key().unwrap().public_key_to_der().unwrap(),

@@ -328,10 +328,11 @@ async fn connect_and_handshake(
     let mut stream: Box<dyn AsyncReadWrite> = {
         let builder = crate::tls::connector(extra_roots)
             .map_err(|e| DerpError::Protocol(format!("SSL builder: {e}")))?;
-        let cfg = builder
+        let mut cfg = builder
             .build()
             .configure()
             .map_err(|e| DerpError::Protocol(format!("SSL config: {e}")))?;
+        crate::tls::use_clock(&mut cfg);
         let sni = if node.host_name.is_empty() {
             target_host
         } else {

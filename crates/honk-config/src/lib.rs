@@ -18,6 +18,7 @@ pub mod inbound;
 pub mod json_edit;
 pub mod jsonc;
 pub mod node;
+pub mod ntp;
 pub mod options;
 pub mod paths;
 pub mod route;

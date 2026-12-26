@@ -34,6 +34,7 @@ pub mod util;
 pub mod v2ray_transport;
 
 pub use dialer::{Dialer, OutboundDialer};
+pub use honk_adapter::clock;
 pub use quic::boring as quic_boring;
 pub use shared_error::SharedError;
 pub use stream::{

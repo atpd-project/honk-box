@@ -182,6 +182,9 @@ pub fn restart_required_changes(
     if old_ebpf.auto_config_kernel_parameter != new_ebpf.auto_config_kernel_parameter {
         changed.push(field!("global.auto_config_kernel_parameter"));
     }
+    if current.ntp != candidate.ntp {
+        changed.push(field!("ntp"));
+    }
     if old_runtime.data_dir != new_runtime.data_dir {
         changed.push(field!("global.data_dir"));
     }

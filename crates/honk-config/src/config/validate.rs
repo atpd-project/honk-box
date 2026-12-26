@@ -785,6 +785,34 @@ impl Config {
                 ));
             }
         }
+        if let Some(ntp) = &self.ntp {
+            let detour = ntp.detour();
+            if detour != Self::BUILTIN_DIRECT_NODE
+                && !is_config_node(detour)
+                && !self.groups().any(|group| group.name == detour)
+            {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("ntp").field("detour"),
+                    "unknown-ntp-detour",
+                    "ntp.detour references an undeclared outbound or group",
+                ));
+            }
+            if let Some(resolver) = &ntp.domain_resolver {
+                let refusal = resolver.node_rejection().or_else(|| {
+                    (!resolver.is_unset() && self.dns.node_resolver(resolver.server()).is_none())
+                        .then_some("domain_resolver must name a dns server that looks names up without a proxy detour")
+                });
+                if let Some(message) = refusal {
+                    return Err(config_validation_error(
+                        source,
+                        SettingPath::new("ntp").field("domain_resolver"),
+                        "invalid-domain-resolver",
+                        message,
+                    ));
+                }
+            }
+        }
         if let Some(default_client) = self.routing.default_http_client.as_deref()
             && !default_client.trim().is_empty()
             && !seen_http_clients.contains(default_client)
