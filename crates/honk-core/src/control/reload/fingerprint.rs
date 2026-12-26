@@ -20,6 +20,7 @@ pub(in crate::control) fn effective_config_unchanged(
         && current.services == candidate.services
         && current.certificate_providers == candidate.certificate_providers
         && current.certificate == candidate.certificate
+        && current.ntp == candidate.ntp
 }
 
 /// Equal configurations may still come from a fresh source table, which later

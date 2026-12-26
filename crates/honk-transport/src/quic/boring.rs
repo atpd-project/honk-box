@@ -705,6 +705,9 @@ impl crypto::ClientConfig for BoringQuicClientConfig {
         }
 
         let mut ssl = Ssl::new(&self.ctx).expect("SSL_new failed");
+        if let Some(time) = crate::clock::verify_time() {
+            ssl.verify_param_mut().set_time(time);
+        }
         if !self.disable_sni {
             ssl.set_hostname(server_name)
                 .map_err(|_| ConnectError::InvalidServerName(server_name.into()))?;
@@ -911,6 +914,12 @@ pub fn configure_server_pem_and_client_auth(
             }
             builder.set_verify_cert_store(store.build())?;
             builder.set_verify(client_auth.verify_mode);
+            builder.set_select_certificate_callback(|mut hello| {
+                if let Some(time) = crate::clock::verify_time() {
+                    hello.ssl_mut().verify_param_mut().set_time(time);
+                }
+                Ok(())
+            });
         }
     }
     Ok(())

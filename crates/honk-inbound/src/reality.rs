@@ -12,7 +12,7 @@
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::Context as _;
 use base64::{Engine as _, engine::general_purpose};
@@ -420,7 +420,7 @@ fn authenticate_client_hello(hs: &[u8], cfg: &RealityServerConfig) -> Option<[u8
 
     // Plaintext layout: [ver_x, ver_y, ver_z, 0, timestamp_u32_be(4..8), short_id(8..16)]
     let client_ts = u32::from_be_bytes(plain[4..8].try_into().ok()?) as i64;
-    let now_ts = SystemTime::now()
+    let now_ts = honk_adapter::clock::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;

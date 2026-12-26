@@ -227,6 +227,9 @@ pub struct Config {
     pub certificate_providers: Vec<crate::experimental::CertificateProviderConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub certificate: Option<CertificateConfig>,
+    /// Only while it is enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ntp: Option<crate::ntp::NtpConfig>,
 }
 
 fn is_false_bool(v: &bool) -> bool {

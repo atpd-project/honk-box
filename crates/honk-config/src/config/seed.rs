@@ -157,11 +157,9 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                         .and_then(serde_json::Value::as_bool)
                         .unwrap_or(false);
                     if enabled {
-                        return Err(A::Error::custom(
-                            "ntp.enabled=true is not supported by honk-box; remove the 'ntp' section or set 'ntp.enabled': false",
-                        ));
-                    }
-                    if !val.is_null() {
+                        config.ntp = serde_json::from_value(val)
+                            .map_err(|error| A::Error::custom(format!("ntp: {error}")))?;
+                    } else if !val.is_null() {
                         self.diagnostics.push(DetailedDiagnostic::warning(
                             "ignored-config-section",
                             self.source.clone(),
@@ -389,6 +387,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             services: Vec::new(),
             certificate_providers: Vec::new(),
             certificate: None,
+            ntp: None,
         };
         apply_log_and_route_hints(
             &mut config,
@@ -892,6 +891,9 @@ fn resolve_builtin_tags(config: &mut Config, mut tags: HashMap<String, &'static 
     }
     for client in &mut config.http_clients {
         client.detour.iter_mut().for_each(resolve);
+    }
+    if let Some(ntp) = &mut config.ntp {
+        resolve(&mut ntp.detour);
     }
     for rule_set in &mut config.routing.rule_set {
         resolve(&mut rule_set.download_detour);

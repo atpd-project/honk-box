@@ -1,7 +1,7 @@
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use base64::Engine;
 use rand::Rng;
@@ -487,7 +487,7 @@ fn build_client_hello(data: &[u8], server: &str) -> Vec<u8> {
 
     buf.extend_from_slice(&[0x03, 0x03]);
 
-    let now = SystemTime::now()
+    let now = crate::clock::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as u32);
     buf.extend_from_slice(&now.to_be_bytes());

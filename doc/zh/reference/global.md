@@ -165,6 +165,21 @@ honk 在 TLS 与 QUIC 中信任哪些证书颁发机构：代理服务器、加�
 
 honk 在启动时读取这些文件。与 sing-box 不同，它不监视文件变化，因此更改文件或此段后需要重启 honk。ACME 申请和 DERP 服务的 `verify_client_url` 始终使用系统列表。
 
+## `ntp` 字段
+
+设为 `enabled: true` 后，honk 会询问时间服务器，并用得到的时间代替不准的系统时钟。这关系到 VMess、Shadowsocks 2022、Snell v6 和 REALITY（服务器会拒绝时间错误的客户端），以及证书日期的检查。
+
+| 字段 | 默认值 | 含义 |
+| --- | --- | --- |
+| `enabled` | `false` | 询问服务器。不设置时此段不起作用。 |
+| `server`、`server_port` | `time.apple.com`、`123` | 时间服务器。 |
+| `interval` | `30m` | 两次询问的间隔。失败后一分钟再次询问。 |
+| `detour` | 直连 | 询问所经的出站或组，必须能承载 UDP。 |
+| `domain_resolver` | `route.default_domain_resolver` | 解析时间服务器域名的 DNS 服务器。 |
+| `write_to_system` | `false` | 同时设置系统时钟。适用于 Linux 和 Android，需要 `CAP_SYS_TIME` 权限；失败时 honk 发出警告，只由自己使用该时间。 |
+
+honk 拒绝 sing-box 在此处的其他拨号选项。Tailscale 的 WireGuard 握手、ACME 申请和日志时间仍使用系统时钟。更改后需要重启。
+
 ## honk 拒绝的 sing-box 选项
 
 honk 能识别下列 sing-box 选项，但没有实现。取值不是 sing-box 默认值时校验失败，这样照搬的配置不会悄悄丢掉设置。请删除对应的 key。
@@ -177,7 +192,6 @@ honk 能识别下列 sing-box 选项，但没有实现。取值不是 sing-box �
 | `mixed`、`socks`、`http`、`redirect`、`tproxy` 和 `direct` 入站；其他服务器入站不论取值都拒绝这些 key | `bind_interface`、`routing_mark`、`reuse_addr`、`udp_timeout`、`detour`、`proxy_protocol`、`proxy_protocol_accept_no_header` |
 | `tun` 入站 | `netns`、`exclude_mptcp`、`loopback_address`、`udp_mapping`、`udp_filtering`、`udp_nat_max` |
 | `route` | `find_neighbor`、`dhcp_lease_files` |
-| 顶层 | `enabled: true` 的 `ntp` |
 
 ## 相关文档
 

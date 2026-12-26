@@ -48,6 +48,7 @@ impl UserspaceRouter {
             ),
             ("services", self.started.services != cfg.services),
             ("certificate", self.started.certificate != cfg.certificate),
+            ("ntp", self.started.ntp != cfg.ntp),
             (
                 "certificate_providers",
                 self.started.certificate_providers != cfg.certificate_providers,
@@ -97,6 +98,18 @@ impl UserspaceRouter {
             .get()
             .map(|tailnets| tailnets.manager.snapshots())
             .unwrap_or_default()
+    }
+
+    /// The outbounds of the configuration loaded last.
+    pub fn shared_outbounds(&self) -> honk_provider::download_route::SharedOutbounds {
+        let state = self.state();
+        honk_provider::download_route::SharedOutbounds {
+            router: Arc::new(tokio::sync::RwLock::new(state.router.clone())),
+            config: Arc::new(tokio::sync::RwLock::new(Arc::clone(&state.config))),
+            group_manager: Arc::new(parking_lot::RwLock::new(Arc::clone(&state.groups))),
+            proxy_registry: Arc::clone(&self.registry),
+            runtime_registry: Arc::new(parking_lot::RwLock::new(Arc::clone(&state.runtimes))),
+        }
     }
 
     /// Checks `cfg` as a reload would, without applying it. False if a rule set was never

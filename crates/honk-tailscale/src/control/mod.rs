@@ -510,7 +510,7 @@ async fn rotate_node_key_fields(
 fn key_expiry_wait_duration(key_expiry: Option<&str>) -> Option<Duration> {
     let expiry_unix = parse_rfc3339_unix_secs(key_expiry?)?;
     let now_unix = i64::try_from(
-        std::time::SystemTime::now()
+        honk_adapter::clock::now()
             .duration_since(std::time::UNIX_EPOCH)
             .ok()?
             .as_secs(),
@@ -721,7 +721,8 @@ async fn tls_wrap(
     stream: Box<dyn AsyncReadWrite>,
     sni: &str,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
-    let cfg = crate::tls::connector(&[])?.build().configure()?;
+    let mut cfg = crate::tls::connector(&[])?.build().configure()?;
+    crate::tls::use_clock(&mut cfg);
     let tls = tokio_boring::connect(cfg, sni, stream)
         .await
         .map_err(|e| anyhow!("TS2021 TLS handshake failed: {e}"))?;

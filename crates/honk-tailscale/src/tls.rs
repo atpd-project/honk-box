@@ -3,7 +3,7 @@
 use std::sync::LazyLock;
 
 use boring::error::ErrorStack;
-use boring::ssl::{SslConnector, SslConnectorBuilder, SslMethod};
+use boring::ssl::{SslConnector, SslConnectorBuilder, SslMethod, SslRef};
 use boring::x509::X509;
 use boring::x509::store::{X509Store, X509StoreBuilder};
 use parking_lot::RwLock;
@@ -68,6 +68,13 @@ pub(crate) fn connector(extra_roots: &[Vec<u8>]) -> Result<SslConnectorBuilder, 
         build_store(extra_roots)?
     });
     Ok(builder)
+}
+
+/// Verify certificates at the time the `ntp` section measured.
+pub(crate) fn use_clock(ssl: &mut SslRef) {
+    if let Some(time) = honk_adapter::clock::verify_time() {
+        ssl.verify_param_mut().set_time(time);
+    }
 }
 
 #[cfg(test)]

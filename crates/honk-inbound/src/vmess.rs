@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use aes_gcm::Aes128Gcm;
 use aes_gcm::aead::{AeadInOut, KeyInit};
@@ -638,7 +638,7 @@ async fn handle_client<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let now_secs = SystemTime::now()
+    let now_secs = honk_adapter::clock::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
@@ -862,7 +862,7 @@ mod tests {
             cmd_key,
             auth_id_key,
         }];
-        let now = SystemTime::now()
+        let now = honk_adapter::clock::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs();
@@ -969,7 +969,7 @@ mod tests {
             cmd_key,
             auth_id_key: kdf16(&cmd_key, KDF_SALT_AUTH_ID, &[]),
         }];
-        let now = SystemTime::now()
+        let now = honk_adapter::clock::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs();

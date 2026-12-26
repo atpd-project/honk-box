@@ -98,6 +98,9 @@ impl TlsConnector {
     /// ALPS, ECH) plus `disable_sni` — BoringSSL has no ctx-level API for these.
     pub fn configuration(&self, ech: Option<&[u8]>) -> anyhow::Result<ConnectConfiguration> {
         let mut cfg = self.connector.configure()?;
+        if let Some(time) = crate::clock::verify_time() {
+            cfg.verify_param_mut().set_time(time);
+        }
         if self.disable_sni {
             cfg.set_use_server_name_indication(false);
         }

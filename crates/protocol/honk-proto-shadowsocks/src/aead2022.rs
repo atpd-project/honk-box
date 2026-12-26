@@ -43,7 +43,7 @@ pub const TAG_LEN: usize = 16;
 pub const NONCE_LEN: usize = 12;
 
 pub fn unix_timestamp() -> u64 {
-    std::time::SystemTime::now()
+    honk_adapter::clock::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
