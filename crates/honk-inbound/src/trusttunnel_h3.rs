@@ -168,19 +168,29 @@ async fn serve_h3_connection(
                 auth_user: Some(user_name),
                 src_addr: peer,
             };
-            let target = match connect_target {
-                ConnectTarget::TcpHost(host, port) => TargetAddr::Domain(host, port),
-                ConnectTarget::TcpIp(sock) => TargetAddr::Ip(sock),
+            let opened = match connect_target {
+                ConnectTarget::TcpHost(host, port) => {
+                    router
+                        .open_tcp(&meta, &TargetAddr::Domain(host, port))
+                        .await
+                }
+                ConnectTarget::TcpIp(sock) => router.open_tcp(&meta, &TargetAddr::Ip(sock)).await,
                 ConnectTarget::Udp2 => {
-                    send_h3_status(&mut stream, StatusCode::NOT_IMPLEMENTED).await;
-                    return;
+                    let (relayed, frames) = tokio::io::duplex(64 * 1024);
+                    tokio::spawn(crate::trusttunnel::serve_udp2_stream(
+                        frames,
+                        router,
+                        meta,
+                        stream_shutdown.clone(),
+                    ));
+                    Ok(Box::new(relayed) as Box<dyn honk_adapter::AsyncReadWrite>)
                 }
                 ConnectTarget::Icmp => {
                     send_h3_status(&mut stream, StatusCode::NOT_IMPLEMENTED).await;
                     return;
                 }
             };
-            let Ok(outbound) = router.open_tcp(&meta, &target).await else {
+            let Ok(outbound) = opened else {
                 send_h3_status(&mut stream, StatusCode::BAD_GATEWAY).await;
                 return;
             };

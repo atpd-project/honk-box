@@ -14,13 +14,13 @@ use std::time::{Duration, Instant};
 use bytes::{Buf, Bytes, BytesMut};
 use honk_config::inbound::TrustTunnelInboundConfig;
 use honk_proto_trusttunnel::{
-    ClientRandomAuthKey, ConnectTarget, H2TunnelStream, UdpPacket, decode_udp_frame_from,
-    encode_udp_frame, parse_client_hello_random_sni, parse_connect_authority, send_connect_ok,
-    send_status, verify_client_random_auth_key, verify_request_auth,
+    ClientRandomAuthKey, ConnectTarget, decode_udp_frame_from, encode_udp_reply,
+    parse_client_hello_random_sni, parse_connect_authority, send_connect_ok, send_status,
+    verify_client_random_auth_key, verify_request_auth,
 };
 use http::{Method, StatusCode};
 use parking_lot::Mutex;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -333,8 +333,8 @@ where
     Ok(())
 }
 
-async fn serve_udp2_stream(
-    mut stream: H2TunnelStream,
+pub(crate) async fn serve_udp2_stream(
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
     router: Arc<dyn InboundRouter>,
     meta: InboundMeta,
     mut shutdown: crate::InboundShutdown,
@@ -384,14 +384,8 @@ async fn serve_udp2_stream(
                                 let mut frame_buf = BytesMut::with_capacity(2048);
                                 while let Ok((len, from)) = t_recv.recv_packet(&mut recv_buf).await {
                                     *reply_active.lock() = Instant::now();
-                                    let reply = UdpPacket {
-                                        src: from,
-                                        dst: src,
-                                        app_name: String::new(),
-                                        payload: recv_buf[..len].to_vec(),
-                                    };
                                     frame_buf.clear();
-                                    if encode_udp_frame(&reply, &mut frame_buf).is_ok()
+                                    if encode_udp_reply(from, src, &recv_buf[..len], &mut frame_buf).is_ok()
                                         && tx_reply.send(frame_buf.to_vec()).await.is_err()
                                     {
                                         break;
@@ -413,5 +407,128 @@ async fn serve_udp2_stream(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use honk_adapter::PacketTransport;
+    use honk_outbound::proxy::PacketOutbound;
+    use honk_outbound::proxy::trusttunnel::TrustTunnelHandler;
+
+    struct UdpRouter;
+
+    #[async_trait::async_trait]
+    impl InboundRouter for UdpRouter {
+        async fn open_tcp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
+
+        async fn open_udp(
+            &self,
+            _meta: &InboundMeta,
+            target: &TargetAddr,
+        ) -> io::Result<Arc<dyn PacketTransport>> {
+            let TargetAddr::Ip(target) = target else {
+                return Err(io::Error::from(io::ErrorKind::Unsupported));
+            };
+            let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+            Ok(Arc::new(honk_adapter::UdpSocketTransport::new(
+                Arc::new(socket),
+                *target,
+            )))
+        }
+    }
+
+    /// #297: honk's client and server carry UDP over both HTTP versions.
+    #[tokio::test]
+    async fn udp_round_trip_over_h2_and_h3() {
+        let echo = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let echo_addr = echo.local_addr().unwrap();
+        let echo = tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            loop {
+                let (len, from) = echo.recv_from(&mut buf).await.unwrap();
+                echo.send_to(&buf[..len], from).await.unwrap();
+            }
+        });
+
+        let (certificate, key) = crate::test_certificate();
+        let listen = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let inbound = TrustTunnelInboundConfig {
+            tag: "in".into(),
+            users: vec![honk_config::inbound::InboundUser {
+                name: "alice".into(),
+                credential: "secret".into(),
+                flow: None,
+            }],
+            tls: Some(honk_config::inbound::InboundTlsConfig {
+                enabled: Some(true),
+                certificate: vec![certificate],
+                key: vec![key],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (_stop, shutdown) = crate::InboundShutdown::new_pair();
+        let server = spawn(inbound, listen, Arc::new(UdpRouter), shutdown)
+            .await
+            .unwrap();
+
+        for h3 in [false, true] {
+            let config = honk_config::Config::from_json_str(&format!(
+                r#"{{"outbounds": [{{
+                    "tag": "tt", "type": "trusttunnel", "server": "127.0.0.1",
+                    "server_port": {}, "username": "alice", "password": "secret",
+                    "h3": {h3}, "sni": "localhost", "skip-cert-verify": true
+                }}]}}"#,
+                listen.port()
+            ))
+            .unwrap();
+            let handler = TrustTunnelHandler::new();
+            let transport = handler
+                .dial_udp_transport(
+                    config.nodes().next().unwrap(),
+                    echo_addr,
+                    None,
+                    Duration::from_secs(10),
+                )
+                .await
+                .unwrap();
+            let mut buf = [0u8; 2048];
+            for payload in [vec![1u8; 1200], b"ping".to_vec()] {
+                transport.send_packet(&payload).await.unwrap();
+                let (len, from) =
+                    tokio::time::timeout(Duration::from_secs(10), transport.recv_packet(&mut buf))
+                        .await
+                        .unwrap_or_else(|_| panic!("no reply, h3: {h3}"))
+                        .unwrap();
+                assert_eq!((&buf[..len], from), (&payload[..], echo_addr), "h3: {h3}");
+            }
+            transport
+                .send_packet_checked(b"withdrawn", &|| false)
+                .await
+                .unwrap_err();
+            transport
+                .send_packet_checked(b"admitted", &|| true)
+                .await
+                .unwrap();
+            let (len, _) =
+                tokio::time::timeout(Duration::from_secs(10), transport.recv_packet(&mut buf))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(&buf[..len], b"admitted", "h3: {h3}");
+        }
+        server.abort();
+        echo.abort();
     }
 }

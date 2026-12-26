@@ -151,6 +151,18 @@ impl H3ReadState {
     }
 }
 
+/// The proxy answered an HTTP/3 `CONNECT` with this status, so its connection works.
+#[derive(Debug)]
+pub struct H3ConnectRejected(pub u16);
+
+impl std::fmt::Display for H3ConnectRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HTTP/3 CONNECT rejected with status {}", self.0)
+    }
+}
+
+impl std::error::Error for H3ConnectRejected {}
+
 /// HTTP/3 `CONNECT` bidirectional stream framing payloads as HTTP/3 `DATA` frames (`0x00`).
 pub struct H3ConnectStream {
     send: quinn::SendStream,
@@ -466,10 +478,9 @@ pub async fn open_h3_connect_stream(
         .find(|(k, _)| k.eq_ignore_ascii_case(":status"))
         .and_then(|(_, v)| v.parse().ok())
         .unwrap_or(0);
-    anyhow::ensure!(
-        (200..300).contains(&status),
-        "HTTP/3 CONNECT rejected with status {status}"
-    );
+    if !(200..300).contains(&status) {
+        return Err(H3ConnectRejected(status).into());
+    }
     let mut header_map = http::HeaderMap::new();
     for (k, v) in resp_fields {
         if !k.starts_with(':')
