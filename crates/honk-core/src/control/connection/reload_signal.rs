@@ -3,18 +3,17 @@
 //! The connection tracker lists flows only while an API or an interrupting
 //! group needs them, so reload cannot rely on it to reach every relay.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use crate::connection_tracker::changed;
 use honk_group::group::DialKey;
 use honk_outbound::runtime::{OutboundRuntimeRegistry, SharedRuntimeRegistry};
-use tokio::sync::watch;
+use tokio::sync::Notify;
 
 const SHARDS: usize = 64;
 
 #[derive(Default)]
 #[repr(align(64))]
-struct Shard(watch::Sender<u64>);
+struct Shard(Notify);
 
 /// Whether `current` still dials every hop of `key` over the runtimes `previous` used.
 pub(in crate::control) fn dial_survives(
@@ -31,6 +30,8 @@ pub(in crate::control) fn dial_survives(
 pub(in crate::control) struct ReloadSignal {
     shards: Box<[Shard]>,
     next: AtomicUsize,
+    commits: AtomicU64,
+    policies: AtomicU64,
 }
 
 impl Default for ReloadSignal {
@@ -38,6 +39,8 @@ impl Default for ReloadSignal {
         Self {
             shards: (0..SHARDS).map(|_| Shard::default()).collect(),
             next: AtomicUsize::new(0),
+            commits: AtomicU64::new(0),
+            policies: AtomicU64::new(0),
         }
     }
 }
@@ -45,28 +48,56 @@ impl Default for ReloadSignal {
 impl ReloadSignal {
     /// Call before a flow is routed: a reload committed while it is still being
     /// routed or dialed then ends it as soon as it relays.
-    pub(in crate::control) fn subscribe(&self) -> ReloadWatch {
+    pub(in crate::control) fn subscribe(&self) -> ReloadWatch<'_> {
         let idx = self.next.fetch_add(1, Ordering::Relaxed) & (SHARDS - 1);
-        let mut commits = self.shards[idx].0.subscribe();
-        let policy = *commits.borrow_and_update();
-        ReloadWatch { commits, policy }
+        let commits = self.commits.load(Ordering::Acquire);
+        let policy = self.policies.load(Ordering::Acquire);
+        ReloadWatch {
+            signal: self,
+            idx,
+            commits,
+            policy,
+        }
     }
 
     /// Call once the new runtime registry is published. Does not wait for the flows to end.
     pub(in crate::control) fn committed(&self, policy_changed: bool) {
-        let delta = u64::from(policy_changed);
+        if policy_changed {
+            self.policies.fetch_add(1, Ordering::AcqRel);
+        }
+        self.commits.fetch_add(1, Ordering::AcqRel);
         for shard in &self.shards {
-            shard.0.send_modify(|policy| *policy += delta);
+            shard.0.notify_waiters();
         }
     }
 }
 
-pub(in crate::control) struct ReloadWatch {
-    commits: watch::Receiver<u64>,
+pub(in crate::control) struct ReloadWatch<'a> {
+    signal: &'a ReloadSignal,
+    idx: usize,
+    commits: u64,
     policy: u64,
 }
 
-impl ReloadWatch {
+impl ReloadWatch<'_> {
+    pub(in crate::control) fn is_outdated(
+        &mut self,
+        key: &DialKey,
+        dialed: &OutboundRuntimeRegistry,
+        active: &SharedRuntimeRegistry,
+    ) -> bool {
+        let commits = self.signal.commits.load(Ordering::Acquire);
+        if commits == self.commits {
+            return false;
+        }
+        self.commits = commits;
+        let policy = self.signal.policies.load(Ordering::Acquire);
+        let current = active.read().clone();
+        policy != self.policy
+            || (current.generation() != dialed.generation()
+                && !dial_survives(key, &current, dialed))
+    }
+
     /// Completes once a reload no longer covers a flow that `dialed` connected over `key`.
     pub(in crate::control) async fn outdated(
         &mut self,
@@ -74,19 +105,16 @@ impl ReloadWatch {
         dialed: &OutboundRuntimeRegistry,
         active: &SharedRuntimeRegistry,
     ) {
-        while changed(&mut self.commits).await.is_ok() {
-            // Compared with the flow's own start, as reloads in quick succession arrive as one.
-            let policy = *self.commits.borrow_and_update();
-            let current = active.read().clone();
-            if policy != self.policy
-                || (current.generation() != dialed.generation()
-                    && !dial_survives(key, &current, dialed))
-            {
+        loop {
+            let notified = self.signal.shards[self.idx].0.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_outdated(key, dialed, active) {
                 tracing::debug!("Closing a TCP connection the new configuration no longer covers");
                 return;
             }
+            notified.await;
         }
-        std::future::pending().await
     }
 }
 

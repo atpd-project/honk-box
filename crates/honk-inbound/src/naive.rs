@@ -173,6 +173,7 @@ where
         .initial_window_size(4 * 1024 * 1024)
         .initial_connection_window_size(8 * 1024 * 1024)
         .max_frame_size(64 * 1024)
+        .max_send_buffer_size(2 * 1024 * 1024)
         .max_concurrent_streams(1024)
         .handshake::<S, Bytes>(carrier);
     let mut conn = tokio::select! {
@@ -369,7 +370,7 @@ impl AsyncWrite for H2ConnectStream {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        let max = buf.len().min(64 * 1024);
+        let max = buf.len().min(256 * 1024);
         self.send.reserve_capacity(max);
         match self.send.poll_capacity(cx) {
             Poll::Ready(Some(Ok(cap))) => {

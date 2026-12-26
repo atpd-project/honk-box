@@ -222,6 +222,7 @@ pub async fn establish_h2_session(
         .initial_window_size(H2_WINDOW_SIZE)
         .initial_connection_window_size(H2_CONN_WINDOW_SIZE)
         .max_frame_size(H2_MAX_FRAME_SIZE)
+        .max_send_buffer_size(2 * 1024 * 1024)
         .max_concurrent_streams(1024)
         .handshake(tracked)
         .await?;
