@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use honk_inbound::InboundMeta;
+use honk_inbound::{InboundMeta, TargetAddr};
 use honk_router::{SniffPlan, Sniffed};
 use tokio::io::AsyncRead;
 use tokio::sync::mpsc::Receiver;
@@ -21,6 +21,19 @@ use crate::sniffing;
 
 /// The documented limit of a sniff rule's `timeout` on UDP.
 const MAX_UDP_WAIT: Duration = Duration::from_secs(1);
+
+/// `sniffed` with the name that DNS answered `target` for.
+pub(crate) fn or_dns_name(
+    mut sniffed: Sniffed,
+    names: &honk_dns::ReverseMapping,
+    target: &TargetAddr,
+) -> Sniffed {
+    if let TargetAddr::Ip(address) = target {
+        sniffed.dns_name = names.domain(address.ip());
+        sniffed.domain = sniffed.domain.or_else(|| sniffed.dns_name.clone());
+    }
+    sniffed
+}
 
 #[derive(Default)]
 pub(crate) struct FlowSniffer {
@@ -77,6 +90,7 @@ impl FlowSniffer {
             protocol: result.traffic_type.protocol(),
             is_ech: result.has_ech,
             by_rule: plan.by_rule,
+            ..Default::default()
         };
         (sniffed, result.buffered)
     }

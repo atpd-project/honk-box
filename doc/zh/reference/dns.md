@@ -68,7 +68,7 @@ JSON 配置顶层的 `dns` 对象配置 DNS：命名服务器（`dns.servers[]`�
 | `optimistic` | 省略（`false`） | 上游失败期间返回过期应答；`cache.stale_reply_ttl` 为零时将其设为 `30`。`sing-box` 先返回过期条目，honk 则先查询上游。也接受对象形式 `{ "enabled": true, "timeout": "1d" }`；其中 `timeout` 不起作用，并产生警告。不可与 `disable_cache` 或 `disable_expire` 同时启用。 |
 | `independent_cache` | 省略（`false`） | 已弃用的 `sing-box` 选项，不起作用：honk 始终按 DNS 服务器分别缓存。设置它会记录警告。 |
 | `cache_capacity` | 省略（`None`） | `sing-box` DNS 缓存容量。仅在 `cache.max_size` 为默认值时生效；与 `sing-box` 一样，小于 `1024` 的值按 `1024` 处理。 |
-| `reverse_mapping` | 省略（`false`） | 未实现：honk 记录警告并忽略。在 eBPF 网关上，域名规则本来就会匹配发往 honk DNS 应答中地址的连接。 |
+| `reverse_mapping` | 省略（`false`） | 连接的目标地址来自 honk 的 DNS 应答时，在 TTL 有效期内按查询的域名匹配域名规则。嗅探到的域名优先。多个域名共用一个地址时，以最后查询的为准。与 `sing-box` 相同，最多保留 1024 个地址。eBPF 网关捕获的流量不需要该 key 就会这样匹配；该 key 让其他入站也这样匹配。 |
 | `timeout` | 省略（`None`） | 可选的 `sing-box` 默认 DNS 查询超时时间字符串（如 `"5s"`）。 |
 
 所有 key 都是可选的。默认值栏写「省略」，表示该 key 可以省略，括号里是它的默认值。接受的 JSON 类型见[解析规则](#解析规则)。

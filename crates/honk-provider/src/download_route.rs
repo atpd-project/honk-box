@@ -167,6 +167,7 @@ impl InboundRoutingContext<'_> {
             protocol: self.protocol,
             sniffed_protocol: self.sniffed.protocol,
             sniffed_by_rule: self.sniffed.by_rule,
+            dns_name: self.sniffed.dns_name.clone(),
             domain_is_ech: self.sniffed.is_ech,
             clash_mode: honk_adapter::published_mode_id(),
             inbound: Some(self.inbound.to_owned()),

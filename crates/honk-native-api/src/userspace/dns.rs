@@ -307,6 +307,7 @@ fn cache_row(
 }
 
 pub(super) async fn flush(State(engine): State<Arc<Engine>>) -> Reply {
+    engine.userspace.clear_dns_names();
     let flushed = engine
         .userspace
         .dns_resolver()

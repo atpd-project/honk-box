@@ -529,7 +529,7 @@ impl Router {
         mut observe: impl FnMut(usize, Option<usize>, bool),
     ) -> Option<RouteMatch<'a>> {
         let unsniffed = conn.sniffed_by_rule.then(|| ConnectionInfo {
-            domain: None,
+            domain: conn.dns_name.clone(),
             sniffed_protocol: None,
             domain_is_ech: false,
             client: None,

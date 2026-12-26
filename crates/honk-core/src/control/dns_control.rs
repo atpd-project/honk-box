@@ -406,6 +406,7 @@ impl DnsController {
         lease: &honk_dns::runtime::RuntimeLease,
         outcome: honk_dns::outcome::DnsOutcome,
     ) -> Result<DnsClientAnswer, honk_dns::runtime::RuntimeCancelled> {
+        self.dns_service.reverse.record(outcome.rendered());
         let observed_at = tokio::time::Instant::now();
         if !self.try_submit_projection(lease.runtime(), &outcome, observed_at) {
             return Box::pin(async move {

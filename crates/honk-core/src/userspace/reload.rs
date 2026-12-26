@@ -90,6 +90,7 @@ impl UserspaceRouter {
         }
         let new_state = Arc::new(new_state);
         *self.state.write() = Arc::clone(&new_state);
+        self.dns_names.set_enabled(cfg.dns.reverse_mapping);
         self.generation.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "tailscale")]
         if let Some(tailnets) = self.tailnets.get() {

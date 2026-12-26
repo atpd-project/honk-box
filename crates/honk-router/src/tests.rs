@@ -2162,6 +2162,14 @@ fn a_flow_routed_above_the_sniff_rule_is_never_sniffed() {
     assert_eq!(router.route(&conn), "late");
     conn.sniffed_by_rule = false;
     assert_eq!(router.route(&conn), "early");
+
+    // Nor does the sniff rule hide the name that DNS answered the address for.
+    conn = sniffed_flow("192.0.2.1", 443, "tls", "b.example");
+    conn.dns_name = Some("a.example".into());
+    assert_eq!(router.route(&conn), "early");
+    conn.sniffed_protocol = None;
+    conn.domain = conn.dns_name.clone();
+    assert_eq!(router.route(&conn), "early");
 }
 
 #[test]

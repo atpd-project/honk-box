@@ -39,7 +39,7 @@ use tokio::net::TcpStream;
 use tokio::net::UdpSocket;
 
 use crate::connection_tracker::{ConnectionTracker, FlowPath};
-use crate::flow_sniff::FlowSniffer;
+use crate::flow_sniff::{FlowSniffer, or_dns_name};
 use crate::mode::{ModeState, SharedModeState};
 use crate::stats::StatsManager;
 use honk_dns::DnsResolver;
@@ -398,6 +398,7 @@ pub struct UserspaceRouter {
     tracker: Arc<ConnectionTracker>,
     stats: Arc<StatsManager>,
     sniffer: FlowSniffer,
+    dns_names: honk_dns::ReverseMapping,
     /// The inbounds that started, one entry per tag.
     inbounds: parking_lot::Mutex<Vec<Arc<InboundStatus>>>,
     /// Counts the states applied so far.
@@ -452,6 +453,7 @@ impl UserspaceRouter {
             tracker: Arc::new(ConnectionTracker::new()),
             stats: Arc::new(StatsManager::new()),
             sniffer: FlowSniffer::default(),
+            dns_names: honk_dns::ReverseMapping::new(cfg.dns.reverse_mapping),
             inbounds: parking_lot::Mutex::default(),
             generation: AtomicU64::new(1),
         };
@@ -624,6 +626,11 @@ impl UserspaceRouter {
         Arc::clone(&self.state().dns_resolver)
     }
 
+    /// Forget what `dns.reverse_mapping` recorded.
+    pub fn clear_dns_names(&self) {
+        self.dns_names.clear();
+    }
+
     pub fn check_schedule(&self) -> (Duration, Duration) {
         let s = self.state();
         (s.check_interval, s.check_timeout)
@@ -753,6 +760,7 @@ impl UserspaceRouter {
             protocol,
             sniffed_protocol: sniff.protocol,
             sniffed_by_rule: sniff.by_rule,
+            dns_name: sniff.dns_name.clone(),
             domain_is_ech: sniff.is_ech,
             process_name: process_name.map(|name| name.trim().to_owned()),
             clash_mode: mode_id,
@@ -1223,7 +1231,7 @@ impl UserspaceRouter {
             process_name,
             Some(meta),
             self.mode.read().mode_id,
-            &Sniffed::default(),
+            &or_dns_name(Sniffed::default(), &self.dns_names, &TargetAddr::Ip(dst)),
         );
         state.router.userspace_sniff_plan(&info)
     }
@@ -1250,6 +1258,7 @@ impl UserspaceRouter {
             }
             TargetAddr::Domain(..) => Sniffed::default(),
         };
+        let sniff = or_dns_name(sniff, &self.dns_names, target);
         let reloads = self.tracker.reloads();
         let state = self.state();
         let found = self
@@ -1369,8 +1378,8 @@ impl InboundRouter for UserspaceRouter {
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
         self.within_setup_limit(async {
             let pname = self.process_name(meta.src_addr, false).await?;
-            self.connect_tcp(meta, target, pname, &Sniffed::default())
-                .await
+            let known = or_dns_name(Sniffed::default(), &self.dns_names, target);
+            self.connect_tcp(meta, target, pname, &known).await
         })
         .await
     }
@@ -1396,6 +1405,7 @@ impl InboundRouter for UserspaceRouter {
             }
             _ => Default::default(),
         };
+        let sniff = or_dns_name(sniff, &self.dns_names, target);
         let upstream = self
             .within_setup_limit(self.connect_tcp(meta, target, pname, &sniff))
             .await?;
@@ -1443,6 +1453,7 @@ impl InboundRouter for UserspaceRouter {
         resolver
             .answer_client(query, src_addr, stream)
             .await
+            .inspect(|answer| self.dns_names.record(answer))
             .inspect_err(|error| tracing::debug!(%error, "intercepted DNS query failed"))
             .ok()
     }
@@ -2465,6 +2476,50 @@ mod tests {
                 .await
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn reverse_mapping_matches_an_address_by_the_name_asked_for() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = TargetAddr::Ip(listener.local_addr().unwrap());
+        let config = |enabled: bool| {
+            serde_json::json!({
+                "dns": {
+                    "servers": [{ "tag": "h", "type": "hosts",
+                        "predefined": { "site.example": "127.0.0.1" } }],
+                    "reverse_mapping": enabled
+                },
+                "route": {
+                    "rules": [{ "domain": "site.example", "outbound": "block" }],
+                    "final": "direct"
+                }
+            })
+        };
+        let query = honk_dns::forwarder::build_dns_query("site.example", 1);
+        for enabled in [true, false] {
+            let router = json_router(config(enabled)).unwrap();
+            let opens = async || {
+                (
+                    router.open_tcp(&tun_meta(), &target).await.is_ok(),
+                    router.open_udp(&tun_meta(), &target).await.is_ok(),
+                )
+            };
+            assert_eq!(opens().await, (true, true));
+            router.handle_dns(&query, local_src(), false).await.unwrap();
+            assert_eq!(opens().await, (!enabled, !enabled));
+            if enabled {
+                let off = Config::from_json_str(&config(false).to_string()).unwrap();
+                router.reload(&off).unwrap();
+                assert_eq!(opens().await, (true, true));
+                router
+                    .reload(&Config::from_json_str(&config(true).to_string()).unwrap())
+                    .unwrap();
+                router.handle_dns(&query, local_src(), false).await.unwrap();
+                assert_eq!(opens().await, (false, false));
+                router.clear_dns_names();
+                assert_eq!(opens().await, (true, true));
+            }
+        }
     }
 
     #[cfg(unix)]

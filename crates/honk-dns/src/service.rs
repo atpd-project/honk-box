@@ -27,6 +27,8 @@ pub struct DnsService {
     flush_generation: watch::Sender<u64>,
     pub observer: crate::observe::DnsObserver,
     pub audit: crate::audit::DnsAudit,
+    /// Off until the owner of the configuration turns it on.
+    pub reverse: crate::ReverseMapping,
 }
 
 enum DnsServiceBackend {
@@ -93,6 +95,7 @@ impl DnsService {
             flush_generation,
             observer: Default::default(),
             audit: Default::default(),
+            reverse: crate::ReverseMapping::new(false),
         }
     }
 
@@ -103,6 +106,7 @@ impl DnsService {
             flush_generation,
             observer: Default::default(),
             audit: Default::default(),
+            reverse: crate::ReverseMapping::new(false),
         }
     }
 

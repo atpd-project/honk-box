@@ -66,6 +66,7 @@ pub mod policy;
 pub mod query;
 mod resolver;
 pub mod response;
+mod reverse;
 pub mod routing;
 pub mod runtime;
 mod service;
@@ -75,6 +76,7 @@ pub mod upstream_pool;
 pub mod wire;
 
 pub use resolver::{DnsResolver, ResolvedAddr};
+pub use reverse::ReverseMapping;
 pub use service::DnsService;
 #[cfg(feature = "native_api")]
 pub use service::PinnedNameResolver;

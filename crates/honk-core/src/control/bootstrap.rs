@@ -292,6 +292,7 @@ impl ControlPlane {
             initial_generation,
             &config,
         );
+        let reverse_mapping = config.dns.reverse_mapping;
         let config_arc = Arc::new(RwLock::new(config));
         let initial_runtime =
             honk_dns::runtime::DnsRuntime::new(honk_dns::runtime::DnsRuntimeParts {
@@ -308,6 +309,7 @@ impl ControlPlane {
             Arc::new(honk_dns::runtime::DnsServiceProvider::new(initial_runtime));
         let mut dns_service = honk_dns::DnsService::with_provider(Arc::clone(&runtime_provider));
         dns_service.audit = dns_audit;
+        dns_service.reverse.set_enabled(reverse_mapping);
         let dns_resolver = Arc::new(DnsResolver::with_service(dns_service.clone()));
 
         let dns_controller = Arc::new(
