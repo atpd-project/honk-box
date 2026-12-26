@@ -1014,13 +1014,14 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
                     .unwrap_or_default();
                 let group = Group::deserialize(item)
                     .map_err(|e| A::Error::custom(format!("invalid outbound group: {e}")))?;
-                if group.check_interval.is_some() {
+                if group.check_interval.is_some() && group.policy == crate::node::GroupPolicy::Score
+                {
                     self.diagnostics.push(DetailedDiagnostic::warning(
                         "ignored-group-field",
                         self.source.clone(),
                         SettingPath::new("outbounds").index(idx).field("interval"),
                         crate::diagnostic::SafeValue::Redacted,
-                        "per-group interval is not implemented yet; health checks use the global check_interval_secs",
+                        "a score group is checked at the global check_interval_secs",
                     ));
                 }
                 if raw_outbounds.is_empty()

@@ -648,6 +648,7 @@ impl AliveDialerSet {
             .map(|(id, node)| (*id, Arc::clone(node)))
             .collect();
         let has_registered_nodes = !nodes.is_empty();
+        let now = Instant::now();
 
         let due = nodes.into_iter().filter_map(|(id, registration)| {
             if self.is_probe_suspended(id) {
@@ -656,8 +657,15 @@ impl AliveDialerSet {
             }
             // Stopped nodes are probed too — on their slow max_cooldown
             // cadence — so recovery stays reachable (see `should_probe`).
-            let tcp_due = self.should_probe(id, ProbeDomain::Tcp, IpVersion::V4);
-            if !tcp_due && !self.should_probe(id, ProbeDomain::DataUdp, IpVersion::V4) {
+            let on_time = self.take_node_due(id, now);
+            let wanted = |domain| on_time || self.has_failing_probe(id, domain);
+            let tcp_due =
+                wanted(ProbeDomain::Tcp) && self.should_probe(id, ProbeDomain::Tcp, IpVersion::V4);
+            let udp_wanted =
+                wanted(ProbeDomain::DataUdp) || self.has_failing_probe(id, ProbeDomain::DnsUdp);
+            if !tcp_due
+                && !(udp_wanted && self.should_probe(id, ProbeDomain::DataUdp, IpVersion::V4))
+            {
                 return None;
             }
             let this = Arc::clone(self);
@@ -667,7 +675,7 @@ impl AliveDialerSet {
                 }
                 // Keep UDP backoff independent of TCP, including after waiting
                 // for the TCP probe. Deep backoff retains its capped cadence.
-                if this.should_probe(id, ProbeDomain::DataUdp, IpVersion::V4) {
+                if udp_wanted && this.should_probe(id, ProbeDomain::DataUdp, IpVersion::V4) {
                     this.probe_node_udp_registered(id, timeout, Some(registration))
                         .await;
                 }
@@ -698,7 +706,11 @@ impl AliveDialerSet {
                 );
                 continue;
             }
+            let on_time = self.take_group_due(&group, now);
             for member in self.url_members_for(&group) {
+                if !on_time && !self.lacks_url_success(&member.tag, &url) {
+                    continue;
+                }
                 if pinned
                     .as_ref()
                     .is_some_and(|pins| !pins.contains(&member.tag))
@@ -768,8 +780,10 @@ impl AliveDialerSet {
             let jitter = Duration::from_millis(
                 rand::random::<u64>() % stagger_max.as_millis().max(1) as u64,
             );
-            let mut ticker =
-                tokio::time::interval_at(tokio::time::Instant::now() + jitter, interval);
+            let mut ticker = tokio::time::interval_at(
+                tokio::time::Instant::now() + jitter,
+                this.probe_tick(interval),
+            );
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let recovery_interval = interval.min(this.base_cooldown).max(Duration::from_secs(1));
             let mut recovery_ticker = tokio::time::interval_at(
@@ -797,6 +811,12 @@ impl AliveDialerSet {
                         this.probe_woken_custom_url_group(&group, timeout, concurrency)
                             .await;
                     });
+                }
+                // A reload can change the shortest interval.
+                let tick = this.probe_tick(interval);
+                if tick != ticker.period() {
+                    ticker = tokio::time::interval_at(tokio::time::Instant::now() + tick, tick);
+                    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 }
                 tokio::select! {
                     biased;

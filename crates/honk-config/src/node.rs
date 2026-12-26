@@ -804,7 +804,8 @@ pub struct Group {
     pub exit: Option<String>,
     /// URL for health checks (overrides global tcp_check_url).
     pub check_url: Option<String>,
-    /// Retained interval metadata; runtime checks use the global interval.
+    /// Seconds between health checks of the members; `None` or zero uses the
+    /// global interval. A Score group always does.
     pub check_interval: Option<u64>,
     /// Minimum latency difference (ms) before switching the URLTest selection.
     /// Default: 50; the runtime applies a minimum of one millisecond.

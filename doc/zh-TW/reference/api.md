@@ -425,7 +425,7 @@ flow 清單接受 `network/state/connection_id/detail/limit/cursor`。最多保�
 | 執行時選擇 | `null` 或 `{member_id,resolved_leaf_node_id,source}`；`source` 為 `runtime`、`override`、`health` 或 `policy` |
 | `capabilities` | `can_select`、`can_override`、`supports_nested_groups`、`mutable_config`、`probe_transports` |
 
-`config.check_interval` 是唯讀的：週期檢查使用全域間隔，值為 0 時讀出來是 `null`。
+`config.check_interval` 是唯讀的。`null` 表示使用全域間隔，值為 0 時讀出來是 `null`。`score` 群組會顯示自己的值，但使用全域間隔。
 
 群組的 [`exit`](./groups.md#出口) 只能在設定檔中設定：群組文件不顯示它，也沒有修補路徑可以修改它。
 

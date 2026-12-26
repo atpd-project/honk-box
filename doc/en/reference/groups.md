@@ -51,7 +51,7 @@ The JSON keys are the ones in the table below. `honk-box check` rejects any othe
 | `idle_timeout` | `null` | Seconds without a selection after which a group pauses member probes; see [`idle_timeout`](#idle_timeout). |
 | `interrupt_exist_connections` | `false` | Closes affected live transports when the selection changes; see [`interrupt_exist_connections`](#interrupt_exist_connections). |
 | `icon` | `null` | Group icon served by native group reads; see [`icon`](#icon). |
-| `interval` | `null` | Accepted with a warning and not used; health checks run at the global interval. |
+| `interval` | `null` | Time between health checks of the members, such as `"3m"`. `null` and `0` use the [global interval](./experimental.md). See [`interval`](#interval). |
 
 This page distinguishes three terms: a health check is the check a proxy group performs periodically; a delay test is triggered on demand through an API or the UI; a probe is a single measurement, and health checks and delay tests both consist of probes.
 
@@ -130,6 +130,16 @@ An automatic group is idle until its first selection and again after `idle_timeo
   ]
 }
 ```
+
+### interval
+
+How often the members of the group are checked, as in a sing-box `urltest`. The value is a number of seconds or a duration string such as `"3m"`. It also covers the members of nested groups. The default is `null`: the group uses the global `check_interval_secs`, which is 30 seconds.
+
+- A node in several groups is checked at the shortest of their intervals. A `selector` without an `interval` does not count.
+- With a [`url`](#url), the interval also applies to the checks of that target.
+- A failed check is repeated within the global interval, and a dead node is retried on its own schedule, so a long interval does not delay either.
+- A check can run up to half a cycle early or late. A cycle lasts as long as the shortest interval in the configuration, the global one included.
+- A [`score`](#score-policy) group ignores `interval` with a warning, because its evidence windows follow the global interval.
 
 ### interrupt_exist_connections
 

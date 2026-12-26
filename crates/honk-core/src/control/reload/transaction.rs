@@ -833,6 +833,7 @@ impl ControlPlane {
                 let probe_wake = publish_group_probe_state(
                     &self.alive_set,
                     &new_group_manager,
+                    &new_config,
                     &idle_groups,
                     &check_urls,
                 );
