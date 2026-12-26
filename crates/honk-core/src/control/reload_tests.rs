@@ -333,6 +333,20 @@ fn nfqueue_disabled_at_startup_is_not_a_restart_only_change() {
     );
 }
 
+#[test]
+fn an_ebpf_inbound_needs_a_restart_only_without_the_datapath() {
+    let current = Config::default();
+    let mut candidate = current.clone();
+    candidate.ebpf_inbound_mut();
+    let downgrades = super::StartupDowngrades::default();
+    let changed = |downgrades| {
+        super::restart_required_fields(&current, &candidate, &Default::default(), downgrades).len()
+    };
+    assert_eq!(changed(&downgrades), 0);
+    downgrades.record_userspace_only();
+    assert_eq!(changed(&downgrades), 1);
+}
+
 #[tokio::test]
 async fn reload_after_nfqueue_startup_downgrade_installs_it_disabled() {
     let cp = test_cp().await;

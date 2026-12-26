@@ -13,7 +13,7 @@ use super::super::{
 };
 use super::*;
 use honk_config::sources::LoadedConfig;
-use honk_core::configuration::{Activation, ActivationRequest};
+use honk_core::configuration::{Activation, ActivationFailure, ActivationRequest};
 use honk_core::control::{ControlCommand, LogFiles, StartupDowngrades};
 use honk_provider::subscription::SubscriptionSupervisorHandle;
 use tokio::sync::watch;
@@ -131,7 +131,7 @@ impl Worker {
                 | Work::ActivateRevision { reservation, .. } => {
                     self.service.operations.reject(&reservation.id, error);
                 }
-                Work::Sighup => tracing::warn!("SIGHUP refused while engine is not running"),
+                Work::Sighup { .. } => tracing::warn!("SIGHUP refused while engine is not running"),
                 _ => unreachable!("excluded non-activation work"),
             }
             return;
@@ -310,7 +310,7 @@ impl Worker {
                     }
                 }
             }
-            Work::Sighup => match self.load().await {
+            Work::Sighup { answer } => match self.load().await {
                 Ok((candidate, sources, diagnostics)) => {
                     honk_config::diagnostic::report_detailed_diagnostics(&diagnostics);
                     let completion = self
@@ -324,6 +324,9 @@ impl Worker {
                         })
                         .await;
                     completion::log_sighup(completion);
+                    if let Some(answer) = answer {
+                        let _ = answer.send(completion);
+                    }
                 }
                 Err(error) => {
                     let (code, message, details) = error.into_safe();
@@ -334,6 +337,9 @@ impl Worker {
                         details = details.as_deref(),
                         "SIGHUP configuration admission rejected"
                     );
+                    if let Some(answer) = answer {
+                        let _ = answer.send(Err(ActivationFailure::Rejected));
+                    }
                 }
             },
         }

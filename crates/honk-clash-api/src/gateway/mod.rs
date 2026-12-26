@@ -55,6 +55,7 @@ pub struct ClashState {
     /// Sole writer for mode/global persistence and datapath policy flags.
     pub datapath_flags: DatapathFlagsHandle,
     pub control: Option<honk_core::control::ControlClient>,
+    pub reload: honk_core::configuration::ReloadRequester,
     pub ui_download: Arc<tokio::sync::Mutex<Option<ui::UiDownloadTask>>>,
     /// Bearer secret from `experimental.clash_api.secret`; empty = no auth.
     pub secret: String,
@@ -123,6 +124,7 @@ impl GatewayClashApiComponent {
             mode_state: launch.mode_state,
             datapath_flags: launch.datapath_flags,
             control: launch.control,
+            reload: launch.reload,
             ui_download: launch.ui_download,
             access: crate::AccessControl::new(&launch.settings),
             secret: launch.settings.secret,

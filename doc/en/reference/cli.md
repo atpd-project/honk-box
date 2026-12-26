@@ -47,7 +47,7 @@ Configuration entry file.
 
 With `--store db`, the file is read only while the db is empty, or by an API import. `mode`, `proxy`, and `delay` also read this path in file mode.
 
-`reload` ignores it and signals the running instance, which reloads its own startup path.
+`reload` reads it only to find the running instance. That instance reloads its own startup path.
 
 ### --log-file
 
@@ -79,6 +79,8 @@ honk-box --mock-ebpf
 
 Uses `MockEbpfBackend` instead of loading kernel eBPF.
 
+A configuration without an `ebpf` inbound needs no such option: honk then runs without the kernel datapath, `/sys/fs/bpf` or root, and opens no TPROXY port. Adding an `ebpf` inbound later needs a restart, not a reload. `--store db` does not check for this, and neither does a start from a pipe such as `-c /dev/stdin`; add `--mock-ebpf` there.
+
 If the configuration requests `global.nfqueue_enable: true`, honk logs a warning and disables NFQUEUE staging for this process.
 
 ### --store
@@ -97,7 +99,7 @@ honk-box --store db --data-dir /var/lib/honk
 
 Data directory holding the state db, `state/honk.db`. Used by `--store db`, `config export`, and `admin reset`.
 
-With `--store db` the value must equal `global.data_dir`. A file-mode start ignores it.
+With `--store db` the value must equal `global.data_dir`. In file mode, an instance without the kernel datapath only keeps its [`reload`](#reload) lock there.
 
 ### Log-level precedence
 
@@ -182,11 +184,18 @@ evidence; see [the Android 6.6 evidence](../../../ANDROID-66-EVIDENCE.md).
 honk-box reload
 ```
 
-Reads the PID from the locked `/run/honk-core.lock` and sends `SIGHUP`.
+Finds the running instance through its lock file, reads the PID from it and sends `SIGHUP`.
 
-It reports successful signal delivery only. The running process later logs `applied` or `rejected`. An applied reload that changes routing rules, groups or nodes [closes the affected connections](../design/control-plane.md#connections-after-a-reload). Mock instances do not own the lock.
+| Instance | Lock file |
+| --- | --- |
+| With the kernel datapath | `/run/honk-core.lock`, one per host, whatever `--data-dir` says |
+| Without it: no `ebpf` inbound, or `--mock-ebpf` | `<data-dir>/run/honk-userspace.lock` |
 
-A real-datapath process holds the lock for its lifetime, and `reload` verifies that the file is still locked before trusting its PID. Successful `kill(2)` delivery does not mean the candidate configuration passed validation or restart-required checks.
+`<data-dir>` is `--data-dir` if given, otherwise `data_dir` of the `-c` file. Pass `reload` the same `--data-dir` and `-c` as the instance. Give each instance without the kernel datapath its own data directory: of two that share one, `reload` finds only the first. If no such instance holds the lock, `reload` tries `/run/honk-core.lock` too, unless `--mock-ebpf` is given. It prints the lock file it used. If the lock file cannot be created, the instance logs a warning and runs without it.
+
+It reports successful signal delivery only. The running process later logs `applied` or `rejected`. An applied reload that changes routing rules, groups or nodes [closes the affected connections](../design/control-plane.md#connections-after-a-reload).
+
+A process holds its lock for its lifetime, and `reload` verifies that the file is still locked before trusting its PID. Successful `kill(2)` delivery does not mean the candidate configuration passed validation or restart-required checks.
 
 #### mode
 

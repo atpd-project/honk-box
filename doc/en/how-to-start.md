@@ -657,7 +657,7 @@ The running process logs the outcome:
 
 The control plane also logs `SIGHUP reload request <id> started` and either `SIGHUP reload request <id> applied` or `SIGHUP reload request <id> rejected` for the same request.
 
-`honk-box reload` signals the process that holds `/run/honk-core.lock`. If no process holds it, the command reports `no running honk-core instance` and exits non-zero; a foreground `--mock-ebpf` process does not hold that lock. The command only delivers the signal: it does not prove that the candidate configuration passed validation.
+`honk-box reload` signals the process that holds `/run/honk-core.lock`. If no process holds it, the command reports `no running honk-core instance` and exits non-zero; an instance without the kernel datapath is found [through its data directory](./reference/cli.md#reload). The command only delivers the signal: it does not prove that the candidate configuration passed validation.
 
 | Task | systemd | OpenWrt procd |
 | --- | --- | --- |

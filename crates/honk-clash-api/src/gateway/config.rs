@@ -5,6 +5,7 @@ use axum::{
     response::{IntoResponse, Json, Response},
 };
 use bytes::Bytes;
+use honk_core::configuration::ActivationFailure;
 use std::sync::Arc;
 
 /// GET / — health check; redirects browsers to the UI when one is hosted.
@@ -48,13 +49,58 @@ pub(super) async fn get_configs(State(s): State<Arc<ClashState>>) -> Json<serde_
     }))
 }
 
-/// PUT /configs — not implemented on the Clash gateway; return 501 instead of
-/// silently returning 204 as a no-op.
-pub(super) async fn put_configs() -> Response {
-    error_response(
-        StatusCode::NOT_IMPLEMENTED,
-        "PUT /configs reload is not supported on the Clash gateway; use PATCH /configs or native API",
-    )
+#[derive(Default, serde::Deserialize)]
+struct PutConfigBody {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    payload: String,
+}
+
+/// PUT /configs — reload the running configuration file, as SIGHUP does. Every later
+/// reload reads that file again, so another path or an inline payload is refused.
+pub(super) async fn put_configs(State(s): State<Arc<ClashState>>, body: Bytes) -> Response {
+    let body = if body.is_empty() {
+        PutConfigBody::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(body) => body,
+            Err(e) => {
+                return error_response(StatusCode::BAD_REQUEST, &format!("invalid body: {e}"));
+            }
+        }
+    };
+    if !body.payload.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "'payload' is not supported");
+    }
+    let Some(running) = s.reload.config() else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "honk runs from merged configuration sources; restart it to read them again",
+        );
+    };
+    if !body.path.trim().is_empty() {
+        let requested = tokio::fs::canonicalize(&body.path).await;
+        let running = tokio::fs::canonicalize(running).await;
+        if !matches!((requested, running), (Ok(requested), Ok(running)) if requested == running) {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "'path' is not the running configuration file; restart honk to use another file",
+            );
+        }
+    }
+    match s.reload.reload().await {
+        // A degraded reload is active too; the log names what is degraded.
+        Ok(_) | Err(ActivationFailure::Degraded(_)) => StatusCode::NO_CONTENT.into_response(),
+        Err(ActivationFailure::Rejected) => error_response(
+            StatusCode::BAD_REQUEST,
+            "config reload rejected; the log has the reason",
+        ),
+        Err(_) => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "config reload could not be completed",
+        ),
+    }
 }
 
 /// PATCH /configs — update specific fields; `{mode}` switches the clash

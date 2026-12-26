@@ -143,7 +143,14 @@ impl ControlPlane {
             .map(dns_listener::BoundDnsListener::bind)
             .transpose()
             .map_err(|error| anyhow::anyhow!("bind dns.bind listener: {error}"))?;
-        let tcp4_addr = SocketAddr::new("0.0.0.0".parse()?, tproxy_port);
+        let userspace_only = self.startup_downgrades.userspace_only();
+        let tcp4_addr = if userspace_only {
+            // No traffic is redirected here, and the TPROXY port may belong to another
+            // instance. The epoch needs a listener, but never accepts from this one.
+            "127.0.0.1:0".parse()?
+        } else {
+            SocketAddr::new("0.0.0.0".parse()?, tproxy_port)
+        };
         let tcp6_addr = SocketAddr::new("::".parse()?, tproxy_port);
         let udp4_addr = tcp4_addr;
         let udp6_addr = tcp6_addr;
@@ -151,6 +158,16 @@ impl ControlPlane {
         let tcp4_listener = unsafe {
             tokio::io::unix::AsyncFd::register(bind_tproxy_tcp(tcp4_addr, tproxy_mark)?)
         }?;
+        if userspace_only {
+            return Ok(BoundListeners {
+                tcp4: tcp4_listener,
+                tcp6: None,
+                udp4: Vec::new(),
+                udp6: Vec::new(),
+                dns: bound_dns_listener,
+                nfqueue_enabled: false,
+            });
+        }
         info!("Control plane listening for TPROXY TCPv4 on {}", tcp4_addr);
 
         let tcp6_listener = match bind_tproxy_tcp(tcp6_addr, tproxy_mark).and_then(|listener| {
@@ -823,7 +840,7 @@ impl RuntimeEpoch {
             } => event,
             command = commands.recv() => EpochEvent::Command(command),
             result = self.tcp.join_next(), if !self.tcp.is_empty() => reap_tcp(result),
-            result = accept_tcp_with_admission(&self.listeners.tcp4, self.listeners.tcp6.as_ref(), plane.concurrency_limit.clone(), plane.stats.clone()), if !plane.drain_tracker.should_reject() => EpochEvent::Accepted(result),
+            result = accept_tcp_with_admission(&self.listeners.tcp4, self.listeners.tcp6.as_ref(), plane.concurrency_limit.clone(), plane.stats.clone()), if !plane.startup_downgrades.userspace_only() && !plane.drain_tracker.should_reject() => EpochEvent::Accepted(result),
         }
     }
 }

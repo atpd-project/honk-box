@@ -47,7 +47,7 @@ honk-box --config /etc/honk/config.json
 
 用 `--store db` 时，只在数据库为空或由 API 导入配置时读取。文件模式下，`mode`、`proxy` 和 `delay` 也读这个路径。
 
-`reload` 忽略此项，只给运行中的实例发信号；运行中的实例按启动时用的路径执行 reload。
+`reload` 只用它来查找运行中的实例；该实例按启动时用的路径执行 reload。
 
 ### --log-file
 
@@ -79,6 +79,8 @@ honk-box --mock-ebpf
 
 使用 `MockEbpfBackend`，不加载内核 eBPF。
 
+配置中没有 `ebpf` 入站时不需要此选项：honk 会在没有内核数据面的情况下运行，不需要 `/sys/fs/bpf` 和 root，也不打开 TPROXY 端口。之后添加 `ebpf` 入站需要重启，不能靠 reload 生效。`--store db` 不做此检查，从管道启动（如 `-c /dev/stdin`）时也不做；这两种情况请加 `--mock-ebpf`。
+
 配置要求 `global.nfqueue_enable: true` 时，honk 记一条 warning，然后只在本进程关闭 NFQUEUE 暂存。
 
 ### --store
@@ -97,7 +99,7 @@ honk-box --store db --data-dir /var/lib/honk
 
 数据目录，状态数据库在它下面的 `state/honk.db`。`--store db`、`config export` 和 `admin reset` 会用到。
 
-用 `--store db` 时必须和 `global.data_dir` 相同；文件模式启动忽略此选项。
+用 `--store db` 时必须和 `global.data_dir` 相同。文件模式下，没有内核数据面的实例只在这里存放 [`reload`](#reload) 用的锁文件。
 
 ### 日志级别优先级
 
@@ -174,11 +176,18 @@ Android 实模式只支持本机 WAN 拦截，在启动和重载时拒绝 LAN �
 honk-box reload
 ```
 
-从已加锁的 `/run/honk-core.lock` 读取 PID，发送 `SIGHUP`。
+通过锁文件找到运行中的实例，从中读取 PID 并发送 `SIGHUP`。
 
-只报告信号送达成功；运行中的进程随后记录 `applied` 或 `rejected`。改动了路由规则、组或节点的 reload 生效后，会[关闭受影响的连接](../design/control-plane.md#reload-之后的连接)。mock 实例不持有这把锁。
+| 实例 | 锁文件 |
+| --- | --- |
+| 有内核数据面 | `/run/honk-core.lock`，每台主机一个，与 `--data-dir` 无关 |
+| 没有内核数据面：没有 `ebpf` 入站，或使用 `--mock-ebpf` | `<data-dir>/run/honk-userspace.lock` |
 
-真实数据面进程在它整个生命周期里持有这把锁，`reload` 先确认文件仍被锁定，再信任里面的 PID。`kill(2)` 成功送达，并不表示候选配置通过了校验，也不表示需重启字段检查过。
+指定了 `--data-dir` 时，`<data-dir>` 取其值，否则取 `-c` 文件中的 `data_dir`。执行 `reload` 时，`--data-dir` 和 `-c` 要与该实例相同。没有内核数据面的实例应各用自己的数据目录：两个实例共用一个目录时，`reload` 只能找到先启动的那个。如果没有这样的实例持有锁，`reload` 还会尝试 `/run/honk-core.lock`，除非指定了 `--mock-ebpf`。命令会输出所用的锁文件。无法创建锁文件时，实例记录一条 warning，并在没有锁的情况下运行。
+
+只报告信号送达成功；运行中的进程随后记录 `applied` 或 `rejected`。改动了路由规则、组或节点的 reload 生效后，会[关闭受影响的连接](../design/control-plane.md#reload-之后的连接)。
+
+进程在它整个生命周期里持有自己的锁，`reload` 先确认文件仍被锁定，再信任里面的 PID。`kill(2)` 成功送达，并不表示候选配置通过了校验，也不表示需重启字段检查过。
 
 #### mode
 

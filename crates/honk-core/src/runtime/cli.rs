@@ -7,13 +7,12 @@ use honk_config::Config;
 
 #[cfg(all(feature = "ebpf", target_os = "android"))]
 use super::process::raise_memlock_rlimit;
-use super::process::request_reload_file;
+use super::process::reload_running_instance;
 use crate::VERSION;
 #[cfg(feature = "ebpf")]
 use honk_ebpf_runtime::DEFAULT_BPF_OBJECT;
 #[cfg(feature = "ebpf")]
 use honk_ebpf_runtime::ebpf;
-use honk_platform as platform;
 use honk_provider::state;
 
 #[derive(clap::Subcommand, Debug)]
@@ -127,9 +126,49 @@ pub struct Cli {
     #[arg(long, value_enum, default_value = "file")]
     pub store: ConfigStore,
 
+    /// Set by [`Cli::select_datapath`]: the configuration has no `ebpf` inbound.
+    #[arg(skip)]
+    pub userspace_only: bool,
+
+    /// `config` is a merged copy of the user's files, made once at startup.
+    #[arg(skip)]
+    pub merged_config: bool,
+
     /// Runtime data directory holding the state db; must equal `global.data_dir`
     #[arg(long, value_name = "PATH", default_value = honk_config::paths::DEFAULT_DATA_DIR, global = true)]
     pub data_dir: PathBuf,
+}
+
+impl Cli {
+    /// Leaves out the kernel datapath if the configuration has no `ebpf` inbound to feed
+    /// it. A file that does not load fails startup, and needs no datapath either.
+    // shortcut: `--store db` always takes the kernel datapath unless `--mock-ebpf` is given;
+    // read the revision here if db instances without an `ebpf` inbound turn up.
+    pub fn select_datapath(&mut self) {
+        // A pipe can be read only once, so startup gets it and keeps the kernel datapath.
+        let is_pipe = std::fs::metadata(&self.config).is_ok_and(|file| !file.is_file());
+        if self.command.is_none() && self.store == ConfigStore::File && !is_pipe {
+            self.userspace_only =
+                load_startup_config(&self.config).is_none_or(|config| !config.has_ebpf_inbound());
+            self.mock_ebpf |= self.userspace_only;
+        }
+    }
+
+    pub(super) fn explicit_data_dir(&self) -> Option<&std::path::Path> {
+        let default = std::path::Path::new(honk_config::paths::DEFAULT_DATA_DIR);
+        (self.data_dir != default).then_some(&self.data_dir)
+    }
+}
+
+/// The configuration as startup loads it, without reporting its diagnostics.
+pub(super) fn load_startup_config(path: &std::path::Path) -> Option<Config> {
+    let mut diagnostics = Vec::new();
+    #[cfg(feature = "native_api")]
+    let config = crate::configuration::load_operator_config_captured(path, &mut diagnostics)
+        .map(|(config, _)| config);
+    #[cfg(not(feature = "native_api"))]
+    let config = crate::configuration::load_operator_config(path.to_str()?, &mut diagnostics);
+    config.ok()
 }
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,8 +268,11 @@ pub async fn handle_clash_command_with_native(
             }
         }
         ClashCommand::Reload => {
-            let pid = request_reload_file(platform::open_instance_lock(false)?)?;
-            println!("Reload requested for honk-core process {pid}");
+            let (pid, lock) = reload_running_instance(cli)?;
+            println!(
+                "Reload requested for honk-core process {pid}, found through {}",
+                lock.display()
+            );
         }
         ClashCommand::Mode { mode } => {
             anyhow::ensure!(

@@ -67,8 +67,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn main() -> anyhow::Result<()> {
     match cli::dispatch_from_env() {
         cli::Dispatch::Handled(res) => res,
-        // `_merged` lives until the run ends: a reload reads that file again.
-        cli::Dispatch::Run(args, _merged) => core_entry::run_with_args(args),
+        // `merged` lives until the run ends: a reload reads that file again.
+        cli::Dispatch::Run(args, merged) => core_entry::run_with_args(args, merged.is_none()),
     }
 }
 

@@ -33,7 +33,7 @@
 
 启动时保持内核 admission 关闭，直到用户态能够接收每个重定向流：
 
-1. 真实模式取得 `/run/honk-core.lock`，最多等待 240 秒让前一个实例退出，并把进程 PID 发布到已锁文件；`honk-box reload` 读取该 PID 并发送 `SIGHUP`。未取得锁的后继实例在读取配置和打开状态数据库之前退出。Mock 模式不取得进程全局锁。
+1. 真实模式取得 `/run/honk-core.lock`，最多等待 240 秒让前一个实例退出，并把进程 PID 发布到已锁文件；`honk-box reload` 读取该 PID 并发送 `SIGHUP`。未取得锁的后继实例在打开状态数据库之前退出。没有内核数据面的实例不取得这把锁，而是把 PID 发布到 `<data-dir>/run/honk-userspace.lock`。
 2. 加载并校验配置、选择 `global.data_dir`，在任何网络 I/O 前初始化进程 bypass mark，提升 `RLIMIT_NOFILE`，并取得一次不可变的描述符预算快照。
 3. 在网络刷新前恢复持久化订阅。只有没有有效已恢复内容的订阅，才参与五秒首次拉取宽限期。
 4. 真实实例完成锁交接后，再探测固定 NFQUEUE 队列的前置条件。mock 模式、不带 `ebpf` 的模式，或前置检查失败时，记 warning，只在本进程关掉 NFQUEUE；前置检查不会拒绝保留的 nftables table，因为安装阶段会回收残留的自有状态。

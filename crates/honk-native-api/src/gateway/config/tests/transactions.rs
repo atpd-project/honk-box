@@ -273,7 +273,7 @@ async fn sighup_queued_behind_a_source_write_loads_the_written_bytes() {
     let mut requests = JoinSet::new();
     requests.spawn(async move { request.send().await });
     timeout(WAIT, entered).await.unwrap().unwrap();
-    fixture.service.request_sighup().unwrap();
+    fixture.service.request_sighup(None).unwrap();
     resume.send(()).unwrap();
     let release = fixture.next_reload().await;
     let operation = accepted(
@@ -1006,7 +1006,7 @@ async fn removed_destination_settings_survive_export_reload_and_sighup() {
     let operation = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
     assert_eq!(fixture.terminal(&operation).await["status"], "succeeded");
     assert_warnings(&fixture.get(CONFIG).await);
-    fixture.service.request_sighup().unwrap();
+    fixture.service.request_sighup(None).unwrap();
     fixture.barrier().await;
     assert_warnings(&fixture.get(CONFIG).await);
     assert_eq!(fixture.reloads.load(Ordering::SeqCst), 2);

@@ -39,7 +39,7 @@ use super::{
     types::{RequestId, WriteRefusal},
 };
 use honk_core::configuration::{
-    Accepted, AcceptedSources, MAX_SOURCE_BYTES, MAX_SOURCES, SourceUpdate,
+    Accepted, AcceptedSources, MAX_SOURCE_BYTES, MAX_SOURCES, ReloadAnswer, SourceUpdate,
 };
 
 /// Replacement and creation content bound: the body limit less the creation
@@ -123,7 +123,9 @@ enum Work {
         request: ValidationRequest,
         response: oneshot::Sender<Result<Value, ApiError>>,
     },
-    Sighup,
+    Sighup {
+        answer: Option<ReloadAnswer>,
+    },
 }
 
 impl ConfigService {
@@ -534,8 +536,8 @@ impl ConfigService {
             .map_err(|_| unavailable())
     }
 
-    pub(crate) fn request_sighup(&self) -> Result<(), ApiError> {
-        self.enqueue(Work::Sighup)
+    pub(crate) fn request_sighup(&self, answer: Option<ReloadAnswer>) -> Result<(), ApiError> {
+        self.enqueue(Work::Sighup { answer })
     }
 }
 
