@@ -252,11 +252,17 @@ impl Outbounds<'_> {
         (host, port): (&str, u16),
         dns: Option<&honk_dns::DnsService>,
     ) -> anyhow::Result<Resolved> {
-        // A lookup must not hold up a reload.
-        let router = self.router.read().await.clone();
-        if !router.has_resolve_rules() || parse_host_ip(host).is_some() {
+        if parse_host_ip(host).is_some() {
             return Ok(Resolved::default());
         }
+        let router = {
+            let router = self.router.read().await;
+            if !router.has_resolve_rules() {
+                return Ok(Resolved::default());
+            }
+            // A lookup must not hold up a reload.
+            router.clone()
+        };
         let unknown = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port);
         let mut info = inbound_ctx.connection(Some(host.to_owned()), unknown);
         let mut from = 0;
@@ -334,7 +340,7 @@ impl Outbounds<'_> {
         // An inbound's domain is looked up only for rules that need its address.
         // After a `resolve` rule, its answer is what the rules below it see.
         let skip_lookup = by_rule
-            || inbound_ctx.is_some() && {
+            || host_ip.is_none() && inbound_ctx.is_some() && {
                 let router = self.router.read().await;
                 !needs_destination_ip(&router, None)
             };
