@@ -1,3 +1,4 @@
 Changed
 
-- Server-side gRPC and XHTTP HTTP/2 inbounds start with a 64 KiB stream / 128 KiB connection window and dynamically expand to 1 MiB (capped at 64 concurrent large-window connections) once sustained traffic is observed, while enforcing `max_concurrent_streams` (128) and `max_header_list_size` (16 KiB).
+- The gRPC and XHTTP HTTP/2 servers raise the receive window of a stream from 256 KiB to 1 MiB once a connection has sustained uploads. At most 64 connections at a time have the large window; the others keep the previous one.
+- The XHTTP HTTP/2 server accepts at most 256 concurrent streams per connection, as the gRPC server already did, and both refuse request headers above 16 KiB.
