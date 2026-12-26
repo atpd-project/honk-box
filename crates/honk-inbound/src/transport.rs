@@ -31,8 +31,8 @@ use crate::reality::PrependStream;
 const MAX_HTTP_HEAD: usize = 16 * 1024;
 const MAX_WS_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 const MAX_WS_FRAME_SIZE: usize = 4 * 1024 * 1024;
-pub(crate) const MAX_XHTTP_SESSIONS: usize = 1024;
-pub(crate) const XHTTP_SESSION_IDLE_TTL: Duration = Duration::from_secs(60);
+const MAX_XHTTP_SESSIONS: usize = 1024;
+const XHTTP_SESSION_IDLE_TTL: Duration = Duration::from_secs(60);
 /// Maximum gRPC message payload size (matches standard gRPC / `sing-box` 4 MiB default).
 const MAX_GRPC_FRAME_LEN: usize = 4 * 1024 * 1024;
 const MAX_GRPC_PENDING_BYTES: usize = 256 * 1024;
@@ -569,9 +569,14 @@ async fn accept_grpc(
     Ok(())
 }
 
+#[derive(Clone)]
 pub(crate) struct XhttpSplitSession {
     pub(crate) ul_tx: mpsc::Sender<io::Result<Bytes>>,
     pub(crate) last_active: Instant,
+    /// Sequence number of the `packet-up` upload whose turn it is. Only HTTP/3 needs it.
+    pub(crate) next_upload: Arc<tokio::sync::watch::Sender<u64>>,
+    /// Read-locked by each upload whose body is being read. Only HTTP/3 needs it.
+    pub(crate) uploading: Arc<tokio::sync::RwLock<()>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -580,7 +585,7 @@ pub(crate) enum XhttpRegisterError {
     CapacityExceeded,
 }
 
-pub(crate) fn prune_xhttp_sessions(
+fn prune_xhttp_sessions(
     sessions: &mut HashMap<String, XhttpSplitSession>,
     now: Instant,
     idle_ttl: Duration,
@@ -610,6 +615,8 @@ pub(crate) fn try_register_xhttp_session(
         XhttpSplitSession {
             ul_tx,
             last_active: now,
+            next_upload: Arc::new(tokio::sync::watch::Sender::new(0)),
+            uploading: Arc::default(),
         },
     );
     Ok(())

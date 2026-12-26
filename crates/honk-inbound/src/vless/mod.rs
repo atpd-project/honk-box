@@ -78,15 +78,15 @@ pub async fn spawn(
         let h3_users = Arc::clone(&users);
         let h3_router = Arc::clone(&router);
         let h3_name = name.clone();
-        let h3_handler: crate::transport::StreamHandler = Arc::new(move |logical| {
+        let h3_handler: crate::xhttp_h3::H3StreamHandler = Arc::new(move |logical, peer| {
             let users = Arc::clone(&h3_users);
             let router = Arc::clone(&h3_router);
             let name = h3_name.clone();
             Box::pin(async move {
                 if let Err(err) =
-                    handle_client(logical, actual_listen, &users, &name, mux_enabled, router).await
+                    handle_client(logical, peer, &users, &name, mux_enabled, router).await
                 {
-                    debug!(inbound = %name, error = %err, "vless xhttp H3 stream ended");
+                    debug!(inbound = %name, %peer, error = %err, "vless xhttp H3 stream ended");
                 }
             })
         });
