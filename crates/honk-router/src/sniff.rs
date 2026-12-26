@@ -1,8 +1,8 @@
 use honk_config::routing::SNIFFED_PROTOCOLS;
 
 use super::{
-    CompiledCondition, CompiledPredicate, CompiledRoute, ConnectionInfo, DomainRouting, Router,
-    protocol_value,
+    CompiledCondition, CompiledPredicate, CompiledRoute, ConnectionInfo, DomainRouting, Facts,
+    Router, protocol_value,
 };
 
 /// What a gateway flow has to be sniffed for before it can be routed.
@@ -68,17 +68,18 @@ impl Router {
         if self.sniffs.is_empty() {
             return Some(SniffPlan::ALL);
         }
+        let facts = Facts::new(conn);
         let routed_at = self
             .routes
             .iter()
-            .position(|route| self.matches_route(route, conn, domain_facts, |_, _| {}))
+            .position(|route| self.matches_route(route, &facts, domain_facts, |_, _| {}))
             .unwrap_or(usize::MAX);
         let mut plan: Option<SniffPlan> = None;
         for sniff in self
             .sniffs
             .iter()
             .take_while(|sniff| sniff.position <= routed_at)
-            .filter(|sniff| self.reaches_sniff(sniff, conn, domain_facts))
+            .filter(|sniff| self.reaches_sniff(sniff, &facts, domain_facts))
         {
             let plan = plan.get_or_insert(SniffPlan {
                 protocols: 0,
@@ -114,22 +115,23 @@ impl Router {
         {
             return None;
         }
+        let facts = Facts::new(conn);
         // The rule that matches now counts too: a negated condition can stop matching.
         let reachable = self
             .routes
             .iter()
-            .position(|route| self.matches_route(route, conn, None, |_, _| {}))
+            .position(|route| self.matches_route(route, &facts, None, |_, _| {}))
             .map_or(self.routes.len(), |at| at + 1);
         self.routes[..reachable]
             .iter()
-            .any(|route| self.depends_on_sniffing(route, conn))
+            .any(|route| self.depends_on_sniffing(route, &facts))
             .then_some(SniffPlan::ALL)
     }
 
     /// Whether sniffing `conn` can change the result of `route`: a condition
     /// needs it, and none of the others already rules a match out.
-    fn depends_on_sniffing(&self, route: &CompiledRoute, conn: &ConnectionInfo) -> bool {
-        let l4 = protocol_value(conn.protocol);
+    fn depends_on_sniffing(&self, route: &CompiledRoute, facts: &Facts<'_>) -> bool {
+        let l4 = protocol_value(facts.protocol());
         let mut depends = false;
         route.conditions.iter().all(|condition| {
             if needs_sniffing(&condition.predicate, l4) {
@@ -140,7 +142,7 @@ impl Router {
                 std::slice::from_ref(condition),
                 false,
                 route.id as usize,
-                conn,
+                facts,
                 None,
                 |_, _| {},
             )
@@ -150,7 +152,7 @@ impl Router {
     pub(super) fn reaches_sniff(
         &self,
         sniff: &CompiledSniff,
-        conn: &ConnectionInfo,
+        facts: &Facts<'_>,
         domain_facts: Option<&DomainRouting>,
     ) -> bool {
         sniff.conditions.is_empty()
@@ -158,7 +160,7 @@ impl Router {
                 &sniff.conditions,
                 sniff.invert,
                 sniff.position,
-                conn,
+                facts,
                 domain_facts,
                 |_, _| {},
             )

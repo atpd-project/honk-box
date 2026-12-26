@@ -279,7 +279,7 @@ impl Router {
                 } else {
                     match self.evaluate_predicate::<true>(
                         &condition.predicate,
-                        input,
+                        &input,
                         None,
                         Some(deadline),
                     ) {

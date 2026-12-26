@@ -21,6 +21,7 @@ pub mod rule_set_handle;
 mod sniff;
 pub mod srs;
 pub mod srs_mmap;
+use connection::Facts;
 pub use connection::{ConnectionInfo, PredicateInput};
 pub use domain::{CompactDomainSet, CompiledRegexSet};
 use domain::{DomainMatcher, DomainRegistry};
@@ -531,7 +532,11 @@ impl Router {
             client: None,
             ..conn.clone()
         });
-        let sniffed_from = unsniffed.as_ref().map_or(0, |unsniffed| {
+        let facts = Facts::new(conn);
+        let unsniffed = unsniffed
+            .as_ref()
+            .map(|unsniffed| (unsniffed, Facts::new(unsniffed)));
+        let sniffed_from = unsniffed.as_ref().map_or(0, |(_, unsniffed)| {
             conn.sniffed_protocol
                 .and_then(sniffed_protocol_bit)
                 .and_then(|bit| {
@@ -543,13 +548,13 @@ impl Router {
                 .map_or(usize::MAX, |sniff| sniff.position)
         });
         self.routes.iter().enumerate().find_map(|(index, route)| {
-            let (conn, domain_bitmap) = match &unsniffed {
-                Some(unsniffed) if index < sniffed_from => (unsniffed, domain_bitmap),
+            let (conn, facts, domain_bitmap) = match &unsniffed {
+                Some((conn, facts)) if index < sniffed_from => (*conn, facts, domain_bitmap),
                 // The sniffed name replaces what DNS said about the address.
-                Some(_) if conn.domain.is_some() => (conn, None),
-                _ => (conn, domain_bitmap),
+                Some(_) if conn.domain.is_some() => (conn, &facts, None),
+                _ => (conn, &facts, domain_bitmap),
             };
-            let matched = self.matches_route(route, conn, domain_bitmap, |condition, matched| {
+            let matched = self.matches_route(route, facts, domain_bitmap, |condition, matched| {
                 observe(index, Some(condition), matched);
             });
             observe(index, None, matched);
@@ -577,7 +582,7 @@ impl Router {
     fn matches_route(
         &self,
         route: &CompiledRoute,
-        conn: &ConnectionInfo,
+        facts: &Facts<'_>,
         domain_bitmap: Option<&DomainRouting>,
         observe: impl FnMut(usize, bool),
     ) -> bool {
@@ -585,7 +590,7 @@ impl Router {
             &route.conditions,
             route.invert,
             route.id as usize,
-            conn,
+            facts,
             domain_bitmap,
             observe,
         )
@@ -596,40 +601,16 @@ impl Router {
         conditions: &[CompiledCondition],
         invert: bool,
         position: usize,
-        conn: &ConnectionInfo,
+        facts: &Facts<'_>,
         domain_bitmap: Option<&DomainRouting>,
         mut observe: impl FnMut(usize, bool),
     ) -> bool {
-        let input = PredicateInput {
-            domain: conn.domain.as_deref(),
-            dst_ip: Some(conn.dst_ip),
-            dst_port: Some(conn.dst_port),
-            src_ip: Some(conn.src_ip),
-            src_port: Some(conn.src_port),
-            protocol: conn.protocol,
-            sniffed_protocol: conn.sniffed_protocol,
-            process_name: conn.process_name.as_deref(),
-            mac: conn.mac.as_deref(),
-            dscp: conn.dscp,
-            clash_mode: Some(conn.clash_mode),
-            inbound: conn.inbound.as_deref(),
-            inbound_type: conn.inbound_type.as_deref(),
-            auth_user: conn.auth_user.as_deref(),
-            user_id: conn.user_id,
-            android_user: conn.android_user,
-            package_name: conn.package_name.as_deref(),
-            process_path: conn.process_path.as_deref(),
-            domain_is_ech: Some(conn.domain_is_ech),
-            interface_name: conn.interface_name.as_deref(),
-            user: conn.user.as_deref(),
-            client: conn.client.as_deref(),
-            resolved: resolve::seen_from(&conn.resolved, position),
-        };
+        let input = facts.at(position);
         let matched = !conditions.is_empty()
             && conditions.iter().enumerate().all(|(index, condition)| {
                 // Production absence is a miss before negation; simulations retain unknown.
                 let matched = self
-                    .evaluate_predicate::<false>(&condition.predicate, input, domain_bitmap, None)
+                    .evaluate_predicate::<false>(&condition.predicate, &input, domain_bitmap, None)
                     .unwrap_or(false);
                 let matched = if condition.not { !matched } else { matched };
                 observe(index, matched);
@@ -641,7 +622,7 @@ impl Router {
     fn evaluate_predicate<const BOUNDED: bool>(
         &self,
         predicate: &CompiledPredicate,
-        input: PredicateInput<'_>,
+        input: &PredicateInput<'_>,
         domain_bitmap: Option<&DomainRouting>,
         deadline: Option<std::time::Instant>,
     ) -> Option<bool> {
