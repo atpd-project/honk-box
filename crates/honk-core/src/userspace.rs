@@ -91,18 +91,21 @@ fn dial_io_error(error: anyhow::Error) -> io::Error {
 /// Tries every address in turn, each with an equal share of the time that is left.
 #[cfg(not(target_os = "windows"))]
 async fn connect_direct_any(addrs: &[SocketAddr], timeout: Duration) -> io::Result<TcpStream> {
-    use std::time::Instant;
-    let deadline = Instant::now() + timeout;
+    let timed_out = || io::Error::new(io::ErrorKind::TimedOut, "direct TCP connect timed out");
+    if let [addr] = addrs {
+        return tokio::time::timeout(timeout, honk_transport::util::connect_direct(*addr))
+            .await
+            .map_err(|_| timed_out())?;
+    }
+    let deadline = std::time::Instant::now() + timeout;
     let mut last = io::Error::new(io::ErrorKind::AddrNotAvailable, "DNS lookup empty");
     for (index, addr) in addrs.iter().enumerate() {
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
         let share = left / u32::try_from(addrs.len() - index).unwrap_or(u32::MAX);
         match tokio::time::timeout(share, honk_transport::util::connect_direct(*addr)).await {
             Ok(Ok(stream)) => return Ok(stream),
             Ok(Err(error)) => last = error,
-            Err(_) => {
-                last = io::Error::new(io::ErrorKind::TimedOut, "direct TCP connect timed out");
-            }
+            Err(_) => last = timed_out(),
         }
     }
     Err(last)
@@ -918,11 +921,14 @@ impl UserspaceRouter {
         stream: Box<dyn AsyncReadWrite>,
         meta: &InboundMeta,
         effective_target: &TargetAddr,
-        proxy: String,
+        proxy: &str,
         rule: String,
         process: Option<String>,
         groups: Vec<String>,
     ) -> Box<dyn AsyncReadWrite> {
+        if !self.tracker.is_enabled() {
+            return stream;
+        }
         let (destination, domain) = match effective_target {
             TargetAddr::Ip(addr) => (addr.to_string(), None),
             TargetAddr::Domain(host, port) => (format!("{host}:{port}"), Some(host.clone())),
@@ -932,7 +938,7 @@ impl UserspaceRouter {
             meta.src_addr,
             destination,
             domain,
-            proxy,
+            proxy.to_owned(),
             rule,
             process,
             groups,
@@ -1138,9 +1144,16 @@ impl UserspaceRouter {
             RouteDecision::Direct => {
                 #[cfg(not(target_os = "windows"))]
                 let stream = {
-                    let addrs =
-                        Self::target_addrs(&state, target, &resolved, meta.src_addr).await?;
-                    let stream = connect_direct_any(&addrs, state.connect_timeout).await?;
+                    let stream = if let TargetAddr::Ip(addr) = target
+                        && resolved.is_empty()
+                    {
+                        connect_direct_any(std::slice::from_ref(addr), state.connect_timeout)
+                            .await?
+                    } else {
+                        let addrs =
+                            Self::target_addrs(&state, target, &resolved, meta.src_addr).await?;
+                        connect_direct_any(&addrs, state.connect_timeout).await?
+                    };
                     let _ = stream.set_nodelay(true);
                     stream
                 };
@@ -1169,7 +1182,7 @@ impl UserspaceRouter {
                     Box::new(stream),
                     meta,
                     effective_target,
-                    "direct".to_owned(),
+                    "direct",
                     rule_desc,
                     pname,
                     groups,
@@ -1192,7 +1205,7 @@ impl UserspaceRouter {
                     ps.stream,
                     meta,
                     effective_target,
-                    ep.tag().to_owned(),
+                    ep.tag(),
                     rule_desc,
                     pname,
                     groups,
@@ -1232,7 +1245,7 @@ impl UserspaceRouter {
             proxy_stream.stream,
             meta,
             effective_target,
-            target.node.name,
+            &target.node.name,
             rule_desc,
             pname,
             groups,
@@ -1416,16 +1429,20 @@ impl InboundRouter for UserspaceRouter {
         target: &TargetAddr,
         stream: &mut (dyn tokio::io::AsyncRead + Unpin + Send),
     ) -> io::Result<(Box<dyn AsyncReadWrite>, Vec<u8>)> {
-        let pname = self
-            .within_setup_limit(self.process_name(meta.src_addr, false))
-            .await?;
+        let state = self.state();
+        let pname = if self.process_lookup.is_some() && state.needs_process_lookup {
+            self.within_setup_limit(self.process_name(meta.src_addr, false))
+                .await?
+        } else {
+            None
+        };
         // Sniffing has its own timeout, so a silent client does not use up the dial's.
         let (sniff, buffered) = match target {
-            TargetAddr::Ip(dst) => {
+            TargetAddr::Ip(dst) if state.router.may_sniff_userspace() => {
                 let plan = self.sniff_plan(meta, *dst, "tcp", pname.as_deref());
                 self.sniffer.tcp(plan, meta, *dst, stream).await
             }
-            TargetAddr::Domain(..) => Default::default(),
+            _ => Default::default(),
         };
         let upstream = self
             .within_setup_limit(self.connect_tcp(meta, target, pname, &sniff))

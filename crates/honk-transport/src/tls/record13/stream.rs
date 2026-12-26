@@ -22,7 +22,7 @@ use super::{
 const MAX_KEY_UPDATES: u8 = 32;
 
 /// A bulk transfer drains the buffer between records too, and growing it again zeroes 260 KiB.
-pub(super) const SMALL_READS_BEFORE_SHRINK: u8 = 32;
+pub(super) const SMALL_READS_BEFORE_SHRINK: u16 = 256;
 
 /// Pure-Rust TLS 1.3 record stream over an arbitrary `AsyncRead + AsyncWrite`,
 /// using BoringSSL `EVP_AEAD` directly with zero BIO callbacks or `Waker::clone`.
@@ -43,7 +43,7 @@ pub struct Tls13RecordStream<S> {
     pub(super) rx_off: usize,
     pub(super) rx_len: usize,
     /// Reads in a row that would have fit the initial buffer.
-    pub(super) small_reads: u8,
+    pub(super) small_reads: u16,
     pub(super) plain_off: usize,
     pub(super) plain_end: usize,
     post_hs_buf: Vec<u8>,
