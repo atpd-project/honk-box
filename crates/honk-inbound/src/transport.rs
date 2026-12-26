@@ -14,7 +14,9 @@ use futures_util::{Sink, Stream};
 use honk_adapter::AsyncReadWrite;
 use honk_config::node::StreamTransportOptions;
 use honk_transport::transport::{
-    H2_MAX_WRITE, H2_PREFACE, WS_MAGIC, grpc_service_path, normalize_transport_path,
+    H2_LARGE_WINDOW, H2_MAX_CONCURRENT_STREAMS, H2_MAX_HEADER_LIST_SIZE, H2_MAX_WRITE, H2_PREFACE,
+    H2_SMALL_WINDOW, H2WindowDemand, WS_MAGIC, grpc_service_path, normalize_transport_path,
+    try_acquire_large_h2_window,
 };
 use parking_lot::Mutex;
 use sha1::{Digest as _, Sha1};
@@ -31,12 +33,9 @@ const MAX_WS_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 const MAX_WS_FRAME_SIZE: usize = 4 * 1024 * 1024;
 const MAX_XHTTP_SESSIONS: usize = 1024;
 const XHTTP_SESSION_IDLE_TTL: Duration = Duration::from_secs(60);
-const GRPC_INITIAL_WINDOW_SIZE: u32 = 256 * 1024;
-const GRPC_INITIAL_CONN_WINDOW_SIZE: u32 = 4 * 1024 * 1024;
-const GRPC_MAX_CONCURRENT_STREAMS: u32 = 256;
 /// Maximum gRPC message payload size (matches standard gRPC / `sing-box` 4 MiB default).
 const MAX_GRPC_FRAME_LEN: usize = 4 * 1024 * 1024;
-const MAX_GRPC_PENDING_BYTES: usize = GRPC_INITIAL_WINDOW_SIZE as usize;
+const MAX_GRPC_PENDING_BYTES: usize = 256 * 1024;
 
 pub(crate) type StreamHandler =
     Arc<dyn Fn(Box<dyn AsyncReadWrite>) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
@@ -488,13 +487,30 @@ async fn accept_grpc(
     on_stream: StreamHandler,
 ) -> io::Result<()> {
     let mut h2_conn = h2::server::Builder::new()
-        .initial_window_size(GRPC_INITIAL_WINDOW_SIZE)
-        .initial_connection_window_size(GRPC_INITIAL_CONN_WINDOW_SIZE)
-        .max_concurrent_streams(GRPC_MAX_CONCURRENT_STREAMS)
+        .initial_window_size(H2_SMALL_WINDOW)
+        .initial_connection_window_size(2 * H2_SMALL_WINDOW)
+        .max_concurrent_streams(H2_MAX_CONCURRENT_STREAMS)
+        .max_header_list_size(H2_MAX_HEADER_LIST_SIZE)
         .handshake::<_, Bytes>(stream)
         .await
         .map_err(io::Error::other)?;
-    while let Some(res) = h2_conn.accept().await {
+    let window_signal = Arc::new(tokio::sync::Notify::new());
+    let mut large_window_credit = None;
+    loop {
+        let next = tokio::select! {
+            res = h2_conn.accept() => res,
+            _ = window_signal.notified(), if large_window_credit.is_none() => {
+                if let Some(permit) = try_acquire_large_h2_window() {
+                    h2_conn.set_target_window_size(H2_LARGE_WINDOW);
+                    let _ = h2_conn.set_initial_window_size(H2_LARGE_WINDOW);
+                    large_window_credit = Some(permit);
+                }
+                continue;
+            }
+        };
+        let Some(res) = next else {
+            break;
+        };
         let (req, mut respond) = match res {
             Ok(pair) => pair,
             Err(_) => break,
@@ -518,8 +534,9 @@ async fn accept_grpc(
             continue;
         };
         let handler = Arc::clone(&on_stream);
+        let signal = Arc::clone(&window_signal);
         tokio::spawn(async move {
-            let grpc = ServerGrpcStream::new(req.into_body(), send);
+            let grpc = ServerGrpcStream::new(req.into_body(), send).with_demand(signal);
             handler(Box::new(grpc)).await;
         });
     }
@@ -578,16 +595,34 @@ async fn accept_xhttp(
     on_stream: StreamHandler,
 ) -> io::Result<()> {
     let mut h2_conn = h2::server::Builder::new()
-        .initial_window_size(256 * 1024)
-        .initial_connection_window_size(4 * 1024 * 1024)
+        .initial_window_size(H2_SMALL_WINDOW)
+        .initial_connection_window_size(2 * H2_SMALL_WINDOW)
+        .max_concurrent_streams(H2_MAX_CONCURRENT_STREAMS)
+        .max_header_list_size(H2_MAX_HEADER_LIST_SIZE)
         .handshake::<_, Bytes>(stream)
         .await
         .map_err(io::Error::other)?;
 
     let split_sessions: Arc<Mutex<HashMap<String, XhttpSplitSession>>> =
         Arc::new(Mutex::new(HashMap::new()));
+    let window_signal = Arc::new(tokio::sync::Notify::new());
+    let mut large_window_credit = None;
 
-    while let Some(res) = h2_conn.accept().await {
+    loop {
+        let next = tokio::select! {
+            res = h2_conn.accept() => res,
+            _ = window_signal.notified(), if large_window_credit.is_none() => {
+                if let Some(permit) = try_acquire_large_h2_window() {
+                    h2_conn.set_target_window_size(H2_LARGE_WINDOW);
+                    let _ = h2_conn.set_initial_window_size(H2_LARGE_WINDOW);
+                    large_window_credit = Some(permit);
+                }
+                continue;
+            }
+        };
+        let Some(res) = next else {
+            break;
+        };
         let (req, mut respond) = match res {
             Ok(pair) => pair,
             Err(_) => break,
@@ -617,8 +652,12 @@ async fn accept_xhttp(
                 continue;
             };
             let handler = Arc::clone(&on_stream);
+            let signal = Arc::clone(&window_signal);
             tokio::spawn(async move {
-                handler(Box::new(H2BodyStream::new(req.into_body(), send))).await;
+                handler(Box::new(
+                    H2BodyStream::new(req.into_body(), send).with_demand(signal),
+                ))
+                .await;
             });
             continue;
         }
@@ -738,11 +777,13 @@ async fn accept_xhttp(
             };
             if let Some(tx) = ul_tx {
                 let mut body = req.into_body();
+                let mut demand = H2WindowDemand::new(Arc::clone(&window_signal));
                 tokio::spawn(async move {
                     while let Some(res) = body.data().await {
                         match res {
                             Ok(chunk) => {
                                 let _ = body.flow_control().release_capacity(chunk.len());
+                                demand.consume(chunk.len());
                                 if !chunk.is_empty() && tx.send(Ok(chunk)).await.is_err() {
                                     break;
                                 }
@@ -787,6 +828,7 @@ pub(crate) struct H2BodyStream {
     recv: h2::RecvStream,
     send: h2::SendStream<Bytes>,
     read_buf: BytesMut,
+    demand: Option<H2WindowDemand>,
     eof: bool,
     closed: bool,
 }
@@ -805,9 +847,15 @@ impl H2BodyStream {
             recv,
             send,
             read_buf: BytesMut::new(),
+            demand: None,
             eof: false,
             closed: false,
         }
+    }
+
+    pub(crate) fn with_demand(mut self, signal: Arc<tokio::sync::Notify>) -> Self {
+        self.demand = Some(H2WindowDemand::new(signal));
+        self
     }
 }
 
@@ -837,6 +885,9 @@ impl AsyncRead for H2BodyStream {
                 Poll::Ready(Some(Ok(data))) => {
                     if !data.is_empty() {
                         let _ = self.recv.flow_control().release_capacity(data.len());
+                        if let Some(demand) = &mut self.demand {
+                            demand.consume(data.len());
+                        }
                         self.read_buf.extend_from_slice(&data);
                     }
                 }
@@ -890,6 +941,7 @@ struct ServerGrpcStream {
     recv: h2::RecvStream,
     send: h2::SendStream<Bytes>,
     frames: BytesMut,
+    demand: Option<H2WindowDemand>,
     payload_remaining: usize,
     trailing_skip: usize,
     eof: bool,
@@ -928,6 +980,7 @@ impl ServerGrpcStream {
             recv,
             send,
             frames: BytesMut::new(),
+            demand: None,
             payload_remaining: 0,
             trailing_skip: 0,
             eof: false,
@@ -935,10 +988,18 @@ impl ServerGrpcStream {
         }
     }
 
+    fn with_demand(mut self, signal: Arc<tokio::sync::Notify>) -> Self {
+        self.demand = Some(H2WindowDemand::new(signal));
+        self
+    }
+
     fn consume_frames(&mut self, n: usize) {
         self.frames.advance(n);
         if n > 0 {
             let _ = self.recv.flow_control().release_capacity(n);
+            if let Some(demand) = &mut self.demand {
+                demand.consume(n);
+            }
         }
     }
 
