@@ -180,6 +180,18 @@ where
 {
     stream.write_all(&[VLESS_VERSION, 0x00]).await?;
     stream.flush().await?;
+    serve_xudp(stream, meta, router).await
+}
+
+/// The frames alone; under Vision the relay writes the VLESS response header.
+pub(super) async fn serve_xudp<S>(
+    stream: S,
+    meta: InboundMeta,
+    router: Arc<dyn InboundRouter>,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let (mut reader, writer) = tokio::io::split(stream);
     let writer = Arc::new(Mutex::new(writer));
     let mut sessions: HashMap<u16, UdpSession> = HashMap::new();

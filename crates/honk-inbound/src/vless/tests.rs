@@ -9,8 +9,8 @@ use crate::{InboundMeta, InboundRouter, TargetAddr};
 use super::vision::relay_vision;
 use super::vision_handoff::copy_one_way;
 use super::{
-    ATYP_IPV4, CMD_TCP, VISION_CMD_CONTINUE, VISION_CMD_DIRECT, VISION_CMD_END, VISION_FLOW,
-    VLESS_VERSION, VlessUser, handle_client,
+    ATYP_IPV4, CMD_MUX, CMD_TCP, VISION_CMD_CONTINUE, VISION_CMD_DIRECT, VISION_CMD_END,
+    VISION_FLOW, VLESS_VERSION, VlessUser, handle_client,
 };
 
 #[tokio::test]
@@ -456,8 +456,139 @@ impl InboundRouter for RejectingRouter {
     }
 }
 
+fn vision_request(uuid: [u8; 16], cmd: u8) -> Vec<u8> {
+    let mut req = vec![VLESS_VERSION];
+    req.extend_from_slice(&uuid);
+    req.push((2 + VISION_FLOW.len()) as u8);
+    req.push(0x0a);
+    req.push(VISION_FLOW.len() as u8);
+    req.extend_from_slice(VISION_FLOW.as_bytes());
+    req.push(cmd);
+    req
+}
+
+struct EchoRouter;
+
+#[async_trait::async_trait]
+impl InboundRouter for EchoRouter {
+    async fn open_tcp(
+        &self,
+        _meta: &InboundMeta,
+        _target: &TargetAddr,
+    ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
+    }
+
+    async fn open_udp(
+        &self,
+        _meta: &InboundMeta,
+        target: &TargetAddr,
+    ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
+        let TargetAddr::Ip(target) = target else {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "unused"));
+        };
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+        socket.connect(target).await?;
+        Ok(Arc::new(honk_adapter::UdpSocketTransport::new(
+            Arc::new(socket),
+            *target,
+        )))
+    }
+}
+
+/// #293: a Vision client pads the XUDP frames too, in both directions.
+#[tokio::test]
+async fn xudp_with_the_vision_flow_is_unpadded_and_padded() {
+    let echo = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let echo_addr = echo.local_addr().unwrap();
+    let echo_task = tokio::spawn(async move {
+        let mut buf = [0u8; 2048];
+        loop {
+            let (n, from) = echo.recv_from(&mut buf).await.unwrap();
+            echo.send_to(&buf[..n], from).await.unwrap();
+        }
+    });
+
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let uuid = [0x66u8; 16];
+    let users = vec![VlessUser {
+        name: "vision".to_string(),
+        uuid,
+        vision: true,
+    }];
+    let peer: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+    let server = tokio::spawn(async move {
+        handle_client(
+            server,
+            peer,
+            &users,
+            "test-vless",
+            false,
+            Arc::new(EchoRouter),
+        )
+        .await
+    });
+
+    let mut address = vec![0x02];
+    address.extend_from_slice(&echo_addr.port().to_be_bytes());
+    address.push(ATYP_IPV4);
+    address.extend_from_slice(&[127, 0, 0, 1]);
+    let xudp = |status: u8| {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&(4 + address.len() as u16).to_be_bytes());
+        frame.extend_from_slice(&[0, 0, status, 0x01]);
+        frame.extend_from_slice(&address);
+        frame.extend_from_slice(&4u16.to_be_bytes());
+        frame.extend_from_slice(b"ping");
+        frame
+    };
+
+    let mut req = vision_request(uuid, CMD_MUX);
+    req.extend_from_slice(&uuid);
+    let new = xudp(0x01);
+    req.push(VISION_CMD_CONTINUE);
+    req.extend_from_slice(&(new.len() as u16).to_be_bytes());
+    req.extend_from_slice(&7u16.to_be_bytes());
+    req.extend_from_slice(&new);
+    req.extend_from_slice(&[0xcc; 7]);
+    client.write_all(&req).await.unwrap();
+
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut head = [0u8; 2 + 16 + 5];
+        client.read_exact(&mut head).await.unwrap();
+        assert_eq!(&head[..2], &[VLESS_VERSION, 0x00]);
+        assert_eq!(&head[2..18], &uuid);
+        let content = u16::from_be_bytes([head[19], head[20]]) as usize;
+        let padding = u16::from_be_bytes([head[21], head[22]]) as usize;
+        let mut body = vec![0u8; content + padding];
+        client.read_exact(&mut body).await.unwrap();
+        body.truncate(content);
+        body
+    })
+    .await
+    .expect("a padded reply");
+    assert_eq!(reply, xudp(0x02));
+
+    drop(client);
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("the session ends with its client")
+        .unwrap()
+        .ok();
+    echo_task.abort();
+}
+
 #[tokio::test]
 async fn client_vision_flow_rejected_when_user_vision_disabled() {
+    let mut tcp = vision_request([0x55u8; 16], CMD_TCP);
+    tcp.extend_from_slice(&80u16.to_be_bytes());
+    tcp.push(ATYP_IPV4);
+    tcp.extend_from_slice(&[127, 0, 0, 1]);
+    vision_flow_is_rejected(tcp).await;
+    vision_flow_is_rejected(vision_request([0x55u8; 16], CMD_MUX)).await;
+}
+
+async fn vision_flow_is_rejected(req: Vec<u8>) {
     let (mut client, server) = tokio::io::duplex(1024);
     let uuid = [0x55u8; 16];
     let users = vec![VlessUser {
@@ -466,19 +597,6 @@ async fn client_vision_flow_rejected_when_user_vision_disabled() {
         vision: false,
     }];
     let peer: SocketAddr = "127.0.0.1:40000".parse().unwrap();
-
-    let mut req = Vec::new();
-    req.push(VLESS_VERSION);
-    req.extend_from_slice(&uuid);
-    let addons_len = 2 + VISION_FLOW.len();
-    req.push(addons_len as u8);
-    req.push(0x0a);
-    req.push(VISION_FLOW.len() as u8);
-    req.extend_from_slice(VISION_FLOW.as_bytes());
-    req.push(CMD_TCP);
-    req.extend_from_slice(&80u16.to_be_bytes());
-    req.push(ATYP_IPV4);
-    req.extend_from_slice(&[127, 0, 0, 1]);
 
     let client_task = tokio::spawn(async move {
         client.write_all(&req).await.unwrap();

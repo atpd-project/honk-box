@@ -19,7 +19,7 @@ use tracing::debug;
 use crate::tls::{AcceptedTlsStream, ServerTlsAcceptor};
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
-use udp::{handle_packetaddr_udp, handle_xudp};
+use udp::{handle_packetaddr_udp, handle_xudp, serve_xudp};
 use vision::relay_vision;
 
 const VLESS_VERSION: u8 = 0;
@@ -220,6 +220,8 @@ where
         client_flow = parse_addons_flow(&addons);
     }
 
+    let client_vision = client_flow.as_deref() == Some(VISION_FLOW);
+
     let cmd = reader.read_u8().await?;
     let meta = InboundMeta {
         inbound_name: inbound_name.to_string(),
@@ -229,18 +231,7 @@ where
         src_addr: peer,
     };
 
-    if cmd == CMD_MUX {
-        if let Some(tls) = as_fast_tls_mut(reader.get_mut()) {
-            tls.set_one_record_per_read(false);
-        }
-        reader.finish_head();
-        return handle_xudp(reader, meta, router).await;
-    }
-
-    let port = reader.read_u16().await?;
-    let target = read_vless_addr(&mut reader, port).await?;
-
-    if client_flow.as_deref() == Some(VISION_FLOW) && !vision_enabled {
+    if client_vision && !vision_enabled {
         debug!(
             inbound = inbound_name,
             user = %matched_user.name,
@@ -252,6 +243,32 @@ where
             "vless vision flow is not enabled for this user",
         ));
     }
+    if cmd == CMD_MUX {
+        // Unlike TCP, XUDP without the flow stays unpadded for a Vision user.
+        if client_vision {
+            let (stream, head_buf, pos, len) = reader.into_parts();
+            let leftover = &head_buf[pos..len];
+            let (frames, relayed) = tokio::io::duplex(64 * 1024);
+            let mut serve = std::pin::pin!(serve_xudp(frames, meta, router));
+            return tokio::select! {
+                served = &mut serve => served,
+                relay = relay_vision(stream, leftover, relayed, expected_uuid, inbound_name) => {
+                    // The relay dropped its end, so this reads EOF and stops the reply tasks.
+                    let served = serve.await;
+                    relay.and(served)
+                }
+            };
+        }
+        if let Some(tls) = as_fast_tls_mut(reader.get_mut()) {
+            tls.set_one_record_per_read(false);
+        }
+        reader.finish_head();
+        return handle_xudp(reader, meta, router).await;
+    }
+
+    let port = reader.read_u16().await?;
+    let target = read_vless_addr(&mut reader, port).await?;
+
     let use_vision = vision_enabled;
 
     match cmd {
