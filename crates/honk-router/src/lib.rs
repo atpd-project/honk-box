@@ -286,6 +286,9 @@ impl Router {
                 })
                 .collect();
             route.expression = native::join_expressions(route.condition_expressions.iter());
+            if route.invert {
+                route.expression = format!("!({})", route.expression);
+            }
         }
 
         let mut sniffs = Vec::new();
