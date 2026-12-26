@@ -2,51 +2,33 @@
 //!
 //! Binds UDP on the same address/port as the TCP listener when an inbound uses
 //! `transport: xhttp` with TLS ALPN containing `"h3"` (non-REALITY).
-//!
-//! QUIC streams overtake each other, so an upload may arrive before the download request
-//! that opens its session, and `packet-up` uploads may arrive out of order. Both wait for
-//! their turn here.
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Context as _;
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::{Buf, Bytes};
 use honk_adapter::AsyncReadWrite;
 use honk_config::inbound::InboundTlsConfig;
 use http::{Method, Response, StatusCode};
-use parking_lot::Mutex;
 use quinn::{ServerConfig, TransportConfig};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
-use tokio::sync::{Notify, RwLock, mpsc, oneshot, watch};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::watch;
 use tokio::task::JoinSet;
-use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 use crate::h3_stop::{self, Stopped};
-use crate::transport::{
-    ServerTransport, XhttpRegisterError, XhttpSplitSession, check_path_match,
-    try_register_xhttp_session,
+use crate::transport::{ServerTransport, check_path_match};
+use crate::xhttp_session::{
+    Bridge, ClientGone, DownloadBody, GRACE, Sessions, UploadBody, run_session, send_download,
+    session_and_seq, start_handler, upload_while_handled,
 };
 
 const MAX_H3_HEADER_BYTES: u64 = 16 * 1024;
-/// Split sessions of one listener.
-const MAX_H3_SESSIONS: usize = 16 * 1024;
-/// How long an upload waits for the download request of its session, and a session whose
-/// download has ended for more uploads. `packet-up` has no other sign of its end.
-const DOWNLOAD_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
-/// How long a session may stay without its first upload.
-const FIRST_UPLOAD_WAIT: Duration = Duration::from_secs(30);
-/// How long a handler may go on after its client left, and an upload after its handler ended.
-/// A client that sees its upload refused may drop the rest of the response.
-const GRACE: Duration = Duration::from_secs(30);
-const BRIDGE_BYTES: usize = 256 * 1024;
-const DOWNLOAD_CHUNK: usize = 16 * 1024;
 
 /// Serves one logical stream of the client at the given address.
 pub(crate) type H3StreamHandler = Arc<
@@ -61,7 +43,7 @@ pub(crate) fn wants_xhttp_h3<'a>(
     transport: &'a ServerTransport,
     tls: Option<&InboundTlsConfig>,
 ) -> Option<&'a str> {
-    let ServerTransport::Xhttp { path } = transport else {
+    let ServerTransport::Xhttp { path, .. } = transport else {
         return None;
     };
     let tls = tls?;
@@ -160,87 +142,6 @@ pub(crate) fn spawn_xhttp_h3(
     Ok(shutdown_tx)
 }
 
-#[derive(Default)]
-struct Sessions {
-    open: Mutex<HashMap<String, XhttpSplitSession>>,
-    registered: Notify,
-}
-
-/// Removes the session when its download ends.
-struct Registered {
-    sessions: Arc<Sessions>,
-    id: String,
-    upload: mpsc::WeakSender<io::Result<Bytes>>,
-    uploading: Arc<RwLock<()>>,
-}
-
-impl Drop for Registered {
-    fn drop(&mut self) {
-        let mut open = self.sessions.open.lock();
-        if let Some(upload) = self.upload.upgrade()
-            && open
-                .get(&self.id)
-                .is_some_and(|session| session.ul_tx.same_channel(&upload))
-        {
-            open.remove(&self.id);
-        }
-    }
-}
-
-impl Sessions {
-    fn register(
-        self: &Arc<Self>,
-        id: String,
-    ) -> Result<(Registered, mpsc::Receiver<io::Result<Bytes>>), XhttpRegisterError> {
-        // An empty chunk ends the upload.
-        let (tx, rx) = mpsc::channel(128);
-        let upload = tx.downgrade();
-        let uploading = {
-            let mut open = self.open.lock();
-            // An idle session is still in use, so it never makes room for another.
-            try_register_xhttp_session(
-                &mut open,
-                id.clone(),
-                tx,
-                Instant::now(),
-                MAX_H3_SESSIONS,
-                Duration::MAX,
-            )?;
-            Arc::clone(&open[&id].uploading)
-        };
-        self.registered.notify_waiters();
-        let registered = Registered {
-            sessions: Arc::clone(self),
-            id,
-            upload,
-            uploading,
-        };
-        Ok((registered, rx))
-    }
-
-    fn find(&self, id: &str) -> Option<XhttpSplitSession> {
-        self.open.lock().get_mut(id).map(|session| {
-            session.last_active = Instant::now();
-            session.clone()
-        })
-    }
-
-    async fn wait_for(&self, id: &str) -> Option<XhttpSplitSession> {
-        let found = async {
-            loop {
-                let registered = self.registered.notified();
-                tokio::pin!(registered);
-                registered.as_mut().enable();
-                if let Some(session) = self.find(id) {
-                    return session;
-                }
-                registered.await;
-            }
-        };
-        tokio::time::timeout(DOWNLOAD_WAIT, found).await.ok()
-    }
-}
-
 fn status(status: StatusCode) -> Response<()> {
     let mut response = Response::new(());
     *response.status_mut() = status;
@@ -325,14 +226,7 @@ async fn serve_request(
         send_h3_status(&mut stream, StatusCode::NOT_FOUND).await;
         return;
     }
-    // `<session>` or `<session>/<seq>`; empty for `stream-one`.
-    let suffix = path
-        .strip_prefix(expected_path)
-        .unwrap_or("")
-        .trim_matches('/');
-    let mut segments = suffix.split('/');
-    let session_id = segments.next().filter(|id| !id.is_empty());
-    let seq = segments.next().map(str::parse::<u64>);
+    let (session_id, seq) = session_and_seq(expected_path, path);
 
     if req.method() == Method::GET {
         let session_id = session_id.unwrap_or("default").to_owned();
@@ -351,106 +245,6 @@ async fn serve_request(
     }
 }
 
-/// Our side of a logical stream. The handler runs on its own, so it still delivers what it
-/// has when the client leaves, for [`GRACE`].
-struct Bridge {
-    from_handler: ReadHalf<DuplexStream>,
-    to_handler: WriteHalf<DuplexStream>,
-    /// Cancelled when the handler has ended.
-    handler_end: CancellationToken,
-    /// To be sent when the client got everything; dropping it means that the client left.
-    served: oneshot::Sender<()>,
-}
-
-fn start_handler(on_stream: &H3StreamHandler, peer: SocketAddr) -> Bridge {
-    let (logical, bridge) = tokio::io::duplex(BRIDGE_BYTES);
-    let handler_end = CancellationToken::new();
-    let running = handler_end.clone().drop_guard();
-    let (served, client_served) = oneshot::channel::<()>();
-    let handler = on_stream(Box::new(logical), peer);
-    tokio::spawn(async move {
-        let _running = running;
-        let abandoned = async {
-            if client_served.await.is_ok() {
-                std::future::pending::<()>().await;
-            }
-            tokio::time::sleep(GRACE).await;
-        };
-        tokio::select! {
-            () = handler => {}
-            () = abandoned => debug!(%peer, "xhttp H3 stream ended after its client left"),
-        }
-    });
-    let (from_handler, to_handler) = tokio::io::split(bridge);
-    Bridge {
-        from_handler,
-        to_handler,
-        handler_end,
-        served,
-    }
-}
-
-/// The client is gone, or broke the protocol.
-struct ClientGone;
-
-/// Drops the stream once the client has the whole response.
-async fn send_download<S>(
-    mut from: ReadHalf<DuplexStream>,
-    stream: &mut Option<h3::server::RequestStream<S, Bytes>>,
-    stopped: Stopped,
-) -> Result<(), ClientGone>
-where
-    S: h3::quic::SendStream<Bytes>,
-{
-    let Some(send) = stream else {
-        return Err(ClientGone);
-    };
-    let copy = async {
-        let mut buf = BytesMut::new();
-        loop {
-            buf.reserve(DOWNLOAD_CHUNK);
-            if from.read_buf(&mut buf).await.map_err(|_| ClientGone)? == 0 {
-                break;
-            }
-            send.send_data(buf.split().freeze())
-                .await
-                .map_err(|_| ClientGone)?;
-        }
-        send.finish().await.map_err(|_| ClientGone)
-    };
-    tokio::select! {
-        result = copy => result?,
-        () = stopped => return Err(ClientGone),
-    }
-    *stream = None;
-    Ok(())
-}
-
-/// Dropping an unfinished response would end it as if it were complete.
-fn cancel_download<S>(stream: Option<h3::server::RequestStream<S, Bytes>>)
-where
-    S: h3::quic::SendStream<Bytes>,
-{
-    if let Some(mut stream) = stream {
-        stream.stop_stream(h3::error::Code::H3_REQUEST_CANCELLED);
-    }
-}
-
-/// Runs `copy` until it ends, or [`GRACE`] after the handler has.
-async fn upload_while_handled(
-    copy: impl Future<Output = Result<(), ClientGone>>,
-    handler_end: CancellationToken,
-) -> Result<(), ClientGone> {
-    tokio::select! {
-        // Nobody misses the upload of an ended handler, so its loss must not cancel the response.
-        result = copy => if handler_end.is_cancelled() { Ok(()) } else { result },
-        () = async {
-            handler_end.cancelled().await;
-            tokio::time::sleep(GRACE).await;
-        } => Ok(()),
-    }
-}
-
 /// `stream-one`: single bidirectional H3 POST request/response body.
 async fn serve_stream_one(mut stream: H3Stream, on_stream: &H3StreamHandler, client: ClientEnd) {
     let mut response = status(StatusCode::OK);
@@ -462,13 +256,12 @@ async fn serve_stream_one(mut stream: H3Stream, on_stream: &H3StreamHandler, cli
         return;
     }
     let (send, mut recv) = stream.split();
-    let mut send = Some(send);
     let Bridge {
         from_handler,
         mut to_handler,
         handler_end,
         served,
-    } = start_handler(on_stream, client.peer);
+    } = start_handler(|logical| on_stream(logical, client.peer));
     let copy = async move {
         while let Some(mut chunk) = recv.recv_data().await.map_err(|_| ClientGone)? {
             let bytes = chunk.copy_to_bytes(chunk.remaining());
@@ -480,11 +273,9 @@ async fn serve_stream_one(mut stream: H3Stream, on_stream: &H3StreamHandler, cli
     };
     // The upload may outlast the download, but not the handler.
     let upload = upload_while_handled(copy, handler_end);
-    let download = send_download(from_handler, &mut send, client.stopped);
+    let download = send_download(from_handler, H3Download::new(send, client.stopped));
     if tokio::try_join!(upload, download).is_ok() {
         let _ = served.send(());
-    } else {
-        cancel_download(send);
     }
 }
 
@@ -495,13 +286,9 @@ async fn serve_download(
     sessions: &Arc<Sessions>,
     client: ClientEnd,
 ) {
-    let (registered, mut uploads) = match sessions.register(session_id) {
+    let (registered, uploads) = match sessions.register(session_id) {
         Ok(session) => session,
-        Err(err) => {
-            let code = match err {
-                XhttpRegisterError::Duplicate => StatusCode::CONFLICT,
-                XhttpRegisterError::CapacityExceeded => StatusCode::TOO_MANY_REQUESTS,
-            };
+        Err(code) => {
             send_h3_status(&mut stream, code).await;
             return;
         }
@@ -509,56 +296,9 @@ async fn serve_download(
     if stream.send_response(status(StatusCode::OK)).await.is_err() {
         return;
     }
-    let Bridge {
-        from_handler,
-        mut to_handler,
-        handler_end,
-        served,
-    } = start_handler(on_stream, client.peer);
-    let mut stream = Some(stream);
-    let download_over = CancellationToken::new();
-    let over = download_over.clone();
-    let uploading = Arc::clone(&registered.uploading);
-    let copy = async move {
-        let mut next = tokio::time::timeout(FIRST_UPLOAD_WAIT, uploads.recv())
-            .await
-            .map_err(|_| ClientGone)?;
-        while let Some(chunk) = next {
-            let chunk = chunk.map_err(|_| ClientGone)?;
-            if chunk.is_empty() {
-                break;
-            }
-            // Discarded once the handler has ended.
-            let _ = to_handler.write_all(&chunk).await;
-            next = loop {
-                tokio::select! {
-                    next = uploads.recv() => break next,
-                    () = async {
-                        over.cancelled().await;
-                        tokio::time::sleep(DOWNLOAD_WAIT).await;
-                    } => {
-                        // A slow upload is not over. One that ended just now left its data here.
-                        if uploading.try_write().is_ok() {
-                            break uploads.try_recv().ok();
-                        }
-                    }
-                }
-            };
-        }
-        let _ = to_handler.shutdown().await;
-        Ok::<_, ClientGone>(())
-    };
-    let upload = upload_while_handled(copy, handler_end);
-    let download = async {
-        send_download(from_handler, &mut stream, client.stopped).await?;
-        download_over.cancel();
-        Ok::<_, ClientGone>(())
-    };
-    if tokio::try_join!(upload, download).is_ok() {
-        let _ = served.send(());
-    } else {
-        cancel_download(stream);
-    }
+    let bridge = start_handler(|logical| on_stream(logical, client.peer));
+    let download = H3Download::new(stream, client.stopped);
+    run_session(registered, uploads, bridge, download).await;
 }
 
 async fn serve_upload(
@@ -571,84 +311,86 @@ async fn serve_upload(
         send_h3_status(&mut stream, StatusCode::NOT_FOUND).await;
         return;
     };
-    let delivered = tokio::select! {
-        result = deliver(&mut stream, seq, &session) => result,
-        () = session.ul_tx.closed() => Err(StatusCode::GONE),
-    };
-    if delivered == Err(StatusCode::GONE) {
-        // The session is over, which its download tells. A failed upload could make the client
-        // drop the rest of that download.
-        let discard = async { while let Ok(Some(_)) = stream.recv_data().await {} };
-        let _ = tokio::time::timeout(GRACE, discard).await;
+    if seq.is_none() && stream.send_response(status(StatusCode::OK)).await.is_err() {
+        return;
     }
-    match delivered {
-        // The response to a `stream-up` upload is already on its way.
-        _ if seq.is_none() => {
-            let _ = stream.finish().await;
-        }
-        Ok(()) | Err(StatusCode::GONE) => send_h3_status(&mut stream, StatusCode::OK).await,
-        Err(code) => send_h3_status(&mut stream, code).await,
+    let delivered = session.upload(&mut stream, seq).await;
+    if seq.is_none() {
+        let _ = stream.finish().await;
+    } else {
+        let code = delivered.err().unwrap_or(StatusCode::OK);
+        send_h3_status(&mut stream, code).await;
     }
 }
 
-async fn deliver(
-    stream: &mut H3Stream,
-    seq: Option<u64>,
-    session: &XhttpSplitSession,
-) -> Result<(), StatusCode> {
-    let tx = &session.ul_tx;
-    match seq {
-        Some(seq) => {
-            let mut next = session.next_upload.subscribe();
-            let in_turn = next
-                .wait_for(|next| *next >= seq)
-                .await
-                .is_ok_and(|next| *next == seq);
-            if !in_turn {
-                return Err(StatusCode::CONFLICT);
-            }
-        }
-        None => stream
-            .send_response(status(StatusCode::OK))
-            .await
-            .map_err(|_| StatusCode::BAD_REQUEST)?,
+impl UploadBody for H3Stream {
+    async fn next(&mut self) -> io::Result<Option<Bytes>> {
+        let chunk = self.recv_data().await.map_err(io::Error::other)?;
+        Ok(chunk.map(|mut chunk| chunk.copy_to_bytes(chunk.remaining())))
     }
-    let _uploading = session.uploading.read().await;
-    loop {
-        match stream.recv_data().await {
-            Ok(Some(mut chunk)) => {
-                let bytes = chunk.copy_to_bytes(chunk.remaining());
-                if !bytes.is_empty() && tx.send(Ok(bytes)).await.is_err() {
-                    return Err(StatusCode::GONE);
-                }
-            }
-            Ok(None) => break,
-            Err(err) => {
-                // Bytes are missing, so the session cannot go on.
-                let _ = tx.send(Err(io::Error::other(err))).await;
-                return Err(StatusCode::BAD_REQUEST);
-            }
+}
+
+/// Cancels the response when dropped before its end, which would look like a complete one.
+struct H3Download<S: h3::quic::SendStream<Bytes>> {
+    stream: h3::server::RequestStream<S, Bytes>,
+    stopped: Stopped,
+    finished: bool,
+}
+
+impl<S: h3::quic::SendStream<Bytes>> H3Download<S> {
+    fn new(stream: h3::server::RequestStream<S, Bytes>, stopped: Stopped) -> Self {
+        Self {
+            stream,
+            stopped,
+            finished: false,
         }
     }
-    match seq {
-        Some(seq) => {
-            session.next_upload.send_replace(seq.saturating_add(1));
-        }
-        None => {
-            let _ = tx.send(Ok(Bytes::new())).await;
+}
+
+impl<S: h3::quic::SendStream<Bytes>> DownloadBody for H3Download<S> {
+    async fn send(&mut self, data: Bytes) -> Result<(), ClientGone> {
+        tokio::select! {
+            sent = self.stream.send_data(data) => sent.map_err(|_| ClientGone),
+            () = &mut self.stopped => Err(ClientGone),
         }
     }
-    Ok(())
+
+    async fn finish(&mut self) -> Result<(), ClientGone> {
+        tokio::select! {
+            finished = self.stream.finish() => finished.map_err(|_| ClientGone)?,
+            () = &mut self.stopped => return Err(ClientGone),
+        }
+        self.finished = true;
+        Ok(())
+    }
+
+    async fn stopped(&mut self) {
+        (&mut self.stopped).await;
+    }
+}
+
+impl<S: h3::quic::SendStream<Bytes>> Drop for H3Download<S> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.stream
+                .stop_stream(h3::error::Code::H3_REQUEST_CANCELLED);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::AsyncReadExt;
+    use tokio::sync::mpsc;
+
     use super::*;
+    use crate::xhttp_session::DOWNLOAD_WAIT;
 
     #[test]
     fn wants_xhttp_h3_requires_xhttp_tls_non_reality_and_h3_alpn() {
         let xhttp = ServerTransport::Xhttp {
             path: "/xhttp".into(),
+            sessions: Arc::default(),
         };
         let raw = ServerTransport::Raw;
 
