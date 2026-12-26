@@ -202,7 +202,8 @@ async fn open_upstream(
     meta: &InboundMeta,
     target: &TargetAddr,
     stream: &mut TcpStream,
-    [accepted, refused, early]: [&[u8]; 3],
+    [accepted, early]: [&[u8]; 2],
+    refused: fn(&io::Error) -> &'static [u8],
 ) -> io::Result<Box<dyn AsyncReadWrite>> {
     let mut payload = Payload {
         stream: &mut *stream,
@@ -215,7 +216,7 @@ async fn open_upstream(
         Ok(opened) => opened,
         Err(error) => {
             if unanswered.len() == accepted.len() {
-                let _ = stream.write_all(refused).await;
+                let _ = stream.write_all(refused(&error)).await;
             }
             return Err(error);
         }
@@ -306,12 +307,9 @@ async fn handle_socks4(
         auth_user,
         src_addr,
     };
-    let replies: [&[u8]; 3] = [
-        &[0x00, 0x5A, 0, 0, 0, 0, 0, 0],
-        &[0x00, 0x5B, 0, 0, 0, 0, 0, 0],
-        &[],
-    ];
-    let upstream = open_upstream(&*router, &meta, &target, &mut stream, replies).await?;
+    let replies: [&[u8]; 2] = [&[0x00, 0x5A, 0, 0, 0, 0, 0, 0], &[]];
+    let refused = |_: &io::Error| &[0x00, 0x5B, 0, 0, 0, 0, 0, 0][..];
+    let upstream = open_upstream(&*router, &meta, &target, &mut stream, replies, refused).await?;
     relay_bidirectional(stream, upstream, name).await;
     Ok(())
 }
@@ -393,12 +391,10 @@ async fn handle_socks5(
                 auth_user,
                 src_addr,
             };
-            let replies: [&[u8]; 3] = [
-                &[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0],
-                &[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0],
-                &[],
-            ];
-            let upstream = open_upstream(&*router, &meta, &target, &mut stream, replies).await?;
+            let replies: [&[u8]; 2] = [&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0], &[]];
+            let refused = |_: &io::Error| &[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0][..];
+            let upstream =
+                open_upstream(&*router, &meta, &target, &mut stream, replies, refused).await?;
             relay_bidirectional(stream, upstream, name).await;
             Ok(())
         }
@@ -637,7 +633,8 @@ async fn handle_socks5_udp_associate_with_limits(
                     inbound_type,
                     protocol: "socks5-udp",
                     auth_user: auth_user.clone(),
-                    src_addr,
+                    // The control connection has another port, which no UDP socket owns.
+                    src_addr: client_udp,
                 };
                 let (opening, more) = mpsc::channel(UDP_OPENING_QUEUE);
                 let transport = Arc::new(OnceLock::new());
@@ -743,12 +740,13 @@ async fn handle_http(
 
     if method.eq_ignore_ascii_case("CONNECT") {
         let target = parse_authority(raw_target, 443)?;
-        let replies: [&[u8]; 3] = [
+        let replies: [&[u8]; 2] = [
             b"HTTP/1.1 200 Connection Established\r\n\r\n",
-            &[],
             &buf[header_end..],
         ];
-        let upstream = open_upstream(&*router, &meta, &target, &mut stream, replies).await?;
+        let refused = http_refusal;
+        let upstream =
+            open_upstream(&*router, &meta, &target, &mut stream, replies, refused).await?;
         relay_bidirectional(stream, upstream, name).await;
         return Ok(());
     }
@@ -763,10 +761,21 @@ async fn handle_http(
     let slash = if path.starts_with('/') { "" } else { "/" };
     let req_line = format!("{method} {slash}{path} {version}");
     let sanitized = sanitize_plain_http_proxy_request(&buf, header_end, &req_line, authority);
-    let replies: [&[u8]; 3] = [&[], &[], &sanitized];
-    let upstream = open_upstream(&*router, &meta, &target, &mut stream, replies).await?;
+    let replies: [&[u8]; 2] = [&[], &sanitized];
+    let refused = http_refusal;
+    let upstream = open_upstream(&*router, &meta, &target, &mut stream, replies, refused).await?;
     relay_bidirectional(stream, upstream, name).await;
     Ok(())
+}
+
+/// Tells a client that routing blocked its request apart from one whose target is unreachable.
+fn http_refusal(error: &io::Error) -> &'static [u8] {
+    // The OS refusing a connection is not a routing decision.
+    if error.kind() == io::ErrorKind::PermissionDenied && error.raw_os_error().is_none() {
+        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    } else {
+        b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    }
 }
 
 /// Strip proxy credentials and hop-by-hop connection headers before forwarding
@@ -1275,6 +1284,61 @@ mod tests {
         srv.await.unwrap();
     }
 
+    /// #291: the client learns at once, and why, that its request goes nowhere.
+    #[tokio::test]
+    async fn http_requests_that_are_not_routed_get_an_error() {
+        struct RefusingRouter(io::ErrorKind);
+
+        #[async_trait]
+        impl InboundRouter for RefusingRouter {
+            async fn open_tcp(
+                &self,
+                _meta: &InboundMeta,
+                _target: &TargetAddr,
+            ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+                Err(self.0.into())
+            }
+
+            async fn open_udp(
+                &self,
+                _meta: &InboundMeta,
+                _target: &TargetAddr,
+            ) -> io::Result<Arc<dyn PacketTransport>> {
+                Err(self.0.into())
+            }
+        }
+
+        for request in [
+            "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n",
+            "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n",
+        ] {
+            for (kind, status) in [
+                (io::ErrorKind::PermissionDenied, "403 Forbidden"),
+                (io::ErrorKind::ConnectionRefused, "502 Bad Gateway"),
+            ] {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let mut client = TcpStream::connect(listener.local_addr().unwrap())
+                    .await
+                    .unwrap();
+                let (server, peer) = listener.accept().await.unwrap();
+                client.write_all(request.as_bytes()).await.unwrap();
+                let router = Arc::new(RefusingRouter(kind));
+                handle_conn(server, peer, "in", &[], router, ProtocolMode::Mixed, true)
+                    .await
+                    .unwrap_err();
+                let mut reply = String::new();
+                tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut reply))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(
+                    reply.starts_with(&format!("HTTP/1.1 {status}\r\n")),
+                    "{request:?}: {reply:?}"
+                );
+            }
+        }
+    }
+
     #[derive(Debug)]
     struct EchoPacketTransport {
         target: SocketAddr,
@@ -1308,12 +1372,14 @@ mod tests {
 
     struct UdpEchoRouter {
         open_count: AtomicUsize,
+        src_addr: Mutex<Option<SocketAddr>>,
     }
 
     impl UdpEchoRouter {
         fn new() -> Self {
             Self {
                 open_count: AtomicUsize::new(0),
+                src_addr: Mutex::new(None),
             }
         }
     }
@@ -1330,10 +1396,11 @@ mod tests {
 
         async fn open_udp(
             &self,
-            _meta: &InboundMeta,
+            meta: &InboundMeta,
             target: &TargetAddr,
         ) -> io::Result<Arc<dyn PacketTransport>> {
             self.open_count.fetch_add(1, Ordering::SeqCst);
+            *self.src_addr.lock() = Some(meta.src_addr);
             let addr = match target {
                 TargetAddr::Ip(addr) => *addr,
                 TargetAddr::Domain(_, port) => SocketAddr::from(([127, 0, 0, 1], *port)),
@@ -1461,6 +1528,12 @@ mod tests {
         assert_eq!(reply_src, TargetAddr::Ip(target));
         assert_eq!(&buf[3 + consumed..n], b"hello");
         assert_eq!(router.open_count.load(Ordering::SeqCst), 1);
+        // The process of the flow is looked up by this address.
+        assert_eq!(
+            *router.src_addr.lock(),
+            Some(client.local_addr().unwrap()),
+            "the UDP socket, not the control connection"
+        );
 
         // A second UDP socket on the same IP (different port) must be dropped once pinned.
         let other_port = UdpSocket::bind("127.0.0.1:0").await.unwrap();
