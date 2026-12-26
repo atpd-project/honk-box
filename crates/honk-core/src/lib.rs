@@ -69,6 +69,21 @@ pub mod userspace;
 /// Its endpoint-driver deaths are lifecycle noise; log capture for the APIs excludes it.
 pub const QUIET_TARGET: &str = "quinn::endpoint";
 
+/// Trust the CA certificates of the `certificate` section from now on. Call it before
+/// the first download.
+#[cfg(any(unix, feature = "userspace"))]
+pub fn install_roots(config: &honk_config::Config) -> anyhow::Result<()> {
+    let roots = config.certificate.as_ref();
+    honk_transport::tls::install_roots(roots)?;
+    #[cfg(feature = "tailscale")]
+    honk_tailscale::install_roots(
+        roots
+            .map(honk_transport::tls::configured_roots)
+            .transpose()?,
+    )?;
+    Ok(())
+}
+
 #[cfg(not(unix))]
 pub const VERSION: &str = env!("HONK_VERSION");
 #[cfg(not(unix))]

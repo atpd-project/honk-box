@@ -37,6 +37,7 @@ quinn.workspace = true
 quinn-proto.workspace = true
 rand.workspace = true
 rcgen = { workspace = true, optional = true }
+rustls-native-certs.workspace = true
 serde.workspace = true
 sha2.workspace = true
 socket2.workspace = true

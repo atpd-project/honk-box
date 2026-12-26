@@ -13,6 +13,7 @@ pub mod relay;
 pub mod ssh;
 pub mod taildrop;
 mod tls;
+pub use tls::install_roots;
 pub mod transport;
 pub mod wg;
 

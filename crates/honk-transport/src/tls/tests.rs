@@ -11,6 +11,40 @@ fn root_store_clones_share_one_store() {
     assert_eq!(a.as_ptr(), b.as_ptr());
 }
 
+#[test]
+fn the_certificate_section_names_the_trusted_roots() {
+    use honk_config::config::{CertificateConfig, CertificateStore};
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+    let (cert, _) = server_cert();
+    let only = CertificateConfig {
+        store: CertificateStore::None,
+        ..Default::default()
+    };
+    let count = |config: &CertificateConfig| configured_roots(config).map(|roots| roots.len());
+    assert_eq!(count(&only).unwrap(), 0);
+
+    std::fs::write(path("ca.pem"), &cert).unwrap();
+    std::fs::write(path("notes.txt"), "none here").unwrap();
+    let mut every = CertificateConfig {
+        certificate: vec![cert],
+        certificate_path: vec![path("ca.pem")],
+        certificate_directory_path: vec![path(""), path("absent")],
+        ..only
+    };
+    assert_eq!(count(&every).unwrap(), 3);
+    every.store = CertificateStore::Mozilla;
+    assert!(count(&every).unwrap() > 50);
+
+    for path in [path("absent"), path("notes.txt")] {
+        let broken = CertificateConfig {
+            certificate_path: vec![path],
+            ..only.clone()
+        };
+        assert!(count(&broken).is_err());
+    }
+}
+
 /// No context keeps a private copy of the OS CA bundle (~0.8 MiB each):
 /// verifying, non-verifying and REALITY connectors all hold the shared store.
 #[test]

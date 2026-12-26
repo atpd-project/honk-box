@@ -138,8 +138,10 @@ impl Client {
         builder.set_alpn_protos(b"\x08http/1.1")?;
         // Android and Windows have no CA bundle at BoringSSL's default paths. Replacing
         // the store also ignores a bundle another Windows user put at those paths.
-        #[cfg(any(target_os = "android", windows))]
-        builder.set_cert_store(honk_transport::tls::root_store()?);
+        if cfg!(any(target_os = "android", windows)) || honk_transport::tls::has_configured_roots()
+        {
+            builder.set_cert_store(honk_transport::tls::root_store()?);
+        }
         Ok(Self {
             tls: Some(builder.build()),
         })

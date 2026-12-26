@@ -731,6 +731,7 @@ pub async fn run_with_apis(
     }
 
     honk_transport::util::init_bypass_mark(config.ebpf_inbound().effective_so_mark())?;
+    crate::install_roots(&config)?;
     honk_transport::util::init_bypass_marks(bypass_mark_table)?;
     #[cfg(feature = "ebpf")]
     platform::network::set_default_interface_probe(|| {
