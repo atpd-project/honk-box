@@ -9,6 +9,10 @@
 )]
 pub mod vocab;
 
+#[cfg(feature = "inspect")]
+#[path = "rules.rs"]
+pub mod rules;
+
 #[derive(Clone, Default)]
 pub struct DnsObserver;
 

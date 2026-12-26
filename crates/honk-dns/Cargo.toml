@@ -13,7 +13,9 @@ path = "src/lib.rs"
 
 [features]
 default = []
-native_api = ["honk-group/flow_observation", "honk-group/owned_tasks", "honk-outbound/flow_observation", "honk-outbound/owned_tasks", "honk-router/native_api"]
+# Cache listing, single-entry invalidation and diagnostic queries, without per-query observation.
+inspect = ["honk-router/native_api"]
+native_api = ["inspect", "honk-group/flow_observation", "honk-group/owned_tasks", "honk-outbound/flow_observation", "honk-outbound/owned_tasks", "honk-router/native_api"]
 dns_syslog = []
 tailscale = ["dep:honk-tailscale", "honk-outbound/tailscale"]
 dns_bench = []

@@ -69,6 +69,10 @@ pub const QUIET_TARGET: &str = "quinn::endpoint";
 
 #[cfg(not(unix))]
 pub const VERSION: &str = env!("HONK_VERSION");
+#[cfg(not(unix))]
+pub const REVISION: &str = env!("HONK_REVISION");
+#[cfg(not(unix))]
+pub const TARGET: &str = env!("HONK_TARGET");
 
 #[cfg(all(unix, any(test, feature = "test_support")))]
 #[doc(hidden)]

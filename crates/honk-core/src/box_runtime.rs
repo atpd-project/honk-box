@@ -423,14 +423,7 @@ impl SubscriptionRefreshComponent {
         }
         let mgr = honk_provider::subscription::SubscriptionManager::new()?;
         let mut fetched = std::collections::HashMap::new();
-        for mut sub in subscriptions {
-            // This router cannot carry a download yet, so the default, which
-            // follows the routing rules on the gateway, goes direct.
-            if matches!(sub.download_detour.as_str(), "" | "routing") {
-                sub.download_detour = "direct".to_owned();
-            }
-            // Applied when the nodes are merged, so a reload can change it.
-            sub.override_dialer = None;
+        for sub in subscriptions.into_iter().map(Self::fetchable) {
             match mgr.fetch(&sub).await {
                 Ok(nodes) => {
                     failed.lock().remove(&sub.name);
@@ -453,6 +446,38 @@ impl SubscriptionRefreshComponent {
             }
         }
         userspace.set_subscription_nodes(fetched)
+    }
+
+    fn fetchable(
+        mut sub: honk_config::subscription::Subscription,
+    ) -> honk_config::subscription::Subscription {
+        // This router cannot carry a download yet, so the default, which
+        // follows the routing rules on the gateway, goes direct.
+        if matches!(sub.download_detour.as_str(), "" | "routing") {
+            sub.download_detour = "direct".to_owned();
+        }
+        // Applied when the nodes are merged, so a reload can change it.
+        sub.override_dialer = None;
+        sub
+    }
+
+    /// Fetches the enabled subscription `name` now and returns how many nodes it has. A failed
+    /// fetch leaves its nodes as they are.
+    pub async fn refresh_named(
+        userspace: &crate::userspace::UserspaceRouter,
+        name: &str,
+    ) -> anyhow::Result<usize> {
+        let sub = userspace
+            .subscriptions()
+            .into_iter()
+            .find(|sub| sub.name == name)
+            .ok_or_else(|| anyhow::anyhow!("no enabled subscription has this name"))?;
+        let nodes = honk_provider::subscription::SubscriptionManager::new()?
+            .fetch(&Self::fetchable(sub))
+            .await?;
+        let count = nodes.len();
+        userspace.set_subscription_nodes([(name.to_owned(), nodes)].into())?;
+        Ok(count)
     }
 }
 

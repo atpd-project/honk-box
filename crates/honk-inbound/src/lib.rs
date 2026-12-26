@@ -56,7 +56,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use honk_adapter::normalize_ip;
-pub use honk_adapter::{InboundMeta, InboundRouter, TargetAddr};
+pub use honk_adapter::{InboundMeta, InboundRouter, InboundStatus, TargetAddr};
 use honk_config::inbound::InboundConfig;
 use parking_lot::Mutex;
 pub use relay::relay_bidirectional;
@@ -64,7 +64,7 @@ pub(crate) use relay::send_sniffed;
 #[cfg(feature = "server_inbounds")]
 pub(crate) use relay::{HeadBuf, copy_one_way_adaptive, relay_bidirectional_with_reply_prefix};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 use tokio_util::task::TaskTracker;
 use tracing::{info, warn};
 
@@ -288,6 +288,8 @@ impl InboundServer {
                 %listen,
                 "Starting inbound listener"
             );
+            let first_task = self.tasks.len();
+            let reports = Arc::clone(&router);
             match cfg {
                 InboundConfig::Mixed(c) => {
                     self.tasks.push(
@@ -393,6 +395,17 @@ impl InboundServer {
                         .push(cloudflared::spawn(c, listen, router).await?);
                 }
             }
+            let tasks: Vec<_> = self.tasks[first_task..]
+                .iter()
+                .map(JoinHandle::abort_handle)
+                .collect();
+            reports.inbound_started(InboundStatus {
+                tag,
+                kind: kind_str,
+                listen: Some(listen),
+                running: Box::new(move || !tasks.iter().any(AbortHandle::is_finished)),
+                tun: None,
+            });
         }
         Ok(())
     }

@@ -77,7 +77,9 @@ pub mod wire;
 pub use resolver::{DnsResolver, ResolvedAddr};
 pub use service::DnsService;
 #[cfg(feature = "native_api")]
-pub use service::{DiagnosticError, DiagnosticFailure, PinnedNameResolver};
+pub use service::PinnedNameResolver;
+#[cfg(feature = "inspect")]
+pub use service::{DiagnosticError, DiagnosticFailure};
 
 #[cfg(test)]
 pub(crate) mod test_support {

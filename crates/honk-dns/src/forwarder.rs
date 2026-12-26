@@ -154,7 +154,7 @@ pub struct DnsForwarder {
     flights: Singleflight,
     refresh_tasks: Arc<refresh::RefreshTasks>,
     prefetch_tasks: Arc<prefetch::PrefetchTasks>,
-    #[cfg(feature = "native_api")]
+    #[cfg(feature = "inspect")]
     configured_upstreams: Arc<[String]>,
 }
 
@@ -186,7 +186,7 @@ impl DnsForwarder {
             flights: Singleflight::default(),
             refresh_tasks: refresh::RefreshTasks::new(),
             prefetch_tasks: prefetch::PrefetchTasks::new(),
-            #[cfg(feature = "native_api")]
+            #[cfg(feature = "inspect")]
             configured_upstreams: Arc::from([]),
         }
     }
@@ -284,9 +284,9 @@ impl DnsForwarder {
     }
 
     pub fn with_policy_from_config(self, config: &DnsConfig) -> anyhow::Result<Self> {
-        #[cfg(feature = "native_api")]
+        #[cfg(feature = "inspect")]
         let this = self.with_configured_upstreams(config);
-        #[cfg(not(feature = "native_api"))]
+        #[cfg(not(feature = "inspect"))]
         let this = self;
         let sources = hosts::HostsSourceSet::load(config)?;
         let policy_id = PolicyId::from_config_with_artifacts(config, &sources.fingerprint())
@@ -296,7 +296,7 @@ impl DnsForwarder {
     }
 
     pub fn with_configured_upstreams(self, _config: &DnsConfig) -> Self {
-        #[cfg(feature = "native_api")]
+        #[cfg(feature = "inspect")]
         {
             let mut this = self;
             this.configured_upstreams = _config
@@ -306,13 +306,13 @@ impl DnsForwarder {
                 .collect();
             this
         }
-        #[cfg(not(feature = "native_api"))]
+        #[cfg(not(feature = "inspect"))]
         {
             self
         }
     }
 
-    #[cfg(feature = "native_api")]
+    #[cfg(feature = "inspect")]
     pub fn has_configured_upstream(&self, name: &str) -> bool {
         self.configured_upstreams
             .iter()
@@ -403,7 +403,7 @@ impl DnsForwarder {
             flights: self.flights.clone(),
             refresh_tasks: Arc::clone(&self.refresh_tasks),
             prefetch_tasks: prefetch::PrefetchTasks::closed(),
-            #[cfg(feature = "native_api")]
+            #[cfg(feature = "inspect")]
             configured_upstreams: Arc::clone(&self.configured_upstreams),
         }
     }

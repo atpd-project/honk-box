@@ -1,10 +1,10 @@
 use super::DnsService;
-#[cfg(feature = "native_api")]
+#[cfg(feature = "inspect")]
 use crate::cache::{CacheInspection, CacheInspectionError, CacheKey};
 use crate::cache::{CacheInvalidation, CacheMutation};
 
 impl DnsService {
-    #[cfg(feature = "native_api")]
+    #[cfg(feature = "inspect")]
     pub async fn inspect_cache(
         &self,
         max_bytes: usize,

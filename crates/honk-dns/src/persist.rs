@@ -100,7 +100,7 @@ enum Command {
         epoch: u64,
         ack: oneshot::Sender<Result<(), PersistControlError>>,
     },
-    #[cfg(any(feature = "native_api", test))]
+    #[cfg(any(feature = "inspect", test))]
     Invalidate {
         epoch: u64,
         selection: PersistInvalidation,
@@ -131,9 +131,9 @@ pub enum PersistControlError {
 
 pub enum PersistInvalidation {
     All,
-    #[cfg(any(feature = "native_api", test))]
+    #[cfg(any(feature = "inspect", test))]
     Keys(Vec<CacheKey>),
-    #[cfg(any(feature = "native_api", test))]
+    #[cfg(any(feature = "inspect", test))]
     Name {
         name: String,
         types: Vec<u16>,
@@ -164,7 +164,7 @@ impl ReservedInvalidation<'_> {
         let (ack, receive) = oneshot::channel();
         let command = match selection {
             PersistInvalidation::All => Command::Flush { epoch, ack },
-            #[cfg(any(feature = "native_api", test))]
+            #[cfg(any(feature = "inspect", test))]
             selection => Command::Invalidate {
                 epoch,
                 selection,
