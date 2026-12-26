@@ -95,6 +95,38 @@ async fn vision_relay_handles_streaming_upload_through_small_pipes() {
     upload_before_server_reply(1024).await;
 }
 
+/// The target learns that a client whose frames are still padded finished its upload.
+#[tokio::test]
+async fn vision_relay_passes_the_end_of_a_padded_upload_on() {
+    let (mut client, server_client) = tokio::io::duplex(4096);
+    let (server_upstream, mut upstream) = tokio::io::duplex(4096);
+    let uuid = [0x11u8; 16];
+    let relay = tokio::spawn(async move {
+        relay_vision(server_client, &[], server_upstream, uuid, "test").await
+    });
+
+    let mut frame = uuid.to_vec();
+    frame.push(VISION_CMD_CONTINUE);
+    frame.extend_from_slice(&[0, 4, 0, 0]);
+    frame.extend_from_slice(b"ping");
+    client.write_all(&frame).await.unwrap();
+    client.shutdown().await.unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut upload = Vec::new();
+        upstream.read_to_end(&mut upload).await.unwrap();
+        assert_eq!(upload, b"ping");
+        upstream.write_all(b"pong").await.unwrap();
+        drop(upstream);
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).await.unwrap();
+        assert!(reply.windows(4).any(|part| part == b"pong"));
+        relay.await.unwrap().unwrap();
+    })
+    .await
+    .expect("the end of the upload reaches the target");
+}
+
 async fn download_while_client_stays_in_continue(pipe: usize) {
     let (mut client, server_client) = tokio::io::duplex(pipe);
     let (server_upstream, mut upstream) = tokio::io::duplex(pipe);
