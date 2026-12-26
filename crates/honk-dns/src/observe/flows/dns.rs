@@ -70,7 +70,12 @@ pub async fn outbound_dial_scope<F: Future>(
     use honk_config::types::NodeProtocol;
     let future = std::pin::pin!(future);
 
-    if !routed && matches!(node.protocol(), NodeProtocol::Direct | NodeProtocol::Block) {
+    if !routed
+        && matches!(
+            node.protocol(),
+            NodeProtocol::Direct | NodeProtocol::Bridge | NodeProtocol::Block
+        )
+    {
         future.await
     } else {
         scope_purpose("proxy_server", future).await

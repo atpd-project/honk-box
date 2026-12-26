@@ -881,8 +881,14 @@ fn resolve_builtin_tags(config: &mut Config, mut tags: HashMap<String, &'static 
         resolve(name);
     }
     resolve(&mut config.routing.default_outbound);
+    // Plain direct DNS, which can also be a `domain_resolver`.
+    let bridges = config.nodes().filter(|node| node.is_plain_bridge());
+    let bridges: HashSet<String> = bridges.map(|node| node.name.clone()).collect();
     for server in &mut config.dns.servers {
         if let Some(detour) = server.detour_mut() {
+            if bridges.contains(detour) {
+                *detour = Config::BUILTIN_DIRECT_NODE.to_owned();
+            }
             resolve(detour);
         }
     }
@@ -960,10 +966,11 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
             let builtin = match kind.as_str() {
                 "direct" => Some("direct"),
                 "block" => Some("block"),
-                "bridge" => Some("direct"),
                 _ => None,
             };
-            if self.first_outbound_tag.is_none() && (builtin.is_some() || is_group_type(&kind)) {
+            if self.first_outbound_tag.is_none()
+                && (builtin.is_some() || kind == "bridge" || is_group_type(&kind))
+            {
                 if let Some(tag) = obj
                     .get("tag")
                     .and_then(|v| v.as_str())
@@ -981,8 +988,7 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
                 self.builtin_tags.insert(tag.to_owned(), builtin);
             }
             if kind == "bridge" {
-                // They only place sing-box's own packet bridge. `interface`
-                // picks the way out, so the check below refuses it.
+                // They name sing-box's own device and policy routes.
                 for key in ["bridge_name", "iproute2_table_index", "iproute2_rule_index"] {
                     obj.remove(key);
                 }
@@ -991,7 +997,7 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
                     self.source.clone(),
                     SettingPath::new("outbounds").index(idx).field("type"),
                     crate::diagnostic::SafeValue::Redacted,
-                    "honk-box has no packet bridge; this outbound connects directly, like type 'direct'",
+                    "honk-box has no packet bridge; this outbound connects directly, by its 'interface' if set",
                 ));
             }
             if builtin.is_some() || kind == "dns" {

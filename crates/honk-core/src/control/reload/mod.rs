@@ -183,11 +183,13 @@ pub(super) fn resolve_outbound_plan_for_target(
         #[cfg(feature = "native_api")]
         OutboundConstraint::Unavailable => false,
     }) {
-        let health_family = if group_manager.is_node_selectable_for_domain(
-            node.id,
-            context.probe_domain,
-            context.health_family,
-        ) {
+        // A bridge has no server that can be down.
+        let health_family = if node.protocol() == NodeProtocol::Bridge
+            || group_manager.is_node_selectable_for_domain(
+                node.id,
+                context.probe_domain,
+                context.health_family,
+            ) {
             Some(context.health_family)
         } else if context.health_family == IpVersion::V6
             && group_manager.is_node_selectable_for_domain(

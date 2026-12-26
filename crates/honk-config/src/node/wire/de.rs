@@ -677,6 +677,12 @@ impl OutboundWireDe {
                     OutboundConfig::Chain(ChainConfig::new(c.hops)),
                 )
             }
+            Self::Bridge(mut c) => {
+                let mut meta = c.take_meta();
+                let (host, port) = extract_host_port(&meta);
+                meta.bind_interface = c.interface.or(meta.bind_interface);
+                (meta, host, port, OutboundConfig::Bridge)
+            }
         };
 
         let is_chain = matches!(outbound, OutboundConfig::Chain(_));

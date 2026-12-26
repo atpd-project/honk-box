@@ -347,7 +347,7 @@ Identity is stable across rename, reload, and subscription refresh when the dial
 | `wireguard` | `wg` | Yes | Yes* | Userspace Noise + netstack WireGuard peer (`tailscale` feature) |
 | `masque` | `masque://` | Yes | Yes* | Standard RFC 9484 `CONNECT-IP` over H3 (QUIC Datagram + Capsule fallback) -> H2 -> H1 with userspace netstack (`tailscale` feature); imports sing-box `masque-client` endpoints |
 | `direct` | — | Yes | Yes | Reserved built-in bypass outbound; no share-link scheme |
-| `bridge` | — | Yes | Yes | sing-box's packet bridge, read as `direct` with a warning. Its `interface` option is refused. |
+| `bridge` | — | Yes | Yes | Connects directly, by the interface that `interface` names if it is set. Loads with a warning, because honk does not forward packets as sing-box's bridge does. `bridge_name`, `iproute2_table_index` and `iproute2_rule_index` are ignored. |
 | `block` | — | No | No | Reserved built-in reject outbound; no share-link scheme |
 | `chain` | — | Yes | Requires an eligible prefix and exit | Dials through two to four nodes in order. See [Proxy chains](#proxy-chains). |
 

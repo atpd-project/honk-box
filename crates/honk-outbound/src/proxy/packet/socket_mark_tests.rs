@@ -138,9 +138,11 @@ async fn exercise_marks(ip: std::net::IpAddr, global: u32) {
 
     let server = UdpSocket::bind(SocketAddr::new(ip, 0)).await.unwrap();
     let target = server.local_addr().unwrap();
-    let first = DirectHandler::dial_udp_marked(target, DirectMark::new(0x321)).unwrap();
-    let second = DirectHandler::dial_udp_marked(target, DirectMark::new(0x456)).unwrap();
-    let ordinary = DirectHandler::dial_udp_marked(target, None).unwrap();
+    let first =
+        DirectHandler::dial_udp_marked(&Node::default(), target, DirectMark::new(0x321)).unwrap();
+    let second =
+        DirectHandler::dial_udp_marked(&Node::default(), target, DirectMark::new(0x456)).unwrap();
+    let ordinary = DirectHandler::dial_udp_marked(&Node::default(), target, None).unwrap();
     assert_eq!(
         socket2::SockRef::from(first.socket.as_ref())
             .mark()

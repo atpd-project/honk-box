@@ -576,6 +576,13 @@ outbound_de_struct! {
     }
 }
 
+outbound_de_struct! {
+    struct BridgeOutboundDe {
+        #[serde(default)]
+        interface: Option<String>,
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub(super) enum OutboundWireDe {
@@ -604,4 +611,5 @@ pub(super) enum OutboundWireDe {
     #[serde(alias = "masque-client")]
     Masque(MasqueOutboundDe),
     Chain(ChainOutboundDe),
+    Bridge(BridgeOutboundDe),
 }

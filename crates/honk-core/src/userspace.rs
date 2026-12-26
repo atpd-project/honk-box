@@ -955,10 +955,10 @@ impl UserspaceRouter {
         family: IpVersion,
     ) -> anyhow::Result<ProxyStream> {
         let node = &target.node;
-        let (dial_addr, dial_domain): (SocketAddr, Option<&str>) = match effective_target {
-            TargetAddr::Ip(sock) => (*sock, None),
+        let (dial_addrs, dial_domain): (Vec<SocketAddr>, Option<&str>) = match effective_target {
+            TargetAddr::Ip(sock) => (vec![*sock], None),
             TargetAddr::Domain(host, port) => {
-                let addr = if matches!(
+                let addrs = if matches!(
                     node.protocol(),
                     NodeProtocol::Socks5
                         | NodeProtocol::Http
@@ -973,30 +973,40 @@ impl UserspaceRouter {
                         | NodeProtocol::Naive
                         | NodeProtocol::TrustTunnel
                 ) {
-                    SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), *port)
+                    vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), *port)]
                 } else {
-                    let addrs = Self::resolve_domain_addrs(state, host, *port, src_addr).await?;
-                    addrs.first().copied().ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::AddrNotAvailable, "DNS lookup empty")
-                    })?
+                    let mut addrs =
+                        Self::resolve_domain_addrs(state, host, *port, src_addr).await?;
+                    // Only a bridge connects to the target itself, so only it can try the next.
+                    if !node.protocol().dials_target() {
+                        addrs.truncate(1);
+                    }
+                    anyhow::ensure!(!addrs.is_empty(), "DNS lookup empty");
+                    addrs
                 };
-                (addr, Some(host.as_str()))
+                (addrs, Some(host.as_str()))
             }
         };
         // A handshake can outlast the TCP connect that `connect_timeout` bounds.
         let limit = state.connect_timeout * 2;
-        let result = tokio::time::timeout(
-            limit,
-            self.registry.dial_ref(
-                Arc::clone(&state.runtimes),
-                target.dial_ref(),
-                dial_addr,
-                dial_domain,
-                state.connect_timeout,
-            ),
-        )
-        .await
-        .unwrap_or_else(|_| {
+        let dial = async {
+            let mut last = anyhow::anyhow!("no address to dial");
+            for dial_addr in dial_addrs {
+                let dialed = self.registry.dial_ref(
+                    Arc::clone(&state.runtimes),
+                    target.dial_ref(),
+                    dial_addr,
+                    dial_domain,
+                    state.connect_timeout,
+                );
+                match dialed.await {
+                    Ok(stream) => return Ok(stream),
+                    Err(error) => last = error,
+                }
+            }
+            Err(last)
+        };
+        let result = tokio::time::timeout(limit, dial).await.unwrap_or_else(|_| {
             Err(io::Error::new(io::ErrorKind::TimedOut, "proxy dial timed out").into())
         });
         match &result {

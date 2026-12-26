@@ -708,16 +708,54 @@ fn an_api_service_loads_as_sing_box_writes_it() {
 }
 
 #[test]
-fn a_bridge_outbound_connects_directly_unless_it_picks_an_interface() {
+fn a_bridge_outbound_is_named_where_direct_can_be() {
     let load = |options: &str| {
         warned_settings(&format!(
-            r#"{{"outbounds":[{{"type":"bridge","tag":"lan"{options}}}],
-            "route":{{"rules":[{{"port":"22","outbound":"lan"}}],"final":"lan"}}}}"#
+            r#"{{"outbounds":[
+                {{"type":"bridge","tag":"lan","bridge_name":"br0","iproute2_table_index":2{options}}},
+                {{"type":"bridge","tag":"lan2"}},
+                {{"type":"selector","tag":"pick","outbounds":["lan","lan2"]}},
+                {{"type":"selector","tag":"all","filter":".*"}}],
+            "http_clients":[{{"tag":"via","detour":"lan"}}],
+            "dns":{{"servers":[{{"tag":"d","type":"udp","server":"192.0.2.1","detour":"lan"}}]}},
+            "providers":[{{"type":"remote","tag":"P","url":"https://sub.invalid/","download_detour":"lan"}}],
+            "route":{{"rules":[{{"port":"22","outbound":"lan"}}]}}}}"#
         ))
     };
-    let (config, settings) = load(r#","bridge_name":"br0","iproute2_table_index":2"#).unwrap();
-    assert_eq!(config.routing.rules[0].outbound.as_str(), "direct");
-    assert_eq!(config.routing.default_outbound, "direct");
-    assert_eq!(settings, ["outbounds[1].type"]);
-    assert!(load(r#","interface":"eth1""#).is_err());
+    let dns_detour = |config: &Config| config.dns.servers[0].to_upstream().unwrap().outbound;
+    let (plain, _) = load("").unwrap();
+    assert_eq!(dns_detour(&plain).as_deref(), Some("direct"));
+    let (config, _) = load(r#","interface":"Ethernet 2""#).unwrap();
+    assert_eq!(dns_detour(&config).as_deref(), Some("lan"));
+    assert_eq!(config.routing.rules[0].outbound.as_str(), "lan");
+    assert_eq!(config.routing.default_outbound, "lan");
+    let members = |name: &str| {
+        let mut groups = config.groups_vec();
+        honk_config::resolve_group_filters(&mut groups, &config.nodes_vec(), &[]);
+        let group = groups.iter().find(|group| group.name == name).unwrap();
+        group.nodes.len()
+    };
+    assert_eq!((members("pick"), members("all")), (2, 0));
+
+    let written = Config::from_json_str(&config.to_json_string().unwrap()).unwrap();
+    let interfaces = |config: &Config| -> Vec<_> {
+        let bridges = config
+            .nodes()
+            .filter(|node| node.outbound == honk_config::node::OutboundConfig::Bridge);
+        bridges
+            .map(|node| (node.id, node.dialer.bind_interface.clone()))
+            .collect()
+    };
+    let bridges = interfaces(&config);
+    assert_eq!(bridges[0].1.as_deref(), Some("Ethernet 2"));
+    assert_eq!(bridges[1].1, None);
+    assert_eq!(interfaces(&written), bridges);
+
+    for bad in [
+        r#","server":"192.0.2.1""#,
+        r#","detour":"lan2""#,
+        r#","mtu":1500"#,
+    ] {
+        assert!(load(bad).is_err(), "{bad}");
+    }
 }

@@ -5538,5 +5538,33 @@ async fn nfqueue_stats_sampler_exit_completes_shutdown_without_double_join() {
     assert!(!fixture.listener_fatal_tx.is_closed());
 }
 
+#[test]
+fn the_kernel_sends_for_a_bridge_only_without_socket_options() {
+    for (options, index) in [
+        ("", honk_ebpf_common::OutboundIndex::Direct),
+        (
+            r#","interface":"eth1""#,
+            honk_ebpf_common::OutboundIndex::ControlPlaneRouting,
+        ),
+        (
+            r#","inet4_bind_address":"192.0.2.1""#,
+            honk_ebpf_common::OutboundIndex::ControlPlaneRouting,
+        ),
+        (
+            r#","routing_mark":7"#,
+            honk_ebpf_common::OutboundIndex::ControlPlaneRouting,
+        ),
+    ] {
+        let config = Config::from_json_str(&format!(
+            r#"{{"outbounds":[{{"type":"bridge","tag":"lan"{options}}}],"route":{{"final":"lan"}}}}"#
+        ))
+        .unwrap();
+        config.validate().unwrap();
+        let router = honk_router::Router::from_config(&config.routing).unwrap();
+        let plan = ControlPlane::compile_routing_plan(&config, &router).unwrap();
+        assert_eq!(plan.fallback.outbound, index as u8, "{options}");
+    }
+}
+
 #[path = "tests/tcp_recovery.rs"]
 mod tcp_recovery;

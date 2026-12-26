@@ -162,7 +162,7 @@ The eBPF datapath and userspace evaluate the same mode: a mode switch through th
 
 ## Rule structure
 
-A rule is one object in `route.rules[]`: matcher fields, an `outbound` target, and optionally `"must": true` (and, for `direct`, a policy-routing `mark`; see [Policy-routing marks](#policy-routing-marks)). `route.final` names the fallback outbound used when no rule finalizes; when omitted, it resolves to the first entry of `outbounds` that is a group, `direct` or `block` (plain node entries are skipped), or to `direct` when there is no such entry; an `implicit-route-final` warning is emitted only when that resolution lands on a non-`direct` outbound, so set `route.final` explicitly to silence it.
+A rule is one object in `route.rules[]`: matcher fields, an `outbound` target, and optionally `"must": true` (and, for `direct`, a policy-routing `mark`; see [Policy-routing marks](#policy-routing-marks)). `route.final` names the fallback outbound used when no rule finalizes; when omitted, it resolves to the first entry of `outbounds` that is a group, `direct`, `block` or `bridge` (plain node entries are skipped), or to `direct` when there is no such entry; an `implicit-route-final` warning is emitted only when that resolution lands on a non-`direct` outbound, so set `route.final` explicitly to silence it.
 
 - Rules are evaluated in array order; the JSON loader assigns the internal model's `priority` values `0, 1, ...` in that order. honk inserts no local-interface routing rules of its own.
 - Listed values within one field are alternatives. Every populated field on a rule must match.
@@ -193,6 +193,7 @@ A rule is one object in `route.rules[]`: matcher fields, an `outbound` target, a
 | `direct` | Built-in direct outbound |
 | `block` | Built-in blocking outbound. An HTTP client of a `mixed` or `http` inbound gets `403 Forbidden`, unless honk had to accept its `CONNECT` first to sniff it |
 | Group name | Resolve through that outbound group and its policy |
+| Tag of a `bridge` outbound | Connect directly, by its `interface` if set |
 
 `Config::validate` rejects a bare node name as an outbound target. Wrap the node in a group, for example `"outbounds": ["node"]`, and reference the group. A group and a node may not share a name. A configuration may define at most 250 top-level user groups; higher routing ordinals are reserved by the ABI.
 

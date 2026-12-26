@@ -580,6 +580,17 @@ impl ControlPlane {
         for ts in config.tailscales() {
             outbound_name_to_id.insert(ts.name.clone(), OutboundIndex::ControlPlaneRouting as u8);
         }
+        // The kernel sends by its own routes: only a bridge without socket options leaves it that.
+        for node in config.nodes() {
+            if node.protocol() == honk_config::types::NodeProtocol::Bridge {
+                let index = if node.is_plain_bridge() {
+                    OutboundIndex::Direct
+                } else {
+                    OutboundIndex::ControlPlaneRouting
+                };
+                outbound_name_to_id.insert(node.name.clone(), index as u8);
+            }
+        }
         anyhow::ensure!(
             config.group_count()
                 <= (OutboundIndex::MustRules as usize - OutboundIndex::UserBase as usize),

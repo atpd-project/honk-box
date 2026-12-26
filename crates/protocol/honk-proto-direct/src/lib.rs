@@ -78,11 +78,11 @@ pub fn dial_direct_udp_node(
 
 /// Create an unpooled direct UDP flow with its mark set before the first send.
 pub fn dial_direct_udp_marked(
+    node: &Node,
     target: SocketAddr,
     mark: Option<DirectMark>,
 ) -> anyhow::Result<Arc<UdpSocketTransport>> {
     let mark = mark.map_or_else(honk_transport::util::bypass_mark, DirectMark::socket_mark);
-    let dialer =
-        OutboundDialer::from_node_with_mark(&Node::default(), Some(mark), Duration::from_secs(5));
+    let dialer = OutboundDialer::from_node_with_mark(node, Some(mark), Duration::from_secs(5));
     dial_direct_udp(target, &dialer)
 }

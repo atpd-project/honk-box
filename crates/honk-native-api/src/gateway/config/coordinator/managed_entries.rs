@@ -72,6 +72,7 @@ impl Worker {
                         honk_config::types::NodeProtocol::Direct
                             | honk_config::types::NodeProtocol::Block
                             | honk_config::types::NodeProtocol::Chain
+                            | honk_config::types::NodeProtocol::Bridge
                             | honk_config::types::NodeProtocol::Tailscale
                     )
                 {
