@@ -465,6 +465,11 @@ impl TunRunner {
         self.stack_ended.is_cancelled()
     }
 
+    /// Cancelled once the stack stopped, on its own or by [`stop`](Self::stop).
+    pub fn ended_signal(&self) -> CancellationToken {
+        self.stack_ended.clone()
+    }
+
     /// Waits until the stack stopped on its own.
     pub async fn ended(&self) {
         self.stack_ended.cancelled().await;

@@ -375,13 +375,13 @@ mod storage {
 }
 mod store;
 
-#[cfg(feature = "native_api")]
+#[cfg(feature = "inspect")]
 pub use control::CacheInspection;
-#[cfg(feature = "native_api")]
+#[cfg(feature = "inspect")]
 pub use control::ExactCacheEntry;
-#[cfg(any(feature = "native_api", test))]
+#[cfg(any(feature = "inspect", test))]
 pub use control::question_matches;
-#[cfg(any(feature = "native_api", test))]
+#[cfg(any(feature = "inspect", test))]
 pub use control::{CacheInspectionError, CacheUsage};
 pub use control::{CacheInvalidation, CacheMutation};
 pub use counters::CacheCounters;

@@ -92,9 +92,10 @@ impl WindowsTunBridge {
             let stop = CancellationToken::new();
             let tasks = Tasks::current(tracker.clone(), stop.clone());
             let dns = honk_inbound::tun::dns_hijack(&router, &opts);
+            let hijacks_dns = dns.is_some();
             let sink = Arc::new(RouterFlowSink::new(
                 cfg.adapter_name.clone(),
-                router,
+                Arc::clone(&router),
                 Duration::from_secs(300),
             ));
             let deps = TunDeps {
@@ -113,6 +114,13 @@ impl WindowsTunBridge {
                 mtu = opts.mtu,
                 auto_route = opts.auto_route,
                 "Windows TUN bridge started via honk-tun"
+            );
+            honk_inbound::tun::report_started(
+                &router,
+                &cfg.adapter_name,
+                &opts,
+                hijacks_dns,
+                &runner,
             );
 
             Ok(Self {

@@ -9,7 +9,7 @@ use thiserror::Error;
 use super::{RecordBoundary, ResponseError, Section, read_u16, visit_layout};
 use crate::query::{IngressProfile, QueryContext, parse_name_into};
 
-#[cfg(any(feature = "native_api", test))]
+#[cfg(any(feature = "inspect", test))]
 pub const MAX_JSON_BYTES: usize = 262_144;
 
 #[derive(Debug, Error)]
@@ -383,7 +383,7 @@ pub fn record_type(value: u16) -> String {
         .map_or_else(|| format!("TYPE{value}"), |(_, name)| (*name).into())
 }
 
-#[cfg(feature = "native_api")]
+#[cfg(feature = "inspect")]
 pub fn parse_type(value: &str) -> Option<u16> {
     RECORD_TYPES
         .iter()

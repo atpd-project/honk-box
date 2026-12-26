@@ -661,7 +661,7 @@ impl ConnectionTracker {
     }
 
     /// Return cumulative upload/download bytes of connections removed so far.
-    #[cfg(any(feature = "clash_api", test))]
+    #[cfg(any(feature = "clash_api", feature = "userspace", test))]
     pub fn closed_totals(&self) -> (u64, u64) {
         (
             self.closed_upload.load(Ordering::Relaxed),

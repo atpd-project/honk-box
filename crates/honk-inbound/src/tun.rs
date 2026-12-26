@@ -16,7 +16,8 @@ use honk_outbound::proxy::{PacketErrorClass, packet_error_class};
 use honk_transport::error::send_size_refusal;
 use honk_tun::compat::{Address, BoxStream, FlowKey, Tasks, UdpReply};
 use honk_tun::{
-    Congestion, DeviceSource, DnsHijack, FlowSink, IdRange, Prefix, TunDeps, TunOptions, TunRunner,
+    Congestion, DeviceSource, DnsHijack, FlowSink, IdRange, Prefix, StackStats, TunDeps,
+    TunOptions, TunRunner,
 };
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
@@ -26,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, error, info, warn};
 
-use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
+use crate::{InboundMeta, InboundRouter, InboundStatus, TargetAddr, relay_bidirectional};
 
 const DEFAULT_UDP_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_UDP_SESSIONS: usize = 4096;
@@ -755,6 +756,57 @@ pub(crate) async fn spawn(
     }))
 }
 
+/// Tells the router about the TUN that `runner` serves.
+pub fn report_started(
+    router: &Arc<dyn InboundRouter>,
+    tag: &str,
+    opts: &TunOptions,
+    dns_hijack: bool,
+    runner: &TunRunner,
+) {
+    let stats = Arc::clone(runner.stats());
+    let ended = runner.ended_signal();
+    let device = runner.device_name();
+    report(router, tag, opts, dns_hijack, device, stats, ended);
+}
+
+fn report(
+    router: &Arc<dyn InboundRouter>,
+    tag: &str,
+    opts: &TunOptions,
+    dns_hijack: bool,
+    device: &str,
+    stats: Arc<StackStats>,
+    ended: CancellationToken,
+) {
+    let device = device.to_owned();
+    let (mtu, auto_route) = (opts.mtu, opts.auto_route);
+    router.inbound_started(InboundStatus {
+        tag: tag.to_owned(),
+        kind: "tun",
+        listen: None,
+        running: Box::new(move || !ended.is_cancelled()),
+        tun: Some(Box::new(move || {
+            let stats = stats.snapshot();
+            serde_json::json!({
+                "adapter_name": device,
+                "mtu": mtu,
+                "stack": "honk-netstack",
+                "auto_route": auto_route,
+                "dns_hijack": dns_hijack,
+                "tcp_active": stats.tcp_active,
+                "udp_sessions": stats.udp_sessions,
+                "rx_packets": stats.rx_packets.to_string(),
+                "rx_dropped": stats.rx_dropped.to_string(),
+                "tcp_refused": stats.tcp_refused.to_string(),
+                "udp_oversize": stats.udp_oversize.to_string(),
+                "tx_errors": stats.tx_errors.to_string(),
+                "dns_hijacked": stats.dns_hijacked.to_string(),
+            })
+        })),
+    });
+}
+
 /// Answers the DNS a TUN hijacks through the router's DNS servers.
 struct RouterDns(Arc<dyn InboundRouter>);
 
@@ -808,9 +860,11 @@ async fn start(
         Arc::clone(router),
         opts.udp_timeout,
     ));
+    let dns = dns_hijack(router, &opts);
+    let hijacks_dns = dns.is_some();
     let deps = TunDeps {
         sink,
-        dns: dns_hijack(router, &opts),
+        dns,
         congestion,
         exclusion: None,
         tasks,
@@ -841,6 +895,7 @@ async fn start(
         auto_redirect = tun.auto_redirect,
         "TUN inbound started via honk-tun"
     );
+    report_started(router, &tun.tag, &opts, hijacks_dns, &runner);
 
     Ok(Running {
         auto_redirect,
@@ -955,6 +1010,65 @@ mod tests {
         async fn handle_dns(&self, _: &[u8], src: SocketAddr, stream: bool) -> Option<Vec<u8>> {
             Some(vec![src.port() as u8, u8::from(stream)])
         }
+    }
+
+    #[tokio::test]
+    async fn a_restarting_tun_reports_that_it_is_down() {
+        #[derive(Default)]
+        struct Reported(Mutex<Option<InboundStatus>>);
+
+        #[async_trait::async_trait]
+        impl InboundRouter for Reported {
+            async fn open_tcp(
+                &self,
+                _: &InboundMeta,
+                _: &TargetAddr,
+            ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+                Err(io::ErrorKind::Unsupported.into())
+            }
+
+            async fn open_udp(
+                &self,
+                _: &InboundMeta,
+                _: &TargetAddr,
+            ) -> io::Result<Arc<dyn PacketTransport>> {
+                Err(io::ErrorKind::Unsupported.into())
+            }
+
+            fn inbound_started(&self, status: InboundStatus) {
+                *self.0.lock() = Some(status);
+            }
+        }
+
+        let ended = CancellationToken::new();
+        let stats = Arc::new(StackStats::default());
+        let reported = Arc::new(Reported::default());
+        let router: Arc<dyn InboundRouter> = Arc::clone(&reported) as _;
+        let opts = TunOptions {
+            mtu: 1400,
+            auto_route: true,
+            ..Default::default()
+        };
+        report(
+            &router,
+            "tun-in",
+            &opts,
+            true,
+            "honk0",
+            stats,
+            ended.clone(),
+        );
+        let status = reported.0.lock().take().unwrap();
+        assert!((status.running)());
+        let tun = (status.tun.as_ref().unwrap())();
+        assert_eq!(tun["adapter_name"], "honk0");
+        assert_eq!(tun["mtu"], 1400);
+        assert_eq!(tun["auto_route"], true);
+        assert_eq!(tun["dns_hijack"], true);
+        assert_eq!(tun["udp_sessions"], 0);
+        assert_eq!(tun["rx_dropped"], "0");
+        ended.cancel();
+        assert!(!(status.running)());
     }
 
     #[tokio::test]

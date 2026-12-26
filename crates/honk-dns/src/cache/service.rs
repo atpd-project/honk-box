@@ -25,7 +25,7 @@ pub struct DnsCacheService {
     pub(super) next_revision: AtomicU64,
     pub(super) disable_expire: AtomicBool,
     pub(super) mutation: tokio::sync::Mutex<()>,
-    #[cfg(any(feature = "native_api", test))]
+    #[cfg(any(feature = "inspect", test))]
     pub(super) identity_nonce: uuid::Uuid,
 }
 
@@ -72,7 +72,7 @@ impl CacheShard {
             .max(MAX_ANSWER_BYTES)
     }
 
-    #[cfg(any(feature = "native_api", test))]
+    #[cfg(any(feature = "inspect", test))]
     pub(super) fn cap(&self) -> NonZeroUsize {
         self.entries.cap()
     }
@@ -227,7 +227,7 @@ impl DnsCache {
                 next_revision: AtomicU64::new(1),
                 disable_expire: AtomicBool::new(false),
                 mutation: tokio::sync::Mutex::new(()),
-                #[cfg(any(feature = "native_api", test))]
+                #[cfg(any(feature = "inspect", test))]
                 identity_nonce: uuid::Uuid::new_v4(),
             }),
         }

@@ -12,7 +12,7 @@ use crate::tailscale::TailscaleManager;
 type SharedState = Arc<parking_lot::RwLock<Arc<UserspaceState>>>;
 
 pub(super) struct Tailnets {
-    manager: Arc<TailscaleManager>,
+    pub(super) manager: Arc<TailscaleManager>,
     /// What the engines dial through; follows the active state.
     outbounds: SharedOutbounds,
 }

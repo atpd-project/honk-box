@@ -315,6 +315,18 @@ pub fn is_proxy_request_inbound(inbound_type: &str) -> bool {
     matches!(inbound_type, "mixed" | "socks" | "http")
 }
 
+/// An inbound that started, as the control API reports it.
+pub struct InboundStatus {
+    pub tag: String,
+    pub kind: &'static str,
+    /// `None` for a TUN.
+    pub listen: Option<SocketAddr>,
+    /// False once the inbound stopped on its own.
+    pub running: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Settings and live counters of a TUN.
+    pub tun: Option<Box<dyn Fn() -> serde_json::Value + Send + Sync>>,
+}
+
 /// Bridge from inbound/endpoint listeners into `Router` & outbounds.
 #[async_trait]
 pub trait InboundRouter: Send + Sync + 'static {
@@ -358,6 +370,9 @@ pub trait InboundRouter: Send + Sync + 'static {
     ) -> io::Result<Arc<dyn PacketTransport>> {
         self.open_udp(meta, target).await
     }
+
+    /// Told of every inbound that starts; a TUN that starts again replaces its earlier status.
+    fn inbound_started(&self, _status: InboundStatus) {}
 
     /// Whether [`handle_dns`](Self::handle_dns) is wired to a live DNS resolver.
     fn supports_dns(&self) -> bool {

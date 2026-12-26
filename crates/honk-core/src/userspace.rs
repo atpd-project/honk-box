@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -23,7 +24,7 @@ use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
 use honk_group::group::{
     GroupManager, OwnedTarget, ScoreSelectionContext, SelectionNetwork, SelectorNetworks, Target,
 };
-use honk_inbound::{InboundMeta, InboundRouter, TargetAddr};
+use honk_inbound::{InboundMeta, InboundRouter, InboundStatus, TargetAddr};
 use honk_outbound::proxy::{
     AsyncReadWrite, DialFailureScope, DialRef, PacketTransport, ProxyRegistry, ProxyStream,
     UdpSocketTransport, dial_failure_scope,
@@ -47,6 +48,7 @@ use honk_dns::upstream_pool::UpstreamPool;
 use honk_provider::state::StateDb;
 
 mod failover;
+mod inspect;
 mod reload_check;
 mod resolve;
 #[cfg(feature = "tailscale")]
@@ -297,6 +299,17 @@ impl UserspaceState {
     }
 }
 
+/// With no server to ask, rules still apply and other names go to the OS.
+fn servable_dns(cfg: &Config) -> honk_config::dns::DnsConfig {
+    let mut dns = cfg.dns.clone();
+    if !dns.has_upstreams()
+        && dns.routing.request.fallback == DnsRequestAction::Upstream("default".to_owned())
+    {
+        dns.routing.request.fallback = DnsRequestAction::AsIs;
+    }
+    dns
+}
+
 fn build_dns(
     cfg: &Config,
     nodes: &[Node],
@@ -305,13 +318,7 @@ fn build_dns(
     modes: &[String],
     shared: &mut SharedMatchers,
 ) -> anyhow::Result<(DnsResolver, Arc<UpstreamPool>)> {
-    let mut dns = cfg.dns.clone();
-    // With no server to ask, rules still apply and other names go to the OS.
-    if !dns.has_upstreams()
-        && dns.routing.request.fallback == DnsRequestAction::Upstream("default".to_owned())
-    {
-        dns.routing.request.fallback = DnsRequestAction::AsIs;
-    }
+    let dns = servable_dns(cfg);
     let upstreams = honk_dns::node_host::upstreams(cfg);
     let router = Arc::new(DnsRouter::new_sharing(&dns, modes, shared)?);
     let pool = Arc::new(
@@ -346,6 +353,13 @@ struct Sources {
 }
 
 impl Sources {
+    fn with_config(&self, cfg: &Config) -> Self {
+        Self {
+            config: with_tailnet_nodes(cfg),
+            subscribed: self.subscribed.clone(),
+        }
+    }
+
     /// The configuration plus the nodes of its enabled subscriptions; a name
     /// already taken wins over a fetched node.
     fn merged(&self) -> (Config, usize) {
@@ -398,26 +412,6 @@ fn with_tailnet_nodes(cfg: &Config) -> Config {
     cfg
 }
 
-/// Sections of `new` a reload does not apply: their listeners and services were
-/// started from `started`.
-fn restart_sections(started: &Config, new: &Config) -> Vec<&'static str> {
-    [
-        ("log", started.log != new.log),
-        ("inbounds", started.inbounds != new.inbounds),
-        ("endpoints", started.endpoints != new.endpoints),
-        ("experimental", started.experimental != new.experimental),
-        ("http_clients", started.http_clients != new.http_clients),
-        ("services", started.services != new.services),
-        (
-            "certificate_providers",
-            started.certificate_providers != new.certificate_providers,
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(section, changed)| changed.then_some(section))
-    .collect()
-}
-
 /// Unified cross-platform userspace router (`honk-router` + `GroupManager` +
 /// `OutboundRuntimeRegistry` + `EndpointManager` + `DnsResolver` +
 /// `AliveDialerSet` + `SharedModeState`).
@@ -439,6 +433,10 @@ pub struct UserspaceRouter {
     tracker: Arc<ConnectionTracker>,
     stats: Arc<StatsManager>,
     sniffer: FlowSniffer,
+    /// The inbounds that started, one entry per tag.
+    inbounds: parking_lot::Mutex<Vec<Arc<InboundStatus>>>,
+    /// Counts the states applied so far.
+    generation: AtomicU64,
 }
 
 impl UserspaceRouter {
@@ -489,6 +487,8 @@ impl UserspaceRouter {
             tracker: Arc::new(ConnectionTracker::new()),
             stats: Arc::new(StatsManager::new()),
             sniffer: FlowSniffer::default(),
+            inbounds: parking_lot::Mutex::default(),
+            generation: AtomicU64::new(1),
         };
         router.warn_unusable_references(&router.state());
         router.interrupt_flows_on_change(&router.groups());
@@ -595,16 +595,13 @@ impl UserspaceRouter {
     /// to the caller. Nodes fetched for a subscription that `cfg` keeps stay in use.
     pub fn reload(&self, cfg: &Config) -> anyhow::Result<()> {
         let mut sources = self.sources.lock();
-        let next = Sources {
-            config: with_tailnet_nodes(cfg),
-            subscribed: sources.subscribed.clone(),
-        };
+        let next = sources.with_config(cfg);
         let merged = next.merged().0;
         reload_check::check(cfg, &merged, &sources)?;
         self.apply(&merged)?;
         *sources = next;
         drop(sources);
-        let restart = restart_sections(&self.started, cfg);
+        let restart = self.restart_sections(cfg);
         if !restart.is_empty() {
             tracing::warn!(
                 sections = restart.join(", "),
@@ -677,6 +674,7 @@ impl UserspaceRouter {
             tailnets.serve_dns(&new_state);
         }
         *self.state.write() = Arc::new(new_state);
+        self.generation.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "tailscale")]
         if let Some(tailnets) = self.tailnets.get() {
             tailnets.publish(&self.state);
@@ -877,22 +875,7 @@ impl UserspaceRouter {
             .as_ref()
             .map(|m| format!("{}:{}", m.rule_type, m.rule_payload))
             .unwrap_or_else(|| "Fallback".to_owned());
-        let base_target = if matched.is_none()
-            && let Some(ref over) = self.outbound_override
-        {
-            over.as_str()
-        } else {
-            action.outbound.as_str()
-        };
-        let global_sel = mode_snapshot.global_selection();
-        let selection_resolvable = !global_sel.is_empty()
-            && (global_sel.eq_ignore_ascii_case("direct")
-                || global_sel.eq_ignore_ascii_case("block")
-                || state.nodes.contains_key(global_sel)
-                || self.endpoints.get(global_sel).is_some()
-                || state.groups.get_group_policy(global_sel).is_some());
-        let target =
-            mode_snapshot.override_outbound(base_target, action.must, selection_resolvable);
+        let target = self.override_target(state, &mode_snapshot, action, matched.is_some());
         let probe_domain = if protocol.eq_ignore_ascii_case("udp") {
             ProbeDomain::DataUdp
         } else {
@@ -905,6 +888,28 @@ impl UserspaceRouter {
         let (decision, groups) =
             self.resolve_outbound_name(state, &target, (dst_ip, dst_port), probe_domain, ipver);
         (decision, rule_desc, groups)
+    }
+
+    /// The outbound to use for `action` after `--outbound` and the Clash mode had their say.
+    fn override_target(
+        &self,
+        state: &UserspaceState,
+        mode: &ModeState,
+        action: &honk_router::RouteAction,
+        matched: bool,
+    ) -> String {
+        let base_target = match &self.outbound_override {
+            Some(over) if !matched => over.as_str(),
+            _ => action.outbound.as_str(),
+        };
+        let global_sel = mode.global_selection();
+        let selection_resolvable = !global_sel.is_empty()
+            && (global_sel.eq_ignore_ascii_case("direct")
+                || global_sel.eq_ignore_ascii_case("block")
+                || state.nodes.contains_key(global_sel)
+                || self.endpoints.get(global_sel).is_some()
+                || state.groups.get_group_policy(global_sel).is_some());
+        mode.override_outbound(base_target, action.must, selection_resolvable)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1445,6 +1450,14 @@ impl InboundRouter for UserspaceRouter {
         more: Option<&mut tokio::sync::mpsc::Receiver<Vec<u8>>>,
     ) -> io::Result<Arc<dyn PacketTransport>> {
         self.open_udp_internal(meta, target, held, more).await
+    }
+
+    fn inbound_started(&self, status: InboundStatus) {
+        let mut inbounds = self.inbounds.lock();
+        inbounds.retain(|known| {
+            (known.kind, &known.tag, known.listen) != (status.kind, &status.tag, status.listen)
+        });
+        inbounds.push(Arc::new(status));
     }
 
     fn supports_dns(&self) -> bool {
@@ -2076,12 +2089,12 @@ mod tests {
         router.set_subscription_nodes(nodes()).unwrap();
         assert_eq!(router.config().routing.default_outbound.as_str(), "direct");
 
-        assert!(restart_sections(&started, &reloaded).is_empty());
+        assert!(router.restart_sections(&reloaded).is_empty());
         let listener = serde_json::json!({
             "inbounds": [{ "type": "socks", "listen": "127.0.0.1", "listen_port": 1080 }]
         });
         assert_eq!(
-            restart_sections(&started, &config("own", listener)),
+            router.restart_sections(&config("own", listener)),
             ["inbounds"]
         );
     }

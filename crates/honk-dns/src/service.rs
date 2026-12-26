@@ -13,10 +13,10 @@ use super::query::{DnsRequestMeta, IngressProfile};
 use super::runtime::{DnsServiceProvider, RuntimeLease};
 
 mod cache_control;
-#[cfg(feature = "native_api")]
+#[cfg(feature = "inspect")]
 mod diagnostic;
 mod name_resolution;
-#[cfg(feature = "native_api")]
+#[cfg(feature = "inspect")]
 pub use diagnostic::{DiagnosticError, DiagnosticFailure};
 #[cfg(feature = "native_api")]
 pub use name_resolution::PinnedNameResolver;

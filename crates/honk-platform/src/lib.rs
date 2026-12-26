@@ -27,6 +27,36 @@ const ANDROID_RUNTIME_DIR: &str = "/data/adb/honk/run";
 #[cfg(unix)]
 const RUNTIME_DIR_ENV: &str = "HONK_RUNTIME_DIR";
 
+/// Resident memory of this process; `None` where the system does not tell.
+pub fn process_rss_bytes() -> Option<u64> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmRSS:"))?;
+        let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+        kib.checked_mul(1024)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::ProcessStatus::{
+            K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+        let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let mut counters = PROCESS_MEMORY_COUNTERS::default();
+        // SAFETY: the pseudo handle needs no closing, and `counters` is `size` writable bytes.
+        let read = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) };
+        (read != 0).then_some(counters.WorkingSetSize as u64)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+    {
+        None
+    }
+}
+
 pub fn is_android_host() -> bool {
     cfg!(target_os = "android")
 }
@@ -484,6 +514,12 @@ mod tests {
             );
             validate_android_datapath_config(&config, false).unwrap();
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
+    #[test]
+    fn resident_memory_of_this_process_is_known() {
+        assert!(process_rss_bytes().unwrap() > 256 * 1024);
     }
 
     #[cfg(unix)]

@@ -59,14 +59,14 @@ impl EffectiveExpiry {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "native_api", derive(serde::Serialize))]
+#[cfg_attr(feature = "inspect", derive(serde::Serialize))]
 pub enum RouteSource {
     #[default]
-    #[cfg_attr(feature = "native_api", serde(rename = "default"))]
+    #[cfg_attr(feature = "inspect", serde(rename = "default"))]
     Default,
-    #[cfg_attr(feature = "native_api", serde(rename = "dns.routing"))]
+    #[cfg_attr(feature = "inspect", serde(rename = "dns.routing"))]
     Routing,
-    #[cfg_attr(feature = "native_api", serde(rename = "forced"))]
+    #[cfg_attr(feature = "inspect", serde(rename = "forced"))]
     Forced,
 }
 
