@@ -983,10 +983,16 @@ impl ControlPlane {
         let closed_udp = self.udp_pool.close_after_reload(policy_changed, |key| {
             super::super::connection::dial_survives(key, &new_runtime_registry, &old_registry)
         });
-        if policy_changed || closed_udp != 0 {
+        let closed_inbound = self
+            .connection_tracker
+            .close_after_reload(policy_changed, |key| {
+                super::super::connection::dial_survives(key, &new_runtime_registry, &old_registry)
+            });
+        if policy_changed || closed_udp + closed_inbound != 0 {
             info!(
                 policy_changed,
                 udp = closed_udp as u64,
+                inbound = closed_inbound as u64,
                 "Closing connections the new configuration no longer covers"
             );
         }

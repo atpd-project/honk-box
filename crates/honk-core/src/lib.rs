@@ -52,6 +52,8 @@ pub mod pool;
 #[cfg(all(test, feature = "userspace"))]
 mod proxy_sniff_tests;
 pub mod relay;
+#[cfg(any(unix, feature = "userspace"))]
+mod reload_policy;
 #[cfg(all(unix, test))]
 mod routing_memory_tests;
 #[cfg(all(unix, test))]

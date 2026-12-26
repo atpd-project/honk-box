@@ -22,11 +22,7 @@ pub(in crate::control) fn dial_survives(
     current: &OutboundRuntimeRegistry,
     previous: &OutboundRuntimeRegistry,
 ) -> bool {
-    let hops = match key {
-        DialKey::Node(id) => std::slice::from_ref(id),
-        DialKey::Route(route) => route.hops(),
-    };
-    hops.iter().all(|id| {
+    key.hops().iter().all(|id| {
         *id == honk_config::config::DIRECT_NODE_ID || current.retains_dial_path(previous, id)
     })
 }

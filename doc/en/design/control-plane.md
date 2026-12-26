@@ -319,7 +319,9 @@ Relayed TCP connections and `Ready` UDP endpoints never re-read the rules. Right
 
 New group members, reordered groups, group icons and unrelated settings close nothing. Neither does a rejected or no-op reload. `connection/reload_signal.rs` announces each committed reload to the relayed TCP connections, whether or not an API is enabled, and each one decides for itself whether to end. A connection still being dialed at that moment is checked once the dial completes. The reload does not wait for the connections to end.
 
-This covers the gateway datapath. Connections accepted by server inbounds and by the userspace router, and direct flows that the kernel forwards on its own, are not closed.
+Connections accepted by server inbounds and by the userspace router (`userspace/reload.rs`) follow the same rules, through `ConnectionTracker::close_after_reload`. honk lists them only while the Clash or native API is enabled or a group uses `interrupt_exist_connections`. Otherwise, a reload leaves them open. A listed connection that was still being dialed during a reload ends, whatever changed. In the userspace router, this includes a reload without changes and a subscription refresh.
+
+Direct flows that the kernel forwards on its own are not closed.
 
 ### Restart-required changes
 

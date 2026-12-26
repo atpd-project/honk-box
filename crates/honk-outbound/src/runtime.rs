@@ -871,6 +871,18 @@ impl Drop for EphemeralRuntimeGuard {
     }
 }
 
+/// Equality of what a dial through the node uses, without tags and provenance.
+fn same_dial_config(a: &Node, b: &Node) -> bool {
+    a.id == b.id
+        && a.name == b.name
+        && a.address == b.address
+        && a.host == b.host
+        && a.port == b.port
+        && a.outbound == b.outbound
+        && a.dialer == b.dialer
+        && a.mark == b.mark
+}
+
 /// Full node-config equality for runtime reuse across generations, ignoring
 /// the parse-time `created_at`/`updated_at` stamps (metadata, not dial
 /// configuration).
@@ -1318,6 +1330,22 @@ impl OutboundRuntimeRegistry {
                 .iter()
                 .zip(prior)
                 .all(|(current, captured)| Arc::ptr_eq(current, captured))
+    }
+
+    /// Whether both generations dial `id` and its hops with the same settings, even if the
+    /// runtimes were rebuilt.
+    pub fn dials_like(&self, previous: &Self, id: &uuid::Uuid) -> bool {
+        let same = |id: &uuid::Uuid| {
+            self.get_ref(id)
+                .zip(previous.get_ref(id))
+                .is_some_and(|(current, captured)| same_dial_config(&current.node, &captured.node))
+        };
+        let node = self.get_ref(id).map(|runtime| &runtime.node);
+        let hops = node.and_then(|node| {
+            node.resolved_chain_hops()
+                .or_else(|| node.resolved_detour_hops())
+        });
+        same(id) && hops.unwrap_or_default().iter().all(same)
     }
 
     /// Intrinsic packet support from the bound chain or standalone node.

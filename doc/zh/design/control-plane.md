@@ -334,7 +334,9 @@ Selector 和 UDP warm 的所有权仍绑定 generation，见[预热所有权](./
 
 组增加成员、调整组的顺序、修改组图标和无关设置都不会关闭连接。被拒绝或没有变化的 reload 也不会。`connection/reload_signal.rs` 把每次已提交的 reload 通知给中继中的 TCP 连接，由各连接自行判断是否结束，与是否启用 API 无关。当时还在拨号的连接，会在拨号完成后检查。reload 不等待这些连接结束。
 
-以上只适用于网关数据路径。服务端 inbound 和用户态路由器接受的连接，以及由内核直接转发的直连流，不会被关闭。
+服务端 inbound 和用户态路由器（`userspace/reload.rs`）接受的连接遵循同样的规则，由 `ConnectionTracker::close_after_reload` 关闭。只有启用了 Clash API 或原生 API，或者有组使用 `interrupt_exist_connections` 时，honk 才登记这些连接；否则 reload 不会关闭它们。reload 时仍在拨号的已登记连接，无论改了什么都会结束；在用户态路由器中，没有变化的 reload 和订阅刷新也算在内。
+
+由内核直接转发的直连流不会被关闭。
 
 ### 需要重启的变更
 
