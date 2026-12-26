@@ -2392,6 +2392,7 @@ fn a_userspace_flow_is_sniffed_only_when_a_rule_it_can_match_needs_it() {
         (serde_json::json!([not_tls]), "tcp", true),
         (serde_json::json!([by_port, name]), "tcp", false),
         (serde_json::json!([name, by_port]), "tcp", true),
+        (serde_json::json!([elsewhere, name]), "tcp", true),
     ] {
         let conn = ConnectionInfo {
             dst_port: 443,
