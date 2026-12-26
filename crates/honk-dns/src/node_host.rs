@@ -92,16 +92,23 @@ pub fn resolvers(config: &Config) -> HashMap<String, NodeHostUpstream> {
     hosts
 }
 
-/// The servers of `config` and the direct copies its [`resolvers`] ask.
+/// The servers of `config` and the direct copies that look up the names of
+/// nodes and of other servers.
 pub fn upstreams(config: &Config) -> Vec<DnsUpstream> {
     let mut upstreams = config.dns.upstreams();
-    let tags: std::collections::BTreeSet<&str> = config
+    let of_nodes = config
         .nodes()
-        .filter_map(|node| Some(node.dialer.domain_resolver()?.server().trim()))
+        .filter_map(|node| node.dialer.domain_resolver());
+    let of_servers = upstreams
+        .iter()
+        .filter_map(|upstream| upstream.domain_resolver.as_ref());
+    let tags: std::collections::BTreeSet<&str> = of_nodes
+        .chain(of_servers)
+        .map(|resolver| resolver.server().trim())
         .collect();
     let copies: Vec<_> = tags
         .into_iter()
-        .filter_map(|tag| config.dns.node_resolver(tag))
+        .filter_map(|tag| config.dns.direct_resolver(tag))
         .filter(|copy| !upstreams.iter().any(|upstream| upstream.name == copy.name))
         .collect();
     upstreams.extend(copies);
@@ -221,6 +228,23 @@ mod tests {
         let mut hosts: Vec<_> = index(&config).into_keys().collect();
         hosts.sort();
         assert_eq!(hosts, ["down.example", "up.example"]);
+    }
+
+    #[test]
+    fn servers_that_look_up_server_names_are_dialed_directly() {
+        let config = honk_config::Config::from_json_str(
+            r#"{ "dns": { "servers": [
+                { "tag": "routed", "type": "udp", "server": "192.0.2.53" },
+                { "tag": "proxied", "type": "udp", "server": "192.0.2.54", "detour": "proxy" },
+                { "tag": "a", "type": "tls", "server": "a.example", "domain_resolver": "routed" },
+                { "tag": "b", "type": "tls", "server": "b.example", "domain_resolver": "proxied" }
+            ] } }"#,
+        )
+        .unwrap();
+        let upstreams = upstreams(&config);
+        let names: Vec<_> = upstreams.iter().map(|u| u.name.as_str()).collect();
+        assert_eq!(names, ["routed", "proxied", "a", "b", "routed (direct)"]);
+        assert_eq!(upstreams[4].outbound.as_deref(), Some("direct"));
     }
 
     #[test]

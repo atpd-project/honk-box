@@ -243,10 +243,27 @@ impl DnsConfig {
             .collect()
     }
 
-    /// The server a node's `domain_resolver` names, dialed directly: one without
-    /// a detour follows traffic routing, which may pick the very node whose dial
-    /// needs the answer. `None` when `tag` names no server that can be asked so.
+    /// The server a node's `domain_resolver` names, dialed directly. `None` when
+    /// `tag` names no server that can be asked so, or one whose own host name is
+    /// looked up through a proxy, which may be the very node.
     pub fn node_resolver(&self, tag: &str) -> Option<DnsUpstream> {
+        let upstreams = self.upstreams();
+        lookup_chain(&upstreams, tag)
+            .all(|upstream| {
+                !matches!(
+                    upstream.protocol,
+                    DnsProtocol::Group | DnsProtocol::Tailscale
+                ) && upstream
+                    .outbound
+                    .as_deref()
+                    .is_none_or(|outbound| outbound.eq_ignore_ascii_case("direct"))
+            })
+            .then(|| self.direct_resolver(tag))?
+    }
+
+    /// The server `tag`, dialed directly: one without a detour follows traffic
+    /// routing, which may pick a node whose dial needs the answer.
+    pub fn direct_resolver(&self, tag: &str) -> Option<DnsUpstream> {
         let tag = tag.trim();
         // The runtime keeps the last declaration of a tag.
         let mut upstream = self
@@ -270,7 +287,7 @@ impl DnsConfig {
         Some(upstream)
     }
 
-    /// What [`Self::node_resolver`] calls its direct copy of the server `tag`.
+    /// What [`Self::direct_resolver`] calls its direct copy of the server `tag`.
     pub fn direct_name(tag: &str) -> String {
         format!("{} (direct)", tag.trim())
     }
@@ -370,6 +387,23 @@ pub enum DnsStrategy {
     #[default]
     #[serde(alias = "as_is", alias = "asis")]
     Both,
+}
+
+/// The server `tag`, the one that looks up its host name, and so on. A loop
+/// comes back to its first server once.
+fn lookup_chain<'a>(
+    upstreams: &'a [DnsUpstream],
+    tag: &str,
+) -> impl Iterator<Item = &'a DnsUpstream> {
+    let find = |tag: &str| {
+        upstreams
+            .iter()
+            .rfind(|upstream| upstream.name == tag.trim())
+    };
+    std::iter::successors(find(tag), move |upstream| {
+        find(upstream.domain_resolver.as_ref()?.server())
+    })
+    .take(upstreams.len() + 1)
 }
 
 /// DNS cache configuration.

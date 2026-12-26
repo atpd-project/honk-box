@@ -381,6 +381,67 @@ fn dns_group_without_strategy_is_parallel() {
 }
 
 #[test]
+fn a_server_name_is_looked_up_by_a_server_that_does_not_need_it() {
+    let load = |servers: &str| {
+        let json = format!(
+            r#"{{"dns":{{"servers":[{servers},
+                {{"tag":"local","type":"local"}},
+                {{"tag":"back","type":"udp","server":"back.example","domain_resolver":"main"}},
+                {{"tag":"group","type":"group","servers":["local","back"]}}]}}}}"#
+        );
+        let mut diagnostics = Vec::new();
+        let config =
+            crate::Config::from_json_str_with_detailed_diagnostics(&json, &mut diagnostics)
+                .unwrap();
+        config.validate().map_err(|error| error.to_string())?;
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        Ok::<_, String>(config.dns)
+    };
+    let main = |resolver: &str| {
+        load(&format!(
+            r#"{{"tag":"main","type":"https","server":"dns.example","domain_resolver":{resolver}}}"#
+        ))
+    };
+    for resolver in [r#""local""#, r#"{"server":"local","strategy":"ipv4_only"}"#] {
+        let dns = main(resolver).unwrap();
+        let upstream = &dns.upstreams()[0];
+        assert_eq!(upstream.domain_resolver.as_ref().unwrap().server(), "local");
+        assert_eq!(DnsServer::from_upstream(upstream), dns.servers[0]);
+    }
+    assert_eq!(main(r#""""#).unwrap().upstreams()[0].domain_resolver, None);
+    for refused in [
+        r#""missing""#,
+        r#""main""#,
+        r#""back""#,
+        r#""group""#,
+        r#"{"server":"local","strategy":"ipv5"}"#,
+        r#"{"server":"local","rewrite_ttl":5}"#,
+    ] {
+        let error = main(refused).unwrap_err();
+        assert!(error.contains("domain_resolver"), "{refused}: {error}");
+    }
+}
+
+#[test]
+fn a_node_name_is_not_looked_up_by_a_chain_through_a_proxy() {
+    let config = crate::Config::from_json_str(
+        r#"{"dns":{"servers":[
+            {"tag":"proxied","type":"udp","server":"192.0.2.1","detour":"proxy"},
+            {"tag":"local","type":"local"},
+            {"tag":"bad","type":"udp","server":"bad.example","domain_resolver":"proxied"},
+            {"tag":"worse","type":"udp","server":"worse.example","domain_resolver":"bad"},
+            {"tag":"good","type":"udp","server":"good.example","domain_resolver":"local"}]}}"#,
+    )
+    .unwrap();
+    let dns = &config.dns;
+    for tag in ["proxied", "bad", "worse", "missing"] {
+        assert_eq!(dns.node_resolver(tag), None, "{tag}");
+    }
+    assert_eq!(dns.node_resolver("good").unwrap().name, "good (direct)");
+    assert!(dns.direct_resolver("bad").is_some());
+}
+
+#[test]
 fn small_cache_capacity_is_raised_to_the_sing_box_floor() {
     for (capacity, expected) in [(100, 1024), (4096, 4096)] {
         let config =

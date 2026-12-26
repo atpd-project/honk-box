@@ -156,6 +156,18 @@ impl DnsEndpoint {
         self
     }
 
+    /// Applies to the lookup of a host name, not to an address.
+    pub(crate) fn with_lookup_strategy(mut self, strategy: DnsStrategy) -> Self {
+        if self.is_domain() {
+            self.strategy = strategy;
+        }
+        self
+    }
+
+    pub(crate) fn strategy(&self) -> DnsStrategy {
+        self.strategy
+    }
+
     pub(crate) fn is_domain(&self) -> bool {
         self.resolved_addr.is_none() && self.literal_ip.is_none()
     }
@@ -252,7 +264,7 @@ impl DnsEndpoint {
         })
     }
 
-    fn filter_and_cap_ips(&self, ips: Vec<IpAddr>) -> anyhow::Result<Vec<SocketAddr>> {
+    pub(crate) fn filter_and_cap_ips(&self, ips: Vec<IpAddr>) -> anyhow::Result<Vec<SocketAddr>> {
         let mut v4 = Vec::new();
         let mut v6 = Vec::new();
         for ip in ips {

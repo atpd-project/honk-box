@@ -225,6 +225,22 @@ Whole-config validation checks every effective named request and response rule o
 }
 ```
 
+A hostname is looked up by the bootstrap resolver, or by the server that `domain_resolver` names:
+
+```json
+{
+  "dns": {
+    "servers": [
+      { "tag": "bootstrap", "type": "udp", "server": "223.5.5.5" },
+      { "tag": "google_doh", "type": "https", "server": "dns.google",
+        "domain_resolver": { "server": "bootstrap", "strategy": "ipv4_only" } }
+    ]
+  }
+}
+```
+
+The value is a server tag, or an object with `server` and an optional `strategy`, which replaces `dns.strategy` for this lookup. A named network server without a `detour` is dialed directly for it, also where `route.rules` would send it through a proxy. A server that needs its own answer fails validation. So do a `group` server, an undeclared tag, `rewrite_ttl` and `client_subnet`. After a failed lookup honk uses the last addresses for up to 10 minutes; without them the query fails. There is no fallback to the bootstrap resolver. Other server types ignore `domain_resolver` with a warning.
+
 For TLS-based types (`tls`, `https`, `h3`, `quic`), `tls.server_name` sets SNI and certificate validation. `tls.insecure` accepts any certificate, and `tls.alpn` replaces the protocol names honk offers. `tls.server_name` defaults to the `server` hostname; an IP-literal endpoint needs an explicit `tls.server_name` when certificate validation requires a DNS name:
 
 ```json
@@ -394,7 +410,7 @@ Node server hosts resolve through the configured `bootstrap_resolver`, then `/et
 - A claim applies to the hostname. It is not an end-to-end policy for the download destination. A download's preliminary URL lookup for routing is best effort; proxied URL domains are still resolved by the proxy, while that proxy's own node-server lookup obeys the rule. Downloads using an explicit bootstrap resolver bypass the hook.
 - Tags attach to the hostname, not the node. Nodes from different subscriptions that share a hostname share the union of their tags, so the first matching rule picks one upstream for that hostname.
 - The rule may combine only with `qname` conditions and must select a server whose every declaration sets `"detour": "direct"`. Otherwise validation fails with `subtag-dns-condition`, `subtag-dns-action` or `subtag-dns-upstream-route`.
-- The upstream's own hostname, ECH discovery and the offline `delay` subcommand still use the bootstrap resolver.
+- ECH discovery and the offline `delay` subcommand still use the bootstrap resolver. So does an upstream's own hostname without a `domain_resolver`.
 - A host matching a `use_host` [alias](#hosts-snapshot-use_host) resolves to its target instead. If the alias chain ends at an address entry, it resolves to those addresses. Otherwise it resolves as a node host with that name would: through a `subtag` rule claiming the target, or else bootstrap. A direct address entry matching the original hostname does not claim it through this hook. An address entry at the end of an alias chain is used. Every claimed lookup, including a local address result or a bootstrap target, obeys DNS runtime admission and cancellation. Once the target/subtag path is selected, its failure is authoritative. A reload that removes the alias before the lookup runs resolves the original host as if it had no alias.
 - Aliases are matched against every hostname that reaches the bootstrap resolver, not only node server hosts. That includes the URL host of a subscription, geodata or external UI download that names no explicit bootstrap resolver. It also includes a SOCKS5 node's UDP relay host, and the bootstrap fallback of health checks, latency tests, connectivity probes and internal name resolution. DNS upstream hostnames and ECH discovery do not reach the hook.
 - Each DNS generation precomputes node-host policy outcomes, including nonmatching hosts, from the subscription tags and ordered rules. Native flow traces report `partial` with `not_instrumented` when consuming these outcomes. The node-host rule decision is not captured.

@@ -715,6 +715,10 @@ fn strip_compat_dns_fields(
             continue;
         };
         let index = idx + 1;
+        let is_remote = matches!(
+            server_obj.get("type").and_then(serde_json::Value::as_str),
+            Some("udp" | "tcp" | "tls" | "quic" | "https" | "h3")
+        );
         for key in [
             "domain_resolver",
             "inet4_bind_address",
@@ -723,6 +727,9 @@ fn strip_compat_dns_fields(
             "routing_mark",
             "connect_timeout",
         ] {
+            if is_remote && key == "domain_resolver" {
+                continue;
+            }
             if server_obj.remove(key).is_some() {
                 diagnostics.push(DetailedDiagnostic::warning(
                     "ignored-dns-server-field",
@@ -1532,7 +1539,6 @@ mod tests {
         assert_eq!(
             by_code("ignored-dns-server-field"),
             [
-                "dns.servers[1].domain_resolver",
                 "dns.servers[1].inet4_bind_address",
                 "dns.servers[1].inet6_bind_address",
                 "dns.servers[1].bind_interface",

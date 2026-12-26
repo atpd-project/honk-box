@@ -268,6 +268,80 @@ async fn udp_prefer_ipv6_falls_back_to_ipv4_and_reuses_winner() {
 }
 
 #[tokio::test]
+async fn a_server_name_is_looked_up_by_its_domain_resolver() {
+    let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        let mut buffer = [0_u8; 512];
+        while let Ok((_, source)) = server.recv_from(&mut buffer).await {
+            let mut response = mock_dns_response(0);
+            response[..2].copy_from_slice(&buffer[..2]);
+            server.send_to(&response, source).await.unwrap();
+        }
+    });
+    let json = serde_json::json!({ "dns": { "servers": [
+        { "tag": "names", "type": "hosts",
+          "predefined": { "dns.example": ["127.0.0.1", "::1"], "v6.example": "::1" } },
+        { "tag": "main", "type": "udp", "server": "dns.example", "server_port": port,
+          "domain_resolver": { "server": "names", "strategy": "ipv4_only" } },
+        { "tag": "lost", "type": "udp", "server": "v6.example", "server_port": port,
+          "domain_resolver": { "server": "names", "strategy": "ipv4_only" } }
+    ] } });
+    let config = honk_config::Config::from_json_str(&json.to_string()).unwrap();
+    let pool = UpstreamPool::new(&crate::node_host::upstreams(&config), make_router()).unwrap();
+
+    let response = pool.query("main", &mock_dns_query(0x1234)).await.unwrap();
+    assert_eq!(response, mock_dns_response(0x1234));
+    let error = pool.query("lost", &mock_dns_query(1)).await.unwrap_err();
+    assert!(format!("{error:#}").contains("'names'"), "{error:#}");
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_domain_resolver_that_ignores_one_family_still_answers() {
+    let resolver = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let json = serde_json::json!({ "dns": { "servers": [
+        { "tag": "names", "type": "udp", "server": "127.0.0.1",
+          "server_port": resolver.local_addr().unwrap().port() },
+        { "tag": "main", "type": "udp", "server": "dns.example",
+          "server_port": server.local_addr().unwrap().port(), "domain_resolver": "names" }
+    ] } });
+    let task = tokio::spawn(async move {
+        let mut buffer = [0_u8; 512];
+        loop {
+            let (length, source) = resolver.recv_from(&mut buffer).await.unwrap();
+            // The query ends with its type and class; only A gets a reply.
+            if buffer[length - 4..length - 2] != [0, 1] {
+                continue;
+            }
+            let mut response = buffer[..length].to_vec();
+            response[2..4].copy_from_slice(&[0x81, 0x80]);
+            response[7] = 1;
+            response.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 127, 0, 0, 1]);
+            resolver.send_to(&response, source).await.unwrap();
+        }
+    });
+    let answers = tokio::spawn(async move {
+        let mut buffer = [0_u8; 512];
+        while let Ok((_, source)) = server.recv_from(&mut buffer).await {
+            let mut response = mock_dns_response(0);
+            response[..2].copy_from_slice(&buffer[..2]);
+            server.send_to(&response, source).await.unwrap();
+        }
+    });
+    let config = honk_config::Config::from_json_str(&json.to_string()).unwrap();
+    let pool = UpstreamPool::new(&crate::node_host::upstreams(&config), make_router())
+        .unwrap()
+        .with_timeouts(Duration::from_secs(3), Duration::from_secs(3));
+
+    let response = pool.query("main", &mock_dns_query(0x1234)).await.unwrap();
+    assert_eq!(response, mock_dns_response(0x1234));
+    task.abort();
+    answers.abort();
+}
+
+#[tokio::test]
 async fn udp_cold_retry_rechecks_route_for_alternate_address() {
     let (tcp_server, udp_server, upstream_address) =
         bind_matching_tcp_udp(Ipv6Addr::LOCALHOST.into(), Ipv4Addr::LOCALHOST.into()).await;

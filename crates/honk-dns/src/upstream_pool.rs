@@ -160,7 +160,7 @@ mod entries {
     use std::net::SocketAddr;
     use std::sync::Arc;
 
-    use honk_config::dns::{DnsStrategy, DnsUpstream};
+    use honk_config::dns::{DnsConfig, DnsStrategy, DnsUpstream};
 
     use super::addr_cache::UpstreamAddrCache;
     use super::transports::TransportSlots;
@@ -228,6 +228,8 @@ mod entries {
         pub(super) raw_address: String,
         pub(super) endpoint: DnsEndpoint,
         pub(super) outbound: Option<String>,
+        /// The server that looks up the host name of this one.
+        pub(super) resolver: Option<String>,
         pub(super) transports: parking_lot::Mutex<TransportSlots>,
         pub(super) udp: parking_lot::Mutex<UdpState>,
         pub(super) udp_creation: [tokio::sync::Mutex<()>; 2],
@@ -349,7 +351,9 @@ mod entries {
                 strategy,
             )
             .map(|endpoint| {
+                let lookup = upstream.domain_resolver.as_ref();
                 endpoint
+                    .with_lookup_strategy(lookup.and_then(|r| r.strategy()).unwrap_or(strategy))
                     .with_doh_options(upstream.method, upstream.headers.clone())
                     .with_tls_options(upstream.tls_insecure, upstream.tls_alpn.clone())
             })
@@ -368,6 +372,13 @@ mod entries {
                     raw_address: upstream.address.clone(),
                     endpoint,
                     outbound: upstream.outbound.clone(),
+                    resolver: upstream.domain_resolver.as_ref().map(|resolver| {
+                        let direct = DnsConfig::direct_name(resolver.server());
+                        match upstreams.iter().any(|upstream| upstream.name == direct) {
+                            true => direct,
+                            false => resolver.server().trim().to_owned(),
+                        }
+                    }),
                     transports: parking_lot::Mutex::default(),
                     udp: parking_lot::Mutex::new(UdpState::default()),
                     udp_creation: std::array::from_fn(|_| tokio::sync::Mutex::new(())),

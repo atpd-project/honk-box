@@ -31,7 +31,7 @@ impl DomainResolverConfig {
         (!name.is_empty()).then_some(name)
     }
 
-    /// Whether a node's `domain_resolver` holds only sing-box defaults.
+    /// Whether a `domain_resolver` holds only sing-box defaults.
     pub(crate) fn is_unset(&self) -> bool {
         self.server().trim().is_empty()
             && match self {
@@ -45,7 +45,7 @@ impl DomainResolverConfig {
             }
     }
 
-    /// Why a node cannot use these options.
+    /// Why a node or DNS server cannot use these options.
     pub(crate) fn node_rejection(&self) -> Option<&'static str> {
         if self.is_unset() {
             return None;
@@ -64,7 +64,7 @@ impl DomainResolverConfig {
                 if options.rewrite_ttl.is_some() || options.has_client_subnet() =>
             {
                 Some(
-                    "domain_resolver.rewrite_ttl and client_subnet are not implemented for outbounds; remove them",
+                    "domain_resolver.rewrite_ttl and client_subnet are not implemented; remove them",
                 )
             }
             _ => None,

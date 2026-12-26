@@ -1,8 +1,13 @@
 use anyhow::Context;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
+use futures::StreamExt;
+use futures::stream::FuturesUnordered;
+use honk_config::dns::DnsStrategy;
 use honk_config::types::DnsProtocol;
+use honk_outbound::proxy::is_packet_rejection;
 use tracing::debug;
 
 use super::UpstreamPool;
@@ -11,8 +16,14 @@ use super::admission::AdmissionPermit;
 use super::entries::{UdpFamily, UpstreamEntry};
 use super::routing::DnsDialRoute;
 use crate::ecs::EcsQuery;
-use crate::forwarder::DnsUpstreamPool;
+use crate::endpoint::ResolvedEndpointAddrs;
+use crate::forwarder::{DnsUpstreamPool, build_dns_query};
 use crate::transport::{IdlePressureRelease, RouteFailures, UdpPool, UdpPoolCapacity};
+
+const A: u16 = 1;
+const AAAA: u16 = 28;
+const NOERROR: u16 = 0;
+const NXDOMAIN: u16 = 3;
 
 struct UdpRetirementDrain<'a>(&'a UpstreamPool);
 
@@ -359,9 +370,19 @@ impl UpstreamPool {
                     || self.admission.is_open(),
                     |deadline| async move {
                         let resolve = honk_outbound::runtime::flow_observation::observe_resolution(
-                            entry
-                                .endpoint
-                                .resolve_records_budgeted(&self.socket_budget, deadline),
+                            async move {
+                                match &entry.resolver {
+                                    Some(server) => {
+                                        self.ask_resolver(entry, server, deadline).await
+                                    }
+                                    None => {
+                                        entry
+                                            .endpoint
+                                            .resolve_records_budgeted(&self.socket_budget, deadline)
+                                            .await
+                                    }
+                                }
+                            },
                         );
                         crate::observe::scope_pin!(resolve);
                         crate::observe::flows::dns::scope_purpose("proxy_server", resolve).await
@@ -370,6 +391,78 @@ impl UpstreamPool {
                 .await
         })
         .await
+    }
+
+    /// The addresses of `entry`'s host name, from the server its
+    /// `domain_resolver` names.
+    async fn ask_resolver(
+        &self,
+        entry: &UpstreamEntry,
+        server: &str,
+        deadline: tokio::time::Instant,
+    ) -> anyhow::Result<ResolvedEndpointAddrs> {
+        let host = entry.endpoint.host.as_str();
+        let (preferred, other) = match entry.endpoint.strategy() {
+            DnsStrategy::Ipv4Only => (A, None),
+            DnsStrategy::Ipv6Only => (AAAA, None),
+            DnsStrategy::PreferIpv6 => (AAAA, Some(A)),
+            DnsStrategy::PreferIpv4 | DnsStrategy::Both => (A, Some(AAAA)),
+        };
+        let mut lookups: FuturesUnordered<_> = std::iter::once(preferred)
+            .chain(other)
+            .map(|qtype| async move { (qtype, self.ask_records(server, host, qtype).await) })
+            .collect();
+        let mut until = deadline;
+        let mut records = Vec::new();
+        let mut failure = None;
+        loop {
+            match tokio::time::timeout_at(until, lookups.next()).await {
+                Ok(Some((qtype, Ok(answer)))) => {
+                    if !answer.is_empty() {
+                        // As in bootstrap: a family without a reply must not cost the other its answer.
+                        let window = if qtype == preferred { 500 } else { 1000 };
+                        until =
+                            until.min(tokio::time::Instant::now() + Duration::from_millis(window));
+                    }
+                    records.extend(answer);
+                }
+                Ok(Some((_, Err(error)))) => {
+                    if !failure.as_ref().is_some_and(is_packet_rejection) {
+                        failure = Some(error);
+                    }
+                }
+                Ok(None) => break,
+                Err(elapsed) => {
+                    failure.get_or_insert_with(|| elapsed.into());
+                    break;
+                }
+            }
+        }
+        if records.is_empty() {
+            return Err(failure
+                .unwrap_or_else(|| anyhow::anyhow!("no addresses"))
+                .context(format!("resolve '{host}' through DNS server '{server}'")));
+        }
+        Ok(ResolvedEndpointAddrs {
+            min_ttl: records.iter().map(|(_, ttl)| *ttl).min(),
+            addresses: entry
+                .endpoint
+                .filter_and_cap_ips(records.into_iter().map(|(ip, _)| ip).collect())?,
+        })
+    }
+
+    async fn ask_records(
+        &self,
+        server: &str,
+        host: &str,
+        qtype: u16,
+    ) -> anyhow::Result<Vec<(std::net::IpAddr, u32)>> {
+        let query = build_dns_query(host, qtype);
+        let response = Box::pin(self.query_inner(server, &query)).await?;
+        match crate::response::response_rcode(&response)? {
+            NOERROR | NXDOMAIN => Ok(crate::wire::extract_ips_with_ttl(&response)),
+            rcode => anyhow::bail!("DNS rcode {rcode}"),
+        }
     }
 
     async fn resolve_observed_addrs(

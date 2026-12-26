@@ -66,6 +66,10 @@ pub struct DnsUpstream {
     /// node/group instead of a direct connection.
     #[serde(default)]
     pub outbound: Option<String>,
+    /// The server that looks up the host name in `address`; `None` asks the
+    /// bootstrap resolver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain_resolver: Option<crate::routing::DomainResolverConfig>,
     /// HTTP method (`POST` or `GET`) for DoH and DoH3 upstreams.
     #[serde(default, skip_serializing_if = "DohMethod::is_post")]
     pub method: DohMethod,
