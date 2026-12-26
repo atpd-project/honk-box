@@ -3,7 +3,10 @@
 //! The connection tracker lists flows only while an API or an interrupting
 //! group needs them, so reload cannot rely on it to reach every relay.
 
+use std::future::poll_fn;
+use std::pin::pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::task::{Poll, Waker};
 
 use honk_group::group::DialKey;
 use honk_outbound::runtime::{OutboundRuntimeRegistry, SharedRuntimeRegistry};
@@ -106,14 +109,28 @@ impl ReloadWatch<'_> {
         active: &SharedRuntimeRegistry,
     ) {
         loop {
-            let notified = self.signal.shards[self.idx].0.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
+            let mut notified = pin!(self.signal.shards[self.idx].0.notified());
             if self.is_outdated(key, dialed, active) {
                 tracing::debug!("Closing a TCP connection the new configuration no longer covers");
                 return;
             }
-            notified.await;
+            let mut registered: Option<Waker> = None;
+            poll_fn(|cx| {
+                if self.signal.commits.load(Ordering::Acquire) != self.commits {
+                    return Poll::Ready(());
+                }
+                // This is polled along with a busy relay, and `notified` takes a lock shared
+                // by many flows on every poll.
+                if registered
+                    .as_ref()
+                    .is_some_and(|waker| waker.will_wake(cx.waker()))
+                {
+                    return Poll::Pending;
+                }
+                registered = Some(cx.waker().clone());
+                notified.as_mut().poll(cx)
+            })
+            .await;
         }
     }
 }
@@ -145,5 +162,41 @@ mod tests {
             .outdated(&key, &registry, &active)
             .now_or_never();
         assert!(outdated.is_none(), "a flow started after the change");
+    }
+
+    /// Polls that did not come from the signal, as from a busy relay, must not lose its wake-up.
+    #[tokio::test]
+    async fn a_waiting_flow_wakes_up_for_a_reload() {
+        let registry = Arc::new(OutboundRuntimeRegistry::build(&[]).unwrap());
+        let active = SharedRuntimeRegistry::new(parking_lot::RwLock::new(Arc::clone(&registry)));
+        let signal = Arc::new(ReloadSignal::default());
+        let relay = Arc::new(Notify::new());
+        let (watched, busy) = (Arc::clone(&signal), Arc::clone(&relay));
+        let flow = tokio::spawn(async move {
+            let key = DialKey::Node(honk_config::config::DIRECT_NODE_ID);
+            let mut watch = watched.subscribe();
+            let mut outdated = pin!(watch.outdated(&key, &registry, &active));
+            let mut polls = 0;
+            loop {
+                tokio::select! {
+                    biased;
+                    () = &mut outdated => return polls,
+                    () = busy.notified() => polls += 1,
+                }
+            }
+        });
+        for _ in 0..3 {
+            tokio::task::yield_now().await;
+            relay.notify_one();
+        }
+        tokio::task::yield_now().await;
+        signal.committed(false);
+        for _ in 0..3 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!flow.is_finished());
+        signal.committed(true);
+        let polls = tokio::time::timeout(std::time::Duration::from_secs(5), flow).await;
+        assert!(polls.expect("the reload wakes the flow").unwrap() > 0);
     }
 }
