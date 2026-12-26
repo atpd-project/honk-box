@@ -667,6 +667,8 @@ pub async fn run_with_apis(
     let bypass_mark_table = honk_ebpf_common::BypassMarkTable::from_rules(&parsed_bypass_marks)
         .map_err(anyhow::Error::msg)?;
     let degradations = Arc::new(degradations::Degradations::default());
+    // Before `/run/netns` may be mounted over.
+    let _namespaces = honk_transport::netns::install(&config.network_namespaces)?;
     #[cfg(all(feature = "ebpf", not(target_os = "android")))]
     let (mut _dae0_guard, daens_cfg_tx, mut daens_setup_task) = if !mock_mode {
         let (pending, tx, handle) = daens::spawn_startup_daens()?;

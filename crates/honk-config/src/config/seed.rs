@@ -184,14 +184,10 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     }
                 }
                 Field::NetworkNamespaces => {
-                    map.next_value::<serde::de::IgnoredAny>()?;
-                    self.diagnostics.push(DetailedDiagnostic::warning(
-                        "ignored-config-section",
-                        self.source.clone(),
-                        SettingPath::new("network_namespaces"),
-                        crate::diagnostic::SafeValue::Redacted,
-                        "section is accepted for sing-box compatibility but not implemented by honk-box; it has no effect",
-                    ));
+                    config.network_namespaces = map
+                        .next_value::<Option<Vec<crate::netns::NetworkNamespaceConfig>>>()?
+                        .unwrap_or_default();
+                    crate::netns::validate(&config.network_namespaces).map_err(A::Error::custom)?;
                 }
                 Field::CertificateProviders => {
                     config.certificate_providers = map.next_value()?;
@@ -388,6 +384,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             certificate_providers: Vec::new(),
             certificate: None,
             ntp: None,
+            network_namespaces: Vec::new(),
         };
         apply_log_and_route_hints(
             &mut config,

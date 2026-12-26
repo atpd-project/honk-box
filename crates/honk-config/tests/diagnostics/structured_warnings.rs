@@ -130,7 +130,7 @@ fn api_warning_survives_later_structured_node_failure() {
 fn ignored_sing_box_settings_warn_instead_of_dropping_silently() {
     let input = r#"{
         "ntp": { "enabled": false, "server": "time.apple.com" },
-        "network_namespaces": [{ "type": "default", "tag": "ns" }],
+        "network_namespaces": [{ "type": "default", "tag": "ns", "path": "ns" }],
         "totally_unknown_key": { "nested": true },
         "inbounds": [
             { "type": "ebpf", "tag": "ebpf-in",
@@ -161,10 +161,7 @@ fn ignored_sing_box_settings_warn_instead_of_dropping_silently() {
             .map(|d| d.setting.to_string())
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        by_code("ignored-config-section"),
-        ["ntp", "network_namespaces"]
-    );
+    assert_eq!(by_code("ignored-config-section"), ["ntp"]);
     assert_eq!(by_code("unknown-config-field").len(), 1);
     assert_eq!(by_code("ignored-ebpf-inbound-field"), ["inbounds[1].local"]);
     assert!(by_code("ignored-action-only-rule").is_empty());

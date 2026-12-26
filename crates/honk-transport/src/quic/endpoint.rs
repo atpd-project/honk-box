@@ -242,14 +242,16 @@ pub fn server_endpoint_with(
     dual_stack: bool,
     build: impl FnOnce(std::net::UdpSocket, Arc<dyn quinn::Runtime>) -> io::Result<Endpoint>,
 ) -> io::Result<Endpoint> {
+    let netns = crate::netns::current();
     let run = |runtime: Arc<dyn quinn::Runtime>| -> io::Result<Endpoint> {
         let domain = if listen.is_ipv6() {
             socket2::Domain::IPV6
         } else {
             socket2::Domain::IPV4
         };
-        let sock =
-            socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+        let sock = crate::netns::within(netns.as_deref(), || {
+            socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))
+        })?;
         if dual_stack && listen.is_ipv6() {
             let _ = sock.set_only_v6(false);
         }

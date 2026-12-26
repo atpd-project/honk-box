@@ -66,6 +66,8 @@ pub struct AnyTlsInboundConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netns: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<InboundUser>,
@@ -133,6 +135,8 @@ pub struct TrustTunnelInboundConfig {
     pub listen: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netns: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<InboundUser>,
     #[serde(
@@ -155,6 +159,7 @@ impl Default for TrustTunnelInboundConfig {
             tag: String::new(),
             listen: None,
             listen_port: None,
+            netns: None,
             users: Vec::new(),
             client_random_auth_key: None,
             fallback_dest: None,
@@ -231,6 +236,8 @@ pub struct NaiveInboundConfig {
     pub listen: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netns: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<InboundUser>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -268,6 +275,8 @@ pub struct SnellInboundConfig {
     pub listen: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netns: Option<String>,
     #[serde(default, alias = "psk", skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -288,6 +297,7 @@ impl Default for SnellInboundConfig {
             tag: String::new(),
             listen: None,
             listen_port: None,
+            netns: None,
             password: None,
             users: Vec::new(),
             version: None,
@@ -375,6 +385,8 @@ pub struct ShadowTlsInboundConfig {
     pub listen: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netns: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

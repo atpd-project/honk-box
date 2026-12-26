@@ -188,6 +188,7 @@ for kernel_test in \
   control::tests::vlan_frames::netns_vlan_host_connection_on_parent_wan_is_native \
   control::tests::vlan_frames::netns_vlan_device_wan_intercepts_host_connection \
   control::tests::vlan_frames::netns_macsec_upper_device_lan_flow_is_classified \
+  network_namespace_tests::netns_sockets_live_in_the_configured_namespace \
   ebpf_routing_tests::dns_ownership::tcx::unsupported_lan_ingress_frames_continue_tcx_without_marking; do
   test "$("$HONK_CORE_TEST_BIN" "$kernel_test" --exact --ignored --list --format terse)" = "$kernel_test: test"
 done

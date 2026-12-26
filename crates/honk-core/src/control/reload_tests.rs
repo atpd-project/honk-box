@@ -59,6 +59,22 @@ fn restart_required_changes(current: &Config, candidate: &Config) -> Vec<&'stati
 }
 
 #[test]
+fn a_changed_network_namespace_requires_restart() {
+    let current = Config::default();
+    let mut replacement = current.clone();
+    replacement.network_namespaces = vec![honk_config::netns::NetworkNamespaceConfig {
+        kind: Default::default(),
+        tag: "lab".to_owned(),
+        path: "lab".to_owned(),
+        pid_file: String::new(),
+    }];
+    assert_eq!(
+        restart_required_changes(&current, &replacement),
+        vec!["network_namespaces"]
+    );
+}
+
+#[test]
 fn subscription_store_toggle_requires_restart() {
     let current = Config::default();
     let mut replacement = current.clone();

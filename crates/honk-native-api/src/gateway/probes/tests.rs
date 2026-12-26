@@ -728,6 +728,28 @@ async fn a_tcp_connect_probe_refuses_a_detoured_node() {
 }
 
 #[tokio::test]
+async fn a_tcp_connect_probe_refuses_a_node_in_another_namespace() {
+    let mut away = Node::from_share_link("socks5://127.0.0.1:1081#away").unwrap();
+    away.dialer.netns = Some("lab".into());
+    away.id = away.derive_id();
+    let id = away.id.to_string();
+    let mut config = Config::default();
+    config.extend_nodes([away]);
+    let state = state(config).await;
+    let input = request(
+        json!({"type":"node","node_id":id}),
+        "tcp_connect",
+        json!(["tcp"]),
+        "ipv4",
+    );
+    assert!(
+        capture(&state, serde_json::from_value(input).unwrap())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn a_group_tcp_connect_probe_reports_its_chain_member_unavailable() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut front = node(listener.local_addr().unwrap());

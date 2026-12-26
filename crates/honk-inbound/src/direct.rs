@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use honk_config::inbound::DirectInboundConfig;
 use parking_lot::Mutex;
-use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
@@ -123,7 +122,7 @@ pub(crate) async fn spawn(
     }
 
     if cfg.allows_udp() {
-        let sock = Arc::new(UdpSocket::bind(listen).await?);
+        let sock = Arc::new(honk_transport::netns::bind_udp(listen).await?);
         let local_addr = sock.local_addr().unwrap_or(listen);
         let target = resolve_target(
             local_addr,
@@ -201,7 +200,7 @@ mod tests {
     use honk_adapter::{AsyncReadWrite, PacketTransport, UdpSocketTransport};
     use std::io;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream};
+    use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
     struct TestRouter;
 

@@ -648,6 +648,8 @@ pub async fn spawn(
     };
 
     let listener = crate::bind_tcp_listener(listen).await?;
+    // The inner inbound is next to this one.
+    let netns = honk_transport::netns::current();
     let name = cfg.tag.clone();
 
     Ok(tokio::spawn(async move {
@@ -662,11 +664,12 @@ pub async fn spawn(
             let _ = stream.set_nodelay(true);
             let policy = policy.clone();
             let name = name.clone();
-            tokio::spawn(async move {
+            let netns = netns.clone();
+            tokio::spawn(honk_transport::netns::scope(netns, async move {
                 if let Err(err) = handle_client(stream, &policy).await {
                     debug!(inbound = %name, %peer, error = %err, "shadowtls client ended");
                 }
-            });
+            }));
         }
     }))
 }
@@ -794,7 +797,7 @@ async fn handle_client(mut client: TcpStream, policy: &ShadowTlsPolicy) -> io::R
         mut client_reader,
     } = outcome;
 
-    let inner = TcpStream::connect(policy.inner_dest.as_ref()).await?;
+    let inner = honk_transport::netns::connect(&policy.inner_dest).await?;
     let _ = inner.set_nodelay(true);
     let (mut i_r, mut i_w) = inner.into_split();
     if !first_client_payload.is_empty() {

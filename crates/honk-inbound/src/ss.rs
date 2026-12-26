@@ -168,7 +168,7 @@ pub async fn spawn(
     // UDP bind failure never leaks an already-spawned TCP listener task.
     let tcp_listener = crate::bind_tcp_listener(listen).await?;
     let udp_socket = if cfg.udp_enabled() {
-        Some(Arc::new(UdpSocket::bind(listen).await?))
+        Some(Arc::new(honk_transport::netns::bind_udp(listen).await?))
     } else {
         None
     };

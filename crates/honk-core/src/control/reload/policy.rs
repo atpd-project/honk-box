@@ -188,6 +188,9 @@ pub fn restart_required_changes(
     if current.ntp != candidate.ntp {
         changed.push(field!("ntp"));
     }
+    if current.network_namespaces != candidate.network_namespaces {
+        changed.push(field!("network_namespaces"));
+    }
     if old_runtime.data_dir != new_runtime.data_dir {
         changed.push(field!("global.data_dir"));
     }

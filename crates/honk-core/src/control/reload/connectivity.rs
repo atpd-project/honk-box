@@ -70,7 +70,7 @@ pub(in crate::control) fn health_registrations<'a>(
                 || (reachable.is_empty() && !exits.contains(node.name.as_str()))
         })
         .map(|node| {
-            let address = (!node.dials_through_hops()).then_some(node.address.as_str());
+            let address = node.has_raw_address().then_some(node.address.as_str());
             (node.id, (node.name.as_str(), address))
         })
         .collect()

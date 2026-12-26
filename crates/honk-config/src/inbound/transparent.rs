@@ -390,6 +390,8 @@ pub struct RedirectInboundConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netns: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bind_interface: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing_mark: Option<u32>,
@@ -438,6 +440,8 @@ pub struct TProxyInboundConfig {
     pub listen: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netns: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -501,6 +505,8 @@ pub struct DirectInboundConfig {
     pub listen: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netns: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -584,6 +590,8 @@ pub struct CloudflaredInboundConfig {
     pub listen: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netns: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tunnel_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

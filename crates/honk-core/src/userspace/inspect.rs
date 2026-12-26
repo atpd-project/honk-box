@@ -50,6 +50,10 @@ impl UserspaceRouter {
             ("certificate", self.started.certificate != cfg.certificate),
             ("ntp", self.started.ntp != cfg.ntp),
             (
+                "network_namespaces",
+                self.started.network_namespaces != cfg.network_namespaces,
+            ),
+            (
                 "certificate_providers",
                 self.started.certificate_providers != cfg.certificate_providers,
             ),

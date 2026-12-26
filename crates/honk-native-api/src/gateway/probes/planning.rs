@@ -209,7 +209,7 @@ fn plan(
     for member in members {
         let member_id = member_id(member, &identity).ok_or_else(not_found)?;
         if let GroupMember::Node(node) = member {
-            if request.kind == Kind::TcpConnect && (group.is_none() || !node.dials_through_hops()) {
+            if request.kind == Kind::TcpConnect && (group.is_none() || node.has_raw_address()) {
                 tcp_connect_target(node)?;
             }
             if request.transport.contains(&Transport::Udp) && !registry.udp_capable(node) {
@@ -225,11 +225,11 @@ fn plan(
                 };
                 // A group row measures its selected leaf's own transport.
                 let leaf = manager.probe_leaf(member, domain, family.ip());
-                // A chain or detoured node in a group gets its own row rather
+                // A node without a raw address in a group gets its own row rather
                 // than failing the other members' TCP connect probes.
                 let unavailable = match leaf {
                     None => Some("no_eligible_leaf"),
-                    Some(node) if request.kind == Kind::TcpConnect && node.dials_through_hops() => {
+                    Some(node) if request.kind == Kind::TcpConnect && !node.has_raw_address() => {
                         Some("no_node_address")
                     }
                     Some(_) => None,
@@ -397,6 +397,10 @@ fn tcp_connect_target(node: &honk_config::node::Node) -> Result<(), ApiError> {
         )),
         _ if node.dials_through_hops() => Err(unsupported(
             "TCP connect probes dial the node address, which a detoured node never does itself",
+            json!({"field":"kind","allowed":["http","dns"]}),
+        )),
+        _ if !node.has_raw_address() => Err(unsupported(
+            "TCP connect probes dial from honk's own network namespace, not from the node's",
             json!({"field":"kind","allowed":["http","dns"]}),
         )),
         _ => Ok(()),

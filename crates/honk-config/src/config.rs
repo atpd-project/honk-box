@@ -230,6 +230,8 @@ pub struct Config {
     /// Only while it is enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ntp: Option<crate::ntp::NtpConfig>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub network_namespaces: Vec<crate::netns::NetworkNamespaceConfig>,
 }
 
 fn is_false_bool(v: &bool) -> bool {

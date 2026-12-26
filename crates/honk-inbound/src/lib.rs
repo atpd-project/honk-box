@@ -290,6 +290,12 @@ impl InboundServer {
                 continue;
             }
             let listen = cfg.listen_addr().map_err(anyhow::Error::msg)?;
+            let netns: Option<Arc<str>> = cfg.netns().map(Arc::from);
+            anyhow::ensure!(
+                netns.is_none() || cfg!(any(target_os = "linux", target_os = "android")),
+                "inbound '{}': netns is only supported on Linux",
+                cfg.tag()
+            );
             let tag = cfg.tag().to_owned();
             let kind_str = cfg.kind().as_str();
             info!(
@@ -300,111 +306,126 @@ impl InboundServer {
             );
             let first_task = self.tasks.len();
             let reports = Arc::clone(&router);
-            match cfg {
-                InboundConfig::Mixed(c) => {
-                    self.tasks.push(
-                        mixed::spawn_with_mode(*c, listen, router, mixed::ProtocolMode::Mixed)
+            let start = async {
+                match cfg {
+                    InboundConfig::Mixed(c) => {
+                        self.tasks.push(
+                            mixed::spawn_with_mode(*c, listen, router, mixed::ProtocolMode::Mixed)
+                                .await?,
+                        );
+                    }
+                    InboundConfig::Socks(c) => {
+                        self.tasks.push(
+                            mixed::spawn_with_mode(
+                                *c,
+                                listen,
+                                router,
+                                mixed::ProtocolMode::SocksOnly,
+                            )
                             .await?,
-                    );
-                }
-                InboundConfig::Socks(c) => {
-                    self.tasks.push(
-                        mixed::spawn_with_mode(*c, listen, router, mixed::ProtocolMode::SocksOnly)
+                        );
+                    }
+                    InboundConfig::Http(c) => {
+                        self.tasks.push(
+                            mixed::spawn_with_mode(
+                                *c,
+                                listen,
+                                router,
+                                mixed::ProtocolMode::HttpOnly,
+                            )
                             .await?,
-                    );
-                }
-                InboundConfig::Http(c) => {
-                    self.tasks.push(
-                        mixed::spawn_with_mode(*c, listen, router, mixed::ProtocolMode::HttpOnly)
-                            .await?,
-                    );
-                }
-                #[cfg(feature = "server_inbounds")]
-                InboundConfig::Ss(c) => {
-                    if let Some(cipher) = c.method.as_deref().and_then(ss2022::Ss2022Cipher::parse)
-                    {
+                        );
+                    }
+                    #[cfg(feature = "server_inbounds")]
+                    InboundConfig::Ss(c) => {
+                        if let Some(cipher) =
+                            c.method.as_deref().and_then(ss2022::Ss2022Cipher::parse)
+                        {
+                            self.tasks
+                                .extend(ss2022::spawn(*c, listen, cipher, router).await?);
+                        } else {
+                            self.tasks.extend(ss::spawn(*c, listen, router).await?);
+                        }
+                    }
+                    #[cfg(feature = "server_inbounds")]
+                    InboundConfig::Vless(c) => {
+                        self.tasks.push(vless::spawn(*c, listen, router).await?);
+                    }
+                    #[cfg(feature = "server_inbounds")]
+                    InboundConfig::Vmess(c) => {
+                        self.tasks.push(vmess::spawn(*c, listen, router).await?);
+                    }
+                    #[cfg(feature = "server_inbounds")]
+                    InboundConfig::Hysteria2(c) => {
+                        self.tasks.push(hysteria2::spawn(*c, listen, router).await?);
+                    }
+                    #[cfg(feature = "server_inbounds")]
+                    InboundConfig::Trojan(c) => {
+                        self.tasks.push(trojan::spawn(*c, listen, router).await?);
+                    }
+                    #[cfg(feature = "server_inbounds")]
+                    InboundConfig::AnyTls(c) => {
+                        self.tasks.push(anytls::spawn(*c, listen, router).await?);
+                    }
+                    #[cfg(feature = "server_inbounds")]
+                    InboundConfig::Tuic(c) => {
+                        self.tasks.push(tuic::spawn(*c, listen, router).await?);
+                    }
+                    #[cfg(feature = "server_inbounds")]
+                    InboundConfig::Naive(c) => {
                         self.tasks
-                            .extend(ss2022::spawn(*c, listen, cipher, router).await?);
-                    } else {
-                        self.tasks.extend(ss::spawn(*c, listen, router).await?);
+                            .push(naive::spawn(*c, listen, router, shutdown.clone()).await?);
+                    }
+                    #[cfg(feature = "server_inbounds")]
+                    InboundConfig::TrustTunnel(c) => {
+                        self.tasks
+                            .push(trusttunnel::spawn(*c, listen, router, shutdown.clone()).await?);
+                    }
+                    #[cfg(feature = "server_inbounds")]
+                    InboundConfig::Snell(c) => {
+                        self.tasks.push(snell::spawn(*c, listen, router).await?);
+                    }
+                    #[cfg(feature = "server_inbounds")]
+                    InboundConfig::ShadowTls(c) => {
+                        self.tasks.push(shadow_tls::spawn(*c, listen).await?);
+                    }
+                    #[cfg(not(feature = "server_inbounds"))]
+                    InboundConfig::Ss(_)
+                    | InboundConfig::Vless(_)
+                    | InboundConfig::Vmess(_)
+                    | InboundConfig::Hysteria2(_)
+                    | InboundConfig::Trojan(_)
+                    | InboundConfig::AnyTls(_)
+                    | InboundConfig::Tuic(_)
+                    | InboundConfig::Naive(_)
+                    | InboundConfig::TrustTunnel(_)
+                    | InboundConfig::Snell(_)
+                    | InboundConfig::ShadowTls(_) => {
+                        anyhow::bail!(
+                            "inbound '{tag}' (type '{kind_str}') requires the 'server-inbounds' Cargo feature (disabled in client-only builds)"
+                        );
+                    }
+                    InboundConfig::Tun(_) | InboundConfig::Ebpf(_) => {
+                        unreachable!("handled before listen_addr")
+                    }
+                    InboundConfig::Redirect(c) => {
+                        self.tasks
+                            .push(redirect::spawn(c, listen, router, shutdown.clone()).await?);
+                    }
+                    InboundConfig::TProxy(c) => {
+                        self.tasks.extend(tproxy::spawn(c, listen, router).await?);
+                    }
+                    InboundConfig::Direct(c) => {
+                        self.tasks.extend(direct::spawn(c, listen, router).await?);
+                    }
+                    InboundConfig::Cloudflared(c) => {
+                        self.tasks
+                            .push(cloudflared::spawn(c, listen, router).await?);
                     }
                 }
-                #[cfg(feature = "server_inbounds")]
-                InboundConfig::Vless(c) => {
-                    self.tasks.push(vless::spawn(*c, listen, router).await?);
-                }
-                #[cfg(feature = "server_inbounds")]
-                InboundConfig::Vmess(c) => {
-                    self.tasks.push(vmess::spawn(*c, listen, router).await?);
-                }
-                #[cfg(feature = "server_inbounds")]
-                InboundConfig::Hysteria2(c) => {
-                    self.tasks.push(hysteria2::spawn(*c, listen, router).await?);
-                }
-                #[cfg(feature = "server_inbounds")]
-                InboundConfig::Trojan(c) => {
-                    self.tasks.push(trojan::spawn(*c, listen, router).await?);
-                }
-                #[cfg(feature = "server_inbounds")]
-                InboundConfig::AnyTls(c) => {
-                    self.tasks.push(anytls::spawn(*c, listen, router).await?);
-                }
-                #[cfg(feature = "server_inbounds")]
-                InboundConfig::Tuic(c) => {
-                    self.tasks.push(tuic::spawn(*c, listen, router).await?);
-                }
-                #[cfg(feature = "server_inbounds")]
-                InboundConfig::Naive(c) => {
-                    self.tasks
-                        .push(naive::spawn(*c, listen, router, shutdown.clone()).await?);
-                }
-                #[cfg(feature = "server_inbounds")]
-                InboundConfig::TrustTunnel(c) => {
-                    self.tasks
-                        .push(trusttunnel::spawn(*c, listen, router, shutdown.clone()).await?);
-                }
-                #[cfg(feature = "server_inbounds")]
-                InboundConfig::Snell(c) => {
-                    self.tasks.push(snell::spawn(*c, listen, router).await?);
-                }
-                #[cfg(feature = "server_inbounds")]
-                InboundConfig::ShadowTls(c) => {
-                    self.tasks.push(shadow_tls::spawn(*c, listen).await?);
-                }
-                #[cfg(not(feature = "server_inbounds"))]
-                InboundConfig::Ss(_)
-                | InboundConfig::Vless(_)
-                | InboundConfig::Vmess(_)
-                | InboundConfig::Hysteria2(_)
-                | InboundConfig::Trojan(_)
-                | InboundConfig::AnyTls(_)
-                | InboundConfig::Tuic(_)
-                | InboundConfig::Naive(_)
-                | InboundConfig::TrustTunnel(_)
-                | InboundConfig::Snell(_)
-                | InboundConfig::ShadowTls(_) => {
-                    anyhow::bail!(
-                        "inbound '{tag}' (type '{kind_str}') requires the 'server-inbounds' Cargo feature (disabled in client-only builds)"
-                    );
-                }
-                InboundConfig::Tun(_) | InboundConfig::Ebpf(_) => {
-                    unreachable!("handled before listen_addr")
-                }
-                InboundConfig::Redirect(c) => {
-                    self.tasks
-                        .push(redirect::spawn(c, listen, router, shutdown.clone()).await?);
-                }
-                InboundConfig::TProxy(c) => {
-                    self.tasks.extend(tproxy::spawn(c, listen, router).await?);
-                }
-                InboundConfig::Direct(c) => {
-                    self.tasks.extend(direct::spawn(c, listen, router).await?);
-                }
-                InboundConfig::Cloudflared(c) => {
-                    self.tasks
-                        .push(cloudflared::spawn(c, listen, router).await?);
-                }
-            }
+                anyhow::Ok(())
+            };
+            honk_transport::netns::scope(netns, start).await?;
             let tasks: Vec<_> = self.tasks[first_task..]
                 .iter()
                 .map(JoinHandle::abort_handle)
@@ -466,7 +487,7 @@ impl Drop for InboundServer {
 pub(crate) async fn bind_tcp_listener(
     listen: std::net::SocketAddr,
 ) -> io::Result<tokio::net::TcpListener> {
-    tokio::net::TcpListener::bind(listen).await
+    honk_transport::netns::bind_tcp(listen).await
 }
 
 #[cfg(target_os = "windows")]
@@ -637,6 +658,42 @@ mod lifecycle_tests {
             "first listener must be aborted and its port rebound immediately after rollback"
         );
         drop(blocker);
+    }
+
+    /// Needs no rights: a listener in the wrong place would start.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn no_inbound_listens_outside_its_missing_namespace() {
+        #[cfg_attr(not(feature = "server_inbounds"), allow(unused_mut))]
+        let mut inbounds = vec![
+            serde_json::json!({ "type": "mixed" }),
+            serde_json::json!({ "type": "redirect" }),
+            serde_json::json!({ "type": "tproxy", "network": ["tcp"] }),
+            serde_json::json!({ "type": "tproxy", "network": ["udp"] }),
+            serde_json::json!({ "type": "direct", "network": ["tcp"], "override_port": 9 }),
+            serde_json::json!({ "type": "direct", "network": ["udp"], "override_port": 9 }),
+        ];
+        #[cfg(feature = "server_inbounds")]
+        {
+            let (certificate, key) = test_certificate();
+            inbounds.push(serde_json::json!({
+                "type": "tuic",
+                "uuid": "550e8400-e29b-41d4-a716-446655440000",
+                "password": "secret-pw",
+                "tls": { "enabled": true, "certificate": [certificate], "key": [key] }
+            }));
+        }
+        for mut inbound in inbounds {
+            inbound["tag"] = "in".into();
+            inbound["listen"] = "127.0.0.1:0".into();
+            inbound["netns"] = "honk-test-absent".into();
+            let parsed: InboundConfig = serde_json::from_value(inbound.clone()).unwrap();
+            let Err(error) = InboundServer::start(&[parsed], Arc::new(NoopRouter)).await else {
+                panic!("{inbound} started");
+            };
+            let error = format!("{error:#}");
+            assert!(error.contains("honk-test-absent"), "{inbound}: {error}");
+        }
     }
 
     #[test]

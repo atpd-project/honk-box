@@ -17,7 +17,7 @@ pub use honk_adapter::Dialer;
 
 /// Concrete dialer carrying per-node socket options (`bind_interface`,
 /// `inet4_bind_address`, `inet6_bind_address`, `routing_mark`, `connect_timeout`,
-/// `tcp_fast_open`, `tcp_multi_path`, `udp_fragment`).
+/// `tcp_fast_open`, `tcp_multi_path`, `udp_fragment`, `netns`).
 #[derive(Clone, Debug)]
 pub struct OutboundDialer {
     socket: SocketDialOptions,
@@ -33,6 +33,10 @@ impl OutboundDialer {
         };
         self.bind_udp(match configured {
             Some(ip) => SocketAddr::new(ip, 0),
+            None if self.socket.netns.is_some() => match peer {
+                SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+                SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+            },
             None => udp_bind_addr(peer)?,
         })
     }
@@ -82,6 +86,7 @@ impl OutboundDialer {
                 tcp_fast_open: d.tcp_fast_open,
                 tcp_multi_path: d.tcp_multi_path,
                 udp_fragment: d.udp_fragment,
+                netns: d.netns.clone(),
             },
             connect_timeout,
         }
@@ -127,6 +132,7 @@ impl OutboundDialer {
             || self.socket.bind_addr_v6.is_some()
             || self.socket.mark != Some(bypass_mark())
             || self.socket.udp_fragment.is_some()
+            || self.socket.netns.is_some()
     }
 }
 

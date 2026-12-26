@@ -733,6 +733,7 @@ impl OutboundWireDe {
             tcp_fast_open: meta.tcp_fast_open,
             tcp_multi_path: meta.tcp_multi_path,
             udp_fragment: meta.udp_fragment,
+            netns: meta.netns.filter(|s| !s.trim().is_empty()),
             domain_resolver: meta.domain_resolver,
             reuse_addr: meta.reuse_addr,
             disable_tcp_keep_alive: meta.disable_tcp_keep_alive,

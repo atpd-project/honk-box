@@ -25,6 +25,7 @@ pub struct SocketDialOptions {
     pub tcp_fast_open: bool,
     pub tcp_multi_path: bool,
     pub udp_fragment: Option<bool>,
+    pub netns: Option<String>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -211,7 +212,10 @@ fn bind_socket_interface(
         }
         return Ok(());
     }
-    if let Some(mark) = mark {
+    // The WAN device is in the namespace honk runs in.
+    if let Some(mark) = mark
+        && opts.netns.is_none()
+    {
         let device = WAN_DEVICE.read();
         if let Some(device) = wan_device_for(device.as_deref(), mark, peer) {
             return set_mark_result_best_effort(socket.bind_device(Some(device.as_bytes())));
@@ -231,34 +235,37 @@ fn new_tcp_socket_with_options(
     } else {
         socket2::Domain::IPV6
     };
-    let socket = if opts.tcp_multi_path {
-        #[cfg(target_os = "linux")]
-        {
-            const IPPROTO_MPTCP: libc::c_int = 262;
-            match socket2::Socket::new(
-                domain,
-                socket2::Type::STREAM,
-                Some(socket2::Protocol::from(IPPROTO_MPTCP)),
-            ) {
-                Ok(s) => s,
-                Err(e)
-                    if matches!(
-                        e.raw_os_error(),
-                        Some(libc::EAFNOSUPPORT | libc::EPROTONOSUPPORT | libc::EINVAL)
-                    ) =>
-                {
-                    socket2::Socket::new(domain, socket2::Type::STREAM, None)?
+    let create = || {
+        if opts.tcp_multi_path {
+            #[cfg(target_os = "linux")]
+            {
+                const IPPROTO_MPTCP: libc::c_int = 262;
+                match socket2::Socket::new(
+                    domain,
+                    socket2::Type::STREAM,
+                    Some(socket2::Protocol::from(IPPROTO_MPTCP)),
+                ) {
+                    Ok(s) => Ok(s),
+                    Err(e)
+                        if matches!(
+                            e.raw_os_error(),
+                            Some(libc::EAFNOSUPPORT | libc::EPROTONOSUPPORT | libc::EINVAL)
+                        ) =>
+                    {
+                        socket2::Socket::new(domain, socket2::Type::STREAM, None)
+                    }
+                    Err(e) => Err(e),
                 }
-                Err(e) => return Err(e),
             }
+            #[cfg(not(target_os = "linux"))]
+            {
+                socket2::Socket::new(domain, socket2::Type::STREAM, None)
+            }
+        } else {
+            socket2::Socket::new(domain, socket2::Type::STREAM, None)
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            socket2::Socket::new(domain, socket2::Type::STREAM, None)?
-        }
-    } else {
-        socket2::Socket::new(domain, socket2::Type::STREAM, None)?
     };
+    let socket = crate::netns::within(opts.netns.as_deref(), create)?;
     socket.set_nonblocking(true)?;
     socket.set_tcp_nodelay(true)?;
     socket.set_keepalive(true)?;
@@ -292,6 +299,7 @@ fn new_tcp_socket_with_options(
     };
     let source = match configured {
         Some(ip) => Some(ip),
+        None if opts.netns.is_some() => None,
         None => source_for(addr.ip())?,
     };
     if let Some(ip) = source {
@@ -534,7 +542,9 @@ pub fn marked_udp_socket_with_options(
     } else {
         socket2::Domain::IPV6
     };
-    let socket = socket2::Socket::new(domain, socket2::Type::DGRAM, None)?;
+    let socket = crate::netns::within(opts.netns.as_deref(), || {
+        socket2::Socket::new(domain, socket2::Type::DGRAM, None)
+    })?;
     socket.set_nonblocking(true)?;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {

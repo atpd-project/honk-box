@@ -17,6 +17,7 @@ pub mod group_graph;
 pub mod inbound;
 pub mod json_edit;
 pub mod jsonc;
+pub mod netns;
 pub mod node;
 pub mod ntp;
 pub mod options;
