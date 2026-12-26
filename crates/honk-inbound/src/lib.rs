@@ -16,6 +16,8 @@ mod mux;
 #[cfg(feature = "server_inbounds")]
 mod naive;
 #[cfg(feature = "server_inbounds")]
+mod proxy_protocol;
+#[cfg(feature = "server_inbounds")]
 mod reality;
 mod redirect;
 mod relay;

@@ -7,8 +7,9 @@ use std::net::SocketAddr;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    InboundTlsConfig, InboundUser, default_udp, effective_users_from, is_false, is_true,
-    resolve_listen_addr, validate_opt_tls_required, validate_tag, validate_users,
+    InboundTlsConfig, InboundUser, TrustedProxies, default_udp, deser_listable_strings,
+    effective_users_from, is_false, is_true, resolve_listen_addr, validate_opt_tls_required,
+    validate_tag, validate_users,
 };
 
 /// ShadowTLS upstream TLS handshake target (`handshake` / `handshake_for_server_name`).
@@ -70,6 +71,13 @@ pub struct AnyTlsInboundConfig {
     pub users: Vec<InboundUser>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub padding_scheme: Vec<String>,
+    /// Proxies whose connections start with a PROXY protocol header; no other sender is accepted.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub proxy_protocol_trusted: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls: Option<InboundTlsConfig>,
 }
@@ -83,6 +91,7 @@ impl fmt::Debug for AnyTlsInboundConfig {
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
             .field("users", &self.users)
             .field("padding_scheme", &self.padding_scheme)
+            .field("proxy_protocol_trusted", &self.proxy_protocol_trusted)
             .field("tls", &self.tls)
             .finish()
     }
@@ -100,6 +109,8 @@ impl AnyTlsInboundConfig {
     pub fn validate(&self) -> Result<(), String> {
         validate_tag(&self.tag)?;
         self.listen_addr()?;
+        TrustedProxies::parse(&self.proxy_protocol_trusted)
+            .map_err(|err| format!("inbound '{}': {err}", self.tag))?;
         validate_opt_tls_required(self.tls.as_ref(), &self.tag, true)?;
         if self.effective_users().is_empty() {
             return Err(format!(
