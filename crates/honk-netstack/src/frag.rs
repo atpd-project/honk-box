@@ -1,6 +1,8 @@
 use std::net::IpAddr;
 
-use crate::wire::{FragmentView, IPV4_HEADER, IPV6_HEADER, be16, finish, put16, sum_bytes};
+use crate::wire::{
+    FragmentView, IPV4_HEADER, IPV6_FRAG_HEADER, IPV6_HEADER, be16, finish, put16, sum_bytes,
+};
 
 pub(crate) const MAX_ENTRIES: usize = if cfg!(target_os = "ios") { 4 } else { 8 };
 pub(crate) const MAX_RANGES: usize = 8;
@@ -15,6 +17,8 @@ struct Entry {
     data: Vec<u8>,
     ranges: Vec<(usize, usize)>,
     total: Option<usize>,
+    /// The size of its largest fragment, headers included.
+    largest: usize,
     started: u64,
 }
 
@@ -36,9 +40,15 @@ impl Entry {
 #[derive(Default)]
 pub struct Reassembler {
     entries: Vec<Entry>,
+    largest: usize,
 }
 
 impl Reassembler {
+    /// The size of the largest fragment of the packet completed last.
+    pub fn largest_fragment(&self) -> usize {
+        self.largest
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -76,6 +86,7 @@ impl Reassembler {
                     data: Vec::new(),
                     ranges: Vec::new(),
                     total: None,
+                    largest: 0,
                     started: now,
                 });
                 self.entries.len() - 1
@@ -113,6 +124,9 @@ impl Reassembler {
         if !frag.more {
             entry.total = Some(end);
         }
+        let extra = if v6 { IPV6_FRAG_HEADER } else { 0 };
+        let size = frag.header.len() + extra + frag.payload.len();
+        entry.largest = entry.largest.max(size);
         if entry.data.len() < end {
             entry.data.resize(end, 0);
         }
@@ -123,6 +137,7 @@ impl Reassembler {
             return false;
         }
         let entry = self.entries.remove(index);
+        self.largest = entry.largest;
         build(&entry, out)
     }
 

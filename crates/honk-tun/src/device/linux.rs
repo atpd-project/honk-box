@@ -59,7 +59,7 @@ impl TunDevice {
             use std::os::fd::AsRawFd;
 
             // Opening a queue re-applies tun-rs's offload set, UDP segmentation included.
-            crate::vnet::restrict_to_tcp(inner.as_raw_fd())?;
+            restrict_to_tcp(inner.as_raw_fd())?;
         }
         Ok(TunDevice {
             inner,
@@ -205,6 +205,10 @@ impl Device for TunDevice {
 
     fn checksum_offload(&self) -> bool {
         self.offload.vnet
+    }
+
+    fn bridge_client(&self) -> Option<std::sync::Arc<dyn crate::bridge::Client>> {
+        self.queue_client(self.offload.vnet)
     }
 }
 

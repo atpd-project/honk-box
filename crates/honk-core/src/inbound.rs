@@ -3,12 +3,12 @@
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use honk_inbound::{InboundMeta, InboundRouter, TargetAddr};
+use honk_inbound::{BridgeGrant, BridgeVia, InboundMeta, InboundRouter, TargetAddr};
 use honk_outbound::proxy::{
     AsyncReadWrite, DialFailureScope, PacketTransport, UdpSocketTransport, dial_failure_scope,
 };
@@ -16,6 +16,7 @@ use honk_outbound::runtime::EphemeralRuntimeGuard;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::UdpSocket;
 
+use crate::bridged::{self, Bridges};
 use crate::connection_tracker::FlowPath;
 use crate::flow_sniff::{FlowSniffer, or_dns_name};
 use honk_group::group::OwnedTarget;
@@ -35,6 +36,8 @@ pub struct CoreInboundRouter {
     native: Option<Arc<crate::observe::Observation>>,
     connect_timeout: Duration,
     sniffer: FlowSniffer,
+    /// The bridges of this configuration.
+    bridges: parking_lot::Mutex<(Weak<honk_config::Config>, Arc<Bridges>)>,
 }
 
 fn routing_context<'a>(
@@ -78,6 +81,7 @@ impl CoreInboundRouter {
             native: None,
             connect_timeout: Duration::from_secs(10),
             sniffer: FlowSniffer::default(),
+            bridges: Default::default(),
         }
     }
 
@@ -115,6 +119,65 @@ impl CoreInboundRouter {
         let native_ids = None;
         let leaf = chain.last().map(String::as_str).unwrap_or_default();
         crate::connection_tracker::captured_groups(chain, leaf, &config, native_ids)
+    }
+
+    fn bridges_now(&self) -> Arc<Bridges> {
+        let mut known = self.bridges.lock();
+        // A reload that holds the lock is seen the next time.
+        if let Ok(config) = self.outbounds.config.try_read()
+            && !std::ptr::eq(known.0.as_ptr(), Arc::as_ptr(&config))
+        {
+            let bridges = Bridges::of(config.nodes(), config.groups());
+            *known = (Arc::downgrade(&config), Arc::new(bridges));
+        }
+        Arc::clone(&known.1)
+    }
+
+    async fn grant_bridge(
+        &self,
+        meta: &InboundMeta,
+        network: &'static str,
+        dst: SocketAddr,
+        first: &[u8],
+    ) -> Option<BridgeGrant> {
+        let bridges = self.bridges_now();
+        let reloads = self.reloads();
+        let sniffed = if network == "icmp" {
+            Sniffed::default()
+        } else {
+            let plan = self.sniff_plan(meta, network, dst).await;
+            bridged::sniff_first(&self.sniffer, plan, meta, network, dst, first).await?
+        };
+        let sniffed = self.or_dns_name(sniffed, &TargetAddr::Ip(dst));
+        let context = || routing_context(meta, network, sniffed.clone());
+        let outbounds = self.outbounds.outbounds();
+        if !bridges.may_take(&outbounds.inbound_outbound(&context(), dst).await) {
+            return None;
+        }
+        let host = dst.ip().to_string();
+        let decision = outbounds.decide_inbound(context(), (&host, dst.port()), None);
+        let decision = decision.await.ok()?;
+        let Route::Proxy { proxy, .. } = &decision.route else {
+            return None;
+        };
+        let via = bridged::via(&proxy.target)?;
+        let Some(tracker) = &self.tracker else {
+            return Some(BridgeGrant::unlisted(via));
+        };
+        Some(tracker.track_bridged(
+            network,
+            meta.src_addr,
+            dst.to_string(),
+            proxy.target.node.name.clone(),
+            decision.rule_desc,
+            None,
+            self.group_ids(&decision.selection_chain).await,
+            FlowPath {
+                dial: Some(proxy.target.key()),
+                reloads,
+            },
+            via,
+        ))
     }
 
     fn reloads(&self) -> u64 {
@@ -423,6 +486,7 @@ impl CoreInboundRouter {
                 ))
             }
             Route::Proxy { proxy, .. } => {
+                bridged::refuse_host(meta, &proxy.target.node, &dial_target)?;
                 let mut proxy_name = proxy.target.node.name.clone();
                 let mut dial = proxy.target.key();
                 let mut groups = groups;
@@ -559,6 +623,8 @@ impl CoreInboundRouter {
                             io::Error::new(io::ErrorKind::AddrNotAvailable, "UDP DNS lookup empty")
                         })?,
                 };
+                let dialed = TargetAddr::Ip(resolved_addr);
+                bridged::refuse_host(meta, &proxy.target.node, &dialed)?;
                 let domain_opt = match &dial_target {
                     TargetAddr::Domain(d, _) => Some(d.as_str()),
                     TargetAddr::Ip(_) => None,
@@ -639,6 +705,20 @@ impl InboundRouter for CoreInboundRouter {
             TargetAddr::Domain(..) => Sniffed::default(),
         };
         self.connect_udp(meta, target, sniffed).await
+    }
+
+    fn bridges(&self) -> Option<Arc<[BridgeVia]>> {
+        self.bridges_now().vias.clone()
+    }
+
+    async fn bridge_flow(
+        &self,
+        meta: &InboundMeta,
+        network: &'static str,
+        dst: SocketAddr,
+        first: &[u8],
+    ) -> Option<BridgeGrant> {
+        self.grant_bridge(meta, network, dst, first).await
     }
 
     fn supports_dns(&self) -> bool {
@@ -856,6 +936,46 @@ mod tests {
             }
             assert!(!demoted("live"));
         }
+    }
+
+    #[tokio::test]
+    async fn a_tun_flow_leaves_by_the_bridge_its_rule_names_until_a_reload() {
+        let config = |route: &str| {
+            let text = format!(
+                r#"{{"outbounds":[{{"type":"bridge","tag":"lan","interface":"eth7"}},{{"type":"direct"}}],
+                "route":{{"rules":[{{"port":53,"outbound":"direct"}}],"final":"{route}"}}}}"#
+            );
+            Config::from_json_str(&text).unwrap()
+        };
+        let router = CoreInboundRouter::new(shared_outbounds(config("lan")));
+        let meta = InboundMeta {
+            inbound_name: "tun-in".into(),
+            inbound_type: "tun",
+            protocol: "tun",
+            auth_user: None,
+            src_addr: "10.0.0.2:50000".parse().unwrap(),
+        };
+        let [web, dns] = ["192.0.2.1:443", "192.0.2.1:53"].map(|dst| dst.parse().unwrap());
+        for network in ["tcp", "udp", "icmp"] {
+            let grant = router.bridge_flow(&meta, network, web, b"x").await.unwrap();
+            assert_eq!(grant.via.interface.as_deref(), Some("eth7"));
+            assert!(
+                router
+                    .bridge_flow(&meta, network, dns, b"x")
+                    .await
+                    .is_none()
+            );
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = TargetAddr::Ip(listener.local_addr().unwrap());
+        let refused = |error: io::Error| error.kind() == io::ErrorKind::ConnectionRefused;
+        assert!(router.open_tcp(&meta, &host).await.is_err_and(refused));
+        assert!(router.open_udp(&meta, &host).await.is_err_and(refused));
+
+        let before = router.bridges().unwrap();
+        assert!(Arc::ptr_eq(&before, &router.bridges().unwrap()));
+        *router.outbounds.config.write().await = Arc::new(Config::default());
+        assert!(router.bridges().is_none());
     }
 
     #[tokio::test]

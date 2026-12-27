@@ -7,7 +7,11 @@ use honk_netstack::Gather;
 use honk_netstack::wire::DropReason;
 
 use super::{Driver, ROUND_READ_BYTES, RX_BATCH};
+use crate::bridge::Offload;
 use crate::device::{Device, MAX_BATCH};
+
+/// What a device with an `rx_offset` puts before each packet.
+const VNET_HEADER: usize = 10;
 
 #[derive(Default)]
 struct ReadRound {
@@ -115,7 +119,12 @@ impl<D: Device> Driver<D> {
                     .get(start..start + len)
                     .filter(|packet| !packet.is_empty())
                 {
-                    Some(packet) => self.handle_packet(packet, gather),
+                    Some(packet) => {
+                        let header = start.checked_sub(VNET_HEADER).filter(|_| offset > 0);
+                        let header = header.and_then(|at| filled.get(at..)?.first_chunk());
+                        self.offload = header.copied().map(Offload).unwrap_or_default();
+                        self.handle_packet(packet, gather);
+                    }
                     None => self.pool.stats.count_drop(DropReason::Malformed),
                 }
             }

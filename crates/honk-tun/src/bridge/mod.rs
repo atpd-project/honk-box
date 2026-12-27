@@ -1,9 +1,12 @@
 //! Sends the packets of TUN flows out of the host unchanged but for their source, as a router
 //! doing NAT would, so TCP, UDP and ping keep their own end-to-end behaviour.
 //!
-//! [`Bridge`] holds the flows; a [`Wire`] moves packets between it and the network. The only
-//! real one is WinDivert on 64-bit Windows, as in sing-box's `bridge` outbound.
+//! [`Bridge`] holds the flows; a [`Wire`] moves packets between it and the network, as in
+//! sing-box's `bridge` outbound: WinDivert on 64-bit Windows, and the kernel's own router behind
+//! a second TUN on Linux and rooted Android.
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod kernel;
 mod packet;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windivert;
@@ -13,7 +16,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -25,7 +28,7 @@ use honk_netstack::wire::{
 
 use crate::compat::sync::lock;
 pub(crate) use packet::Ends;
-use packet::{ICMP_ERROR_HEADER, Quoted, Side, TooBig};
+use packet::{ICMP_ERROR_HEADER, Quoted, Side, Sum, TooBig};
 
 /// No reservation covers echo identifiers. Programs on the host rarely use these, and a reply
 /// must also come from an address honk pinged.
@@ -39,13 +42,102 @@ const ECHO_IDLE: Duration = Duration::from_secs(60);
 /// Packets and bytes one call of [`Wire::send`] takes.
 const BATCH_PACKETS: usize = 255;
 const BATCH_BYTES: usize = 256 * 1024;
+/// The longest TCP header.
+const TCP_HEADER_MOST: usize = 60;
 
 const FIN_SENT: u8 = 1;
 const FIN_RECEIVED: u8 = 2;
 const RESET: u8 = 4;
 
 /// Whether [`Bridge::open`] can work on this system.
-pub const SUPPORTED: bool = cfg!(all(windows, target_arch = "x86_64"));
+pub const SUPPORTED: bool = PER_OUTBOUND || cfg!(all(windows, target_arch = "x86_64"));
+
+/// Whether every outbound needs a bridge of its own; one serves all of them elsewhere.
+pub const PER_OUTBOUND: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
+/// Where packets inside the host's router come from, until they leave with its own address.
+pub const INSIDE: [&str; 2] = ["192.0.2.0/24", "2001:db8::/120"];
+
+fn is_inside(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.octets().starts_with(&[192, 0, 2]),
+        IpAddr::V6(ip) => ip.to_bits() >> 8 == 0x2001_0db8 << 88,
+    }
+}
+
+/// How [`Bridge::open`] sets up the kernel's router. Not used on Windows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct BridgeOptions {
+    /// Every packet leaves by this interface instead of the one the host's routes give.
+    pub interface: Option<String>,
+    /// The name of the bridge's own TUN.
+    pub name: Option<String>,
+    /// The routing table that holds the way out.
+    pub table: Option<u32>,
+    /// The priority of the policy rules that select it.
+    pub rule_priority: Option<u32>,
+    /// The TUN whose flows it takes, which nothing it forwards may enter again.
+    pub client: Option<String>,
+    /// The mark that keeps honk's own sockets off that TUN.
+    pub mark: u32,
+}
+
+/// What a TUN leaves undone of a packet, in the header it puts before each (`virtio_net_hdr`).
+/// All zeros for a finished packet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Offload(pub [u8; 10]);
+
+impl Offload {
+    const NEEDS_CHECKSUM: u8 = 1;
+    const ECN: u8 = 0x80;
+
+    fn sum(self) -> Sum {
+        if self.0[0] & Self::NEEDS_CHECKSUM == 0 {
+            Sum::Whole
+        } else {
+            Sum::Pseudo
+        }
+    }
+
+    /// Whether the kernel merged several segments into the packet.
+    fn merged(self) -> bool {
+        self.0[1] & !Self::ECN != 0
+    }
+
+    /// Of a finished packet that came in fragments of at most `size` bytes. The header has a
+    /// field for the size of merged segments, which is free in a packet that is not merged.
+    pub(crate) fn reassembled(size: usize) -> Self {
+        let [a, b] = u16::try_from(size).unwrap_or(u16::MAX).to_ne_bytes();
+        Self([0, 0, 0, 0, a, b, 0, 0, 0, 0])
+    }
+
+    fn fragment_size(self) -> Option<usize> {
+        let size = u16::from_ne_bytes([self.0[4], self.0[5]]);
+        (!self.merged() && size != 0).then_some(size.into())
+    }
+}
+
+/// Where a flow's client takes its replies.
+pub trait Client: Send + Sync {
+    /// Whether it takes packets with something left to do.
+    fn offloads(&self) -> bool {
+        false
+    }
+
+    /// A packet that finds no room is lost, as in a router's queue.
+    fn send(&self, offload: Offload, packet: &[u8]);
+}
+
+/// A device ring as a [`Client`].
+pub(crate) struct Ring(pub Arc<dyn DirectTxSink>);
+
+impl Client for Ring {
+    fn send(&self, _: Offload, packet: &[u8]) {
+        let _ = self
+            .0
+            .try_send_tcp_with(packet.len(), &mut |slot| slot.copy_from_slice(packet));
+    }
+}
 
 /// The driver file, kept open so that nothing can replace it before the system loads it.
 pub type DriverFile = (PathBuf, std::fs::File);
@@ -66,6 +158,27 @@ pub trait Wire: Send + Sync + 'static {
     /// Takes another block of TCP or UDP ports from the host. Packets that arrive on them go to
     /// [`Replies::claim`] from then on.
     fn reserve(&self, kind: L4Kind) -> io::Result<RangeInclusive<u16>>;
+
+    /// Undoes everything now, even if flows are left.
+    fn close(&self) {}
+
+    /// Set when the packets go to a router, not onto the network itself.
+    fn router(&self) -> Option<&dyn Router> {
+        None
+    }
+}
+
+/// The host's own router. It gives packets the address of the way out, cuts them to its size and
+/// reports the ones too big.
+pub trait Router {
+    /// The address that packets must come from, `None` when it does not route the family.
+    fn source(&self, v6: bool) -> Option<IpAddr>;
+
+    /// The largest packet its way out takes.
+    fn mtu(&self, v6: bool) -> usize;
+
+    /// Sends the packet that starts with `head` and goes on with `rest`.
+    fn send(&self, offload: Offload, head: &[u8], rest: &[u8]);
 }
 
 /// Counts a flow's bytes and may end it.
@@ -99,7 +212,7 @@ struct Flow {
     client_mtu: usize,
     mtu: usize,
     mss: u16,
-    to_client: Arc<dyn DirectTxSink>,
+    to_client: Arc<dyn Client>,
     meter: Arc<dyn FlowMeter>,
     idle_limit: Duration,
     opened: Instant,
@@ -148,19 +261,16 @@ impl Flow {
 
     fn expired(&self, now: u64) -> bool {
         let idle = now.saturating_sub(self.active.load(Ordering::Relaxed));
-        self.meter.closed() || u128::from(idle) > self.idle_limit().as_millis()
+        u128::from(idle) > self.idle_limit().as_millis()
     }
 
     /// Hands the client a packet whose addresses are already its own.
     fn deliver(&self, packet: &[u8]) {
-        // A full ring loses the packet, as a router's queue would.
-        let _ = self
-            .to_client
-            .try_send_tcp_with(packet.len(), &mut |slot| slot.copy_from_slice(packet));
+        self.to_client.send(Offload::default(), packet);
     }
 
     /// Passes a reply on, cut to the size of the TUN.
-    fn reply(&self, packet: &mut [u8], ends: &Ends) {
+    fn reply(&self, packet: &mut [u8], ends: &Ends, offload: Offload) {
         let now = self.now();
         self.active.store(now, Ordering::Relaxed);
         self.replied.store(now.max(1), Ordering::Relaxed);
@@ -175,13 +285,21 @@ impl Flow {
         }
         self.meter.received(packet.len());
         if ends.has(FLAG_SYN) {
-            let _ = packet::clamp_mss(packet, ends.l4, self.mss);
+            let _ = packet::clamp_mss(packet, ends.l4, self.mss, offload.sum());
         }
         let ends = Ends {
             src: self.remote,
             dst: self.client,
             ..*ends
         };
+        let fits = packet.len() <= self.client_mtu || offload.merged();
+        if fits && self.to_client.offloads() {
+            return self.to_client.send(offload, packet);
+        }
+        if offload.sum() == Sum::Pseudo {
+            let (src, dst) = (ends.src.ip(), ends.dst.ip());
+            let _ = packet::fill_checksum(packet, ends.l4, ends.kind, src, dst);
+        }
         if ends.kind != L4Kind::Tcp && packet.len() > self.client_mtu {
             // The limit is the TUN's own, which no path MTU discovery is about.
             let _ = packet::allow_fragments(packet);
@@ -322,7 +440,13 @@ impl Replies {
     /// unchanged. `checksum_ok` is false when a network card already checked the packet, whose
     /// own checksum may then be anything.
     pub fn claim(&self, packet: &mut [u8], checksum_ok: bool) -> bool {
-        self.try_claim(packet, checksum_ok).is_some()
+        self.try_claim(packet, checksum_ok, Offload::default())
+            .is_some()
+    }
+
+    /// [`claim`](Self::claim) for a packet that comes out of a TUN.
+    pub fn claim_offloaded(&self, packet: &mut [u8], offload: Offload) -> bool {
+        self.try_claim(packet, true, offload).is_some()
     }
 
     fn flow(&self, key: &ReplyKey, source: SocketAddr) -> Option<Arc<Flow>> {
@@ -334,7 +458,7 @@ impl Replies {
         Some(Arc::clone(flow))
     }
 
-    fn try_claim(&self, packet: &mut [u8], checksum_ok: bool) -> Option<()> {
+    fn try_claim(&self, packet: &mut [u8], checksum_ok: bool, offload: Offload) -> Option<()> {
         if !checksum_ok {
             packet::fill_ip_checksum(packet)?;
         }
@@ -354,11 +478,12 @@ impl Replies {
         };
         let packet = packet.get_mut(..len)?;
         let flow = self.flow(&(ends.kind, ends.dst.port(), ends.src), ends.dst)?;
-        packet::set_end(packet, ends.l4, ends.kind, Side::Destination, flow.client)?;
+        let side = Side::Destination;
+        packet::set_end(packet, ends.l4, ends.kind, side, flow.client, offload.sum())?;
         if !checksum_ok {
             packet::fill_checksum(packet, ends.l4, ends.kind, from, flow.client.ip())?;
         }
-        flow.reply(packet, &ends);
+        flow.reply(packet, &ends, offload);
         Some(())
     }
 
@@ -372,8 +497,24 @@ impl Replies {
             .filter(|_| quoted.src.ip() == to)?;
         let client = flow.client;
         let body = packet.get_mut(inner..)?;
-        packet::set_end(body, quoted.l4, quoted.kind, Side::Source, client)?;
+        // The quoted checksum may be unfinished, and nobody checks it.
+        packet::set_end(
+            body,
+            quoted.l4,
+            quoted.kind,
+            Side::Source,
+            client,
+            Sum::Whole,
+        )?;
         packet::set_address(packet, Side::Destination, client.ip())?;
+        let from = if is_inside(from) {
+            // A host drops what comes in with an address of its own, which the bridge's TUN has.
+            let remote = flow.remote.ip();
+            packet::set_address(packet, Side::Source, remote)?;
+            remote
+        } else {
+            from
+        };
         packet::fill_checksum(packet, l4, L4Kind::Icmp, from, client.ip())?;
         flow.deliver(packet);
         Some(())
@@ -384,6 +525,7 @@ impl Replies {
 pub struct Bridge {
     replies: Arc<Replies>,
     wire: Box<dyn Wire>,
+    closed: AtomicBool,
 }
 
 impl std::fmt::Debug for Bridge {
@@ -396,16 +538,40 @@ impl Bridge {
     /// Loads the WinDivert driver unless it already runs, which needs administrator rights and
     /// may take seconds.
     #[cfg(all(windows, target_arch = "x86_64"))]
-    pub fn open() -> io::Result<Self> {
+    pub fn open(_: &BridgeOptions) -> io::Result<Self> {
         let find = DRIVER.get().copied().ok_or(io::ErrorKind::NotFound)?;
         Self::over(|replies| {
             Ok(Box::new(windivert::WinDivert::open(replies, find)?) as Box<dyn Wire>)
         })
     }
 
-    #[cfg(not(all(windows, target_arch = "x86_64")))]
-    pub fn open() -> io::Result<Self> {
+    /// Sets up a TUN, policy routes, forwarding and source NAT, which needs `CAP_NET_ADMIN`.
+    /// Dropping the bridge undoes all of it. Blocks for a moment.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn open(options: &BridgeOptions) -> io::Result<Self> {
+        Self::over(|replies| {
+            Ok(Box::new(kernel::KernelRouter::open(replies, options)?) as Box<dyn Wire>)
+        })
+    }
+
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        all(windows, target_arch = "x86_64")
+    )))]
+    pub fn open(_: &BridgeOptions) -> io::Result<Self> {
         Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Ends every flow, and undoes what [`open`](Self::open) did to the system.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Relaxed);
+        self.wire.close();
+    }
+
+    /// The host's router, if packets go through one.
+    pub fn router(&self) -> Option<&dyn Router> {
+        self.wire.router()
     }
 
     /// A bridge over the wire that `connect` makes, which gives what arrives to the replies.
@@ -416,6 +582,7 @@ impl Bridge {
         let bridge = Bridge {
             wire: connect(Arc::clone(&replies))?,
             replies,
+            closed: AtomicBool::new(false),
         };
         bridge.reserve(L4Kind::Tcp)?;
         bridge.reserve(L4Kind::Udp)?;
@@ -453,7 +620,7 @@ pub(crate) struct Lease {
     flow: Arc<Flow>,
     lookup: SourceLookup,
     /// When the route was last looked up, in the flow's time.
-    checked: u64,
+    checked: AtomicU64,
 }
 
 impl Drop for Lease {
@@ -470,7 +637,7 @@ impl Lease {
         bridged: BridgedFlow,
         ends: &Ends,
         client_mtu: usize,
-        to_client: Arc<dyn DirectTxSink>,
+        to_client: Arc<dyn Client>,
     ) -> Option<Self> {
         let BridgedFlow {
             bridge,
@@ -512,20 +679,21 @@ impl Lease {
             bridge,
             flow,
             lookup,
-            checked: 0,
+            checked: AtomicU64::new(0),
         })
     }
 
     /// Whether `ends`, the next packet of the flow, still belongs on this lease.
-    pub fn serves(&mut self, ends: &Ends) -> bool {
+    pub fn serves(&self, ends: &Ends) -> bool {
         let flow = &self.flow;
-        if flow.meter.closed() || ends.has(FLAG_SYN) && flow.finished() {
+        if self.ended() || ends.has(FLAG_SYN) && flow.finished() {
             return false;
         }
         let now = flow.now();
-        let heard = flow.replied.load(Ordering::Relaxed).max(self.checked);
+        let checked = self.checked.load(Ordering::Relaxed);
+        let heard = flow.replied.load(Ordering::Relaxed).max(checked);
         if Duration::from_millis(now.saturating_sub(heard)) >= SILENCE {
-            self.checked = now;
+            self.checked.store(now, Ordering::Relaxed);
             // Replies to an address the host has left never arrive. It may get the same one back
             // after a moment without any.
             return (self.lookup)().is_none_or(|source| source == flow.source.ip());
@@ -533,27 +701,49 @@ impl Lease {
         true
     }
 
-    pub fn expired(&self) -> bool {
-        self.flow.expired(self.flow.now())
+    fn ended(&self) -> bool {
+        self.bridge.closed.load(Ordering::Relaxed) || self.flow.meter.closed()
     }
 
-    /// Puts `packet`, whose ends are `ends`, into `batch` as the network shall see it.
-    pub fn forward(&self, packet: &[u8], ends: &Ends, batch: &mut Batch) {
+    pub fn expired(&self) -> bool {
+        self.ended() || self.flow.expired(self.flow.now())
+    }
+
+    /// Sends `packet`, whose ends are `ends`, as the network shall see it; `batch` may hold it back
+    /// until it is flushed.
+    pub fn forward(&self, packet: &[u8], offload: Offload, ends: &Ends, batch: &mut Batch) {
         let flow = &self.flow;
         flow.active.store(flow.now(), Ordering::Relaxed);
         flow.note(ends, FIN_SENT);
         flow.meter.sent(packet.len());
-        let mut out = packet.to_vec();
-        if packet::set_end(&mut out, ends.l4, ends.kind, Side::Source, flow.source).is_none() {
+        let router = self.bridge.wire.router();
+        let changed = match router {
+            Some(_) => packet.len().min(ends.l4 + TCP_HEADER_MOST),
+            None => packet.len(),
+        };
+        let (head, rest) = packet.split_at(changed);
+        let (mut out, sum) = (head.to_vec(), offload.sum());
+        let side = Side::Source;
+        if packet::set_end(&mut out, ends.l4, ends.kind, side, flow.source, sum).is_none() {
             return;
         }
         if ends.has(FLAG_SYN) {
-            let _ = packet::clamp_mss(&mut out, ends.l4, flow.mss);
+            let _ = packet::clamp_mss(&mut out, ends.l4, flow.mss, sum);
         }
         let outside = Ends {
             src: flow.source,
             ..*ends
         };
+        if let Some(router) = router {
+            let Some(size) = offload.fragment_size() else {
+                return router.send(offload, &out, rest);
+            };
+            out.extend_from_slice(rest);
+            let _ = packet::fit(&mut out, &outside, size, next_ident(), |part| {
+                router.send(Offload::default(), part, &[]);
+            });
+            return;
+        }
         let fitted = packet::fit(&mut out, &outside, flow.mtu, next_ident(), |part| {
             batch.push(&self.bridge, part);
         });

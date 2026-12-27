@@ -64,6 +64,42 @@ macro_rules! queued_device {
 }
 pub(super) use queued_device;
 
+/// Turns off the UDP segmentation tun-rs enables where it can: the stack takes a TCP
+/// aggregate as one segment, but a UDP one would have to be split into datagrams first.
+pub(crate) fn restrict_to_tcp(fd: std::os::fd::RawFd) -> io::Result<()> {
+    let flags = libc::TUN_F_CSUM | libc::TUN_F_TSO4 | libc::TUN_F_TSO6;
+    #[allow(unsafe_code, reason = "TUNSETOFFLOAD has no safe wrapper")]
+    // SAFETY: `fd` is an open TUN descriptor and the argument is a plain flag word.
+    let result = unsafe { libc::ioctl(fd, libc::TUNSETOFFLOAD, libc::c_ulong::from(flags)) };
+    if result < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// A queue of the device, whose flows' packets the kernel then keeps on it.
+struct QueueClient {
+    queue: std::fs::File,
+    vnet: bool,
+}
+
+impl crate::bridge::Client for QueueClient {
+    fn offloads(&self) -> bool {
+        self.vnet
+    }
+
+    fn send(&self, offload: crate::bridge::Offload, packet: &[u8]) {
+        use std::io::Write;
+
+        let mut queue = &self.queue;
+        let _ = if self.vnet {
+            queue.write_vectored(&[IoSlice::new(&offload.0), IoSlice::new(packet)])
+        } else {
+            queue.write(packet)
+        };
+    }
+}
+
 impl DeviceIo {
     fn queued(self) -> io::Result<Self> {
         let Self::Tokio(device) = self else {
@@ -90,6 +126,11 @@ impl DeviceIo {
 }
 
 impl TunDevice {
+    pub(super) fn queue_client(&self, vnet: bool) -> Option<Arc<dyn crate::bridge::Client>> {
+        let queue = self.duplicate().ok()?.into();
+        Some(Arc::new(QueueClient { queue, vnet }))
+    }
+
     pub(super) fn queued(self) -> io::Result<Self> {
         Ok(Self {
             inner: self.inner.queued()?,

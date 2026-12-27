@@ -1,5 +1,3 @@
-use std::sync::atomic::AtomicBool;
-
 use honk_netstack::wire::{
     FLAG_ACK, FLAG_PSH, L4Checksum, TcpHeader, TcpOptions, build_udp, emit_tcp, parse_ip,
     parse_tcp, parse_udp,
@@ -90,18 +88,18 @@ pub(crate) fn bridged(bridge: &Arc<Bridge>, source: &str, meter: &Arc<Meter>) ->
 
 /// What a client got.
 #[derive(Default)]
-struct Client(Mutex<Vec<Vec<u8>>>);
+struct Received {
+    packets: Mutex<Vec<(Offload, Vec<u8>)>>,
+    offloads: AtomicBool,
+}
 
-impl DirectTxSink for Client {
-    fn try_send_tcp_with(
-        &self,
-        total: usize,
-        fill: &mut dyn FnMut(&mut [u8]),
-    ) -> io::Result<usize> {
-        let mut packet = vec![0; total];
-        fill(&mut packet);
-        lock(&self.0).push(packet);
-        Ok(total)
+impl Client for Received {
+    fn offloads(&self) -> bool {
+        self.offloads.load(Ordering::Relaxed)
+    }
+
+    fn send(&self, offload: Offload, packet: &[u8]) {
+        lock(&self.packets).push((offload, packet.to_vec()));
     }
 }
 
@@ -165,7 +163,7 @@ fn ends(packet: &[u8]) -> Ends {
 struct Fixture {
     bridge: Arc<Bridge>,
     wire: Arc<FakeWire>,
-    client: Arc<Client>,
+    client: Arc<Received>,
     meter: Arc<Meter>,
 }
 
@@ -182,13 +180,13 @@ impl Fixture {
 
     fn open(&self, first: &[u8], source: &str) -> Option<Lease> {
         let flow = bridged(&self.bridge, source, &self.meter);
-        let client = Arc::clone(&self.client) as Arc<dyn DirectTxSink>;
+        let client = Arc::clone(&self.client) as Arc<dyn Client>;
         Lease::open(flow, &ends(first), 1300, client)
     }
 
     fn forward(&self, lease: &Lease, packet: &[u8]) -> Vec<Vec<u8>> {
         let mut batch = Batch::default();
-        lease.forward(packet, &ends(packet), &mut batch);
+        lease.forward(packet, Offload::default(), &ends(packet), &mut batch);
         batch.flush();
         std::mem::take(&mut lock(&self.wire.sent))
     }
@@ -199,7 +197,8 @@ impl Fixture {
     }
 
     fn received(&self) -> Vec<Vec<u8>> {
-        std::mem::take(&mut lock(&self.client.0))
+        let received = std::mem::take(&mut *lock(&self.client.packets));
+        received.into_iter().map(|(_, packet)| packet).collect()
     }
 }
 
@@ -242,6 +241,7 @@ fn a_rewritten_packet_keeps_valid_checksums() {
             before.kind,
             Side::Source,
             addr(source),
+            Sum::Whole,
         )
         .unwrap();
         assert!(checksums_ok(&packet), "{before:?}");
@@ -260,6 +260,7 @@ fn a_datagram_without_a_checksum_stays_without() {
         L4Kind::Udp,
         Side::Source,
         addr("198.51.100.7:1"),
+        Sum::Whole,
     )
     .unwrap();
     assert_eq!(packet[26..28], [0, 0]);
@@ -426,7 +427,7 @@ fn an_mss_at_an_odd_offset_keeps_the_checksum() {
     let (src, dst) = (ends(&packet).src.ip(), ends(&packet).dst.ip());
     packet::fill_checksum(&mut packet, l4, L4Kind::Tcp, src, dst).unwrap();
 
-    packet::clamp_mss(&mut packet, l4, 1200).unwrap();
+    packet::clamp_mss(&mut packet, l4, 1200, Sum::Whole).unwrap();
 
     assert_eq!(mss(&packet), Some(1200));
     assert!(checksums_ok(&packet));
@@ -516,6 +517,38 @@ fn an_error_about_a_flow_reaches_its_client() {
 }
 
 #[test]
+fn an_error_of_the_hosts_own_router_comes_from_the_remote_end() {
+    for (packet, source, own, l4) in [
+        (
+            udp("10.0.0.2:5000", "203.0.113.9:53", b"question"),
+            "192.0.2.3",
+            "192.0.2.2",
+            20,
+        ),
+        (
+            udp("[fd00::2]:5000", "[2001:db8:9::9]:53", b"question"),
+            "2001:db8::3",
+            "2001:db8::2",
+            40,
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let lease = fixture.open(&packet, source).unwrap();
+        let sent = fixture.forward(&lease, &packet);
+        let mut error = too_big(&sent[0], &ends(&sent[0]), 1300).unwrap();
+        let (own, to) = (own.parse().unwrap(), source.parse().unwrap());
+        packet::set_address(&mut error, packet::Side::Source, own).unwrap();
+        packet::fill_checksum(&mut error, l4, L4Kind::Icmp, own, to).unwrap();
+        assert!(fixture.claim(&error));
+
+        let received = fixture.received();
+        assert!(checksums_ok(&received[0]));
+        let view = parse_ip(&received[0]).unwrap();
+        assert_eq!(view.src, ends(&packet).dst.ip());
+    }
+}
+
+#[test]
 fn a_silent_flow_ends_when_the_hosts_address_changes() {
     let fixture = Fixture::new();
     let packet = udp("10.0.0.2:5000", "192.0.2.1:53", b"question");
@@ -557,10 +590,20 @@ fn a_silent_flow_ends_when_the_hosts_address_changes() {
 }
 
 #[test]
+fn a_closed_bridge_ends_its_flows() {
+    let fixture = Fixture::new();
+    let packet = udp("10.0.0.2:5000", "192.0.2.1:53", b"question");
+    let lease = fixture.open(&packet, "198.51.100.7").unwrap();
+    assert!(lease.serves(&ends(&packet)) && !lease.expired());
+    fixture.bridge.close();
+    assert!(!lease.serves(&ends(&packet)) && lease.expired());
+}
+
+#[test]
 fn a_new_connection_does_not_join_a_finished_one() {
     let fixture = Fixture::new();
     let syn = tcp("10.0.0.2:5000", "192.0.2.1:80", FLAG_SYN, None, b"");
-    let mut lease = fixture.open(&syn, "198.51.100.7").unwrap();
+    let lease = fixture.open(&syn, "198.51.100.7").unwrap();
     assert!(lease.serves(&ends(&syn)));
     let reset = tcp("10.0.0.2:5000", "192.0.2.1:80", FLAG_RST, None, b"");
     fixture.forward(&lease, &reset);
@@ -608,4 +651,156 @@ fn a_reply_over_the_mtu_of_the_tun_is_fragmented_even_if_its_sender_forbids_it()
     packet::fill_ip_checksum(&mut reply).unwrap();
     assert!(fixture.claim(&reply));
     assert_eq!(fixture.received().len(), 2);
+}
+
+/// The packet with only the part of its checksum that a device leaves for later.
+fn unfinished(packet: &[u8]) -> Vec<u8> {
+    let mut packet = packet.to_vec();
+    let Ends { src, dst, l4, .. } = ends(&packet);
+    let len = packet.len() - l4;
+    let sum = honk_netstack::wire::pseudo_header(src.ip(), dst.ip(), 6, len);
+    packet[l4 + 16..l4 + 18].copy_from_slice(&honk_netstack::wire::fold(sum).to_be_bytes());
+    packet
+}
+
+const UNFINISHED: Offload = Offload([1, 0, 0, 0, 0, 0, 20, 0, 16, 0]);
+
+type Offloaded = (Offload, Vec<u8>);
+
+/// Keeps what a router is given.
+#[derive(Default)]
+struct Routed(Arc<Mutex<Vec<Offloaded>>>);
+
+impl Wire for Routed {
+    fn send(&self, _: &[u8], _: usize) {
+        panic!("not to the network");
+    }
+
+    fn reserve(&self, _: L4Kind) -> io::Result<RangeInclusive<u16>> {
+        Ok(PORTS)
+    }
+
+    fn router(&self) -> Option<&dyn Router> {
+        Some(self)
+    }
+}
+
+impl Router for Routed {
+    fn source(&self, _: bool) -> Option<IpAddr> {
+        "192.0.2.3".parse().ok()
+    }
+
+    fn mtu(&self, _: bool) -> usize {
+        1400
+    }
+
+    fn send(&self, offload: Offload, head: &[u8], rest: &[u8]) {
+        lock(&self.0).push((offload, [head, rest].concat()));
+    }
+}
+
+#[test]
+fn a_router_gets_merged_packets_whole_and_their_checksums_stay_unfinished() {
+    let routed = Routed::default();
+    let sent = Arc::clone(&routed.0);
+    let bridge = Arc::new(Bridge::over(|_| Ok(Box::new(routed) as Box<dyn Wire>)).unwrap());
+    let packet = tcp(
+        "10.0.0.2:5000",
+        "198.51.100.1:80",
+        FLAG_ACK,
+        None,
+        &[7; 9000],
+    );
+    let flow = bridged(&bridge, "192.0.2.3", &Arc::default());
+    let client = Arc::<Received>::default() as Arc<dyn Client>;
+    let lease = Lease::open(flow, &ends(&packet), 9000, client).unwrap();
+
+    let mut merged = UNFINISHED;
+    merged.0[1] = 1;
+    lease.forward(
+        &unfinished(&packet),
+        merged,
+        &ends(&packet),
+        &mut Batch::default(),
+    );
+
+    let sent = lock(&sent);
+    let (offload, routed) = &sent[0];
+    let source = ends(routed).src.to_string();
+    let expected = tcp(&source, "198.51.100.1:80", FLAG_ACK, None, &[7; 9000]);
+    assert_eq!((sent.len(), *offload), (1, merged));
+    assert_eq!(*routed, unfinished(&expected));
+}
+
+#[test]
+fn a_router_gets_an_ipv6_datagram_in_fragments_only_if_it_came_in_some() {
+    let routed = Routed::default();
+    let sent = Arc::clone(&routed.0);
+    let bridge = Arc::new(Bridge::over(|_| Ok(Box::new(routed) as Box<dyn Wire>)).unwrap());
+    let packet = udp("[fd00::2]:5000", "[2001:db8:9::1]:53", &[7; 3000]);
+    let flow = bridged(&bridge, "2001:db8::3", &Arc::default());
+    let client = Arc::<Received>::default() as Arc<dyn Client>;
+    let lease = Lease::open(flow, &ends(&packet), 9000, client).unwrap();
+    let forward = |packet: &[u8], offload| {
+        lease.forward(packet, offload, &ends(packet), &mut Batch::default());
+        std::mem::take(&mut *lock(&sent))
+    };
+
+    let whole = forward(&packet, Offload::default());
+    assert_eq!(whole.len(), 1);
+    assert_eq!(whole[0].1.len(), packet.len());
+
+    let mut fragments = honk_netstack::frag::Reassembler::default();
+    let mut rebuilt = Vec::new();
+    let mut join = |parts: &[Vec<u8>]| {
+        for part in parts {
+            let Ok(Parsed::Fragment(part)) = parse_packet(part) else {
+                panic!("not a fragment");
+            };
+            fragments.push(&part, 0, &mut rebuilt);
+        }
+        (rebuilt.clone(), fragments.largest_fragment())
+    };
+    let mut parts = Vec::new();
+    let from_client = &mut packet.clone();
+    packet::fit(from_client, &ends(&packet), 1280, 1, |part| {
+        parts.push(part.to_vec());
+    })
+    .unwrap();
+    let (arrived, size) = join(&parts);
+    assert_eq!((&arrived, size), (&packet, 1280));
+
+    let sent = forward(&arrived, Offload::reassembled(size));
+    assert!(
+        sent.iter()
+            .all(|(offload, _)| *offload == Offload::default())
+    );
+    let parts: Vec<_> = sent.into_iter().map(|(_, part)| part).collect();
+    assert_eq!(parts.len(), 3);
+    let (left, size) = join(&parts);
+    assert_eq!((left, size), (whole[0].1.clone(), 1280));
+    assert!(checksums_ok(&whole[0].1));
+}
+
+#[test]
+fn a_reply_is_finished_only_for_a_client_that_cannot() {
+    let fixture = Fixture::new();
+    let first = tcp("10.0.0.2:5000", "192.0.2.1:80", FLAG_SYN, None, b"");
+    let lease = fixture.open(&first, "198.51.100.7").unwrap();
+    let to = ends(&fixture.forward(&lease, &first)[0]).src.to_string();
+    let mut reply = unfinished(&tcp("192.0.2.1:80", &to, FLAG_ACK, None, &[7; 3000]));
+    let expected = tcp("192.0.2.1:80", "10.0.0.2:5000", FLAG_ACK, None, &[7; 3000]);
+    let mut merged = UNFINISHED;
+    merged.0[1] = 1;
+    let replies = fixture.wire.replies.get().unwrap();
+
+    assert!(replies.claim_offloaded(&mut reply.clone(), merged));
+    let received = fixture.received();
+    assert_eq!(received.len(), 3);
+    assert!(received.iter().all(|packet| checksums_ok(packet)));
+
+    fixture.client.offloads.store(true, Ordering::Relaxed);
+    assert!(replies.claim_offloaded(&mut reply, merged));
+    let received = std::mem::take(&mut *lock(&fixture.client.packets));
+    assert_eq!(received, [(merged, unfinished(&expected))]);
 }

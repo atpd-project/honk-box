@@ -10,6 +10,7 @@ use honk_netstack::wire::{
 use honk_netstack::{Admit, Gather, TcpInput};
 
 use super::{Driver, PoolEgress, QueueRole};
+use crate::bridge::Offload;
 use crate::device::Device;
 use crate::dns;
 use crate::stack::pool::TxPool;
@@ -34,6 +35,7 @@ impl QueueRole {
         remote: SocketAddr,
         syn: bool,
         packet: &[u8],
+        offload: Offload,
         stats: &StackStats,
     ) -> Route {
         let QueueRole::Multi { index, queues } = self else {
@@ -47,7 +49,7 @@ impl QueueRole {
         if owner == *index {
             return if syn { Route::Reserved } else { Route::Local };
         }
-        if !queues.forward(owner, packet) {
+        if !queues.forward(owner, offload, packet) {
             stats.rx_handoff.fetch_add(1, Ordering::Relaxed);
         }
         Route::Forwarded
@@ -137,6 +139,12 @@ impl<D: Device> Driver<D> {
                 self.tcp.flush(gather);
                 let mut whole = std::mem::take(&mut self.reassembled);
                 if self.fragments.push(&frag, self.tcp.now(), &mut whole) {
+                    // No router cuts an IPv6 packet, so a bridge has to send it in fragments again.
+                    self.offload = if frag.src.is_ipv6() {
+                        Offload::reassembled(self.fragments.largest_fragment())
+                    } else {
+                        Offload::default()
+                    };
                     match parse_packet(&whole) {
                         Ok(Parsed::Packet(view)) => {
                             let mut own = Gather::default();
@@ -245,7 +253,8 @@ impl<D: Device> Driver<D> {
         };
         let packets = queues.take(*index);
         let any = !packets.is_empty();
-        for packet in packets {
+        for (offload, packet) in packets {
+            self.offload = offload;
             let mut own = Gather::default();
             self.handle_packet(&packet, &mut own);
             self.tcp.flush(&mut own);
@@ -260,10 +269,14 @@ impl<D: Device> Driver<D> {
             Err(reason) => return self.pool.stats.count_drop(reason),
         };
         let reserved = if let Some((local, remote, syn)) = arrival.unbound() {
-            match self
-                .queue
-                .route_unbound(local, remote, syn, view.packet, &self.pool.stats)
-            {
+            match self.queue.route_unbound(
+                local,
+                remote,
+                syn,
+                view.packet,
+                self.offload,
+                &self.pool.stats,
+            ) {
                 Route::Forwarded => return,
                 Route::Reserved => Some((local, remote)),
                 Route::Local => None,

@@ -2,6 +2,7 @@
 //! from the socket's hash, which it changes after a timeout, so a connection's segments can
 //! arrive on a queue whose stack does not hold it.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, Weak};
@@ -9,30 +10,36 @@ use std::task::Waker;
 
 use crate::compat::sync::lock;
 use futures_util::task::AtomicWaker;
+use honk_netstack::wire::L4Kind;
 
 use super::udp::FxBuild;
+use crate::bridge::Offload;
 
 const INBOX_LIMIT: usize = 512;
 
 type Key = (SocketAddr, SocketAddr);
+/// A flow that skips the stack: its client first.
+pub(crate) type BridgeKey = (L4Kind, SocketAddr, SocketAddr);
+type Packets = VecDeque<(Offload, Vec<u8>)>;
 
 struct Inbox {
-    packets: Mutex<VecDeque<Vec<u8>>>,
+    packets: Mutex<Packets>,
     waker: AtomicWaker,
 }
 
 pub(crate) struct Queues {
     owners: Mutex<Owners>,
+    bridged: Mutex<HashMap<BridgeKey, usize, FxBuild>>,
     inboxes: Box<[Inbox]>,
 }
 
-struct Entry {
+struct Owned {
     queue: usize,
     epoch: u64,
 }
 
 struct Owners {
-    flows: HashMap<Key, Entry, FxBuild>,
+    flows: HashMap<Key, Owned, FxBuild>,
     next: u64,
     cursor: usize,
 }
@@ -41,7 +48,7 @@ impl Owners {
     fn insert(&mut self, key: Key, queue: usize) -> u64 {
         let epoch = self.next;
         self.next = self.next.wrapping_add(1);
-        self.flows.insert(key, Entry { queue, epoch });
+        self.flows.insert(key, Owned { queue, epoch });
         epoch
     }
 
@@ -66,6 +73,18 @@ impl Drop for Lease {
         if let Some(queues) = self.queues.upgrade() {
             lock(&queues.owners).release(&self.key, self.queue, Some(self.epoch));
         }
+    }
+}
+
+/// Keeps a bridged flow on one queue until it is dropped.
+pub(crate) struct BridgeClaim {
+    queues: Arc<Queues>,
+    key: BridgeKey,
+}
+
+impl Drop for BridgeClaim {
+    fn drop(&mut self) {
+        lock(&self.queues.bridged).remove(&self.key);
     }
 }
 
@@ -104,6 +123,7 @@ impl Queues {
                 next: 0,
                 cursor: 0,
             }),
+            bridged: Mutex::default(),
             inboxes: (0..count)
                 .map(|_| Inbox {
                     packets: Mutex::new(VecDeque::new()),
@@ -153,7 +173,29 @@ impl Queues {
         lock(&self.owners).release(key, queue, None);
     }
 
-    pub fn forward(&self, to: usize, packet: &[u8]) -> bool {
+    /// Fails with the queue that has the flow already.
+    pub fn claim_bridged(
+        self: &Arc<Self>,
+        key: BridgeKey,
+        me: usize,
+    ) -> Result<BridgeClaim, usize> {
+        match lock(&self.bridged).entry(key) {
+            Entry::Occupied(owner) => Err(*owner.get()),
+            Entry::Vacant(free) => {
+                free.insert(me);
+                Ok(BridgeClaim {
+                    queues: Arc::clone(self),
+                    key,
+                })
+            }
+        }
+    }
+
+    pub fn bridged_on(&self, key: &BridgeKey) -> Option<usize> {
+        lock(&self.bridged).get(key).copied()
+    }
+
+    pub fn forward(&self, to: usize, offload: Offload, packet: &[u8]) -> bool {
         let Some(inbox) = self.inboxes.get(to) else {
             return false;
         };
@@ -162,7 +204,7 @@ impl Queues {
             if packets.len() >= INBOX_LIMIT {
                 return false;
             }
-            packets.push_back(packet.to_vec());
+            packets.push_back((offload, packet.to_vec()));
         }
         inbox.waker.wake();
         true
@@ -174,7 +216,7 @@ impl Queues {
         }
     }
 
-    pub fn take(&self, me: usize) -> VecDeque<Vec<u8>> {
+    pub fn take(&self, me: usize) -> Packets {
         self.inboxes
             .get(me)
             .map(|inbox| std::mem::take(&mut *lock(&inbox.packets)))
@@ -203,16 +245,16 @@ mod tests {
         );
         assert_eq!(queues.claim(key, 1), 1);
         assert_eq!(queues.claim(key, 0), 1);
-        assert!(queues.forward(1, b"segment"));
-        assert_eq!(queues.take(1), [b"segment".to_vec()]);
+        assert!(queues.forward(1, Offload::default(), b"segment"));
+        assert_eq!(queues.take(1), [(Offload::default(), b"segment".to_vec())]);
         queues.retain(0, |_| false);
         assert_eq!(queues.owner(&key), Some(1));
         queues.retain(1, |_| false);
         assert_eq!(queues.owner(&key), None);
         for _ in 0..INBOX_LIMIT {
-            assert!(queues.forward(0, b"x"));
+            assert!(queues.forward(0, Offload::default(), b"x"));
         }
-        assert!(!queues.forward(0, b"x"));
+        assert!(!queues.forward(0, Offload::default(), b"x"));
     }
 
     #[test]
@@ -265,8 +307,11 @@ mod tests {
         assert!(queues.flow_owner(0).acquire(local, remote).is_none());
         queues.release_unopened(&key, 0);
         assert_eq!(queues.owner(&key), Some(1));
-        assert!(queues.forward(1, b"retried SYN"));
-        assert_eq!(queues.take(1), [b"retried SYN".to_vec()]);
+        assert!(queues.forward(1, Offload::default(), b"retried SYN"));
+        assert_eq!(
+            queues.take(1),
+            [(Offload::default(), b"retried SYN".to_vec())]
+        );
         drop(replacement);
         assert_eq!(queues.owner(&key), None);
     }

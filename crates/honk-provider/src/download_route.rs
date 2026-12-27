@@ -260,6 +260,18 @@ impl Outbounds<'_> {
         router.userspace_sniff_plan(&inbound_ctx.connection(None, dst))
     }
 
+    /// The outbound the rules give a flow to `dst`, before any group picks a member.
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    pub async fn inbound_outbound(
+        &self,
+        inbound_ctx: &InboundRoutingContext<'_>,
+        dst: SocketAddr,
+    ) -> String {
+        let router = self.router.read().await;
+        let (action, _) = router.route_action(&inbound_ctx.connection(None, dst));
+        action.outbound.to_string()
+    }
+
     /// Runs the `resolve` rules that a flow to the name `host` reaches.
     /// A failed lookup fails the flow, as in sing-box.
     async fn resolve_inbound(

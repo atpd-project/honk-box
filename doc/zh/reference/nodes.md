@@ -350,7 +350,7 @@ Auto、native、XUDP、Mux.Cool 与关闭 UDP 的节点 ID 不变。直接选择
 | `wireguard` | `wg` | 是 | 是* | 用户态 Noise + netstack WireGuard 节点（需 `tailscale` feature） |
 | `masque` | `masque://` | 是 | 是* | 标准 RFC 9484 `CONNECT-IP` 客户端（H3 QUIC Datagram/Capsule 回退 -> H2 -> H1，用户态 netstack，需 `tailscale` feature）；支持导入 sing-box `masque-client` endpoint |
 | `direct` | — | 是 | 是 | 保留的内置直连出站；没有分享链接协议方案 |
-| `bridge` | — | 是 | 是 | 直连；设置 `interface` 时从该网卡发出。Windows x64 客户端则直接转发 TUN 流量的数据包，见 [Windows 上的数据包转发](#windows-上的数据包转发)。加载时会有说明这一点的警告。`bridge_name`、`iproute2_table_index` 和 `iproute2_rule_index` 会被忽略。 |
+| `bridge` | — | 是 | 是 | 在 Linux、已 root 的 Android 和 Windows x64 上直接转发 TUN 流量的数据包，见[数据包转发](#数据包转发)。其他流量直连；设置 `interface` 时从该网卡发出。 |
 | `block` | — | 否 | 否 | 保留的内置拒绝出站；没有分享链接协议方案 |
 | `chain` | — | 是 | 需要合格的前序跳和出口 | 按顺序经过两个至四个节点拨号。见[链式节点](#链式节点)。 |
 
@@ -393,9 +393,40 @@ VLESS 原生 UDP 是例外，其流只指定一个目标。这包括显式 `nati
 
 honk-box 引擎在启动和 reload 时注入具有固定保留 ID 的 `direct` 与 `block`。用户节点不得使用这些名称或协议。组不会自动从节点池纳入它们；只有在 `outbounds` 中写明 `direct` 或 `block` 的组才以它为成员，见[组参考](./groups.md#过滤解析)。
 
-### Windows 上的数据包转发
+### 数据包转发
 
-在 64 位 x86 Windows 上，TUN inbound 收到的流量若由规则送往 `bridge` 出站，会以应用发出的原始数据包离开本机。只有源地址和源端口会改变，与路由器的 NAT 相同。TCP 保持端到端行为，`ping` 由真实主机应答。
+在 Linux、已 root 的 Android 和 64 位 x86 Windows 上，TUN inbound 收到的流量若由规则送往 `bridge` 出站，会以应用发出的原始数据包离开本机。只有源地址和源端口会改变，与路由器的 NAT 相同。TCP 保持端到端行为，`ping` 由真实主机应答。
+
+以下流量改为直连：
+
+- 来自 TUN 以外 inbound 的流量，包括 eBPF inbound 以及由 `auto_redirect` 接管的 TCP；
+- 规则需要嗅探的 TCP，因为客户端在连接被接受之前不会发送数据；以及服务器名称无法放进首个数据包的 QUIC；
+- 经由负载均衡或 `score` 策略的组到达 bridge 的流量；
+- 设置了 `inet4_bind_address`、`inet6_bind_address` 或 `netns` 的出站；
+- 其他系统以及 ARM 版 Windows 上的全部流量。
+
+发往本机自身地址的 TUN 流量会被拒绝。如果 bridge 无法启动，honk 会记录一次警告，让这些流量直连，并在一分钟后重试。没有被转发的 `ping` 由 honk 自己应答，无论目标是否在线。
+
+#### Linux 与 Android
+
+honk 通过内核转发。该出站的首个流量会创建第二个 TUN、从 `interface` 发出的策略规则和路由，以及用于源 NAT 的 nftables 表，并打开 IP 转发。honk 停止时全部撤销；reload 后不再使用该出站时，会在 30 秒内撤销。
+
+| 字段 | 默认值 | 含义 |
+| --- | --- | --- |
+| `interface` | 当前默认路由 | 数据包离开时使用的网卡。其路由变化时会跟随更新。 |
+| `bridge_name` | `honk-bridge0`、`honk-bridge1`…… | TUN 的名称，最多 15 个字符。 |
+| `iproute2_table_index` | `2200` 加 bridge 的编号 | 路由表。不接受 253 到 255。 |
+| `iproute2_rule_index` | `100` | 策略规则的优先级，须小于 32766，并且必须排在 TUN inbound 的规则之前。 |
+
+- honk 需要 root 或 `CAP_NET_ADMIN`，内核需要支持 `inet` 表的 nftables NAT（Linux 5.2 起）。没有 root 的 Android 应用通过 `VpnService` 获得 TUN，这些流量直连。
+- IP 转发对整台主机生效：bridge 运行期间，除非防火墙拒绝，本机也会为向它发送数据包的其他机器转发。
+- 在本机内部，数据包使用 `192.0.2.0/24` 和 `2001:db8::/120` 中的地址。
+- 如果防火墙丢弃转发的数据包，例如 Docker 或 Android 的防火墙，bridge 就无法启动。警告会写明接口名：请放行来自该接口和发往该接口的数据包，并设置 `bridge_name` 使名称保持不变。
+- 每个 bridge 都需要自己的 `bridge_name` 和 `iproute2_table_index`，两个 TUN inbound 使用同一出站时也是如此，否则第二个会直连。该路由表不能另作他用。
+- 在 bridge 运行期间启动的软件（例如 Docker）可能依赖 honk 打开的转发。这种情况下请自行用 `sysctl` 打开转发，honk 就不会关闭它。
+- honk 被强制杀死时会留下策略规则、nftables 表和转发开关。下一个同名 bridge 会清除规则和表。
+
+#### Windows
 
 该功能使用 [WinDivert](https://github.com/basil00/WinDivert) 2.2.2 内核驱动：
 
@@ -403,14 +434,6 @@ honk-box 引擎在启动和 reload 时注入具有固定保留 ID 的 `direct` �
 - honk 必须以管理员身份运行。
 - 驱动会保持加载，直到 Windows 重启，或在 honk 停止后执行 `sc stop WinDivert`。
 - 杀毒软件和反作弊软件可能会对该驱动告警，因为其他程序也用它修改流量。没有 `bridge` 出站或没有 TUN 的配置不会加载它。
-
-如果驱动无法加载，honk 会记录警告，让这些流量直连，并在一分钟后重试。没有被转发的 `ping` 由 honk 自己应答，无论目标是否在线。以下流量同样直连：
-
-- 来自 TUN 以外 inbound 的流量；
-- 规则需要嗅探的 TCP，因为客户端在连接被接受之前不会发送数据；以及服务器名称无法放进首个数据包的 QUIC；
-- 经由负载均衡或 `score` 策略的组到达 bridge 的流量；
-- 设置了 `inet4_bind_address` 或 `inet6_bind_address` 的出站；
-- 其他系统以及 ARM 版 Windows 上的全部流量。
 
 以 IP 分片形式到达的回复会丢失，例如 `ping -l 2000` 的回复。
 

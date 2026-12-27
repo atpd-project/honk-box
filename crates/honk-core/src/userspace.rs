@@ -6,7 +6,7 @@
 //! userspace servers — eliminating the legacy `StandaloneRouter` /
 //! `StandaloneRuleEngine` dual-track.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -145,7 +145,7 @@ struct UserspaceState {
     rule_summaries: Vec<(String, String, String)>,
     nodes: Arc<HashMap<String, Node>>,
     /// What may lead to a `bridge` outbound.
-    bridges: HashSet<String>,
+    bridges: crate::bridged::Bridges,
     needs_process_lookup: bool,
     runtimes: Arc<OutboundRuntimeRegistry>,
     dns_resolver: Arc<DnsResolver>,
@@ -286,7 +286,7 @@ impl UserspaceState {
         groups.bind_transport_quality(&runtimes);
         dns_pool.set_group_manager_snapshot(Arc::clone(&groups));
 
-        let bridges = bridge::names(&nodes, &cfg_groups);
+        let bridges = crate::bridged::Bridges::of(nodes.values(), cfg_groups.iter());
         Ok(Self {
             config: Arc::new(cfg.clone()),
             router,
@@ -1140,6 +1140,7 @@ impl UserspaceRouter {
             }
             RouteDecision::Node(n) => *n,
         };
+        crate::bridged::refuse_host(meta, &target.node, &dial_target)?;
         let family = match &dial_target {
             TargetAddr::Ip(addr) if addr.is_ipv6() => IpVersion::V6,
             _ => IpVersion::V4,
@@ -1315,6 +1316,7 @@ impl UserspaceRouter {
             }
             RouteDecision::Node(n) => *n,
         };
+        crate::bridged::refuse_host(meta, &target.node, &TargetAddr::Ip(resolved))?;
         let generation = Arc::clone(&state.runtimes);
         let timeout = state.connect_timeout;
         let family = if resolved.is_ipv6() {
@@ -1417,8 +1419,8 @@ impl InboundRouter for UserspaceRouter {
         self.open_udp_internal(meta, target, held, more).await
     }
 
-    fn may_bridge(&self) -> bool {
-        !self.state.read().bridges.is_empty()
+    fn bridges(&self) -> Option<Arc<[honk_inbound::BridgeVia]>> {
+        self.state.read().bridges.vias.clone()
     }
 
     async fn bridge_flow(

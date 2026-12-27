@@ -328,6 +328,11 @@ impl Device for QueuedFakeDevice {
         }
     }
 
+    fn bridge_client(&self) -> Option<Arc<dyn crate::bridge::Client>> {
+        let ring = FakeDirectTx(Arc::clone(&self.0.first()?.inner));
+        Some(Arc::new(crate::bridge::Ring(Arc::new(ring))))
+    }
+
     fn into_queues(self) -> Vec<Self> {
         self.0
             .into_iter()

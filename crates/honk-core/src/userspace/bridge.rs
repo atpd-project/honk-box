@@ -1,55 +1,15 @@
 //! Which flows of a TUN leave through a `bridge` outbound as the packets they came in.
 
-use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 
-use honk_config::node::{Group, GroupPolicy, Node};
-use honk_config::types::NodeProtocol;
 use honk_group::alive::{IpVersion, ProbeDomain};
 use honk_inbound::{BridgeGrant, InboundMeta, TargetAddr};
 use honk_router::Sniffed;
 
 use super::{RouteDecision, UserspaceRouter};
+use crate::bridged::{sniff_first, via};
 use crate::connection_tracker::FlowPath;
 use crate::flow_sniff::or_dns_name;
-use crate::sniffing::is_server_first_port;
-
-/// The `bridge` outbounds and the groups that may pick one. A flow that ends up elsewhere is
-/// decided again when it is opened, which a group that rotates or keeps score would count twice.
-pub(super) fn names(nodes: &HashMap<String, Node>, groups: &[Group]) -> HashSet<String> {
-    let bridges = || {
-        nodes
-            .values()
-            .filter(|node| node.protocol() == NodeProtocol::Bridge)
-    };
-    let ids: HashSet<_> = bridges().map(|node| node.id).collect();
-    let mut names: HashSet<String> = bridges().map(|node| node.name.clone()).collect();
-    if names.is_empty() {
-        return names;
-    }
-    loop {
-        let known = names.len();
-        for group in groups {
-            let steady = matches!(
-                group.policy,
-                GroupPolicy::Selector | GroupPolicy::URLTest | GroupPolicy::Fallback
-            );
-            if steady
-                && (group.nodes.iter().any(|id| ids.contains(id))
-                    || group.groups.iter().any(|name| names.contains(name))
-                    || group
-                        .final_outbound
-                        .as_ref()
-                        .is_some_and(|name| names.contains(name)))
-            {
-                names.insert(group.name.clone());
-            }
-        }
-        if names.len() == known {
-            return names;
-        }
-    }
-}
 
 impl UserspaceRouter {
     pub(super) async fn grant_bridge(
@@ -65,9 +25,8 @@ impl UserspaceRouter {
         } else {
             let process = self.process_name(meta.src_addr, network == "udp");
             let process = process.await.ok()?;
-            let sniffed = self
-                .sniff_first(meta, network, dst, first, process.as_deref())
-                .await?;
+            let plan = self.sniff_plan(meta, dst, network, process.as_deref());
+            let sniffed = sniff_first(&self.sniffer, plan, meta, network, dst, first).await?;
             (process, sniffed)
         };
         let sniffed = or_dns_name(sniffed, &self.dns_names, &TargetAddr::Ip(dst));
@@ -85,7 +44,7 @@ impl UserspaceRouter {
             &sniffed,
             &[],
         );
-        if !state.bridges.contains(name.trim()) {
+        if !state.bridges.may_take(&name) {
             return None;
         }
         let probe = if network == "udp" {
@@ -103,14 +62,7 @@ impl UserspaceRouter {
         let RouteDecision::Node(target) = decision else {
             return None;
         };
-        let dialer = &target.node.dialer;
-        if target.node.protocol() != NodeProtocol::Bridge
-            || target.route.is_some()
-            || dialer.inet4_bind_address.is_some()
-            || dialer.inet6_bind_address.is_some()
-        {
-            return None;
-        }
+        let via = via(&target)?;
         let path = FlowPath {
             dial: Some(target.key()),
             reloads,
@@ -124,33 +76,8 @@ impl UserspaceRouter {
             process,
             groups,
             path,
-            dialer.bind_interface.clone(),
+            via,
         ))
-    }
-
-    /// `None` when the rules need more of the flow than its first packet shows: a TCP client
-    /// sends nothing before something has accepted its connection.
-    async fn sniff_first(
-        &self,
-        meta: &InboundMeta,
-        network: &'static str,
-        dst: SocketAddr,
-        first: &[u8],
-        process: Option<&str>,
-    ) -> Option<Sniffed> {
-        let plan = self.sniff_plan(meta, dst, network, process);
-        if network == "tcp" {
-            let unneeded = plan.is_none() || is_server_first_port(dst.port());
-            return unneeded.then(Sniffed::default);
-        }
-        let mut held = vec![first.to_vec()];
-        let sniffed = self
-            .sniffer
-            .udp(plan, meta.src_addr, dst, &mut held, None)
-            .await;
-        let incomplete =
-            sniffed.protocol == Some("quic") && sniffed.domain.is_none() && !sniffed.is_ech;
-        (!incomplete).then_some(sniffed)
     }
 }
 
@@ -158,13 +85,14 @@ impl UserspaceRouter {
 mod tests {
     use super::*;
     use honk_config::Config;
-    use honk_inbound::InboundRouter;
+    use honk_inbound::{BridgeVia, InboundRouter};
     use std::sync::atomic::Ordering;
 
     fn router(route: serde_json::Value) -> UserspaceRouter {
         let config = serde_json::json!({
             "outbounds": [
-                { "type": "bridge", "tag": "lan", "interface": "eth7" },
+                { "type": "bridge", "tag": "lan", "interface": "eth7", "bridge_name": "br7",
+                  "iproute2_table_index": 77, "iproute2_rule_index": 7 },
                 { "type": "bridge", "tag": "fixed", "inet4_bind_address": "192.0.2.9" },
                 { "type": "socks", "tag": "proxy", "server": "127.0.0.1", "server_port": 9 },
                 { "type": "selector", "tag": "pick", "outbounds": ["lan", "proxy"] },
@@ -195,6 +123,12 @@ mod tests {
 
     #[tokio::test]
     async fn only_flows_for_a_bridge_outbound_are_granted() {
+        let lan = BridgeVia {
+            interface: Some("eth7".into()),
+            name: Some("br7".into()),
+            table: Some(77),
+            rule_priority: Some(7),
+        };
         for (outbound, granted) in [
             ("lan", true),
             ("pick", true),
@@ -207,18 +141,18 @@ mod tests {
             ("block", false),
         ] {
             let router = router(serde_json::json!({ "final": outbound }));
-            assert!(router.may_bridge());
+            assert!(router.bridges().is_some());
             for network in ["tcp", "udp", "icmp"] {
                 let grant = grant(&router, network).await;
                 assert_eq!(grant.is_some(), granted, "{outbound} {network}");
                 if let Some(grant) = grant {
-                    assert_eq!(grant.interface.as_deref(), Some("eth7"));
+                    assert_eq!(grant.via, lan);
                 }
             }
         }
         let config = Config::from_json_str(r#"{"outbounds":[{"type":"direct"}]}"#).unwrap();
         let router = UserspaceRouter::from_config(&config, None, None).unwrap();
-        assert!(!router.may_bridge());
+        assert!(router.bridges().is_none());
     }
 
     #[tokio::test]
@@ -260,5 +194,21 @@ mod tests {
         };
         tokio::join!(closing, ending);
         assert!(router.connection_tracker().snapshot().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_tun_does_not_reach_the_host_through_a_bridge() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = Config::from_json_str(r#"{"outbounds":[{"type":"bridge","tag":"lan"}]}"#);
+        let router = UserspaceRouter::from_config(&config.unwrap(), None, None).unwrap();
+        let target = TargetAddr::Ip(listener.local_addr().unwrap());
+        let refused = |error: std::io::Error| error.kind() == std::io::ErrorKind::ConnectionRefused;
+        assert!(router.open_tcp(&meta(), &target).await.is_err_and(refused));
+        assert!(router.open_udp(&meta(), &target).await.is_err_and(refused));
+        let mixed = InboundMeta {
+            inbound_type: "mixed",
+            ..meta()
+        };
+        assert!(router.open_tcp(&mixed, &target).await.is_ok());
     }
 }

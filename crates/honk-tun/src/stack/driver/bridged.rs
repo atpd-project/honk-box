@@ -2,19 +2,19 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use honk_netstack::Gather;
 use honk_netstack::wire::{FLAG_ACK, FLAG_SYN, IpView, L4Kind, UDP_HEADER};
-use honk_netstack::{DirectTxSink, Gather};
 use tokio::sync::mpsc;
 
 use super::dispatch::is_echo_request;
 use super::{Driver, QueueRole};
-use crate::bridge::{Batch, BridgedFlow, Ends, Lease};
+use crate::bridge::{Batch, BridgedFlow, Client, Ends, Lease, Offload};
 use crate::device::Device;
 use crate::stack::FlowSink;
+use crate::stack::queues::{BridgeClaim, BridgeKey as Key};
 
 /// Packets that wait for a verdict: of one flow, and of all.
 const MAX_HELD: usize = 32;
@@ -26,15 +26,25 @@ const TCP_STACK_IDLE: u64 = 10_000_000;
 const ECHO_STACK_IDLE: u64 = 60_000_000;
 const VERDICT_TIMEOUT: u64 = 30_000_000;
 
-type Key = (L4Kind, SocketAddr, SocketAddr);
 type Answer = (Key, Option<BridgedFlow>);
 
 enum Path {
     /// Its first packets, since this time, until the router answers.
-    Held(Vec<Vec<u8>>, u64),
+    Held(Held),
     /// The stack has it. Last asked for at this time.
     Stack(u64),
-    Bridge(Box<Lease>),
+    Bridge {
+        lease: Box<Lease>,
+        /// Keeps the flow on this queue.
+        _claim: Option<BridgeClaim>,
+    },
+}
+
+struct Held {
+    packets: Vec<(Offload, Vec<u8>)>,
+    since: u64,
+    /// Set for a device with several queues.
+    claim: Option<BridgeClaim>,
 }
 
 pub(super) struct Bridging {
@@ -43,19 +53,15 @@ pub(super) struct Bridging {
     /// Whether some rule may lead to a bridge at all.
     wanted: bool,
     batch: Batch,
-    client: Arc<dyn DirectTxSink>,
+    client: Arc<dyn Client>,
     answers: mpsc::UnboundedReceiver<Answer>,
     answer: mpsc::UnboundedSender<Answer>,
 }
 
 impl Bridging {
-    /// `None` for a device that takes packets only from the driver, or has several queues: a
-    /// flow's packets may then arrive on any of them.
-    pub fn new(dev: &impl Device, queue: &QueueRole) -> Option<Self> {
-        if !matches!(queue, QueueRole::Single) {
-            return None;
-        }
-        let client = dev.direct_tx_sink()?;
+    /// `None` for a device that takes packets only from the driver.
+    pub fn new(dev: &impl Device) -> Option<Self> {
+        let client = dev.bridge_client()?;
         let (answer, answers) = mpsc::unbounded_channel();
         Some(Bridging {
             paths: HashMap::new(),
@@ -77,14 +83,20 @@ impl Bridging {
     }
 
     /// `true` once the packet is dealt with, `None` when nothing is known of its flow.
-    fn known(&mut self, key: Key, ends: &Ends, packet: &[u8], now: u64) -> Option<bool> {
+    fn known(
+        &mut self,
+        key: Key,
+        ends: &Ends,
+        (offload, packet): (Offload, &[u8]),
+        now: u64,
+    ) -> Option<bool> {
         let Entry::Occupied(mut path) = self.paths.entry(key) else {
             return None;
         };
         match path.get_mut() {
-            Path::Held(packets, _) => {
+            Path::Held(Held { packets, .. }) => {
                 if packets.len() < MAX_HELD && self.held < MAX_HELD_TOTAL {
-                    packets.push(packet.to_vec());
+                    packets.push((offload, packet.to_vec()));
                     self.held += 1;
                 }
                 Some(true)
@@ -95,9 +107,9 @@ impl Bridging {
                 }
                 Some(false)
             }
-            Path::Bridge(lease) => {
+            Path::Bridge { lease, .. } => {
                 if lease.serves(ends) {
-                    lease.forward(packet, ends, &mut self.batch);
+                    lease.forward(packet, offload, ends, &mut self.batch);
                     return Some(true);
                 }
                 path.remove();
@@ -109,14 +121,14 @@ impl Bridging {
     pub fn sweep(&mut self, now: u64, udp_timeout: u64) {
         let held = &mut self.held;
         self.paths.retain(|(kind, ..), path| match path {
-            Path::Held(packets, since) => {
+            Path::Held(Held { packets, since, .. }) => {
                 let waits = now.saturating_sub(*since) < VERDICT_TIMEOUT;
                 if !waits {
                     *held -= packets.len();
                 }
                 waits
             }
-            Path::Bridge(lease) => !lease.expired(),
+            Path::Bridge { lease, .. } => !lease.expired(),
             Path::Stack(asked) => {
                 now.saturating_sub(*asked)
                     < match kind {
@@ -143,14 +155,23 @@ impl<D: Device> Driver<D> {
         };
         let now = self.tcp.now();
         let key = (ends.kind, ends.src, ends.dst);
-        if let Some(taken) = bridging.known(key, &ends, view.packet, now) {
+        if let Some(taken) = bridging.known(key, &ends, (self.offload, view.packet), now) {
             return taken;
         }
+        // Fragments and packets of an old kernel may come in on a queue that has not got the flow.
+        if let QueueRole::Multi { index, queues } = &self.queue
+            && let Some(owner) = queues.bridged_on(&key).filter(|owner| owner != index)
+        {
+            queues.forward(owner, self.offload, view.packet);
+            return true;
+        }
         let dns = self.options.dns.as_deref().map(|dns| &dns.matcher);
+        let in_stack = || match &self.queue {
+            QueueRole::Single => self.tcp.owns(ends.dst, ends.src),
+            QueueRole::Multi { queues, .. } => queues.owner(&(ends.dst, ends.src)).is_some(),
+        };
         let starts = match ends.kind {
-            L4Kind::Tcp => {
-                ends.has(FLAG_SYN) && !ends.has(FLAG_ACK) && !self.tcp.owns(ends.dst, ends.src)
-            }
+            L4Kind::Tcp => ends.has(FLAG_SYN) && !ends.has(FLAG_ACK) && !in_stack(),
             L4Kind::Udp => true,
             L4Kind::Icmp => {
                 is_echo_request(view)
@@ -176,9 +197,23 @@ impl<D: Device> Driver<D> {
             bridging.paths.insert(key, Path::Stack(now));
             return false;
         };
+        let claim = match &self.queue {
+            QueueRole::Single => None,
+            QueueRole::Multi { index, queues } => match queues.claim_bridged(key, *index) {
+                Ok(claim) => Some(claim),
+                Err(owner) => {
+                    queues.forward(owner, self.offload, view.packet);
+                    return true;
+                }
+            },
+        };
         bridging.held += 1;
-        let first = vec![view.packet.to_vec()];
-        bridging.paths.insert(key, Path::Held(first, now));
+        let first = Held {
+            packets: vec![(self.offload, view.packet.to_vec())],
+            since: now,
+            claim,
+        };
+        bridging.paths.insert(key, Path::Held(first));
         let answer = bridging.answer.clone();
         self.handlers.spawn(async move {
             let _ = answer.send((key, verdict.await));
@@ -200,10 +235,10 @@ impl<D: Device> Driver<D> {
             let Some(path) = bridging.paths.get_mut(&key) else {
                 continue;
             };
-            let Path::Held(packets, _) = path else {
+            let Path::Held(Held { packets, claim, .. }) = path else {
                 continue;
             };
-            let packets = std::mem::take(packets);
+            let (packets, claim) = (std::mem::take(packets), claim.take());
             bridging.held -= packets.len();
             let (kind, src, dst) = key;
             let ends = Ends {
@@ -218,10 +253,14 @@ impl<D: Device> Driver<D> {
                 Lease::open(bridged, &ends, self.options.mtu, client)
             });
             *path = match lease {
-                Some(lease) => Path::Bridge(Box::new(lease)),
+                Some(lease) => Path::Bridge {
+                    lease: Box::new(lease),
+                    _claim: claim,
+                },
                 None => Path::Stack(self.tcp.now()),
             };
-            for packet in packets {
+            for (offload, packet) in packets {
+                self.offload = offload;
                 let mut own = Gather::default();
                 self.handle_packet(&packet, &mut own);
                 self.tcp.flush(&mut own);
@@ -233,6 +272,7 @@ impl<D: Device> Driver<D> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "test setup and assertions")]
 mod tests {
+    use std::net::SocketAddr;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -246,7 +286,7 @@ mod tests {
     use crate::compat::sync::lock;
     use crate::compat::{BoxStream, FlowKey, Tasks, UdpReply};
     use crate::stack::StackOptions;
-    use crate::testing::{FakeNet, fake_device};
+    use crate::testing::{FakeNet, fake_device, fake_queues};
 
     /// Bridges what goes to 192.0.2.1, takes its time to refuse 192.0.2.2, and the rest at once.
     struct Sink {
@@ -296,6 +336,10 @@ mod tests {
 
     fn start() -> Running {
         let (device, net) = fake_device(64, 2048);
+        start_on(device.direct(), net)
+    }
+
+    fn start_on(device: impl Device, net: FakeNet) -> Running {
         let (bridge, wire) = fake_bridge();
         let sink = Arc::new(Sink {
             bridge,
@@ -305,12 +349,7 @@ mod tests {
         let options = StackOptions::new(Tasks::current(Default::default(), Default::default()));
         let stop = CancellationToken::new();
         let flows = Arc::clone(&sink) as Arc<dyn FlowSink>;
-        tokio::spawn(super::super::run(
-            options,
-            device.direct(),
-            flows,
-            stop.clone(),
-        ));
+        tokio::spawn(super::super::run(options, device, flows, stop.clone()));
         Running {
             net,
             sink,
@@ -378,5 +417,23 @@ mod tests {
         assert!(Ends::of(&view).unwrap().has(FLAG_ACK));
         assert_eq!(running.sink.asked.load(Ordering::Relaxed), 3);
         assert!(lock(&running.wire.sent).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_flow_stays_on_the_queue_that_saw_it_first() {
+        let (device, nets) = fake_queues(2, 64, 2048);
+        let running = start_on(device, nets.first().unwrap().clone());
+        let packet = |payload: &[u8]| udp("10.0.0.2:5000", "192.0.2.1:53", payload);
+        assert!(running.net.inject(&packet(b"one")));
+        until("question", || {
+            running.sink.asked.load(Ordering::Relaxed) == 1
+        })
+        .await;
+        let other = nets.last().unwrap();
+        assert!(other.inject(&packet(b"two")));
+        until("packets", || lock(&running.wire.sent).len() == 2).await;
+        assert!(other.inject(&packet(b"three")));
+        until("packets", || lock(&running.wire.sent).len() == 3).await;
+        assert_eq!(running.sink.asked.load(Ordering::Relaxed), 1);
     }
 }

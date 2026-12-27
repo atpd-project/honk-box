@@ -39,8 +39,8 @@ mod off_tun;
 #[cfg(windows)]
 pub(crate) use off_tun::physical_ipv4;
 pub use off_tun::{
-    OFF_TUN_RANGES, egress_mtu, egress_source, keep_off_tun, off_tun_source, source_for,
-    udp_bind_addr,
+    OFF_TUN_RANGES, egress_mtu, egress_source, is_host_address, keep_off_tun, off_tun_source,
+    source_for, udp_bind_addr,
 };
 
 #[cfg(not(target_os = "windows"))]

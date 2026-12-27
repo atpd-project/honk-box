@@ -82,6 +82,12 @@ pub fn egress_source(peer: IpAddr, interface: Option<&str>) -> io::Result<IpAddr
     source_for(peer)?.map_or_else(|| route_source(peer), Ok)
 }
 
+/// Whether what is sent to `ip` stays on this host.
+pub fn is_host_address(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    ip.is_loopback() || ip.is_unspecified() || egress_source(ip, None).is_ok_and(|own| own == ip)
+}
+
 /// The largest packet the interface that has the address `source` sends.
 pub fn egress_mtu(source: IpAddr) -> usize {
     const ETHERNET: usize = 1500;

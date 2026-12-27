@@ -862,16 +862,10 @@ impl ConnectionTracker {
         process: Option<String>,
         groups: Vec<String>,
         path: FlowPath,
-        interface: Option<String>,
+        via: honk_adapter::BridgeVia,
     ) -> honk_adapter::BridgeGrant {
         if !self.is_enabled() {
-            return honk_adapter::BridgeGrant {
-                interface,
-                upload: Arc::default(),
-                download: Arc::default(),
-                close: Arc::default(),
-                guard: Box::new(()),
-            };
+            return honk_adapter::BridgeGrant::unlisted(via);
         }
         let flow = self.track_flow(
             network,
@@ -885,7 +879,7 @@ impl ConnectionTracker {
             path,
         );
         honk_adapter::BridgeGrant {
-            interface,
+            via,
             upload: flow.upload,
             download: flow.download,
             close: flow.close,

@@ -22,6 +22,8 @@ mod other;
 mod queued;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use self::queued::queued_device;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) use self::queued::restrict_to_tcp;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -79,6 +81,13 @@ pub trait Device: Send + Sync + 'static {
     /// TCP data segments directly to the device without waiting on the driver loop.
     fn direct_tx_sink(&self) -> Option<std::sync::Arc<dyn honk_netstack::DirectTxSink>> {
         None
+    }
+
+    /// Where replies of flows that skip the stack go, from any thread. `None` for a device that
+    /// takes packets only from the driver.
+    fn bridge_client(&self) -> Option<std::sync::Arc<dyn crate::bridge::Client>> {
+        let ring = self.direct_tx_sink()?;
+        Some(std::sync::Arc::new(crate::bridge::Ring(ring)))
     }
 
     /// The queue's own poller, for sockets whose readiness the driver takes over.
@@ -399,7 +408,7 @@ impl TunDevice {
         if offload {
             use std::os::fd::AsRawFd;
 
-            crate::vnet::restrict_to_tcp(tun.inner.as_raw_fd())?;
+            restrict_to_tcp(tun.inner.as_raw_fd())?;
             tun.offload.vnet = true;
             if tun.inner.tcp_gso() {
                 tun.offload.segment_limit = crate::vnet::SEGMENT_LIMIT;
@@ -472,6 +481,13 @@ impl TunDevice {
     /// last (`tun_linux.go:427-440`).
     #[cfg(unix)]
     pub(crate) fn keeper(&self) -> io::Result<Keeper> {
+        Ok(Keeper {
+            _held: Some(Box::new(self.duplicate()?)),
+        })
+    }
+
+    #[cfg(unix)]
+    fn duplicate(&self) -> io::Result<std::os::fd::OwnedFd> {
         use std::os::fd::{AsRawFd, BorrowedFd};
 
         #[allow(
@@ -480,9 +496,7 @@ impl TunDevice {
         )]
         // SAFETY: the descriptor stays open while `self` is borrowed.
         let fd = unsafe { BorrowedFd::borrow_raw(self.inner.as_raw_fd()) };
-        Ok(Keeper {
-            _held: Some(Box::new(fd.try_clone_to_owned()?)),
-        })
+        fd.try_clone_to_owned()
     }
 
     /// The adapter closes with the stack, before the firewall session (`tun_windows.go:685-687`).
