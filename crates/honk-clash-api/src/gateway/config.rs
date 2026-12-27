@@ -119,20 +119,23 @@ pub(super) async fn patch_configs(State(s): State<Arc<ClashState>>, body: Bytes)
                 "invalid mode (expected a mode-list entry)",
             );
         };
-        if s.datapath_flags.snapshot().is_native() {
-            let Some(control) = &s.control else {
-                return error_response(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "control owner is unavailable",
-                );
-            };
+        if let Some(control) = &s.control {
             return match control
                 .mode(honk_core::control::client::ModeRequest::ClashMode(mode))
                 .await
             {
-                Ok(_) => StatusCode::NO_CONTENT.into_response(),
+                Ok(_) => {
+                    tracing::info!(message = "clash mode updated");
+                    StatusCode::NO_CONTENT.into_response()
+                }
                 Err(_) => error_response(StatusCode::SERVICE_UNAVAILABLE, "mode transition failed"),
             };
+        }
+        if s.datapath_flags.snapshot().is_native() {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "control owner is unavailable",
+            );
         }
         if let Err(error) = s.datapath_flags.set_mode(&mode).await {
             tracing::error!(%error, mode = %mode, "failed to update clash mode");

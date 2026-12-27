@@ -131,6 +131,6 @@ pub trait NativeApiBridge: Send + Sync {
         subscriptions: SubscriptionSupervisorHandle,
     ) -> NativeSighupHandle;
 
-    /// Stop the configuration coordinator, publish failure if needed, and stop listeners.
-    async fn shutdown(&self, control_plane: &ControlPlane, failed: bool);
+    /// Stop the configuration coordinator and listeners.
+    async fn shutdown(&self, failed: bool);
 }

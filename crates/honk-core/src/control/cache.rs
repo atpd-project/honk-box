@@ -291,6 +291,12 @@ impl ControlPlane {
             Arc::clone(&self.alive_set),
             Arc::clone(&self.config),
         );
+        if self.datapath_flags.is_none() && self.mode_state.is_none() {
+            self.core
+                .state
+                .mode_controller
+                .restore_from_cache(&cfg, mode_db.clone());
+        }
         self.mode_db = mode_db;
         self.cache_db = cache_db;
     }

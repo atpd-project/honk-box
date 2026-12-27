@@ -80,7 +80,8 @@ pub struct NativeState {
     runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
     proxy_registry: Arc<honk_outbound::proxy::ProxyRegistry>,
     #[cfg(feature = "tailscale")]
-    tailscale_manager: Option<Arc<honk_core::tailscale::TailscaleManager>>,
+    tailscale_manager:
+        Arc<parking_lot::RwLock<Option<Arc<honk_core::tailscale::TailscaleManager>>>>,
     phase: watch::Receiver<EnginePhase>,
     healthy: Arc<AtomicBool>,
     #[cfg(test)]
@@ -255,7 +256,7 @@ impl NativeState {
             runtime_registry: control.runtime_registry(),
             proxy_registry: control.proxy_registry(),
             #[cfg(feature = "tailscale")]
-            tailscale_manager: control.tailscale_manager().cloned(),
+            tailscale_manager: control.tailscale_slot(),
             started_at,
             started,
             config,

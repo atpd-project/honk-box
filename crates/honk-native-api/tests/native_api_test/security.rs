@@ -482,6 +482,7 @@ async fn native_and_clash_tokens_do_not_cross_authorize() {
     .await;
     let mode = Arc::new(parking_lot::RwLock::new(ModeState::new("Rule", "direct")));
     app.control.set_mode_state(mode.clone());
+    let mode = app.control.mode_state_handle();
     app.control.start_datapath_flags_coordinator().unwrap();
     let state = Arc::new(ClashState {
         config: app.control.config_handle(),

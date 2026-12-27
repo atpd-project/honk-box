@@ -284,6 +284,10 @@ mod userspace_entry {
                 move || userspace.shared_outbounds(),
             )));
         }
+        // [1] Reject explicit eBPF inbound on non-eBPF/userspace builds; omit otherwise (S5).
+        if cfg.has_ebpf_inbound() {
+            box_rt.register_component(Arc::new(honk_core::box_runtime::EbpfInboundStub));
+        }
         // [2] Inbounds (registered unconditionally so reloads can add listeners).
         let userspace_inbounds: Vec<_> = cfg
             .inbounds

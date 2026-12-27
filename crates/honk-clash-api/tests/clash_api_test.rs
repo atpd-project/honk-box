@@ -164,6 +164,7 @@ async fn spawn_app_with_config(mut config: Config, secret: &str, external_ui: &s
         .init_cache_db(Some(Arc::new(StateDb::open(&data_dir).unwrap())), None)
         .await;
     control.set_mode_state(Arc::clone(&mode_state));
+    let mode_state = control.mode_state_handle();
     control.start_datapath_flags_coordinator().unwrap();
     let datapath_flags = control.datapath_flags_handle().unwrap();
     datapath_flags

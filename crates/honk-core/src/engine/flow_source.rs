@@ -35,7 +35,11 @@ impl EngineStateHandles {
     ) -> FlowSnapshot {
         let mode = self.mode_controller.snapshot();
         #[cfg(feature = "native_api")]
-        let native_catalog = self.native.as_ref().map(|obs| obs.catalog.snapshot());
+        let native_catalog = self
+            .native
+            .as_ref()
+            .map(|obs| obs.catalog.snapshot())
+            .or_else(|| self.mode_controller.observation_catalog());
         FlowSnapshot {
             stamp: GenerationStamp {
                 policy_fingerprint: view.policy_fingerprint,

@@ -97,7 +97,57 @@ pub(crate) fn prepare_nodes_and_groups(cfg: &Config) -> anyhow::Result<(Vec<Node
     Ok((nodes, groups))
 }
 
-fn dns_resolve_hook(service: &DnsService, fallback: bool) -> ResolveHook {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn install_health_probers(
+    cfg: &Config,
+    cfg_handle: Arc<RwLock<Arc<Config>>>,
+    proxy_registry: Arc<ProxyRegistry>,
+    runtimes_handle: honk_outbound::runtime::SharedRuntimeRegistry,
+    groups_handle: SharedGroupManager,
+    stats: Arc<StatsManager>,
+    alive: &AliveDialerSet,
+    resolve: ResolveHook,
+    recovery_resolve: ResolveHook,
+    quic_target: Option<Arc<QuicScoreProbeTarget>>,
+) {
+    let rt = cfg.runtime();
+    honk_transport::tls::set_tls_fragment(
+        rt.tls_fragment,
+        &rt.tls_fragment_length,
+        &rt.tls_fragment_interval,
+    );
+    let check_url = rt.tcp_check_url.first().cloned().unwrap_or_default();
+    let method = if rt.tcp_check_http_method.is_empty() {
+        "HEAD".to_owned()
+    } else {
+        rt.tcp_check_http_method.clone()
+    };
+    let http = Arc::new(
+        ProxyHttpProber::new(
+            Arc::clone(&cfg_handle),
+            Arc::clone(&proxy_registry),
+            Arc::clone(&runtimes_handle),
+            method.clone(),
+            Arc::clone(&groups_handle),
+        )
+        .with_udp_recovery_resolver(recovery_resolve),
+    );
+    alive.set_route_http_probe(http.clone());
+    if !check_url.is_empty() {
+        alive.set_http_probe(http, check_url, method);
+    }
+    alive.set_udp_probe(Arc::new(ProxyUdpProber::new(
+        cfg_handle,
+        proxy_registry,
+        runtimes_handle,
+        stats,
+        UdpDnsProbeTarget::new(rt.effective_udp_check_dns().to_vec(), Some(resolve)),
+        quic_target,
+        groups_handle,
+    )));
+}
+
+pub(crate) fn dns_resolve_hook(service: &DnsService, fallback: bool) -> ResolveHook {
     let service = service.clone();
     Arc::new(move |host, port| {
         let service = service.clone();
@@ -240,64 +290,33 @@ impl EngineCore {
         probed
             .outbounds
             .retain(|o| o.as_node().is_none_or(|n| !exits.contains(n.name.as_str())));
-        let (probed_cfg, probed_runtimes, probed_groups) = (
+        install_health_probers(
+            cfg,
             Arc::new(RwLock::new(Arc::new(probed))),
+            Arc::clone(&self.proxy_registry),
             Arc::new(parking_lot::RwLock::new(Arc::clone(runtimes))),
             Arc::new(parking_lot::RwLock::new(Arc::clone(groups))),
-        );
-        let rt = cfg.runtime();
-        let method = if rt.tcp_check_http_method.is_empty() {
-            "HEAD".to_owned()
-        } else {
-            rt.tcp_check_http_method.clone()
-        };
-        let http = Arc::new(
-            ProxyHttpProber::new(
-                Arc::clone(&probed_cfg),
-                Arc::clone(&self.proxy_registry),
-                Arc::clone(&probed_runtimes),
-                method.clone(),
-                Arc::clone(&probed_groups),
-            )
-            .with_udp_recovery_resolver(dns_resolve_hook(dns_service, false)),
-        );
-        alive.set_route_http_probe(http.clone());
-        alive.set_http_probe(
-            http,
-            rt.tcp_check_url.first().cloned().unwrap_or_default(),
-            method,
-        );
-        alive.set_udp_probe(Arc::new(ProxyUdpProber::new(
-            probed_cfg,
-            Arc::clone(&self.proxy_registry),
-            probed_runtimes,
             Arc::clone(&self.stats),
-            UdpDnsProbeTarget::new(
-                rt.effective_udp_check_dns().to_vec(),
-                Some(dns_resolve_hook(dns_service, true)),
-            ),
+            alive,
+            dns_resolve_hook(dns_service, true),
+            dns_resolve_hook(dns_service, false),
             self.quic_score_target.clone(),
-            probed_groups,
-        )));
+        );
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn build_upstream_pool_and_forwarder(
+pub(crate) fn build_dns_stack(
     cfg: &Config,
     dns: &DnsConfig,
     nodes: Vec<Node>,
     groups_cfg: Vec<Group>,
     dns_router: Arc<DnsRouter>,
     registry: &Arc<ProxyRegistry>,
-    runtimes: &Arc<OutboundRuntimeRegistry>,
-    traffic_router: &Arc<Router>,
-    groups: &Arc<GroupManager>,
     dns_cache: Arc<Mutex<DnsCache>>,
     dns_socket_budget: &DnsSocketBudget,
     hosts_snapshot: HostsSnapshot,
     dns_policy: PolicyId,
-    #[cfg(feature = "tailscale")] tailscale: Option<&Arc<crate::tailscale::TailscaleManager>>,
 ) -> anyhow::Result<(Arc<DnsForwarder>, Arc<UpstreamPool>)> {
     let rt = cfg.runtime();
     let qto = dns
@@ -318,15 +337,8 @@ pub(crate) fn build_upstream_pool_and_forwarder(
         )?
         .with_socket_budget(dns_socket_budget.clone())
         .with_client_subnet(dns.effective_client_subnet()?)
-        .with_timeouts(qto, cto)
-        .with_group_manager_snapshot(Arc::clone(groups))
-        .with_traffic_router_snapshot(Arc::clone(traffic_router)),
+        .with_timeouts(qto, cto),
     );
-    pool.set_runtime_generation(Arc::clone(runtimes))?;
-    #[cfg(feature = "tailscale")]
-    if let Some(manager) = tailscale {
-        pool.sync_tailscale_handles(|host| manager.get(host));
-    }
     let forwarder = Arc::new(
         DnsForwarder::new(
             Arc::clone(&pool) as Arc<dyn honk_dns::forwarder::DnsUpstreamPool>,
@@ -344,6 +356,45 @@ pub(crate) fn build_upstream_pool_and_forwarder(
         .with_hosts_snapshot(hosts_snapshot)
         .with_nodes_of(cfg),
     );
+    Ok((forwarder, pool))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_upstream_pool_and_forwarder(
+    cfg: &Config,
+    dns: &DnsConfig,
+    nodes: Vec<Node>,
+    groups_cfg: Vec<Group>,
+    dns_router: Arc<DnsRouter>,
+    registry: &Arc<ProxyRegistry>,
+    runtimes: &Arc<OutboundRuntimeRegistry>,
+    traffic_router: &Arc<Router>,
+    groups: &Arc<GroupManager>,
+    dns_cache: Arc<Mutex<DnsCache>>,
+    dns_socket_budget: &DnsSocketBudget,
+    hosts_snapshot: HostsSnapshot,
+    dns_policy: PolicyId,
+    #[cfg(feature = "tailscale")] tailscale: Option<&Arc<crate::tailscale::TailscaleManager>>,
+) -> anyhow::Result<(Arc<DnsForwarder>, Arc<UpstreamPool>)> {
+    let (forwarder, pool) = build_dns_stack(
+        cfg,
+        dns,
+        nodes,
+        groups_cfg,
+        dns_router,
+        registry,
+        dns_cache,
+        dns_socket_budget,
+        hosts_snapshot,
+        dns_policy,
+    )?;
+    pool.set_group_manager_snapshot(Arc::clone(groups));
+    pool.set_traffic_router_snapshot(Arc::clone(traffic_router));
+    pool.set_runtime_generation(Arc::clone(runtimes))?;
+    #[cfg(feature = "tailscale")]
+    if let Some(manager) = tailscale {
+        pool.sync_tailscale_handles(|host| manager.get(host));
+    }
     Ok((forwarder, pool))
 }
 
@@ -643,7 +694,6 @@ impl EngineCore {
         dns_service
             .reverse
             .set_enabled(active_cfg.dns.reverse_mapping);
-        let dns_names = dns_service.reverse.clone();
         let dns_resolver = Arc::new(DnsResolver::with_service(dns_service.clone()));
         let (connection_pool, connection_tracker, stats) = (
             Arc::new(ConnectionPool::new()),
@@ -680,53 +730,27 @@ impl EngineCore {
             ))
         });
         let cfg_arc = Arc::new(active_cfg);
-        let published_view = Arc::new(parking_lot::RwLock::new(PublishedEngineView::build(
-            Arc::clone(&cfg_arc),
-            b.router.clone(),
-            Arc::clone(&b.groups),
-            Arc::clone(&b.runtimes),
-            Arc::clone(&endpoints.read()),
-            1,
-        )));
-        let state = Arc::new(EngineStateHandles {
-            router: Arc::new(RwLock::new(b.router)),
+        let core = assemble_core(CoreAssembleParts {
+            started_config,
+            router: Arc::new(RwLock::new(b.router.clone())),
+            initial_router: b.router,
             config: Arc::new(RwLock::new(Arc::clone(&cfg_arc))),
             group_manager: Arc::new(parking_lot::RwLock::new(Arc::clone(&b.groups))),
+            initial_groups: Arc::clone(&b.groups),
             runtime_registry: Arc::new(parking_lot::RwLock::new(Arc::clone(&b.runtimes))),
+            initial_runtimes: Arc::clone(&b.runtimes),
             endpoints,
-            published_view,
             dns_service,
-            dns_names,
             mode_controller,
-            os_resolver: Arc::new(parking_lot::RwLock::new(None)),
             outbound_override: outbound_override.map(str::to_owned),
-            system_resolver: FlowDns::default_system_resolver(),
+            process_lookup,
             #[cfg(feature = "native_api")]
             native,
-            has_ebpf_inbound,
-            raw_default_dns: Arc::new(AtomicBool::new(
-                !has_ebpf_inbound && cfg_arc.dns == DnsConfig::default(),
-            )),
-        });
-        let flow_router = FlowRouter::new(
-            Arc::new(EngineFlowSource::new(Arc::clone(&state))),
-            Arc::clone(&proxy_registry),
-        )
-        .with_tracker(Some(Arc::clone(&connection_tracker)))
-        .with_process_lookup(process_lookup)
-        .with_supports_dns(true);
-        let core = Arc::new(Self {
-            state,
             resource_budget,
             dns_socket_budget,
             state_db,
             cache_db,
             subscription_store,
-            state_tick: parking_lot::Mutex::new(None),
-            reload_lock: Mutex::new(()),
-            inflight_mutations: TaskTracker::new(),
-            datapath_executor: parking_lot::RwLock::new(None),
-            started_config,
             proxy_registry,
             connection_pool,
             connection_tracker,
@@ -735,17 +759,11 @@ impl EngineCore {
             quic_score_target,
             dns_provider,
             dns_cache,
-            dns_pool: parking_lot::RwLock::new(b.dns_pool),
+            dns_pool: b.dns_pool,
             dns_resolver,
-            authorizations: Arc::new(parking_lot::Mutex::new(authorizations)),
+            authorizations,
             diagnostics: Arc::new(parking_lot::RwLock::new(startup_diags)),
-            #[cfg(feature = "tailscale")]
-            tailscale: parking_lot::RwLock::new(None),
-            box_runtime: parking_lot::RwLock::new(None),
-            supervisor_handle: parking_lot::RwLock::new(None),
-            delivered_subscriptions: parking_lot::Mutex::new(HashSet::new()),
-            generation: AtomicU64::new(1),
-            flow_router,
+            generation: 1,
         });
         core.wire_generation(
             &cfg_arc,
@@ -755,5 +773,188 @@ impl EngineCore {
             &b.runtimes,
         );
         Ok(core)
+    }
+}
+
+struct CoreAssembleParts {
+    started_config: Arc<Config>,
+    router: Arc<RwLock<Router>>,
+    initial_router: Router,
+    config: Arc<RwLock<Arc<Config>>>,
+    group_manager: SharedGroupManager,
+    initial_groups: Arc<GroupManager>,
+    runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
+    initial_runtimes: Arc<OutboundRuntimeRegistry>,
+    endpoints: SharedEndpointManager,
+    dns_service: DnsService,
+    mode_controller: Arc<ModeController>,
+    outbound_override: Option<String>,
+    process_lookup: Option<ProcessLookupFn>,
+    #[cfg(feature = "native_api")]
+    native: Option<Arc<crate::observe::Observation>>,
+    resource_budget: ResourceBudget,
+    dns_socket_budget: DnsSocketBudget,
+    state_db: Option<Arc<honk_provider::state::StateDb>>,
+    cache_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
+    subscription_store: Option<honk_provider::subscription::SubscriptionStore>,
+    proxy_registry: Arc<ProxyRegistry>,
+    connection_pool: Arc<ConnectionPool>,
+    connection_tracker: Arc<ConnectionTracker>,
+    stats: Arc<StatsManager>,
+    alive_set: Arc<AliveDialerSet>,
+    quic_score_target: Option<Arc<QuicScoreProbeTarget>>,
+    dns_provider: Arc<DnsServiceProvider>,
+    dns_cache: Arc<Mutex<DnsCache>>,
+    dns_pool: Arc<UpstreamPool>,
+    dns_resolver: Arc<DnsResolver>,
+    authorizations: SubscriptionAuthorizations,
+    diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
+    generation: u64,
+}
+
+fn assemble_core(p: CoreAssembleParts) -> Arc<EngineCore> {
+    let has_ebpf_inbound = p.started_config.has_ebpf_inbound();
+    let dns_names = p.dns_service.reverse.clone();
+    let published_view = Arc::new(parking_lot::RwLock::new(PublishedEngineView::build(
+        Arc::clone(&p.started_config),
+        p.initial_router,
+        p.initial_groups,
+        p.initial_runtimes,
+        Arc::clone(&p.endpoints.read()),
+        p.generation,
+    )));
+    let state = Arc::new(EngineStateHandles {
+        router: p.router,
+        config: p.config,
+        group_manager: p.group_manager,
+        runtime_registry: p.runtime_registry,
+        endpoints: p.endpoints,
+        published_view,
+        dns_service: p.dns_service,
+        dns_names,
+        mode_controller: p.mode_controller,
+        os_resolver: Arc::new(parking_lot::RwLock::new(None)),
+        outbound_override: p.outbound_override,
+        system_resolver: FlowDns::default_system_resolver(),
+        #[cfg(feature = "native_api")]
+        native: p.native,
+        has_ebpf_inbound,
+        raw_default_dns: Arc::new(AtomicBool::new(
+            !has_ebpf_inbound && p.started_config.dns == DnsConfig::default(),
+        )),
+    });
+    let flow_router = Arc::new(
+        FlowRouter::new(
+            Arc::new(EngineFlowSource::new(Arc::clone(&state))),
+            Arc::clone(&p.proxy_registry),
+        )
+        .with_tracker(Some(Arc::clone(&p.connection_tracker)))
+        .with_process_lookup(p.process_lookup)
+        .with_supports_dns(true),
+    );
+    Arc::new(EngineCore {
+        state,
+        resource_budget: p.resource_budget,
+        dns_socket_budget: p.dns_socket_budget,
+        state_db: p.state_db,
+        cache_db: p.cache_db,
+        subscription_store: p.subscription_store,
+        state_tick: parking_lot::Mutex::new(None),
+        reload_lock: Mutex::new(()),
+        inflight_mutations: TaskTracker::new(),
+        datapath_executor: parking_lot::RwLock::new(None),
+        started_config: p.started_config,
+        proxy_registry: p.proxy_registry,
+        connection_pool: p.connection_pool,
+        connection_tracker: p.connection_tracker,
+        stats: p.stats,
+        alive_set: p.alive_set,
+        quic_score_target: p.quic_score_target,
+        dns_provider: p.dns_provider,
+        dns_cache: p.dns_cache,
+        dns_pool: parking_lot::RwLock::new(p.dns_pool),
+        dns_resolver: p.dns_resolver,
+        authorizations: Arc::new(parking_lot::Mutex::new(p.authorizations)),
+        diagnostics: p.diagnostics,
+        #[cfg(feature = "tailscale")]
+        tailscale: Arc::new(parking_lot::RwLock::new(None)),
+        box_runtime: parking_lot::RwLock::new(None),
+        supervisor_handle: parking_lot::RwLock::new(None),
+        delivered_subscriptions: parking_lot::Mutex::new(HashSet::new()),
+        generation: AtomicU64::new(p.generation),
+        flow_router,
+    })
+}
+
+#[cfg(unix)]
+pub(crate) struct GatewayCoreParts {
+    pub(crate) started_config: Arc<Config>,
+    pub(crate) router: Arc<RwLock<Router>>,
+    pub(crate) initial_router: Router,
+    pub(crate) config: Arc<RwLock<Arc<Config>>>,
+    pub(crate) group_manager: SharedGroupManager,
+    pub(crate) initial_groups: Arc<GroupManager>,
+    pub(crate) runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
+    pub(crate) initial_runtimes: Arc<OutboundRuntimeRegistry>,
+    pub(crate) proxy_registry: Arc<ProxyRegistry>,
+    pub(crate) connection_pool: Arc<ConnectionPool>,
+    pub(crate) connection_tracker: Arc<ConnectionTracker>,
+    pub(crate) stats: Arc<StatsManager>,
+    pub(crate) alive_set: Arc<AliveDialerSet>,
+    pub(crate) dns_provider: Arc<DnsServiceProvider>,
+    pub(crate) dns_service: DnsService,
+    pub(crate) dns_cache: Arc<Mutex<DnsCache>>,
+    pub(crate) dns_pool: Arc<UpstreamPool>,
+    pub(crate) dns_resolver: Arc<DnsResolver>,
+    pub(crate) dns_socket_budget: DnsSocketBudget,
+    pub(crate) resource_budget: ResourceBudget,
+    pub(crate) diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
+    pub(crate) state_db: Option<Arc<honk_provider::state::StateDb>>,
+    pub(crate) subscription_store: Option<honk_provider::subscription::SubscriptionStore>,
+}
+
+impl EngineCore {
+    #[cfg(unix)]
+    pub(crate) fn from_gateway_parts(p: GatewayCoreParts) -> anyhow::Result<Arc<Self>> {
+        let authorizations = SubscriptionAuthorizations::new(&p.started_config.subscriptions)?;
+        let endpoints: SharedEndpointManager = Arc::new(parking_lot::RwLock::new(Arc::new(
+            EndpointManager::from_configs(&p.started_config.endpoints)?,
+        )));
+        let mode_controller = Arc::new(ModeController::new(&p.started_config, None));
+        Ok(assemble_core(CoreAssembleParts {
+            started_config: p.started_config,
+            router: p.router,
+            initial_router: p.initial_router,
+            config: p.config,
+            group_manager: p.group_manager,
+            initial_groups: p.initial_groups,
+            runtime_registry: p.runtime_registry,
+            initial_runtimes: p.initial_runtimes,
+            endpoints,
+            dns_service: p.dns_service,
+            mode_controller,
+            outbound_override: None,
+            process_lookup: None,
+            #[cfg(feature = "native_api")]
+            native: None,
+            resource_budget: p.resource_budget,
+            dns_socket_budget: p.dns_socket_budget,
+            state_db: p.state_db,
+            cache_db: None,
+            subscription_store: p.subscription_store,
+            proxy_registry: p.proxy_registry,
+            connection_pool: p.connection_pool,
+            connection_tracker: p.connection_tracker,
+            stats: p.stats,
+            alive_set: p.alive_set,
+            quic_score_target: None,
+            dns_provider: p.dns_provider,
+            dns_cache: p.dns_cache,
+            dns_pool: p.dns_pool,
+            dns_resolver: p.dns_resolver,
+            authorizations,
+            diagnostics: p.diagnostics,
+            generation: 0,
+        }))
     }
 }

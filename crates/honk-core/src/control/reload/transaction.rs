@@ -15,6 +15,33 @@ impl Drop for PreDnsPublicationHookGuard<'_> {
 
 pub use crate::engine::reload::rebase_subscription_nodes;
 
+struct BoxReloadGuard(Option<crate::box_runtime::PreparedBoxReload>);
+
+impl BoxReloadGuard {
+    fn new(prepared: Option<crate::box_runtime::PreparedBoxReload>) -> Self {
+        Self(prepared)
+    }
+    fn commit(mut self) -> Option<honk_adapter::PostCommitTask> {
+        self.0
+            .take()
+            .and_then(crate::box_runtime::PreparedBoxReload::commit)
+    }
+    async fn rollback(mut self) {
+        if let Some(prepared) = self.0.take() {
+            prepared.rollback().await;
+        }
+    }
+}
+
+impl Drop for BoxReloadGuard {
+    fn drop(&mut self) {
+        debug_assert!(
+            self.0.is_none(),
+            "PreparedBoxReload dropped without commit() or rollback()"
+        );
+    }
+}
+
 impl ControlPlane {
     #[cfg(test)]
     pub(in crate::control) fn set_pre_dns_publication_hook(
@@ -281,7 +308,17 @@ impl ControlPlane {
             .map(|native| native.catalog.prepare(&new_config));
         let current_dns_forwarder = self.dns_controller.forwarder();
         let current_dns_router = current_dns_forwarder.routing_snapshot();
-        if config_unchanged
+        let box_rt = self
+            .core
+            .box_runtime
+            .read()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade);
+        let box_reload_degraded = box_rt
+            .as_ref()
+            .is_some_and(|rt| rt.has_reload_degradation());
+        if !box_reload_degraded
+            && config_unchanged
             && udp_recovery_unchanged
             && group_slots_reusable
             && !uncommitted_composition
@@ -361,6 +398,20 @@ impl ControlPlane {
                         .note_manager_config(&config);
                 }
                 let group_manager = self.group_manager.read().clone();
+                if sources_replaced || !manager_matches_config {
+                    let runtime_guard = self.runtime_registry.read();
+                    let endpoints_guard = self.core.state.endpoints.read();
+                    let mut published_guard = self.core.state.published_view.write();
+                    self.core.publish_sync_view(
+                        &mut published_guard,
+                        Arc::clone(&config),
+                        current_router.clone(),
+                        Arc::clone(&group_manager),
+                        Arc::clone(&runtime_guard),
+                        Arc::clone(&endpoints_guard),
+                        generation,
+                    );
+                }
                 let cleared: Vec<_> = config
                     .groups()
                     // An unpinned group needs no write lock or update; this keeps the
@@ -588,6 +639,7 @@ impl ControlPlane {
             generation.get(),
             Arc::clone(&pinned_router),
         ));
+        let next_dns_pool = Arc::clone(&new_upstream_pool);
         let new_runtime = honk_dns::runtime::DnsRuntime::new(honk_dns::runtime::DnsRuntimeParts {
             generation,
             forwarder: Arc::clone(&new_dns_forwarder),
@@ -600,6 +652,17 @@ impl ControlPlane {
             new_runtime.bind_flow_catalog(Arc::clone(identity));
         }
 
+        let prepared_box = BoxReloadGuard::new(match &box_rt {
+            Some(rt) => match rt.prepare_reload(&current_config, &new_config).await {
+                Ok(prepared) => Some(prepared),
+                Err(error) => {
+                    warn!(%error, "reload rejected: BoxRuntime prepare failed");
+                    self.stop_reload_rejection_if_healthy(drain);
+                    return Ok(ReloadOutcome::Rejected);
+                }
+            },
+            None => None,
+        });
         let route_count = new_router.route_count();
         let datapath_flags = if let Some(handle) = self.datapath_flags.clone() {
             handle
@@ -608,13 +671,13 @@ impl ControlPlane {
                 || new_config.ebpf_inbound().nfqueue_enable
             {
                 error!("datapath flags writer is unavailable during NFQUEUE reload");
+                prepared_box.rollback().await;
                 return Ok(ReloadOutcome::Rejected);
             }
-            let mode_state = self.mode_state.clone().unwrap_or_else(|| {
-                Arc::new(parking_lot::RwLock::new(crate::mode::ModeState::new(
-                    "Rule", "Proxy",
-                )))
-            });
+            let mode_state = self
+                .mode_state
+                .clone()
+                .unwrap_or_else(|| Arc::clone(self.core.state.mode_controller.shared_state()));
             let handle =
                 crate::mode::DatapathFlagsHandle::new(Arc::clone(&self.ebpf), mode_state, None);
             if let Err(error) = handle
@@ -626,6 +689,7 @@ impl ControlPlane {
                 .await
             {
                 error!(%error, "failed to initialize reload-scoped datapath flags writer");
+                prepared_box.rollback().await;
                 return Ok(ReloadOutcome::Rejected);
             }
             handle
@@ -637,8 +701,7 @@ impl ControlPlane {
         if let Err(error) = datapath_flags.fence_nfqueue().await {
             error!(error = %format_args!("{error:#}"), "failed to fence NFQUEUE before reload");
             self.close_and_drain_pending_udp_admission().await;
-            // Nothing was torn down yet: restore the old flags and keep
-            // serving instead of rejecting new connections forever.
+            prepared_box.rollback().await;
             self.restore_datapath_flags_after_rejected_reload(&datapath_flags, drain)
                 .await;
             return Ok(ReloadOutcome::Rejected);
@@ -650,6 +713,7 @@ impl ControlPlane {
         }
         if !self.udp_pool.cancel_initializers_and_wait().await {
             warn!("UDP initializers did not drain before reload commit");
+            prepared_box.rollback().await;
             self.restore_datapath_flags_after_rejected_reload(&datapath_flags, drain)
                 .await;
             return Ok(ReloadOutcome::Rejected);
@@ -661,12 +725,14 @@ impl ControlPlane {
                 .is_err()
         {
             warn!("pending UDP verdicts did not drain before reload commit");
+            prepared_box.rollback().await;
             self.restore_datapath_flags_after_rejected_reload(&datapath_flags, drain)
                 .await;
             return Ok(ReloadOutcome::Rejected);
         }
         if !self.udp_pool.wait_for_retirements().await {
             warn!("UDP endpoint retirements did not drain before reload commit");
+            prepared_box.rollback().await;
             self.restore_datapath_flags_after_rejected_reload(&datapath_flags, drain)
                 .await;
             return Ok(ReloadOutcome::Rejected);
@@ -690,6 +756,8 @@ impl ControlPlane {
             let mut outbound_guard = self.outbound_id_map.write();
             let mut plan_guard = self.active_routing_plan.write();
             let mut runtime_guard = self.runtime_registry.write();
+            let endpoints_guard = self.core.state.endpoints.write();
+            let mut published_guard = self.core.state.published_view.write();
             'publication: {
                 #[cfg(feature = "native_api")]
                 if let Some(prepared) = &prepared_sources
@@ -952,17 +1020,32 @@ impl ControlPlane {
                     config_guard.groups().map(|g| g.name.as_str()).collect();
                 self.stats
                     .prune_inactive_outbounds(&live_nodes, &live_groups);
+                self.core
+                    .generation
+                    .store(generation.get(), std::sync::atomic::Ordering::Relaxed);
+                *self.core.dns_pool.write() = next_dns_pool;
+                self.core.publish_sync_view(
+                    &mut published_guard,
+                    Arc::clone(&config_guard),
+                    router_guard.clone(),
+                    Arc::clone(&group_guard),
+                    Arc::clone(&runtime_guard),
+                    Arc::clone(&endpoints_guard),
+                    generation.get(),
+                );
                 Ok((old_registry, probe_wake))
             }
         };
         let (old_registry, probe_wake) = match old_registry_result {
             Ok(committed) => committed,
             Err(()) => {
+                prepared_box.rollback().await;
                 self.restore_datapath_flags_after_rejected_reload(&datapath_flags, drain)
                     .await;
                 return Ok(ReloadOutcome::Rejected);
             }
         };
+        let post_box_task = prepared_box.commit();
         probe_wake.wake();
         // Neither a relay nor a UDP session re-reads the rules, so what the old
         // configuration allowed ends here. Nothing below waits for it.
@@ -998,6 +1081,14 @@ impl ControlPlane {
             .await;
         self.start_selector_warm_coordinator(new_runtime_registry)
             .await;
+        let post_report = match post_box_task {
+            Some(task) => task.await,
+            None => honk_adapter::PostCommitReport::default(),
+        };
+        let box_degraded = !post_report.degradations.is_empty();
+        for (code, message) in &post_report.degradations {
+            warn!(code, %message, "BoxRuntime reload committed with degradation");
+        }
         #[cfg(feature = "native_api")]
         if mode_reset_failed {
             self.datapath_healthy
@@ -1039,8 +1130,14 @@ impl ControlPlane {
             .store(true, std::sync::atomic::Ordering::Release);
         self.stop_reload_rejection_if_healthy(drain);
         honk_platform::reclaim_heap_pages();
-        Ok(ReloadOutcome::Committed {
-            generation: generation.get(),
+        Ok(if box_degraded {
+            ReloadOutcome::CommittedDegraded {
+                generation: generation.get(),
+            }
+        } else {
+            ReloadOutcome::Committed {
+                generation: generation.get(),
+            }
         })
     }
 

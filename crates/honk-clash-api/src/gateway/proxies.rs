@@ -151,13 +151,17 @@ pub(super) async fn put_proxy(
     };
     // GLOBAL is a synthetic selector backed by the shared mode state.
     if group_name == "GLOBAL" {
-        if s.datapath_flags.snapshot().is_native() {
-            let Some(control) = &s.control else {
-                return error_response(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "control owner is unavailable",
-                );
-            };
+        let is_native = s.datapath_flags.snapshot().is_native();
+        if !is_native {
+            let config = s.config.read().await;
+            let valid = config.groups().any(|g| g.name == body.name)
+                || config.nodes().any(|n| n.name == body.name);
+            drop(config);
+            if !valid {
+                return error_response(StatusCode::BAD_REQUEST, "unknown proxy name");
+            }
+        }
+        if let Some(control) = &s.control {
             return match control
                 .mode(honk_core::control::client::ModeRequest::ClashSelection(
                     body.name,
@@ -174,12 +178,11 @@ pub(super) async fn put_proxy(
                 ),
             };
         }
-        let config = s.config.read().await;
-        let valid = config.groups().any(|g| g.name == body.name)
-            || config.nodes().any(|n| n.name == body.name);
-        drop(config);
-        if !valid {
-            return error_response(StatusCode::BAD_REQUEST, "unknown proxy name");
+        if is_native {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "control owner is unavailable",
+            );
         }
         if let Err(error) = s
             .datapath_flags

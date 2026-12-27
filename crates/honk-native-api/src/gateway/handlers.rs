@@ -848,6 +848,7 @@ fn tailscale_status(
     #[cfg(feature = "tailscale")]
     let mut instances: Vec<serde_json::Value> = state
         .tailscale_manager
+        .read()
         .as_ref()
         .map(|manager| {
             manager
@@ -952,7 +953,7 @@ async fn tailscale_set_exit_node(
             id,
         )
     })?;
-    let Some(manager) = state.tailscale_manager.as_ref() else {
+    let Some(manager) = state.tailscale_manager.read().clone() else {
         return Err(error(
             StatusCode::NOT_FOUND,
             ErrorCode::ResourceNotFound,
@@ -992,7 +993,7 @@ async fn tailscale_reauth(
     parse_query(request.uri(), &[], id)?;
     state.require_running()?;
     let name = tailscale_instance_name(request.uri().path(), "/reauth", id)?.to_owned();
-    let Some(manager) = state.tailscale_manager.as_ref() else {
+    let Some(manager) = state.tailscale_manager.read().clone() else {
         return Err(error(
             StatusCode::NOT_FOUND,
             ErrorCode::ResourceNotFound,

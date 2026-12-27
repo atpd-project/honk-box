@@ -16,7 +16,7 @@ mod teardown;
 /// out and log rather than leave the process half-torn-down forever.
 pub(super) const STAGE_TIMEOUT: Duration = Duration::from_secs(10);
 
-struct BoundListeners {
+pub(crate) struct BoundListeners {
     tcp4: tokio::io::unix::AsyncFd<std::net::TcpListener>,
     tcp6: Option<tokio::io::unix::AsyncFd<std::net::TcpListener>>,
     udp4: Vec<Arc<UdpSocket>>,
@@ -25,7 +25,7 @@ struct BoundListeners {
     nfqueue_enabled: bool,
 }
 
-pub(super) struct RuntimeEpoch {
+pub(crate) struct RuntimeEpoch {
     listeners: BoundListeners,
     stop: watch::Sender<bool>,
     ingress: JoinSet<()>,
@@ -121,7 +121,7 @@ impl HealthUpdates {
 }
 
 impl ControlPlane {
-    async fn bind_runtime_listeners(&self) -> anyhow::Result<BoundListeners> {
+    pub(crate) async fn bind_runtime_listeners(&self) -> anyhow::Result<BoundListeners> {
         let config = self.config.read().await;
         let tproxy_port = config.ebpf_inbound().tproxy_port;
         let tproxy_mark = config.ebpf_inbound().tproxy_mark;
@@ -247,123 +247,61 @@ impl ControlPlane {
         })
     }
 
-    async fn configure_health_loop(&mut self) {
-        let alive_set = self.alive_set.clone();
-        let interval_secs = {
-            let c = self.config.read().await;
-            c.runtime().check_interval_secs
-        };
-        let check_timeout = std::time::Duration::from_secs(5);
-
-        {
-            let c = self.config.read().await;
-            honk_transport::tls::set_tls_fragment(
-                c.runtime().tls_fragment,
-                &c.runtime().tls_fragment_length,
-                &c.runtime().tls_fragment_interval,
-            );
-        }
-
-        // Configure HTTP-based health checks from config (Go: TcpCheckOption).
-        {
-            let c = self.config.read().await;
-            let check_url = c
-                .runtime()
-                .tcp_check_url
-                .first()
-                .cloned()
-                .unwrap_or_default();
-            let check_method = if c.runtime().tcp_check_http_method.is_empty() {
-                "HEAD".to_string()
-            } else {
-                c.runtime().tcp_check_http_method.clone()
-            };
-            let service = self.dns_controller.dns_service();
-            let recovery_resolver: honk_group::alive::ResolveHook = Arc::new(move |host, port| {
-                let service = service.clone();
-                Box::pin(async move {
-                    let resolved = service.resolve_name_without_fallback(&host).await?;
-                    Ok(resolved
-                        .into_addrs()
+    pub(crate) async fn configure_health_loop(&mut self) {
+        let cfg = self.config.read().await.clone();
+        let interval_secs = cfg.runtime().check_interval_secs;
+        let check_timeout = Duration::from_secs(5);
+        let service = self.dns_controller.dns_service();
+        let recovery_resolver = crate::engine::build::dns_resolve_hook(&service, false);
+        let controller = self.dns_controller.clone();
+        let resolver: honk_group::alive::ResolveHook = Arc::new(move |host: String, port: u16| {
+            let controller = controller.clone();
+            Box::pin(async move {
+                controller.resolve_domain(&host).await.map(|addresses| {
+                    addresses
                         .into_iter()
                         .map(|ip| SocketAddr::new(ip, port))
-                        .collect())
+                        .collect()
                 })
-            });
-            let prober = Arc::new(
-                super::probers::http::ProxyHttpProber::new(
-                    self.config.clone(),
-                    self.proxy_registry.clone(),
-                    self.runtime_registry.clone(),
-                    check_method.clone(),
-                    self.group_manager.clone(),
-                )
-                .with_udp_recovery_resolver(recovery_resolver),
-            );
-            alive_set.set_route_http_probe(prober.clone());
-            if !check_url.is_empty() {
-                alive_set.set_http_probe(prober, check_url, check_method);
-            } else {
-                info!(
-                    "HTTP health check disabled (no tcp_check_url configured), using TCP connect"
-                );
-            }
+            })
+        });
+        if cfg.runtime().tcp_check_url.is_empty() {
+            info!("HTTP health check disabled (no tcp_check_url configured), using TCP connect");
         }
-
-        // Configure UDP health checks (Go: UdpCheckOption): each probe
-        // cycle sends one DNS query through the node's own UDP data
-        // path, so nodes with working TCP but broken UDP (e.g. an
-        // AnyTLS server without UoT) are marked dead for the UDP
-        // domains and excluded from UDP selection.
-        {
-            let dns_raw = {
-                let c = self.config.read().await;
-                c.runtime().effective_udp_check_dns().to_vec()
-            };
-            let quic_url = super::probers::quic_probe_url(&*self.config.read().await);
-            let resolver: honk_group::alive::ResolveHook = {
-                let controller = self.dns_controller.clone();
-                Arc::new(move |host: String, port: u16| {
-                    let controller = controller.clone();
-                    Box::pin(async move {
-                        controller.resolve_domain(&host).await.map(|addresses| {
-                            addresses
-                                .into_iter()
-                                .map(|ip| std::net::SocketAddr::new(ip, port))
-                                .collect()
-                        })
-                    })
-                })
-            };
-            let dns_probe = UdpDnsProbeTarget::new(dns_raw, Some(resolver.clone()));
-            self.quic_score_target = quic_url.map(|url| {
-                Arc::new(QuicScoreProbeTarget::new(
-                    url,
-                    Some(resolver),
-                    Arc::clone(&self.degradations),
-                ))
-            });
-            alive_set.set_udp_probe(Arc::new(ProxyUdpProber::new(
-                self.config.clone(),
-                self.proxy_registry.clone(),
-                self.runtime_registry.clone(),
-                self.stats.clone(),
-                dns_probe,
-                self.quic_score_target.clone(),
-                self.group_manager.clone(),
-            )));
-        }
-
+        self.quic_score_target = super::probers::quic_probe_url(&cfg).map(|url| {
+            Arc::new(QuicScoreProbeTarget::new(
+                url,
+                Some(Arc::clone(&resolver)),
+                Arc::clone(&self.degradations),
+            ))
+        });
+        crate::engine::build::install_health_probers(
+            &cfg,
+            self.config.clone(),
+            self.proxy_registry.clone(),
+            self.runtime_registry.clone(),
+            self.group_manager.clone(),
+            self.stats.clone(),
+            &self.alive_set,
+            resolver,
+            recovery_resolver,
+            self.quic_score_target.clone(),
+        );
         info!(
             "Starting health check loop (interval={}s, timeout={}s)",
             interval_secs,
             check_timeout.as_secs()
         );
-        let period = Duration::from_secs(interval_secs);
-        self.health_task = Some(alive_set.spawn_health_check_loop(period, check_timeout));
+        self.health_task = Some(
+            self.alive_set
+                .spawn_health_check_loop(Duration::from_secs(interval_secs), check_timeout),
+        );
     }
 
-    async fn prepare_epoch(&mut self, listeners: BoundListeners) -> anyhow::Result<RuntimeEpoch> {
+    pub(crate) async fn prepare_epoch(
+        &mut self,
+        listeners: BoundListeners,
+    ) -> anyhow::Result<RuntimeEpoch> {
         use std::os::fd::AsRawFd;
         let tcp4 = listeners.tcp4.as_raw_fd();
         let tcp6 = listeners.tcp6.as_ref().map(AsRawFd::as_raw_fd);
@@ -571,7 +509,7 @@ impl ControlPlane {
         Ok(epoch)
     }
 
-    async fn open_epoch(&mut self, epoch: &mut RuntimeEpoch) -> anyhow::Result<()> {
+    pub(crate) async fn open_epoch(&mut self, epoch: &mut RuntimeEpoch) -> anyhow::Result<()> {
         #[cfg(feature = "ebpf")]
         if let Some(queue) = epoch.queue.as_mut()
             && let Err(error) = queue.check_startup_health().await
@@ -617,7 +555,7 @@ impl ControlPlane {
         Ok(())
     }
 
-    async fn start_epoch_maintenance(&self, epoch: &mut RuntimeEpoch) {
+    pub(crate) async fn start_epoch_maintenance(&self, epoch: &mut RuntimeEpoch) {
         let registry = self.runtime_registry.clone();
         let dns = self.dns_controller.runtime_provider();
         let groups = self.group_manager.clone();
@@ -873,59 +811,72 @@ impl ControlPlane {
         error.map_or(Ok(()), Err)
     }
 
-    pub async fn run(&mut self) -> anyhow::Result<()> {
-        let mut commands = self
-            .command_rx
+    pub(crate) fn take_command_rx(&mut self) -> mpsc::Receiver<ControlCommand> {
+        self.command_rx
             .take()
-            .expect("control command receiver already taken");
-        let mut authorizations = honk_provider::subscription::SubscriptionAuthorizations::new(
-            &self.config.read().await.subscriptions,
-        )?;
-        let mut epoch = None;
-        let startup = async {
-            let listeners = self.bind_runtime_listeners().await?;
-            epoch = Some(self.prepare_epoch(listeners).await?);
-            self.configure_health_loop().await;
-            self.open_epoch(epoch.as_mut().expect("startup epoch"))
-                .await?;
-            Ok::<(), anyhow::Error>(())
-        }
-        .await;
-        let mut fatal = startup.err();
-        if fatal.is_none() {
-            let active = epoch.as_mut().expect("startup epoch");
-            self.start_epoch_maintenance(active).await;
+            .expect("control command receiver already taken")
+    }
+
+    pub(crate) async fn drive_epoch_loop(
+        &mut self,
+        active: &mut RuntimeEpoch,
+        commands: &mut mpsc::Receiver<ControlCommand>,
+        authorizations: &mut honk_provider::subscription::SubscriptionAuthorizations,
+        mut mutations: Option<&mut mpsc::Receiver<crate::engine::ControlMutationCommand>>,
+        mut stop_rx: Option<&mut tokio::sync::oneshot::Receiver<bool>>,
+    ) -> Option<anyhow::Error> {
+        crate::reclaim_memory();
+        tokio::spawn(async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
             crate::reclaim_memory();
-            tokio::spawn(async {
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                crate::reclaim_memory();
-            });
-            #[cfg(feature = "clash_api")]
-            if let Some(ready_tx) = self.clash_api_ready.take() {
-                let _ = ready_tx.send(());
-            }
-            #[cfg(feature = "native_api")]
-            self.publish_phase(EnginePhase::Running);
-            #[cfg(target_os = "linux")]
-            if let Err(error) =
-                libsystemd::daemon::notify(false, &[libsystemd::daemon::NotifyState::Ready])
-            {
-                warn!(%error, "sd_notify readiness failed");
-            }
-            // A persistent accept error repeats every iteration; warn once per episode.
-            let mut accept_failing = false;
-            let mut accept_backoff = Duration::ZERO;
-            while fatal.is_none() && !self.shutdown_requested.load(Ordering::Acquire) {
-                match active.next(self, &mut commands).await {
+        });
+        #[cfg(feature = "clash_api")]
+        if let Some(ready_tx) = self.clash_api_ready.take() {
+            let _ = ready_tx.send(());
+        }
+        #[cfg(feature = "native_api")]
+        self.publish_phase(EnginePhase::Running);
+        #[cfg(target_os = "linux")]
+        if let Err(error) =
+            libsystemd::daemon::notify(false, &[libsystemd::daemon::NotifyState::Ready])
+        {
+            warn!(%error, "sd_notify readiness failed");
+        }
+        let mut accept_failing = false;
+        let mut accept_backoff = Duration::ZERO;
+        let mut fatal = None;
+        while fatal.is_none() && !self.shutdown_requested.load(Ordering::Acquire) {
+            tokio::select! {
+                biased;
+                stop = async {
+                    match stop_rx.as_deref_mut() {
+                        Some(rx) => rx.await.ok(),
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if stop == Some(true) {
+                        fatal = Some(anyhow::anyhow!("fatal shutdown requested"));
+                    }
+                    break;
+                }
+                cmd = async {
+                    match mutations.as_deref_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let Some(cmd) = cmd else {
+                        mutations = None;
+                        continue;
+                    };
+                    let drain = self.drain_tracker.clone();
+                    self.dispatch_mutation_command(cmd, &drain, authorizations).await;
+                }
+                event = active.next(self, commands) => match event {
                     EpochEvent::Command(command) => {
-                        let Some(command) = command else {
-                            break;
-                        };
+                        let Some(command) = command else { break; };
                         let drain = self.drain_tracker.clone();
-                        if !self
-                            .dispatch_control_command(command, &drain, &mut authorizations)
-                            .await
-                        {
+                        if !self.dispatch_control_command(command, &drain, authorizations).await {
                             break;
                         }
                     }
@@ -981,6 +932,33 @@ impl ControlPlane {
                 }
             }
         }
+        fatal
+    }
+
+    pub async fn run(&mut self) -> anyhow::Result<()> {
+        let mut commands = self.take_command_rx();
+        let mut authorizations = honk_provider::subscription::SubscriptionAuthorizations::new(
+            &self.config.read().await.subscriptions,
+        )?;
+        let mut epoch = None;
+        let startup = async {
+            let listeners = self.bind_runtime_listeners().await?;
+            epoch = Some(self.prepare_epoch(listeners).await?);
+            self.configure_health_loop().await;
+            self.open_epoch(epoch.as_mut().expect("startup epoch"))
+                .await?;
+            Ok::<(), anyhow::Error>(())
+        }
+        .await;
+        let fatal = match startup {
+            Ok(()) => {
+                let active = epoch.as_mut().expect("startup epoch");
+                self.start_epoch_maintenance(active).await;
+                self.drive_epoch_loop(active, &mut commands, &mut authorizations, None, None)
+                    .await
+            }
+            Err(error) => Some(error),
+        };
         self.shutdown_runtime(epoch.as_mut(), fatal).await
     }
 }
