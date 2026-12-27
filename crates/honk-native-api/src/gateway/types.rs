@@ -521,7 +521,7 @@ pub(super) async fn capabilities(state: &super::NativeState) -> Value {
             "runtime_settings": super::settings::capability(&state.settings),
             "operations": {"available":true,"retention_seconds":super::operations::RETENTION.as_secs(),"max_replay_keys":super::operations::MAX_TOMBSTONES},
             "reload": {"available":config.running()},
-            "geodata": {"available": true, "activation": "next_reload"},
+            "geodata": {"available": true, "can_update": true, "assets": [], "checksum": null, "activation": "next_reload"},
             "suspend": {"available":false},
             "resume": {"available":false},
         },

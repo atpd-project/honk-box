@@ -341,6 +341,11 @@ struct AnonymousCaller;
 #[derive(Clone, Copy)]
 struct McpSecretCaller;
 
+/// Discovery caller admitted with a credential (or anonymous access);
+/// absent means the public sign-in view only.
+#[derive(Clone, Copy)]
+struct AdmittedDiscovery;
+
 async fn auth_middleware(
     State(state): State<Arc<NativeApiState>>,
     mut req: Request,
@@ -353,9 +358,21 @@ async fn auth_middleware(
     if state.deny_public && public_peer {
         return refuse(StatusCode::FORBIDDEN, "forbidden").into_response();
     }
-    if req.method() == axum::http::Method::OPTIONS
-        || (req.method() == axum::http::Method::GET && req.uri().path() == "/api")
-    {
+    if req.method() == axum::http::Method::OPTIONS {
+        return next.run(req).await;
+    }
+    if req.method() == axum::http::Method::GET && req.uri().path() == "/api" {
+        // Like the gateway: a carried-but-invalid credential is 401, never
+        // the public view; no credential gets only how to sign in.
+        if bearer_matches(&req, &state.native.secret)
+            || (!req.headers().contains_key(header::AUTHORIZATION)
+                && state.anonymous
+                && trusted_site(&req, &state))
+        {
+            req.extensions_mut().insert(AdmittedDiscovery);
+        } else if req.headers().contains_key(header::AUTHORIZATION) {
+            return refuse(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        }
         return next.run(req).await;
     }
     let peer = req
@@ -548,7 +565,18 @@ fn api_routes() -> Router<Arc<Engine>> {
 /// Public like the gateway discovery: a dashboard learns the auth mode and
 /// links before it holds a credential. Token mode means the configured
 /// secret itself is the bearer token, so there is no login round trip.
-async fn discovery(State(state): State<Arc<NativeApiState>>) -> Json<Value> {
+async fn discovery(
+    State(state): State<Arc<NativeApiState>>,
+    admitted: Option<Extension<AdmittedDiscovery>>,
+) -> Json<Value> {
+    if admitted.is_none() {
+        return Json(json!({
+            "name": "daeuniverse/native",
+            "api_major": 1,
+            "links": { "auth_setup": null, "auth_login": null },
+            "auth": { "mode": "token", "setup_required": false },
+        }));
+    }
     Json(json!({
         "name": "daeuniverse/native",
         "status": "draft",

@@ -64,7 +64,6 @@ pub(super) async fn capabilities(State(engine): State<Arc<Engine>>) -> Json<Valu
         "dns_cache",
         "config_validate",
         "reload",
-        "geodata",
     ]
     .into_iter()
     .map(|name| (name.to_owned(), json!({ "available": true })))
@@ -86,6 +85,10 @@ pub(super) async fn capabilities(State(engine): State<Arc<Engine>>) -> Json<Valu
         .map(|name| (name.to_owned(), json!({ "available": false }))),
     )
     .collect();
+    resources.insert(
+        "geodata".to_owned(),
+        json!({"available": true, "can_update": true, "assets": [], "checksum": null, "activation": "next_reload"}),
+    );
     resources.insert(
         "config".to_owned(),
         json!({
