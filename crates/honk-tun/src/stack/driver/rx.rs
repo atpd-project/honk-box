@@ -27,15 +27,12 @@ impl ReadRound {
 
 impl<D: Device> Driver<D> {
     pub(super) fn retire_rx(&mut self) {
-        if !self.tcp.is_empty() {
-            return;
-        }
         let epoch = self.tcp.receive_epoch();
         if epoch != self.rx_receive_epoch {
             self.rx_receive_epoch = epoch;
             if self.rx_extended {
-                // Every gather has been flushed and no TCP flows remain; release the
-                // extended working set. Keep single-frame traffic from rebuilding it.
+                // Every gather has been flushed; closed receive owners no longer need this
+                // working set. Keep single-frame traffic from rebuilding it on each close.
                 self.rx_buf = SparseBuf::zeroed(self.rx_stride * RX_BATCH);
                 self.rx_extended = false;
             }
