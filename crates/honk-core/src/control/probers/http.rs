@@ -1,5 +1,5 @@
 use super::*;
-use honk_group::alive::{RouteHttpProber, RouteProbeTicket};
+use honk_group::alive::{AliveDialerSet, RouteHttpProber, RouteProbeTicket};
 use honk_group::group::DialKey;
 use honk_outbound::proxy::{DialRef, is_packet_rejection};
 use honk_outbound::runtime::OutboundRuntimeRegistry;
@@ -33,7 +33,7 @@ fn http_probe_context(request: &::http::Request<()>, addr: SocketAddr) -> ScoreS
 
 /// Adapts health configuration, generation ownership, and Score feedback
 /// to the shared outbound HTTP measurement.
-pub(in crate::control) struct ProxyHttpProber {
+pub(crate) struct ProxyHttpProber {
     pub(super) config: Arc<RwLock<Arc<Config>>>,
     pub(super) proxy_registry: Arc<ProxyRegistry>,
     pub(super) runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
@@ -43,7 +43,7 @@ pub(in crate::control) struct ProxyHttpProber {
 }
 
 impl ProxyHttpProber {
-    pub(in crate::control) fn new(
+    pub(crate) fn new(
         config: Arc<RwLock<Arc<Config>>>,
         proxy_registry: Arc<ProxyRegistry>,
         runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
@@ -60,7 +60,7 @@ impl ProxyHttpProber {
         }
     }
 
-    pub(in crate::control) fn with_udp_recovery_resolver(
+    pub(crate) fn with_udp_recovery_resolver(
         mut self,
         resolver: honk_group::alive::ResolveHook,
     ) -> Self {

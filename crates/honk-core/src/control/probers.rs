@@ -1,12 +1,26 @@
-use super::*;
-use honk_group::alive::{HealthMeasurement, HealthObservation, ProbeMeasurement};
+//! Health probes through the nodes, for the gateway and userspace.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use honk_config::Config;
+use honk_config::node::Node;
+use honk_group::alive::{
+    HealthMeasurement, HealthObservation, IpVersion, ProbeDomain, ProbeMeasurement,
+};
 use honk_group::group::{
     ScoreFeedback, ScoreOutcome, ScoreReporter, ScoreSelectionContext, ScoreSource, ScoreTarget,
-    SelectionNetwork,
+    SelectionNetwork, SharedGroupManager,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use honk_outbound::proxy::ProxyRegistry;
+use tokio::sync::RwLock;
+use tracing::{debug, warn};
 
-pub(super) mod http;
+use crate::stats::StatsManager;
+
+pub(crate) mod http;
 
 type ProbeReporter = Option<ScoreReporter>;
 
@@ -78,20 +92,20 @@ async fn close_ephemeral(
 
 /// Default DNS target for UDP health checks when `udp_check_dns` is unset
 /// or unresolvable (dae semantics: plain `8.8.8.8:53`).
-pub(super) const DEFAULT_UDP_CHECK_DNS: SocketAddr = SocketAddr::V4(std::net::SocketAddrV4::new(
+pub(crate) const DEFAULT_UDP_CHECK_DNS: SocketAddr = SocketAddr::V4(std::net::SocketAddrV4::new(
     std::net::Ipv4Addr::new(8, 8, 8, 8),
     53,
 ));
 
 #[derive(Clone)]
-pub(super) struct QuicScoreTarget {
+pub(crate) struct QuicScoreTarget {
     addr: SocketAddr,
     host: String,
     identity: ScoreTarget,
     config: quinn::ClientConfig,
 }
 
-pub(super) struct QuicScoreProbeTarget {
+pub(crate) struct QuicScoreProbeTarget {
     url: String,
     port: Option<u16>,
     resolver: Option<honk_group::alive::ResolveHook>,
@@ -103,6 +117,7 @@ pub(super) struct QuicScoreProbeTarget {
     /// built at startup, so a reload only changes this. Held while
     /// publishing, so a probe cannot republish what a reload just cleared.
     needed: parking_lot::Mutex<bool>,
+    #[cfg(unix)]
     degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
 }
 
@@ -112,7 +127,8 @@ struct QuicTargetUnresolved;
 
 impl QuicScoreProbeTarget {
     /// Lists `quic_probe` in `degradations` while the probes are disabled.
-    pub(super) fn new(
+    #[cfg(unix)]
+    pub(crate) fn new(
         url: String,
         resolver: Option<honk_group::alive::ResolveHook>,
         degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
@@ -134,7 +150,7 @@ impl QuicScoreProbeTarget {
         target
     }
 
-    pub(super) async fn resolve(&self) -> anyhow::Result<Option<&QuicScoreTarget>> {
+    pub(crate) async fn resolve(&self) -> anyhow::Result<Option<&QuicScoreTarget>> {
         let target = match self
             .resolved
             .get_or_try_init(|| resolve_quic_score_target(&self.url, self.resolver.clone()))
@@ -157,7 +173,7 @@ impl QuicScoreProbeTarget {
         Ok(target.as_ref().ok())
     }
 
-    pub(super) fn set_needed(&self, needed: bool) {
+    pub(crate) fn set_needed(&self, needed: bool) {
         let mut current = self.needed.lock();
         *current = needed;
         self.publish(needed);
@@ -168,8 +184,12 @@ impl QuicScoreProbeTarget {
         self.publish(*needed);
     }
 
+    #[cfg(not(unix))]
+    fn publish(&self, _: bool) {}
+
     /// A URL that cannot carry a QUIC probe is never resolved, so it is known
     /// from the start; any other reason once resolution settles.
+    #[cfg(unix)]
     fn publish(&self, needed: bool) {
         let component = honk_ebpf_runtime::degradations::Component::QuicProbe;
         let disabled = if self.port.is_none() {
@@ -193,7 +213,7 @@ impl QuicScoreProbeTarget {
 }
 
 /// QUIC probes feed Score groups only.
-pub(super) fn needs_quic_probe(config: &Config) -> bool {
+pub(crate) fn needs_quic_probe(config: &Config) -> bool {
     config
         .groups()
         .any(|group| group.policy == honk_config::node::GroupPolicy::Score)
@@ -201,7 +221,7 @@ pub(super) fn needs_quic_probe(config: &Config) -> bool {
 
 /// The URL a QUIC probe target is built from at startup, if any: QUIC probes
 /// feed Score groups only and follow the first `tcp_check_url`.
-pub(super) fn quic_probe_url(config: &Config) -> Option<String> {
+pub(crate) fn quic_probe_url(config: &Config) -> Option<String> {
     config
         .runtime()
         .tcp_check_url
@@ -212,7 +232,8 @@ pub(super) fn quic_probe_url(config: &Config) -> Option<String> {
 
 /// Without a startup target, a reload that adds a Score group cannot start
 /// QUIC probes; that stays listed until a restart builds the target.
-pub(super) fn report_quic_probe_restart(
+#[cfg(unix)]
+pub(crate) fn report_quic_probe_restart(
     degradations: &honk_ebpf_runtime::degradations::Degradations,
     config: &Config,
 ) {
@@ -224,6 +245,7 @@ pub(super) fn report_quic_probe_restart(
     }
 }
 
+#[cfg(unix)]
 fn quic_probe_disabled(reason: &'static str) -> honk_ebpf_runtime::degradations::Issue {
     honk_ebpf_runtime::degradations::Issue {
         code: "quic_probe_disabled",
@@ -232,14 +254,14 @@ fn quic_probe_disabled(reason: &'static str) -> honk_ebpf_runtime::degradations:
     }
 }
 
-pub(super) struct UdpDnsProbeTarget {
+pub(crate) struct UdpDnsProbeTarget {
     raws: Vec<String>,
     resolver: Option<honk_group::alive::ResolveHook>,
     resolved: tokio::sync::OnceCell<(SocketAddr, ScoreTarget)>,
 }
 
 impl UdpDnsProbeTarget {
-    pub(super) fn new(raws: Vec<String>, resolver: Option<honk_group::alive::ResolveHook>) -> Self {
+    pub(crate) fn new(raws: Vec<String>, resolver: Option<honk_group::alive::ResolveHook>) -> Self {
         let resolved = match honk_config::check::select_dns_check_target(&raws) {
             Ok(Some(honk_config::check::DnsCheckTarget::Literal(target))) => {
                 Some((target, target.into()))
@@ -264,7 +286,7 @@ impl UdpDnsProbeTarget {
         }
     }
 
-    pub(super) async fn resolve(&self) -> anyhow::Result<&(SocketAddr, ScoreTarget)> {
+    pub(crate) async fn resolve(&self) -> anyhow::Result<&(SocketAddr, ScoreTarget)> {
         // Only successful initialization is pinned; refusal or cancellation permits
         // a later health cycle to retry the same configured target.
         self.resolved
@@ -287,7 +309,7 @@ impl UdpDnsProbeTarget {
 /// carry UDP (e.g. an AnyTLS server without UoT support) fail here even
 /// while their TCP probe succeeds — exactly the signal the UDP alive
 /// domains need.
-pub(super) struct ProxyUdpProber {
+pub(crate) struct ProxyUdpProber {
     config: Arc<RwLock<Arc<Config>>>,
     proxy_registry: Arc<ProxyRegistry>,
     runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
@@ -298,7 +320,7 @@ pub(super) struct ProxyUdpProber {
 }
 
 impl ProxyUdpProber {
-    pub(super) fn new(
+    pub(crate) fn new(
         config: Arc<RwLock<Arc<Config>>>,
         proxy_registry: Arc<ProxyRegistry>,
         runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
@@ -521,7 +543,7 @@ impl honk_group::alive::UdpProber for ProxyUdpProber {
     }
 }
 
-pub(super) fn quic_probe_context(target: &QuicScoreTarget) -> ScoreSelectionContext {
+pub(crate) fn quic_probe_context(target: &QuicScoreTarget) -> ScoreSelectionContext {
     let family = target_family(target.addr);
     ScoreSelectionContext {
         network: SelectionNetwork::Udp,
@@ -634,7 +656,7 @@ async fn score_quic_probe(
 /// (e.g. dns.google), which would send every probe to a black hole.
 /// Falls back to [`DEFAULT_UDP_CHECK_DNS`] when the list is empty, no entry
 /// resolves, or ordinary resolution fails. Typed local refusal is returned.
-pub(super) async fn resolve_udp_check_target(
+pub(crate) async fn resolve_udp_check_target(
     raws: &[String],
     resolver: Option<honk_group::alive::ResolveHook>,
 ) -> anyhow::Result<SocketAddr> {
@@ -668,7 +690,7 @@ pub(super) async fn resolve_udp_check_target(
     Ok(DEFAULT_UDP_CHECK_DNS)
 }
 
-pub(super) fn udp_probe_identity(raws: &[String], resolved: SocketAddr) -> ScoreTarget {
+pub(crate) fn udp_probe_identity(raws: &[String], resolved: SocketAddr) -> ScoreTarget {
     match honk_config::check::select_dns_check_target(raws) {
         Ok(Some(honk_config::check::DnsCheckTarget::Literal(address))) => address.into(),
         Ok(Some(honk_config::check::DnsCheckTarget::Domain { host, port })) => {
@@ -766,7 +788,7 @@ async fn resolve_quic_score_target(
 /// `DAE0_IPV4_NET`) are shared with the kernel datapath and sit next to the
 /// address helper there; the `DAENS_*` strings in the crate root configure the
 /// interfaces, so this check and the netns setup cannot drift apart.
-pub(super) fn is_honk_internal_addr(ip: &std::net::IpAddr) -> bool {
+pub(crate) fn is_honk_internal_addr(ip: &std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V6(v6) => {
             let octets = v6.octets();
@@ -782,7 +804,7 @@ pub(super) fn is_honk_internal_addr(ip: &std::net::IpAddr) -> bool {
 
 /// Returns true for broadcast/multicast addresses that should not be
 /// proxied (mDNS, SSDP, LLMNR local discovery traffic).
-pub(super) fn is_broadcast_or_multicast(ip: &std::net::IpAddr) -> bool {
+pub(crate) fn is_broadcast_or_multicast(ip: &std::net::IpAddr) -> bool {
     if ip.is_multicast() {
         return true;
     }
@@ -795,5 +817,5 @@ pub(super) fn is_broadcast_or_multicast(ip: &std::net::IpAddr) -> bool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

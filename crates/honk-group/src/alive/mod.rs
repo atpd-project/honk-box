@@ -638,6 +638,11 @@ impl AliveDialerSet {
     pub fn set_http_probe(&self, prober: HttpProberRef, check_url: String, check_method: String) {
         *self.http_prober.write() = Some(prober);
         self.check_url_ips.write().clear();
+        if check_url.is_empty() {
+            tracing::info!("No health check URL; nodes are checked with a TCP connect");
+            self.check_url.write().clear();
+            return;
+        }
         if honk_config::check::decode_health_http_target(&check_url).is_err() {
             tracing::warn!("Invalid health check URL; falling back to TCP probe");
             *self.check_url.write() = String::new();
