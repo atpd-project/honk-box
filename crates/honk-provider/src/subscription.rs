@@ -1003,5 +1003,5 @@ fn parse_clash_subscription(
 #[cfg(all(unix, test))]
 mod tests;
 
-#[cfg(all(unix, test))]
+#[cfg(test)]
 mod store_tests;
