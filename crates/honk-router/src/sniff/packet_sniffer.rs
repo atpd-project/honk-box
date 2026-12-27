@@ -2,14 +2,14 @@
 //!
 //! Manages per-flow sniffing sessions for QUIC Initial packets to extract
 //! SNI (Server Name Indication) from UDP traffic. Initial packets are
-//! decrypted per RFC 9001/RFC 9369 (see [`crate::control::quic`]) and their
+//! decrypted per RFC 9001/RFC 9369 (see [`super::quic`]) and their
 //! CRYPTO frames reassembled per session into the TLS ClientHello stream.
 //! Uses a negative cache for flows that failed to yield a domain, avoiding
 //! repeated sniffing attempts for non-QUIC traffic.
 //!
 //! Mirrors the Go `packet_sniffer_pool.go` (1001L).
 
-use crate::control::quic::{self, CryptoReassembly};
+use super::quic::{self, CryptoReassembly};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -30,7 +30,7 @@ const NO_SNI_THRESHOLD: u32 = 4;
 const NO_SNI_BYPASS_TTL: Duration = Duration::from_secs(1);
 /// Upper bound on Initial packets sniffed per flow while a ClientHello
 /// stays fragmented; beyond it the flow is treated as unresolvable.
-pub(crate) const MAX_INITIAL_SNIFF_PACKETS: u32 = 16;
+pub const MAX_INITIAL_SNIFF_PACKETS: u32 = 16;
 /// Keep unrelated Initial decryptions off one pool mutex.
 const SNIFFER_SHARDS: usize = 32;
 /// Hard per-shard cap on positive QUIC domain cache entries (32 * 512 = 16,384 max).
@@ -685,8 +685,8 @@ impl Default for PacketSnifferPool {
 
 #[cfg(test)]
 mod tests {
+    use super::quic::{QUIC_VERSION_1, test_utils};
     use super::*;
-    use crate::control::quic::{QUIC_VERSION_1, test_utils};
 
     fn test_key() -> PacketSnifferKey {
         PacketSnifferKey::new(

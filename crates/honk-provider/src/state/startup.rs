@@ -5,10 +5,40 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use honk_config::Config;
+#[cfg(unix)]
+use honk_ebpf_runtime::degradations;
 use tracing::{debug, error, warn};
 
 use crate::{state, subscription};
-use honk_ebpf_runtime::degradations;
+
+/// Structured persistence degradation reported when non-strict startup continues
+/// without the state database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PersistenceDegradation {
+    pub code: &'static str,
+    pub message: &'static str,
+    pub reason: &'static str,
+    pub rule: Option<&'static str>,
+}
+
+/// Shared callback receiving persistence degradations without tying
+/// `honk-provider` to `honk-ebpf-runtime::degradations` on non-Unix targets.
+pub type PersistenceDegradationReporter = Arc<dyn Fn(PersistenceDegradation) + Send + Sync>;
+
+type ReporterRef<'a> = Option<&'a (dyn Fn(PersistenceDegradation) + Send + Sync)>;
+
+#[cfg(unix)]
+fn report_to(degradations: &degradations::Degradations, entry: PersistenceDegradation) {
+    degradations.set_with_rule(
+        degradations::Component::Persistence,
+        degradations::Issue {
+            code: entry.code,
+            message: entry.message,
+            reason: entry.reason,
+        },
+        entry.rule,
+    );
+}
 
 /// Opens the state db in file mode; db mode opened it with its revisions.
 /// Returns `(db, reset)`: `reset` asks for a corrupt, non-strict db to be
@@ -31,7 +61,7 @@ fn open_state_db_inner(
     strict: bool,
     needed: bool,
     data_dir: &std::path::Path,
-    degradations: &degradations::Degradations,
+    reporter: ReporterRef<'_>,
 ) -> anyhow::Result<(Option<Arc<state::StateDb>>, bool)> {
     if !needed {
         return Ok((None, false));
@@ -48,32 +78,48 @@ fn open_state_db_inner(
             | state::StateError::Locked),
         ) if !strict => {
             debug!(%error, "continuing without persistence");
-            persistence_lost(data_dir, degradations, error);
+            persistence_lost(data_dir, reporter, error);
             Ok((None, false))
         }
         Err(error) => Err(anyhow::anyhow!("state database: {error}")),
     }
 }
 
-#[cfg(any(test, feature = "test_support"))]
+/// Opens the state database cross-platform, forwarding any non-strict loss to `reporter`.
+pub fn open_state_db_with_reporter(
+    db_store: bool,
+    config: &Config,
+    data_dir: &std::path::Path,
+    reporter: ReporterRef<'_>,
+) -> anyhow::Result<(Option<Arc<state::StateDb>>, bool)> {
+    let (strict, needed) = state_db_requirement(db_store, config);
+    open_state_db_inner(strict, needed, data_dir, reporter)
+}
+
+#[cfg(all(unix, any(test, feature = "test_support")))]
 pub fn open_state_db(
     db_store: bool,
     config: &Config,
     data_dir: &std::path::Path,
     degradations: &degradations::Degradations,
 ) -> anyhow::Result<(Option<Arc<state::StateDb>>, bool)> {
-    let (strict, needed) = state_db_requirement(db_store, config);
-    open_state_db_inner(strict, needed, data_dir, degradations)
+    open_state_db_with_reporter(
+        db_store,
+        config,
+        data_dir,
+        Some(&|entry| report_to(degradations, entry)),
+    )
 }
 
 pub type StateDbOpenTask =
     std::thread::JoinHandle<anyhow::Result<(Option<Arc<state::StateDb>>, bool)>>;
 
-pub fn spawn_open_state_db(
+/// Spawns [`open_state_db_with_reporter`] on a dedicated worker thread when needed.
+pub fn spawn_open_state_db_with_reporter(
     db_store: bool,
     config: &Config,
     data_dir: PathBuf,
-    degradations: Arc<degradations::Degradations>,
+    reporter: Option<PersistenceDegradationReporter>,
 ) -> Option<StateDbOpenTask> {
     let (strict, needed) = state_db_requirement(db_store, config);
     if !needed {
@@ -82,18 +128,30 @@ pub fn spawn_open_state_db(
     Some(
         std::thread::Builder::new()
             .name("honk-state-db".into())
-            .spawn(move || open_state_db_inner(strict, true, &data_dir, &degradations))
+            .spawn(move || open_state_db_inner(strict, true, &data_dir, reporter.as_deref()))
             .unwrap_or_else(|error| {
                 std::thread::spawn(move || Err(anyhow::anyhow!("spawn state db thread: {error}")))
             }),
     )
 }
 
+#[cfg(unix)]
+pub fn spawn_open_state_db(
+    db_store: bool,
+    config: &Config,
+    data_dir: PathBuf,
+    degradations: Arc<degradations::Degradations>,
+) -> Option<StateDbOpenTask> {
+    let reporter: PersistenceDegradationReporter =
+        Arc::new(move |entry| report_to(&degradations, entry));
+    spawn_open_state_db_with_reporter(db_store, config, data_dir, Some(reporter))
+}
+
 /// Moves a corrupt, non-strict state db aside; any failure, including another
 /// process still holding the db, leaves honk running without persistence.
-pub fn reset_non_strict(
+pub fn reset_non_strict_with_reporter(
     data_dir: &std::path::Path,
-    degradations: &degradations::Degradations,
+    reporter: ReporterRef<'_>,
 ) -> Option<Arc<state::StateDb>> {
     // `Ok(None)`: an earlier corrupt copy blocks the move, so the db stays corrupt.
     let error = match state::reset_corrupt(data_dir) {
@@ -104,14 +162,22 @@ pub fn reset_non_strict(
             error
         }
     };
-    persistence_lost(data_dir, degradations, error);
+    persistence_lost(data_dir, reporter, error);
     None
+}
+
+#[cfg(unix)]
+pub fn reset_non_strict(
+    data_dir: &std::path::Path,
+    degradations: &degradations::Degradations,
+) -> Option<Arc<state::StateDb>> {
+    reset_non_strict_with_reporter(data_dir, Some(&|entry| report_to(degradations, entry)))
 }
 
 /// The single report of lost persistence, whatever the cause.
 fn persistence_lost(
     data_dir: &std::path::Path,
-    degradations: &degradations::Degradations,
+    reporter: ReporterRef<'_>,
     error: state::StateError,
 ) {
     let rule = match error {
@@ -132,15 +198,14 @@ fn persistence_lost(
             None
         }
     };
-    degradations.set_with_rule(
-        degradations::Component::Persistence,
-        degradations::Issue {
+    if let Some(report) = reporter {
+        report(PersistenceDegradation {
             code: "persistence_unavailable",
             message: "The state database is unavailable; runtime state is not kept across restarts.",
             reason: error.reason(),
-        },
-        rule,
-    );
+            rule,
+        });
+    }
 }
 
 /// The state db and subscription store for this run.
@@ -184,6 +249,19 @@ pub fn clash_owner_active(config: &Config) -> bool {
 /// reset of a corrupt non-strict db, clearing disabled owners' tables, and the
 /// legacy `.sub` import and removal. The previous instance has exited, so a
 /// legacy body it wrote last is copied before its store is removed.
+pub fn claim_state_with_reporter(
+    state_db: Option<Arc<state::StateDb>>,
+    reset: bool,
+    config: &Config,
+    data_dir: &std::path::Path,
+    legacy_roots: impl IntoIterator<Item = PathBuf>,
+    reporter: ReporterRef<'_>,
+) -> ClaimedState {
+    let spec = DeferredClaimSpec::from_config(config);
+    claim_state_with_spec_and_reporter(state_db, reset, &spec, data_dir, legacy_roots, reporter)
+}
+
+#[cfg(unix)]
 pub fn claim_state(
     state_db: Option<Arc<state::StateDb>>,
     reset: bool,
@@ -192,20 +270,26 @@ pub fn claim_state(
     legacy_roots: impl IntoIterator<Item = PathBuf>,
     degradations: &degradations::Degradations,
 ) -> ClaimedState {
-    let spec = DeferredClaimSpec::from_config(config);
-    claim_state_with_spec(state_db, reset, &spec, data_dir, legacy_roots, degradations)
+    claim_state_with_reporter(
+        state_db,
+        reset,
+        config,
+        data_dir,
+        legacy_roots,
+        Some(&|entry| report_to(degradations, entry)),
+    )
 }
 
-pub fn claim_state_with_spec(
+pub fn claim_state_with_spec_and_reporter(
     state_db: Option<Arc<state::StateDb>>,
     reset: bool,
     spec: &DeferredClaimSpec,
     data_dir: &std::path::Path,
     legacy_roots: impl IntoIterator<Item = PathBuf>,
-    degradations: &degradations::Degradations,
+    reporter: ReporterRef<'_>,
 ) -> ClaimedState {
     let state_db = if reset {
-        reset_non_strict(data_dir, degradations)
+        reset_non_strict_with_reporter(data_dir, reporter)
     } else {
         state_db
     };
@@ -235,5 +319,70 @@ pub fn claim_state_with_spec(
     ClaimedState {
         state_db,
         subscriptions,
+    }
+}
+
+#[cfg(unix)]
+pub fn claim_state_with_spec(
+    state_db: Option<Arc<state::StateDb>>,
+    reset: bool,
+    spec: &DeferredClaimSpec,
+    data_dir: &std::path::Path,
+    legacy_roots: impl IntoIterator<Item = PathBuf>,
+    degradations: &degradations::Degradations,
+) -> ClaimedState {
+    claim_state_with_spec_and_reporter(
+        state_db,
+        reset,
+        spec,
+        data_dir,
+        legacy_roots,
+        Some(&|entry| report_to(degradations, entry)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parking_lot::Mutex;
+
+    #[test]
+    fn open_and_claim_with_reporter_works_cross_platform() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.runtime_mut().store_subscribe = true;
+        let reported = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&reported);
+        let reporter = move |entry: PersistenceDegradation| {
+            sink.lock().push(entry);
+        };
+
+        let (db, reset) =
+            open_state_db_with_reporter(false, &config, root.path(), Some(&reporter)).unwrap();
+        assert!(db.is_some());
+        assert!(!reset);
+        assert!(reported.lock().is_empty());
+
+        let claimed = claim_state_with_reporter(
+            db,
+            reset,
+            &config,
+            root.path(),
+            std::iter::empty(),
+            Some(&reporter),
+        );
+        assert!(claimed.state_db.is_some());
+        assert!(reported.lock().is_empty());
+        drop(claimed);
+
+        let missing = root.path().join("does-not-exist");
+        let (db, reset) =
+            open_state_db_with_reporter(false, &config, &missing, Some(&reporter)).unwrap();
+        assert!(db.is_none());
+        assert!(!reset);
+        let events = reported.lock();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].code, "persistence_unavailable");
+        assert_eq!(events[0].reason, "unavailable");
     }
 }

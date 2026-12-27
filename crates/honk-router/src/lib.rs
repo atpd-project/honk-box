@@ -18,7 +18,7 @@ mod lpm;
 pub mod native;
 mod resolve;
 pub mod rule_set_handle;
-mod sniff;
+pub mod sniff;
 pub mod srs;
 pub mod srs_mmap;
 use connection::Facts;

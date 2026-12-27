@@ -11,7 +11,7 @@ if [[ "${HONK_PREBUILT_KERNEL_BINS:-0}" == "1" && -f "$GITHUB_WORKSPACE/target/k
 fi
 
 {
-  cargo test -p honk-core --features ebpf,native_api --lib --test ebpf_datapath_test --no-run --message-format=json-render-diagnostics || exit $?
+  cargo test -p honk-core --features ebpf,native_api_ebpf --lib --test ebpf_datapath_test --no-run --message-format=json-render-diagnostics || exit $?
   cargo test -p honk-ebpf-runtime --features ebpf,native_api --lib --no-run --message-format=json-render-diagnostics || exit $?
   cargo test -p honk-nfqueue -p honk-outbound --lib --no-run --message-format=json-render-diagnostics || exit $?
 } | jq -sr '

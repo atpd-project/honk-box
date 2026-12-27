@@ -4,11 +4,11 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::download_route::{Route, SharedOutbounds};
 use anyhow::{Context as _, ensure};
 use honk_adapter::{Lifecycle, StartStage, UdpSocketTransport, clock};
 use honk_config::ntp::NtpConfig;
 use honk_outbound::proxy::PacketTransport;
-use honk_provider::download_route::{Route, SharedOutbounds};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 

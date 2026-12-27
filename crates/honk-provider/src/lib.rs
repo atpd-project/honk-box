@@ -5,14 +5,20 @@
 //! marked/routed HTTP download client (`marked_http`, `download_route`), and
 //! configuration diagnostics (`config_diagnostics`).
 
+#[cfg(feature = "clash_api")]
+pub mod clash_log;
 pub mod config_diagnostics;
 pub mod download_route;
 pub mod marked_http;
+pub mod ntp;
 pub mod rule_set;
 pub mod rule_set_remote;
-#[cfg_attr(not(unix), path = "state/non_unix.rs")]
 pub mod state;
+pub mod stats;
 pub mod subscription;
+
+/// Its endpoint-driver deaths are lifecycle noise; log capture for the APIs excludes it.
+pub const QUIET_TARGET: &str = "quinn::endpoint";
 
 #[cfg(test)]
 pub mod test_support {

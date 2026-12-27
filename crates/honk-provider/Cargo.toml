@@ -16,15 +16,17 @@ default = []
 native_api = ["honk-dns/native_api", "honk-router/native_api"]
 test_support = ["honk-dns/test_support"]
 # Mirrors of the `honk-core` features that gate provider code paths.
-clash_api = []
+clash_api = ["dep:tracing-subscriber"]
 tailscale = []
 
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true
 honk-dns.workspace = true
+honk-ebpf-common.workspace = true
 honk-group = { workspace = true, default-features = false }
 honk-outbound = { workspace = true, default-features = false }
+honk-platform.workspace = true
 honk-router.workspace = true
 honk-transport.workspace = true
 
@@ -33,12 +35,14 @@ async-trait.workspace = true
 base64.workspace = true
 boring.workspace = true
 bytes.workspace = true
+dashmap.workspace = true
 futures.workspace = true
 http.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
+rand.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -49,6 +53,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-boring.workspace = true
 tracing.workspace = true
+tracing-subscriber = { workspace = true, optional = true }
 url.workspace = true
 uuid.workspace = true
 

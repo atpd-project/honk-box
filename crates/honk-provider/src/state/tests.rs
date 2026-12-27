@@ -436,11 +436,10 @@ fn reset_keeps_an_earlier_corrupt_copy_and_runs_without_a_db() {
 fn reset_refuses_while_another_process_holds_the_directory() {
     let directory = tempfile::tempdir().unwrap();
     corrupt_with_wal(directory.path());
-    let held = Flock::lock(
-        state_directory(directory.path(), false, private).unwrap(),
-        FlockArg::LockSharedNonblock,
-    )
-    .unwrap();
+    let held = SecureDir::open_child(directory.path(), STATE_DIR, false, false)
+        .unwrap()
+        .try_lock(LockMode::Shared)
+        .unwrap();
     assert_eq!(
         reset_corrupt(directory.path()).err(),
         Some(StateError::InUse)
@@ -463,11 +462,10 @@ fn reset_refuses_while_another_process_holds_the_directory() {
 #[test]
 fn admin_reset_refuses_startup_before_the_database_exists() {
     let data = tempfile::tempdir().unwrap();
-    let startup = Flock::lock(
-        state_directory(data.path(), true, private).unwrap(),
-        FlockArg::LockSharedNonblock,
-    )
-    .unwrap();
+    let startup = SecureDir::open_child(data.path(), STATE_DIR, true, false)
+        .unwrap()
+        .try_lock(LockMode::Shared)
+        .unwrap();
 
     assert!(!db_path(data.path()).exists());
     assert_eq!(reset_admin(data.path()), Err(StateError::InUse));

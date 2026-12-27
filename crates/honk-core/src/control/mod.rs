@@ -21,10 +21,10 @@ use nfqueue_runtime::{
 #[cfg(feature = "ebpf")]
 use nfqueue_runtime::{NfqueueRuntime, NfqueueRuntimeEvent, wait_nfqueue_event};
 mod lifecycle;
-pub mod packet_sniffer;
+pub use honk_router::sniff::packet_sniffer;
 mod preconnect;
 pub(crate) mod probers;
-pub mod quic;
+pub use honk_router::sniff::quic;
 pub mod reload;
 #[cfg(test)]
 mod reload_tests;
@@ -40,7 +40,7 @@ use udp_ingress::{
 };
 mod retirement_worker;
 mod sockets;
-pub mod tcp_sniff;
+pub use honk_router::sniff::tcp_sniff;
 mod udp_dial;
 pub mod udp_endpoint;
 mod udp_ingress;
@@ -619,12 +619,12 @@ impl ControlPlane {
             })
             .collect();
         plan.enable_trace(
-            cfg!(feature = "native_api")
+            cfg!(feature = "native_api_ebpf")
                 && config.experimental.native_api.enabled
                 && config.experimental.native_api.record_flows,
         );
         // Witnesses of a policy without a dictionary could not be decoded.
-        #[cfg(feature = "native_api")]
+        #[cfg(feature = "native_api_ebpf")]
         if plan.trace_enabled()
             && !honk_ebpf_runtime::kernel::KernelTraceDictionary::fits(router, config, &plan)
         {

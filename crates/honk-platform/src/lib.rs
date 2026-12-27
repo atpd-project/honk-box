@@ -1,5 +1,6 @@
 pub mod interface;
 pub mod network;
+pub mod secure_fs;
 pub use interface::{DefaultInterface, DefaultInterfaceMonitor, detect_default_interface};
 
 #[cfg(unix)]

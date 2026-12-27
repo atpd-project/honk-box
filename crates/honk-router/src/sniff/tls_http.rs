@@ -33,8 +33,8 @@
 //!   [9..]   Hostname (ASCII)
 //! ```
 
+use super::SniffPlan;
 use bytes::BufMut;
-use honk_router::SniffPlan;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tracing::debug;
 
@@ -309,9 +309,9 @@ fn is_http_request_prefix(data: &[u8]) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TlsHelloSniff {
-    pub(crate) domain: Option<String>,
-    pub(crate) has_ech: bool,
+pub(super) struct TlsHelloSniff {
+    pub(super) domain: Option<String>,
+    pub(super) has_ech: bool,
 }
 
 /// Parse TLS ClientHello and return protocol detection, optional SNI, and ECH flag.
@@ -408,7 +408,7 @@ fn parse_tls_sni(data: &[u8]) -> Option<String> {
 ///
 /// Shared with the QUIC sniffer: QUIC carries TLS handshake messages
 /// directly in CRYPTO frames without a TLS record header (RFC 9001 §4.1.3).
-pub(crate) fn parse_client_hello_details(data: &[u8]) -> Option<TlsHelloSniff> {
+pub(super) fn parse_client_hello_details(data: &[u8]) -> Option<TlsHelloSniff> {
     let mut pos = 0;
     let handshake_end = data.len();
 
@@ -789,7 +789,7 @@ mod tests {
                 "final": "direct"
             }))
             .unwrap();
-        honk_router::Router::from_config(&config)
+        crate::Router::from_config(&config)
             .unwrap()
             .sniff_plan(&Default::default(), None)
             .unwrap()

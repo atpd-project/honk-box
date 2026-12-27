@@ -10,7 +10,6 @@ pub use honk_dns::observe::{
 
 pub mod flows {
     pub use honk_dns::observe::flows::*;
-    pub use honk_ebpf_runtime::kernel;
 }
 
 use std::sync::Arc;

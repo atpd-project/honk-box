@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 #[cfg(unix)]
-pub(crate) use honk_dns::stats::{DnsStatEvent, record_dns_event};
+pub use honk_dns::stats::{DnsStatEvent, record_dns_event};
 
 #[cfg(feature = "native_api")]
 pub use outbound::NativeOutboundCounters;
@@ -41,7 +41,7 @@ pub struct TcpStatsSnapshot {
     pub capacity_rejections: u64,
 }
 
-pub(crate) struct TcpFlowGuard {
+pub struct TcpFlowGuard {
     stats: Arc<StatsManager>,
 }
 
@@ -86,24 +86,24 @@ impl StatsManager {
         }
     }
 
-    pub(crate) fn with_tcp_flow_limit(limit: usize) -> Self {
+    pub fn with_tcp_flow_limit(limit: usize) -> Self {
         let stats = Self::new();
         stats.set_tcp_flow_limit(limit);
         stats
     }
 
-    pub(crate) fn set_tcp_flow_limit(&self, limit: usize) {
+    pub fn set_tcp_flow_limit(&self, limit: usize) {
         self.tcp.limit.store(limit as u64, Ordering::Relaxed);
     }
 
-    pub(crate) fn track_tcp_flow(self: &Arc<Self>) -> TcpFlowGuard {
+    pub fn track_tcp_flow(self: &Arc<Self>) -> TcpFlowGuard {
         self.tcp.active_flows.fetch_add(1, Ordering::Relaxed);
         TcpFlowGuard {
             stats: Arc::clone(self),
         }
     }
 
-    pub(crate) fn record_tcp_capacity_rejection(&self) {
+    pub fn record_tcp_capacity_rejection(&self) {
         self.tcp.capacity_rejections.fetch_add(1, Ordering::Relaxed);
     }
 

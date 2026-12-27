@@ -14,7 +14,7 @@ path = "src/lib.rs"
 [features]
 default = ["gateway"]
 # Full Unix gateway Native API (observation, config coordinator, probes, DNS, auth, MCP)
-gateway = ["honk-core/native_api"]
+gateway = ["honk-core/native_api", "honk-core/native_api_ebpf"]
 tailscale = ["honk-core/tailscale"]
 clash_api = ["honk-core/clash_api"]
 ebpf = ["honk-core/ebpf"]
