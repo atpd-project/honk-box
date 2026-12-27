@@ -1,11 +1,8 @@
 //! Outbound decision adapter reusing [`crate::flow_router::source::FlowSnapshot`].
-
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-
-use honk_router::ConnectionInfo;
-
 use super::{RouteDecision, UserspaceRouter};
 use crate::flow_router::source::{OverrideSelection, ResolvedOutbound};
+use honk_router::ConnectionInfo;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 impl UserspaceRouter {
     pub fn decide(
@@ -45,7 +42,6 @@ impl UserspaceRouter {
             ResolvedOutbound::Endpoint(ep) => RouteDecision::Endpoint(ep),
         }
     }
-
     pub fn effective_outbound(&self, action: &honk_router::RouteAction, matched: bool) -> String {
         let snap = self.core.flow_snapshot_sync(&self.view());
         match snap.mode_override(action, matched) {

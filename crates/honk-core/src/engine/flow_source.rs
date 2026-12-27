@@ -1,20 +1,16 @@
 //! [`FlowStateSource`] backed by [`super::EngineStateHandles`] without an `Arc` cycle.
-
-use std::net::IpAddr;
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
-
+use super::{EngineCore, EngineStateHandles, PublishedEngineView};
+use crate::flow_router::dns::{FlowDns, SystemDnsFallback};
+use crate::flow_router::source::{FlowSnapshot, FlowStateSource, GenerationStamp};
 use async_trait::async_trait;
 use honk_config::Config;
 use honk_endpoint::EndpointManager;
 use honk_group::group::GroupManager;
 use honk_outbound::runtime::OutboundRuntimeRegistry;
 use honk_router::Router;
-
-use super::{EngineCore, EngineStateHandles, PublishedEngineView};
-use crate::flow_router::dns::{FlowDns, SystemDnsFallback};
-use crate::flow_router::source::{FlowSnapshot, FlowStateSource, GenerationStamp};
-
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 pub(crate) struct EngineFlowSource {
     handles: Arc<EngineStateHandles>,
 }
@@ -112,7 +108,6 @@ impl FlowStateSource for EngineFlowSource {
             os_resolver,
         )
     }
-
     fn bridges_hint(&self) -> Option<Arc<[honk_inbound::BridgeVia]>> {
         self.handles.published_view.read().bridges.vias.clone()
     }

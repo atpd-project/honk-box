@@ -127,11 +127,10 @@ pub(crate) struct QuicScoreProbeTarget {
 struct QuicTargetUnresolved;
 
 impl QuicScoreProbeTarget {
-    fn construct(
+    pub(crate) fn with_reporter(
         url: String,
         resolver: Option<honk_group::alive::ResolveHook>,
         reporter: Option<crate::engine::DegradationReporter>,
-        #[cfg(unix)] degradations: Option<Arc<honk_ebpf_runtime::degradations::Degradations>>,
     ) -> Self {
         let port = honk_config::check::decode_health_http_target(&url)
             .ok()
@@ -146,25 +145,10 @@ impl QuicScoreProbeTarget {
             needed: parking_lot::Mutex::new(true),
             reporter,
             #[cfg(unix)]
-            degradations,
+            degradations: None,
         };
         target.report();
         target
-    }
-
-    /// Cross-platform constructor reporting disabled QUIC probes via `reporter`.
-    pub(crate) fn with_reporter(
-        url: String,
-        resolver: Option<honk_group::alive::ResolveHook>,
-        reporter: Option<crate::engine::DegradationReporter>,
-    ) -> Self {
-        Self::construct(
-            url,
-            resolver,
-            reporter,
-            #[cfg(unix)]
-            None,
-        )
     }
 
     /// Lists `quic_probe` in `degradations` while the probes are disabled.
@@ -174,7 +158,10 @@ impl QuicScoreProbeTarget {
         resolver: Option<honk_group::alive::ResolveHook>,
         degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
     ) -> Self {
-        Self::construct(url, resolver, None, Some(degradations))
+        let mut target = Self::with_reporter(url, resolver, None);
+        target.degradations = Some(degradations);
+        target.report();
+        target
     }
 
     pub(crate) async fn resolve(&self) -> anyhow::Result<Option<&QuicScoreTarget>> {

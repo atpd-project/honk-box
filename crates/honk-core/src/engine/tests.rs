@@ -15,7 +15,7 @@ use super::flow_source::EngineFlowSource;
 use crate::flow_router::source::FlowStateSource;
 
 fn build_core(cfg: &Config) -> Arc<EngineCore> {
-    EngineCore::build(cfg, None, None, None).expect("build EngineCore")
+    EngineCore::build_with_options(cfg, None, None, None, true, None).expect("build EngineCore")
 }
 
 #[tokio::test]

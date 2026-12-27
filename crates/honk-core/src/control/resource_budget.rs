@@ -16,6 +16,15 @@ use honk_dns::transport::DEFAULT_DNS_SOCKET_LIMIT;
 mod tests {
     use super::*;
 
+    const _: () = {
+        assert!(MAX_UDP_CLIENT_QUERIES == crate::control::dns_control::MAX_UDP_CLIENT_QUERIES);
+        assert!(MAX_ENDPOINTS == crate::control::udp_endpoint::MAX_ENDPOINTS);
+        assert!(
+            MAX_REPLY_SOCKETS_PER_ENDPOINT
+                == crate::control::udp_endpoint::MAX_REPLY_SOCKETS_PER_ENDPOINT
+        );
+    };
+
     #[test]
     fn partitions_never_exceed_effective_limit() {
         for nofile in [

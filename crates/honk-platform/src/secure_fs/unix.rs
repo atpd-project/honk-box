@@ -315,7 +315,11 @@ pub(super) fn acquire_data_dir_instance_lock(
                 std::thread::sleep(Duration::from_millis(200));
             }
             Err((_, error)) => {
-                anyhow::bail!("another instance holds {} ({error})", opened.path.display());
+                let msg = format!("another instance holds {} ({error})", opened.path.display());
+                if error == nix::errno::Errno::EAGAIN || error == nix::errno::Errno::EWOULDBLOCK {
+                    return Err(anyhow::Error::new(SecureFsError::WouldBlock).context(msg));
+                }
+                anyhow::bail!("{msg}");
             }
         }
     }

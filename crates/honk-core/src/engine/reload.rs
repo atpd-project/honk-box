@@ -1,8 +1,8 @@
 //! Transactional reload, subscription rebasing/merge, and shared fingerprint predicates.
-
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Weak, atomic::Ordering};
-
+use super::build::{PrevGeneration, build_generation, servable_dns, with_tailnet_nodes};
+use super::{ControlMutationCommand, EngineCore};
+use crate::box_runtime::PreparedBoxReload;
+use crate::reload_policy::{groups_changed, normalize_reload_metadata};
 use honk_adapter::{PostCommitReport, ReloadOutcome};
 use honk_config::{
     Config,
@@ -16,16 +16,9 @@ use honk_provider::subscription::{
     SubscriptionMergeReply, drop_nodes_published_elsewhere, same_subscription_fetch_identity,
 };
 use honk_router::{Router, SharedMatchers};
-use tokio::sync::oneshot;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Weak, atomic::Ordering};
 use tracing::{debug, info, warn};
-
-use super::build::{
-    PrevGeneration, build_generation, servable_dns, wire_generation, with_tailnet_nodes,
-};
-use super::{ControlMutationCommand, EngineCore, MutationCancelled};
-use crate::box_runtime::PreparedBoxReload;
-use crate::reload_policy::{groups_changed, normalize_reload_metadata};
-
 pub fn effective_config_unchanged(current: &Config, candidate: &mut Config) -> bool {
     normalize_reload_metadata(current, candidate);
     current.log == candidate.log
@@ -239,6 +232,33 @@ pub(crate) fn prepare_subscription_nodes(
     Ok(nodes)
 }
 
+pub(crate) fn stage_subscription_merge(
+    current: &Config,
+    subscription_id: uuid::Uuid,
+    nodes: Vec<Node>,
+    mut diagnostics: Vec<DetailedDiagnostic>,
+) -> Result<(Config, DiagnosticUpdate, bool), DetailedConfigError> {
+    let next_cfg = config_with_subscription_nodes(current, subscription_id, nodes)?;
+    if let Some(sub) = current
+        .subscriptions
+        .iter()
+        .find(|s| s.id == subscription_id)
+    {
+        honk_provider::config_diagnostics::declare_provider_diagnostics(sub, &mut diagnostics);
+    }
+    let update = DiagnosticUpdate::ReplaceProvider {
+        id: subscription_id,
+        diagnostics,
+    };
+    let mut sub_nodes: Vec<_> = next_cfg
+        .nodes()
+        .filter(|n| n.subscription_id == Some(subscription_id))
+        .cloned()
+        .collect();
+    let unchanged = subscription_nodes_unchanged(current, subscription_id, &mut sub_nodes);
+    Ok((next_cfg, update, unchanged))
+}
+
 fn cfg_err(code: &'static str, setting: &'static str, msg: impl ToString) -> DetailedConfigError {
     DetailedConfigError::new(
         ErrorCategory::Validation,
@@ -264,27 +284,18 @@ impl EngineCore {
         config: Config,
         diagnostics: Vec<DetailedDiagnostic>,
     ) -> Result<ReloadOutcome, DetailedConfigError> {
-        if let Some(tx) = self.datapath_executor.read().clone() {
-            let (result, rx) = oneshot::channel();
-            tx.send(ControlMutationCommand::ReloadConfig {
-                config: Box::new(config),
-                diagnostics,
+        let remote = config.clone();
+        self.dispatch_mutation(
+            |result| ControlMutationCommand::ReloadConfig {
+                config: Box::new(remote),
+                diagnostics: diagnostics.clone(),
                 result,
-            })
-            .await
-            .map_err(|_| cfg_err("engine-unavailable", "config", "datapath executor stopped"))?;
-            return rx.await.map_err(|_| {
-                cfg_err("engine-unavailable", "config", "datapath executor dropped")
-            })?;
-        }
-        let core = Arc::clone(self);
-        self.run_daemon_mutation(async move { core.reload_config_local(config, diagnostics).await })
-            .await
-            .map_err(|_: MutationCancelled| {
-                cfg_err("engine-shutdown", "config", "engine is shutting down")
-            })?
+            },
+            move |core| async move { core.reload_config_local(config, diagnostics).await },
+            |msg| Err(cfg_err("engine-unavailable", "config", msg)),
+        )
+        .await
     }
-
     async fn reload_config_local(
         &self,
         candidate: Config,
@@ -329,7 +340,6 @@ impl EngineCore {
         )
         .await
     }
-
     pub async fn merge_authorized_subscription(
         self: &Arc<Self>,
         subscription_id: uuid::Uuid,
@@ -337,34 +347,24 @@ impl EngineCore {
         nodes: Vec<Node>,
         diagnostics: Vec<DetailedDiagnostic>,
     ) -> SubscriptionMergeReply {
-        if let Some(tx) = self.datapath_executor.read().clone() {
-            let (result, rx) = oneshot::channel();
-            if tx
-                .send(ControlMutationCommand::MergeAuthorizedSubscription {
-                    subscription_id,
-                    revision,
-                    nodes,
-                    diagnostics,
-                    result,
-                })
-                .await
-                .is_err()
-            {
-                return reject_merge("engine_unavailable");
-            }
-            return rx
-                .await
-                .unwrap_or_else(|_| reject_merge("engine_unavailable"));
-        }
-        let core = Arc::clone(self);
-        self.run_daemon_mutation(async move {
-            core.merge_subscription_local(subscription_id, revision, nodes, diagnostics)
-                .await
-        })
+        let remote_nodes = nodes.clone();
+        let remote_diags = diagnostics.clone();
+        self.dispatch_mutation(
+            |result| ControlMutationCommand::MergeAuthorizedSubscription {
+                subscription_id,
+                revision,
+                nodes: remote_nodes,
+                diagnostics: remote_diags,
+                result,
+            },
+            move |core| async move {
+                core.merge_subscription_local(subscription_id, revision, nodes, diagnostics)
+                    .await
+            },
+            |_| reject_merge("engine_unavailable"),
+        )
         .await
-        .unwrap_or_else(|_| reject_merge("engine_shutdown"))
     }
-
     async fn merge_subscription_local(
         &self,
         subscription_id: uuid::Uuid,
@@ -398,30 +398,12 @@ impl EngineCore {
                 rejection: None,
             };
         }
-        let mut next_cfg =
-            match config_with_subscription_nodes(&current_cfg, subscription_id, nodes) {
-                Ok(c) => c,
+        let (mut next_cfg, update, unchanged) =
+            match stage_subscription_merge(&current_cfg, subscription_id, nodes, diagnostics) {
+                Ok(staged) => staged,
                 Err(e) => return reject_merge(e.diagnostic.code),
             };
-        if let Some(sub) = current_cfg
-            .subscriptions
-            .iter()
-            .find(|s| s.id == subscription_id)
-        {
-            honk_provider::config_diagnostics::declare_provider_diagnostics(sub, &mut diagnostics);
-        }
-        let update = DiagnosticUpdate::ReplaceProvider {
-            id: subscription_id,
-            diagnostics,
-        };
-        let mut candidate_nodes = next_cfg.nodes_vec();
-        let start = candidate_nodes.len() - node_count;
-        if subscription_nodes_unchanged(
-            &current_cfg,
-            subscription_id,
-            &mut candidate_nodes[start..],
-        ) && !self.has_reload_degradation()
-        {
+        if unchanged && !self.has_reload_degradation() {
             self.delivered_subscriptions.lock().insert(subscription_id);
             self.diagnostics.write().buckets.apply(update);
             return SubscriptionMergeReply {
@@ -455,7 +437,6 @@ impl EngineCore {
             Err(err) => reject_merge(err.diagnostic.code),
         }
     }
-
     async fn commit_candidate_locked(
         &self,
         current_cfg: Arc<Config>,
@@ -473,7 +454,6 @@ impl EngineCore {
         let current_dns_fwd = self.dns_provider.current().forwarder().clone();
         let rule_sets_unchanged = current_router.rule_set_fingerprint()
             == honk_router::rule_set_files_fingerprint(&next_cfg.routing.rule_set);
-
         // C2: Never take the Noop fast path while any reloadable component is degraded.
         if !degraded
             && rule_sets_unchanged
@@ -497,6 +477,7 @@ impl EngineCore {
             );
             let mut published_guard = self.state.published_view.write();
             let generation = self.generation();
+            let mode_failed = mode_pub.commit().is_err();
             if declaring_sources_replaced(&current_cfg, &next_cfg) {
                 *config_guard = Arc::new(next_cfg);
                 self.publish_sync_view(
@@ -509,22 +490,21 @@ impl EngineCore {
                     generation,
                 );
             }
-            if replaces_sources {
-                self.authorizations
-                    .lock()
-                    .publish(&current_cfg.subscriptions, &config_guard.subscriptions);
-            }
-            if let Some(id) = delivered_provider {
-                self.delivered_subscriptions.lock().insert(id);
-            }
-            self.diagnostics.write().buckets.apply(diagnostic_update);
-            return Ok(if mode_pub.commit().is_err() {
+            self.commit_metadata_locked(
+                &current_cfg,
+                &config_guard,
+                replaces_sources,
+                None,
+                delivered_provider,
+                None,
+                diagnostic_update,
+            );
+            return Ok(if mode_failed {
                 ReloadOutcome::CommittedDegraded { generation }
             } else {
                 ReloadOutcome::Noop { generation }
             });
         }
-
         // Phase 1: Prepare reloadable BoxRuntime components; roll back on any later failure (N3).
         let mut prepared_box: Option<PreparedBoxReload> = match &box_rt {
             Some(rt) => Some(
@@ -577,7 +557,6 @@ impl EngineCore {
             || routing_policy_changed(&current_cfg, &next_cfg, |id| {
                 b.runtimes.dials_like(&old_runtimes, id)
             });
-
         // Phase 3: Strict lock order 1 -> 2 -> 3 -> 6 -> 9 -> 10 -> 11, zero .await under 6..=11.
         let mut router_guard = self.state.router.write().await;
         let mut config_guard = self.state.config.write().await;
@@ -590,7 +569,6 @@ impl EngineCore {
         let mut runtime_guard = self.state.runtime_registry.write();
         let endpoints_guard = self.state.endpoints.write();
         let mut published_guard = self.state.published_view.write();
-
         let prev_gen = self.generation.swap(b.generation, Ordering::Relaxed);
         let next_cfg_arc = Arc::new(next_cfg);
         self.dns_provider
@@ -604,7 +582,7 @@ impl EngineCore {
         *runtime_guard = Arc::clone(&b.runtimes);
         old_runtimes.mark_moved_out(b.reused_ids);
         b.runtimes.activate_background_dial_admission();
-        if let Some(ref db) = *self.cache_db.read() {
+        if let Some(ref db) = self.cache_db {
             let db_cb = Arc::clone(db);
             b.groups.set_persist_callback(Some(Arc::new(move |g, n, m| {
                 db_cb.save_network_selector(g, n, m)
@@ -613,55 +591,26 @@ impl EngineCore {
         if let Some(target) = &self.quic_score_target {
             target.set_needed(crate::control::probers::needs_quic_probe(&next_cfg_arc));
         }
-        wire_generation(
+        self.wire_generation(
             &next_cfg_arc,
             &b.cfg_nodes,
             &b.cfg_groups,
             &b.groups,
             &b.runtimes,
-            &self.alive_set,
-            &self.state.dns_service,
-            &self.proxy_registry,
-            &self.stats,
-            &self.connection_tracker,
-            self.quic_score_target.as_ref(),
-            #[cfg(feature = "native_api")]
-            self.state.native.clone(),
         );
         b.groups.publish_score_membership();
         *router_guard = b.router.clone();
         *config_guard = Arc::clone(&next_cfg_arc);
         *group_guard = Arc::clone(&b.groups);
-        if replaces_sources {
-            // D1: SubscriptionAuthorizations::publish uses same_worker_spec verbatim.
-            self.authorizations
-                .lock()
-                .publish(&current_cfg.subscriptions, &next_cfg_arc.subscriptions);
-        }
-        {
-            let mut delivered = self.delivered_subscriptions.lock();
-            if let Some(retained) = retained_providers {
-                delivered.retain(|id| retained.contains(id));
-            }
-            if let Some(id) = delivered_provider {
-                delivered.insert(id);
-            }
-        }
-        {
-            let mut diags = self.diagnostics.write();
-            diags.generation = b.generation;
-            diags.buckets.apply(diagnostic_update);
-            let source = diags
-                .buckets
-                .static_diagnostics
-                .first()
-                .map_or_else(|| DiagnosticSources::new(None).root(), |d| d.source.clone());
-            next_cfg_arc.sync_unresolved_routing_target_warnings(
-                &source,
-                next_cfg_arc.awaiting_subscription_body(),
-                &mut diags.buckets.static_diagnostics,
-            );
-        }
+        self.commit_metadata_locked(
+            &current_cfg,
+            &next_cfg_arc,
+            replaces_sources,
+            retained_providers,
+            delivered_provider,
+            Some(b.generation),
+            diagnostic_update,
+        );
         #[cfg(feature = "native_api")]
         if let (Some(native), Some(identity)) = (&self.state.native, b.prepared_catalog) {
             native.committed(identity, prev_gen, b.generation);
@@ -682,7 +631,6 @@ impl EngineCore {
         drop((published_guard, endpoints_guard, runtime_guard, group_guard));
         let post_box_task = prepared_box.take().and_then(PreparedBoxReload::commit);
         drop((config_guard, router_guard));
-
         // Phase 4: Async post-commit reconciliation outside all locks.
         let post_report = match post_box_task {
             Some(task) => task.await,
@@ -725,7 +673,47 @@ impl EngineCore {
             },
         )
     }
-
+    #[allow(clippy::too_many_arguments)]
+    fn commit_metadata_locked(
+        &self,
+        current_cfg: &Config,
+        next_cfg: &Config,
+        replaces_sources: bool,
+        retained_providers: Option<HashSet<uuid::Uuid>>,
+        delivered_provider: Option<uuid::Uuid>,
+        sync_generation: Option<u64>,
+        diagnostic_update: DiagnosticUpdate,
+    ) {
+        if replaces_sources {
+            // D1: SubscriptionAuthorizations::publish uses same_worker_spec verbatim.
+            self.authorizations
+                .lock()
+                .publish(&current_cfg.subscriptions, &next_cfg.subscriptions);
+        }
+        let mut delivered = self.delivered_subscriptions.lock();
+        if let Some(retained) = retained_providers {
+            delivered.retain(|id| retained.contains(id));
+        }
+        if let Some(id) = delivered_provider {
+            delivered.insert(id);
+        }
+        drop(delivered);
+        let mut diags = self.diagnostics.write();
+        diags.buckets.apply(diagnostic_update);
+        if let Some(generation) = sync_generation {
+            diags.generation = generation;
+            let source = diags
+                .buckets
+                .static_diagnostics
+                .first()
+                .map_or_else(|| DiagnosticSources::new(None).root(), |d| d.source.clone());
+            next_cfg.sync_unresolved_routing_target_warnings(
+                &source,
+                next_cfg.awaiting_subscription_body(),
+                &mut diags.buckets.static_diagnostics,
+            );
+        }
+    }
     /// Validates `candidate` without applying it; returns `Ok(false)` if a remote rule_set lacks a local cache.
     pub async fn check_config(&self, candidate: &Config) -> anyhow::Result<bool> {
         if let Some(cert) = &candidate.certificate {

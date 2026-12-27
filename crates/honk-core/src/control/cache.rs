@@ -1,6 +1,3 @@
-use std::sync::Arc;
-use std::time::Duration;
-
 #[cfg(unix)]
 use super::ControlPlane;
 use honk_config::{Config, node::GroupPolicy};
@@ -11,9 +8,10 @@ use honk_provider::state::StateDb;
 use honk_provider::state::cache::{
     CacheDb, DELAY_SAMPLE_MAX_AGE_SECS, Live, Maintenance, Missing, TickOwners, maintenance_tick,
 };
+use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::RwLock;
 use tracing::{info, warn};
-
 const STATE_TICK_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The state db maintenance tick, every 60 s while the cache is open.
@@ -49,37 +47,20 @@ impl Drop for StateTick {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct InitializedStateCache {
-    pub(crate) cache_db: Option<Arc<CacheDb>>,
-    pub(crate) mode_db: Option<Arc<CacheDb>>,
-    pub(crate) state_tick: StateTick,
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn init_state_cache(
-    config: &Arc<RwLock<Arc<Config>>>,
-    group_manager: &SharedGroupManager,
+pub(crate) fn open_state_cache_sync(
+    cfg: &Config,
+    manager: &Arc<honk_group::group::GroupManager>,
     alive_set: &Arc<AliveDialerSet>,
-    dns_cache: Option<Arc<tokio::sync::Mutex<honk_dns::cache::DnsCache>>>,
-    dns_policy: Option<honk_dns::policy::PolicyId>,
-    state: Option<Arc<StateDb>>,
-    legacy: Option<honk_provider::state::import::LegacyCache>,
+    state: Option<&Arc<StateDb>>,
+    legacy: Option<&honk_provider::state::import::LegacyCache>,
     reporter: Option<&crate::engine::DegradationReporter>,
-) -> InitializedStateCache {
-    let cache_cfg = config.read().await.experimental.cache_file.clone();
-    let Some(state) = state else {
-        return InitializedStateCache::default();
+) -> (Option<Arc<CacheDb>>, Option<Arc<CacheDb>>) {
+    let cache_cfg = &cfg.experimental.cache_file;
+    let Some(state) = state.filter(|_| cache_cfg.stores_selections()) else {
+        return (None, None);
     };
-    let no_cache = || InitializedStateCache {
-        state_tick: start_state_tick(state.clone(), None, alive_set.clone(), config.clone()),
-        ..InitializedStateCache::default()
-    };
-    if !cache_cfg.stores_selections() {
-        return no_cache();
-    }
+    #[cfg(unix)]
     if let Some(legacy) = legacy {
-        let cfg = config.read().await;
         let scope = honk_provider::state::import::ImportScope {
             selector_groups: cfg
                 .groups()
@@ -87,71 +68,73 @@ pub(crate) async fn init_state_cache(
                 .map(|g| g.name.clone())
                 .collect(),
             nodes: cfg.nodes().map(|n| n.name.clone()).collect(),
-            clash: honk_provider::state::startup::clash_owner_active(&cfg),
+            clash: honk_provider::state::startup::clash_owner_active(cfg),
         };
-        honk_provider::state::import::import_cache_db(&state, &legacy, &scope);
+        honk_provider::state::import::import_cache_db(state, legacy, &scope);
     }
-    let db = match CacheDb::open(Arc::clone(&state)) {
+    #[cfg(not(unix))]
+    let _ = legacy;
+    let db = match CacheDb::open(Arc::clone(state)) {
         Ok(db) => Arc::new(db),
         Err(error) => {
             warn!(%error, "state cache unavailable; continuing without persistence");
             if let Some(report) = reporter {
                 report("state_cache_unavailable", error.reason().to_owned());
             }
-            return no_cache();
+            return (None, None);
         }
     };
-
-    {
-        let cfg = config.read().await;
-        let manager = group_manager.read().clone();
-        for group in cfg.groups().filter(|g| g.policy == GroupPolicy::Selector) {
-            for network in [
-                honk_group::group::SelectionNetwork::Tcp,
-                honk_group::group::SelectionNetwork::Udp,
-            ] {
-                if let Some(Ok(member)) = db.load_network_selector(&group.name, network)
-                    && let Ok(update) =
-                        manager.publish_selector_choice(&group.name, &member, network.into())
-                {
-                    update
-                        .without_probe_wake()
-                        .run_callbacks_without_interrupt();
-                }
+    for group in cfg.groups().filter(|g| g.policy == GroupPolicy::Selector) {
+        for network in [
+            honk_group::group::SelectionNetwork::Tcp,
+            honk_group::group::SelectionNetwork::Udp,
+        ] {
+            if let Some(Ok(member)) = db.load_network_selector(&group.name, network)
+                && let Ok(update) =
+                    manager.publish_selector_choice(&group.name, &member, network.into())
+            {
+                update
+                    .without_probe_wake()
+                    .run_callbacks_without_interrupt();
             }
-        }
-        let db_cb = db.clone();
-        manager.set_persist_callback(Some(Arc::new(move |g, n, m| {
-            db_cb.save_network_selector(g, n, m)
-        })));
-        let id_by_name: std::collections::HashMap<_, _> =
-            cfg.nodes().map(|n| (n.name.as_str(), n.id)).collect();
-        let mut restored = 0usize;
-        for (node, delay_ms, measured_at) in
-            db.load_delay_samples(unix_now(), DELAY_SAMPLE_MAX_AGE_SECS)
-        {
-            if let Some(node_id) = id_by_name.get(node.as_str()).copied() {
-                alive_set.restore_latency(
-                    node_id,
-                    Duration::from_millis(delay_ms),
-                    std::time::UNIX_EPOCH + Duration::from_secs(measured_at),
-                );
-                restored += 1;
-            }
-        }
-        if restored > 0 {
-            info!("state db: restored {} persisted delay sample(s)", restored);
         }
     }
-
-    if cache_cfg.stores_dns()
-        && let Some(dns_cache) = dns_cache
+    let db_cb = Arc::clone(&db);
+    manager.set_persist_callback(Some(Arc::new(move |g, n, m| {
+        db_cb.save_network_selector(g, n, m)
+    })));
+    let id_by_name: std::collections::HashMap<_, _> =
+        cfg.nodes().map(|n| (n.name.as_str(), n.id)).collect();
+    let mut restored = 0usize;
+    for (node, delay_ms, measured_at) in
+        db.load_delay_samples(unix_now(), DELAY_SAMPLE_MAX_AGE_SECS)
     {
-        let persister = honk_dns::persist::DnsCachePersister::spawn(db.clone());
+        if let Some(node_id) = id_by_name.get(node.as_str()).copied() {
+            alive_set.restore_latency(
+                node_id,
+                Duration::from_millis(delay_ms),
+                std::time::UNIX_EPOCH + Duration::from_secs(measured_at),
+            );
+            restored += 1;
+        }
+    }
+    if restored > 0 {
+        info!("state db: restored {restored} persisted delay sample(s)");
+    }
+    (Some(Arc::clone(&db)), cache_cfg.stores_mode().then_some(db))
+}
+
+pub(crate) async fn restore_dns_cache_and_prune(
+    cfg: &Config,
+    db: &Arc<CacheDb>,
+    dns_cache: Option<Arc<tokio::sync::Mutex<honk_dns::cache::DnsCache>>>,
+    dns_policy: Option<honk_dns::policy::PolicyId>,
+) {
+    let stores_dns = cfg.experimental.cache_file.stores_dns();
+    if stores_dns && let Some(dns_cache) = dns_cache {
+        let persister = honk_dns::persist::DnsCachePersister::spawn(Arc::clone(db));
         match persister.restore_cache(&dns_cache, dns_policy).await {
-            Ok(restored) if restored > 0 => {
-                info!("state db: restored {} persisted DNS answer(s)", restored);
-            }
+            Ok(n) if n > 0 => info!("state db: restored {n} persisted DNS answer(s)"),
             Ok(_) => {}
             Err(error) => warn!(%error, "state db DNS restore failed"),
         }
@@ -159,21 +142,10 @@ pub(crate) async fn init_state_cache(
     }
     if let Err(error) = db.maintain(Maintenance {
         delay_cutoff: unix_now().saturating_sub(DELAY_SAMPLE_MAX_AGE_SECS),
-        dns_expired_at: cache_cfg.stores_dns().then(unix_now),
+        dns_expired_at: stores_dns.then(unix_now),
         ..Maintenance::default()
     }) {
         warn!(%error, "state db startup prune failed");
-    }
-    let state_tick = start_state_tick(
-        state,
-        Some(Arc::clone(&db)),
-        alive_set.clone(),
-        config.clone(),
-    );
-    InitializedStateCache {
-        mode_db: cache_cfg.stores_mode().then(|| Arc::clone(&db)),
-        cache_db: Some(db),
-        state_tick,
     }
 }
 
@@ -300,33 +272,37 @@ impl ControlPlane {
                 },
             );
         });
-        let initialized = init_state_cache(
-            &self.config,
-            &self.group_manager,
+        let cfg = Arc::clone(&self.config.read().await);
+        let manager = Arc::clone(&self.group_manager.read());
+        let (cache_db, mode_db) = open_state_cache_sync(
+            &cfg,
+            &manager,
             &self.alive_set,
-            dns_cache,
-            dns_policy,
-            Some(state),
-            legacy,
+            Some(&state),
+            legacy.as_ref(),
             Some(&reporter),
-        )
-        .await;
-        self.state_tick = initialized.state_tick;
-        self.mode_db = initialized.mode_db;
-        self.cache_db = initialized.cache_db;
+        );
+        if let Some(ref db) = cache_db {
+            restore_dns_cache_and_prune(&cfg, db, dns_cache, dns_policy).await;
+        }
+        self.state_tick = start_state_tick(
+            state,
+            cache_db.clone(),
+            Arc::clone(&self.alive_set),
+            Arc::clone(&self.config),
+        );
+        self.mode_db = mode_db;
+        self.cache_db = cache_db;
     }
-
     /// The state database, when `init_cache_db` had one.
     #[cfg(feature = "native_api")]
     pub fn state_db(&self) -> Option<Arc<StateDb>> {
         self.state_db.clone()
     }
-
     /// Shared handle to the persistent cache database (clash API, etc.).
     pub fn cache_db(&self) -> Option<Arc<honk_provider::state::cache::CacheDb>> {
         self.cache_db.clone()
     }
-
     /// The cache database when it also keeps the Clash mode and GLOBAL selection.
     pub fn mode_db(&self) -> Option<Arc<honk_provider::state::cache::CacheDb>> {
         self.mode_db.clone()

@@ -641,6 +641,12 @@ pub(super) fn acquire_data_dir_instance_lock(
             Err(SecureFsError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(200));
             }
+            Err(error @ SecureFsError::WouldBlock) => {
+                return Err(anyhow::Error::new(error).context(format!(
+                    "acquire instance lock {}: {error}",
+                    lock_path.display()
+                )));
+            }
             Err(error) => {
                 anyhow::bail!("acquire instance lock {}: {error}", lock_path.display());
             }

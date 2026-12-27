@@ -1,13 +1,10 @@
 //! Control API read and validation adapters over [`crate::engine::EngineCore`].
-
-use std::collections::HashMap;
-use std::sync::Arc;
-
+use super::UserspaceRouter;
 use honk_config::Config;
 use honk_inbound::InboundStatus;
 use honk_router::Router;
-
-use super::UserspaceRouter;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 impl UserspaceRouter {
     /// Configuration and compiled rules of one state.
@@ -15,19 +12,15 @@ impl UserspaceRouter {
         let view = self.view();
         (view.config, view.router)
     }
-
     pub fn generation(&self) -> u64 {
         self.core.generation()
     }
-
     pub fn started_config(&self) -> &Config {
         &self.core.started_config
     }
-
     pub fn loaded_config(&self) -> Config {
         self.view().config.as_ref().clone()
     }
-
     pub fn restart_sections(&self, cfg: &Config) -> Vec<&'static str> {
         let started = &self.core.started_config;
         [
@@ -52,11 +45,9 @@ impl UserspaceRouter {
         .filter_map(|(section, changed)| changed.then_some(section))
         .collect()
     }
-
     pub fn inbounds(&self) -> Vec<Arc<InboundStatus>> {
         self.core.flow_router.inbounds()
     }
-
     pub fn subscription_node_count(&self, name: &str) -> Option<usize> {
         let view = self.view();
         let sub = view.config.subscriptions.iter().find(|s| s.name == name)?;
@@ -68,7 +59,6 @@ impl UserspaceRouter {
         let delivered = self.core.delivered_subscriptions.lock().contains(&sub.id);
         (delivered || count > 0).then_some(count)
     }
-
     pub fn node_subscriptions(&self) -> HashMap<String, String> {
         let view = self.view();
         let mut origins = HashMap::new();
@@ -85,16 +75,13 @@ impl UserspaceRouter {
         }
         origins
     }
-
     #[cfg(feature = "tailscale")]
     pub fn tailscale_status(&self) -> Vec<crate::tailscale::TailscaleStatusSnapshot> {
         self.core.tailscale_status()
     }
-
     pub fn shared_outbounds(&self) -> honk_provider::download_route::SharedOutbounds {
         self.core.shared_outbounds()
     }
-
     /// Checks `cfg` without applying it; returns `Ok(false)` when a remote rule_set lacks a cache.
     pub async fn check(&self, cfg: &Config) -> anyhow::Result<bool> {
         self.core.check_config(cfg).await
