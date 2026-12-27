@@ -347,7 +347,6 @@ pub(crate) async fn spawn(
     let tcp_key = Arc::clone(&key);
     let tcp_router = Arc::clone(&router);
     let tcp_name = cfg.tag.clone();
-    let tcp_tracker = tracker.clone();
     let mut tcp_shutdown = shutdown.clone();
     handles.push(tracker.spawn(async move {
         loop {
@@ -366,7 +365,7 @@ pub(crate) async fn spawn(
             let router = Arc::clone(&tcp_router);
             let name = tcp_name.clone();
             let server_transport = server_transport.clone();
-            tcp_tracker.spawn(async move {
+            tokio::spawn(async move {
                 if matches!(server_transport, crate::transport::ServerTransport::Raw) {
                     if let Err(err) = handle_tcp(stream, peer, &key, &name, mux_enabled, router).await
                     {

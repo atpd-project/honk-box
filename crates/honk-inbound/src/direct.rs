@@ -74,7 +74,6 @@ pub(crate) async fn spawn(
         let name = cfg.tag.clone();
         let override_address = cfg.override_address.clone();
         let override_port = cfg.override_port;
-        let tcp_tracker = tracker.clone();
         let mut tcp_shutdown = shutdown.clone();
         tasks.push(tracker.spawn(async move {
             loop {
@@ -88,7 +87,7 @@ pub(crate) async fn spawn(
                         let router = Arc::clone(&router);
                         let name = name.clone();
                         let override_address = override_address.clone();
-                        tcp_tracker.spawn(async move {
+                        tokio::spawn(async move {
                             let Ok(local) = stream.local_addr() else {
                                 return;
                             };

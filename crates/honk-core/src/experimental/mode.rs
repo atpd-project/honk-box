@@ -523,12 +523,20 @@ impl ModeController {
 
     #[cfg(unix)]
     pub fn with_datapath_flags(self, flags: DatapathFlagsHandle) -> Self {
+        assert!(
+            Arc::ptr_eq(&flags.mode_state, &self.state),
+            "DatapathFlagsHandle must share ModeController::shared_state()"
+        );
         *self.datapath_flags.write() = Some(flags);
         self
     }
 
     #[cfg(unix)]
     pub fn set_datapath_flags(&self, flags: DatapathFlagsHandle) {
+        assert!(
+            Arc::ptr_eq(&flags.mode_state, &self.state),
+            "DatapathFlagsHandle must share ModeController::shared_state()"
+        );
         *self.datapath_flags.write() = Some(flags);
     }
 

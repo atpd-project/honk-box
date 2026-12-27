@@ -319,7 +319,11 @@ pub fn prevalidate(cfg: &InboundConfig) -> anyhow::Result<()> {
             }
         }
         #[cfg(feature = "server_inbounds")]
-        InboundConfig::Snell(_) | InboundConfig::ShadowTls(_) => {}
+        InboundConfig::Snell(c) => {
+            snell::prevalidate(c)?;
+        }
+        #[cfg(feature = "server_inbounds")]
+        InboundConfig::ShadowTls(_) => {}
         #[cfg(not(feature = "server_inbounds"))]
         InboundConfig::Ss(_)
         | InboundConfig::Vless(_)
@@ -397,6 +401,17 @@ impl InboundEntry {
         cfg: &InboundConfig,
         router: Arc<dyn InboundRouter>,
     ) -> anyhow::Result<Self> {
+        let entry = Self::start_one_unreported(cfg, Arc::clone(&router)).await?;
+        entry.report_started(&router);
+        Ok(entry)
+    }
+
+    /// Starts one inbound listener without calling [`InboundRouter::inbound_started`],
+    /// allowing Phase-1 reload rollback to close it without leaving ghost router status.
+    pub async fn start_one_unreported(
+        cfg: &InboundConfig,
+        router: Arc<dyn InboundRouter>,
+    ) -> anyhow::Result<Self> {
         cfg.validate().map_err(anyhow::Error::msg)?;
         let cfg = cfg.clone();
         if matches!(cfg, InboundConfig::Ebpf(_)) {
@@ -443,7 +458,6 @@ impl InboundEntry {
             shutdown_tx,
             is_tun: false,
         };
-        let reports = Arc::clone(&router);
         let start = async {
             match cfg {
                 InboundConfig::Mixed(c) => {
@@ -479,7 +493,12 @@ impl InboundEntry {
                 }
                 #[cfg(feature = "server_inbounds")]
                 InboundConfig::Vless(c) => {
-                    entry.tasks.push(vless::spawn(*c, listen, router).await?);
+                    let (tasks, endpoint) =
+                        vless::spawn(*c, listen, router, tracker, shutdown).await?;
+                    entry.tasks.extend(tasks);
+                    if let Some(ep) = endpoint {
+                        entry.endpoints.push(ep);
+                    }
                 }
                 #[cfg(feature = "server_inbounds")]
                 InboundConfig::Vmess(c) => {
@@ -515,13 +534,18 @@ impl InboundEntry {
                 }
                 #[cfg(feature = "server_inbounds")]
                 InboundConfig::TrustTunnel(c) => {
-                    entry
-                        .tasks
-                        .push(trusttunnel::spawn(*c, listen, router, shutdown).await?);
+                    let (tasks, endpoint) =
+                        trusttunnel::spawn(*c, listen, router, tracker, shutdown).await?;
+                    entry.tasks.extend(tasks);
+                    if let Some(ep) = endpoint {
+                        entry.endpoints.push(ep);
+                    }
                 }
                 #[cfg(feature = "server_inbounds")]
                 InboundConfig::Snell(c) => {
-                    entry.tasks.push(snell::spawn(*c, listen, router).await?);
+                    entry
+                        .tasks
+                        .push(snell::spawn(*c, listen, router, tracker, shutdown).await?);
                 }
                 #[cfg(feature = "server_inbounds")]
                 InboundConfig::ShadowTls(c) => {
@@ -552,7 +576,9 @@ impl InboundEntry {
                         .push(redirect::spawn(c, listen, router, shutdown).await?);
                 }
                 InboundConfig::TProxy(c) => {
-                    entry.tasks.extend(tproxy::spawn(c, listen, router).await?);
+                    entry
+                        .tasks
+                        .extend(tproxy::spawn(c, listen, router, tracker, shutdown).await?);
                 }
                 InboundConfig::Direct(c) => {
                     entry
@@ -571,7 +597,6 @@ impl InboundEntry {
             entry.close().await;
             return Err(err);
         }
-        entry.report_started(&reports);
         Ok(entry)
     }
 

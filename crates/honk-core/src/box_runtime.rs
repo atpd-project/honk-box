@@ -711,8 +711,79 @@ mod tests {
             }
         }
 
+        struct StatusRouter {
+            statuses:
+                Arc<parking_lot::Mutex<Vec<(&'static str, String, Option<std::net::SocketAddr>)>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl honk_inbound::InboundRouter for StatusRouter {
+            async fn open_tcp(
+                &self,
+                _meta: &honk_inbound::InboundMeta,
+                _target: &honk_inbound::TargetAddr,
+            ) -> std::io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "unused",
+                ))
+            }
+
+            async fn open_udp(
+                &self,
+                _meta: &honk_inbound::InboundMeta,
+                _target: &honk_inbound::TargetAddr,
+            ) -> std::io::Result<Arc<dyn honk_adapter::PacketTransport>> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "unused",
+                ))
+            }
+
+            fn inbound_started(&self, s: honk_inbound::InboundStatus) {
+                let mut list = self.statuses.lock();
+                list.retain(|k| (k.0, &k.1, k.2) != (s.kind, &s.tag, s.listen));
+                list.push((s.kind, s.tag, s.listen));
+            }
+
+            fn inbound_stopped(&self, tag: &str) {
+                self.statuses.lock().retain(|k| k.1 != tag);
+            }
+        }
+
+        let probe1 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port1 = probe1.local_addr().unwrap().port();
+        drop(probe1);
+        let probe2 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port2 = probe2.local_addr().unwrap().port();
+        drop(probe2);
+
+        let mixed = |port: u16| {
+            honk_config::inbound::InboundConfig::Mixed(Box::new(
+                honk_config::inbound::MixedInboundConfig {
+                    tag: "in1".into(),
+                    listen: Some(format!("127.0.0.1:{port}")),
+                    udp: false,
+                    ..Default::default()
+                },
+            ))
+        };
+
+        let statuses = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let router: Arc<dyn honk_inbound::InboundRouter> = Arc::new(StatusRouter {
+            statuses: Arc::clone(&statuses),
+        });
+        let mut current = Config::default();
+        current.inbounds = vec![mixed(port1)];
+        let mut next = Config::default();
+        next.inbounds = vec![mixed(port2)];
+
         let rolled_back = Arc::new(AtomicBool::new(false));
         let mut rt = BoxRuntime::new();
+        rt.register_component(Arc::new(InboundComponent::new(
+            current.inbounds.clone(),
+            Arc::clone(&router),
+        )));
         rt.register_component(Arc::new(RollbackProbe {
             name: "first",
             fail_prepare: false,
@@ -723,13 +794,123 @@ mod tests {
             fail_prepare: true,
             rolled_back: Arc::new(AtomicBool::new(false)),
         }));
+        rt.start().await.unwrap();
 
-        let cfg = Config::default();
-        assert!(rt.prepare_reload(&cfg, &cfg).await.is_err());
+        assert!(rt.prepare_reload(&current, &next).await.is_err());
         assert!(
             rolled_back.load(Ordering::Acquire),
             "earlier prepared component must be rolled back immediately on failure"
         );
+        assert_eq!(
+            *statuses.lock(),
+            vec![(
+                "mixed",
+                "in1".to_owned(),
+                Some(std::net::SocketAddr::from(([127, 0, 0, 1], port1))),
+            )],
+            "rolling back a moved non-overlapping inbound must leave zero ghost status"
+        );
+        let rebound = std::net::TcpListener::bind(("127.0.0.1", port2));
+        assert!(rebound.is_ok(), "rolled-back moved port must be free");
+        drop(rebound);
+        rt.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn overlap_port_swap_does_not_cascade_restore_onto_sibling_target() {
+        use honk_config::inbound::{DirectInboundConfig, InboundConfig};
+
+        struct NoopRouter;
+
+        #[async_trait::async_trait]
+        impl honk_inbound::InboundRouter for NoopRouter {
+            async fn open_tcp(
+                &self,
+                _meta: &honk_inbound::InboundMeta,
+                _target: &honk_inbound::TargetAddr,
+            ) -> std::io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "unused",
+                ))
+            }
+
+            async fn open_udp(
+                &self,
+                _meta: &honk_inbound::InboundMeta,
+                _target: &honk_inbound::TargetAddr,
+            ) -> std::io::Result<Arc<dyn honk_adapter::PacketTransport>> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "unused",
+                ))
+            }
+        }
+
+        let free1 = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port1 = free1.local_addr().unwrap().port();
+        drop(free1);
+        let free2 = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port2 = free2.local_addr().unwrap().port();
+        drop(free2);
+
+        let direct = |tag: &str, host: &str, port: u16| {
+            InboundConfig::Direct(DirectInboundConfig {
+                tag: tag.into(),
+                listen: Some(format!("{host}:{port}")),
+                network: vec!["udp".into()],
+                override_address: Some("198.51.100.1".into()),
+                override_port: Some(53),
+                ..Default::default()
+            })
+        };
+
+        let mut base = Config::default();
+        base.inbounds = vec![
+            direct("a", "127.0.0.1", port1),
+            direct("b", "127.0.0.1", port2),
+        ];
+        let router: Arc<dyn honk_inbound::InboundRouter> = Arc::new(NoopRouter);
+        let mut rt = BoxRuntime::new();
+        rt.register_component(Arc::new(InboundComponent::new(
+            base.inbounds.clone(),
+            Arc::clone(&router),
+        )));
+        rt.start().await.unwrap();
+
+        // Block `0.0.0.0:port2` via `127.0.0.2:port2` while leaving `127.0.0.1:port1` free.
+        let blocker = std::net::UdpSocket::bind(("127.0.0.2", port2)).unwrap();
+        let mut swapped = Config::default();
+        swapped.inbounds = vec![
+            direct("a", "0.0.0.0", port2),
+            direct("b", "127.0.0.1", port1),
+        ];
+
+        let prep = rt.prepare_reload(&base, &swapped).await.unwrap();
+        let report = prep.commit().expect("phase-4 swap task").await;
+        // `a@0.0.0.0:port2` fails, but MUST NOT restore `a@127.0.0.1:port1` before `b@127.0.0.1:port1` binds.
+        assert_eq!(report.degradations.len(), 1, "{:?}", report.degradations);
+        assert!(
+            report.degradations[0].1.contains("'a'"),
+            "{:?}",
+            report.degradations
+        );
+        assert!(rt.has_reload_degradation());
+
+        // Release blocker and retry against live state; `a` heals cleanly and `b` stays live.
+        drop(blocker);
+        let heal = rt.prepare_reload(&swapped, &swapped).await.unwrap();
+        assert!(!heal.is_empty());
+        if let Some(task) = heal.commit() {
+            let heal_report = task.await;
+            assert!(
+                heal_report.degradations.is_empty(),
+                "{:?}",
+                heal_report.degradations
+            );
+        }
+        assert!(!rt.has_reload_degradation());
+        rt.close().await.unwrap();
     }
 
     #[tokio::test]

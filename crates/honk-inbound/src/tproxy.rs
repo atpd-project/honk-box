@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use honk_config::inbound::TProxyInboundConfig;
 use tokio::task::JoinHandle;
+use tokio_util::task::TaskTracker;
 
 use crate::InboundRouter;
 
@@ -23,6 +24,7 @@ mod platform {
     use tokio::io::Interest;
     use tokio::net::{TcpListener, UdpSocket};
     use tokio::task::JoinHandle;
+    use tokio_util::task::TaskTracker;
     use tracing::{debug, warn};
 
     use crate::udp_sessions::{UdpSession, UdpSessions};
@@ -212,6 +214,8 @@ mod platform {
         cfg: TProxyInboundConfig,
         listen: SocketAddr,
         router: Arc<dyn InboundRouter>,
+        tracker: TaskTracker,
+        shutdown: crate::InboundShutdown,
     ) -> anyhow::Result<Vec<JoinHandle<()>>> {
         let mut tasks = Vec::new();
         if cfg.allows_tcp() {
@@ -221,9 +225,14 @@ mod platform {
             let bound_listen = listener.local_addr().unwrap_or(listen);
             let router = Arc::clone(&router);
             let name = cfg.tag.clone();
-            tasks.push(tokio::spawn(async move {
+            let mut tcp_shutdown = shutdown.clone();
+            tasks.push(tracker.spawn(async move {
                 loop {
-                    match crate::accept_with_backoff(&listener).await {
+                    let res = tokio::select! {
+                        _ = tcp_shutdown.cancelled() => break,
+                        res = crate::accept_with_backoff(&listener) => res,
+                    };
+                    match res {
                         Ok((mut stream, src_addr)) => {
                             let _ = stream.set_nodelay(true);
                             let router = Arc::clone(&router);
@@ -285,17 +294,19 @@ mod platform {
             let name = cfg.tag;
             // The replies need sockets of their own.
             let netns = honk_transport::netns::current();
-            tasks.push(tokio::spawn(honk_transport::netns::scope(
-                netns,
-                async move {
+            let udp_tracker = tracker.clone();
+            let mut udp_shutdown = shutdown;
+            tasks.push(
+                tracker.spawn(honk_transport::netns::scope(netns, async move {
                     let mut sessions = UdpSessions::new(MAX_UDP_SESSIONS, UDP_IDLE_TIMEOUT);
                     let mut buf = vec![0u8; 65535];
                     loop {
-                        let recv_res = sock
-                            .async_io(Interest::READABLE, || {
+                        let recv_res = tokio::select! {
+                            _ = udp_shutdown.cancelled() => break,
+                            res = sock.async_io(Interest::READABLE, || {
                                 try_recv_with_orig_dst(sock.as_raw_fd(), &mut buf)
-                            })
-                            .await;
+                            }) => res,
+                        };
                         let (n, src_addr, orig_dst) = match recv_res {
                             Ok(res) => res,
                             Err(err) => {
@@ -346,9 +357,17 @@ mod platform {
                                 let last_active = Arc::new(Mutex::new(Instant::now()));
                                 let reply_t = Arc::clone(&t);
                                 let reply_active = Arc::clone(&last_active);
-                                let reply_task = tokio::spawn(async move {
+                                let mut reply_shutdown = udp_shutdown.clone();
+                                let reply_task = udp_tracker.spawn(async move {
                                     let mut rbuf = vec![0u8; 65535];
-                                    while let Ok((rn, _)) = reply_t.recv_packet(&mut rbuf).await {
+                                    loop {
+                                        let (rn, _) = tokio::select! {
+                                            _ = reply_shutdown.cancelled() => break,
+                                            res = reply_t.recv_packet(&mut rbuf) => match res {
+                                                Ok(pair) => pair,
+                                                Err(_) => break,
+                                            },
+                                        };
                                         *reply_active.lock() = Instant::now();
                                         if reply_sock.send_to(&rbuf[..rn], src_addr).await.is_err()
                                         {
@@ -369,8 +388,8 @@ mod platform {
                         };
                         let _ = transport.send_packet(&buf[..n]).await;
                     }
-                },
-            )));
+                })),
+            );
         }
 
         Ok(tasks)
@@ -384,6 +403,7 @@ mod platform {
 
     use honk_config::inbound::TProxyInboundConfig;
     use tokio::task::JoinHandle;
+    use tokio_util::task::TaskTracker;
 
     use crate::InboundRouter;
 
@@ -391,6 +411,8 @@ mod platform {
         _cfg: TProxyInboundConfig,
         _listen: SocketAddr,
         _router: Arc<dyn InboundRouter>,
+        _tracker: TaskTracker,
+        _shutdown: crate::InboundShutdown,
     ) -> anyhow::Result<Vec<JoinHandle<()>>> {
         anyhow::bail!("tproxy inbound is only supported on Linux")
     }
@@ -400,8 +422,10 @@ pub(crate) async fn spawn(
     cfg: TProxyInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
+    tracker: TaskTracker,
+    shutdown: crate::InboundShutdown,
 ) -> anyhow::Result<Vec<JoinHandle<()>>> {
-    platform::spawn(cfg, listen, router).await
+    platform::spawn(cfg, listen, router, tracker, shutdown).await
 }
 
 #[cfg(all(test, target_os = "linux"))]

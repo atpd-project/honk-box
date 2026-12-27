@@ -24,6 +24,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio_util::task::TaskTracker;
 use tracing::{debug, info};
 
 use crate::udp_sessions::{UdpSession, UdpSessions};
@@ -38,8 +39,9 @@ pub(crate) async fn spawn(
     cfg: TrustTunnelInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
+    tracker: TaskTracker,
     mut shutdown: crate::InboundShutdown,
-) -> anyhow::Result<JoinHandle<()>> {
+) -> anyhow::Result<(Vec<JoinHandle<()>>, Option<quinn::Endpoint>)> {
     let auth_headers: Arc<Vec<(String, String)>> = Arc::new(
         cfg.effective_users()
             .into_iter()
@@ -75,28 +77,30 @@ pub(crate) async fn spawn(
         ),
         None => None,
     };
-    let h3_handle = if cfg.http3 {
-        let handle = crate::trusttunnel_h3::spawn_h3(
+    let tls_acceptor =
+        crate::tls::ServerTlsAcceptor::from_tls_config(cfg.tls.as_ref(), "trusttunnel")?;
+    let listener = crate::bind_tcp_listener(listen).await?;
+    let mut tasks = Vec::new();
+    let h3_endpoint = if cfg.http3 {
+        let (handle, endpoint) = crate::trusttunnel_h3::spawn_h3(
             cfg.tls.as_ref(),
             listen,
             Arc::clone(&auth_headers),
             cfg.tag.clone(),
             Arc::clone(&router),
+            tracker.clone(),
             shutdown.clone(),
         )?;
         info!(inbound = %cfg.tag, %listen, "trusttunnel HTTP/3 (QUIC) listener started");
-        Some(handle)
+        tasks.push(handle);
+        Some(endpoint)
     } else {
         None
     };
-    let tls_acceptor =
-        crate::tls::ServerTlsAcceptor::from_tls_config(cfg.tls.as_ref(), "trusttunnel")?;
-    let listener = crate::bind_tcp_listener(listen).await?;
     let limiter = crate::InboundConnLimiter::default_limits();
     let name = cfg.tag.clone();
 
-    Ok(tokio::spawn(async move {
-        let _h3_guard = h3_handle;
+    tasks.push(tracker.spawn(async move {
         loop {
             let (stream, peer) = tokio::select! {
                 _ = shutdown.cancelled() => break,
@@ -177,7 +181,8 @@ pub(crate) async fn spawn(
                 }
             });
         }
-    }))
+    }));
+    Ok((tasks, h3_endpoint))
 }
 
 /// Peek the initial TLS ClientHello without consuming bytes from the socket and
@@ -497,12 +502,20 @@ mod tests {
                 .local_addr()
                 .unwrap();
             let router = Arc::clone(&router) as Arc<dyn InboundRouter>;
-            if let Ok(server) = spawn(inbound.clone(), listen, router, shutdown.clone()).await {
-                started = Some((listen, server));
+            if let Ok((server, h3_endpoint)) = spawn(
+                inbound.clone(),
+                listen,
+                router,
+                TaskTracker::new(),
+                shutdown.clone(),
+            )
+            .await
+            {
+                started = Some((listen, server, h3_endpoint));
                 break;
             }
         }
-        let (listen, server) = started.unwrap();
+        let (listen, server, h3_endpoint) = started.unwrap();
 
         for h3 in [false, true] {
             let config = honk_config::Config::from_json_str(&format!(
@@ -577,6 +590,11 @@ mod tests {
                 assert_eq!((&buf[..len], from), (&b"shared"[..], target), "h3: {h3}");
             }
         }
-        server.abort();
+        if let Some(ep) = h3_endpoint {
+            ep.close(quinn::VarInt::from_u32(0), b"test");
+        }
+        for task in server {
+            task.abort();
+        }
     }
 }

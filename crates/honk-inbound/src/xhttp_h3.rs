@@ -17,8 +17,8 @@ use honk_config::inbound::InboundTlsConfig;
 use http::{Method, Response, StatusCode};
 use quinn::{ServerConfig, TransportConfig};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::watch;
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
+use tokio_util::task::TaskTracker;
 use tracing::debug;
 
 use crate::h3_stop::{self, Stopped};
@@ -56,7 +56,8 @@ pub(crate) fn wants_xhttp_h3<'a>(
         .then_some(path.as_str())
 }
 
-/// Runs until the returned sender is dropped.
+/// Spawns XHTTP over HTTP/3 on UDP `listen`, returning the tracked accept loop
+/// handle and its [`quinn::Endpoint`] so reload close drains deterministically.
 pub(crate) fn spawn_xhttp_h3(
     tls: Option<&InboundTlsConfig>,
     listen: SocketAddr,
@@ -64,7 +65,9 @@ pub(crate) fn spawn_xhttp_h3(
     expected_path: String,
     inbound_name: String,
     on_stream: H3StreamHandler,
-) -> anyhow::Result<watch::Sender<bool>> {
+    tracker: TaskTracker,
+    mut shutdown: crate::InboundShutdown,
+) -> anyhow::Result<(JoinHandle<()>, quinn::Endpoint)> {
     let h3_tls = tls.cloned().map(|mut t| {
         t.alpn = vec!["h3".to_owned()];
         t
@@ -94,12 +97,13 @@ pub(crate) fn spawn_xhttp_h3(
                  or remove \"h3\" from tls.alpn"
             )
         })?;
-    let (shutdown_tx, mut shutdown) = crate::InboundShutdown::new_pair();
+    let endpoint_handle = endpoint.clone();
     let expected_path: Arc<str> = expected_path.into();
     // Shared by all connections: a client may send uploads on another one than the download.
     let sessions = Arc::new(Sessions::default());
 
-    tokio::spawn(async move {
+    let accept_tracker = tracker.clone();
+    let task = tracker.spawn(async move {
         loop {
             let incoming = tokio::select! {
                 _ = shutdown.cancelled() => {
@@ -120,14 +124,17 @@ pub(crate) fn spawn_xhttp_h3(
             let on_stream = Arc::clone(&on_stream);
             let sessions = Arc::clone(&sessions);
             let inbound_name = inbound_name.clone();
-            let conn_shutdown = shutdown.clone();
-            tokio::spawn(async move {
-                let conn = match incoming.await {
-                    Ok(c) => c,
-                    Err(err) => {
-                        debug!(inbound = %inbound_name, error = %err, "xhttp H3 accept failed");
-                        return;
-                    }
+            let mut conn_shutdown = shutdown.clone();
+            accept_tracker.spawn(async move {
+                let conn = tokio::select! {
+                    _ = conn_shutdown.cancelled() => return,
+                    res = incoming => match res {
+                        Ok(c) => c,
+                        Err(err) => {
+                            debug!(inbound = %inbound_name, error = %err, "xhttp H3 accept failed");
+                            return;
+                        }
+                    },
                 };
                 if let Err(err) =
                     serve_h3_connection(conn, expected_path, on_stream, sessions, conn_shutdown)
@@ -139,7 +146,7 @@ pub(crate) fn spawn_xhttp_h3(
         }
     });
 
-    Ok(shutdown_tx)
+    Ok((task, endpoint_handle))
 }
 
 fn status(status: StatusCode) -> Response<()> {
@@ -411,11 +418,24 @@ mod tests {
         assert_eq!(wants_xhttp_h3(&xhttp, Some(&tls)), None);
     }
 
+    struct ServerGuard {
+        _tx: tokio::sync::watch::Sender<bool>,
+        endpoint: quinn::Endpoint,
+        task: JoinHandle<()>,
+    }
+
+    impl Drop for ServerGuard {
+        fn drop(&mut self) {
+            self.endpoint.close(quinn::VarInt::from_u32(0), b"test");
+            self.task.abort();
+        }
+    }
+
     struct Client {
         sender: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
         local: SocketAddr,
         _endpoint: quinn::Endpoint,
-        _server: watch::Sender<bool>,
+        _server: ServerGuard,
     }
 
     type ClientStream = h3::client::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>;
@@ -437,8 +457,23 @@ mod tests {
                 .local_addr()
                 .unwrap();
             let path = "/xhttp".to_owned();
-            let server =
-                spawn_xhttp_h3(Some(&tls), listen, "vless", path, "in".into(), on_stream).unwrap();
+            let (shutdown_tx, shutdown) = crate::InboundShutdown::new_pair();
+            let (task, server_endpoint) = spawn_xhttp_h3(
+                Some(&tls),
+                listen,
+                "vless",
+                path,
+                "in".into(),
+                on_stream,
+                TaskTracker::new(),
+                shutdown,
+            )
+            .unwrap();
+            let server = ServerGuard {
+                _tx: shutdown_tx,
+                endpoint: server_endpoint,
+                task,
+            };
             let crypto = BoringQuicClientConfig::new(BoringQuicOptions {
                 alpn_wire: b"\x02h3".to_vec(),
                 skip_cert_verify: true,
