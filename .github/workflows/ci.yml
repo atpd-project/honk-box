@@ -1449,7 +1449,7 @@ jobs:
         name: Run Windows clippy (-D warnings)
         shell: pwsh
         run: |
-          cargo clippy --locked -p honk-box --no-default-features --features clash_api,userspace_native_api,tailscale --all-targets -- -D warnings
+          cargo clippy --locked -p honk-box --no-default-features --features clash_api,native_api,tailscale --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --locked -p honk-box --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -1464,7 +1464,7 @@ jobs:
         name: Run Windows-dependent unit tests
         shell: pwsh
         run: |
-          cargo test --locked -p honk-box --no-default-features --features clash_api,userspace_native_api,tailscale
+          cargo test --locked -p honk-box --no-default-features --features clash_api,native_api,tailscale
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p honk-config -p honk-platform -p honk-netstack -p honk-tun --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -1480,7 +1480,7 @@ jobs:
         name: Pass packets of a TUN through the WinDivert driver
         shell: pwsh
         run: |
-          cargo build --locked -p honk-box --bin honk-box --no-default-features --features clash_api,userspace_native_api,tailscale
+          cargo build --locked -p honk-box --bin honk-box --no-default-features --features clash_api,native_api,tailscale
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python ci/windows-tun-e2e.py .\target\debug\honk-box.exe --only-bridge
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -13,7 +13,6 @@ path = "src/lib.rs"
 
 [features]
 default = []
-native_api = ["honk-core/native_api"]
 
 [dependencies]
 honk-adapter.workspace = true

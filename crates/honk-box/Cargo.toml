@@ -24,14 +24,14 @@ core = [
     "dep:jiff",
     "dep:serde",
     "dep:url",
+    "honk-native-api?/gateway",
 ]
 server = ["core", "honk-core/server"]
 ebpf = ["core", "honk-core/ebpf", "honk-native-api?/ebpf"]
 rprx = ["core", "honk-core/rprx"]
 clash_api = ["honk-core/clash_api", "dep:honk-clash-api", "honk-native-api?/clash_api"]
-native_api = ["userspace_native_api", "honk-core/native_api", "honk-native-api/gateway", "honk-clash-api?/native_api"]
-# The native API routes the userspace engine serves, without the gateway's Unix-only recording
-userspace_native_api = ["dep:honk-native-api"]
+# Native HTTP API and Streamable HTTP MCP endpoint; adds Unix gateway observation when `core` is also enabled
+native_api = ["dep:honk-native-api"]
 tailscale = ["honk-core/tailscale", "honk-native-api?/tailscale"]
 mcp = ["honk-core/mcp"]
 with_acme = ["honk-core/with_acme"]

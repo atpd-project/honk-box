@@ -1404,7 +1404,7 @@ Windows 以及所有未启用 `core` feature 的构建使用用户态引擎。�
 
 错误格式为 `{"error": "..."}`，不是网关引擎的错误对象。没有凭据的调用者只能使用 `GET` 路由，且结果中不含凭据。
 
-对应的 Cargo feature 是 `clash_api` 和 `userspace_native_api`。
+对应的 Cargo feature 是 `clash_api` 和 `native_api`。
 
 ## 启用与认证
 

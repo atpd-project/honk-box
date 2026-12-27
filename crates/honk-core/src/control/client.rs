@@ -14,7 +14,7 @@ pub struct ControlClient {
     sender: mpsc::Sender<super::ControlCommand>,
 }
 
-#[cfg(feature = "native_api")]
+#[cfg(any(feature = "native_api", feature = "clash_api"))]
 #[derive(Debug)]
 pub enum ModeRequest {
     ClashMode(String),
@@ -95,7 +95,7 @@ impl ControlClient {
             .map_err(|_| ControlError::Unavailable)?
     }
 
-    #[cfg(feature = "native_api")]
+    #[cfg(any(feature = "native_api", feature = "clash_api"))]
     pub async fn mode(&self, request: ModeRequest) -> Result<crate::mode::ModeState, ControlError> {
         const CONTROL_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
         let (reply, response) = oneshot::channel();

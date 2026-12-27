@@ -516,7 +516,7 @@ fn cmd_version(args: &[String]) {
         "server_inbounds",
         #[cfg(feature = "clash_api")]
         "clash_api",
-        #[cfg(any(feature = "native_api", feature = "userspace_native_api"))]
+        #[cfg(feature = "native_api")]
         "native_api",
         #[cfg(feature = "tailscale")]
         "tailscale",

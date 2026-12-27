@@ -308,7 +308,7 @@ jobs:
           - variant: client
             name: Build Windows x86_64 (embedded wintun.dll, no eBPF)
             cache_key: release-windows-x86_64
-            features: clash_api,userspace_native_api,tailscale
+            features: clash_api,native_api,tailscale
             build_label: "Build single-binary honk-box.exe (client-only, no server-inbounds)"
             pkg: honk-box-windows-x86_64
             exe: honk-box.exe

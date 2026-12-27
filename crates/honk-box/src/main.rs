@@ -173,8 +173,7 @@ mod userspace_entry {
 
     async fn async_main(
         args: Vec<String>,
-        #[cfg_attr(not(feature = "userspace_native_api"), allow(unused_variables))]
-        own_config: bool,
+        #[cfg_attr(not(feature = "native_api"), allow(unused_variables))] own_config: bool,
         #[cfg(feature = "clash_api")] log_handle: honk_core::clash_log::ClashLogHandle,
     ) -> anyhow::Result<()> {
         let cli = Cli::parse_from(args);
@@ -311,7 +310,7 @@ mod userspace_entry {
                 .is_empty(),
             "experimental.clash_api.external_controller is configured, but this build was compiled without the clash-api feature"
         );
-        #[cfg(feature = "userspace_native_api")]
+        #[cfg(feature = "native_api")]
         if let Some(native_api) = honk_native_api::UserspaceNativeApiComponent::from_config(
             &cfg,
             &cli.config,
@@ -320,7 +319,7 @@ mod userspace_entry {
         ) {
             box_rt.register_component(Arc::new(native_api));
         }
-        #[cfg(not(feature = "userspace_native_api"))]
+        #[cfg(not(feature = "native_api"))]
         anyhow::ensure!(
             !cfg.experimental.native_api.enabled,
             "experimental.native_api.enabled is true, but this build was compiled without the native-api feature"

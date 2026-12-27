@@ -357,11 +357,12 @@ impl ControlPlane {
         subscription_authorizations: &mut honk_provider::subscription::SubscriptionAuthorizations,
     ) -> bool {
         match command {
-            #[cfg(feature = "native_api")]
+            #[cfg(any(feature = "native_api", feature = "clash_api"))]
             ControlCommand::SetRuntimeMode { request, reply } => {
-                let _reload = self.reload_lock.lock().await;
-                let config = self.config.read().await;
-                let result =
+                #[cfg(feature = "native_api")]
+                let result = {
+                    let _reload = self.reload_lock.lock().await;
+                    let config = self.config.read().await;
                     if let (Some(native), Some(flags)) = (&self.native, &self.datapath_flags) {
                         crate::mode::apply_mode_request(
                             &config,
@@ -372,7 +373,13 @@ impl ControlPlane {
                         .await
                     } else {
                         Err(super::client::ControlError::Unavailable)
-                    };
+                    }
+                };
+                #[cfg(not(feature = "native_api"))]
+                let result = {
+                    let _ = request;
+                    Err(super::client::ControlError::Unavailable)
+                };
                 let _ = reply.send(result);
             }
             #[cfg(any(feature = "native_api", feature = "clash_api"))]
