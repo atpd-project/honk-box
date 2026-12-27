@@ -54,6 +54,16 @@ trap 'for job in "$watchdog" "$heartbeat"; do pkill -P "$job" 2>/dev/null || tru
 # The largest suite takes ~161s on the floor lane; 360s fails a hang fast
 # while keeping >2x headroom. Override with HONK_CI_VM_SUITE_TIMEOUT.
 suite_timeout=${HONK_CI_VM_SUITE_TIMEOUT:-360}
+# CI shards the suites across two VM jobs per kernel (HONK_CI_VM_SHARD=0|1);
+# unset/all (manual android gates) runs everything. Exact --list checks stay
+# unsharded so a renamed case fails in both shards.
+vm_shard=${HONK_CI_VM_SHARD:-all}
+in_shard() {
+  case "$vm_shard:$1" in
+    all:*|0:real|0:routing|0:datapath|0:nfqueue|0:socket-marks|0:outbound-marks|1:socket-registration|1:receive-trace|1:route-health|1:udp-route-health|1:netns|1:iface-watch|1:native-lifecycle) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 run_suite() {
   local log_file=$1
   shift
@@ -112,9 +122,11 @@ if test "$HONK_CI_VM_LANE" = android61-full; then
     ebpf::real::receive_trace::tests::receive_trace_ignores_other_processes
   )
 else
-  run_suite "$log_dir/honk-core-real.log" \
-    bash -c 'exec -a "$1" "$2" ebpf::real::tests --ignored --test-threads=1' \
-    _ "$(basename "$HONK_EBPF_RUNTIME_TEST_BIN")" "$HONK_EBPF_RUNTIME_TEST_BIN"
+  if in_shard real; then
+    run_suite "$log_dir/honk-core-real.log" \
+      bash -c 'exec -a "$1" "$2" ebpf::real::tests --ignored --test-threads=1' \
+      _ "$(basename "$HONK_EBPF_RUNTIME_TEST_BIN")" "$HONK_EBPF_RUNTIME_TEST_BIN"
+  fi
   required_real_tests=(
     ebpf::real::tests::bare_load_holds_no_tracing_links
     ebpf::real::tests::early_maps::startup_adopts_early_lru_maps
@@ -159,19 +171,33 @@ if test "$HONK_CI_VM_LANE" = android66-full; then
     "$registration_test" "$log_dir/honk-core-socket-probe-ablation.log"
 fi
 test "$("$HONK_EBPF_RUNTIME_TEST_BIN" "$registration_test" --exact --ignored --list --format terse)" = "$registration_test: test"
-run_suite "$log_dir/honk-core-socket-registration.log" "$HONK_EBPF_RUNTIME_TEST_BIN" "$registration_test" --exact --ignored --test-threads=1
-run_suite "$log_dir/honk-core-receive-trace.log" "$HONK_EBPF_RUNTIME_TEST_BIN" ebpf::real::receive_trace::tests --ignored --test-threads=1
+if in_shard socket-registration; then
+  run_suite "$log_dir/honk-core-socket-registration.log" "$HONK_EBPF_RUNTIME_TEST_BIN" "$registration_test" --exact --ignored --test-threads=1
+fi
+if in_shard receive-trace; then
+  run_suite "$log_dir/honk-core-receive-trace.log" "$HONK_EBPF_RUNTIME_TEST_BIN" ebpf::real::receive_trace::tests --ignored --test-threads=1
+fi
 route_health_test=ebpf_routing_tests::dns_ownership::health::accepted_prefix_failure_updates_real_tc_admission
 test "$("$HONK_CORE_TEST_BIN" "$route_health_test" --exact --ignored --list --format terse)" = "$route_health_test: test"
-run_suite "$log_dir/honk-core-route-health.log" "$HONK_CORE_TEST_BIN" "$route_health_test" --exact --ignored --test-threads=1
+if in_shard route-health; then
+  run_suite "$log_dir/honk-core-route-health.log" "$HONK_CORE_TEST_BIN" "$route_health_test" --exact --ignored --test-threads=1
+fi
 udp_route_health_test=ebpf_routing_tests::dns_ownership::health::accepted_udp_prefix_failure_updates_real_tc_admission
 test "$("$HONK_CORE_TEST_BIN" "$udp_route_health_test" --exact --ignored --list --format terse)" = "$udp_route_health_test: test"
-run_suite "$log_dir/honk-core-udp-route-health.log" "$HONK_CORE_TEST_BIN" "$udp_route_health_test" --exact --ignored --test-threads=1
-run_suite "$log_dir/honk-core-routing.log" "$HONK_CORE_TEST_BIN" ebpf_routing_tests --skip "$route_health_test" \
-  --skip "$udp_route_health_test" --ignored --test-threads=1
-run_suite "$log_dir/ebpf-datapath.log" "$HONK_DATAPATH_TEST_BIN" --ignored --test-threads=1
-run_suite "$log_dir/honk-nfqueue.log" "$HONK_NFQUEUE_TEST_BIN" nfqueue_service_isolated_netns_kernel_contract \
-  --ignored --test-threads=1
+if in_shard udp-route-health; then
+  run_suite "$log_dir/honk-core-udp-route-health.log" "$HONK_CORE_TEST_BIN" "$udp_route_health_test" --exact --ignored --test-threads=1
+fi
+if in_shard routing; then
+  run_suite "$log_dir/honk-core-routing.log" "$HONK_CORE_TEST_BIN" ebpf_routing_tests --skip "$route_health_test" \
+    --skip "$udp_route_health_test" --ignored --test-threads=1
+fi
+if in_shard datapath; then
+  run_suite "$log_dir/ebpf-datapath.log" "$HONK_DATAPATH_TEST_BIN" --ignored --test-threads=1
+fi
+if in_shard nfqueue; then
+  run_suite "$log_dir/honk-nfqueue.log" "$HONK_NFQUEUE_TEST_BIN" nfqueue_service_isolated_netns_kernel_contract \
+    --ignored --test-threads=1
+fi
 # Exact checks keep the substring-selected routing/netns runs from silently omitting a case.
 for kernel_test in \
   control::tests::bond_binding::netns_bond_lan_tcp_udp_master_reply_and_failover \
@@ -193,16 +219,26 @@ for kernel_test in \
   ebpf_routing_tests::dns_ownership::tcx::unsupported_lan_ingress_frames_continue_tcx_without_marking; do
   test "$("$HONK_CORE_TEST_BIN" "$kernel_test" --exact --ignored --list --format terse)" = "$kernel_test: test"
 done
-run_suite "$log_dir/honk-core-netns.log" "$HONK_CORE_TEST_BIN" netns --ignored --test-threads=1
+if in_shard netns; then
+  run_suite "$log_dir/honk-core-netns.log" "$HONK_CORE_TEST_BIN" netns --ignored --test-threads=1
+fi
 watcher_test=ebpf::real::iface_watch::tests::route_only_change_wakes_network_subscription
 test "$("$HONK_EBPF_RUNTIME_TEST_BIN" "$watcher_test" --exact --ignored --list --format terse)" = "$watcher_test: test"
-run_suite "$log_dir/honk-core-iface-watch.log" "$HONK_EBPF_RUNTIME_TEST_BIN" "$watcher_test" --exact --ignored --test-threads=1
+if in_shard iface-watch; then
+  run_suite "$log_dir/honk-core-iface-watch.log" "$HONK_EBPF_RUNTIME_TEST_BIN" "$watcher_test" --exact --ignored --test-threads=1
+fi
 native_lifecycle_test=control::lifecycle::tests::ordinary_shutdown_preserves_live_tcp_until_graceful_completion
 test "$("$HONK_CORE_TEST_BIN" "$native_lifecycle_test" --exact --ignored --list --format terse)" = "$native_lifecycle_test: test"
-run_suite "$log_dir/honk-core-native-lifecycle.log" "$HONK_CORE_TEST_BIN" control::lifecycle::tests --ignored --test-threads=1
+if in_shard native-lifecycle; then
+  run_suite "$log_dir/honk-core-native-lifecycle.log" "$HONK_CORE_TEST_BIN" control::lifecycle::tests --ignored --test-threads=1
+fi
 race_test=control::connection::tcp::dial_permit_scope_tests::direct_race_preserves_per_flow_marks
 test "$("$HONK_CORE_TEST_BIN" "$race_test" --exact --ignored --list --format terse)" = "$race_test: test"
-run_suite "$log_dir/honk-core-socket-marks.log" "$HONK_CORE_TEST_BIN" "$race_test" --exact --ignored --test-threads=1
+if in_shard socket-marks; then
+  run_suite "$log_dir/honk-core-socket-marks.log" "$HONK_CORE_TEST_BIN" "$race_test" --exact --ignored --test-threads=1
+fi
 mark_test=proxy::packet::socket_mark_tests::socket_marks_preserve_global_and_direct_flow_isolation
 test "$("$HONK_OUTBOUND_TEST_BIN" "$mark_test" --exact --ignored --list --format terse)" = "$mark_test: test"
-run_suite "$log_dir/honk-outbound-socket-marks.log" "$HONK_OUTBOUND_TEST_BIN" "$mark_test" --exact --ignored --test-threads=1
+if in_shard outbound-marks; then
+  run_suite "$log_dir/honk-outbound-socket-marks.log" "$HONK_OUTBOUND_TEST_BIN" "$mark_test" --exact --ignored --test-threads=1
+fi

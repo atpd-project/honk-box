@@ -50,6 +50,7 @@ vng -r "$kernel_dir/root/boot/vmlinuz-$release" \
     RUST_BACKTRACE=1 \
     HONK_CI_VM_SUITE_TIMEOUT="${HONK_CI_VM_SUITE_TIMEOUT:-360}" \
     HONK_CI_VM_LANE="$lane" \
+    HONK_CI_VM_SHARD="${HONK_CI_VM_SHARD:-all}" \
     HONK_CI_EXPECTED_KERNEL="$release" \
     HONK_ROUTING_TEST_OBJECT="$GITHUB_WORKSPACE/target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf" \
     bash "$GITHUB_WORKSPACE/.github/ci/ebpf-vm-tests.sh" || status=$?
