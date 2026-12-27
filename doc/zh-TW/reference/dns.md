@@ -419,7 +419,7 @@ Request 規則帶 matcher 欄位，外加 `server`（伺服器 tag）或 `action
 
 與 sing-box 相同，代理出站的 `domain_resolver` 指定由哪個 DNS 伺服器解析它的伺服器網域，XHTTP 下載網域也包括在內。[`override_dialer`](./subscription.md#override_dialer) 可為 provider 的每個節點設定它。值是伺服器 tag，或含 `server` 和可選 `strategy` 的物件；`strategy` 在這次解析中取代 `dns.strategy`。
 
-- 伺服器必須在 `dns.servers` 中，且不能透過代理 `detour`。`hosts`、`rcode`、`group` 和 `tailscale` 伺服器會被拒絕。沒有 `detour` 的伺服器在這類解析中一律直連，即使 `route.rules` 會讓它走代理。
+- 伺服器必須在 `dns.servers` 中。`hosts`、`rcode`、`group` 和 `tailscale` 伺服器會被拒絕。帶 `detour` 的伺服器經由該 `detour` 查詢。如果 `detour` 的每條路徑都要先得到這個結果，驗證會失敗。如果只有當時選中的節點如此，或該群組的成員來自篩選器或 provider，則該次解析失敗；部分協定要等到連線逾時才失敗。沒有 `detour` 的伺服器在這類解析中一律直連，即使 `route.rules` 會讓它走代理。
 - 結果不快取，因此 `disable_cache` 沒有作用。`rewrite_ttl` 和 `client_subnet` 會被拒絕。
 - 它優先於 `subtag` 規則，但在 `use_host` 別名之後。解析失敗則連線失敗，不會回退。
 - 它按網域生效。伺服器網域相同的節點若設定了不同的值，honk 會給出警告並使用第一個。共用該網域但沒有 `domain_resolver` 的節點也會使用它。

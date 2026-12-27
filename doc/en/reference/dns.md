@@ -419,7 +419,7 @@ Node server hosts resolve through the configured `bootstrap_resolver`, then `/et
 
 A proxy outbound's `domain_resolver` sends the lookup of its server names, including XHTTP download hosts, to one DNS server, as in sing-box. [`override_dialer`](./subscription.md#override_dialer) sets it for every node of a provider. The value is a server tag, or an object with `server` and an optional `strategy`, which replaces `dns.strategy` for this lookup.
 
-- The server must be in `dns.servers` and must not have a proxy `detour`. `hosts`, `rcode`, `group` and `tailscale` servers are refused. A server without a `detour` is always dialed directly for these lookups, also where `route.rules` would send it through a proxy.
+- The server must be in `dns.servers`. `hosts`, `rcode`, `group` and `tailscale` servers are refused. A server with a `detour` is asked through it. If every way through the `detour` needs this answer first, validation fails. If only the node picked at that moment does, or the group takes members from a filter or a provider, the lookup fails, for some protocols only after the connect timeout. A server without a `detour` is always dialed directly for these lookups, also where `route.rules` would send it through a proxy.
 - Answers are not cached, so `disable_cache` changes nothing. `rewrite_ttl` and `client_subnet` are refused.
 - It comes before `subtag` rules and after `use_host` aliases. A failed lookup fails the connection; there is no fallback.
 - It applies to the hostname. If nodes with the same server name have different values, honk warns and uses the first. A node without `domain_resolver` that shares the name uses it too.

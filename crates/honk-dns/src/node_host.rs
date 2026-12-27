@@ -135,6 +135,11 @@ pub fn upstreams(config: &Config) -> Vec<DnsUpstream> {
     upstreams
 }
 
+tokio::task_local! {
+    /// The node hosts whose lookup the current task is part of.
+    static ASKING: Vec<String>;
+}
+
 struct NodeHostRouting(DnsService);
 
 /// The process-wide hook. Hosts the current generation does not claim are
@@ -152,8 +157,17 @@ impl honk_transport::bootstrap::NodeHostResolver for NodeHostRouting {
         }
         let service = self.0.clone();
         let host = host.to_owned();
+        let mut asking = ASKING.try_with(Clone::clone).unwrap_or_default();
+        if asking.contains(&host) {
+            return Some(Box::pin(async move {
+                Err(io::Error::other(format!(
+                    "the DNS server for {host} is reached through a node that needs its answer first"
+                )))
+            }));
+        }
+        asking.push(host.clone());
         Some(Box::pin(async move {
-            match service.resolve_node_host(&host).await {
+            match ASKING.scope(asking, service.resolve_node_host(&host)).await {
                 Ok(Some(addresses)) => Ok(addresses),
                 Ok(None) => {
                     honk_transport::bootstrap::resolve_with(
@@ -459,6 +473,50 @@ mod tests {
             assert_eq!(asked, expected);
         }
         assert!(hook.lookup("none.example").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_needs_its_own_answer_fails_at_once() {
+        /// Dials a node, whose name it has to look up, for each query.
+        #[derive(Default)]
+        struct Behind {
+            hook: std::sync::OnceLock<Arc<dyn honk_transport::bootstrap::NodeHostResolver>>,
+            errors: std::sync::Mutex<Vec<String>>,
+        }
+
+        #[async_trait::async_trait]
+        impl crate::forwarder::DnsUpstreamPool for Behind {
+            async fn query(&self, _: &str, _: &[u8]) -> anyhow::Result<Vec<u8>> {
+                let dialed = self.hook.get().unwrap().lookup("node.example").unwrap();
+                let error = dialed.await.unwrap_err();
+                self.errors.lock().unwrap().push(error.to_string());
+                Err(error.into())
+            }
+        }
+
+        let config = honk_config::Config::from_json_str(
+            r#"{
+                "dns": { "servers": [{ "tag": "behind", "type": "udp", "server": "192.0.2.53", "detour": "node" }] },
+                "outbounds": [{ "type": "socks", "tag": "node", "server": "node.example", "server_port": 1080,
+                                "domain_resolver": "behind" }]
+            }"#,
+        )
+        .unwrap();
+        let pool = Arc::new(Behind::default());
+        let forwarder = crate::forwarder::DnsForwarder::new(
+            Arc::clone(&pool) as _,
+            Arc::new(tokio::sync::Mutex::new(crate::cache::DnsCache::new(8))),
+            Arc::new(crate::routing::DnsRouter::new_from_dns_config(&config.dns).unwrap()),
+        )
+        .with_nodes_of(&config);
+        let hook = resolver(&DnsService::with_forwarder(Arc::new(forwarder)));
+        assert!(pool.hook.set(Arc::clone(&hook)).is_ok());
+        assert!(hook.lookup("node.example").unwrap().await.is_err());
+        let errors = pool.errors.lock().unwrap();
+        assert!(!errors.is_empty());
+        for error in errors.iter() {
+            assert!(error.contains("needs its answer first"), "{error}");
+        }
     }
 
     #[tokio::test]

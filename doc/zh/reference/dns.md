@@ -419,7 +419,7 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 
 与 sing-box 相同，代理出站的 `domain_resolver` 指定由哪个 DNS 服务器解析它的服务器域名，XHTTP 下载域名也包括在内。[`override_dialer`](./subscription.md#override_dialer) 可为 provider 的每个节点设置它。值是服务器 tag，或含 `server` 和可选 `strategy` 的对象；`strategy` 在这次解析中代替 `dns.strategy`。
 
-- 服务器必须在 `dns.servers` 中，且不能通过代理 `detour`。`hosts`、`rcode`、`group` 和 `tailscale` 服务器会被拒绝。没有 `detour` 的服务器在这类解析中始终直连，即使 `route.rules` 会让它走代理。
+- 服务器必须在 `dns.servers` 中。`hosts`、`rcode`、`group` 和 `tailscale` 服务器会被拒绝。带 `detour` 的服务器经由该 `detour` 查询。如果 `detour` 的每条路径都要先得到这个结果，校验会失败。如果只有当时选中的节点如此，或该组的成员来自过滤器或 provider，则该次解析失败；部分协议要等到连接超时才失败。没有 `detour` 的服务器在这类解析中始终直连，即使 `route.rules` 会让它走代理。
 - 结果不缓存，因此 `disable_cache` 没有作用。`rewrite_ttl` 和 `client_subnet` 会被拒绝。
 - 它优先于 `subtag` 规则，但在 `use_host` 别名之后。解析失败则连接失败，不会回退。
 - 它按域名生效。服务器域名相同的节点若设置了不同的值，honk 会给出警告并使用第一个。共用该域名但没有 `domain_resolver` 的节点也会使用它。

@@ -1,3 +1,4 @@
+use super::resolver::Resolvers;
 use super::*;
 
 impl Config {
@@ -191,17 +192,18 @@ impl Config {
         source: &SourceRef,
         setting: SettingPath,
         dialer: &crate::node::DialerOptions,
+        resolvers: &Resolvers<'_>,
     ) -> Result<(), DetailedConfigError> {
-        match dialer.domain_resolver() {
-            Some(resolver) if self.dns.node_resolver(resolver.server()).is_none() => {
-                Err(config_validation_error(
-                    source,
-                    setting.field("domain_resolver"),
-                    "invalid-domain-resolver",
-                    "domain_resolver must name a dns server that looks names up without a proxy detour",
-                ))
-            }
-            _ => Ok(()),
+        let resolver = dialer.domain_resolver();
+        let detour = dialer.detour.as_deref();
+        match resolver.and_then(|resolver| resolvers.refusal(resolver.server(), detour)) {
+            Some(message) => Err(config_validation_error(
+                source,
+                setting.field("domain_resolver"),
+                "invalid-domain-resolver",
+                message,
+            )),
+            None => Ok(()),
         }
     }
 
@@ -494,6 +496,7 @@ impl Config {
                 }
             }
         }
+        let resolvers = Resolvers::of(self);
         let is_config_node = |name: &str| {
             self.nodes().any(|node| {
                 !matches!(
@@ -628,7 +631,12 @@ impl Config {
                 let mut options = crate::node::DialerOptions::default();
                 dialer.apply(&mut options);
                 options.validate_detailed_at(source, provider("override_dialer"))?;
-                self.validate_node_resolver(source, provider("override_dialer"), &options)?;
+                self.validate_node_resolver(
+                    source,
+                    provider("override_dialer"),
+                    &options,
+                    &resolvers,
+                )?;
                 if options
                     .detour
                     .is_some_and(|detour| !self.nodes().any(|node| node.name == detour))
@@ -803,8 +811,8 @@ impl Config {
             }
             if let Some(resolver) = &ntp.domain_resolver {
                 let refusal = resolver.node_rejection().or_else(|| {
-                    (!resolver.is_unset() && self.dns.node_resolver(resolver.server()).is_none())
-                        .then_some("domain_resolver must name a dns server that looks names up without a proxy detour")
+                    let named = (!resolver.is_unset()).then(|| resolver.server())?;
+                    resolvers.refusal(named, None)
                 });
                 if let Some(message) = refusal {
                     return Err(config_validation_error(
@@ -845,7 +853,7 @@ impl Config {
         for (index, node) in self.nodes().enumerate() {
             if node.subscription_id.is_none() {
                 let setting = SettingPath::new("nodes").index(index + 1);
-                self.validate_node_resolver(source, setting, &node.dialer)?;
+                self.validate_node_resolver(source, setting, &node.dialer, &resolvers)?;
             }
         }
         if let Some(resolver) = self.routing.default_domain_resolver.as_ref() {
