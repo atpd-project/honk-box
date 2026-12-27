@@ -652,7 +652,7 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'thin' || 'fat' }}
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
-        run: cargo build --locked --release -p honk-box --bin honk-box --no-default-features --features core,clash_api,native_api,jemalloc,rprx,tailscale
+        run: cargo build --locked --release -p honk-box --bin honk-box --no-default-features --features core,server,clash_api,native_api,jemalloc,rprx,tailscale
       - name: Run DNS smoke
         env:
           HONK_CORE_BIN: target/release/honk-box
@@ -661,6 +661,11 @@ jobs:
           set -euo pipefail
           mkdir -p target/ci-report
           python3 ci/dns-smoke.py
+      - name: Check the packet bridge between network namespaces
+        run: |
+          set -euo pipefail
+          command -v nft >/dev/null || sudo apt-get -o Acquire::Retries=5 install -y nftables
+          sudo python3 ci/linux-tun-e2e.py target/release/honk-box --only-bridge
       - name: Write smoke CI report
         if: always()
         env:
