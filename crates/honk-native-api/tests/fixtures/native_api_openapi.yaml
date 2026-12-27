@@ -7167,7 +7167,6 @@ components:
             - logs
             - providers
             - rules
-            - geodata
             - operations
           properties:
             version:
