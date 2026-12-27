@@ -7167,6 +7167,7 @@ components:
             - logs
             - providers
             - rules
+            - geodata
             - operations
           properties:
             version:
@@ -7202,6 +7203,9 @@ components:
             rules:
               type: string
               const: /api/v1/rules
+            geodata:
+              type: string
+              const: /api/v1/geodata
             operations:
               type: string
               const: /api/v1/operations/{operation_id}
