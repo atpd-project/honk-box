@@ -1101,7 +1101,7 @@ async fn discovery_geodata_and_mode_get_answer_a_dashboard() {
             "outbounds": [{ "tag": "direct", "type": "direct" }],
             "route": { "final": "direct" },
             "experimental": {
-                "native_api": { "enabled": true, "listen": "127.0.0.1:18080", "secret": "test-secret-1" }
+                "native_api": { "enabled": true, "listen": "127.0.0.1:18080", "secret": "native-only-secret" }
             }
         }"#,
     )
@@ -1170,7 +1170,7 @@ async fn discovery_geodata_and_mode_get_answer_a_dashboard() {
                 Request::builder()
                     .method(method)
                     .uri(uri)
-                    .header(header::AUTHORIZATION, "Bearer test-secret-1")
+                    .header(header::AUTHORIZATION, "Bearer native-only-secret")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
