@@ -146,7 +146,7 @@ fn is_builtin(node: &Node) -> bool {
         node.outbound,
         crate::node::OutboundConfig::Direct
             | crate::node::OutboundConfig::Block
-            | crate::node::OutboundConfig::Bridge
+            | crate::node::OutboundConfig::Bridge(_)
             | crate::node::OutboundConfig::Tailscale
     )
 }

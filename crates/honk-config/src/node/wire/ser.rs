@@ -480,6 +480,17 @@ outbound_ser_struct! {
 }
 
 outbound_ser_struct! {
+    struct BridgeOutboundSer<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bridge_name: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        iproute2_table_index: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        iproute2_rule_index: Option<u32>,
+    }
+}
+
+outbound_ser_struct! {
     struct BuiltinOutboundSer<'a> {}
 }
 
@@ -504,7 +515,7 @@ pub(super) enum OutboundWireSer<'a> {
     Chain(ChainOutboundSer<'a>),
     Direct(BuiltinOutboundSer<'a>),
     Block(BuiltinOutboundSer<'a>),
-    Bridge(BuiltinOutboundSer<'a>),
+    Bridge(BridgeOutboundSer<'a>),
     Tailscale(BuiltinOutboundSer<'a>),
 }
 
@@ -751,7 +762,13 @@ impl<'a> OutboundWireSer<'a> {
             )),
             OutboundConfig::Direct => Self::Direct(ser_outbound!(BuiltinOutboundSer, node)),
             OutboundConfig::Block => Self::Block(ser_outbound!(BuiltinOutboundSer, node)),
-            OutboundConfig::Bridge => Self::Bridge(ser_outbound!(BuiltinOutboundSer, node)),
+            OutboundConfig::Bridge(c) => Self::Bridge(ser_outbound!(
+                BridgeOutboundSer,
+                node,
+                bridge_name: c.bridge_name.as_deref(),
+                iproute2_table_index: c.iproute2_table_index,
+                iproute2_rule_index: c.iproute2_rule_index,
+            )),
             OutboundConfig::Tailscale => Self::Tailscale(ser_outbound!(BuiltinOutboundSer, node)),
         }
     }

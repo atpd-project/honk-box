@@ -580,6 +580,12 @@ outbound_de_struct! {
     struct BridgeOutboundDe {
         #[serde(default)]
         interface: Option<String>,
+        #[serde(default)]
+        bridge_name: Option<String>,
+        #[serde(default)]
+        iproute2_table_index: Option<u32>,
+        #[serde(default)]
+        iproute2_rule_index: Option<u32>,
     }
 }
 

@@ -163,7 +163,7 @@ impl Node {
     pub fn has_raw_address(&self) -> bool {
         !self.dials_through_hops()
             && self.dialer.netns.is_none()
-            && !matches!(self.outbound, OutboundConfig::Bridge)
+            && !matches!(self.outbound, OutboundConfig::Bridge(_))
     }
 
     pub(crate) fn bind_detour(&mut self, hops: std::sync::Arc<[uuid::Uuid]>) {
@@ -210,7 +210,7 @@ impl Node {
             | OutboundConfig::Direct
             | OutboundConfig::Block
             | OutboundConfig::Chain(_)
-            | OutboundConfig::Bridge
+            | OutboundConfig::Bridge(_)
             | OutboundConfig::Tailscale => false,
         }
     }
@@ -649,7 +649,7 @@ impl Node {
     pub(crate) fn identity_material(&self) -> String {
         // A bridge has no server: only its tag tells two of them apart.
         let host = match self.outbound {
-            OutboundConfig::Bridge => &self.name,
+            OutboundConfig::Bridge(_) => &self.name,
             _ => self.host(),
         };
         format!(

@@ -11,10 +11,11 @@ use super::tls::WireTls;
 use crate::diagnostic::{SettingPath, SourceRef};
 use crate::node::validation::semantic_error;
 use crate::node::{
-    AnyTlsConfig, ChainConfig, HttpConfig, Hysteria2Config, MasqueConfig, NaiveConfig, Node,
-    OutboundConfig, QuicOptions, ShadowTlsConfig, ShadowsocksConfig, SnellConfig, Socks5Config,
-    SocksVersion, StreamTransportOptions, TrojanConfig, TrustTunnelConfig, TuicConfig, VlessConfig,
-    VlessMultiplex, VlessUdpEncoding, VmessConfig, WireGuardConfig,
+    AnyTlsConfig, BridgeConfig, ChainConfig, HttpConfig, Hysteria2Config, MasqueConfig,
+    NaiveConfig, Node, OutboundConfig, QuicOptions, ShadowTlsConfig, ShadowsocksConfig,
+    SnellConfig, Socks5Config, SocksVersion, StreamTransportOptions, TrojanConfig,
+    TrustTunnelConfig, TuicConfig, VlessConfig, VlessMultiplex, VlessUdpEncoding, VmessConfig,
+    WireGuardConfig,
 };
 use crate::options::vocab::{coalesce_equal, optional_flow, packet_network};
 use crate::types::NodeProtocol;
@@ -681,7 +682,12 @@ impl OutboundWireDe {
                 let mut meta = c.take_meta();
                 let (host, port) = extract_host_port(&meta);
                 meta.bind_interface = c.interface.or(meta.bind_interface);
-                (meta, host, port, OutboundConfig::Bridge)
+                let bridge = BridgeConfig {
+                    bridge_name: c.bridge_name.filter(|name| !name.is_empty()),
+                    iproute2_table_index: c.iproute2_table_index.filter(|&index| index != 0),
+                    iproute2_rule_index: c.iproute2_rule_index.filter(|&index| index != 0),
+                };
+                (meta, host, port, OutboundConfig::Bridge(bridge))
             }
         };
 

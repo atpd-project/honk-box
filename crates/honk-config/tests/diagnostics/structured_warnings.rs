@@ -712,7 +712,7 @@ fn a_bridge_outbound_is_named_where_direct_can_be() {
     let load = |options: &str| {
         warned_settings(&format!(
             r#"{{"outbounds":[
-                {{"type":"bridge","tag":"lan","bridge_name":"br0","iproute2_table_index":2{options}}},
+                {{"type":"bridge","tag":"lan","bridge_name":"br0","iproute2_table_index":2,"iproute2_rule_index":0{options}}},
                 {{"type":"bridge","tag":"lan2"}},
                 {{"type":"selector","tag":"pick","outbounds":["lan","lan2"]}},
                 {{"type":"selector","tag":"all","filter":".*"}}],
@@ -723,7 +723,11 @@ fn a_bridge_outbound_is_named_where_direct_can_be() {
         ))
     };
     let dns_detour = |config: &Config| config.dns.servers[0].to_upstream().unwrap().outbound;
-    let (plain, _) = load("").unwrap();
+    let (plain, warnings) = load("").unwrap();
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        // Only the missing `route.final` is reported, not the bridges.
+        assert_eq!(warnings, ["route.final"]);
+    }
     assert_eq!(dns_detour(&plain).as_deref(), Some("direct"));
     let (config, _) = load(r#","interface":"Ethernet 2""#).unwrap();
     assert_eq!(dns_detour(&config).as_deref(), Some("lan"));
@@ -741,14 +745,26 @@ fn a_bridge_outbound_is_named_where_direct_can_be() {
     let interfaces = |config: &Config| -> Vec<_> {
         let bridges = config
             .nodes()
-            .filter(|node| node.outbound == honk_config::node::OutboundConfig::Bridge);
+            .filter(|node| node.protocol() == honk_config::types::NodeProtocol::Bridge);
         bridges
-            .map(|node| (node.id, node.dialer.bind_interface.clone()))
+            .map(|node| {
+                let interface = node.dialer.bind_interface.clone();
+                (node.id, interface, node.outbound.clone())
+            })
             .collect()
     };
     let bridges = interfaces(&config);
     assert_eq!(bridges[0].1.as_deref(), Some("Ethernet 2"));
     assert_eq!(bridges[1].1, None);
+    let kept = honk_config::node::BridgeConfig {
+        bridge_name: Some("br0".into()),
+        iproute2_table_index: Some(2),
+        iproute2_rule_index: None,
+    };
+    assert_eq!(
+        bridges[0].2,
+        honk_config::node::OutboundConfig::Bridge(kept)
+    );
     assert_eq!(interfaces(&written), bridges);
 
     for bad in [
@@ -757,5 +773,21 @@ fn a_bridge_outbound_is_named_where_direct_can_be() {
         r#","mtu":1500"#,
     ] {
         assert!(load(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_bridge_outbound_refuses_what_the_kernel_would() {
+    for (option, good) in [
+        (r#""bridge_name":"honk-br.0""#, true),
+        (r#""bridge_name":"a-name-too-long-""#, false),
+        (r#""bridge_name":"a/b""#, false),
+        (r#""iproute2_table_index":2300"#, true),
+        (r#""iproute2_table_index":254"#, false),
+        (r#""iproute2_rule_index":32765"#, true),
+        (r#""iproute2_rule_index":32766"#, false),
+    ] {
+        let config = format!(r#"{{"outbounds":[{{"type":"bridge","tag":"lan",{option}}}]}}"#);
+        assert_eq!(warned_settings(&config).is_ok(), good, "{option}");
     }
 }
