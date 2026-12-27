@@ -7,6 +7,12 @@ on:
     branches: [main, stable, testing, android]
     # Not `labeled`: a PR opened with a label would start two runs. `changes` reads the labels itself.
     types: [opened, synchronize, reopened]
+  # Daily windows/android cache prewarm on the default branch (testing):
+  # heavy lanes never run on testing pushes, so their rust-cache was never
+  # saved where PRs can restore it (base-branch scope) and every PR run
+  # cold-compiled. The schedule runs only windows+android (see decide).
+  schedule:
+    - cron: '43 2 * * *'
   workflow_dispatch:
     inputs:
       ebpf:
@@ -21,7 +27,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-{0}-{1}-{2}', github.workflow, github.event.pull_request.head.repo.full_name || github.repository, github.head_ref) || (github.ref == 'refs/heads/main' && format('ci-{0}-{1}', github.workflow, github.run_id) || format('ci-{0}-{1}-{2}', github.workflow, github.repository, github.ref_name)) }}
+  group: ${{ github.event_name == 'schedule' && format('ci-{0}-prewarm-{1}', github.workflow, github.run_id) || github.event_name == 'pull_request' && format('ci-{0}-{1}-{2}', github.workflow, github.event.pull_request.head.repo.full_name || github.repository, github.head_ref) || (github.ref == 'refs/heads/main' && format('ci-{0}-{1}', github.workflow, github.run_id) || format('ci-{0}-{1}-{2}', github.workflow, github.repository, github.ref_name)) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
 
 
@@ -179,23 +185,24 @@ jobs:
             })).map(label => label.name) : [];
             const push = context.eventName === "push";
             const dispatch = context.eventName === "workflow_dispatch";
+            const schedule = context.eventName === "schedule"; // cache prewarm: windows+android only
             const filterRan = process.env.FILTER_OUTCOME === "success";
             const filterFailed = (pr || (push && process.env.EVENT_FORCED !== "true" && process.env.EVENT_BEFORE !== "0000000000000000000000000000000000000000")) && !filterRan;
             const pushFallback = push && !filterRan;
             const full = labels.includes("ci:full");
-            const code = dispatch ? true : pr ? (filterFailed || filters.code === "true" || full) : (pushFallback || filters.code === "true");
-            const scripts = dispatch ? true : pr ? (filterFailed || filters.scripts === "true" || full) : (pushFallback || filters.scripts === "true");
-            const docs = dispatch ? true : pr ? (filterFailed || filters.code === "true" || filters.docs === "true" || full) : (pushFallback || filters.code === "true" || filters.docs === "true");
+            const code = schedule ? false : dispatch ? true : pr ? (filterFailed || filters.code === "true" || full) : (pushFallback || filters.code === "true");
+            const scripts = schedule ? false : dispatch ? true : pr ? (filterFailed || filters.scripts === "true" || full) : (pushFallback || filters.scripts === "true");
+            const docs = schedule ? false : dispatch ? true : pr ? (filterFailed || filters.code === "true" || filters.docs === "true" || full) : (pushFallback || filters.code === "true" || filters.docs === "true");
             const releaseBranch = context.ref === "refs/heads/main" || context.ref === "refs/heads/stable";
             const protectedBranch = releaseBranch || context.ref === "refs/heads/testing";
             // Fast gate on PRs and testing pushes keeps fmt/clippy/unit tests/scripts/eBPF object cache only.
             // Heavy lanes (smoke/aarch64/features-*/windows/android/ebpf-recent) are decoupled from testing pushes
             // and run on main/stable pushes, manual dispatch (full=true), or opt-in PR labels.
-            const heavy = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full || labels.includes("ci:heavy")) : (releaseBranch && (pushFallback || filters.code === "true"));
-            const floor = dispatch ? Boolean(inputs.ebpf || inputs.full) : pr ? (filterFailed || labels.includes("ci:ebpf") || full) : (protectedBranch && (pushFallback || filters.ebpf === "true"));
-            const ebpfRecent = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full) : (releaseBranch && (pushFallback || filters.ebpf === "true"));
-            const windows = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || labels.includes("ci:windows") || labels.includes("ci:heavy") || full) : (releaseBranch && (pushFallback || filters.code === "true"));
-            const android = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || labels.includes("ci:android") || labels.includes("ci:heavy") || full) : (releaseBranch && (pushFallback || filters.code === "true"));
+            const heavy = schedule ? false : dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full || labels.includes("ci:heavy")) : (releaseBranch && (pushFallback || filters.code === "true"));
+            const floor = schedule ? false : dispatch ? Boolean(inputs.ebpf || inputs.full) : pr ? (filterFailed || labels.includes("ci:ebpf") || full) : (protectedBranch && (pushFallback || filters.ebpf === "true"));
+            const ebpfRecent = schedule ? false : dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full) : (releaseBranch && (pushFallback || filters.ebpf === "true"));
+            const windows = schedule ? true : dispatch ? Boolean(inputs.full) : pr ? (filterFailed || labels.includes("ci:windows") || labels.includes("ci:heavy") || full) : (releaseBranch && (pushFallback || filters.code === "true"));
+            const android = schedule ? true : dispatch ? Boolean(inputs.full) : pr ? (filterFailed || labels.includes("ci:android") || labels.includes("ci:heavy") || full) : (releaseBranch && (pushFallback || filters.code === "true"));
             // Fail-closed: force rebuild on filter failure, force-push, ci:full, or manual dispatch.
             const ebpfForce = filterFailed || pushFallback || full || dispatch || (push && process.env.EVENT_FORCED === "true");
             const ebpfObjChanged = filters["ebpf-object"] === "true";
@@ -623,10 +630,13 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  # Heavy lanes depend only on `changes` (+ build-ebpf for the shared object)
+  # and run in parallel with lint/test; ci-ok is the single gate. Waiting for
+  # lint/test first added ~12m of wall clock to a full run for no coverage.
   smoke:
     name: DNS smoke (release honk-core)
-    needs: [changes, docs, scripts, lint, test]
-    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -883,8 +893,8 @@ jobs:
           if-no-files-found: error
 
   ebpf-build:
-    needs: [changes, build-ebpf, docs, scripts, lint, test]
-    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    needs: [changes, build-ebpf]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') }}
     name: Real-kernel test build
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -1151,8 +1161,8 @@ jobs:
           if-no-files-found: error
 
   aarch64:
-    needs: [changes, docs, scripts, lint, test]
-    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
     name: cargo nextest (aarch64)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
@@ -1241,8 +1251,8 @@ jobs:
 
   features-check:
     name: Independent feature sets & eBPF compile checks
-    needs: [changes, build-ebpf, docs, scripts, lint, test]
-    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true' || needs.changes.outputs.run_heavy == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    needs: [changes, build-ebpf]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true' || needs.changes.outputs.run_heavy == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -1305,8 +1315,8 @@ jobs:
 
   features-native:
     name: Independent feature sets (native API tests)
-    needs: [changes, docs, scripts, lint, test]
-    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -1348,8 +1358,8 @@ jobs:
 
   features-boundaries:
     name: Independent feature sets (rprx & dns-syslog)
-    needs: [changes, docs, scripts, lint, test]
-    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -1421,8 +1431,8 @@ jobs:
 
   windows-lint:
     name: Windows clippy & unit tests
-    needs: [changes, docs, scripts, lint, test]
-    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_windows == 'true') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_windows == 'true') }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -1439,7 +1449,11 @@ jobs:
         with:
           key: windows-lint-${{ steps.toolchain.outputs.stable }}
           cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
+          # Save on PRs too (PR-scoped, same-PR re-push reuse) and on the
+          # daily schedule/protected pushes (base-branch scope PRs restore).
+          # Previously save-if excluded PRs while the lane never ran on
+          # testing pushes, so no windows cache ever existed.
+          save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable' }}
       - name: Download & verify the drivers honk-box.exe embeds
         shell: pwsh
         run: ci/fetch-windows-drivers.ps1
@@ -1481,8 +1495,8 @@ jobs:
 
   android-lint:
     name: Android clippy gate (arm64 + eBPF)
-    needs: [changes, build-ebpf, docs, scripts, lint, test]
-    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_android == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') && (needs.docs.result == 'success' || needs.docs.result == 'skipped') && (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') && (needs.lint.result == 'success' || needs.lint.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    needs: [changes, build-ebpf]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_android == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -1506,7 +1520,8 @@ jobs:
         with:
           key: android-lint-${{ steps.toolchain.outputs.stable }}
           cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
+          # Same cache-save fix as windows-lint (see there).
+          save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable' }}
       - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
       - name: Restore Android NDK cache
@@ -1529,7 +1544,7 @@ jobs:
           echo "ANDROID_NDK_HOME=$ndk_root" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ndk_root" >> "$GITHUB_ENV"
       - name: Save Android NDK cache
-        if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') && steps.ndk-cache.outputs.cache-hit != 'true' }}
+        if: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') && steps.ndk-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.ANDROID_HOME }}/ndk/${{ env.ANDROID_NDK_VERSION }}
