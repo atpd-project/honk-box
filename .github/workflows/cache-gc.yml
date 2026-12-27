@@ -111,6 +111,29 @@ jobs:
               for old in items[1:]:
                   to_delete[old["id"]] = (old, f"duplicate:{p}")
 
+          # Rule 1b: rust/musl cache generations. Swatinem keys end in a
+          # workspace/lock hash, so every lock change leaves a full-size
+          # older generation behind (observed 3 generations x ~0.5GiB per
+          # lane, >10GiB total). Keep only the newest per family (key minus
+          # trailing hash segment) and protect it from the LRU cap below,
+          # so windows/android prewarm caches survive between PR runs.
+          import re as _re
+          def family_of(key):
+              if key.startswith("v0-rust-") or key.startswith("musl-"):
+                  return _re.sub(r"-[0-9a-f]{8,}$", "", key)
+              return None
+          by_family = {}
+          for c in caches:
+              fam = family_of(c["key"])
+              if fam is not None:
+                  by_family.setdefault(fam, []).append(c)
+          for fam, items in by_family.items():
+              items.sort(key=lambda c: parse_ts(c["last_accessed_at"]), reverse=True)
+              protected.add(items[0]["id"])
+              for old in items[1:]:
+                  if old["id"] not in protected:
+                      to_delete[old["id"]] = (old, f"generation:{fam}")
+
           # Rule 2: PR-ref caches untouched for > 3 days, or non-primary feature-branch caches > 1 day.
           feature_ttl = dt.timedelta(days=1)
           for c in caches:
