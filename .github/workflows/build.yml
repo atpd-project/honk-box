@@ -294,10 +294,31 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # Client (embedded wintun.dll) and server (server_inbounds) variants are
+  # matrix legs: same setup/build/package shape, per-leg features, cache
+  # key, package name and exe name. TUN/API smoke steps are client-only.
   build-windows:
-    name: Build Windows x86_64 (embedded wintun.dll, no eBPF)
+    name: ${{ matrix.name }}
     runs-on: windows-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: client
+            name: Build Windows x86_64 (embedded wintun.dll, no eBPF)
+            cache_key: release-windows-x86_64
+            features: clash_api,userspace_native_api,tailscale
+            build_label: "Build single-binary honk-box.exe (client-only, no server-inbounds)"
+            pkg: honk-box-windows-x86_64
+            exe: honk-box.exe
+          - variant: server
+            name: Build Windows Server x86_64 (server_inbounds, no eBPF)
+            cache_key: release-windows-server-x86_64
+            features: server_inbounds
+            build_label: "Build single-binary honk-server.exe (server_inbounds, no eBPF)"
+            pkg: honk-box-server-windows-x86_64
+            exe: honk-server.exe
     env:
       # Without a generator, cmake-rs drops /O2 and /DNDEBUG from BoringSSL.
       CMAKE_GENERATOR: Ninja
@@ -316,19 +337,22 @@ jobs:
           echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Download & verify the signed wintun.dll and WinDivert driver
+        if: ${{ matrix.variant == 'client' }}
         shell: pwsh
         run: ci/fetch-windows-drivers.ps1
 
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: release-windows-x86_64
+          key: ${{ matrix.cache_key }}
           save-if: false
 
-      - name: Build single-binary honk-box.exe (client-only, no server-inbounds)
+      - name: ${{ matrix.build_label }}
         shell: pwsh
+        env:
+          FEATURES: ${{ matrix.features }}
         run: |
-          cargo build --locked --profile release-perf -p honk-box --bin honk-box --no-default-features --features clash_api,userspace_native_api,tailscale
+          cargo build --locked --profile release-perf -p honk-box --bin honk-box --no-default-features --features $env:FEATURES
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\target\release-perf\honk-box.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -338,6 +362,7 @@ jobs:
       # No wintun.dll lies beside the executable here, so both `--tun` and a `tun` inbound
       # start only if the embedded copy is used.
       - name: Start TUN from the single binary
+        if: ${{ matrix.variant == 'client' }}
         shell: pwsh
         run: |
           if (Test-Path .\target\release-perf\wintun.dll) { throw "wintun.dll is beside the executable" }
@@ -345,6 +370,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Query both control APIs of the single binary
+        if: ${{ matrix.variant == 'client' }}
         shell: pwsh
         run: |
           $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\apis"
@@ -366,95 +392,47 @@ jobs:
             $honk.Kill()
           }
 
-      - name: Package Windows x86_64 zip
+      - name: Package ${{ matrix.pkg }} zip
         shell: pwsh
+        env:
+          VARIANT: ${{ matrix.variant }}
+          PKG_NAME: ${{ matrix.pkg }}
+          EXE_NAME: ${{ matrix.exe }}
+          FEATURES: ${{ matrix.features }}
         run: |
-          $pkg = "dist\honk-box-windows-x86_64"
+          $pkg = "dist\$env:PKG_NAME"
           New-Item -ItemType Directory -Force -Path $pkg | Out-Null
-          Copy-Item .\target\release-perf\honk-box.exe "$pkg\honk-box.exe"
+          Copy-Item .\target\release-perf\honk-box.exe "$pkg\$env:EXE_NAME" -Force
           Copy-Item LICENSE, README.md, README.zh.md, config.min.json $pkg
-          Copy-Item $env:WINDIVERT_LICENSE "$pkg\LICENSE.WinDivert"
-          @(
-            "source_commit=$env:GITHUB_SHA"
-            "target=x86_64-pc-windows-msvc"
-            "wintun_version=0.14.1"
-            "windivert_version=2.2.2"
-            "features=clash_api,userspace_native_api,tailscale"
-          ) | Set-Content "$pkg\BUILD_INFO"
-          $h1 = (Get-FileHash "$pkg\honk-box.exe" -Algorithm SHA256).Hash.ToLower()
-          @("$h1  honk-box.exe") | Set-Content "$pkg\SHA256SUMS"
-          Compress-Archive -Path "$pkg\*" -DestinationPath "dist\honk-box-windows-x86_64.zip" -Force
-          Get-Item "dist\honk-box-windows-x86_64.zip" | Select-Object Name, Length
+          if ($env:VARIANT -eq "client") {
+            Copy-Item $env:WINDIVERT_LICENSE "$pkg\LICENSE.WinDivert"
+            $info = @(
+              "source_commit=$env:GITHUB_SHA"
+              "target=x86_64-pc-windows-msvc"
+              "wintun_version=0.14.1"
+              "windivert_version=2.2.2"
+              "features=$env:FEATURES"
+            )
+          } else {
+            $info = @(
+              "source_commit=$env:GITHUB_SHA"
+              "target=x86_64-pc-windows-msvc"
+              "profile=release-perf"
+              "mode=userspace-server-no-ebpf"
+              "features=$env:FEATURES"
+            )
+          }
+          $info | Set-Content "$pkg\BUILD_INFO"
+          $h1 = (Get-FileHash "$pkg\$env:EXE_NAME" -Algorithm SHA256).Hash.ToLower()
+          @("$h1  $env:EXE_NAME") | Set-Content "$pkg\SHA256SUMS"
+          Compress-Archive -Path "$pkg\*" -DestinationPath "dist\$env:PKG_NAME.zip" -Force
+          Get-Item "dist\$env:PKG_NAME.zip" | Select-Object Name, Length
 
-      - name: Upload Windows artifact
+      - name: Upload ${{ matrix.pkg }} artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: honk-box-windows-x86_64
-          path: dist/honk-box-windows-x86_64.zip
-          retention-days: 7
-          if-no-files-found: error
-
-  build-windows-server:
-    name: Build Windows Server x86_64 (server_inbounds, no eBPF)
-    runs-on: windows-latest
-    timeout-minutes: 45
-    env:
-      # Without a generator, cmake-rs drops /O2 and /DNDEBUG from BoringSSL.
-      CMAKE_GENERATOR: Ninja
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup MSVC environment
-        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
-
-      - name: Install build tools (nasm, ninja, llvm)
-        shell: pwsh
-        run: |
-          choco install -y nasm ninja llvm
-          echo "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          echo "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: release-windows-server-x86_64
-          save-if: false
-
-      - name: Build single-binary honk-server.exe (server_inbounds, no eBPF)
-        shell: pwsh
-        run: |
-          cargo build --locked --profile release-perf -p honk-box --bin honk-box --no-default-features --features server_inbounds
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\target\release-perf\honk-box.exe --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python ci/check-windows-boringssl.py .\target\release-perf\honk-box.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Package Windows Server x86_64 zip
-        shell: pwsh
-        run: |
-          $pkg = "dist\honk-box-server-windows-x86_64"
-          New-Item -ItemType Directory -Force -Path $pkg | Out-Null
-          Copy-Item .\target\release-perf\honk-box.exe "$pkg\honk-server.exe" -Force
-          Copy-Item LICENSE, README.md, README.zh.md, config.min.json $pkg
-          @(
-            "source_commit=$env:GITHUB_SHA"
-            "target=x86_64-pc-windows-msvc"
-            "profile=release-perf"
-            "mode=userspace-server-no-ebpf"
-            "features=server_inbounds"
-          ) | Set-Content "$pkg\BUILD_INFO"
-          $h1 = (Get-FileHash "$pkg\honk-server.exe" -Algorithm SHA256).Hash.ToLower()
-          @("$h1  honk-server.exe") | Set-Content "$pkg\SHA256SUMS"
-          Compress-Archive -Path "$pkg\*" -DestinationPath "dist\honk-box-server-windows-x86_64.zip" -Force
-          Get-Item "dist\honk-box-server-windows-x86_64.zip" | Select-Object Name, Length
-
-      - name: Upload Windows Server artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: honk-box-server-windows-x86_64
-          path: dist/honk-box-server-windows-x86_64.zip
+          name: ${{ matrix.pkg }}
+          path: dist/${{ matrix.pkg }}.zip
           retention-days: 7
           if-no-files-found: error
 
