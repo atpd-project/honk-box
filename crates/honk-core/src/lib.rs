@@ -14,8 +14,7 @@
 
 pub mod box_runtime;
 #[cfg(feature = "clash_api")]
-pub mod clash_log;
-#[cfg(unix)]
+pub use honk_provider::clash_log;
 #[doc(hidden)]
 pub mod configuration;
 pub mod connection_tracker;
@@ -23,11 +22,11 @@ pub mod connection_tracker;
 pub mod control;
 #[cfg(not(unix))]
 pub mod control {
-    pub mod packet_sniffer;
+    pub use honk_router::sniff::packet_sniffer;
     #[cfg(feature = "userspace")]
     pub(crate) mod probers;
-    pub mod quic;
-    pub mod tcp_sniff;
+    pub use honk_router::sniff::quic;
+    pub use honk_router::sniff::tcp_sniff;
 }
 #[doc(hidden)]
 pub mod digest;
@@ -41,11 +40,8 @@ pub mod experimental;
 pub mod logging;
 pub mod rule_set_remote;
 pub use experimental::mode;
-#[cfg(feature = "userspace")]
 mod bridged;
-#[cfg(feature = "userspace")]
 pub mod flow_router;
-#[cfg(feature = "userspace")]
 mod flow_sniff;
 #[cfg(any(unix, feature = "userspace"))]
 mod group_health;
@@ -53,8 +49,7 @@ mod group_health;
 pub mod native_bridge;
 #[cfg(all(target_os = "linux", test))]
 mod network_namespace_tests;
-#[cfg(any(unix, feature = "userspace"))]
-pub mod ntp;
+pub use honk_provider::ntp;
 #[cfg_attr(not(feature = "native_api"), path = "observe/inert.rs")]
 #[doc(hidden)]
 pub mod observe;
@@ -69,15 +64,15 @@ mod routing_memory_tests;
 #[cfg(all(unix, test))]
 mod routing_tests;
 pub mod service;
-pub mod sniffing;
-pub mod stats;
+pub use honk_provider::stats;
+pub use honk_router::sniff::tls_http as sniffing;
 #[cfg(feature = "tailscale")]
 pub mod tailscale;
 #[cfg(feature = "userspace")]
 pub mod userspace;
 
 /// Its endpoint-driver deaths are lifecycle noise; log capture for the APIs excludes it.
-pub const QUIET_TARGET: &str = "quinn::endpoint";
+pub use honk_provider::QUIET_TARGET;
 
 /// Trust the CA certificates of the `certificate` section from now on. Call it before
 /// the first download.

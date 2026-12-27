@@ -31,6 +31,7 @@ fn selector_and_clash_state_round_trip() {
     assert_eq!(db.load_clash_global().as_deref(), Some("proxy"));
 }
 
+#[cfg(unix)]
 #[test]
 fn writer_keeps_the_directory_locked_after_the_cache_reader_closes() {
     use nix::fcntl::{Flock, FlockArg};

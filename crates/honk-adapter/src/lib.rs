@@ -35,6 +35,11 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 
+/// Probes whether a bare pooled connection entry is currently live for `addr`.
+pub trait BarePoolProbe: Send + Sync {
+    fn has_live_bare_entry(&self, addr: &str) -> bool;
+}
+
 /// Constant-time byte-slice equality for comparing credentials and auth tags.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {

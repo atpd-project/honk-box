@@ -209,6 +209,14 @@ fn config_reserved_mark_mask_matches_the_datapath() {
     );
 }
 
+struct FakeBarePool(std::sync::atomic::AtomicBool);
+
+impl honk_adapter::BarePoolProbe for FakeBarePool {
+    fn has_live_bare_entry(&self, _addr: &str) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 #[test]
 fn warm_snapshot_routes_vless_sessions() {
     let mut snapshot = WarmSnapshot::default();
@@ -222,11 +230,11 @@ fn warm_snapshot_routes_vless_sessions() {
     assert_eq!(snapshot.vless_sessions, 2);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn warm_snapshot_attributes_reasons_and_prunes_cold_nodes() {
     let stats = StatsManager::new();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let addr: std::net::SocketAddr = "127.0.0.1:8388".parse().unwrap();
     let mut node = honk_config::node::Node {
         name: "ss".into(),
         address: addr.to_string(),
@@ -238,14 +246,12 @@ async fn warm_snapshot_attributes_reasons_and_prunes_cold_nodes() {
     let generation =
         honk_outbound::runtime::OutboundRuntimeRegistry::build(std::slice::from_ref(&node))
             .unwrap();
-    let pool = crate::pool::ConnectionPool::new();
+    let pool = FakeBarePool(std::sync::atomic::AtomicBool::new(false));
 
     let cold = stats.warm_snapshot(&generation, &pool);
     assert_eq!(cold, WarmSnapshot::default());
 
-    let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-    let _accepted = listener.accept().await.unwrap();
-    pool.deposit_tcp(&addr.to_string(), stream).await;
+    pool.0.store(true, Ordering::Relaxed);
 
     let unmarked = stats.warm_snapshot(&generation, &pool);
     assert_eq!(unmarked.traffic_nodes, 1);
@@ -258,18 +264,18 @@ async fn warm_snapshot_attributes_reasons_and_prunes_cold_nodes() {
 
     // Once the resource is gone, its marks go with it: re-warming
     // without a mark counts as traffic again.
-    let pool = crate::pool::ConnectionPool::new();
+    pool.0.store(false, Ordering::Relaxed);
     assert_eq!(
         stats.warm_snapshot(&generation, &pool),
         WarmSnapshot::default()
     );
-    let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-    pool.deposit_tcp(&addr.to_string(), stream).await;
+    pool.0.store(true, Ordering::Relaxed);
     let rewarmed = stats.warm_snapshot(&generation, &pool);
     assert_eq!(rewarmed.traffic_nodes, 1);
     assert_eq!(rewarmed.preconnect_nodes, 0);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn warm_snapshot_keeps_marks_while_quic_client_count_is_unknown() {
     use honk_outbound::runtime::{ProtocolRuntime, QuicRuntimeClient};
@@ -300,7 +306,7 @@ async fn warm_snapshot_keeps_marks_while_quic_client_count_is_unknown() {
         honk_outbound::runtime::OutboundRuntimeRegistry::build(std::slice::from_ref(&node))
             .unwrap();
     let runtime = generation.get(&node.id).unwrap();
-    let pool = crate::pool::ConnectionPool::new();
+    let pool = FakeBarePool(std::sync::atomic::AtomicBool::new(false));
 
     // Cold node: the mark is pruned with the missing resource.
     stats.mark_warm(node.id, WarmReason::Udp);
@@ -346,28 +352,16 @@ async fn warm_snapshot_keeps_marks_while_quic_client_count_is_unknown() {
     generation.shutdown().await;
 }
 
-#[cfg(feature = "ebpf")]
 #[test]
 fn nfqueue_kernel_stats_failures_are_visible() {
     let stats = StatsManager::new();
-    stats.update_udp_nfqueue_service_stats(honk_nfqueue::QueueStats {
-        kernel_queue_depth: 7,
-        kernel_dropped: 2,
-        kernel_user_dropped: 3,
-        held_packets: 4,
-        held_peak: 5,
-        socket_receive_buffer_bytes: 6,
-    });
+    stats.update_udp_nfqueue_service_stats(7, 2, 3, 4, 5, 6);
     let available = stats.udp_snapshot().nfqueue;
     assert!(available.kernel_stats_available);
     assert_eq!(available.kernel_queue_depth, 7);
     assert_eq!(available.kernel_stats_read_errors, 0);
 
-    stats.update_udp_nfqueue_local_stats(honk_nfqueue::QueueLocalStats {
-        held_packets: 1,
-        held_peak: 6,
-        socket_receive_buffer_bytes: 8192,
-    });
+    stats.update_udp_nfqueue_local_stats(1, 6, 8192);
     stats.record_udp_nfqueue_service_stats_error();
     let unavailable = stats.udp_snapshot().nfqueue;
     assert!(!unavailable.kernel_stats_available);

@@ -109,27 +109,13 @@ pub(crate) fn prepare_nfqueue_startup(config: &mut Config, mock_mode: bool) -> b
 }
 
 fn probe_runtime_data_dir(path: &std::path::Path) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-
     std::fs::create_dir_all(path)?;
     if !std::fs::metadata(path)?.is_dir() {
         return Err(std::io::Error::other(
             "runtime data path is not a directory",
         ));
     }
-
-    let probe = path.join(format!(
-        ".honk-write-probe-{}",
-        uuid::Uuid::new_v4().as_simple()
-    ));
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&probe)?;
-    drop(file);
-    std::fs::remove_file(probe)
+    platform::secure_fs::probe_writable_dir(path)
 }
 
 pub(crate) fn prepare_runtime_data_dir_with_fallback(

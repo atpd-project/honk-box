@@ -1,3 +1,8 @@
+pub mod packet_sniffer;
+pub mod quic;
+pub mod tcp_sniff;
+pub mod tls_http;
+
 use honk_config::routing::SNIFFED_PROTOCOLS;
 
 use super::{

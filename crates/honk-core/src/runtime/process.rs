@@ -288,27 +288,10 @@ pub(crate) fn reload_running_instance(cli: &Cli) -> anyhow::Result<(libc::pid_t,
 /// Publishes the PID of an instance without the kernel datapath for `honk-box reload`.
 /// The lock protects nothing else, so a failure does not stop the instance.
 pub(crate) fn publish_userspace_instance(data_dir: &Path) -> Option<InstanceLockGuard> {
-    let publish = || -> anyhow::Result<InstanceLockGuard> {
-        use nix::fcntl::{Flock, FlockArg};
-
-        std::fs::create_dir_all(data_dir)?;
-        let platform::OpenedInstanceLock {
-            file,
-            directory,
-            path,
-        } = platform::open_data_dir_lock(data_dir, true)?;
-        let mut lock =
-            Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(|(_, error)| {
-                anyhow::anyhow!("another instance may hold {}: {error}", path.display())
-            })?;
-        platform::verify_instance_lock(&directory, &lock, &path)?;
-        publish_instance_pid(&mut lock)?;
-        Ok(InstanceLockGuard {
-            _lock: lock,
-            _directory: Some(directory),
+    platform::secure_fs::acquire_data_dir_instance_lock(data_dir, std::time::Duration::ZERO)
+        .map(|lock| InstanceLockGuard {
+            _kind: InstanceLockKind::Secure(lock),
         })
-    };
-    publish()
         .inspect_err(|error| {
             warn!(
                 error = format_args!("{error:#}"),
@@ -329,9 +312,17 @@ pub(crate) fn publish_userspace_instance(data_dir: &Path) -> Option<InstanceLock
 /// It is taken before the configuration or the state db is opened, so a
 /// successor that fails to take it leaves nothing behind.
 #[derive(Debug)]
+enum InstanceLockKind {
+    Flock {
+        _lock: nix::fcntl::Flock<std::fs::File>,
+        _directory: Option<std::fs::File>,
+    },
+    Secure(platform::secure_fs::FileLock),
+}
+
+#[derive(Debug)]
 pub(crate) struct InstanceLockGuard {
-    _lock: nix::fcntl::Flock<std::fs::File>,
-    _directory: Option<std::fs::File>,
+    _kind: InstanceLockKind,
 }
 
 #[cfg(test)]
@@ -367,8 +358,10 @@ pub(crate) fn acquire_instance_lock_file(
                 }
                 publish_instance_pid(&mut flock)?;
                 return Ok(InstanceLockGuard {
-                    _lock: flock,
-                    _directory: directory,
+                    _kind: InstanceLockKind::Flock {
+                        _lock: flock,
+                        _directory: directory,
+                    },
                 });
             }
             Err((f, _)) if std::time::Instant::now() < deadline => {

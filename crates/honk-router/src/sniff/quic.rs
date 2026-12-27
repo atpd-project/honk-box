@@ -20,7 +20,7 @@
 //!    (and across Initial packets, which may arrive out of order).
 //! 4. [`parse_client_hello`] reads the TLS handshake message at CRYPTO
 //!    stream offset 0 and extracts the SNI hostname via the shared
-//!    ClientHello parser in [`crate::sniffing`].
+//!    ClientHello parser in [`super::tls_http`].
 //!
 //! Retry packets, 0-RTT packets and version negotiation are not handled:
 //! they carry no ClientHello we can use.
@@ -30,16 +30,31 @@ use aes_gcm::aes::cipher::BlockCipherEncrypt;
 use aes_gcm::aes::{Aes128, Block as AesBlock};
 use aes_gcm::{Aes128Gcm, KeyInit, Nonce};
 use hkdf::Hkdf;
-use honk_outbound::quic::hkdf_expand_label;
 use sha2::Sha256;
 use std::collections::BTreeMap;
 
+/// Pure RFC 8446 §7.1 `HKDF-Expand-Label` with empty context, inlined to keep
+/// `honk-router` independent of `honk-transport`.
+fn hkdf_expand_label(
+    prk: &Hkdf<Sha256>,
+    label: &[u8],
+    out: &mut [u8],
+) -> Result<(), hkdf::InvalidLength> {
+    const PREFIX: &[u8] = b"tls13 ";
+    let length = u16::try_from(out.len()).map_err(|_| hkdf::InvalidLength)?;
+    let label_len = u8::try_from(PREFIX.len() + label.len()).map_err(|_| hkdf::InvalidLength)?;
+    prk.expand_multi_info(
+        &[&length.to_be_bytes(), &[label_len], PREFIX, label, &[0]],
+        out,
+    )
+}
+
 /// QUIC draft-29 (legacy deployments, #64 P1-10).
-pub(crate) const QUIC_VERSION_DRAFT_29: u32 = 0xff00_001d;
+pub const QUIC_VERSION_DRAFT_29: u32 = 0xff00_001d;
 /// QUIC version 1 (RFC 9000).
-pub(crate) const QUIC_VERSION_1: u32 = 0x0000_0001;
+pub const QUIC_VERSION_1: u32 = 0x0000_0001;
 /// QUIC version 2 (RFC 9369).
-pub(crate) const QUIC_VERSION_2: u32 = 0x6b33_43cf;
+pub const QUIC_VERSION_2: u32 = 0x6b33_43cf;
 
 /// QUIC draft-29 initial salt.
 const INITIAL_SALT_DRAFT_29: [u8; 20] = [
@@ -492,22 +507,22 @@ pub(crate) fn parse_client_hello(stream: &[u8]) -> ClientHelloParse {
     if stream.len() < 4 + hs_len {
         return ClientHelloParse::Incomplete;
     }
-    match crate::sniffing::parse_client_hello_details(&stream[4..4 + hs_len]) {
+    match super::tls_http::parse_client_hello_details(&stream[4..4 + hs_len]) {
         Some(hello) if hello.has_ech => ClientHelloParse::CompleteEch,
         Some(hello) => ClientHelloParse::Complete(hello.domain),
         None => ClientHelloParse::Complete(None),
     }
 }
 
-#[cfg(test)]
-pub(crate) mod test_utils {
+#[cfg(any(test, feature = "test_support"))]
+pub mod test_utils {
     //! Shared helpers for QUIC sniffer tests: RFC test vectors, a TLS
     //! ClientHello builder, and the encryption-side mirror of the
     //! decryption pipeline for round-trip tests.
     use super::*;
 
     /// Decode a hex string, ignoring whitespace.
-    pub(crate) fn unhex(s: &str) -> Vec<u8> {
+    pub fn unhex(s: &str) -> Vec<u8> {
         let digits: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
         assert!(digits.len().is_multiple_of(2), "odd-length hex string");
         digits
@@ -523,18 +538,18 @@ pub(crate) mod test_utils {
     /// RFC 9001 A.2 protected client Initial packet (DCID 0x8394c8f03e515708,
     /// packet number 2), whose CRYPTO frame carries a ClientHello for
     /// "example.com".
-    pub(crate) fn rfc9001_client_initial() -> Vec<u8> {
+    pub fn rfc9001_client_initial() -> Vec<u8> {
         unhex(include_str!("quic_testdata/rfc9001_client_initial.hex"))
     }
 
     /// Build a TLS ClientHello handshake message (type + 3-byte length +
     /// body), optionally carrying an SNI extension.
-    pub(crate) fn build_client_hello(sni: Option<&str>) -> Vec<u8> {
+    pub fn build_client_hello(sni: Option<&str>) -> Vec<u8> {
         build_client_hello_with(sni, &[])
     }
 
     /// [`build_client_hello`] with raw `extra` extensions after the SNI.
-    pub(crate) fn build_client_hello_with(sni: Option<&str>, extra: &[u8]) -> Vec<u8> {
+    pub fn build_client_hello_with(sni: Option<&str>, extra: &[u8]) -> Vec<u8> {
         let mut extensions = Vec::new();
         if let Some(sni) = sni {
             let name = sni.as_bytes();
@@ -567,7 +582,7 @@ pub(crate) mod test_utils {
     }
 
     /// Encode a QUIC variable-length integer.
-    pub(crate) fn encode_varint(value: u64) -> Vec<u8> {
+    pub fn encode_varint(value: u64) -> Vec<u8> {
         if value < 1 << 6 {
             vec![value as u8]
         } else if value < 1 << 14 {
@@ -580,7 +595,7 @@ pub(crate) mod test_utils {
     }
 
     /// Wrap `data` in a CRYPTO frame at stream `offset`.
-    pub(crate) fn wrap_crypto_frame(offset: u64, data: &[u8]) -> Vec<u8> {
+    pub fn wrap_crypto_frame(offset: u64, data: &[u8]) -> Vec<u8> {
         let mut out = vec![0x06];
         out.extend_from_slice(&encode_varint(offset));
         out.extend_from_slice(&encode_varint(data.len() as u64));
@@ -591,7 +606,7 @@ pub(crate) mod test_utils {
     /// Encrypt `plaintext` frames into a protected Initial packet: the
     /// encryption-side mirror of [`decrypt_initial_datagram`], used for
     /// round-trip tests.
-    pub(crate) fn protect_initial_packet(
+    pub fn protect_initial_packet(
         dcid: &[u8],
         scid: &[u8],
         version: u32,

@@ -12,8 +12,10 @@ pub use operator::{admit_operator_config, load_operator_config_captured};
 use honk_config::{Config, diagnostic::DetailedDiagnostic};
 use tokio::sync::{mpsc, oneshot};
 
+#[cfg(unix)]
 use crate::control::{ControlCommand, ReloadReply};
 use honk_adapter::ReloadOutcome;
+#[cfg(unix)]
 use honk_provider::subscription::SubscriptionSupervisorHandle;
 
 pub struct ActivationRequest {
@@ -27,6 +29,7 @@ pub struct ActivationRequest {
     pub deferred_provider: Option<uuid::Uuid>,
 }
 
+#[cfg(unix)]
 pub struct PendingActivation {
     reply: oneshot::Receiver<ReloadReply>,
     #[cfg(feature = "native_api")]
@@ -77,12 +80,14 @@ impl ReloadRequester {
     }
 }
 
+#[cfg(unix)]
 pub struct Activation {
     commands: mpsc::Sender<ControlCommand>,
     subscriptions: SubscriptionSupervisorHandle,
     request_id: u64,
 }
 
+#[cfg(unix)]
 impl Activation {
     pub fn new(
         commands: mpsc::Sender<ControlCommand>,

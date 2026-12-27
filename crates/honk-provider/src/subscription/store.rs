@@ -6,8 +6,10 @@
 //! not enough, which leaves the previous body in place.
 
 use std::collections::HashSet;
+#[cfg(unix)]
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,13 +18,17 @@ use anyhow::Context as _;
 use honk_config::diagnostic::{DetailedDiagnostic, report_detailed_diagnostics};
 use honk_config::node::Node;
 use honk_config::subscription::Subscription;
+#[cfg(unix)]
 use nix::fcntl::{OFlag, open, openat};
+#[cfg(unix)]
 use nix::sys::stat::Mode;
 use rusqlite::{Connection, MAIN_DB, OptionalExtension as _, TransactionBehavior, params};
 use sha2::{Digest as _, Sha256};
 
 use super::{SUBSCRIPTION_STORE_DIR, parse_subscription_content_with_diagnostics};
-use crate::state::{StateDb, effective_uid};
+use crate::state::StateDb;
+#[cfg(unix)]
+use crate::state::effective_uid;
 
 /// All stored bodies together.
 const MAX_TOTAL_BYTES: i64 = 32 * 1024 * 1024;
@@ -157,7 +163,7 @@ impl SubscriptionStore {
 pub struct StoredBodies {
     data_dir: PathBuf,
     connection: Connection,
-    _directory: File,
+    _directory: honk_platform::secure_fs::SecureDir,
 }
 
 #[cfg(feature = "native_api")]
@@ -356,6 +362,7 @@ pub fn prune_bodies(state: &StateDb, previous: &mut HashSet<String>) -> rusqlite
 
 /// A `.sub` directory from before the state db; the copied files are removed
 /// after the instance lock by `remove`.
+#[cfg(unix)]
 pub struct LegacySubscriptionStore {
     root: PathBuf,
     directory: File,
@@ -363,6 +370,7 @@ pub struct LegacySubscriptionStore {
     copied: HashSet<String>,
 }
 
+#[cfg(unix)]
 impl LegacySubscriptionStore {
     /// Copies the bodies of `subscriptions` that are enabled from the first
     /// private `.sub` directory in the order older releases searched. Existing
@@ -427,7 +435,24 @@ impl LegacySubscriptionStore {
     }
 }
 
+#[cfg(not(unix))]
+pub struct LegacySubscriptionStore;
+
+#[cfg(not(unix))]
+impl LegacySubscriptionStore {
+    pub fn import(
+        _state: &StateDb,
+        _roots: impl IntoIterator<Item = PathBuf>,
+        _subscriptions: &[Subscription],
+    ) -> Option<Self> {
+        None
+    }
+
+    pub fn remove(self) {}
+}
+
 /// The keys of the enabled bodies the state db holds after the copy.
+#[cfg(unix)]
 fn copy_legacy(
     state: &StateDb,
     directory: &File,
@@ -516,6 +541,7 @@ fn subscription_filename(sub: &Subscription) -> String {
     )
 }
 
+#[cfg(unix)]
 fn open_store_directory(root: &Path) -> io::Result<File> {
     open(
         root,
@@ -526,6 +552,7 @@ fn open_store_directory(root: &Path) -> io::Result<File> {
     .map_err(io::Error::from)
 }
 
+#[cfg(unix)]
 fn inspect_store_directory(directory: &File) -> io::Result<()> {
     let metadata = directory.metadata()?;
     if !metadata.is_dir() || metadata.uid() != effective_uid() || metadata.mode() & 0o022 != 0 {
@@ -537,6 +564,7 @@ fn inspect_store_directory(directory: &File) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn open_store_file(directory: &File, filename: &str) -> io::Result<File> {
     let descriptor = openat(
         directory,

@@ -397,24 +397,35 @@ impl StatsManager {
         self.udp.slow_permit_closed.fetch_add(1, Ordering::Relaxed);
     }
 
-    #[cfg(feature = "ebpf")]
-    pub fn update_udp_nfqueue_local_stats(&self, stats: honk_nfqueue::QueueLocalStats) {
+    pub fn update_udp_nfqueue_local_stats(
+        &self,
+        held_packets: usize,
+        held_peak: usize,
+        socket_receive_buffer_bytes: usize,
+    ) {
         self.udp
             .nfqueue
             .held_packets
-            .store(stats.held_packets as u64, Ordering::Relaxed);
+            .store(held_packets as u64, Ordering::Relaxed);
         self.udp
             .nfqueue
             .held_peak
-            .store(stats.held_peak as u64, Ordering::Relaxed);
+            .store(held_peak as u64, Ordering::Relaxed);
         self.udp
             .nfqueue
             .socket_receive_buffer_bytes
-            .store(stats.socket_receive_buffer_bytes as u64, Ordering::Relaxed);
+            .store(socket_receive_buffer_bytes as u64, Ordering::Relaxed);
     }
 
-    #[cfg(feature = "ebpf")]
-    pub fn update_udp_nfqueue_service_stats(&self, stats: honk_nfqueue::QueueStats) {
+    pub fn update_udp_nfqueue_service_stats(
+        &self,
+        kernel_queue_depth: u64,
+        kernel_dropped: u64,
+        kernel_user_dropped: u64,
+        held_packets: usize,
+        held_peak: usize,
+        socket_receive_buffer_bytes: usize,
+    ) {
         self.udp
             .nfqueue
             .kernel_stats_available
@@ -422,23 +433,18 @@ impl StatsManager {
         self.udp
             .nfqueue
             .kernel_queue_depth
-            .store(stats.kernel_queue_depth, Ordering::Relaxed);
+            .store(kernel_queue_depth, Ordering::Relaxed);
         self.udp
             .nfqueue
             .kernel_dropped
-            .store(stats.kernel_dropped, Ordering::Relaxed);
+            .store(kernel_dropped, Ordering::Relaxed);
         self.udp
             .nfqueue
             .kernel_user_dropped
-            .store(stats.kernel_user_dropped, Ordering::Relaxed);
-        self.update_udp_nfqueue_local_stats(honk_nfqueue::QueueLocalStats {
-            held_packets: stats.held_packets,
-            held_peak: stats.held_peak,
-            socket_receive_buffer_bytes: stats.socket_receive_buffer_bytes,
-        });
+            .store(kernel_user_dropped, Ordering::Relaxed);
+        self.update_udp_nfqueue_local_stats(held_packets, held_peak, socket_receive_buffer_bytes);
     }
 
-    #[cfg(feature = "ebpf")]
     pub fn record_udp_nfqueue_service_stats_error(&self) {
         self.udp
             .nfqueue
@@ -450,7 +456,6 @@ impl StatsManager {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    #[cfg(feature = "ebpf")]
     pub fn update_udp_nfqueue_actor_queue(
         &self,
         depth: usize,
@@ -471,7 +476,6 @@ impl StatsManager {
         );
     }
 
-    #[cfg(feature = "ebpf")]
     pub fn record_udp_nfqueue_actor_queue_full(&self) {
         self.udp
             .nfqueue
@@ -479,7 +483,6 @@ impl StatsManager {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    #[cfg(feature = "ebpf")]
     pub fn record_udp_nfqueue_correlator_full(&self) {
         self.udp
             .nfqueue

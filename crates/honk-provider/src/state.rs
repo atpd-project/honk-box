@@ -10,14 +10,11 @@ pub mod import;
 pub mod startup;
 pub use cache::CacheDb;
 
-use std::fs::File;
-use std::os::fd::AsRawFd as _;
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
-use nix::errno::Errno;
-use nix::fcntl::{Flock, FlockArg, OFlag, open, openat};
-use nix::sys::stat::{Mode, mkdirat};
+use honk_platform::secure_fs::{
+    self, FileIdentity, FileLock, LockMode, RefusalRule, SecureDir, SecureFsError,
+};
 use parking_lot::{Mutex, MutexGuard};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior};
 
@@ -36,11 +33,6 @@ const STRICT_HEADROOM_PAGES: i64 = 6144;
 pub const VACUUM_PAGES: i64 = 256;
 const CACHE_KIB: i64 = 256;
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2000);
-
-const DIR_FLAGS: OFlag = OFlag::O_RDONLY
-    .union(OFlag::O_DIRECTORY)
-    .union(OFlag::O_NOFOLLOW)
-    .union(OFlag::O_CLOEXEC);
 
 const SCHEMA: &str = "
 CREATE TABLE revision (
@@ -138,7 +130,7 @@ pub enum Rule {
     NotDirectory,
     NotFile,
     Symlink,
-    /// The file SQLite opened is not the inode that was checked.
+    /// The file SQLite opened is not the identity that was checked.
     IdentityChanged,
 }
 
@@ -177,10 +169,20 @@ impl Refusal {
     /// How an operator fixes `path`, the refused path, for the log.
     pub fn fix(&self, path: &Path) -> String {
         let path = path.display();
+        #[cfg(unix)]
         match (self.rule, self.target.directory()) {
             (Rule::GroupOrOtherBits, true) => format!("chmod 700 {path}"),
             (Rule::GroupOrOtherBits, false) => format!("chmod 600 {path}"),
             (Rule::NotOwner, _) => format!("chown {} {path}", effective_uid()),
+            (Rule::IdentityChanged, _) => format!("stop whatever replaces {path}"),
+            (_, true) => format!("replace {path} with a directory"),
+            (_, false) => format!("replace {path} with a regular file"),
+        }
+        #[cfg(not(unix))]
+        match (self.rule, self.target.directory()) {
+            (Rule::GroupOrOtherBits, _) | (Rule::NotOwner, _) => {
+                format!("restrict ACLs on {path} to the current user, SYSTEM, and Administrators")
+            }
             (Rule::IdentityChanged, _) => format!("stop whatever replaces {path}"),
             (_, true) => format!("replace {path} with a directory"),
             (_, false) => format!("replace {path} with a regular file"),
@@ -207,19 +209,18 @@ pub enum Class {
     Cache,
 }
 
-/// The open state database. It holds a shared `flock` on `state/` for its
-/// lifetime, so an exclusive lock there means no daemon has the file open.
+/// The open state database. It holds a shared lock on `state/` for its
+/// lifetime (Unix `flock` or Windows sentinel `LockFileEx` on `state/.honk.lock`),
+/// so an exclusive lock there means no daemon has the file open.
 pub struct StateDb {
-    /// `/proc/self/fd`-resolved path of `honk.db`; every open compares its
-    /// inode with `identity`.
     path: PathBuf,
-    identity: (u64, u64),
+    identity: FileIdentity,
     max_page_count: i64,
     strict: Mutex<Connection>,
     /// `subscription_body` keys of the enabled subscriptions in the published
     /// configuration; `None` until the first publication.
     enabled_subscriptions: Mutex<Option<std::collections::HashSet<String>>>,
-    _lock: Flock<File>,
+    _lock: FileLock,
 }
 
 impl StateDb {
@@ -229,30 +230,21 @@ impl StateDb {
     }
 
     fn open_with_ceiling(data_dir: &Path, max_page_count: i64) -> Result<Self, StateError> {
-        let directory = state_directory(data_dir, true, tighten)?;
-        let directory = Flock::lock(directory, FlockArg::LockSharedNonblock).map_err(
-            |(_, error)| match error {
-                Errno::EWOULDBLOCK => StateError::Locked,
-                _ => StateError::Unavailable,
-            },
-        )?;
-        let (file, created) = match openat(
-            &*directory,
-            DB_FILE,
-            OFlag::O_RDWR | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-            Mode::S_IRUSR | Mode::S_IWUSR,
-        ) {
-            Ok(fd) => (File::from(fd), true),
-            Err(Errno::EEXIST) => (existing(&directory)?, false),
-            Err(error) => return Err(path_error(Target::Database, error)),
-        };
-        tighten(&file, Target::Database)?;
-        let metadata = file.metadata().map_err(|_| StateError::Unavailable)?;
-        let identity = (metadata.dev(), metadata.ino());
-        // A newly created file is a regular descriptor: closed before SQLite
-        // opens the file, while no connection of this process holds a lock.
-        drop(file);
-        let path = resolved(&directory)?.join(DB_FILE);
+        let directory = SecureDir::open_child(data_dir, STATE_DIR, true, true)
+            .map_err(|error| map_fs_err(Target::StateDir, error))?;
+        let lock = directory
+            .try_lock(LockMode::Shared)
+            .map_err(|error| match error {
+                SecureFsError::WouldBlock => StateError::Locked,
+                other => map_fs_err(Target::StateDir, other),
+            })?;
+        let (identity, created) = directory
+            .create_or_inspect_file(DB_FILE, true)
+            .map_err(|error| map_fs_err(Target::Database, error))?;
+        let path = directory
+            .resolved_path()
+            .map_err(|_| StateError::Unavailable)?
+            .join(DB_FILE);
         // Checked read-only first: a read-write connection closing on a file it
         // refuses may checkpoint into it or delete its `-wal`.
         let checked = !created && check_read_only(&path, identity)?;
@@ -263,7 +255,7 @@ impl StateDb {
         create_schema(&mut connection)?;
         configure(&connection, Class::Strict, max_page_count)?;
         Ok(Self {
-            _lock: directory,
+            _lock: lock,
             path,
             identity,
             max_page_count,
@@ -312,33 +304,29 @@ impl StateDb {
 /// when there was none. Refused while any process has the db open through
 /// `StateDb`, because each holds a shared lock on `state/`.
 pub fn reset_admin(data_dir: &Path) -> Result<bool, StateError> {
-    let directory = state_directory(data_dir, true, tighten)?;
-    let directory = Flock::lock(directory, FlockArg::LockExclusiveNonblock).map_err(
-        |(_, error)| match error {
-            Errno::EWOULDBLOCK => StateError::InUse,
-            _ => StateError::Unavailable,
-        },
-    )?;
+    let directory = SecureDir::open_child(data_dir, STATE_DIR, true, true)
+        .map_err(|error| map_fs_err(Target::StateDir, error))?;
+    let _lock = directory
+        .try_lock(LockMode::Exclusive)
+        .map_err(|error| match error {
+            SecureFsError::WouldBlock => StateError::InUse,
+            other => map_fs_err(Target::StateDir, other),
+        })?;
     // Startup takes the shared lock before creating the db.
-    match nix::sys::stat::fstatat(
-        &*directory,
-        DB_FILE,
-        nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
-    ) {
-        Err(Errno::ENOENT) => return Ok(false),
-        Err(error) => return Err(path_error(Target::Database, error)),
-        Ok(_) => {}
+    if !directory
+        .entry_exists(DB_FILE)
+        .map_err(|error| map_fs_err(Target::Database, error))?
+    {
+        return Ok(false);
     }
-    let file = existing(&directory)?;
-    tighten(&file, Target::Database)?;
-    let metadata = file.metadata().map_err(|_| StateError::Unavailable)?;
-    drop(file);
-    let path = resolved(&directory)?.join(DB_FILE);
-    let connection = open_checked(
-        &path,
-        (metadata.dev(), metadata.ino()),
-        OpenFlags::SQLITE_OPEN_READ_WRITE,
-    )?;
+    let identity = directory
+        .inspect_file(DB_FILE, true)
+        .map_err(|error| map_fs_err(Target::Database, error))?;
+    let path = directory
+        .resolved_path()
+        .map_err(|_| StateError::Unavailable)?
+        .join(DB_FILE);
+    let connection = open_checked(&path, identity, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     check(&connection)?;
     // A first start that stopped before creating the schema left no administrator.
     let schema: i64 = connection
@@ -467,48 +455,26 @@ fn format_prefixed_hex(prefix: &str, key: &[u8; 32]) -> String {
 pub fn inspect_tailscale_state(
     data_dir: &Path,
 ) -> Result<Vec<TailscalePublicKeySummary>, StateError> {
-    let parent = match open(data_dir, DIR_FLAGS, Mode::empty()) {
-        Ok(fd) => File::from(fd),
-        Err(Errno::ENOENT) => return Ok(Vec::new()),
-        Err(error) => return Err(path_error(Target::StateDir, error)),
+    let directory = match SecureDir::open_child(data_dir, STATE_DIR, false, false) {
+        Ok(dir) => dir,
+        Err(SecureFsError::NotFound) => return Ok(Vec::new()),
+        Err(error) => return Err(map_fs_err(Target::StateDir, error)),
     };
-    let directory = match openat(&parent, STATE_DIR, DIR_FLAGS, Mode::empty()) {
-        Ok(fd) => File::from(fd),
-        Err(Errno::ENOENT) => return Ok(Vec::new()),
-        Err(Errno::ENOTDIR)
-            if nix::sys::stat::fstatat(
-                &parent,
-                STATE_DIR,
-                nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
-            )
-            .is_ok_and(|stat| stat.st_mode & libc::S_IFMT == libc::S_IFLNK) =>
-        {
-            return Err(Refusal::new(Target::StateDir, Rule::Symlink).into());
-        }
-        Err(error) => return Err(path_error(Target::StateDir, error)),
-    };
-    private(&directory, Target::StateDir)?;
-    let directory =
-        Flock::lock(directory, FlockArg::LockSharedNonblock).map_err(|(_, error)| match error {
-            Errno::EWOULDBLOCK => StateError::Locked,
-            _ => StateError::Unavailable,
+    let _lock = directory
+        .try_lock(LockMode::Shared)
+        .map_err(|error| match error {
+            SecureFsError::WouldBlock => StateError::Locked,
+            other => map_fs_err(Target::StateDir, other),
         })?;
-    let file = match openat(
-        &*directory,
-        DB_FILE,
-        OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(fd) => File::from(fd),
-        Err(Errno::ENOENT) => return Ok(Vec::new()),
-        Err(error) => return Err(path_error(Target::Database, error)),
+    let identity = match directory.inspect_file(DB_FILE, false) {
+        Ok(id) => id,
+        Err(SecureFsError::NotFound) => return Ok(Vec::new()),
+        Err(error) => return Err(map_fs_err(Target::Database, error)),
     };
-    private(&file, Target::Database)?;
-    let metadata = file.metadata().map_err(|_| StateError::Unavailable)?;
-    let identity = (metadata.dev(), metadata.ino());
-    drop(file);
-
-    let path = resolved(&directory)?.join(DB_FILE);
+    let path = directory
+        .resolved_path()
+        .map_err(|_| StateError::Unavailable)?
+        .join(DB_FILE);
     let connection = open_checked(&path, identity, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     connection.busy_timeout(BUSY_TIMEOUT).map_err(sql)?;
     if pragma(&connection, "application_id")? != APPLICATION_ID
@@ -575,58 +541,51 @@ pub fn used_pages(connection: &Connection) -> rusqlite::Result<i64> {
 pub fn reset_corrupt(data_dir: &Path) -> Result<Option<StateDb>, StateError> {
     const CORRUPT: &str = "honk.db.corrupt";
     // Exclusive for the renames: no other process may have the file open.
-    let directory = Flock::lock(
-        state_directory(data_dir, false, private)?,
-        FlockArg::LockExclusiveNonblock,
-    )
-    .map_err(|(_, error)| match error {
-        Errno::EWOULDBLOCK => StateError::InUse,
-        _ => StateError::Unavailable,
-    })?;
-    let shown = resolved(&directory)?;
-    match nix::sys::stat::fstatat(
-        &*directory,
-        CORRUPT,
-        nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
-    ) {
-        Ok(_) => {
-            tracing::error!(
-                database = %shown.join(DB_FILE).display(),
-                earlier = %shown.join(CORRUPT).display(),
-                "state database is corrupt and an earlier copy is kept; running without it"
-            );
-            return Ok(None);
-        }
-        Err(Errno::ENOENT) => {}
-        Err(error) => return Err(path_error(Target::Database, error)),
+    let directory = SecureDir::open_child(data_dir, STATE_DIR, false, false)
+        .map_err(|error| map_fs_err(Target::StateDir, error))?;
+    let lock = directory
+        .try_lock(LockMode::Exclusive)
+        .map_err(|error| match error {
+            SecureFsError::WouldBlock => StateError::InUse,
+            other => map_fs_err(Target::StateDir, other),
+        })?;
+    let shown = directory
+        .resolved_path()
+        .map_err(|_| StateError::Unavailable)?;
+    if directory
+        .entry_exists(CORRUPT)
+        .map_err(|error| map_fs_err(Target::Database, error))?
+    {
+        tracing::error!(
+            database = %shown.join(DB_FILE).display(),
+            earlier = %shown.join(CORRUPT).display(),
+            "state database is corrupt and an earlier copy is kept; running without it"
+        );
+        return Ok(None);
     }
     // The `-wal` moves first: a crash in between must not leave it beside a new file.
     for (from, to) in [("honk.db-wal", "honk.db.corrupt-wal"), (DB_FILE, CORRUPT)] {
-        match rename_noreplace(&directory, from, to) {
-            Ok(()) | Err(Errno::ENOENT) => {}
-            Err(Errno::EEXIST) => {
+        match directory.rename_noreplace(from, to) {
+            Ok(()) | Err(SecureFsError::NotFound) => {}
+            Err(SecureFsError::AlreadyExists) => {
                 tracing::error!(
                     earlier = %shown.join(to).display(),
                     "state database is corrupt and an earlier copy is kept; running without it"
                 );
                 return Ok(None);
             }
-            Err(error) => return Err(path_error(Target::Database, error)),
+            Err(error) => return Err(map_fs_err(Target::Database, error)),
         }
     }
-    match nix::unistd::unlinkat(
-        &*directory,
-        "honk.db-shm",
-        nix::unistd::UnlinkatFlags::NoRemoveDir,
-    ) {
-        Ok(()) | Err(Errno::ENOENT) => {}
-        Err(error) => return Err(path_error(Target::Database, error)),
-    }
-    nix::unistd::fsync(&*directory).map_err(|_| StateError::Unavailable)?;
+    directory
+        .remove_file("honk.db-shm")
+        .map_err(|error| map_fs_err(Target::Database, error))?;
+    directory.sync().map_err(|_| StateError::Unavailable)?;
     tracing::warn!(
         kept = %shown.join(CORRUPT).display(),
         "state database was corrupt; moved it aside and started a new one"
     );
+    drop(lock);
     drop(directory);
     StateDb::open(data_dir).map(Some)
 }
@@ -638,20 +597,19 @@ pub fn reset_corrupt(data_dir: &Path) -> Result<Option<StateDb>, StateError> {
 /// Only `application_id` and `user_version` are checked, so it can read a file
 /// that fails `quick_check`.
 #[cfg(feature = "native_api")]
-pub fn open_read_only(data_dir: &Path) -> Result<(File, Connection), StateError> {
-    let directory = state_directory(data_dir, false, private)?;
-    let file = existing(&directory)?;
-    private(&file, Target::Database)?;
-    let metadata = file.metadata().map_err(|_| StateError::Unavailable)?;
-    drop(file);
-    let path = resolved(&directory)?.join(DB_FILE);
+pub fn open_read_only(data_dir: &Path) -> Result<(SecureDir, Connection), StateError> {
+    let directory = SecureDir::open_child(data_dir, STATE_DIR, false, false)
+        .map_err(|error| map_fs_err(Target::StateDir, error))?;
+    let identity = directory
+        .inspect_file(DB_FILE, false)
+        .map_err(|error| map_fs_err(Target::Database, error))?;
+    let path = directory
+        .resolved_path()
+        .map_err(|_| StateError::Unavailable)?
+        .join(DB_FILE);
     // Read-write without CREATE, so a rollback journal left by a crash can be
     // rolled back; `query_only` refuses every other write.
-    let connection = open_checked(
-        &path,
-        (metadata.dev(), metadata.ino()),
-        OpenFlags::SQLITE_OPEN_READ_WRITE,
-    )?;
+    let connection = open_checked(&path, identity, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     run_pragma(&connection, "PRAGMA query_only = ON")?;
     // Closing as the last connection must not checkpoint and delete the `-wal`.
     connection
@@ -668,69 +626,9 @@ pub fn open_read_only(data_dir: &Path) -> Result<(File, Connection), StateError>
     Ok((directory, connection))
 }
 
-fn state_directory(
-    data_dir: &Path,
-    create: bool,
-    check: fn(&File, Target) -> Result<(), StateError>,
-) -> Result<File, StateError> {
-    let parent =
-        File::from(open(data_dir, DIR_FLAGS, Mode::empty()).map_err(|_| StateError::Unavailable)?);
-    if create {
-        match mkdirat(&parent, STATE_DIR, Mode::S_IRWXU) {
-            Ok(()) | Err(Errno::EEXIST) => {}
-            Err(_) => return Err(StateError::Unavailable),
-        }
-    }
-    let directory = match openat(&parent, STATE_DIR, DIR_FLAGS, Mode::empty()) {
-        Ok(fd) => File::from(fd),
-        // `O_DIRECTORY | O_NOFOLLOW` also reports a symlink as `ENOTDIR`.
-        Err(Errno::ENOTDIR)
-            if nix::sys::stat::fstatat(
-                &parent,
-                STATE_DIR,
-                nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
-            )
-            .is_ok_and(|stat| stat.st_mode & libc::S_IFMT == libc::S_IFLNK) =>
-        {
-            return Err(Refusal::new(Target::StateDir, Rule::Symlink).into());
-        }
-        Err(error) => return Err(path_error(Target::StateDir, error)),
-    };
-    check(&directory, Target::StateDir)?;
-    if create {
-        // Also cover another creator or a previous failed sync: strict commits
-        // cannot make this directory's entry durable in its parent.
-        parent.sync_all().map_err(|_| StateError::Unavailable)?;
-    }
-    Ok(directory)
-}
-
-/// An `O_PATH` descriptor for the ownership and identity checks. Closing any
-/// other descriptor of the file would drop every POSIX lock this process holds
-/// on it, including those of SQLite connections already open, and another
-/// process could then close as the last connection and delete the `-wal`;
-/// Linux does not release them when an `O_PATH` descriptor closes.
-fn existing(directory: &File) -> Result<File, StateError> {
-    openat(
-        directory,
-        DB_FILE,
-        OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )
-    .map(File::from)
-    .map_err(|error| path_error(Target::Database, error))
-}
-
-// SQLite resolves `/proc/self/fd` itself, so NOFOLLOW would refuse it; the
-// directory's own path is used, and the opened inode is compared instead.
-fn resolved(directory: &File) -> Result<PathBuf, StateError> {
-    std::fs::read_link(format!("/proc/self/fd/{}", directory.as_raw_fd()))
-        .map_err(|_| StateError::Unavailable)
-}
-
 fn open_checked(
     path: &Path,
-    identity: (u64, u64),
+    identity: FileIdentity,
     mode: OpenFlags,
 ) -> Result<Connection, StateError> {
     let connection = Connection::open_with_flags(
@@ -738,10 +636,8 @@ fn open_checked(
         mode | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(sql)?;
-    let opened = std::fs::symlink_metadata(path).map_err(|_| StateError::Unavailable)?;
-    if (opened.dev(), opened.ino()) != identity {
-        return Err(Refusal::new(Target::Database, Rule::IdentityChanged).into());
-    }
+    secure_fs::verify_path_identity(path, identity)
+        .map_err(|error| map_fs_err(Target::Database, error))?;
     // Before the first read: `quick_check` would otherwise fill the default cache.
     connection.busy_timeout(BUSY_TIMEOUT).map_err(sql)?;
     run_pragma(&connection, &format!("PRAGMA cache_size = -{CACHE_KIB}"))?;
@@ -752,7 +648,7 @@ fn open_checked(
 /// `Ok(false)` when only a read-write connection can check the file: a
 /// rollback journal left by a crash must be rolled back first, which a
 /// read-only connection refuses with an `SQLITE_READONLY_*` code.
-fn check_read_only(path: &Path, identity: (u64, u64)) -> Result<bool, StateError> {
+fn check_read_only(path: &Path, identity: FileIdentity) -> Result<bool, StateError> {
     let hot =
         |error: &rusqlite::Error| error.sqlite_error_code() == Some(rusqlite::ErrorCode::ReadOnly);
     let connection = match Connection::open_with_flags(
@@ -764,10 +660,8 @@ fn check_read_only(path: &Path, identity: (u64, u64)) -> Result<bool, StateError
         Err(error) if hot(&error) => return Ok(false),
         result => result.map_err(sql)?,
     };
-    let opened = std::fs::symlink_metadata(path).map_err(|_| StateError::Unavailable)?;
-    if (opened.dev(), opened.ino()) != identity {
-        return Err(Refusal::new(Target::Database, Rule::IdentityChanged).into());
-    }
+    secure_fs::verify_path_identity(path, identity)
+        .map_err(|error| map_fs_err(Target::Database, error))?;
     let quick = (|| -> rusqlite::Result<String> {
         connection.busy_timeout(BUSY_TIMEOUT)?;
         connection.pragma_update(None, "cache_size", -CACHE_KIB)?;
@@ -890,84 +784,40 @@ pub fn pragma(connection: &Connection, name: &str) -> Result<i64, StateError> {
         .map_err(sql)
 }
 
-/// A directory or regular file owned by the euid with no group or other bits.
-fn private(file: &File, target: Target) -> Result<(), StateError> {
-    match check_private(file, target)? {
-        Some((rule, _)) => Err(Refusal::new(target, rule).into()),
-        None => Ok(()),
-    }
-}
-
-/// [`private`] for writers, where the state directory and database lose group
-/// and other bits that grant no write; writable ones are refused, because
-/// someone else may already have put a `-wal` beside the database. Readers such
-/// as `config export` leave permissions alone.
-fn tighten(file: &File, target: Target) -> Result<(), StateError> {
-    let Some((rule, mode)) = check_private(file, target)? else {
-        return Ok(());
-    };
-    if rule == Rule::GroupOrOtherBits
-        && mode & 0o022 == 0
-        // `fchmod` refuses the `O_PATH` descriptor of the database, while
-        // `/proc/self/fd` reaches the same checked inode without a path lookup.
-        && std::fs::set_permissions(
-            format!("/proc/self/fd/{}", file.as_raw_fd()),
-            std::fs::Permissions::from_mode(mode & 0o700),
-        )
-        .is_ok()
-        && check_private(file, target)?.is_none()
-    {
-        tracing::warn!(
-            path = %resolved(file).unwrap_or_default().display(),
-            from = %format_args!("{mode:04o}"),
-            to = %format_args!("{:04o}", mode & 0o700),
-            "removed group and other permissions from the state database path"
-        );
-        return Ok(());
-    }
-    Err(Refusal::new(target, rule).into())
-}
-
-fn check_private(file: &File, target: Target) -> Result<Option<(Rule, u32)>, StateError> {
-    let metadata = file.metadata().map_err(|_| StateError::Unavailable)?;
-    let mode = metadata.permissions().mode() & 0o7777;
-    let rule = if metadata.file_type().is_symlink() {
-        Rule::Symlink
-    } else if target.directory() && !metadata.is_dir() {
-        Rule::NotDirectory
-    } else if !target.directory() && !metadata.is_file() {
-        Rule::NotFile
-    } else if metadata.uid() != effective_uid() {
-        Rule::NotOwner
-    } else if mode & 0o077 != 0 {
-        Rule::GroupOrOtherBits
-    } else {
-        return Ok(None);
-    };
-    Ok(Some((rule, mode)))
-}
-
-pub fn effective_uid() -> u32 {
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    unsafe { libc::geteuid() }
-}
-
-fn path_error(target: Target, error: Errno) -> StateError {
+fn map_fs_err(target: Target, error: SecureFsError) -> StateError {
     match error {
-        Errno::ELOOP => Refusal::new(target, Rule::Symlink).into(),
-        Errno::ENOTDIR => Refusal::new(target, Rule::NotDirectory).into(),
+        SecureFsError::Unsafe(rule) => Refusal::new(target, map_rule(rule)).into(),
         _ => StateError::Unavailable,
     }
+}
+
+fn map_rule(rule: RefusalRule) -> Rule {
+    match rule {
+        RefusalRule::NotOwner => Rule::NotOwner,
+        RefusalRule::WeakPermissions => Rule::GroupOrOtherBits,
+        RefusalRule::NotDirectory => Rule::NotDirectory,
+        RefusalRule::NotFile => Rule::NotFile,
+        RefusalRule::Symlink => Rule::Symlink,
+        RefusalRule::IdentityChanged => Rule::IdentityChanged,
+    }
+}
+
+#[cfg(unix)]
+pub fn effective_uid() -> u32 {
+    secure_fs::effective_uid()
 }
 
 /// Renames `from` to `to` within `directory`, failing with `EEXIST` rather
 /// than replacing `to`. A raw `renameat2` syscall: nix wraps it only for glibc,
 /// and releases also target musl.
-pub fn rename_noreplace<P1, P2>(directory: &File, from: &P1, to: &P2) -> nix::Result<()>
+#[cfg(unix)]
+pub fn rename_noreplace<P1, P2>(directory: &std::fs::File, from: &P1, to: &P2) -> nix::Result<()>
 where
     P1: ?Sized + nix::NixPath,
     P2: ?Sized + nix::NixPath,
 {
+    use std::os::fd::AsRawFd as _;
+
     let fd = directory.as_raw_fd();
     let result = from.with_nix_path(|from| {
         to.with_nix_path(|to| {
@@ -984,7 +834,7 @@ where
             }
         })
     })??;
-    Errno::result(result).map(drop)
+    nix::errno::Errno::result(result).map(drop)
 }
 
 pub fn log_sql(error: &rusqlite::Error) {
@@ -1011,5 +861,27 @@ fn is_symlink_refusal(error: &rusqlite::Error) -> bool {
         .is_some_and(|error| error.extended_code == rusqlite::ffi::SQLITE_CANTOPEN_SYMLINK)
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;
+
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+
+    #[test]
+    fn state_db_opens_locks_and_persists_across_reopen() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = StateDb::open(directory.path()).unwrap();
+        assert_eq!(reset_admin(directory.path()), Err(StateError::InUse));
+        save_tailscale_identity(&db, "ts-main", br#"{"ok":true}"#).unwrap();
+        drop(db);
+
+        let reopened = StateDb::open(directory.path()).unwrap();
+        assert_eq!(
+            load_tailscale_identity(&reopened, "ts-main").unwrap(),
+            Some(br#"{"ok":true}"#.to_vec())
+        );
+        drop(reopened);
+        assert_eq!(reset_admin(directory.path()), Ok(false));
+    }
+}

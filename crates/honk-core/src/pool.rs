@@ -868,6 +868,12 @@ impl Default for ConnectionPool {
     }
 }
 
+impl honk_adapter::BarePoolProbe for ConnectionPool {
+    fn has_live_bare_entry(&self, addr: &str) -> bool {
+        ConnectionPool::has_live_bare_entry(self, addr)
+    }
+}
+
 #[cfg(all(unix, test))]
 mod tests {
     use super::*;

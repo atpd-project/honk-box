@@ -1325,7 +1325,7 @@ jobs:
         name: Run eBPF-feature unit tests
         env:
           CARGO_PROFILE_TEST_DEBUG: 0
-        run: cargo nextest run --locked -p honk-core --features ebpf,native_api --lib --profile ci
+        run: cargo nextest run --locked -p honk-core --features ebpf,native_api_ebpf --lib --profile ci
       - name: Upload eBPF unit-test JUnit
         if: ${{ failure() && matrix.lane == 'check' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1334,10 +1334,13 @@ jobs:
           path: target/nextest/ci/junit.xml
       # Minimal non-overlapping feature checks (others covered by lint/test/features-native/features-boundaries).
       - if: ${{ matrix.lane == 'check' }}
-        run: cargo check --locked -p honk-core --features ebpf,native_api --tests
+        run: cargo check --locked -p honk-core --features ebpf,native_api_ebpf --tests
       # The release native-api-only artifact drops the default-on clash-api.
       - if: ${{ matrix.lane == 'check' }}
-        run: cargo check --locked -p honk-core --no-default-features --features ebpf,native_api,rprx
+        run: cargo check --locked -p honk-core --no-default-features --features ebpf,native_api_ebpf,rprx
+      # Portable Native API observation without kernel trace dictionaries.
+      - if: ${{ matrix.lane == 'check' }}
+        run: cargo check --locked -p honk-core --no-default-features --features userspace,native_api,rprx --lib
       # The feature set of the Android release (build.yml), run instead of only linted.
       - if: ${{ matrix.lane == 'check' }}
         run: cargo test --locked -p honk-box --no-default-features --features core,ebpf,rprx,clash_api,native_api,tailscale --test core_cli_test
@@ -1462,7 +1465,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --locked -p honk-adapter -p honk-inbound -p honk-endpoint -p honk-netstack -p honk-tun -p honk-outbound -p honk-platform -p honk-router --lib -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy --locked -p honk-core --no-default-features --features userspace,rprx,tailscale --lib -- -D warnings
+          cargo clippy --locked -p honk-core --no-default-features --features userspace,native_api,rprx,tailscale --lib -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # honk-adapter, honk-endpoint and most of honk-router have no Windows-specific
@@ -1480,7 +1483,7 @@ jobs:
           # and still exits 0, so keep the names in sync with the tests.
           cargo test --locked -p honk-transport -p honk-router --lib -- system_dns:: srs_mmap::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p honk-core --no-default-features --features userspace,rprx,tailscale --lib
+          cargo test --locked -p honk-core --no-default-features --features userspace,native_api,rprx,tailscale --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - if: ${{ matrix.lane == 'tests' }}

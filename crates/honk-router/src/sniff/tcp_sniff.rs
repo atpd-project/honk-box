@@ -13,7 +13,7 @@
 //!
 //! Go ref: `tcp_sniff_policy.go` (311L)
 
-use crate::sniffing::{SniffResult, TrafficType};
+use super::tls_http::{SniffResult, TrafficType};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 /// Whether an unknown result says something about the flow. A protocol the sniff
 /// rule did not ask for looks unknown too, but silence fails every sniffer.
-pub fn is_conclusive(plan: &honk_router::SniffPlan, result: &SniffResult) -> bool {
+pub fn is_conclusive(plan: &super::SniffPlan, result: &SniffResult) -> bool {
     plan.wants_all() || result.buffered.is_empty()
 }
 
@@ -379,7 +379,7 @@ mod tests {
             "rules": [{ "action": "sniff", "sniffer": "tls" }]
         }))
         .unwrap();
-        let limited = honk_router::Router::from_config(&routing)
+        let limited = crate::Router::from_config(&routing)
             .unwrap()
             .sniff_plan(&Default::default(), None)
             .unwrap();
@@ -390,6 +390,6 @@ mod tests {
         };
         assert!(is_conclusive(&limited, &silent));
         assert!(!is_conclusive(&limited, &other));
-        assert!(is_conclusive(&honk_router::SniffPlan::ALL, &other));
+        assert!(is_conclusive(&super::SniffPlan::ALL, &other));
     }
 }

@@ -4,9 +4,11 @@ use super::udp_endpoint::{DatagramPayload, RawDnsRoute};
 use super::*;
 use honk_ebpf_runtime::ebpf::UdpFlowOwner;
 
-#[cfg(feature = "native_api")]
+#[cfg(feature = "native_api_ebpf")]
 pub(in crate::control) type PacketRoute =
     Result<honk_ebpf_runtime::kernel::CapturedKernelRoute, &'static str>;
+#[cfg(all(feature = "native_api", not(feature = "native_api_ebpf")))]
+pub(in crate::control) type PacketRoute = Result<(), &'static str>;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct UdpOriginalDst {
@@ -472,7 +474,7 @@ impl UdpLoopState {
         if udp_ingress_excluded(src_addr, original_dst) {
             return UdpSlowPathWork::Done;
         }
-        #[cfg(feature = "native_api")]
+        #[cfg(feature = "native_api_ebpf")]
         let packet_route = self
             .handle
             .native
@@ -498,6 +500,11 @@ impl UdpLoopState {
                 ),
                 None => Err("receive_metadata_unavailable"),
             });
+        #[cfg(all(feature = "native_api", not(feature = "native_api_ebpf")))]
+        let packet_route: Option<PacketRoute> = {
+            let _ = packet_priority;
+            None
+        };
         drop(backend);
         let validated_dns = raw_dns_route
             .is_none()

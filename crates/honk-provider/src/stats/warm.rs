@@ -88,7 +88,7 @@ impl StatsManager {
     pub fn warm_snapshot(
         &self,
         generation: &honk_outbound::runtime::OutboundRuntimeRegistry,
-        pool: &crate::pool::ConnectionPool,
+        pool: &dyn honk_adapter::BarePoolProbe,
     ) -> WarmSnapshot {
         let mut snap = WarmSnapshot::default();
         let mut warm_ids = std::collections::HashSet::new();

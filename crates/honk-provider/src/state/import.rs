@@ -4,20 +4,25 @@
 //! `legacy_import`, so it is never copied twice; the source is removed only
 //! after that, with the instance lock held.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(unix)]
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior, params};
 
 use super::StateDb;
 
+#[cfg(unix)]
 const DELAY_MAX_AGE_SECS: u64 = 24 * 3600;
 
 /// A `cache.db` from before the state db, as `cache_file.path` and
 /// `cache_file.cache_id` located it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LegacyCache {
-    pub path: PathBuf,
+    pub path: std::path::PathBuf,
     pub cache_id: String,
 }
 
@@ -55,12 +60,14 @@ pub struct ImportScope {
     pub clash: bool,
 }
 
+#[cfg(unix)]
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
+#[cfg(unix)]
 fn done_at() -> i64 {
     i64::try_from(now_unix()).unwrap_or(i64::MAX)
 }
@@ -73,6 +80,7 @@ fn done_at() -> i64 {
 /// already in the state db win. With a non-empty `cache_id` another instance
 /// may share the file, so it stays. A file that is not a private regular file,
 /// or that cannot be read as a `cache.db`, is left alone and not recorded.
+#[cfg(unix)]
 pub fn import_cache_db(state: &StateDb, legacy: &LegacyCache, scope: &ImportScope) {
     let Some(file) = LegacyFile::open(&legacy.path) else {
         return;
@@ -95,6 +103,10 @@ pub fn import_cache_db(state: &StateDb, legacy: &LegacyCache, scope: &ImportScop
     }
 }
 
+#[cfg(not(unix))]
+pub fn import_cache_db(_state: &StateDb, _legacy: &LegacyCache, _scope: &ImportScope) {}
+
+#[cfg(unix)]
 #[derive(Debug, thiserror::Error)]
 enum ImportError {
     #[error("the file has no kv table")]
@@ -107,6 +119,7 @@ enum ImportError {
     Sqlite(i32),
 }
 
+#[cfg(unix)]
 impl From<rusqlite::Error> for ImportError {
     fn from(error: rusqlite::Error) -> Self {
         Self::Sqlite(error.sqlite_error().map_or(-1, |error| error.extended_code))
@@ -116,12 +129,14 @@ impl From<rusqlite::Error> for ImportError {
 /// The legacy file, opened without following a final symlink and accepted only
 /// as a regular file owned by the euid that no other user can write, as the
 /// subscription store checked its files.
+#[cfg(unix)]
 struct LegacyFile {
     /// The canonical directory joined with the configured file name.
     path: PathBuf,
     identity: (u64, u64),
 }
 
+#[cfg(unix)]
 impl LegacyFile {
     fn open(configured: &Path) -> Option<Self> {
         use std::os::unix::fs::MetadataExt as _;
@@ -187,6 +202,7 @@ impl LegacyFile {
 
 /// The directory `configured` is in; a bare file name, as `-c config.dae`
 /// resolves `cache.db`, is in the current directory.
+#[cfg(unix)]
 fn directory_of(configured: &Path) -> &Path {
     match configured.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -196,6 +212,7 @@ fn directory_of(configured: &Path) -> &Path {
 
 /// The `legacy_import` key: the canonical path and the `cache_id` whose rows
 /// were taken, unambiguous for any `cache_id`.
+#[cfg(unix)]
 fn source_key(canonical: &Path, cache_id: &str) -> String {
     format!(
         "cache.db:{}:{cache_id}{}",
@@ -206,6 +223,7 @@ fn source_key(canonical: &Path, cache_id: &str) -> String {
 
 /// `Ok(true)` when this call copied the file; `Ok(false)` when an earlier
 /// start already had. Any read error rolls the copy back and records nothing.
+#[cfg(unix)]
 fn copy_cache_db(
     state: &StateDb,
     file: &LegacyFile,
@@ -287,6 +305,7 @@ fn copy_cache_db(
     Ok(true)
 }
 
+#[cfg(unix)]
 fn import_row(
     connection: &Connection,
     key: &str,
@@ -349,6 +368,7 @@ fn import_row(
 
 /// Sidecars first, so a crash never leaves a `-wal` beside a new file of the
 /// same name. `<name>.corrupt-*` copies are diagnostics, not cache rows, and stay.
+#[cfg(unix)]
 fn remove_cache_db(path: &Path) {
     let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
         return;
@@ -374,5 +394,5 @@ fn remove_cache_db(path: &Path) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;

@@ -525,18 +525,21 @@ impl ControlPlane {
         );
         let config = Arc::clone(&*self.config.read().await);
         let provider = self.dns_controller.runtime_provider();
-        let dictionary = honk_ebpf_runtime::kernel::KernelTraceDictionary::prepare(
-            &native.instance_id,
-            provider.current_generation().get(),
-            &*self.router.read().await,
-            &config,
-            &self.active_routing_plan.read().plan,
-        );
-        if let Some(dictionary) = dictionary {
-            self.ebpf
-                .write()
-                .await
-                .bind_kernel_trace_dictionary(dictionary);
+        #[cfg(feature = "native_api_ebpf")]
+        {
+            let dictionary = honk_ebpf_runtime::kernel::KernelTraceDictionary::prepare(
+                &native.instance_id,
+                provider.current_generation().get(),
+                &*self.router.read().await,
+                &config,
+                &self.active_routing_plan.read().plan,
+            );
+            if let Some(dictionary) = dictionary {
+                self.ebpf
+                    .write()
+                    .await
+                    .bind_kernel_trace_dictionary(dictionary);
+            }
         }
         provider
             .current()
