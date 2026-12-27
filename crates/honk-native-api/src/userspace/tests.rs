@@ -1124,6 +1124,39 @@ async fn discovery_geodata_and_mode_get_answer_a_dashboard() {
         .unwrap();
     let discovery: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(discovery["auth"]["mode"], "token");
+    // Public view withholds the full link table.
+    assert!(discovery["links"].get("geodata").is_none());
+    assert!(discovery["auth"].get("anonymous").is_none());
+    // A carried-but-invalid credential is 401, never the public view.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api")
+                .header(header::AUTHORIZATION, "Bearer <redacted>")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    // Admitted discovery carries the full links.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api")
+                .header(header::AUTHORIZATION, "Bearer <redacted>")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let discovery: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(discovery["links"]["geodata"], "/api/v1/geodata");
 
     for (method, uri) in [
@@ -1144,5 +1177,18 @@ async fn discovery_geodata_and_mode_get_answer_a_dashboard() {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "{method} {uri}");
+        if uri.ends_with("/mode") {
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let mode: Value = serde_json::from_slice(&body).unwrap();
+            assert!(mode["observed_at"].is_string());
+            assert!(
+                mode["mode_list"]
+                    .as_array()
+                    .is_some_and(|list| !list.is_empty()),
+                "mode_list for the dashboard picker: {mode}"
+            );
+        }
     }
 }
