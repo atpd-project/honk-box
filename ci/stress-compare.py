@@ -3016,73 +3016,11 @@ def parse_protocols(raw: str) -> set[str] | None:
     return selected
 
 
-def merge_reports(shard_dirs: list[Path], out_dir: Path) -> int:
-    """Merge per-shard stress-compare output directories into one unified report."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    merged_scenarios: list[dict[str, Any]] = []
-    seen_names: set[str] = set()
-    base_meta: dict[str, Any] = {}
-    shard_meta: list[dict[str, str]] = []
-    csv_header: str | None = None
-    csv_lines: list[str] = []
-    logs_out = out_dir / "logs"
-    logs_out.mkdir(parents=True, exist_ok=True)
-
-    for shard_dir in shard_dirs:
-        report_path = shard_dir / "stress-report.json"
-        if not report_path.is_file():
-            raise SystemExit(f"error: missing shard report {report_path}")
-        data = json.loads(report_path.read_text())
-        meta = data.get("meta", {})
-        if not base_meta:
-            base_meta = dict(meta)
-        shard_meta.append({
-            "shard": shard_dir.name,
-            "uname": str(meta.get("uname", "")),
-        })
-        for sc in data.get("scenarios", []):
-            if not isinstance(sc, dict):
-                continue
-            name = sc.get("name")
-            if isinstance(name, str) and name in seen_names:
-                continue
-            if isinstance(name, str):
-                seen_names.add(name)
-            merged_scenarios.append(sc)
-        csv_path = shard_dir / "timeseries.csv"
-        if csv_path.is_file():
-            lines = csv_path.read_text().splitlines()
-            if lines:
-                if csv_header is None:
-                    csv_header = lines[0]
-                csv_lines.extend(lines[1:])
-        shard_logs = shard_dir / "logs"
-        if shard_logs.is_dir():
-            shutil.copytree(shard_logs, logs_out, dirs_exist_ok=True)
-
-    if not merged_scenarios:
-        raise SystemExit("error: no scenarios found across shard reports")
-
-    base_meta["shards"] = shard_meta
-    report = {
-        "meta": base_meta,
-        "scenarios": merged_scenarios,
-    }
-    (out_dir / "stress-report.json").write_text(json.dumps(report, indent=2))
-    (out_dir / "summary.md").write_text(generate_markdown_summary(report))
-    if csv_header is not None:
-        (out_dir / "timeseries.csv").write_text("\n".join([csv_header, *csv_lines]) + "\n")
-    try_generate_png_charts(report, out_dir)
-    return 0
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--merge-reports", nargs="+", default=None,
-                    help="Merge one or more shard output directories into --out-dir without running benchmarks")
-    ap.add_argument("--honk-bin", default="")
+    ap.add_argument("--honk-bin", required=True)
     ap.add_argument("--honk-server-bin", default="")
-    ap.add_argument("--singbox-bin", default="")
+    ap.add_argument("--singbox-bin", required=True)
     ap.add_argument("--shoes-bin", default="")
     ap.add_argument("--meow-bin", default="")
     ap.add_argument("--concord-bin", default="")
@@ -3097,10 +3035,6 @@ def main() -> int:
     ap.add_argument("--suite-tier", choices=["full", "standard", "quick"], default="full",
                     help="full: formal baseline; standard: direct full-suite only for honk/sing-box eBPF+TUN; quick: 5s stages, direct honk vs sing-box eBPF, protocol honk vs sing-box eBPF only")
     args = ap.parse_args()
-    if args.merge_reports:
-        return merge_reports([Path(p).resolve() for p in args.merge_reports], Path(args.out_dir).resolve())
-    if not args.honk_bin or not args.singbox_bin:
-        ap.error("--honk-bin and --singbox-bin are required unless --merge-reports is set")
     selected_protocols = parse_protocols(args.protocols)
     if args.suite_tier == "quick":
         args.duration = min(args.duration, 5)
