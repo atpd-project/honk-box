@@ -188,23 +188,16 @@ pub(super) async fn validate(State(engine): State<Arc<Engine>>, raw: Bytes) -> R
     let (config, mut diagnostics) = parse(&candidate.content);
     let mut valid = config.is_some();
     if let Some(config) = config {
-        let checked = tokio::task::spawn_blocking(move || engine.userspace.check(&config)).await;
-        match checked {
-            Ok(Ok(true)) => {}
-            Ok(Ok(false)) => diagnostics.push(finding(
+        match engine.userspace.check(&config).await {
+            Ok(true) => {}
+            Ok(false) => diagnostics.push(finding(
                 "warning",
                 "rule-set-not-downloaded",
                 "a remote rule_set was never downloaded, so the rules were not compiled",
             )),
-            Ok(Err(error)) => {
+            Err(error) => {
                 valid = false;
                 diagnostics.push(finding("error", "config-check", &format!("{error:#}")));
-            }
-            Err(_) => {
-                return Err(refuse(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "the check stopped",
-                ));
             }
         }
     }
@@ -238,39 +231,36 @@ async fn prepare(config: &mut Config) -> Result<(), Refusal> {
     })
 }
 
-/// Runs the file as it is on disk now.
+/// Runs the file as it is on disk now inside a daemon-owned mutation holding `config_lock`.
 async fn reload_file(engine: &Arc<Engine>) -> Reply {
-    let lock = Arc::clone(&engine.config_lock).lock_owned().await;
-    let path = engine.config_path.to_string_lossy().into_owned();
-    let mut config = Config::from_file(&path).map_err(|error| {
-        refuse(
-            StatusCode::BAD_REQUEST,
-            &format!("config parse failed: {error}"),
-        )
-    })?;
-    prepare(&mut config).await?;
     let engine = Arc::clone(engine);
-    blocking(move || {
-        let _lock = lock;
-        engine.userspace.reload(&config).map_err(|error| {
-            refuse(
-                StatusCode::BAD_REQUEST,
-                &format!("reload failed: {error:#}"),
-            )
-        })?;
-        Ok(Json(applied(&engine, &config)))
-    })
-    .await
-}
-
-/// Runs to the end even if the client goes away.
-async fn blocking(work: impl FnOnce() -> Reply + Send + 'static) -> Reply {
-    tokio::task::spawn_blocking(work).await.unwrap_or_else(|_| {
-        Err(refuse(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the change stopped before it was complete",
-        ))
-    })
+    engine
+        .userspace
+        .run_daemon_mutation(async move {
+            let _lock = Arc::clone(&engine.config_lock).lock_owned().await;
+            let path = engine.config_path.to_string_lossy().into_owned();
+            let mut config = Config::from_file(&path).map_err(|error| {
+                refuse(
+                    StatusCode::BAD_REQUEST,
+                    &format!("config parse failed: {error}"),
+                )
+            })?;
+            prepare(&mut config).await?;
+            engine.userspace.reload(&config).await.map_err(|error| {
+                refuse(
+                    StatusCode::BAD_REQUEST,
+                    &format!("reload failed: {error:#}"),
+                )
+            })?;
+            Ok(Json(applied(&engine, &config)))
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the change stopped before it was complete",
+            ))
+        })
 }
 
 pub(super) async fn reload(State(engine): State<Arc<Engine>>) -> Reply {
@@ -329,27 +319,35 @@ pub(super) async fn replace_source(
         })?;
     let SourceBody { content } = body(&raw)?;
     checked_size(&content)?;
-    let lock = Arc::clone(&engine.config_lock).lock_owned().await;
-    unchanged(&engine, &expected)?;
-    let (config, diagnostics) = parse(&content);
-    let Some(mut config) = config else {
-        return Err(Refusal(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            json!({
-                "error": "the configuration is not valid; nothing was changed",
-                "diagnostics": diagnostics,
-            }),
-        ));
-    };
-    if mcp_secret.is_some() {
-        within_mcp_secret(&read(&engine)?, &config)?;
-    }
-    prepare(&mut config).await?;
-    blocking(move || {
-        let _lock = lock;
-        commit(&engine, &content, &config, &expected)
-    })
-    .await
+    let engine = Arc::clone(&engine);
+    engine
+        .userspace
+        .run_daemon_mutation(async move {
+            let _lock = Arc::clone(&engine.config_lock).lock_owned().await;
+            unchanged(&engine, &expected)?;
+            let (config, diagnostics) = parse(&content);
+            let Some(mut config) = config else {
+                return Err(Refusal(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    json!({
+                        "error": "the configuration is not valid; nothing was changed",
+                        "diagnostics": diagnostics,
+                    }),
+                ));
+            };
+            if mcp_secret.is_some() {
+                within_mcp_secret(&read(&engine)?, &config)?;
+            }
+            prepare(&mut config).await?;
+            commit(&engine, &content, &config, &expected).await
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the change stopped before it was complete",
+            ))
+        })
 }
 
 fn unchanged(engine: &Engine, expected: &str) -> Result<(), Refusal> {
@@ -364,7 +362,7 @@ fn unchanged(engine: &Engine, expected: &str) -> Result<(), Refusal> {
 }
 
 /// Runs `config`, then puts `content` in place of the file. Either both happen or neither.
-fn commit(engine: &Engine, content: &str, config: &Config, expected: &str) -> Reply {
+async fn commit(engine: &Engine, content: &str, config: &Config, expected: &str) -> Reply {
     let unwritable = |error: std::io::Error| {
         tracing::warn!(%error, "the configuration file could not be written");
         refuse(
@@ -377,14 +375,14 @@ fn commit(engine: &Engine, content: &str, config: &Config, expected: &str) -> Re
     let staged = Staged::write(&path, content).map_err(unwritable)?;
     unchanged(engine, expected)?;
     let previous = engine.userspace.loaded_config();
-    engine.userspace.reload(config).map_err(|error| {
+    engine.userspace.reload(config).await.map_err(|error| {
         refuse(
             StatusCode::UNPROCESSABLE_ENTITY,
             &format!("the configuration was refused; nothing was changed: {error:#}"),
         )
     })?;
     if let Err(error) = staged.replace(&path) {
-        if let Err(error) = engine.userspace.reload(&previous) {
+        if let Err(error) = engine.userspace.reload(&previous).await {
             tracing::error!(
                 error = format!("{error:#}"),
                 "an edit that could not be saved stays active until the next reload"

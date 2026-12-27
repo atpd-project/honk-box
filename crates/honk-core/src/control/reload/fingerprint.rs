@@ -1,116 +1,12 @@
-use honk_config::Config;
-
-use crate::reload_policy::{groups_changed, normalize_reload_metadata};
-
-pub(in crate::control) fn effective_config_unchanged(
-    current: &Config,
-    candidate: &mut Config,
-) -> bool {
-    normalize_reload_metadata(current, candidate);
-    current.log == candidate.log
-        && current.inbounds == candidate.inbounds
-        && current.nodes().eq(candidate.nodes())
-        && current.groups().eq(candidate.groups())
-        && current.endpoints == candidate.endpoints
-        && current.subscriptions == candidate.subscriptions
-        && current.routing == candidate.routing
-        && current.dns == candidate.dns
-        && current.experimental == candidate.experimental
-        && current.http_clients == candidate.http_clients
-        && current.services == candidate.services
-        && current.certificate_providers == candidate.certificate_providers
-        && current.certificate == candidate.certificate
-        && current.ntp == candidate.ntp
-        && current.network_namespaces == candidate.network_namespaces
-}
-
-/// Equal configurations may still come from a fresh source table, which later
-/// refresh diagnostics name their declaring file through.
-pub(in crate::control) fn declaring_sources_replaced(current: &Config, candidate: &Config) -> bool {
-    current
-        .subscriptions
-        .iter()
-        .zip(&candidate.subscriptions)
-        .any(
-            |(current, candidate)| match (&current.source, &candidate.source) {
-                (Some(current), Some(candidate)) => !current.0.same_source(&candidate.0),
-                (current, candidate) => current.is_some() != candidate.is_some(),
-            },
-        )
-}
-
-pub(in crate::control) fn dns_routing_state_reusable(current: &Config, candidate: &Config) -> bool {
-    // A router with `preferred_by` holds the servers of its own upstream pool.
-    !candidate.dns.routing.request.uses_preferred_by()
-        && current.dns.routing == candidate.dns.routing
-        && current.dns.fixed_domain_ttl == candidate.dns.fixed_domain_ttl
-        && current.dns.default_reject_rcode == candidate.dns.default_reject_rcode
-        && current.routing.rule_set == candidate.routing.rule_set
-}
-/// Whether a fetched subscription would change the effective node set.
-/// Parse timestamps are metadata; every other node field participates in the
-/// comparison so display, provenance, group filters, and dial tuning changes
-/// still trigger a generation rebuild.
-pub(in crate::control) fn subscription_nodes_unchanged(
-    current: &Config,
-    subscription_id: uuid::Uuid,
-    candidate: &mut [honk_config::node::Node],
-) -> bool {
-    let existing = || {
-        current
-            .nodes()
-            .filter(|node| node.subscription_id == Some(subscription_id))
-    };
-    if existing().count() != candidate.len() {
-        return false;
-    }
-    let unchanged = existing()
-        .zip(candidate.iter_mut())
-        .all(|(previous, node)| {
-            let created_at = node.created_at;
-            let updated_at = node.updated_at;
-            node.created_at = previous.created_at;
-            node.updated_at = previous.updated_at;
-            let unchanged = previous == node;
-            node.created_at = created_at;
-            node.updated_at = updated_at;
-            unchanged
-        });
-    if unchanged {
-        for (previous, node) in existing().zip(candidate) {
-            node.created_at = previous.created_at;
-            node.updated_at = previous.updated_at;
-        }
-    }
-    unchanged
-}
-
-pub(in crate::control) fn routing_state_reusable(current: &Config, candidate: &Config) -> bool {
-    current.routing == candidate.routing
-        && current.ebpf_inbound().dial_mode == candidate.ebpf_inbound().dial_mode
-        && current
-            .groups()
-            .map(|group| &group.name)
-            .eq(candidate.groups().map(|group| &group.name))
-}
-
-/// Whether flows routed under `current` may be routed differently now, apart
-/// from nodes that are gone. Reordered groups and members added by a
-/// subscription refresh leave them valid; a surviving member that left its
-/// group does not. Call after `effective_config_unchanged` has matched group IDs.
-pub(in crate::control) fn routing_policy_changed(
-    current: &Config,
-    candidate: &Config,
-    survives: impl Fn(&uuid::Uuid) -> bool,
-) -> bool {
-    current.routing != candidate.routing
-        || current.ebpf_inbound().dial_mode != candidate.ebpf_inbound().dial_mode
-        || groups_changed(&current.groups_vec(), &candidate.groups_vec(), survives)
-}
+pub(in crate::control) use crate::engine::reload::{
+    declaring_sources_replaced, dns_routing_state_reusable, effective_config_unchanged,
+    routing_policy_changed, routing_state_reusable, subscription_nodes_unchanged,
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use honk_config::Config;
 
     #[test]
     fn unrelated_fields_reuse_routing_state() {

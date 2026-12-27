@@ -1,26 +1,36 @@
-use super::*;
+use std::sync::Arc;
+use std::time::Duration;
+
+#[cfg(unix)]
+use super::ControlPlane;
+use honk_config::{Config, node::GroupPolicy};
 use honk_dns::persist::unix_now;
+use honk_group::alive::AliveDialerSet;
+use honk_group::group::SharedGroupManager;
 use honk_provider::state::StateDb;
 use honk_provider::state::cache::{
     CacheDb, DELAY_SAMPLE_MAX_AGE_SECS, Live, Maintenance, Missing, TickOwners, maintenance_tick,
 };
+use tokio::sync::RwLock;
+use tracing::{info, warn};
+
+const STATE_TICK_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The state db maintenance tick, every 60 s while the cache is open.
 #[derive(Default)]
-pub(super) struct StateTick {
+pub(crate) struct StateTick {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl StateTick {
     /// Stops at the next wait; a maintenance write in flight finishes first.
-    pub(super) async fn stop_and_join(&mut self) -> anyhow::Result<()> {
+    pub(crate) async fn stop_and_join(&mut self) -> anyhow::Result<()> {
         self.stop.take();
         let Some(handle) = self.task.as_mut() else {
             return Ok(());
         };
-        let result = match tokio::time::timeout(super::lifecycle::STAGE_TIMEOUT, &mut *handle).await
-        {
+        let result = match tokio::time::timeout(STATE_TICK_STOP_TIMEOUT, &mut *handle).await {
             Ok(result) => result,
             Err(_) => {
                 warn!("state maintenance exceeded its stop deadline; waiting for blocking work");
@@ -39,6 +49,207 @@ impl Drop for StateTick {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct InitializedStateCache {
+    pub(crate) cache_db: Option<Arc<CacheDb>>,
+    pub(crate) mode_db: Option<Arc<CacheDb>>,
+    pub(crate) state_tick: StateTick,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn init_state_cache(
+    config: &Arc<RwLock<Arc<Config>>>,
+    group_manager: &SharedGroupManager,
+    alive_set: &Arc<AliveDialerSet>,
+    dns_cache: Option<Arc<tokio::sync::Mutex<honk_dns::cache::DnsCache>>>,
+    dns_policy: Option<honk_dns::policy::PolicyId>,
+    state: Option<Arc<StateDb>>,
+    legacy: Option<honk_provider::state::import::LegacyCache>,
+    reporter: Option<&crate::engine::DegradationReporter>,
+) -> InitializedStateCache {
+    let cache_cfg = config.read().await.experimental.cache_file.clone();
+    let Some(state) = state else {
+        return InitializedStateCache::default();
+    };
+    let no_cache = || InitializedStateCache {
+        state_tick: start_state_tick(state.clone(), None, alive_set.clone(), config.clone()),
+        ..InitializedStateCache::default()
+    };
+    if !cache_cfg.stores_selections() {
+        return no_cache();
+    }
+    if let Some(legacy) = legacy {
+        let cfg = config.read().await;
+        let scope = honk_provider::state::import::ImportScope {
+            selector_groups: cfg
+                .groups()
+                .filter(|g| g.policy == GroupPolicy::Selector)
+                .map(|g| g.name.clone())
+                .collect(),
+            nodes: cfg.nodes().map(|n| n.name.clone()).collect(),
+            clash: honk_provider::state::startup::clash_owner_active(&cfg),
+        };
+        honk_provider::state::import::import_cache_db(&state, &legacy, &scope);
+    }
+    let db = match CacheDb::open(Arc::clone(&state)) {
+        Ok(db) => Arc::new(db),
+        Err(error) => {
+            warn!(%error, "state cache unavailable; continuing without persistence");
+            if let Some(report) = reporter {
+                report("state_cache_unavailable", error.reason().to_owned());
+            }
+            return no_cache();
+        }
+    };
+
+    {
+        let cfg = config.read().await;
+        let manager = group_manager.read().clone();
+        for group in cfg.groups().filter(|g| g.policy == GroupPolicy::Selector) {
+            for network in [
+                honk_group::group::SelectionNetwork::Tcp,
+                honk_group::group::SelectionNetwork::Udp,
+            ] {
+                if let Some(Ok(member)) = db.load_network_selector(&group.name, network)
+                    && let Ok(update) =
+                        manager.publish_selector_choice(&group.name, &member, network.into())
+                {
+                    update
+                        .without_probe_wake()
+                        .run_callbacks_without_interrupt();
+                }
+            }
+        }
+        let db_cb = db.clone();
+        manager.set_persist_callback(Some(Arc::new(move |g, n, m| {
+            db_cb.save_network_selector(g, n, m)
+        })));
+        let id_by_name: std::collections::HashMap<_, _> =
+            cfg.nodes().map(|n| (n.name.as_str(), n.id)).collect();
+        let mut restored = 0usize;
+        for (node, delay_ms, measured_at) in
+            db.load_delay_samples(unix_now(), DELAY_SAMPLE_MAX_AGE_SECS)
+        {
+            if let Some(node_id) = id_by_name.get(node.as_str()).copied() {
+                alive_set.restore_latency(
+                    node_id,
+                    Duration::from_millis(delay_ms),
+                    std::time::UNIX_EPOCH + Duration::from_secs(measured_at),
+                );
+                restored += 1;
+            }
+        }
+        if restored > 0 {
+            info!("state db: restored {} persisted delay sample(s)", restored);
+        }
+    }
+
+    if cache_cfg.stores_dns()
+        && let Some(dns_cache) = dns_cache
+    {
+        let persister = honk_dns::persist::DnsCachePersister::spawn(db.clone());
+        match persister.restore_cache(&dns_cache, dns_policy).await {
+            Ok(restored) if restored > 0 => {
+                info!("state db: restored {} persisted DNS answer(s)", restored);
+            }
+            Ok(_) => {}
+            Err(error) => warn!(%error, "state db DNS restore failed"),
+        }
+        dns_cache.lock().await.set_persister(Some(persister));
+    }
+    if let Err(error) = db.maintain(Maintenance {
+        delay_cutoff: unix_now().saturating_sub(DELAY_SAMPLE_MAX_AGE_SECS),
+        dns_expired_at: cache_cfg.stores_dns().then(unix_now),
+        ..Maintenance::default()
+    }) {
+        warn!(%error, "state db startup prune failed");
+    }
+    let state_tick = start_state_tick(
+        state,
+        Some(Arc::clone(&db)),
+        alive_set.clone(),
+        config.clone(),
+    );
+    InitializedStateCache {
+        mode_db: cache_cfg.stores_mode().then(|| Arc::clone(&db)),
+        cache_db: Some(db),
+        state_tick,
+    }
+}
+
+pub(crate) fn start_state_tick(
+    state: Arc<StateDb>,
+    db: Option<Arc<CacheDb>>,
+    alive: Arc<AliveDialerSet>,
+    config: Arc<RwLock<Arc<Config>>>,
+) -> StateTick {
+    let (stop_tx, mut stop) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        let mut missing = Missing::default();
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        interval.tick().await;
+        loop {
+            let (live, owners, names) = {
+                let config = config.read().await;
+                (
+                    Live::of(&config),
+                    TickOwners {
+                        store_dns: config.experimental.cache_file.stores_dns(),
+                        store_subscribe: config.runtime().store_subscribe,
+                    },
+                    config
+                        .nodes()
+                        .map(|n| (n.id, n.name.clone()))
+                        .collect::<std::collections::HashMap<uuid::Uuid, String>>(),
+                )
+            };
+            let samples = if db.is_some() {
+                alive
+                    .latency_snapshot()
+                    .into_iter()
+                    .filter_map(|(node_id, latency, at)| {
+                        let measured_at = at
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        Some((
+                            names.get(&node_id)?.clone(),
+                            latency.as_millis() as u64,
+                            measured_at,
+                        ))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let (state, db) = (Arc::clone(&state), db.clone());
+            missing = tokio::task::spawn_blocking(move || {
+                maintenance_tick(
+                    &state,
+                    db.as_deref(),
+                    &live,
+                    samples,
+                    &mut missing,
+                    owners,
+                    unix_now(),
+                );
+                missing
+            })
+            .await
+            .unwrap_or_default();
+            tokio::select! {
+                _ = &mut stop => break,
+                _ = interval.tick() => {}
+            }
+        }
+    });
+    StateTick {
+        stop: Some(stop_tx),
+        task: Some(task),
+    }
+}
+
+#[cfg(unix)]
 impl ControlPlane {
     /// Open the cache tables of the state database, import a legacy
     /// `cache.db`, restore and persist Selector choices and delay samples, and
@@ -51,211 +262,58 @@ impl ControlPlane {
         state: Option<Arc<StateDb>>,
         legacy: Option<honk_provider::state::import::LegacyCache>,
     ) {
-        let cache_cfg = self.config.read().await.experimental.cache_file.clone();
         let Some(state) = state else {
             return;
         };
         self.state_db = Some(Arc::clone(&state));
-        if !cache_cfg.stores_selections() {
-            self.start_state_tick(state, None);
-            return;
-        }
-        if let Some(legacy) = legacy {
-            let scope = {
-                let config = self.config.read().await;
-                honk_provider::state::import::ImportScope {
-                    selector_groups: config
-                        .groups()
-                        .filter(|group| group.policy == GroupPolicy::Selector)
-                        .map(|group| group.name.clone())
-                        .collect(),
-                    nodes: config.nodes().map(|node| node.name.clone()).collect(),
-                    clash: honk_provider::state::startup::clash_owner_active(&config),
-                }
-            };
-            honk_provider::state::import::import_cache_db(&state, &legacy, &scope);
-        }
-        let db = match CacheDb::open(Arc::clone(&state)) {
-            Ok(db) => Arc::new(db),
-            Err(error) => {
-                warn!(%error, "state cache unavailable; continuing without persistence");
-                self.degradations.set(
-                    honk_ebpf_runtime::degradations::Component::StateCache,
-                    honk_ebpf_runtime::degradations::Issue {
-                        code: "state_cache_unavailable",
-                        message: "The state cache could not be opened; Selector choices and delay history are not kept across restarts.",
-                        reason: error.reason(),
-                    },
-                );
-                self.start_state_tick(state, None);
-                return;
-            }
-        };
-
-        // Restore persisted selector choices before wiring the persist
-        // callback so restoration does not rewrite the same values.
-        {
-            let groups = self.config.read().await.groups_vec();
-            let group_manager = self.group_manager.read().clone();
-            for group in groups
-                .iter()
-                .filter(|group| group.policy == GroupPolicy::Selector)
-            {
-                for network in [
-                    honk_group::group::SelectionNetwork::Tcp,
-                    honk_group::group::SelectionNetwork::Udp,
-                ] {
-                    if let Some(Ok(member)) = db.load_network_selector(&group.name, network)
-                        && let Ok(update) = group_manager.publish_selector_choice(
-                            &group.name,
-                            &member,
-                            network.into(),
-                        )
-                    {
-                        update
-                            .without_probe_wake()
-                            .run_callbacks_without_interrupt();
-                    }
-                }
-            }
-        }
-
-        let db_cb = db.clone();
-        self.group_manager
+        let dns_cache = if self
+            .config
             .read()
-            .set_persist_callback(Some(Arc::new(move |group, network, member| {
-                db_cb.save_network_selector(group, network, member);
-            })));
-
-        // Delay-history persistence (sing-box URLTest history storage
-        // parity): restore the last real delay sample per node so URLTest
-        // groups don't start cold after a restart, then mirror fresh
-        // samples back every minute from the maintenance tick. Liveness is
-        // NOT restored — probes re-decide that; stale entries (>24h) are
-        // dropped on load.
+            .await
+            .experimental
+            .cache_file
+            .stores_dns()
         {
-            let samples = db.load_delay_samples(unix_now(), DELAY_SAMPLE_MAX_AGE_SECS);
-            // Delay samples are keyed by node name; resolve them onto this
-            // generation's NodeIds — samples for nodes no longer configured
-            // are dropped.
-            let id_by_name: std::collections::HashMap<String, uuid::Uuid> = {
-                let config = self.config.read().await;
-                config.nodes().map(|n| (n.name.clone(), n.id)).collect()
-            };
-            let mut restored = 0usize;
-            for (node, delay_ms, measured_at) in samples {
-                let Some(node_id) = id_by_name.get(node.as_str()).copied() else {
-                    continue;
-                };
-                self.alive_set.restore_latency(
-                    node_id,
-                    std::time::Duration::from_millis(delay_ms),
-                    std::time::UNIX_EPOCH + std::time::Duration::from_secs(measured_at),
-                );
-                restored += 1;
-            }
-            if restored > 0 {
-                info!("state db: restored {} persisted delay sample(s)", restored);
-            }
-        }
-
-        // store_dns: restore persisted DNS answers into the shared DNS
-        // cache, then mirror future answers into the state db through a
-        // background batch writer (sing-box SaveDNSCacheAsync). Restoring
-        // runs before the persister is installed so restored entries are
-        // not immediately re-persisted.
-        if cache_cfg.stores_dns() {
-            let dns_cache = self.dns_controller.cache().await;
-            let persister = honk_dns::persist::DnsCachePersister::spawn(db.clone());
-            let policy = self.dns_controller.forwarder().policy_id();
-            match persister.restore_cache(&dns_cache, policy).await {
-                Ok(restored) if restored > 0 => {
-                    info!("state db: restored {} persisted DNS answer(s)", restored);
-                }
-                Ok(_) => {}
-                Err(error) => warn!(%error, "state db DNS restore failed"),
-            }
-            dns_cache.lock().await.set_persister(Some(persister));
-        }
-        // Startup prune, after restore: only the age and expiry rules.
-        if let Err(error) = db.maintain(Maintenance {
-            delay_cutoff: unix_now().saturating_sub(DELAY_SAMPLE_MAX_AGE_SECS),
-            dns_expired_at: cache_cfg.stores_dns().then(unix_now),
-            ..Maintenance::default()
-        }) {
-            warn!(%error, "state db startup prune failed");
-        }
-        self.start_state_tick(state, Some(Arc::clone(&db)));
-
-        self.mode_db = cache_cfg.stores_mode().then(|| Arc::clone(&db));
-        self.cache_db = Some(db);
-    }
-
-    fn start_state_tick(&mut self, state: Arc<StateDb>, db: Option<Arc<CacheDb>>) {
-        let alive = self.alive_set.clone();
-        let config = self.config.clone();
-        let (stop_tx, mut stop) = tokio::sync::oneshot::channel::<()>();
-        let task = tokio::spawn(async move {
-            let mut missing = Missing::default();
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
-            interval.tick().await;
-            loop {
-                let (live, owners, names) = {
-                    let config = config.read().await;
-                    (
-                        Live::of(&config),
-                        TickOwners {
-                            store_dns: config.experimental.cache_file.stores_dns(),
-                            store_subscribe: config.runtime().store_subscribe,
-                        },
-                        config
-                            .nodes()
-                            .map(|n| (n.id, n.name.clone()))
-                            .collect::<std::collections::HashMap<uuid::Uuid, String>>(),
-                    )
-                };
-                let samples = if db.is_some() {
-                    alive
-                        .latency_snapshot()
-                        .into_iter()
-                        .filter_map(|(node_id, latency, at)| {
-                            let measured_at = at
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map(|d| d.as_secs())
-                                .unwrap_or(0);
-                            Some((
-                                names.get(&node_id)?.clone(),
-                                latency.as_millis() as u64,
-                                measured_at,
-                            ))
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let (state, db) = (Arc::clone(&state), db.clone());
-                missing = tokio::task::spawn_blocking(move || {
-                    maintenance_tick(
-                        &state,
-                        db.as_deref(),
-                        &live,
-                        samples,
-                        &mut missing,
-                        owners,
-                        unix_now(),
-                    );
-                    missing
-                })
-                .await
-                .unwrap_or_default();
-                tokio::select! {
-                    _ = &mut stop => break,
-                    _ = interval.tick() => {}
-                }
-            }
+            Some(self.dns_controller.cache().await)
+        } else {
+            None
+        };
+        let dns_policy = self.dns_controller.forwarder().policy_id();
+        let degradations = Arc::clone(&self.degradations);
+        let reporter: crate::engine::DegradationReporter = Arc::new(move |code, reason| {
+            let reason = [
+                "open_failed",
+                "identity_changed",
+                "schema_failed",
+                "corrupt",
+                "unsafe",
+            ]
+            .into_iter()
+            .find(|&k| k == reason)
+            .unwrap_or("unavailable");
+            degradations.set(
+                honk_ebpf_runtime::degradations::Component::StateCache,
+                honk_ebpf_runtime::degradations::Issue {
+                    code,
+                    message: "The state cache could not be opened; Selector choices and delay history are not kept across restarts.",
+                    reason,
+                },
+            );
         });
-        self.state_tick.stop = Some(stop_tx);
-        self.state_tick.task = Some(task);
+        let initialized = init_state_cache(
+            &self.config,
+            &self.group_manager,
+            &self.alive_set,
+            dns_cache,
+            dns_policy,
+            Some(state),
+            legacy,
+            Some(&reporter),
+        )
+        .await;
+        self.state_tick = initialized.state_tick;
+        self.mode_db = initialized.mode_db;
+        self.cache_db = initialized.cache_db;
     }
 
     /// The state database, when `init_cache_db` had one.
@@ -276,9 +334,11 @@ impl ControlPlane {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::control::tests::support::{canonical_socks5, control_plane};
+    use honk_config::node::Group;
     use honk_group::alive::{IpVersion, ProbeDomain};
 
     #[tokio::test(start_paused = true)]

@@ -117,8 +117,9 @@ pub(crate) struct QuicScoreProbeTarget {
     /// built at startup, so a reload only changes this. Held while
     /// publishing, so a probe cannot republish what a reload just cleared.
     needed: parking_lot::Mutex<bool>,
+    reporter: Option<crate::engine::DegradationReporter>,
     #[cfg(unix)]
-    degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
+    degradations: Option<Arc<honk_ebpf_runtime::degradations::Degradations>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -126,12 +127,11 @@ pub(crate) struct QuicScoreProbeTarget {
 struct QuicTargetUnresolved;
 
 impl QuicScoreProbeTarget {
-    /// Lists `quic_probe` in `degradations` while the probes are disabled.
-    #[cfg(unix)]
-    pub(crate) fn new(
+    fn construct(
         url: String,
         resolver: Option<honk_group::alive::ResolveHook>,
-        degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
+        reporter: Option<crate::engine::DegradationReporter>,
+        #[cfg(unix)] degradations: Option<Arc<honk_ebpf_runtime::degradations::Degradations>>,
     ) -> Self {
         let port = honk_config::check::decode_health_http_target(&url)
             .ok()
@@ -144,10 +144,37 @@ impl QuicScoreProbeTarget {
             resolved: tokio::sync::OnceCell::new(),
             unresolved: AtomicBool::new(false),
             needed: parking_lot::Mutex::new(true),
+            reporter,
+            #[cfg(unix)]
             degradations,
         };
         target.report();
         target
+    }
+
+    /// Cross-platform constructor reporting disabled QUIC probes via `reporter`.
+    pub(crate) fn with_reporter(
+        url: String,
+        resolver: Option<honk_group::alive::ResolveHook>,
+        reporter: Option<crate::engine::DegradationReporter>,
+    ) -> Self {
+        Self::construct(
+            url,
+            resolver,
+            reporter,
+            #[cfg(unix)]
+            None,
+        )
+    }
+
+    /// Lists `quic_probe` in `degradations` while the probes are disabled.
+    #[cfg(unix)]
+    pub(crate) fn new(
+        url: String,
+        resolver: Option<honk_group::alive::ResolveHook>,
+        degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
+    ) -> Self {
+        Self::construct(url, resolver, None, Some(degradations))
     }
 
     pub(crate) async fn resolve(&self) -> anyhow::Result<Option<&QuicScoreTarget>> {
@@ -184,14 +211,9 @@ impl QuicScoreProbeTarget {
         self.publish(*needed);
     }
 
-    #[cfg(not(unix))]
-    fn publish(&self, _: bool) {}
-
     /// A URL that cannot carry a QUIC probe is never resolved, so it is known
     /// from the start; any other reason once resolution settles.
-    #[cfg(unix)]
     fn publish(&self, needed: bool) {
-        let component = honk_ebpf_runtime::degradations::Component::QuicProbe;
         let disabled = if self.port.is_none() {
             Some("unsupported_url")
         } else {
@@ -203,11 +225,17 @@ impl QuicScoreProbeTarget {
                     .then_some("resolution_failed"),
             }
         };
-        match disabled.filter(|_| needed) {
-            Some(reason) => self
-                .degradations
-                .set(component, quic_probe_disabled(reason)),
-            None => self.degradations.clear(component),
+        let active_reason = disabled.filter(|_| needed);
+        if let (Some(reason), Some(report)) = (active_reason, self.reporter.as_ref()) {
+            report("quic_probe_disabled", reason.to_owned());
+        }
+        #[cfg(unix)]
+        if let Some(degradations) = self.degradations.as_ref() {
+            let component = honk_ebpf_runtime::degradations::Component::QuicProbe;
+            match active_reason {
+                Some(reason) => degradations.set(component, quic_probe_disabled(reason)),
+                None => degradations.clear(component),
+            }
         }
     }
 }

@@ -1,0 +1,502 @@
+//! Cross-platform daemon-owned engine core backing both userspace and gateway runtimes.
+
+pub mod budget;
+pub(crate) mod build;
+mod flow_source;
+pub mod reload;
+
+use std::collections::HashSet;
+use std::future::Future;
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use honk_adapter::ReloadOutcome;
+use honk_config::{
+    Config, diagnostic::DetailedDiagnostic, error::DetailedConfigError, node::Node,
+    subscription::Subscription,
+};
+use honk_dns::cache::DnsCache;
+use honk_dns::runtime::DnsServiceProvider;
+use honk_dns::transport::DnsSocketBudget;
+use honk_dns::upstream_pool::UpstreamPool;
+use honk_dns::{DnsResolver, DnsService, ReverseMapping};
+use honk_endpoint::EndpointManager;
+use honk_group::alive::AliveDialerSet;
+use honk_group::group::{GroupManager, SharedGroupManager};
+use honk_outbound::proxy::ProxyRegistry;
+use honk_outbound::runtime::{OutboundRuntimeRegistry, SharedRuntimeRegistry};
+use honk_provider::config_diagnostics::SharedDiagnostics;
+use honk_provider::download_route::SharedOutbounds;
+use honk_provider::state::{StateDb, cache::CacheDb};
+use honk_provider::subscription::{
+    AuthorizedSubscription, SubscriptionAuthorizations, SubscriptionManager,
+    SubscriptionMergeReply, SubscriptionStore, SubscriptionSupervisorHandle,
+};
+use honk_router::{CompiledPredicate, Router};
+use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
+use tokio_util::task::TaskTracker;
+
+use crate::bridged::Bridges;
+use crate::connection_tracker::ConnectionTracker;
+use crate::control::cache::StateTick;
+use crate::control::probers::QuicScoreProbeTarget;
+use crate::flow_router::{FlowRouter, dns::SystemResolver};
+use crate::mode::{ModeController, ModeMutationError, ModeState};
+use crate::pool::ConnectionPool;
+use crate::stats::StatsManager;
+pub use budget::ResourceBudget;
+
+pub type DegradationReporter = Arc<dyn Fn(&'static str, String) + Send + Sync>;
+pub type SharedEndpointManager = Arc<parking_lot::RwLock<Arc<EndpointManager>>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("engine is shutting down; mutation cancelled")]
+pub struct MutationCancelled;
+
+/// Serialized control mutation dispatched to the Unix datapath loop when attached.
+#[allow(clippy::large_enum_variant)]
+pub enum ControlMutationCommand {
+    ReloadConfig {
+        config: Box<Config>,
+        diagnostics: Vec<DetailedDiagnostic>,
+        result: oneshot::Sender<Result<ReloadOutcome, DetailedConfigError>>,
+    },
+    MergeAuthorizedSubscription {
+        subscription_id: uuid::Uuid,
+        revision: u64,
+        nodes: Vec<Node>,
+        diagnostics: Vec<DetailedDiagnostic>,
+        result: oneshot::Sender<SubscriptionMergeReply>,
+    },
+    SetClashMode {
+        mode: String,
+        result: oneshot::Sender<Result<ModeState, ModeMutationError>>,
+    },
+    SetClashGlobalSelection {
+        selection: String,
+        result: oneshot::Sender<Result<ModeState, ModeMutationError>>,
+    },
+}
+
+/// Coherent read-side snapshot published solely through [`EngineCore::publish_sync_view`].
+#[derive(Clone)]
+pub struct PublishedEngineView {
+    pub config: Arc<Config>,
+    pub router: Router,
+    pub groups: Arc<GroupManager>,
+    pub runtimes: Arc<OutboundRuntimeRegistry>,
+    pub endpoints: Arc<EndpointManager>,
+    pub(crate) bridges: Arc<Bridges>,
+    pub policy_fingerprint: [u8; 32],
+    pub generation: u64,
+    pub needs_process_lookup: bool,
+    pub connect_timeout: Duration,
+}
+
+impl PublishedEngineView {
+    pub(crate) fn build(
+        config: Arc<Config>,
+        router: Router,
+        groups: Arc<GroupManager>,
+        runtimes: Arc<OutboundRuntimeRegistry>,
+        endpoints: Arc<EndpointManager>,
+        generation: u64,
+    ) -> Arc<Self> {
+        let bridges = Arc::new(Bridges::of(config.nodes(), config.groups()));
+        let policy_fingerprint = router.policy_fingerprint();
+        let needs_process_lookup = router_needs_process_lookup(&config, &router);
+        let connect_timeout = Duration::from_millis(config.runtime().connect_timeout_ms.max(1000));
+        Arc::new(Self {
+            config,
+            router,
+            groups,
+            runtimes,
+            endpoints,
+            bridges,
+            policy_fingerprint,
+            generation,
+            needs_process_lookup,
+            connect_timeout,
+        })
+    }
+}
+
+pub(crate) struct EngineStateHandles {
+    pub(crate) router: Arc<RwLock<Router>>,
+    pub(crate) config: Arc<RwLock<Arc<Config>>>,
+    pub(crate) group_manager: SharedGroupManager,
+    pub(crate) runtime_registry: SharedRuntimeRegistry,
+    pub(crate) endpoints: SharedEndpointManager,
+    pub(crate) published_view: Arc<parking_lot::RwLock<Arc<PublishedEngineView>>>,
+    pub(crate) dns_service: DnsService,
+    pub(crate) dns_names: ReverseMapping,
+    pub(crate) mode_controller: Arc<ModeController>,
+    pub(crate) os_resolver: Arc<parking_lot::RwLock<Option<IpAddr>>>,
+    pub(crate) outbound_override: Option<String>,
+    pub(crate) system_resolver: Arc<dyn SystemResolver>,
+    #[cfg(feature = "native_api")]
+    pub(crate) native: Option<Arc<crate::observe::Observation>>,
+    pub(crate) has_ebpf_inbound: bool,
+    pub(crate) raw_default_dns: Arc<AtomicBool>,
+}
+
+/// Cross-platform owner of routing, DNS, outbound pools, mode, subscriptions, and reloads.
+pub struct EngineCore {
+    pub(crate) state: Arc<EngineStateHandles>,
+    pub(crate) resource_budget: ResourceBudget,
+    pub(crate) dns_socket_budget: DnsSocketBudget,
+    pub(crate) state_db: Option<Arc<StateDb>>,
+    pub(crate) cache_db: parking_lot::RwLock<Option<Arc<CacheDb>>>,
+    #[allow(dead_code)] // Task 5 ControlPlane reads mode_db.
+    pub(crate) mode_db: parking_lot::RwLock<Option<Arc<CacheDb>>>,
+    pub(crate) subscription_store: Option<SubscriptionStore>,
+    pub(crate) state_tick: parking_lot::Mutex<Option<StateTick>>,
+    pub(crate) reload_lock: Mutex<()>,
+    pub(crate) inflight_mutations: TaskTracker,
+    pub(crate) datapath_executor: parking_lot::RwLock<Option<mpsc::Sender<ControlMutationCommand>>>,
+    #[cfg_attr(
+        not(any(feature = "userspace", feature = "tailscale")),
+        allow(dead_code)
+    )]
+    pub(crate) started_config: Arc<Config>,
+    pub(crate) proxy_registry: Arc<ProxyRegistry>,
+    pub(crate) connection_pool: Arc<ConnectionPool>,
+    pub(crate) connection_tracker: Arc<ConnectionTracker>,
+    pub(crate) stats: Arc<StatsManager>,
+    pub(crate) alive_set: Arc<AliveDialerSet>,
+    pub(crate) quic_score_target: Option<Arc<QuicScoreProbeTarget>>,
+    pub(crate) dns_provider: Arc<DnsServiceProvider>,
+    pub(crate) dns_cache: Arc<Mutex<DnsCache>>,
+    pub(crate) dns_pool: parking_lot::RwLock<Arc<UpstreamPool>>,
+    #[cfg_attr(not(feature = "userspace"), allow(dead_code))]
+    pub(crate) dns_resolver: Arc<DnsResolver>,
+    pub(crate) authorizations: Arc<parking_lot::Mutex<SubscriptionAuthorizations>>,
+    pub(crate) diagnostics: SharedDiagnostics,
+    #[cfg(feature = "tailscale")]
+    pub(crate) tailscale: parking_lot::RwLock<Option<Arc<crate::tailscale::TailscaleManager>>>,
+    pub(crate) box_runtime: parking_lot::RwLock<Option<Weak<crate::box_runtime::BoxRuntime>>>,
+    pub(crate) supervisor_handle: parking_lot::RwLock<Option<SubscriptionSupervisorHandle>>,
+    pub(crate) delivered_subscriptions: parking_lot::Mutex<HashSet<uuid::Uuid>>,
+    pub(crate) generation: AtomicU64,
+    #[cfg_attr(not(feature = "userspace"), allow(dead_code))]
+    pub(crate) flow_router: FlowRouter,
+}
+
+enum ModeOp {
+    Mode(String),
+    Global(String),
+}
+
+impl EngineCore {
+    pub fn attach_box_runtime(&self, rt: &Arc<crate::box_runtime::BoxRuntime>) {
+        *self.box_runtime.write() = Some(Arc::downgrade(rt));
+    }
+    pub fn set_datapath_executor(&self, tx: Option<mpsc::Sender<ControlMutationCommand>>) {
+        *self.datapath_executor.write() = tx;
+    }
+    pub fn endpoints_handle(&self) -> &SharedEndpointManager {
+        &self.state.endpoints
+    }
+    pub fn view(&self) -> Arc<PublishedEngineView> {
+        Arc::clone(&self.state.published_view.read())
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+    pub fn set_os_resolver(&self, server: Option<IpAddr>) {
+        *self.state.os_resolver.write() = server;
+    }
+    pub fn publish_mode(&self) {
+        honk_adapter::publish_mode_id(self.state.mode_controller.snapshot().mode_id);
+    }
+    pub(crate) fn set_supervisor_handle(&self, handle: Option<SubscriptionSupervisorHandle>) {
+        *self.supervisor_handle.write() = handle;
+    }
+    pub(crate) fn has_reload_degradation(&self) -> bool {
+        self.box_runtime
+            .read()
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|rt| rt.has_reload_degradation())
+    }
+    pub(crate) fn committed_subscriptions(
+        &self,
+        subs: &[Subscription],
+    ) -> Vec<AuthorizedSubscription> {
+        self.authorizations.lock().committed(subs)
+    }
+    pub(crate) fn authorized_subscription(
+        &self,
+        name: &str,
+    ) -> anyhow::Result<Option<(Subscription, u64)>> {
+        let view = self.view();
+        let Some(sub) = view
+            .config
+            .subscriptions
+            .iter()
+            .find(|s| s.enabled && s.name == name)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let rev = self
+            .committed_subscriptions(&view.config.subscriptions)
+            .into_iter()
+            .find(|a| a.subscription.id == sub.id)
+            .map(|a| a.revision)
+            .ok_or_else(|| anyhow::anyhow!("subscription '{name}' is not authorized"))?;
+        Ok(Some((sub, rev)))
+    }
+
+    pub async fn run_daemon_mutation<T, F>(&self, fut: F) -> Result<T, MutationCancelled>
+    where
+        T: Send + 'static,
+        F: Future<Output = T> + Send + 'static,
+    {
+        if self.inflight_mutations.is_closed() {
+            return Err(MutationCancelled);
+        }
+        let (tx, rx) = oneshot::channel();
+        self.inflight_mutations.spawn(async move {
+            let _ = tx.send(fut.await);
+        });
+        rx.await.map_err(|_| MutationCancelled)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn publish_sync_view(
+        &self,
+        published_guard: &mut Arc<PublishedEngineView>,
+        config: Arc<Config>,
+        router: Router,
+        groups: Arc<GroupManager>,
+        runtimes: Arc<OutboundRuntimeRegistry>,
+        endpoints: Arc<EndpointManager>,
+        generation: u64,
+    ) {
+        self.state.raw_default_dns.store(
+            !self.state.has_ebpf_inbound && config.dns == honk_config::dns::DnsConfig::default(),
+            Ordering::Relaxed,
+        );
+        *published_guard =
+            PublishedEngineView::build(config, router, groups, runtimes, endpoints, generation);
+    }
+
+    pub fn publish_endpoints_view(&self, endpoints: &Arc<EndpointManager>) {
+        let mut guard = self.state.published_view.write();
+        let mut next = (**guard).clone();
+        next.endpoints = Arc::clone(endpoints);
+        *guard = Arc::new(next);
+    }
+
+    pub fn shared_outbounds(&self) -> SharedOutbounds {
+        SharedOutbounds {
+            router: Arc::clone(&self.state.router),
+            config: Arc::clone(&self.state.config),
+            group_manager: Arc::clone(&self.state.group_manager),
+            proxy_registry: Arc::clone(&self.proxy_registry),
+            runtime_registry: Arc::clone(&self.state.runtime_registry),
+        }
+    }
+
+    async fn run_mode_mutation(
+        self: &Arc<Self>,
+        op: ModeOp,
+    ) -> Result<ModeState, ModeMutationError> {
+        if let Some(tx) = self.datapath_executor.read().clone() {
+            let (result, rx) = oneshot::channel();
+            let cmd = match op {
+                ModeOp::Mode(mode) => ControlMutationCommand::SetClashMode { mode, result },
+                ModeOp::Global(selection) => {
+                    ControlMutationCommand::SetClashGlobalSelection { selection, result }
+                }
+            };
+            tx.send(cmd)
+                .await
+                .map_err(|_| ModeMutationError::Unavailable("datapath executor stopped".into()))?;
+            return rx
+                .await
+                .map_err(|_| ModeMutationError::Unavailable("datapath executor dropped".into()))?;
+        }
+        let core = Arc::clone(self);
+        self.run_daemon_mutation(async move {
+            let _reload = core.reload_lock.lock().await;
+            let view = core.view();
+            match op {
+                ModeOp::Mode(m) => {
+                    core.state
+                        .mode_controller
+                        .apply_clash_mode(&m, &view.config, &view.endpoints)
+                        .await
+                }
+                ModeOp::Global(s) => {
+                    core.state
+                        .mode_controller
+                        .apply_global_selection(s, &view.config, &view.endpoints)
+                        .await
+                }
+            }
+        })
+        .await
+        .map_err(|e| ModeMutationError::Unavailable(e.to_string()))?
+    }
+
+    pub async fn set_clash_mode(
+        self: &Arc<Self>,
+        mode: String,
+    ) -> Result<ModeState, ModeMutationError> {
+        self.run_mode_mutation(ModeOp::Mode(mode)).await
+    }
+
+    pub async fn set_clash_global_selection(
+        self: &Arc<Self>,
+        selection: String,
+    ) -> Result<ModeState, ModeMutationError> {
+        self.run_mode_mutation(ModeOp::Global(selection)).await
+    }
+
+    pub async fn init_cache_db(
+        &self,
+        legacy: Option<honk_provider::state::import::LegacyCache>,
+        reporter: Option<&DegradationReporter>,
+    ) {
+        let Some(state) = self.state_db.clone() else {
+            return;
+        };
+        let dns_policy = self.dns_provider.current().forwarder().policy_id();
+        let init = crate::control::cache::init_state_cache(
+            &self.state.config,
+            &self.state.group_manager,
+            &self.alive_set,
+            Some(Arc::clone(&self.dns_cache)),
+            dns_policy,
+            Some(state),
+            legacy,
+            reporter,
+        )
+        .await;
+        *self.mode_db.write() = init.mode_db;
+        *self.cache_db.write() = init.cache_db;
+        *self.state_tick.lock() = Some(init.state_tick);
+    }
+
+    pub fn check_schedule(&self) -> (Duration, Duration) {
+        let rt = self.view().config.runtime();
+        (
+            Duration::from_secs(rt.check_interval_secs.max(10)),
+            Duration::from_millis(rt.connect_timeout_ms.clamp(1000, 10000)),
+        )
+    }
+
+    pub async fn refresh_subscription(self: &Arc<Self>, name: &str) -> anyhow::Result<usize> {
+        let (mut sub, rev) = self
+            .authorized_subscription(name)?
+            .ok_or_else(|| anyhow::anyhow!("no enabled subscription has this name"))?;
+        if matches!(sub.download_detour.as_str(), "" | "routing") {
+            sub.download_detour = "direct".to_owned();
+        }
+        let nodes = SubscriptionManager::new()?.fetch(&sub).await?;
+        let count = nodes.len();
+        let reply = self
+            .merge_authorized_subscription(sub.id, rev, nodes, Vec::new())
+            .await;
+        anyhow::ensure!(reply.outcome.accepted(), "subscription merge rejected");
+        Ok(count)
+    }
+
+    pub async fn shutdown(&self) {
+        self.inflight_mutations.close();
+        self.inflight_mutations.wait().await;
+        if let Some(mut tick) = self.state_tick.lock().take() {
+            let _ = tick.stop_and_join().await;
+        }
+    }
+
+    #[cfg(feature = "tailscale")]
+    pub async fn start_tailscale(
+        self: &Arc<Self>,
+    ) -> anyhow::Result<Arc<crate::tailscale::TailscaleManager>> {
+        let mgr = crate::tailscale::TailscaleManager::start_all_with_outbounds(
+            &self.started_config,
+            self.state_db.clone(),
+            Some(self.shared_outbounds()),
+            Arc::new(|name| tracing::debug!(instance = %name, "tailscale liveness changed")),
+        )
+        .await?;
+        self.attach_tailscale(Arc::clone(&mgr)).await;
+        Ok(mgr)
+    }
+
+    #[cfg(feature = "tailscale")]
+    pub(crate) async fn attach_tailscale(&self, manager: Arc<crate::tailscale::TailscaleManager>) {
+        use honk_group::alive::{IpVersion, ProbeDomain};
+        fn report(alive: &AliveDialerSet, id: uuid::Uuid, up: bool) {
+            for d in [ProbeDomain::Tcp, ProbeDomain::DataUdp] {
+                for f in [IpVersion::V4, IpVersion::V6] {
+                    if up {
+                        alive.report_available_traffic(id, d, f);
+                    } else {
+                        alive.report_unavailable_forced(id, d, f);
+                    }
+                }
+            }
+        }
+        manager.register_outbounds(&self.proxy_registry);
+        for tailnet in self.started_config.tailscales() {
+            let Some(handle) = manager.get(&tailnet.name) else {
+                continue;
+            };
+            let (alive, id, mut ready) = (
+                Arc::clone(&self.alive_set),
+                tailnet.id,
+                handle.readiness_watcher(),
+            );
+            report(&alive, id, *ready.borrow_and_update());
+            tokio::spawn(async move {
+                while ready.changed().await.is_ok() {
+                    report(&alive, id, *ready.borrow_and_update());
+                }
+            });
+        }
+        let _reload = self.reload_lock.lock().await;
+        *self.tailscale.write() = Some(Arc::clone(&manager));
+        self.dns_pool
+            .read()
+            .sync_tailscale_handles(|name| manager.get(name));
+    }
+
+    #[cfg(feature = "tailscale")]
+    pub fn tailscale_status(&self) -> Vec<crate::tailscale::TailscaleStatusSnapshot> {
+        self.tailscale
+            .read()
+            .as_ref()
+            .map(|mgr| mgr.snapshots())
+            .unwrap_or_default()
+    }
+}
+
+pub(crate) fn router_needs_process_lookup(cfg: &Config, router: &Router) -> bool {
+    fn uses(p: &CompiledPredicate) -> bool {
+        match p {
+            CompiledPredicate::RuleSet { sets, .. } => {
+                sets.iter().any(|(_, s)| s.uses_process_name())
+            }
+            CompiledPredicate::Logical { children, .. } => children
+                .iter()
+                .any(|c| c.conditions.iter().any(|x| uses(&x.predicate))),
+            _ => false,
+        }
+    }
+    cfg.routing.find_process
+        || router.uses_process_name()
+        || router
+            .compiled_routes()
+            .iter()
+            .flat_map(|r| &r.conditions)
+            .any(|c| uses(&c.predicate))
+}
+
+#[cfg(test)]
+mod tests;

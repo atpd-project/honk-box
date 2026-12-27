@@ -273,73 +273,24 @@ async fn close_within_limit(
 mod reload;
 pub use reload::{EndpointComponent, InboundComponent, resolve_inbound_certificate_providers};
 
-/// Cross-platform background URLTest/Score health-check lifecycle component.
-#[cfg(feature = "userspace")]
-pub struct HealthCheckComponent {
-    alive: Arc<honk_group::alive::AliveDialerSet>,
-    interval: std::time::Duration,
-    timeout: std::time::Duration,
-    task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
-}
-
-#[cfg(feature = "userspace")]
-impl HealthCheckComponent {
-    pub fn new(
-        alive: Arc<honk_group::alive::AliveDialerSet>,
-        interval: std::time::Duration,
-        timeout: std::time::Duration,
-    ) -> Self {
-        Self {
-            alive,
-            interval,
-            timeout,
-            task: parking_lot::Mutex::new(None),
-        }
-    }
-}
-
-#[cfg(feature = "userspace")]
-#[async_trait::async_trait]
-impl Lifecycle for HealthCheckComponent {
-    fn name(&self) -> &str {
-        "health_check"
-    }
-
-    async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
-        if stage == StartStage::Started {
-            let handle = self
-                .alive
-                .spawn_health_check_loop(self.interval, self.timeout);
-            *self.task.lock() = Some(handle);
-        }
-        Ok(())
-    }
-
-    async fn close(&self) -> anyhow::Result<()> {
-        let task = self.task.lock().take();
-        honk_adapter::stop_task(task).await;
-        Ok(())
-    }
-}
-
 /// Cross-platform Tailscale/Headscale runtime lifecycle component for [`BoxRuntime`].
-#[cfg(all(feature = "userspace", feature = "tailscale"))]
+#[cfg(feature = "tailscale")]
 pub struct TailscaleComponent {
-    userspace: Arc<crate::userspace::UserspaceRouter>,
+    core: Arc<crate::engine::EngineCore>,
     manager: tokio::sync::Mutex<Option<Arc<crate::tailscale::TailscaleManager>>>,
 }
 
-#[cfg(all(feature = "userspace", feature = "tailscale"))]
+#[cfg(feature = "tailscale")]
 impl TailscaleComponent {
-    pub fn new(userspace: Arc<crate::userspace::UserspaceRouter>) -> Self {
+    pub fn new(core: Arc<crate::engine::EngineCore>) -> Self {
         Self {
-            userspace,
+            core,
             manager: tokio::sync::Mutex::new(None),
         }
     }
 }
 
-#[cfg(all(feature = "userspace", feature = "tailscale"))]
+#[cfg(feature = "tailscale")]
 #[async_trait::async_trait]
 impl Lifecycle for TailscaleComponent {
     fn name(&self) -> &str {
@@ -349,7 +300,7 @@ impl Lifecycle for TailscaleComponent {
     async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
         // The TUN opens at `Start`; the engines' sockets have to know its address.
         if stage == StartStage::PostStart {
-            *self.manager.lock().await = Some(self.userspace.start_tailscale().await?);
+            *self.manager.lock().await = Some(self.core.start_tailscale().await?);
         }
         Ok(())
     }
@@ -362,155 +313,129 @@ impl Lifecycle for TailscaleComponent {
     }
 }
 
-#[cfg(feature = "userspace")]
-type FailedFetches = Arc<parking_lot::Mutex<std::collections::HashSet<String>>>;
-
-/// Cross-platform subscription fetch & periodic refresh lifecycle component.
-#[cfg(feature = "userspace")]
-pub struct SubscriptionRefreshComponent {
-    userspace: Arc<crate::userspace::UserspaceRouter>,
-    /// Names of the subscriptions whose last fetch failed.
-    failed: FailedFetches,
-    task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
+/// Cross-platform background component owning cache init, health checks, and subscriptions.
+pub struct EngineBackgroundComponent {
+    core: Arc<crate::engine::EngineCore>,
+    health_task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    merge_task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    supervisor: tokio::sync::Mutex<Option<honk_provider::subscription::SubscriptionSupervisor>>,
 }
 
-#[cfg(feature = "userspace")]
-impl SubscriptionRefreshComponent {
-    pub fn new(userspace: Arc<crate::userspace::UserspaceRouter>) -> Self {
+impl EngineBackgroundComponent {
+    pub fn new(core: Arc<crate::engine::EngineCore>) -> Self {
         Self {
-            userspace,
-            failed: FailedFetches::default(),
-            task: parking_lot::Mutex::new(None),
+            core,
+            health_task: parking_lot::Mutex::new(None),
+            merge_task: parking_lot::Mutex::new(None),
+            supervisor: tokio::sync::Mutex::new(None),
         }
     }
 
-    /// Fetches the subscriptions of the configuration loaded last, or with
-    /// `missing` only those that failed last time or have no nodes yet.
-    async fn refresh_once(
-        userspace: &crate::userspace::UserspaceRouter,
-        failed: &FailedFetches,
-        missing: bool,
-    ) -> anyhow::Result<usize> {
-        let mut subscriptions = userspace.subscriptions();
-        subscriptions.retain(|sub| {
-            !missing
-                || sub.update_interval > 0
-                    && (failed.lock().contains(&sub.name)
-                        || !userspace.has_subscription_nodes(&sub.name))
-        });
-        if subscriptions.is_empty() {
-            return Ok(0);
-        }
-        let mgr = honk_provider::subscription::SubscriptionManager::new()?;
-        let mut fetched = std::collections::HashMap::new();
-        for sub in subscriptions.into_iter().map(Self::fetchable) {
-            match mgr.fetch(&sub).await {
-                Ok(nodes) => {
-                    failed.lock().remove(&sub.name);
-                    fetched.insert(sub.name, nodes);
-                }
-                Err(err) => {
-                    if failed.lock().insert(sub.name.clone()) {
-                        tracing::warn!(subscription = %sub.name, error = %err, "subscription fetch failed");
-                    } else {
-                        tracing::debug!(subscription = %sub.name, error = %err, "subscription fetch retry failed");
-                    }
-                    if !userspace.has_subscription_nodes(&sub.name)
-                        && let Some(nodes) =
-                            honk_provider::subscription::load_initial_nodes(&sub, &mut Vec::new())
-                                .await
-                    {
-                        fetched.insert(sub.name, nodes);
-                    }
-                }
-            }
-        }
-        userspace.set_subscription_nodes(fetched)
-    }
-
-    fn fetchable(
-        mut sub: honk_config::subscription::Subscription,
-    ) -> honk_config::subscription::Subscription {
-        // This router cannot carry a download yet, so the default, which
-        // follows the routing rules on the gateway, goes direct.
-        if matches!(sub.download_detour.as_str(), "" | "routing") {
-            sub.download_detour = "direct".to_owned();
-        }
-        // Applied when the nodes are merged, so a reload can change it.
-        sub.override_dialer = None;
-        sub
-    }
-
-    /// Fetches the enabled subscription `name` now and returns how many nodes it has. A failed
-    /// fetch leaves its nodes as they are.
-    pub async fn refresh_named(
-        userspace: &crate::userspace::UserspaceRouter,
-        name: &str,
-    ) -> anyhow::Result<usize> {
-        let sub = userspace
-            .subscriptions()
-            .into_iter()
-            .find(|sub| sub.name == name)
-            .ok_or_else(|| anyhow::anyhow!("no enabled subscription has this name"))?;
-        let nodes = honk_provider::subscription::SubscriptionManager::new()?
-            .fetch(&Self::fetchable(sub))
-            .await?;
-        let count = nodes.len();
-        userspace.set_subscription_nodes([(name.to_owned(), nodes)].into())?;
-        Ok(count)
+    async fn prepare_supervisor(
+        &self,
+        cfg: &mut Config,
+    ) -> anyhow::Result<honk_provider::subscription::SubscriptionSupervisor> {
+        let sup = honk_provider::subscription::SubscriptionSupervisor::prepare(
+            cfg,
+            self.core.subscription_store.clone(),
+            Vec::new(),
+        )
+        .await?;
+        sup.route_through(self.core.shared_outbounds());
+        Ok(sup)
     }
 }
 
-#[cfg(feature = "userspace")]
 #[async_trait::async_trait]
-impl Lifecycle for SubscriptionRefreshComponent {
+impl Lifecycle for EngineBackgroundComponent {
     fn name(&self) -> &str {
-        "subscriptions"
+        "engine_background"
     }
 
     async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
-        if stage == StartStage::Initialize {
-            match Self::refresh_once(&self.userspace, &self.failed, false).await {
-                Ok(added) if added > 0 => {
-                    tracing::info!(added, "initial cross-platform subscription nodes loaded");
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::warn!(error = %err, "initial subscription refresh failed");
+        match stage {
+            StartStage::Initialize => {
+                self.core.init_cache_db(None, None).await;
+                let mut cfg = self.core.state.config.read().await.as_ref().clone();
+                if cfg.has_enabled_subscription() {
+                    let supervisor = self.prepare_supervisor(&mut cfg).await?;
+                    for entry in self.core.committed_subscriptions(&cfg.subscriptions) {
+                        let nodes: Vec<_> = cfg
+                            .nodes()
+                            .filter(|n| n.subscription_id == Some(entry.subscription.id))
+                            .cloned()
+                            .collect();
+                        if !nodes.is_empty() {
+                            let _ = self
+                                .core
+                                .merge_authorized_subscription(
+                                    entry.subscription.id,
+                                    entry.revision,
+                                    nodes,
+                                    Vec::new(),
+                                )
+                                .await;
+                        }
+                    }
+                    *self.supervisor.lock().await = Some(supervisor);
                 }
             }
-        } else if stage == StartStage::Started {
-            let userspace = Arc::clone(&self.userspace);
-            let failed = Arc::clone(&self.failed);
-            let handle = tokio::spawn(async move {
-                let mut waited = 0u64;
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                    waited += 60;
-                    // Read every time: a reload may have changed the subscriptions.
-                    let interval = userspace
-                        .subscriptions()
-                        .iter()
-                        .filter(|s| s.update_interval > 0)
-                        .map(|s| s.update_interval)
-                        .min();
-                    let due = interval.is_some_and(|interval| waited >= interval);
-                    if due {
-                        waited = 0;
-                    }
-                    if let Err(err) = Self::refresh_once(&userspace, &failed, !due).await {
-                        tracing::warn!(error = %err, "periodic subscription refresh failed");
-                    }
+            StartStage::Started => {
+                let (interval, timeout) = self.core.check_schedule();
+                *self.health_task.lock() = Some(
+                    self.core
+                        .alive_set
+                        .spawn_health_check_loop(interval, timeout),
+                );
+                let mut sup_guard = self.supervisor.lock().await;
+                if sup_guard.is_none() {
+                    let mut cfg = self.core.state.config.read().await.as_ref().clone();
+                    *sup_guard = Some(self.prepare_supervisor(&mut cfg).await?);
                 }
-            });
-            *self.task.lock() = Some(handle);
+                if let Some(supervisor) = sup_guard.as_mut() {
+                    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+                    supervisor.start(tx);
+                    let handle = supervisor.handle();
+                    self.core.set_supervisor_handle(Some(handle.clone()));
+                    let authorized = self.core.committed_subscriptions(
+                        &self.core.state.config.read().await.subscriptions,
+                    );
+                    if let Err(error) = handle.reconcile(authorized).await {
+                        tracing::warn!(%error, "initial subscription reconcile failed");
+                    }
+                    let core = Arc::clone(&self.core);
+                    *self.merge_task.lock() = Some(tokio::spawn(async move {
+                        while let Some(cmd) = rx.recv().await {
+                            let reply = core
+                                .merge_authorized_subscription(
+                                    cmd.subscription_id,
+                                    cmd.revision,
+                                    cmd.nodes,
+                                    cmd.diagnostics,
+                                )
+                                .await;
+                            let _ = cmd.result.send(reply);
+                        }
+                    }));
+                }
+            }
+            StartStage::Start | StartStage::PostStart => {}
         }
         Ok(())
     }
 
     async fn close(&self) -> anyhow::Result<()> {
-        let task = self.task.lock().take();
-        honk_adapter::stop_task(task).await;
+        self.core.set_supervisor_handle(None);
+        let health = self.health_task.lock().take();
+        honk_adapter::stop_task(health).await;
+        if let Some(supervisor) = self.supervisor.lock().await.take()
+            && let Err(error) = supervisor.shutdown().await
+        {
+            tracing::warn!(%error, "subscription supervisor shutdown failed");
+        }
+        let merge = self.merge_task.lock().take();
+        honk_adapter::stop_task(merge).await;
+        self.core.shutdown().await;
         Ok(())
     }
 }
@@ -1233,21 +1158,10 @@ mod tests {
             stream.write_all(reply.as_bytes()).await.unwrap();
         });
         let directory = tempfile::tempdir().unwrap();
-        let seed = directory.path().join("nodes.txt");
-        std::fs::write(&seed, "socks5://127.0.0.1:1081#seeded").unwrap();
-        let local = directory.path().join("nodes.json");
-        std::fs::write(
-            &local,
-            r#"{"outbounds": [{"type": "socks", "tag": "filed", "server": "127.0.0.1", "server_port": 1083}]}"#,
-        )
-        .unwrap();
         let config = Config::from_json_str(
             &serde_json::json!({
                 "providers": [
-                    {"type": "remote", "tag": "a", "url": format!("http://{address}/sub")},
-                    {"type": "remote", "tag": "b", "url": "http://127.0.0.1:1/sub",
-                     "initial_path": seed},
-                    {"type": "local", "tag": "c", "path": local}
+                    {"type": "remote", "tag": "a", "url": format!("http://{address}/sub")}
                 ],
                 "experimental": {"runtime": {"data_dir": directory.path()}}
             })
@@ -1256,24 +1170,10 @@ mod tests {
         .unwrap();
         let userspace =
             Arc::new(crate::userspace::UserspaceRouter::from_config(&config, None, None).unwrap());
-
-        let failed = FailedFetches::default();
-        let added = SubscriptionRefreshComponent::refresh_once(&userspace, &failed, false)
-            .await
-            .unwrap();
+        let added = userspace.refresh_subscription("a").await.unwrap();
         server.await.unwrap();
-        assert_eq!(added, 3);
-        assert!(failed.lock().iter().eq(["b"]));
-
-        // A retry leaves alone what was fetched, whose server is gone by now.
-        SubscriptionRefreshComponent::refresh_once(&userspace, &failed, true)
-            .await
-            .unwrap();
-        assert!(failed.lock().iter().eq(["b"]));
-        let nodes = userspace.nodes();
-        for name in ["fetched", "seeded", "filed"] {
-            assert!(nodes.contains_key(name), "{name}");
-        }
+        assert_eq!(added, 1);
+        assert!(userspace.nodes().contains_key("fetched"));
 
         let mut overridden = config.clone();
         let front = Config::from_json_str(
@@ -1286,8 +1186,13 @@ mod tests {
                 detour: Some("front".into()),
                 ..Default::default()
             });
+        let fetched = userspace.nodes()["fetched"].clone();
         for (config, detour) in [(&overridden, Some("front")), (&config, None)] {
-            userspace.reload(config).unwrap();
+            userspace.reload(config).await.unwrap();
+            userspace
+                .set_subscription_nodes([("a".to_owned(), vec![fetched.clone()])].into())
+                .await
+                .unwrap();
             assert_eq!(
                 userspace.nodes()["fetched"].dialer.detour.as_deref(),
                 detour

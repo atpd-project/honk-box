@@ -305,7 +305,7 @@ async fn patch_configs(State(s): State<Arc<ApiState>>, body: Bytes) -> Response 
             .into_response();
     };
     if let Some(mode) = parsed.mode
-        && !s.userspace.set_mode(&mode)
+        && s.userspace.set_mode(&mode).await.is_err()
     {
         return (
             StatusCode::BAD_REQUEST,
@@ -347,7 +347,7 @@ async fn put_configs(State(s): State<Arc<ApiState>>, body: Bytes) -> Response {
                 .into_response();
         }
     };
-    match s.userspace.reload(&cfg) {
+    match s.userspace.reload(&cfg).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => {
             tracing::debug!(error = %err, "userspace clash PUT /configs reload failed");
@@ -562,10 +562,13 @@ async fn put_proxy(
             )
                 .into_response();
         }
-        s.userspace
-            .mode_state()
-            .write()
-            .set_global_name(parsed.name);
+        if let Err(err) = s.userspace.set_global_selection(parsed.name).await {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({ "message": err.to_string() })),
+            )
+                .into_response();
+        }
         return StatusCode::NO_CONTENT.into_response();
     }
     match s.userspace.groups().set_selector_choice(
@@ -728,7 +731,7 @@ mod tests {
         std::fs::write(&file, config("typo")).unwrap();
         let (status, body) = put_config(addr, &file).await;
         assert_eq!(status, 400, "{body}");
-        assert!(body.contains("route.final 'typo'"), "{body}");
+        assert!(body.contains("routing.fallback"), "{body}");
 
         let mut after = open().await;
         for stream in [&mut before, &mut after] {
