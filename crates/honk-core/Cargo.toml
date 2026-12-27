@@ -90,7 +90,7 @@ native_api = ["honk-dns/native_api", "honk-provider/native_api", "honk-group/flo
 # Enable kernel trace dictionary integration on Unix eBPF gateway builds
 native_api_ebpf = ["native_api", "honk-ebpf-runtime/native_api"]
 # VLESS / VMess proxy handlers (xtls-rprx-vision flow support)
-rprx = ["honk-group/rprx", "honk-outbound/rprx"]
+rprx = ["honk-group/rprx", "honk-outbound/rprx", "honk-provider/rprx"]
 # Compile optional client DNS syslog auditing.
 dns_syslog = ["honk-dns/dns_syslog"]
 dns_bench = ["honk-dns/dns_bench", "honk-ebpf-runtime/dns_bench"]

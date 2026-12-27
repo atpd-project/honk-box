@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering;
 
 #[derive(Debug, thiserror::Error)]
 #[error("client-side relay connection closed")]
-pub(crate) struct ClientIoError;
+pub struct ClientIoError;
 
 #[derive(Debug)]
 pub(super) struct RelayError {

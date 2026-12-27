@@ -57,7 +57,7 @@ pub mod observe;
 pub mod pool;
 #[cfg(all(test, feature = "userspace"))]
 mod proxy_sniff_tests;
-pub mod relay;
+pub use honk_provider::relay;
 pub mod reload_policy;
 #[cfg(all(unix, test))]
 mod routing_memory_tests;

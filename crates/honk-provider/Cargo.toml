@@ -17,6 +17,7 @@ native_api = ["honk-dns/native_api", "honk-router/native_api"]
 test_support = ["honk-dns/test_support"]
 # Mirrors of the `honk-core` features that gate provider code paths.
 clash_api = ["dep:tracing-subscriber"]
+rprx = ["honk-outbound/rprx"]
 tailscale = []
 
 [dependencies]
@@ -68,6 +69,12 @@ honk-router = { workspace = true, features = ["test_support"] }
 tokio = { workspace = true, features = ["test-util"] }
 reqwest.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+futures-util = "0.3"
+h2.workspace = true
+rcgen.workspace = true
+tokio-tungstenite.workspace = true
 
 [lints]
 workspace = true
