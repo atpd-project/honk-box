@@ -1507,7 +1507,7 @@ This engine runs one configuration file, whose source ID is `main`. A `PUT` need
 
 An error is `{"error": "..."}`, not the error object of the gateway. Callers without a credential get only `GET` routes, with credentials removed.
 
-The Cargo features are `clash_api` and `userspace_native_api`.
+The Cargo features are `clash_api` and `native_api`.
 
 ## Enablement and authentication
 

@@ -1,0 +1,1 @@
+- **Build**: Merged `honk-box`'s `userspace_native_api` feature into `native_api`. Building `honk-box` with `--features native_api` now enables the userspace Native API and Streamable HTTP MCP endpoint on every platform (including Windows), and automatically activates the Unix gateway observation layer (`honk-native-api/gateway`) when `core` is also enabled.

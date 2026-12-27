@@ -20,7 +20,7 @@ pub enum ControlCommand {
             Result<super::client::SelectionResult, super::client::ControlError>,
         >,
     },
-    #[cfg(feature = "native_api")]
+    #[cfg(any(feature = "native_api", feature = "clash_api"))]
     SetRuntimeMode {
         request: super::client::ModeRequest,
         reply: tokio::sync::oneshot::Sender<

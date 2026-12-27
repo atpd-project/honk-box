@@ -1404,7 +1404,7 @@ Windows 以及所有未啟用 `core` feature 的建置使用使用者態引擎�
 
 錯誤格式為 `{"error": "..."}`，不是閘道引擎的錯誤物件。沒有憑證的呼叫者只能使用 `GET` 路由，且結果中不含憑證。
 
-對應的 Cargo feature 是 `clash_api` 與 `userspace_native_api`。
+對應的 Cargo feature 是 `clash_api` 與 `native_api`。
 
 ## 啟用與認證
 

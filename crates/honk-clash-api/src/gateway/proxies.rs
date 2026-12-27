@@ -151,7 +151,6 @@ pub(super) async fn put_proxy(
     };
     // GLOBAL is a synthetic selector backed by the shared mode state.
     if group_name == "GLOBAL" {
-        #[cfg(feature = "native_api")]
         if s.datapath_flags.snapshot().is_native() {
             let Some(control) = &s.control else {
                 return error_response(
