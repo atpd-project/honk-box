@@ -410,8 +410,10 @@ impl ControlPlane {
     /// Rebuild ordinary groups without replacing the DNS generation. If either graph has an
     /// exit, submit the candidate to [`Self::reload_runtime_config`] without prewriting it.
     pub async fn reload_group_manager(&self) -> anyhow::Result<()> {
-        let router = self.router.read().await.clone();
+        let router_guard = self.router.read().await;
         let config = self.config.read().await;
+        let router = router_guard.clone();
+        drop(router_guard);
         let score = {
             let current = self.group_manager.read();
             anyhow::ensure!(

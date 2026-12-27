@@ -49,8 +49,8 @@ impl EbpfInboundComponent {
     /// Idempotent across `pre_close_drain`, `abort_startup`, and normal shutdown.
     pub(crate) async fn drain_and_retire(&self, fatal: bool) -> anyhow::Result<()> {
         self.core.set_datapath_executor(None);
-        self.core.inflight_mutations.close();
-        self.core.inflight_mutations.wait().await;
+        self.core.close_inflight_mutations();
+        self.core.wait_inflight_mutations().await;
         let mut slot = self.slot.lock().await;
         let current = std::mem::replace(&mut *slot, EbpfSlot::Closed);
         let (plane, result) = match current {

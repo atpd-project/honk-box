@@ -190,8 +190,8 @@ impl AbortState {
         }
         if let Some(c) = &self.core {
             c.set_datapath_executor(None);
-            c.inflight_mutations.close();
-            c.inflight_mutations.wait().await;
+            c.close_inflight_mutations();
+            c.wait_inflight_mutations().await;
         }
         if let Some(comp) = &self.ebpf {
             if let Err(err) = comp.drain_and_retire(true).await {
