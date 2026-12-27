@@ -75,7 +75,7 @@ tailscale = ["honk-dns/tailscale", "honk-outbound/tailscale", "honk-provider/tai
 # Cross-platform userspace InboundRouter (Router + GroupManager + OutboundRuntimeRegistry)
 userspace = ["dep:honk-inbound", "dep:honk-endpoint", "honk-service/ssmapi"]
 # Enable multi-protocol proxy server inbounds (mixed, ss, vless, hysteria2)
-server = ["userspace", "honk-inbound/server_inbounds", "honk-provider/server"]
+server = ["userspace", "honk-inbound/server_inbounds"]
 # Enable built-in MCP stdio service (`service/mcp` and `mcp` CLI subcommand)
 mcp = ["dep:honk-mcp"]
 # Enable built-in RFC 8555 ACME client (`instant-acme` in `honk-service`)

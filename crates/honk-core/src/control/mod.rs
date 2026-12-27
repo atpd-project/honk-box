@@ -437,7 +437,7 @@ impl ControlPlane {
         self.router.clone()
     }
 
-    #[cfg(feature = "server")]
+    #[cfg(all(feature = "server", feature = "native_api"))]
     pub(crate) fn observation(&self) -> Option<Arc<crate::observe::Observation>> {
         self.native.clone()
     }

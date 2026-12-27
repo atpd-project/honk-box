@@ -36,8 +36,6 @@ pub mod dns;
 #[cfg(all(unix, test, feature = "ebpf"))]
 mod ebpf_routing_tests;
 pub mod experimental;
-#[cfg(all(unix, feature = "server"))]
-pub mod inbound;
 #[cfg(unix)]
 #[doc(hidden)]
 pub mod logging;

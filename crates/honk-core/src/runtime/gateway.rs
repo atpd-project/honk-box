@@ -21,7 +21,7 @@ pub use crate::configuration::{admit_operator_config, load_operator_config_captu
 use crate::connection_tracker;
 use crate::control;
 #[cfg(feature = "server")]
-use crate::inbound;
+use crate::flow_router;
 #[cfg(test)]
 pub(crate) use crate::logging::RotatingLogFile;
 #[cfg(not(test))]
@@ -207,8 +207,14 @@ pub(crate) fn report_runtime_admission_error(error: &DetailedConfigError) {
 async fn abort_startup(
     control_plane: &mut control::ControlPlane,
     subscriptions: subscription::SubscriptionSupervisor,
+    box_rt: Option<box_runtime::BoxRuntime>,
     error: anyhow::Error,
 ) -> anyhow::Error {
+    if let Some(rt) = box_rt
+        && let Err(close_error) = rt.close().await
+    {
+        warn!(%close_error, "box runtime startup state failed to stop");
+    }
     let error = control_plane.abort_startup(error).await;
     if let Err(shutdown) = subscriptions.shutdown().await {
         warn!(%shutdown, "subscription startup state failed to stop");
@@ -1129,6 +1135,68 @@ pub async fn run_with_apis(
     // startup traffic router snapshot after that runtime retires.
     drop(dns_upstream_pool);
 
+    #[cfg(feature = "clash_api")]
+    let clash_cfg = control_plane
+        .config_handle()
+        .read()
+        .await
+        .experimental
+        .clash_api
+        .clone();
+    let clash_modes: std::sync::Arc<[String]> = control_plane
+        .config_handle()
+        .read()
+        .await
+        .experimental
+        .clash_api
+        .effective_modes()
+        .into();
+    let native_mode = cfg!(feature = "native_api")
+        && control_plane
+            .config_handle()
+            .read()
+            .await
+            .experimental
+            .native_api
+            .enabled;
+    let mode_value = match native_mode {
+        #[cfg(feature = "native_api")]
+        true => mode::ModeState::native(clash_modes.clone()),
+        #[cfg(not(feature = "native_api"))]
+        true => unreachable!("native mode needs the native-api feature"),
+        false => {
+            let mode_db = control_plane.mode_db();
+            #[cfg(feature = "clash_api")]
+            let mode =
+                startup_clash_mode(mode_db.as_deref(), &clash_modes, &clash_cfg.default_mode);
+            #[cfg(not(feature = "clash_api"))]
+            let mode = "Rule".to_owned();
+            let (default_selection, valid_global_selections) = {
+                let config = control_plane.config_handle();
+                let config = config.read().await;
+                let selections = config
+                    .groups()
+                    .map(|group| group.name.clone())
+                    .chain(config.nodes().map(|node| node.name.clone()))
+                    .collect::<Vec<_>>();
+                (selections.first().cloned().unwrap_or_default(), selections)
+            };
+            let global_selection = mode_db
+                .as_ref()
+                .and_then(|db| db.load_clash_global())
+                .filter(|selection| {
+                    valid_global_selections
+                        .iter()
+                        .any(|valid| valid == selection)
+                })
+                .unwrap_or(default_selection);
+            mode::ModeState::with_modes(clash_modes.clone(), &mode, global_selection)
+        }
+    };
+    let mode_state: mode::SharedModeState =
+        std::sync::Arc::new(parking_lot::RwLock::new(mode_value));
+    control_plane.set_mode_state(mode_state.clone());
+
     let box_rt = {
         let config_handle = control_plane.config_handle();
         let cfg_snapshot = config_handle.read().await.clone();
@@ -1170,13 +1238,6 @@ pub async fn run_with_apis(
             let mut rt = box_runtime::BoxRuntime::from_config(&cfg_snapshot)?;
             #[cfg(feature = "server")]
             if has_server_work {
-                let shared_outbounds = download_route::SharedOutbounds {
-                    router: control_plane.traffic_router(),
-                    config: Arc::clone(&config_handle),
-                    group_manager: control_plane.group_manager(),
-                    proxy_registry: control_plane.proxy_registry(),
-                    runtime_registry: control_plane.runtime_registry(),
-                };
                 let non_ts_endpoints: Vec<_> = cfg_snapshot
                     .endpoints
                     .iter()
@@ -1198,14 +1259,23 @@ pub async fn run_with_apis(
                     }
                 }
                 let ep_mgr = Arc::new(ep_mgr);
+                let source = Arc::new(flow_router::gateway::GatewayFlowSource::new(
+                    control_plane.traffic_router(),
+                    Arc::clone(&config_handle),
+                    control_plane.group_manager(),
+                    control_plane.runtime_registry(),
+                    &cfg_snapshot,
+                    Some(Arc::clone(&ep_mgr)),
+                    Some(control_plane.dns_service()),
+                    mode_state.clone(),
+                    #[cfg(feature = "native_api")]
+                    control_plane.observation(),
+                    std::time::Duration::from_secs(10),
+                ));
                 let router: Arc<dyn honk_inbound::InboundRouter> = Arc::new(
-                    inbound::CoreInboundRouter::new(shared_outbounds)
-                        .with_dns_service(control_plane.dns_service())
-                        .with_endpoints(Arc::clone(&ep_mgr))
-                        .with_connection_tracker(
-                            control_plane.connection_tracker(),
-                            control_plane.observation(),
-                        ),
+                    flow_router::FlowRouter::new(source, control_plane.proxy_registry())
+                        .with_tracker(Some(control_plane.connection_tracker()))
+                        .with_supports_dns(true),
                 );
                 let mut userspace_inbounds: Vec<_> = cfg_snapshot
                     .inbounds
@@ -1307,83 +1377,35 @@ pub async fn run_with_apis(
         }
     };
 
-    #[cfg(feature = "clash_api")]
-    let clash_cfg = control_plane
-        .config_handle()
-        .read()
-        .await
-        .experimental
-        .clash_api
-        .clone();
-    let clash_modes: std::sync::Arc<[String]> = control_plane
-        .config_handle()
-        .read()
-        .await
-        .experimental
-        .clash_api
-        .effective_modes()
-        .into();
-    let native_mode = cfg!(feature = "native_api")
-        && control_plane
-            .config_handle()
-            .read()
-            .await
-            .experimental
-            .native_api
-            .enabled;
-    let mode_value = match native_mode {
-        #[cfg(feature = "native_api")]
-        true => mode::ModeState::native(clash_modes.clone()),
-        #[cfg(not(feature = "native_api"))]
-        true => unreachable!("native mode needs the native-api feature"),
-        false => {
-            let mode_db = control_plane.mode_db();
-            #[cfg(feature = "clash_api")]
-            let mode =
-                startup_clash_mode(mode_db.as_deref(), &clash_modes, &clash_cfg.default_mode);
-            #[cfg(not(feature = "clash_api"))]
-            let mode = "Rule".to_owned();
-            let (default_selection, valid_global_selections) = {
-                let config = control_plane.config_handle();
-                let config = config.read().await;
-                let selections = config
-                    .groups()
-                    .map(|group| group.name.clone())
-                    .chain(config.nodes().map(|node| node.name.clone()))
-                    .collect::<Vec<_>>();
-                (selections.first().cloned().unwrap_or_default(), selections)
-            };
-            let global_selection = mode_db
-                .as_ref()
-                .and_then(|db| db.load_clash_global())
-                .filter(|selection| {
-                    valid_global_selections
-                        .iter()
-                        .any(|valid| valid == selection)
-                })
-                .unwrap_or(default_selection);
-            mode::ModeState::with_modes(clash_modes.clone(), &mode, global_selection)
-        }
-    };
-    let mode_state: mode::SharedModeState =
-        std::sync::Arc::new(parking_lot::RwLock::new(mode_value));
-    control_plane.set_mode_state(mode_state.clone());
     if let Err(error) = control_plane.start_datapath_flags_coordinator() {
-        return Err(abort_startup(&mut control_plane, subscription_supervisor, error).await);
+        return Err(
+            abort_startup(&mut control_plane, subscription_supervisor, box_rt, error).await,
+        );
     }
 
     #[cfg(feature = "native_api")]
     let native_started = if native_enabled {
-        let bridge = native_api_bridge.as_deref().ok_or_else(|| {
-            anyhow::anyhow!(
-                "experimental.native_api.enabled is true, but no native-api bridge was registered"
-            )
-        })?;
+        let bridge = match native_api_bridge.as_deref() {
+            Some(bridge) => bridge,
+            None => {
+                return Err(abort_startup(
+                    &mut control_plane,
+                    subscription_supervisor,
+                    box_rt,
+                    anyhow::anyhow!(
+                        "experimental.native_api.enabled is true, but no native-api bridge was registered"
+                    ),
+                )
+                .await);
+            }
+        };
         if let Err(error) = bridge
             .start_listener(&mut control_plane, started_at, started, engine_level)
             .await
         {
-            return Err(abort_startup(&mut control_plane, subscription_supervisor, error).await);
+            return Err(
+                abort_startup(&mut control_plane, subscription_supervisor, box_rt, error).await,
+            );
         }
         true
     } else {
@@ -1432,14 +1454,23 @@ pub async fn run_with_apis(
             }
         };
         if listen.is_some() || has_api_services {
-            let factory = clash_api_factory.ok_or_else(|| {
-                anyhow::anyhow!(
-                    "a control API is configured, but no Clash API constructor was registered"
-                )
-            })?;
+            let factory = match clash_api_factory {
+                Some(factory) => factory,
+                None => {
+                    return Err(abort_startup(
+                        &mut control_plane,
+                        subscription_supervisor,
+                        box_rt,
+                        anyhow::anyhow!(
+                            "a control API is configured, but no Clash API constructor was registered"
+                        ),
+                    )
+                    .await);
+                }
+            };
             let connection_tracker = control_plane.connection_tracker();
             let ready_rx = control_plane.subscribe_clash_api_ready();
-            let component = factory(ClashApiLaunch {
+            let component = match factory(ClashApiLaunch {
                 listen,
                 ready_rx,
                 diagnostics: control_plane.diagnostics_handle(),
@@ -1464,11 +1495,36 @@ pub async fn run_with_apis(
                 router: control_plane.traffic_router(),
                 log_handle: clash_log_handle.clone(),
                 dns_service: control_plane.dns_service(),
-            })?;
-            component
-                .start(honk_adapter::StartStage::Initialize)
-                .await?;
-            component.start(honk_adapter::StartStage::Start).await?;
+            }) {
+                Ok(component) => component,
+                Err(error) => {
+                    return Err(abort_startup(
+                        &mut control_plane,
+                        subscription_supervisor,
+                        box_rt,
+                        error,
+                    )
+                    .await);
+                }
+            };
+            if let Err(error) = component.start(honk_adapter::StartStage::Initialize).await {
+                return Err(abort_startup(
+                    &mut control_plane,
+                    subscription_supervisor,
+                    box_rt,
+                    error,
+                )
+                .await);
+            }
+            if let Err(error) = component.start(honk_adapter::StartStage::Start).await {
+                return Err(abort_startup(
+                    &mut control_plane,
+                    subscription_supervisor,
+                    box_rt,
+                    error,
+                )
+                .await);
+            }
             clash_api_component = Some(component);
         }
     }

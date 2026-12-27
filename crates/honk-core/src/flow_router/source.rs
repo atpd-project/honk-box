@@ -172,9 +172,9 @@ impl FlowSnapshot {
             OverrideSelection::Name(n) => self.bridges.may_take(n),
             #[cfg(feature = "native_api")]
             OverrideSelection::Node(id) => self
-                .config
-                .nodes()
-                .find(|n| n.id == *id)
+                .groups
+                .node(id)
+                .or_else(|| self.config.nodes().find(|n| n.id == *id))
                 .is_some_and(|n| self.bridges.may_take(&n.name)),
         }
     }
@@ -189,14 +189,18 @@ impl FlowSnapshot {
         proto: &str,
     ) -> (ResolvedOutbound, Vec<String>) {
         use ResolvedOutbound as O;
+        #[cfg_attr(
+            not(feature = "native_api"),
+            allow(clippy::infallible_destructuring_match)
+        )]
         let name = match sel {
             OverrideSelection::Name(n) => n,
             #[cfg(feature = "native_api")]
             OverrideSelection::Node(id) => {
                 return (
-                    self.config
-                        .nodes()
-                        .find(|n| n.id == id)
+                    self.groups
+                        .node(&id)
+                        .or_else(|| self.config.nodes().find(|n| n.id == id))
                         .map_or(O::Block, |n| own(self, n, None)),
                     Vec::new(),
                 );

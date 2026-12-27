@@ -235,7 +235,10 @@ mod tests {
                 let decision = shared
                     .decide(None, "test", "test", target, None, None)
                     .await;
-                if decision.unwrap().outbound_tag == "block" {
+                if matches!(
+                    decision.unwrap().route,
+                    honk_provider::download_route::Route::Block
+                ) {
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
