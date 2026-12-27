@@ -242,7 +242,7 @@ fn recv_batch(
     vnet: bool,
     mut recv: impl FnMut(&mut [u8]) -> io::Result<usize>,
 ) -> Poll<io::Result<usize>> {
-    if lens.is_empty() || stride == 0 {
+    if lens.is_empty() || stride == 0 || buf.len() < stride {
         return Poll::Ready(Ok(0));
     }
     loop {
@@ -423,6 +423,18 @@ mod tests {
             failed.map(|result| result.unwrap_err().kind()),
             Poll::Ready(io::ErrorKind::ConnectionReset)
         );
+    }
+
+    #[tokio::test]
+    async fn a_buffer_shorter_than_one_slot_reads_nothing_instead_of_spinning() {
+        let mut fake = Fake::new(vec![Ok(b"one")]);
+        let mut buf = [0u8; 8];
+        let mut lens = [0usize; 4];
+        let received = fake
+            .poll_batch(&mut cx(), &mut buf, 16, &mut lens)
+            .map(|result| result.unwrap());
+        assert_eq!(received, Poll::Ready(0));
+        assert_eq!(fake.outcomes.len(), 1, "no read was attempted");
     }
 
     #[tokio::test]
