@@ -1,155 +1,16 @@
 //! Immutable process-wide descriptor partitioning for the control plane.
 
-use crate::control::dns_control::MAX_UDP_CLIENT_QUERIES;
-use crate::control::udp_endpoint::{MAX_ENDPOINTS, MAX_REPLY_SOCKETS_PER_ENDPOINT};
+#[cfg(test)]
+use crate::engine::budget::{
+    DNS_UDP_QUERY_MEMORY_BYTES, MAX_ACTIVE_TCP_FLOWS, MAX_ENDPOINTS,
+    MAX_REPLY_SOCKETS_PER_ENDPOINT, MAX_TRANSIENT_DIALS, MAX_UDP_CLIENT_QUERIES,
+    MAX_VLESS_CARRIERS, TCP_FLOW_DESCRIPTOR_COST, UDP_ENDPOINT_DESCRIPTOR_COST,
+};
+pub(crate) use crate::engine::budget::{MAX_EFFECTIVE_NOFILE, ResourceBudget};
+#[cfg(test)]
 use crate::pool::MAX_TOTAL_ENTRIES;
+#[cfg(test)]
 use honk_dns::transport::DEFAULT_DNS_SOCKET_LIMIT;
-
-pub(crate) const MAX_EFFECTIVE_NOFILE: usize = 1_048_576;
-const MAX_FIXED_RESERVE: usize = 256;
-const MAX_ACTIVE_TCP_FLOWS: usize = 16_384;
-const MAX_TRANSIENT_DIALS: usize = 1_024;
-const MAX_UDP_SLOW_PATH: usize = 256;
-// Sizing allowance for the boxed upstream future and multiple maximum-size wire copies.
-const DNS_UDP_QUERY_MEMORY_BYTES: u64 = 256 * 1024;
-const MAX_VLESS_CARRIERS: usize = 8_192;
-// About twice a measured Shadowsocks shared source (~35 KiB).
-const UDP_ENDPOINT_MEMORY_BYTES: u64 = 64 * 1024;
-const TCP_FLOW_DESCRIPTOR_COST: usize = 6;
-// One upstream socket, a possible SOCKS5 control connection, and every reply socket.
-const UDP_ENDPOINT_DESCRIPTOR_COST: usize = 2 + MAX_REPLY_SOCKETS_PER_ENDPOINT;
-// Keep half of the non-TCP budget available for bursty gateway DNS/UDP work.
-const ELASTIC_NON_TCP_RESERVE_DIVISOR: usize = 2;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ResourceBudget {
-    pub effective_nofile: usize,
-    pub fixed_reserve: usize,
-    pub active_tcp_flows: usize,
-    pub tcp_pool_entries: usize,
-    pub transient_dials: usize,
-    pub vless_carriers: usize,
-    pub udp_endpoints: usize,
-    pub udp_slow_path: usize,
-    pub dns_sockets: usize,
-    pub dns_udp_queries: usize,
-}
-
-impl ResourceBudget {
-    pub(crate) fn for_nofile(nofile: usize) -> Self {
-        let effective_nofile = nofile.min(MAX_EFFECTIVE_NOFILE);
-        let fixed_reserve = (effective_nofile / 8).min(MAX_FIXED_RESERVE);
-        let allocatable = effective_nofile.saturating_sub(fixed_reserve);
-
-        let active_tcp_descriptors = (allocatable / 4)
-            .min(MAX_ACTIVE_TCP_FLOWS * TCP_FLOW_DESCRIPTOR_COST)
-            / TCP_FLOW_DESCRIPTOR_COST
-            * TCP_FLOW_DESCRIPTOR_COST;
-        let active_tcp_flows = active_tcp_descriptors / TCP_FLOW_DESCRIPTOR_COST;
-        let after_active_tcp = allocatable.saturating_sub(active_tcp_descriptors);
-
-        let tcp_pool_entries = (allocatable / 8)
-            .min(MAX_TOTAL_ENTRIES)
-            .min(after_active_tcp);
-        let after_tcp_pool = after_active_tcp.saturating_sub(tcp_pool_entries);
-
-        let transient_dials = if allocatable == 0 {
-            0
-        } else {
-            allocatable
-                .div_ceil(16)
-                .min(MAX_TRANSIENT_DIALS)
-                .min(after_tcp_pool)
-        };
-        let after_dials = after_tcp_pool.saturating_sub(transient_dials);
-        let dns_sockets = transient_dials
-            .min(DEFAULT_DNS_SOCKET_LIMIT)
-            .min(after_dials);
-        let after_dns = after_dials.saturating_sub(dns_sockets);
-        let vless_carriers = if cfg!(feature = "rprx") {
-            (after_dns / 8).min(MAX_VLESS_CARRIERS)
-        } else {
-            0
-        };
-        let udp_endpoints = (after_dns.saturating_sub(vless_carriers)
-            / UDP_ENDPOINT_DESCRIPTOR_COST)
-            .min(MAX_ENDPOINTS);
-
-        Self {
-            effective_nofile,
-            fixed_reserve,
-            active_tcp_flows,
-            tcp_pool_entries,
-            transient_dials,
-            vless_carriers,
-            udp_endpoints,
-            udp_slow_path: udp_endpoints.min(MAX_UDP_SLOW_PATH),
-            dns_sockets,
-            dns_udp_queries: MAX_UDP_CLIENT_QUERIES,
-        }
-    }
-
-    /// Caps UDP endpoints and DNS clients independently at a quarter of RAM each.
-    pub(crate) fn with_memory(mut self, total_bytes: u64) -> Self {
-        let cap = total_bytes / 4 / UDP_ENDPOINT_MEMORY_BYTES;
-        self.udp_endpoints = self
-            .udp_endpoints
-            .min(usize::try_from(cap).unwrap_or(usize::MAX));
-        self.udp_slow_path = self.udp_endpoints.min(MAX_UDP_SLOW_PATH);
-        let dns_cap = total_bytes / 4 / DNS_UDP_QUERY_MEMORY_BYTES;
-        self.dns_udp_queries = self
-            .dns_udp_queries
-            .min(usize::try_from(dns_cap).unwrap_or(usize::MAX));
-        self
-    }
-
-    pub(crate) fn clamp_dials(self, requested: usize) -> usize {
-        requested.max(1).min(self.transient_dials)
-    }
-    /// Returns the TCP permit target after borrowing currently idle non-TCP headroom.
-    pub(crate) fn elastic_tcp_flows(self, active_permits: usize, open_fds: usize) -> usize {
-        let floor = self.active_tcp_flows;
-        if floor == 0 {
-            return active_permits;
-        }
-        let non_tcp_budget = self
-            .tcp_pool_entries
-            .saturating_add(self.transient_dials)
-            .saturating_add(self.dns_sockets)
-            .saturating_add(self.vless_carriers)
-            .saturating_add(
-                self.udp_endpoints
-                    .saturating_mul(UDP_ENDPOINT_DESCRIPTOR_COST),
-            );
-        let non_tcp_used = open_fds
-            .saturating_sub(self.fixed_reserve)
-            .saturating_sub(active_permits.saturating_mul(TCP_FLOW_DESCRIPTOR_COST));
-        let idle_non_tcp = non_tcp_budget
-            .saturating_sub(non_tcp_budget / ELASTIC_NON_TCP_RESERVE_DIVISOR)
-            .saturating_sub(non_tcp_used);
-        floor
-            .saturating_add(idle_non_tcp / TCP_FLOW_DESCRIPTOR_COST)
-            .min(floor.saturating_mul(2))
-            .max(active_permits)
-    }
-
-    #[cfg(test)]
-    fn accounted_descriptors(self) -> usize {
-        self.fixed_reserve
-            .saturating_add(
-                self.active_tcp_flows
-                    .saturating_mul(TCP_FLOW_DESCRIPTOR_COST),
-            )
-            .saturating_add(self.tcp_pool_entries)
-            .saturating_add(self.transient_dials)
-            .saturating_add(self.dns_sockets)
-            .saturating_add(self.vless_carriers)
-            .saturating_add(
-                self.udp_endpoints
-                    .saturating_mul(UDP_ENDPOINT_DESCRIPTOR_COST),
-            )
-    }
-}
 
 #[cfg(test)]
 mod tests {

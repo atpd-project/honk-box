@@ -90,60 +90,25 @@ impl ControlPlane {
         Arc<honk_dns::forwarder::DnsForwarder>,
         Arc<honk_dns::upstream_pool::UpstreamPool>,
     )> {
-        let dns_upstreams = honk_dns::node_host::upstreams(config);
-        let dns_upstream_pool = Arc::new(
-            honk_dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
-                &dns_upstreams,
-                dns_router.clone(),
-                Some(self.proxy_registry.clone()),
-                config.nodes_vec(),
-                config.groups_vec(),
-                honk_transport::bootstrap::BootstrapResolver::parse(
-                    config.routing.default_domain_resolver_server(),
-                ),
-                config.dns.strategy,
-            )?
-            .with_socket_budget(self.dns_socket_budget.clone())
-            .with_client_subnet(config.dns.effective_client_subnet()?)
-            .with_timeouts(
-                config.dns.query_timeout().unwrap_or_else(|| {
-                    std::time::Duration::from_millis(config.runtime().dns_resolve_timeout_ms)
-                }),
-                std::time::Duration::from_millis(config.runtime().connect_timeout_ms),
-            )
-            // Same SharedGroupManager + traffic Router cells as the data path
-            // (dae: Route DNS server IP; explicit `-> tag` still forces a group).
-            .with_group_manager_snapshot(group_manager)
-            .with_traffic_router_snapshot(router),
-        );
-        dns_upstream_pool.set_runtime_generation(runtime_generation)?;
         #[cfg(feature = "tailscale")]
-        if let Some(manager) = self.tailscale_manager() {
-            dns_upstream_pool.sync_tailscale_handles(|host| manager.get(host));
-        }
-        let forwarder = Arc::new(
-            honk_dns::forwarder::DnsForwarder::new(
-                Arc::clone(&dns_upstream_pool) as Arc<dyn honk_dns::forwarder::DnsUpstreamPool>,
-                self.dns_controller.cache().await,
-                dns_router,
-            )
-            .with_socket_budget(self.dns_socket_budget.clone())
-            .with_configured_upstreams(&config.dns)
-            .with_timeouts(
-                config.dns.query_timeout().unwrap_or_else(|| {
-                    std::time::Duration::from_millis(config.runtime().dns_resolve_timeout_ms)
-                }),
-                std::time::Duration::from_millis(config.runtime().connect_timeout_ms),
-            )
-            .with_strategy(config.dns.strategy)
-            .with_cache_enabled(config.dns.cache.enabled)
-            .with_cache_ttl(config.dns.cache.ttl.min(u64::from(u32::MAX)) as u32)
-            .with_stale_reply_ttl(config.dns.cache.stale_reply_ttl)
-            .with_policy_id(dns_policy)
-            .with_hosts_snapshot(hosts_snapshot)
-            .with_nodes_of(config),
-        );
-        Ok((forwarder, dns_upstream_pool))
+        let tailscale = self.tailscale_manager();
+        crate::engine::build::build_upstream_pool_and_forwarder(
+            config,
+            &config.dns,
+            config.nodes_vec(),
+            config.groups_vec(),
+            dns_router,
+            &self.proxy_registry,
+            &runtime_generation,
+            &router,
+            &group_manager,
+            self.dns_controller.cache().await,
+            &self.dns_socket_budget,
+            hosts_snapshot,
+            dns_policy,
+            #[cfg(feature = "tailscale")]
+            tailscale.as_ref(),
+        )
     }
 }
 

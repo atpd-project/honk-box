@@ -1,61 +1,51 @@
-//! What the control API reads of the userspace router, and how it checks a candidate.
+//! Control API read and validation adapters over [`crate::engine::EngineCore`].
 
-use super::*;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use honk_config::Config;
+use honk_inbound::InboundStatus;
+use honk_router::Router;
+
+use super::UserspaceRouter;
 
 impl UserspaceRouter {
     /// Configuration and compiled rules of one state.
     pub fn routing_view(&self) -> (Arc<Config>, Router) {
-        let state = self.state();
-        (Arc::clone(&state.config), state.router.clone())
+        let view = self.view();
+        (view.config, view.router)
     }
 
-    /// Where traffic goes that ended at `action`, a rule's if `matched` and else the
-    /// fallback, in the current Clash mode.
-    pub fn effective_outbound(&self, action: &honk_router::RouteAction, matched: bool) -> String {
-        let mode = self.mode.read().clone();
-        self.override_target(&self.state(), &mode, action, matched)
-    }
-
-    /// Goes up with every configuration or subscription change that was applied.
     pub fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Relaxed)
+        self.core.generation()
     }
 
-    /// The configuration whose inbounds and services run; a reload does not replace those.
     pub fn started_config(&self) -> &Config {
-        &self.started
+        &self.core.started_config
     }
 
-    /// The configuration loaded last, without the nodes of its subscriptions.
     pub fn loaded_config(&self) -> Config {
-        self.sources.lock().config.clone()
+        self.view().config.as_ref().clone()
     }
 
-    /// Sections of `cfg` a reload does not apply: their listeners and services keep the
-    /// configuration they started with.
     pub fn restart_sections(&self, cfg: &Config) -> Vec<&'static str> {
+        let started = &self.core.started_config;
         [
-            ("log", self.started.log != cfg.log),
-            ("inbounds", self.started.inbounds != cfg.inbounds),
-            ("endpoints", self.started.endpoints != cfg.endpoints),
-            (
-                "experimental",
-                self.started.experimental != cfg.experimental,
-            ),
-            (
-                "http_clients",
-                self.started.http_clients != cfg.http_clients,
-            ),
-            ("services", self.started.services != cfg.services),
-            ("certificate", self.started.certificate != cfg.certificate),
-            ("ntp", self.started.ntp != cfg.ntp),
+            ("log", started.log != cfg.log),
+            ("inbounds", started.inbounds != cfg.inbounds),
+            ("endpoints", started.endpoints != cfg.endpoints),
+            ("experimental", started.experimental != cfg.experimental),
+            ("http_clients", started.http_clients != cfg.http_clients),
+            ("services", started.services != cfg.services),
+            ("certificate", started.certificate != cfg.certificate),
+            ("ntp", started.ntp != cfg.ntp),
             (
                 "network_namespaces",
-                self.started.network_namespaces != cfg.network_namespaces,
+                started.network_namespaces != cfg.network_namespaces,
             ),
             (
                 "certificate_providers",
-                self.started.certificate_providers != cfg.certificate_providers,
+                started.certificate_providers != cfg.certificate_providers,
             ),
         ]
         .into_iter()
@@ -63,98 +53,58 @@ impl UserspaceRouter {
         .collect()
     }
 
-    /// The inbounds that started, in that order.
     pub fn inbounds(&self) -> Vec<Arc<InboundStatus>> {
-        self.flow_router.inbounds()
+        self.core.flow_router.inbounds()
     }
 
-    /// How many nodes the subscription delivered; `None` before its first fetch.
     pub fn subscription_node_count(&self, name: &str) -> Option<usize> {
-        self.sources.lock().subscribed.get(name).map(Vec::len)
+        let view = self.view();
+        let sub = view.config.subscriptions.iter().find(|s| s.name == name)?;
+        let count = view
+            .config
+            .nodes()
+            .filter(|n| n.subscription_id == Some(sub.id))
+            .count();
+        let delivered = self.core.delivered_subscriptions.lock().contains(&sub.id);
+        (delivered || count > 0).then_some(count)
     }
 
-    /// The subscription each fetched node came from, by node name.
     pub fn node_subscriptions(&self) -> HashMap<String, String> {
-        let sources = self.sources.lock();
+        let view = self.view();
         let mut origins = HashMap::new();
-        for subscription in sources.config.subscriptions.iter().filter(|s| s.enabled) {
-            for node in sources
-                .subscribed
-                .get(&subscription.name)
-                .into_iter()
-                .flatten()
+        for node in view.config.nodes() {
+            if let Some(sub_id) = node.subscription_id
+                && let Some(sub) = view
+                    .config
+                    .subscriptions
+                    .iter()
+                    .find(|s| s.enabled && s.id == sub_id)
             {
-                origins
-                    .entry(node.name.clone())
-                    .or_insert_with(|| subscription.name.clone());
+                origins.insert(node.name.clone(), sub.name.clone());
             }
-        }
-        // A configured node keeps its name; the fetched one was left out.
-        for node in sources.config.nodes() {
-            origins.remove(&node.name);
         }
         origins
     }
 
     #[cfg(feature = "tailscale")]
     pub fn tailscale_status(&self) -> Vec<crate::tailscale::TailscaleStatusSnapshot> {
-        self.tailnets
-            .get()
-            .map(|tailnets| tailnets.manager.snapshots())
-            .unwrap_or_default()
+        self.core.tailscale_status()
     }
 
-    /// The outbounds of the configuration loaded last.
     pub fn shared_outbounds(&self) -> honk_provider::download_route::SharedOutbounds {
-        let state = self.state();
-        honk_provider::download_route::SharedOutbounds {
-            router: Arc::new(tokio::sync::RwLock::new(state.router.clone())),
-            config: Arc::new(tokio::sync::RwLock::new(Arc::clone(&state.config))),
-            group_manager: Arc::new(parking_lot::RwLock::new(Arc::clone(&state.groups))),
-            proxy_registry: Arc::clone(&self.registry),
-            runtime_registry: Arc::new(parking_lot::RwLock::new(Arc::clone(&state.runtimes))),
-        }
+        self.core.shared_outbounds()
     }
 
-    /// Checks `cfg` as a reload would, without applying it. False if a rule set was never
-    /// downloaded, so that the rules could not be compiled.
-    pub fn check(&self, cfg: &Config) -> anyhow::Result<bool> {
-        if let Some(certificate) = &cfg.certificate {
-            honk_transport::tls::configured_roots(certificate)?;
-        }
-        let mut merged = {
-            let sources = self.sources.lock();
-            let merged = sources.with_config(cfg).merged().0;
-            reload_check::check(cfg, &merged, &sources)?;
-            merged
-        };
-        let mut nodes = merged.nodes_vec();
-        let _ = honk_config::node::bind_node_collection(&mut nodes)?;
-        let running = self.config();
-        for set in &mut merged.routing.rule_set {
-            if !set.kind.eq_ignore_ascii_case("remote") {
-                continue;
-            }
-            let known = running.routing.rule_set.iter().find(|known| {
-                known.tag == set.tag && known.url == set.url && !known.path.is_empty()
-            });
-            let Some(known) = known else {
-                return Ok(false);
-            };
-            set.path.clone_from(&known.path);
-            set.initial_path.clear();
-        }
-        let modes = self.mode.read().modes().to_vec();
-        let mut shared = SharedMatchers::default();
-        Router::from_config_sharing(&merged.routing, &modes, &mut shared)?;
-        DnsRouter::new_sharing(&servable_dns(&merged), &modes, &mut shared)?;
-        Ok(true)
+    /// Checks `cfg` without applying it; returns `Ok(false)` when a remote rule_set lacks a cache.
+    pub async fn check(&self, cfg: &Config) -> anyhow::Result<bool> {
+        self.core.check_config(cfg).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use honk_inbound::InboundRouter;
 
     fn config(rules: &str) -> Config {
         Config::from_json_str(&format!(
@@ -170,18 +120,18 @@ mod tests {
     async fn checking_a_configuration_does_not_apply_it() {
         let router = UserspaceRouter::from_config(&config(""), None, None).unwrap();
         let valid = r#""rules": [{ "domain": ["a.test"], "outbound": "direct" }],"#;
-        assert!(router.check(&config(valid)).unwrap());
+        assert!(router.check(&config(valid)).await.unwrap());
         let undeclared = r#""rules": [{ "domain": ["a.test"], "outbound": "gone" }],"#;
-        assert!(router.check(&config(undeclared)).is_err());
+        assert!(router.check(&config(undeclared)).await.is_err());
         let remote = r#""rule_set": [{
                 "tag": "r", "type": "remote", "format": "binary", "url": "https://r.test/r.srs"
             }],
             "rules": [{ "rule_set": ["r"], "outbound": "direct" }],"#;
-        assert!(!router.check(&config(remote)).unwrap());
+        assert!(!router.check(&config(remote)).await.unwrap());
         assert_eq!(router.generation(), 1);
         assert!(router.config().routing.rules.is_empty());
 
-        router.reload(&config(valid)).unwrap();
+        router.reload(&config(valid)).await.unwrap();
         assert_eq!(router.generation(), 2);
     }
 

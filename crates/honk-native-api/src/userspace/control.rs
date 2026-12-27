@@ -7,7 +7,6 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query};
 use honk_config::group::GroupPolicy;
 use honk_config::node::Node;
-use honk_core::box_runtime::SubscriptionRefreshComponent;
 use honk_core::connection_tracker::CloseOutcome;
 use honk_group::alive::{IpVersion, ProbeDomain};
 use honk_group::group::{SelectorError, SelectorNetworks};
@@ -29,7 +28,7 @@ struct ModeBody {
 
 pub(super) async fn set_mode(State(engine): State<Arc<Engine>>, raw: Bytes) -> Reply {
     let ModeBody { mode } = body(&raw)?;
-    if !engine.userspace.set_mode(&mode) {
+    if engine.userspace.set_mode(&mode).await.is_err() {
         let modes = engine.userspace.mode_state().read().modes().join(", ");
         return Err(refuse(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -160,7 +159,9 @@ pub(super) async fn refresh_provider(
             "no enabled provider has this name",
         ));
     }
-    let count = SubscriptionRefreshComponent::refresh_named(&engine.userspace, &name)
+    let count = engine
+        .userspace
+        .refresh_subscription(&name)
         .await
         .map_err(|error| {
             // The error may quote the URL, which carries the subscription's token.

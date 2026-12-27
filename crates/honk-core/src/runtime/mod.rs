@@ -41,6 +41,7 @@ pub(crate) use process::{
     TEST_INSTANCE_LOCK, acquire_instance_lock, acquire_instance_lock_file, publish_instance_pid,
     running_instance_pid,
 };
+pub(crate) use process::{raise_nofile_rlimit, total_memory_bytes};
 
 #[cfg(test)]
 #[path = "../startup_lifecycle_tests.rs"]

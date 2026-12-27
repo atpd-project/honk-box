@@ -1,104 +1,20 @@
 use super::*;
 use honk_provider::config_diagnostics::DiagnosticUpdate;
 
-/// Build the config produced by merging one subscription's freshly fetched
-/// nodes. A non-empty result replaces the previous node set for
-/// `subscription_id`; an empty result leaves the current config untouched.
-/// Explicit membership follows matching provider chains before stale IDs are
-/// pruned and filters are recomputed. Other providers and static nodes retain
-/// their declarations. Re-merging the same subscription is idempotent.
-pub(in crate::control) fn config_with_subscription_nodes(
-    current: &Config,
-    subscription_id: uuid::Uuid,
-    mut nodes: Vec<Node>,
-) -> Result<Config, honk_config::error::DetailedConfigError> {
-    if nodes.is_empty() {
-        return Ok(current.clone());
-    }
-    let has_incoming_chain = nodes.iter().any(|node| node.chain_hops().is_some());
-    if has_incoming_chain {
-        // Current declarations have unique bound IDs. An exact duplicate in
-        // the new provider body will also fail the assembled ID check.
-        let prior_chains: std::collections::HashMap<_, _> = current
-            .nodes()
-            .filter(|node| node.subscription_id == Some(subscription_id))
-            .filter_map(|node| Some(((node.name.as_str(), node.chain_hops()?), node.id)))
-            .collect();
-        for node in &mut nodes {
-            if let Some(hops) = node.chain_hops() {
-                // Only the admitted provider snapshot can supply membership aliases.
-                node.id = prior_chains
-                    .get(&(node.name.as_str(), hops))
-                    .copied()
-                    .unwrap_or_default();
-            }
-        }
-    }
-    let mut config = current.clone();
-    let mut preserve_membership =
-        has_incoming_chain || config.groups().any(|group| group.exit.is_some());
-    config.retain_nodes(|node| {
-        // Removing the last chain still has explicit chain memberships to prune.
-        preserve_membership = preserve_membership || node.chain_hops().is_some();
-        node.subscription_id != Some(subscription_id)
-    });
-    config.extend_nodes(nodes);
-    config.assemble(|groups, nodes, subscriptions| {
-        let live: std::collections::HashSet<_> = nodes.iter().map(|node| node.id).collect();
-        for group in &mut *groups {
-            group.nodes.retain(|id| live.contains(id));
-        }
-        if preserve_membership {
-            honk_config::resolve_programmatic_groups(groups, nodes, subscriptions);
-        } else {
-            honk_config::resolve_group_filters(groups, nodes, subscriptions);
-        }
-    })
-}
-fn subscription_provenance_error(index: usize) -> honk_config::error::DetailedConfigError {
-    let ordinal = index + 1;
-    let source = honk_config::diagnostic::DiagnosticSources::new(None).root();
-    let mut error = honk_config::error::DetailedConfigError::new(
-        honk_config::error::ErrorCategory::Validation,
-        "invalid-subscription-provenance",
-        source,
-        honk_config::diagnostic::SettingPath::new("nodes").index(ordinal),
-        "subscription node provenance does not match the authorized provider",
-    );
-    error.diagnostic.value = honk_config::diagnostic::SafeValue::Ordinal(ordinal);
-    error.diagnostic.entry_index = Some(ordinal);
-    error
-}
+pub(in crate::control) use crate::engine::reload::config_with_subscription_nodes;
 
 impl ControlPlane {
     async fn merge_subscription_nodes_locked(
         &self,
         subscription_id: uuid::Uuid,
-        mut nodes: Vec<Node>,
+        nodes: Vec<Node>,
         mut diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
         drain: &DrainTracker,
     ) -> Result<ReloadOutcome, honk_config::error::DetailedConfigError> {
-        honk_config::node::validate_partial_node_collection(&nodes)?;
-        if let Some(index) = nodes.iter().position(|node| {
-            node.subscription_id
-                .is_some_and(|provider| provider != subscription_id)
-        }) {
-            return Err(subscription_provenance_error(index));
-        }
-        for node in &mut nodes {
-            if node.subscription_id.is_none() {
-                node.subscription_id = Some(subscription_id);
-            }
-        }
         let config_guard = self.config.read().await;
         let current = Arc::clone(&config_guard);
-        let current_nodes = current.nodes_vec();
-        honk_provider::subscription::drop_nodes_published_elsewhere(
-            &current_nodes,
-            &current.subscriptions,
-            subscription_id,
-            &mut nodes,
-        );
+        let nodes =
+            crate::engine::reload::prepare_subscription_nodes(&current, subscription_id, nodes)?;
         if nodes.is_empty() {
             return Ok(ReloadOutcome::Noop {
                 generation: self

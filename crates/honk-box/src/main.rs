@@ -85,7 +85,7 @@ mod userspace_entry {
     use anyhow::Context as _;
     use clap::Parser;
     use honk_core::box_runtime::{
-        BoxRuntime, EndpointComponent, HealthCheckComponent, InboundComponent,
+        BoxRuntime, EndpointComponent, EngineBackgroundComponent, InboundComponent,
     };
     use honk_core::userspace::{ProcessLookupFn, UserspaceRouter};
     use honk_inbound::InboundRouter;
@@ -237,6 +237,23 @@ mod userspace_entry {
             None
         };
 
+        let _instance_lock = if !cfg.runtime().data_dir.trim().is_empty() {
+            match honk_platform::secure_fs::acquire_data_dir_instance_lock(
+                std::path::Path::new(cfg.runtime().data_dir.trim()),
+                std::time::Duration::ZERO,
+            ) {
+                Ok(lock) => Some(lock),
+                Err(error) => {
+                    tracing::warn!(
+                        error = format_args!("{error:#}"),
+                        "failed to acquire userspace instance lock"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let userspace = Arc::new(
             UserspaceRouter::from_config(
                 &cfg,
@@ -248,40 +265,10 @@ mod userspace_entry {
         );
         userspace.publish_mode();
         let router: Arc<dyn InboundRouter> = Arc::clone(&userspace) as _;
+        let core = Arc::clone(userspace.engine());
 
         let mut box_rt = BoxRuntime::from_config(&cfg)?;
-        let userspace_inbounds: Vec<_> = cfg
-            .inbounds
-            .iter()
-            .filter(|i| i.kind() != honk_config::inbound::InboundType::Ebpf)
-            .cloned()
-            .collect();
-        if !userspace_inbounds.is_empty() {
-            box_rt.register_component(Arc::new(InboundComponent::new(
-                userspace_inbounds,
-                Arc::clone(&router),
-            )));
-        }
-        if !userspace.endpoints().is_empty() {
-            box_rt.register_component(Arc::new(EndpointComponent::new(
-                Arc::clone(userspace.endpoints()),
-                Arc::clone(&router),
-            )));
-        }
-        #[cfg(feature = "tailscale")]
-        if cfg.has_tailscales() {
-            box_rt.register_component(Arc::new(honk_core::box_runtime::TailscaleComponent::new(
-                Arc::clone(&userspace),
-            )));
-        }
-        // Also without nodes: a subscription or a reload can add some.
-        let (check_interval, check_timeout) = userspace.check_schedule();
-        box_rt.register_component(Arc::new(HealthCheckComponent::new(
-            Arc::clone(userspace.alive_set()),
-            check_interval,
-            check_timeout,
-        )));
-        // Before the subscriptions, whose servers may have their certificates checked.
+        // [0] Before subscriptions and listeners whose TLS depends on system time.
         if let Some(ntp) = &cfg.ntp {
             let userspace = Arc::clone(&userspace);
             box_rt.register_component(Arc::new(honk_core::ntp::NtpComponent::new(
@@ -289,10 +276,37 @@ mod userspace_entry {
                 move || userspace.shared_outbounds(),
             )));
         }
-        // Also without subscriptions: a reload can add some.
+        // [2] Inbounds (registered unconditionally so reloads can add listeners).
+        let userspace_inbounds: Vec<_> = cfg
+            .inbounds
+            .iter()
+            .filter(|i| i.kind() != honk_config::inbound::InboundType::Ebpf)
+            .cloned()
+            .collect();
         box_rt.register_component(Arc::new(
-            honk_core::box_runtime::SubscriptionRefreshComponent::new(Arc::clone(&userspace)),
+            InboundComponent::new(userspace_inbounds, Arc::clone(&router))
+                .with_certificate_providers(cfg.certificate_providers.clone()),
         ));
+        // [3] Tailscale stays at PostStart (N8).
+        #[cfg(feature = "tailscale")]
+        if cfg.has_tailscales() {
+            box_rt.register_component(Arc::new(honk_core::box_runtime::TailscaleComponent::new(
+                Arc::clone(&core),
+            )));
+        }
+        // [4] Endpoints sharing EngineCore's live manager slot.
+        box_rt.register_component(Arc::new(
+            EndpointComponent::with_shared_manager(
+                Arc::clone(core.endpoints_handle()),
+                Arc::clone(&router),
+            )
+            .with_update_hook({
+                let core = Arc::clone(&core);
+                Arc::new(move |mgr| core.publish_endpoints_view(mgr))
+            }),
+        ));
+        // [5] Cache init, health checks, and subscription supervisor.
+        box_rt.register_component(Arc::new(EngineBackgroundComponent::new(Arc::clone(&core))));
         #[cfg(feature = "clash_api")]
         if let Some(clash_api) = honk_clash_api::UserspaceClashApiComponent::from_config(
             &cfg,
@@ -343,6 +357,8 @@ mod userspace_entry {
                 Arc::clone(&router),
             )));
         }
+        let box_rt = Arc::new(box_rt);
+        core.attach_box_runtime(&box_rt);
         box_rt.start().await?;
         crate::purge_allocator_pages();
 
@@ -369,7 +385,7 @@ mod userspace_entry {
                                     tracing::warn!(error = %err, "SIGHUP reload: failed to prepare remote rule_sets");
                                     continue;
                                 }
-                                match userspace.reload(&new_cfg) {
+                                match userspace.reload(&new_cfg).await {
                                     Ok(()) => {
                                         crate::purge_allocator_pages();
                                         info!(config = %cli.config.display(), "SIGHUP configuration reloaded");

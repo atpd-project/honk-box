@@ -22,8 +22,8 @@ pub mod connection_tracker;
 pub mod control;
 #[cfg(not(unix))]
 pub mod control {
+    pub(crate) mod cache;
     pub use honk_router::sniff::packet_sniffer;
-    #[cfg(feature = "userspace")]
     pub(crate) mod probers;
     pub use honk_router::sniff::quic;
     pub use honk_router::sniff::tcp_sniff;
@@ -34,6 +34,7 @@ pub mod digest;
 pub mod dns;
 #[cfg(all(unix, test, feature = "ebpf"))]
 mod ebpf_routing_tests;
+pub mod engine;
 pub mod experimental;
 #[cfg(unix)]
 #[doc(hidden)]

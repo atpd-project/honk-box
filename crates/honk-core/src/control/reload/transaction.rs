@@ -13,67 +13,7 @@ impl Drop for PreDnsPublicationHookGuard<'_> {
     }
 }
 
-pub fn rebase_subscription_nodes(
-    current: &Config,
-    candidate: &mut Config,
-) -> std::collections::HashSet<uuid::Uuid> {
-    let mut static_nodes = Vec::with_capacity(candidate.node_count());
-    let mut candidate_subscription_nodes =
-        std::collections::HashMap::<uuid::Uuid, Vec<Node>>::new();
-    let mut remaining = Vec::with_capacity(candidate.outbounds.len());
-    for item in std::mem::take(&mut candidate.outbounds) {
-        match item {
-            honk_config::OutboundItem::Node(node) => {
-                if let Some(subscription_id) = node.subscription_id {
-                    candidate_subscription_nodes
-                        .entry(subscription_id)
-                        .or_default()
-                        .push(*node);
-                } else {
-                    static_nodes.push(*node);
-                }
-            }
-            group => remaining.push(group),
-        }
-    }
-    candidate.outbounds = remaining;
-    let mut matched_previous = std::collections::HashSet::new();
-    let mut retained_providers = std::collections::HashSet::new();
-
-    for subscription in candidate.subscriptions.iter_mut().filter(|sub| sub.enabled) {
-        let candidate_id = subscription.id;
-        if let Some(previous) = current.subscriptions.iter().find(|previous| {
-            honk_provider::subscription::same_subscription_fetch_identity(previous, subscription)
-                && !matched_previous.contains(&previous.id)
-        }) {
-            matched_previous.insert(previous.id);
-            subscription.id = previous.id;
-            // Admission already wrote the previous override into the nodes, so
-            // a changed one needs the body again.
-            let same_dialer = previous.override_dialer == subscription.override_dialer;
-            let current_nodes: Vec<Node> = current
-                .nodes()
-                .filter(|node| same_dialer && node.subscription_id == Some(previous.id))
-                .cloned()
-                .collect();
-            if !current_nodes.is_empty() {
-                retained_providers.insert(previous.id);
-                static_nodes.extend(current_nodes);
-                continue;
-            }
-        }
-
-        if let Some(mut nodes) = candidate_subscription_nodes.remove(&candidate_id) {
-            for node in &mut nodes {
-                node.subscription_id = Some(subscription.id);
-            }
-            static_nodes.extend(nodes);
-        }
-    }
-
-    candidate.extend_nodes(static_nodes);
-    retained_providers
-}
+pub use crate::engine::reload::rebase_subscription_nodes;
 
 impl ControlPlane {
     #[cfg(test)]
