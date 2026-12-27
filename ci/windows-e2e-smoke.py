@@ -1595,6 +1595,16 @@ def run_shared_client_suite(
     return honk_results, sb_results, concord_results
 
 
+def _contention_flag(a: dict[str, float], b: dict[str, float]) -> str:
+    ac = a.get("par4_cores_client", 0.0) + a.get("par4_cores_server", 0.0)
+    bc = b.get("par4_cores_client", 0.0) + b.get("par4_cores_server", 0.0)
+    hi = max(ac, bc)
+    lo = min(ac, bc)
+    if hi >= 2.5 and lo > 0.0 and lo < hi * 0.75:
+        return " ⚠️"
+    return ""
+
+
 def _render_backend_sections(
     lines: list[str],
     sec_num: int,
@@ -1615,15 +1625,6 @@ def _render_backend_sections(
         c_txt = f"{cc:.2f} ({cco:.2f}c)" if cc is not None and cco is not None else "N/A"
         s_txt = f"{sc:.2f} ({sco:.2f}c)" if sc is not None and sco is not None else "N/A"
         return f"{c_txt} / {s_txt}"
-
-    def _contention_flag(a: dict[str, float], b: dict[str, float]) -> str:
-        ac = a.get("par4_cores_client", 0.0) + a.get("par4_cores_server", 0.0)
-        bc = b.get("par4_cores_client", 0.0) + b.get("par4_cores_server", 0.0)
-        hi = max(ac, bc)
-        lo = min(ac, bc)
-        if hi >= 2.5 and lo > 0.0 and lo < hi * 0.75:
-            return " ⚠️"
-        return ""
 
     # Protocols already verified ahead of sing-box on 12-core real PC / decoupled WSL2 server.
     # Keep measuring them on CI, but mark them clearly as informational (non-gate) due to 4-vCPU same-host contention.
