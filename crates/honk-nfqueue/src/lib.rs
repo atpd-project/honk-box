@@ -1,3 +1,4 @@
+mod masquerade;
 mod netlink;
 mod packet;
 mod queue;
@@ -12,6 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::io::AsyncReadExt;
 
+pub use masquerade::MasqueradeTable;
 pub use packet::{PacketError, PacketEvent, QueuedPacket, UdpTuple};
 pub use rules::{CHAIN_NAME, CHAIN_PRIORITY, TABLE_NAME};
 pub use verdict::{NF_ACCEPT, NF_DROP, VerdictError, VerdictGuard};
