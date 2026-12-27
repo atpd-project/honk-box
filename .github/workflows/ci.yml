@@ -56,6 +56,7 @@ jobs:
       ebpf_object_key: ${{ steps.obj-keys.outputs.key }}
       routing_test_object_key: ${{ steps.obj-keys.outputs.rt_key }}
       intended_lanes: ${{ steps.decide.outputs.intended_lanes }}
+      features_matrix: ${{ steps.decide.outputs.features_matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -234,6 +235,14 @@ jobs:
             if (heavy) lanes.push("smoke", "aarch64", "features-native", "features-boundaries");
             if (docs) lanes.push("docs");
             core.setOutput("intended_lanes", JSON.stringify(lanes));
+            // Matrix legs for the features job: check runs on ebpf/heavy,
+            // native/boundaries on heavy only (job-level if cannot see matrix).
+            const featuresInclude = [];
+            if (heavy || floor) featuresInclude.push({ lane: "check", name: "Independent feature sets & eBPF compile checks", "cache-key": "features-check" });
+            if (heavy) featuresInclude.push(
+              { lane: "native", name: "Independent feature sets (native API tests)", "cache-key": "features-native" },
+              { lane: "boundaries", name: "Independent feature sets (rprx & dns-syslog)", "cache-key": "features-boundaries" });
+            core.setOutput("features_matrix", JSON.stringify({ include: featuresInclude }));
             fs.mkdirSync("target/ci-report", { recursive: true });
             fs.writeFileSync("target/ci-report/selection.json", JSON.stringify({
               event: context.eventName, inputs, labels,
@@ -1249,12 +1258,21 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-  features-check:
-    name: Independent feature sets & eBPF compile checks
+  # Three independent feature-set legs as one matrix job (display grouping
+  # only): per-leg rust-cache keys, lane gating and step sets are unchanged.
+  # fail-fast is off so one leg's failure does not cancel the others.
+  features:
+    name: ${{ matrix.name }}
     needs: [changes, build-ebpf]
     if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true' || needs.changes.outputs.run_heavy == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      # Legs are selected by `changes` (check on ebpf/heavy, native and
+      # boundaries on heavy only); if change detection itself failed, the
+      # fallback runs all three legs rather than hiding coverage.
+      matrix: ${{ fromJSON(needs.changes.outputs.features_matrix || '{"include":[{"lane":"check","name":"Independent feature sets & eBPF compile checks","cache-key":"features-check"},{"lane":"native","name":"Independent feature sets (native API tests)","cache-key":"features-native"},{"lane":"boundaries","name":"Independent feature sets (rprx & dns-syslog)","cache-key":"features-boundaries"}]}') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read Rust toolchains
@@ -1269,7 +1287,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         id: rust-cache
         with:
-          key: features-check-${{ steps.toolchain.outputs.stable }}
+          key: ${{ matrix.cache-key }}-${{ steps.toolchain.outputs.stable }}
           cache-on-failure: true
           save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
           workspaces: . -> target
@@ -1283,13 +1301,13 @@ jobs:
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Download shared eBPF object
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
+        if: ${{ matrix.lane == 'check' && (needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true') }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-honk-ebpf
           path: crates/honk-ebpf/target/bpfel-unknown-none/release
       - name: Restore cached shared eBPF object
-        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
+        if: ${{ matrix.lane == 'check' && needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1297,7 +1315,8 @@ jobs:
             crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
           key: ${{ needs.changes.outputs.ebpf_object_key }}
           fail-on-cache-miss: true
-      - name: Verify and stamp eBPF object
+      - if: ${{ matrix.lane == 'check' }}
+        name: Verify and stamp eBPF object
         env:
           EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
         run: |
@@ -1307,45 +1326,19 @@ jobs:
           cmp -s "${object}.toolchain" <(printf '%s' "$EBPF_TOOLCHAIN")
           touch "$object" "${object}.toolchain"
       # Minimal non-overlapping feature checks (others covered by lint/test/features-native/features-boundaries).
-      - run: cargo check --locked -p honk-core --features ebpf,native_api --tests
+      - if: ${{ matrix.lane == 'check' }}
+        run: cargo check --locked -p honk-core --features ebpf,native_api --tests
       # The release native-api-only artifact drops the default-on clash-api.
-      - run: cargo check --locked -p honk-core --no-default-features --features ebpf,native_api,rprx
+      - if: ${{ matrix.lane == 'check' }}
+        run: cargo check --locked -p honk-core --no-default-features --features ebpf,native_api,rprx
       # The feature set of the Android release (build.yml), run instead of only linted.
-      - run: cargo test --locked -p honk-box --no-default-features --features core,ebpf,rprx,clash_api,native_api,tailscale --test core_cli_test
+      - if: ${{ matrix.lane == 'check' }}
+        run: cargo test --locked -p honk-box --no-default-features --features core,ebpf,rprx,clash_api,native_api,tailscale --test core_cli_test
 
-  features-native:
-    name: Independent feature sets (native API tests)
-    needs: [changes]
-    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read Rust toolchain
-        id: toolchain
-        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.toolchain.outputs.stable }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        id: rust-cache
-        with:
-          key: features-native-${{ steps.toolchain.outputs.stable }}
-          cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
-          workspaces: . -> target
-      - name: Install build dependencies
-        run: |
-          set -euo pipefail
-          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev ninja-build mold clang
-          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       # The `test` lane runs the whole suite with every feature on. Each build here
       # runs only the case that its own feature set changes.
-      - name: Test independent native API
+      - if: ${{ matrix.lane == 'native' }}
+        name: Test independent native API
         run: |
           set -euo pipefail
           run_one() {
@@ -1356,43 +1349,15 @@ jobs:
           run_one gateway disabled_actions_unknown_resources_and_methods_are_distinct_json_errors
           run_one gateway,clash_api security::native_and_clash_tokens_do_not_cross_authorize
 
-  features-boundaries:
-    name: Independent feature sets (rprx & dns-syslog)
-    needs: [changes]
-    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read Rust toolchain
-        id: toolchain
-        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.toolchain.outputs.stable }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        id: rust-cache
-        with:
-          key: features-boundaries-${{ steps.toolchain.outputs.stable }}
-          cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
-          workspaces: . -> target
-      - name: Install build dependencies
-        run: |
-          set -euo pipefail
-          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev ninja-build mold clang
-          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-      - name: Test outbound without rprx
+      - if: ${{ matrix.lane == 'boundaries' }}
+        name: Test outbound without rprx
         run: |
           set -euo pipefail
           test_name=parsed_vless_has_no_backend_without_rprx
           test "$(cargo test --locked -p honk-group --no-default-features --test feature_boundary "$test_name" -- --exact --list --format terse)" = "$test_name: test"
           cargo test --locked -p honk-group --no-default-features --test feature_boundary
-      - name: Test DNS syslog feature boundaries independently
+      - if: ${{ matrix.lane == 'boundaries' }}
+        name: Test DNS syslog feature boundaries independently
         run: |
           set -euo pipefail
           for test_name in audit_feature_tests::disabled_feature_uses_zero_sized_inert_hooks audit_feature_tests::enabling_without_feature_is_rejected_before_sender_start; do
@@ -1405,20 +1370,24 @@ jobs:
           test_name=control::dns_control::tests::udp::transparent_udp_completion_is_exported_to_dns_syslog
           test "$(cargo test --locked -p honk-core --no-default-features --features dns_syslog --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
           cargo test --locked -p honk-core --no-default-features --features dns_syslog --lib -- syslog
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - if: ${{ matrix.lane == 'boundaries' }}
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: nextest
-      - name: Read chain-interop peer cache key
+      - if: ${{ matrix.lane == 'boundaries' }}
+        name: Read chain-interop peer cache key
         id: interop-pins
         run: |
           set -euo pipefail
           source .github/ci/pins.env
           echo "key=$SING_BOX_SHA256-$XRAY_SHA256" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: ${{ matrix.lane == 'boundaries' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/chain-interop
           key: chain-interop-${{ runner.os }}-${{ steps.interop-pins.outputs.key }}
-      - name: Configured TCP chain interoperability (pinned loopback peers)
+      - if: ${{ matrix.lane == 'boundaries' }}
+        name: Configured TCP chain interoperability (pinned loopback peers)
         run: |
           set -euo pipefail
           peers="$RUNNER_TEMP/chain-interop"
@@ -1429,16 +1398,31 @@ jobs:
           HONK_XRAY_BIN="$peers/xray" \
             ci/run-exact-ignored-tests.sh -p honk-group --test chain_interop official_peers_carry_configured_tcp_chains
 
-  # Windows clippy and unit tests+e2e are separate parallel jobs: serially
+  # Windows clippy and unit tests+e2e are parallel matrix legs: serially
   # they were 14m18s + 17m41s + 3m38s cold / 4m44s + 7m57s + 2m50s warm.
-  # Separate rust-cache keys: a shared key would let whichever job saves
-  # first (clippy, no test artifacts) block the other's save (immutable).
-  windows-clippy:
-    name: Windows clippy
+  # Separate rust-cache keys per leg: a shared key would let whichever leg
+  # saves first (clippy, no test artifacts) block the other's save (immutable).
+  # fail-fast is off so one leg's failure does not cancel the other.
+  windows:
+    name: ${{ matrix.name }}
     needs: [changes]
     if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_windows == 'true') }}
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: clippy
+            name: Windows clippy
+            cache-key: windows-clippy
+            timeout: 25
+            components: clippy
+          - lane: tests
+            name: Windows unit tests & WinDivert e2e
+            cache-key: windows-lint
+            timeout: 35
+            components: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read Rust toolchain
@@ -1448,10 +1432,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.stable }}
-          components: clippy
+          components: ${{ matrix.components }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: windows-clippy-${{ steps.toolchain.outputs.stable }}
+          key: ${{ matrix.cache-key }}-${{ steps.toolchain.outputs.stable }}
           cache-on-failure: true
           # Save on PRs too (PR-scoped, same-PR re-push reuse) and on the
           # daily schedule/protected pushes (base-branch scope PRs restore).
@@ -1461,7 +1445,8 @@ jobs:
       - name: Download & verify the drivers honk-box.exe embeds
         shell: pwsh
         run: ci/fetch-windows-drivers.ps1
-      - name: Run Windows clippy (-D warnings)
+      - if: ${{ matrix.lane == 'clippy' }}
+        name: Run Windows clippy (-D warnings)
         shell: pwsh
         run: |
           cargo clippy --locked -p honk-box --no-default-features --features clash_api,userspace_native_api,tailscale --all-targets -- -D warnings
@@ -1473,36 +1458,10 @@ jobs:
           cargo clippy --locked -p honk-core --no-default-features --features userspace,rprx,tailscale --lib -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-  windows-lint:
-    name: Windows unit tests & WinDivert e2e
-    needs: [changes]
-    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_windows == 'true') }}
-    runs-on: windows-2025
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read Rust toolchain
-        id: toolchain
-        shell: bash
-        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.toolchain.outputs.stable }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: windows-lint-${{ steps.toolchain.outputs.stable }}
-          cache-on-failure: true
-          # Save on PRs too (PR-scoped, same-PR re-push reuse) and on the
-          # daily schedule/protected pushes (base-branch scope PRs restore).
-          # Previously save-if excluded PRs while the lane never ran on
-          # testing pushes, so no windows cache ever existed.
-          save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable' }}
-      - name: Download & verify the drivers honk-box.exe embeds
-        shell: pwsh
-        run: ci/fetch-windows-drivers.ps1
       # honk-adapter, honk-endpoint and most of honk-router have no Windows-specific
-      # code, so the Linux `test` lane covers their tests; clippy above still builds them.
-      - name: Run Windows-dependent unit tests
+      # code, so the Linux `test` lane covers their tests; the clippy leg still builds them.
+      - if: ${{ matrix.lane == 'tests' }}
+        name: Run Windows-dependent unit tests
         shell: pwsh
         run: |
           cargo test --locked -p honk-box --no-default-features --features clash_api,userspace_native_api,tailscale
@@ -1517,7 +1476,8 @@ jobs:
           cargo test --locked -p honk-core --no-default-features --features userspace,rprx,tailscale --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Pass packets of a TUN through the WinDivert driver
+      - if: ${{ matrix.lane == 'tests' }}
+        name: Pass packets of a TUN through the WinDivert driver
         shell: pwsh
         run: |
           cargo build --locked -p honk-box --bin honk-box --no-default-features --features clash_api,userspace_native_api,tailscale
@@ -1552,7 +1512,7 @@ jobs:
         with:
           key: android-lint-${{ steps.toolchain.outputs.stable }}
           cache-on-failure: true
-          # Same cache-save fix as windows-lint (see there).
+          # Same cache-save fix as the windows legs (see there).
           save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable' }}
       - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
@@ -1616,11 +1576,8 @@ jobs:
       - ebpf-build
       - ebpf
       - aarch64
-      - features-check
-      - features-native
-      - features-boundaries
-      - windows-clippy
-      - windows-lint
+      - features
+      - windows
       - android-lint
     if: ${{ always() }}
     runs-on: ubuntu-24.04
@@ -1647,8 +1604,12 @@ jobs:
                 else
                   ($intended | map(
                     . as $lane
-                    # Both kernels are legs of the job `ebpf`.
-                    | ($needs[if $lane == "ebpf-recent" then "ebpf" else $lane end].result // "missing") as $res
+                    # Matrix legs share one job result: ebpf-recent -> ebpf,
+                    # features-* -> features, windows-* -> windows.
+                    | ($needs[if $lane == "ebpf-recent" then "ebpf"
+                              elif ($lane | startswith("features-")) then "features"
+                              elif ($lane | startswith("windows-")) then "windows"
+                              else $lane end].result // "missing") as $res
                     | select($res != "success")
                     | "\($lane)=\($res)(intended)"
                   ))
