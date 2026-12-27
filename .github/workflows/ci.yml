@@ -27,8 +27,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
-  CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
   changes:
@@ -201,7 +199,7 @@ jobs:
             // Fail-closed: force rebuild on filter failure, force-push, ci:full, or manual dispatch.
             const ebpfForce = filterFailed || pushFallback || full || dispatch || (push && process.env.EVENT_FORCED === "true");
             const ebpfObjChanged = filters["ebpf-object"] === "true";
-            const needMainObj = floor || heavy || android || ebpfRecent;
+            const needMainObj = code || floor || heavy || android || ebpfRecent;
             const needRtObj = floor || ebpfRecent;
             const buildMain = needMainObj && (ebpfForce || ebpfObjChanged || process.env.EBPF_CACHE_HIT !== "true");
             const buildRt = needRtObj && (ebpfForce || ebpfObjChanged || process.env.EBPF_RT_CACHE_HIT !== "true");
@@ -431,6 +429,8 @@ jobs:
     timeout-minutes: 25
     env:
       WORKSPACE_FEATURES: honk-native-api/gateway,honk-core/dns_syslog,honk-core/server
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read Rust toolchain
@@ -983,6 +983,8 @@ jobs:
         with:
           tool: nextest
       - name: Run eBPF-feature unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
         run: cargo nextest run --locked -p honk-core --features ebpf,native_api --lib --profile ci
       - name: Upload eBPF unit-test JUnit
         if: failure()
@@ -991,6 +993,8 @@ jobs:
           name: ebpf-unit-junit
           path: target/nextest/ci/junit.xml
       - name: Build and archive kernel VM test binaries and eBPF objects
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
         run: |
           set -euo pipefail
           bash .github/ci/prepare-kernel-test-bins.sh
@@ -1453,6 +1457,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p honk-config -p honk-platform -p honk-netstack -p honk-tun --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # libtest ORs multiple filters: system_dns:: (honk-transport) and srs_mmap:: (honk-router)
+          # run in one invocation. If either filter is renamed away its binary runs zero tests
+          # and still exits 0, so keep the names in sync with the tests.
           cargo test --locked -p honk-transport -p honk-router --lib -- system_dns:: srs_mmap::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p honk-core --no-default-features --features userspace,rprx,tailscale --lib
