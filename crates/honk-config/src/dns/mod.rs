@@ -243,9 +243,8 @@ impl DnsConfig {
             .collect()
     }
 
-    /// The server a node's `domain_resolver` names, dialed directly. `None` when
-    /// `tag` names no server that can be asked so, or one whose own host name is
-    /// looked up through a proxy, which may be the very node.
+    /// The server a node's `domain_resolver` names, dialed directly unless it has a
+    /// detour. `None` when `tag` names no server that can be asked so.
     pub fn node_resolver(&self, tag: &str) -> Option<DnsUpstream> {
         let upstreams = self.upstreams();
         lookup_chain(&upstreams, tag)
@@ -253,12 +252,17 @@ impl DnsConfig {
                 !matches!(
                     upstream.protocol,
                     DnsProtocol::Group | DnsProtocol::Tailscale
-                ) && upstream
-                    .outbound
-                    .as_deref()
-                    .is_none_or(|outbound| outbound.eq_ignore_ascii_case("direct"))
+                )
             })
-            .then(|| self.direct_resolver(tag))?
+            .then(|| {
+                self.direct_resolver(tag).or_else(|| {
+                    let named = |upstream: &&DnsUpstream| upstream.name == tag.trim();
+                    let detoured = upstreams.iter().rfind(named)?;
+                    let asks =
+                        !matches!(detoured.protocol, DnsProtocol::Hosts | DnsProtocol::Rcode);
+                    asks.then(|| detoured.clone())
+                })
+            })?
     }
 
     /// The server `tag`, dialed directly: one without a detour follows traffic
@@ -391,7 +395,7 @@ pub enum DnsStrategy {
 
 /// The server `tag`, the one that looks up its host name, and so on. A loop
 /// comes back to its first server once.
-fn lookup_chain<'a>(
+pub(crate) fn lookup_chain<'a>(
     upstreams: &'a [DnsUpstream],
     tag: &str,
 ) -> impl Iterator<Item = &'a DnsUpstream> {

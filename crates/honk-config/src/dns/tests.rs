@@ -423,22 +423,31 @@ fn a_server_name_is_looked_up_by_a_server_that_does_not_need_it() {
 }
 
 #[test]
-fn a_node_name_is_not_looked_up_by_a_chain_through_a_proxy() {
+fn a_node_name_is_looked_up_by_a_server_that_keeps_its_detour() {
     let config = crate::Config::from_json_str(
         r#"{"dns":{"servers":[
             {"tag":"proxied","type":"udp","server":"192.0.2.1","detour":"proxy"},
             {"tag":"local","type":"local"},
-            {"tag":"bad","type":"udp","server":"bad.example","domain_resolver":"proxied"},
-            {"tag":"worse","type":"udp","server":"worse.example","domain_resolver":"bad"},
+            {"tag":"behind","type":"udp","server":"behind.example","domain_resolver":"proxied"},
+            {"tag":"table","type":"hosts"},
             {"tag":"good","type":"udp","server":"good.example","domain_resolver":"local"}]}}"#,
     )
     .unwrap();
     let dns = &config.dns;
-    for tag in ["proxied", "bad", "worse", "missing"] {
+    for tag in ["table", "missing"] {
         assert_eq!(dns.node_resolver(tag), None, "{tag}");
     }
-    assert_eq!(dns.node_resolver("good").unwrap().name, "good (direct)");
-    assert!(dns.direct_resolver("bad").is_some());
+    for (tag, name, outbound) in [
+        ("proxied", "proxied", "proxy"),
+        ("behind", "behind (direct)", "direct"),
+        ("good", "good (direct)", "direct"),
+    ] {
+        let used = dns.node_resolver(tag).unwrap();
+        assert_eq!(
+            (used.name.as_str(), used.outbound.as_deref()),
+            (name, Some(outbound))
+        );
+    }
 }
 
 #[test]

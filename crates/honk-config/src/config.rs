@@ -1,6 +1,7 @@
 mod decode;
 mod diagnostics;
 mod overlong;
+mod resolver;
 mod seed;
 mod strict;
 mod validate;

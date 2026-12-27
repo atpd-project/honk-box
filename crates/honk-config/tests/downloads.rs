@@ -118,7 +118,7 @@ fn override_dialer_is_validated() {
 }
 
 #[test]
-fn a_domain_resolver_names_a_dns_server_reached_directly() {
+fn a_domain_resolver_names_a_dns_server_that_can_be_asked() {
     let config = |resolver: &serde_json::Value| {
         serde_json::json!({
             "dns": {"servers": [
@@ -127,7 +127,7 @@ fn a_domain_resolver_names_a_dns_server_reached_directly() {
                 {"type": "udp", "tag": "proxied", "server": "192.0.2.55", "detour": "front"},
                 {"type": "hosts", "tag": "table", "predefined": {"a.example": "192.0.2.1"}}
             ]},
-            "outbounds": [{"type": "socks", "tag": "front", "server": "192.0.2.2", "server_port": 1080}],
+            "outbounds": [{"type": "socks", "tag": "front", "server": "front.example", "server_port": 1080}],
             "providers": [{"type": "remote", "tag": "p", "url": "https://192.0.2.1/sub",
                 "override_dialer": {"domain_resolver": resolver}}]
         })
@@ -151,7 +151,6 @@ fn a_domain_resolver_names_a_dns_server_reached_directly() {
     }
     for (resolver, reason) in [
         (serde_json::json!("missing"), "must name a dns server"),
-        (serde_json::json!("proxied"), "must name a dns server"),
         (serde_json::json!("table"), "must name a dns server"),
         (
             serde_json::json!({"strategy": "ipv4_only"}),
@@ -171,6 +170,44 @@ fn a_domain_resolver_names_a_dns_server_reached_directly() {
             assert!(error.contains(reason), "{resolver}: {error}");
         }
     }
+
+    // Only the outbound that the server itself is reached through cannot use it.
+    let proxied = serde_json::json!("proxied");
+    Config::check_sing_box_strict(&config(&proxied).to_string()).unwrap();
+    let error = check_error(on_outbound(&proxied));
+    assert!(error.contains("need its answer first"), "{error}");
+    let through = |members: serde_json::Value| {
+        let mut config = config(&proxied);
+        config["dns"]["servers"][2]["detour"] = "group".into();
+        config["outbounds"] = serde_json::json!([
+            {"type": "socks", "tag": "front", "server": "front.example", "server_port": 1080, "domain_resolver": "proxied"},
+            {"type": "socks", "tag": "back", "server": "192.0.2.3", "server_port": 1080},
+            {"type": "selector", "tag": "inner", "outbounds": ["front"]},
+            {"type": "selector", "tag": "group", "outbounds": members}
+        ]);
+        config
+    };
+    Config::check_sing_box_strict(&through(serde_json::json!(["inner", "back"])).to_string())
+        .unwrap();
+    let error = check_error(through(serde_json::json!(["inner"])));
+    assert!(error.contains("need its answer first"), "{error}");
+    let with_back = |key: &str, value: serde_json::Value| {
+        let mut config = through(serde_json::json!(["back"]));
+        config["outbounds"][1][key] = value;
+        config
+    };
+    // Its front needs the answer, or its name is looked up by the same server.
+    for config in [
+        with_back("detour", "front".into()),
+        with_back("server", "Front.example.".into()),
+    ] {
+        let error = check_error(config);
+        assert!(error.contains("need its answer first"), "{error}");
+    }
+    // Behind a detour the name is not looked up here.
+    let mut unused = through(serde_json::json!(["front"]));
+    unused["outbounds"][0]["detour"] = "back".into();
+    Config::check_sing_box_strict(&unused.to_string()).unwrap();
 
     let typo = config(&serde_json::json!({"server": "plain", "stratgy": "ipv4_only"}));
     assert_eq!(
