@@ -159,7 +159,8 @@ pub struct EngineCore {
     pub(crate) subscription_store: Option<SubscriptionStore>,
     pub(crate) state_tick: parking_lot::Mutex<Option<StateTick>>,
     pub(crate) reload_lock: Mutex<()>,
-    pub(crate) inflight_mutations: TaskTracker,
+    mutations_closed: parking_lot::Mutex<bool>,
+    inflight_mutations: TaskTracker,
     pub(crate) datapath_executor: parking_lot::RwLock<Option<mpsc::Sender<ControlMutationCommand>>>,
     #[cfg_attr(
         not(any(feature = "userspace", feature = "tailscale")),
@@ -257,18 +258,29 @@ impl EngineCore {
             .ok_or_else(|| anyhow::anyhow!("subscription '{name}' is not authorized"))?;
         Ok(Some((sub, rev)))
     }
+    pub(crate) fn close_inflight_mutations(&self) {
+        let mut closed = self.mutations_closed.lock();
+        *closed = true;
+        self.inflight_mutations.close();
+    }
+    pub(crate) async fn wait_inflight_mutations(&self) {
+        self.inflight_mutations.wait().await;
+    }
     pub async fn run_daemon_mutation<T, F>(&self, fut: F) -> Result<T, MutationCancelled>
     where
         T: Send + 'static,
         F: Future<Output = T> + Send + 'static,
     {
-        if self.inflight_mutations.is_closed() {
-            return Err(MutationCancelled);
-        }
         let (tx, rx) = oneshot::channel();
-        self.inflight_mutations.spawn(async move {
-            let _ = tx.send(fut.await);
-        });
+        {
+            let closed = self.mutations_closed.lock();
+            if *closed {
+                return Err(MutationCancelled);
+            }
+            self.inflight_mutations.spawn(async move {
+                let _ = tx.send(fut.await);
+            });
+        }
         rx.await.map_err(|_| MutationCancelled)
     }
     #[allow(clippy::too_many_arguments)]
@@ -436,8 +448,8 @@ impl EngineCore {
         Ok(count)
     }
     pub async fn finalize_persistence(&self) {
-        self.inflight_mutations.close();
-        self.inflight_mutations.wait().await;
+        self.close_inflight_mutations();
+        self.wait_inflight_mutations().await;
         if let Some(mut tick) = self.state_tick.lock().take() {
             let _ = tick.stop_and_join().await;
         }

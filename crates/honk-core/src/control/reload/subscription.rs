@@ -31,7 +31,7 @@ impl ControlPlane {
                 nodes,
                 diagnostics,
             )?;
-        if unchanged {
+        if unchanged && !self.core.has_reload_degradation() {
             drop(config_guard);
             let _config = self.config.write().await;
             self.diagnostics.write().buckets.apply(diagnostic_update);

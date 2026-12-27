@@ -861,6 +861,7 @@ fn assemble_core(p: CoreAssembleParts) -> Arc<EngineCore> {
         subscription_store: p.subscription_store,
         state_tick: parking_lot::Mutex::new(None),
         reload_lock: Mutex::new(()),
+        mutations_closed: parking_lot::Mutex::new(false),
         inflight_mutations: TaskTracker::new(),
         datapath_executor: parking_lot::RwLock::new(None),
         started_config: p.started_config,

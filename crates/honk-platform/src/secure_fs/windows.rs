@@ -89,12 +89,12 @@ impl Drop for LocalAllocGuard {
 }
 
 struct AllowedSids {
-    sids: Vec<(Vec<u8>, i32)>,
+    sids: Vec<(Vec<u32>, i32)>,
 }
 
 impl AllowedSids {
     fn current() -> Result<Self, SecureFsError> {
-        let mut sids: Vec<(Vec<u8>, i32)> = Vec::with_capacity(3);
+        let mut sids: Vec<(Vec<u32>, i32)> = Vec::with_capacity(3);
         let user = current_process_user_sid()?;
         sids.push((user, TRUSTEE_IS_USER));
         for well_known in [WinLocalSystemSid, WinBuiltinAdministratorsSid] {
@@ -108,8 +108,14 @@ impl AllowedSids {
 
     fn contains(&self, candidate: PSID) -> bool {
         self.sids.iter().any(|(allowed, _)| {
-            // SAFETY: both pointers are valid SIDs for the duration of this call.
-            unsafe { EqualSid(allowed.as_ptr() as PSID, candidate) != FALSE }
+            // SAFETY: both pointers are valid SIDs for the duration of this call;
+            // `allowed` is 4-byte aligned (`Vec<u32>`).
+            unsafe {
+                EqualSid(
+                    allowed.as_ptr().cast::<core::ffi::c_void>().cast_mut(),
+                    candidate,
+                ) != FALSE
+            }
         })
     }
 
@@ -542,6 +548,7 @@ pub(super) fn write_atomic(target: &Path, data: &[u8], replace: bool) -> Result<
         }
         drop(handle);
         if replace {
+            let _ = probe_existing_regular_file(&target)?;
             // SAFETY: both paths are NUL-terminated; preserves target DACL when replacing.
             let replaced = unsafe {
                 ReplaceFileW(
@@ -916,7 +923,8 @@ fn validate_handle_security(
         return Err(SecureFsError::Unsafe(RefusalRule::WeakPermissions));
     }
 
-    let min_ace_size = size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>() + 8;
+    let sid_offset = std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+    let min_ace_size = sid_offset + 8;
     for index in 0..size_info.AceCount {
         let mut ace_ptr: *mut core::ffi::c_void = null_mut();
         // SAFETY: `index < size_info.AceCount`.
@@ -928,10 +936,20 @@ fn validate_handle_security(
         if header.AceFlags & (INHERITED_ACE as u8) != 0 {
             return Err(SecureFsError::Unsafe(RefusalRule::WeakPermissions));
         }
-        if header.AceType != ACCESS_ALLOWED_ACE_TYPE || usize::from(header.AceSize) < min_ace_size {
+        let ace_size = usize::from(header.AceSize);
+        if header.AceType != ACCESS_ALLOWED_ACE_TYPE || ace_size < min_ace_size {
             return Err(SecureFsError::Unsafe(RefusalRule::WeakPermissions));
         }
-        // SAFETY: `AceType == ACCESS_ALLOWED_ACE_TYPE` and `AceSize` covers header + SID start.
+        // SAFETY: `ace_size >= sid_offset + 8`, so byte `sid_offset + 1`
+        // (`SID.SubAuthorityCount`) lies within the ACE allocation.
+        let sub_auth_count = unsafe { ace_ptr.cast::<u8>().add(sid_offset + 1).read() };
+        let required = sid_offset
+            .checked_add(8)
+            .and_then(|n| n.checked_add(4usize.checked_mul(usize::from(sub_auth_count))?));
+        if required.is_none_or(|r| r > ace_size) {
+            return Err(SecureFsError::Unsafe(RefusalRule::WeakPermissions));
+        }
+        // SAFETY: `AceType == ACCESS_ALLOWED_ACE_TYPE` and `ace_size` covers the full ACE + SID.
         let ace = unsafe { &*(ace_ptr as *const ACCESS_ALLOWED_ACE) };
         let sid = (&ace.SidStart as *const u32) as PSID;
         // SAFETY: checks SID validity before comparing with `allowed`.
@@ -942,7 +960,7 @@ fn validate_handle_security(
     Ok(())
 }
 
-fn current_process_user_sid() -> Result<Vec<u8>, SecureFsError> {
+fn current_process_user_sid() -> Result<Vec<u32>, SecureFsError> {
     let mut token_raw: HANDLE = null_mut();
     // SAFETY: `GetCurrentProcess` returns a pseudo-handle that must not be closed.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token_raw) } == FALSE {
@@ -976,19 +994,26 @@ fn current_process_user_sid() -> Result<Vec<u8>, SecureFsError> {
     copy_sid(user.User.Sid)
 }
 
-fn well_known_sid(kind: i32) -> Result<Vec<u8>, SecureFsError> {
-    let mut buf = vec![0u8; SECURITY_MAX_SID_SIZE as usize];
-    let mut len = buf.len() as u32;
-    // SAFETY: `buf` holds `SECURITY_MAX_SID_SIZE` writable bytes.
-    if unsafe { CreateWellKnownSid(kind, null_mut(), buf.as_mut_ptr() as PSID, &mut len) } == FALSE
+fn well_known_sid(kind: i32) -> Result<Vec<u32>, SecureFsError> {
+    let mut buf = vec![0u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<u32>())];
+    let mut len = (buf.len() * size_of::<u32>()) as u32;
+    // SAFETY: `buf` is 4-byte aligned and holds at least `SECURITY_MAX_SID_SIZE` writable bytes.
+    if unsafe {
+        CreateWellKnownSid(
+            kind,
+            null_mut(),
+            buf.as_mut_ptr().cast::<core::ffi::c_void>(),
+            &mut len,
+        )
+    } == FALSE
     {
         return Err(last_err());
     }
-    buf.truncate(len as usize);
+    buf.truncate((len as usize).div_ceil(size_of::<u32>()));
     Ok(buf)
 }
 
-fn copy_sid(sid: PSID) -> Result<Vec<u8>, SecureFsError> {
+fn copy_sid(sid: PSID) -> Result<Vec<u32>, SecureFsError> {
     // SAFETY: validates SID before reading its length and bytes.
     if sid.is_null() || unsafe { IsValidSid(sid) } == FALSE {
         return Err(SecureFsError::Unsafe(RefusalRule::NotOwner));
@@ -998,17 +1023,23 @@ fn copy_sid(sid: PSID) -> Result<Vec<u8>, SecureFsError> {
     if len == 0 || len > SECURITY_MAX_SID_SIZE as usize {
         return Err(SecureFsError::Unsafe(RefusalRule::NotOwner));
     }
-    let mut out = vec![0u8; len];
-    // SAFETY: `sid` is valid for `len` bytes and does not overlap `out`.
+    let mut out = vec![0u32; len.div_ceil(size_of::<u32>())];
+    // SAFETY: `sid` is valid for `len` bytes, `out` is 4-byte aligned and holds at least `len`
+    // writable bytes, and does not overlap `sid`.
     unsafe {
-        std::ptr::copy_nonoverlapping(sid.cast::<u8>(), out.as_mut_ptr(), len);
+        std::ptr::copy_nonoverlapping(sid.cast::<u8>(), out.as_mut_ptr().cast::<u8>(), len);
     }
     Ok(out)
 }
 
-fn sids_equal(left: &[u8], right: &[u8]) -> bool {
-    // SAFETY: both slices hold valid SID bytes.
-    unsafe { EqualSid(left.as_ptr() as PSID, right.as_ptr() as PSID) != FALSE }
+fn sids_equal(left: &[u32], right: &[u32]) -> bool {
+    // SAFETY: both slices hold valid, 4-byte-aligned SID bytes.
+    unsafe {
+        EqualSid(
+            left.as_ptr().cast::<core::ffi::c_void>().cast_mut(),
+            right.as_ptr().cast::<core::ffi::c_void>().cast_mut(),
+        ) != FALSE
+    }
 }
 
 fn to_wide(path: &Path) -> Vec<u16> {
