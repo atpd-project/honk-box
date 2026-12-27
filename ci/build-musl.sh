@@ -123,7 +123,7 @@ if [[ "$pkg" == "honk-box" ]] && has_feature ebpf; then
     exit 1
   fi
   if command -v readelf >/dev/null 2>&1; then
-    if ! readelf -S "$ebpf_obj" | grep -q '\.BTF'; then
+    if ! grep -q '\.BTF' <<<"$(readelf -S "$ebpf_obj")"; then
       echo "error: eBPF object at $ebpf_obj has no .BTF section (run 'just build-ebpf')" >&2
       exit 1
     fi
@@ -201,7 +201,7 @@ mkdir -p "$host_cargo_home/registry" "$host_cargo_home/git"
 uid=$(id -u)
 gid=$(id -g)
 user_args=(-u "$uid:$gid")
-if (( uid != 0 )) && "$engine" info --format '{{.Host.Security.Rootless}}' 2>/dev/null | grep -qx true; then
+if (( uid != 0 )) && grep -qx true <<<"$("$engine" info --format '{{.Host.Security.Rootless}}' 2>/dev/null)"; then
   user_args=(--userns=keep-id -u "$uid:$gid")
 fi
 

@@ -307,10 +307,16 @@ jobs:
         run: bash .github/ci/test-changelog.sh
       - name: Test release scripts
         run: for t in artifacts prune assets version notes body; do bash .github/ci/test-release-$t.sh; done
+      - name: Test Python CI scripts
+        run: |
+          set -euo pipefail
+          python3 .github/ci/test-prepare-kernel-test-bins.py
+          python3 ci/test-android-ebpf-object-report.py
+          python3 ci/test-compare-reload-benchmark.py
       - name: Run Python compileall
-        run: python3 -m compileall -q ci
-      - name: Run shellcheck (errors)
-        run: shellcheck -S error ci/*.sh .github/ci/*.sh
+        run: python3 -m compileall -q ci .github/ci
+      - name: Run shellcheck (warnings)
+        run: shellcheck -S warning ci/*.sh .github/ci/*.sh
       - name: Run actionlint
         run: |
           set -euo pipefail
