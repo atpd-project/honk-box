@@ -1,27 +1,31 @@
 //! Thin cross-platform [`InboundRouter`] facade over [`crate::engine::EngineCore`].
-
-use std::collections::HashMap;
-use std::io;
-use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
-use std::time::Duration;
-
+use crate::{
+    connection_tracker::ConnectionTracker,
+    engine::{EngineCore, MutationCancelled, PublishedEngineView},
+    mode::{ModeMutationError, ModeState, SharedModeState},
+    stats::StatsManager,
+};
 use async_trait::async_trait;
-use honk_config::Config;
-use honk_config::node::Node;
-use honk_endpoint::{Endpoint, EndpointManager};
-use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
-use honk_group::group::{GroupManager, OwnedTarget};
-use honk_inbound::{InboundMeta, InboundRouter, InboundStatus, TargetAddr};
-use honk_outbound::proxy::{AsyncReadWrite, PacketTransport, ProxyRegistry};
-use honk_outbound::runtime::OutboundRuntimeRegistry;
-use honk_provider::state::StateDb;
-
-use crate::connection_tracker::ConnectionTracker;
-use crate::engine::{EngineCore, MutationCancelled, PublishedEngineView};
-use crate::mode::{ModeMutationError, ModeState, SharedModeState};
-use crate::stats::StatsManager;
+use honk_config::{Config, node::Node};
 use honk_dns::DnsResolver;
+use honk_endpoint::{Endpoint, EndpointManager};
+use honk_group::{
+    alive::AliveDialerSet,
+    group::{GroupManager, OwnedTarget},
+};
+use honk_inbound::{InboundMeta, InboundRouter, InboundStatus, TargetAddr};
+use honk_outbound::{
+    proxy::{AsyncReadWrite, PacketTransport, ProxyRegistry},
+    runtime::OutboundRuntimeRegistry,
+};
+use honk_provider::state::StateDb;
+use std::{
+    collections::HashMap,
+    io,
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
 
 mod decide;
 mod inspect;
@@ -63,15 +67,29 @@ impl UserspaceRouter {
         outbound_override: Option<&str>,
         process_lookup: Option<ProcessLookupFn>,
     ) -> anyhow::Result<Self> {
+        Self::from_config_with_options(cfg, outbound_override, process_lookup, true, None)
+    }
+    pub fn from_config_with_options(
+        cfg: &Config,
+        outbound_override: Option<&str>,
+        process_lookup: Option<ProcessLookupFn>,
+        instance_locked: bool,
+        legacy_config_dir: Option<&std::path::Path>,
+    ) -> anyhow::Result<Self> {
         Ok(Self {
-            core: EngineCore::build(cfg, outbound_override, process_lookup, None)?,
+            core: EngineCore::build_with_options(
+                cfg,
+                outbound_override,
+                process_lookup,
+                None,
+                instance_locked,
+                legacy_config_dir,
+            )?,
         })
     }
-
     pub fn engine(&self) -> &Arc<EngineCore> {
         &self.core
     }
-
     pub async fn run_daemon_mutation<T, F>(&self, fut: F) -> Result<T, MutationCancelled>
     where
         T: Send + 'static,
@@ -79,16 +97,13 @@ impl UserspaceRouter {
     {
         self.core.run_daemon_mutation(fut).await
     }
-
     pub fn with_os_resolver(self, server: Option<IpAddr>) -> Self {
         self.core.set_os_resolver(server);
         self
     }
-
     fn view(&self) -> Arc<PublishedEngineView> {
         self.core.view()
     }
-
     /// Atomically reload routing rules, groups, nodes, runtimes, and DNS via [`EngineCore`].
     pub async fn reload(&self, cfg: &Config) -> anyhow::Result<()> {
         let outcome = self
@@ -106,7 +121,6 @@ impl UserspaceRouter {
         }
         Ok(())
     }
-
     pub fn subscriptions(&self) -> Vec<honk_config::subscription::Subscription> {
         self.view()
             .config
@@ -116,7 +130,6 @@ impl UserspaceRouter {
             .cloned()
             .collect()
     }
-
     pub fn has_subscription_nodes(&self, name: &str) -> bool {
         let view = self.view();
         let delivered = self.core.delivered_subscriptions.lock();
@@ -126,7 +139,6 @@ impl UserspaceRouter {
             .find(|s| s.name == name)
             .is_some_and(|s| delivered.contains(&s.id))
     }
-
     /// Merges nodes for each named enabled subscription through [`EngineCore`].
     pub async fn set_subscription_nodes(
         &self,
@@ -152,79 +164,61 @@ impl UserspaceRouter {
         }
         Ok(total)
     }
-
     pub async fn refresh_subscription(&self, name: &str) -> anyhow::Result<usize> {
         self.core.refresh_subscription(name).await
     }
-
     pub fn config(&self) -> Arc<Config> {
         Arc::clone(&self.view().config)
     }
-
     pub fn endpoints(&self) -> Arc<EndpointManager> {
         Arc::clone(&self.view().endpoints)
     }
-
     pub fn alive_set(&self) -> &Arc<AliveDialerSet> {
         &self.core.alive_set
     }
-
     pub fn dns_resolver(&self) -> Arc<DnsResolver> {
         Arc::clone(&self.core.dns_resolver)
     }
-
     pub fn clear_dns_names(&self) {
         self.core.state.dns_names.clear();
     }
-
     pub fn check_schedule(&self) -> (Duration, Duration) {
         self.core.check_schedule()
     }
-
     pub fn connection_tracker(&self) -> &Arc<ConnectionTracker> {
         &self.core.connection_tracker
     }
-
     pub fn stats(&self) -> &Arc<StatsManager> {
         &self.core.stats
     }
-
     pub fn state_db(&self) -> Option<Arc<StateDb>> {
         self.core.state_db.clone()
     }
-
     pub fn mode_state(&self) -> &SharedModeState {
         self.core.state.mode_controller.shared_state()
     }
-
     pub async fn set_mode(&self, mode: &str) -> Result<ModeState, ModeMutationError> {
         self.core.set_clash_mode(mode.to_owned()).await
     }
-
     pub async fn set_global_selection(
         &self,
         selection: String,
     ) -> Result<ModeState, ModeMutationError> {
         self.core.set_clash_global_selection(selection).await
     }
-
     pub fn publish_mode(&self) {
         self.core.publish_mode();
     }
-
     pub fn groups(&self) -> Arc<GroupManager> {
         Arc::clone(&self.view().groups)
     }
-
     pub fn outbound_view(&self) -> (Arc<Config>, Arc<GroupManager>, Arc<OutboundRuntimeRegistry>) {
         let view = self.view();
         (view.config, view.groups, view.runtimes)
     }
-
     pub fn proxy_registry(&self) -> &Arc<ProxyRegistry> {
         &self.core.proxy_registry
     }
-
     pub fn group_names(&self) -> Vec<String> {
         self.view()
             .config
@@ -232,7 +226,6 @@ impl UserspaceRouter {
             .map(|g| g.name.clone())
             .collect()
     }
-
     pub fn nodes(&self) -> Arc<HashMap<String, Node>> {
         let view = self.view();
         Arc::new(
@@ -242,7 +235,6 @@ impl UserspaceRouter {
                 .collect(),
         )
     }
-
     pub fn rule_summaries(&self) -> Vec<(String, String, String)> {
         self.view()
             .config
@@ -280,7 +272,6 @@ impl InboundRouter for UserspaceRouter {
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
         self.core.flow_router.open_tcp(meta, target).await
     }
-
     async fn open_tcp_with_sniff(
         &self,
         meta: &InboundMeta,
@@ -292,7 +283,6 @@ impl InboundRouter for UserspaceRouter {
             .open_tcp_with_sniff(meta, target, stream)
             .await
     }
-
     async fn open_udp(
         &self,
         meta: &InboundMeta,
@@ -300,7 +290,6 @@ impl InboundRouter for UserspaceRouter {
     ) -> io::Result<Arc<dyn PacketTransport>> {
         self.core.flow_router.open_udp(meta, target).await
     }
-
     async fn open_udp_with_sniff(
         &self,
         meta: &InboundMeta,
@@ -313,11 +302,9 @@ impl InboundRouter for UserspaceRouter {
             .open_udp_with_sniff(meta, target, held, more)
             .await
     }
-
     fn bridges(&self) -> Option<Arc<[honk_inbound::BridgeVia]>> {
         self.core.flow_router.bridges()
     }
-
     async fn bridge_flow(
         &self,
         meta: &InboundMeta,
@@ -330,19 +317,15 @@ impl InboundRouter for UserspaceRouter {
             .bridge_flow(meta, network, dst, first)
             .await
     }
-
     fn inbound_started(&self, status: InboundStatus) {
         self.core.flow_router.inbound_started(status);
     }
-
     fn inbound_stopped(&self, tag: &str) {
         self.core.flow_router.inbound_stopped(tag);
     }
-
     fn supports_dns(&self) -> bool {
         self.core.flow_router.supports_dns()
     }
-
     async fn handle_dns(
         &self,
         query: &[u8],
@@ -367,6 +350,7 @@ mod tests {
     use crate::flow_router::dns::{FlowDns, SystemDnsFallback};
     use crate::flow_sniff::test_packets::{ECH, quic_hello, tls_hello};
     use honk_config::dns::{DnsConfig, DnsRequestAction};
+    use honk_group::alive::{IpVersion, ProbeDomain};
     use honk_group::group::SelectorNetworks;
     use tokio::net::UdpSocket;
 
@@ -1246,8 +1230,1205 @@ mod tests {
         mgr.shutdown().await;
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn proxy_hostnames_resolve_without_a_configured_resolver() {
+        let ips = honk_transport::bootstrap::resolve("localhost")
+            .await
+            .unwrap();
+        assert!(ips.iter().all(IpAddr::is_loopback), "{ips:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tcp_and_udp_cross_the_exit_of_their_group() {
+        use crate::test_support::routed_udp::{PASSWORD, Peer, dns_reply, front, trojan_peer};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        for protocol in ["tcp", "udp"] {
+            let dns = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let target = if protocol == "tcp" {
+                echo.local_addr().unwrap()
+            } else {
+                dns.local_addr().unwrap()
+            };
+            let server = tokio::spawn(async move {
+                if protocol == "tcp" {
+                    let (mut stream, _) = echo.accept().await.unwrap();
+                    let mut ping = [0; 4];
+                    stream.read_exact(&mut ping).await.unwrap();
+                    stream.write_all(&ping).await.unwrap();
+                } else {
+                    let mut query = [0; 512];
+                    let (len, peer) = dns.recv_from(&mut query).await.unwrap();
+                    dns.send_to(&dns_reply(&query[..len]), peer).await.unwrap();
+                }
+            });
+            let exit = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let exit_addr = exit.local_addr().unwrap();
+            let exit = Peer::start(exit, move |stream, _| async move {
+                if protocol == "tcp" {
+                    front(stream, target, false).await;
+                } else {
+                    trojan_peer(stream, &[target], target).await;
+                }
+            });
+            let entry = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let entry_addr = entry.local_addr().unwrap();
+            let entry = Peer::start(entry, move |stream, _| front(stream, exit_addr, false));
+
+            let mut land = serde_json::json!({
+                "tag": "land", "server": exit_addr.ip(), "server_port": exit_addr.port()
+            });
+            if protocol == "tcp" {
+                land["type"] = "socks".into();
+            } else {
+                land["type"] = "trojan".into();
+                land["password"] = PASSWORD.into();
+            }
+            let router = exit_router(entry_addr, land, None);
+            let meta = InboundMeta {
+                inbound_name: "tun".into(),
+                inbound_type: "tun",
+                protocol: "tun",
+                auth_user: None,
+                src_addr: "127.0.0.1:50000".parse().unwrap(),
+            };
+            let target = TargetAddr::Ip(target);
+            let exchange = async {
+                if protocol == "tcp" {
+                    let mut stream = router.open_tcp(&meta, &target).await.unwrap();
+                    stream.write_all(b"ping").await.unwrap();
+                    let mut pong = [0; 4];
+                    stream.read_exact(&mut pong).await.unwrap();
+                    assert_eq!(&pong, b"ping");
+                } else {
+                    let transport = router.open_udp(&meta, &target).await.unwrap();
+                    honk_dns::forwarder::udp_dns_probe(&*transport)
+                        .await
+                        .unwrap();
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(5), exchange)
+                .await
+                .unwrap_or_else(|_| panic!("{protocol}: no answer"));
+            entry.finish(1).await;
+            exit.finish(1).await;
+            server.await.unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_member_is_replaced_and_loses_rank() {
+        use crate::test_support::routed_udp::{Peer, front};
+        use tokio::net::TcpListener;
+
+        let closed = {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            listener.local_addr().unwrap()
+        };
+        let echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let destination = echo.local_addr().unwrap();
+        let live = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live_addr = live.local_addr().unwrap();
+        let _live = Peer::start(live, move |stream, _| front(stream, destination, false));
+        let node = |tag: &str, addr: SocketAddr| {
+            serde_json::json!({
+                "tag": tag, "type": "socks", "server": addr.ip(), "server_port": addr.port()
+            })
+        };
+        for (policy, last, replaced) in [
+            ("urltest", "proxy", true),
+            ("fallback", "proxy", true),
+            ("fallback", "outer", true),
+            ("selector", "proxy", false),
+        ] {
+            let router = json_router(serde_json::json!({
+                "outbounds": [
+                    node("dead", closed),
+                    node("live", live_addr),
+                    { "tag": "proxy", "type": policy, "outbounds": ["dead", "live"] },
+                    { "tag": "outer", "type": "selector", "outbounds": ["proxy"] }
+                ],
+                "route": { "final": last }
+            }))
+            .unwrap();
+            let (dead, live) = (router.nodes()["dead"].id, router.nodes()["live"].id);
+            for (id, millis) in [(dead, 1), (live, 900)] {
+                router.alive_set().report_dial_latency(
+                    id,
+                    ProbeDomain::Tcp,
+                    IpVersion::V4,
+                    Duration::from_millis(millis),
+                );
+            }
+            let meta = InboundMeta {
+                inbound_name: "tun".into(),
+                inbound_type: "tun",
+                protocol: "tun",
+                auth_user: None,
+                src_addr: local_src(),
+            };
+            let target = TargetAddr::Ip(destination);
+            for _ in 0..10 {
+                let opened = router.open_tcp(&meta, &target).await;
+                assert_eq!(opened.is_ok(), replaced, "{policy}, {last}");
+                if let Err(error) = opened {
+                    assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+                }
+                if replaced {
+                    break;
+                }
+            }
+            if !replaced {
+                let alive = router.alive_set();
+                assert!(alive.is_failure_demoted(dead, ProbeDomain::Tcp, IpVersion::V4));
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    async fn direct_tries_the_next_address() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let open = listener.local_addr().unwrap();
+        let router = json_router(serde_json::json!({
+            "dns": {
+                "servers": [{
+                    "tag": "h", "type": "hosts",
+                    "predefined": { "dual.example": ["127.0.0.2", "127.0.0.1"] }
+                }],
+                "final": "h"
+            },
+            "route": { "final": "direct" }
+        }))
+        .unwrap();
+        let target = TargetAddr::Domain("dual.example".into(), open.port());
+        let tm = tun_meta();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::try_join!(router.open_tcp(&tm, &target), listener.accept())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    }
+
+    #[test]
+    fn windows_process_names_match_with_or_without_exe() {
+        let rule_set = |pattern: &str| {
+            serde_json::json!({
+                "rule_set": [{
+                    "tag": "apps", "type": "inline", "rules": [{ "process_name": [pattern] }]
+                }],
+                "rules": [{ "rule_set": "apps", "outbound": "block" }]
+            })
+        };
+        let inline = |pattern: &str| {
+            serde_json::json!({
+                "rules": [{ "process_name": [pattern], "outbound": "block" }]
+            })
+        };
+        for (pattern, name, blocked) in [
+            ("chrome.exe", "chrome.exe", true),
+            ("chrome", "chrome.exe", true),
+            ("chrome", "chrome.EXE", true),
+            ("GoogleUpdate.exe", "GoogleUpdate.exe", true),
+            ("微信", "微信", true),
+            ("chrome.exe", "firefox.exe", false),
+        ] {
+            for route in [inline(pattern), rule_set(pattern)] {
+                let router = json_router(serde_json::json!({ "route": route })).unwrap();
+                let ip = Some("192.0.2.1".parse().unwrap());
+                let decision = router.decide(None, ip, 443, local_src(), "tcp", Some(name));
+                assert_eq!(
+                    matches!(decision, RouteDecision::Block),
+                    blocked,
+                    "{route}, {name}: {decision:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_selector_can_default_to_a_built_in_outbound() {
+        let ip = Some("192.0.2.1".parse().unwrap());
+        for (tag, kind) in [
+            ("direct", "direct"),
+            ("block", "block"),
+            ("REJECT", "block"),
+        ] {
+            let router = json_router(serde_json::json!({
+                "outbounds": [
+                    { "tag": "a", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
+                    { "tag": tag, "type": kind },
+                    { "tag": "proxy", "type": "selector", "outbounds": ["a", tag], "default": tag }
+                ],
+                "route": { "final": "proxy" }
+            }))
+            .unwrap();
+            for protocol in ["tcp", "udp"] {
+                let decision = router.decide(None, ip, 443, local_src(), protocol, None);
+                let expected = if kind == "block" {
+                    matches!(decision, RouteDecision::Block)
+                } else {
+                    matches!(decision, RouteDecision::Direct)
+                };
+                assert!(expected, "{tag}, {protocol}: {decision:?}");
+            }
+            assert_eq!(router.alive_set().registered_nodes().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn rules_that_do_not_compile_are_refused_and_keep_the_active_state() {
+        let config = |tag: &str, path: &str| {
+            serde_json::json!({
+                "outbounds": [
+                    { "tag": tag, "type": "socks", "server": "127.0.0.1", "server_port": 1080 }
+                ],
+                "route": {
+                    "rule_set": [{ "tag": "ads", "type": "local", "format": "source", "path": path }],
+                    "rules": [{ "rule_set": "ads", "outbound": "block" }]
+                }
+            })
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let ads = dir.path().join("ads.json");
+        std::fs::write(
+            &ads,
+            r#"{ "version": 3, "rules": [{ "domain_suffix": ["ads.example"] }] }"#,
+        )
+        .unwrap();
+        let missing = dir.path().join("missing.json");
+        let missing = missing.to_str().unwrap();
+
+        assert!(json_router(config("new", missing)).is_err());
+
+        let router = json_router(config("old", ads.to_str().unwrap())).unwrap();
+        let broken = Config::from_json_str(&config("new", missing).to_string()).unwrap();
+        assert!(router.reload(&broken).await.is_err());
+        assert!(matches!(
+            router.decide(Some("x.ads.example"), None, 443, local_src(), "tcp", None),
+            RouteDecision::Block
+        ));
+        let probed: Vec<_> = router
+            .alive_set()
+            .registered_nodes()
+            .into_values()
+            .map(|node| node.name)
+            .collect();
+        assert_eq!(probed, ["old"]);
+    }
+
+    #[tokio::test]
+    async fn intercepted_dns_is_answered_by_the_configured_servers() {
+        let router = json_router(serde_json::json!({ "dns": {
+            "servers": [{ "tag": "h", "type": "hosts", "predefined": { "site.example": "192.0.2.7" } }],
+            "rules": [{ "source_ip_cidr": ["198.51.100.0/24"], "action": "reject" }]
+        } }))
+        .unwrap();
+        assert!(router.supports_dns());
+        let a_query = |name: &str| {
+            let mut query = b"\0\0\x01\0\0\x01\0\0\0\0\0\0".to_vec();
+            for label in name.split('.') {
+                query.push(label.len() as u8);
+                query.extend_from_slice(label.as_bytes());
+            }
+            query.extend_from_slice(&[0, 0, 1, 0, 1]);
+            query
+        };
+        let query = a_query("site.example");
+        for stream in [false, true] {
+            let answer = router
+                .handle_dns(&query, local_src(), stream)
+                .await
+                .unwrap();
+            assert_eq!(answer[..2], query[..2]);
+            assert!(answer.ends_with(&[192, 0, 2, 7]), "{answer:?}");
+            let rejected = router
+                .handle_dns(&query, "198.51.100.9:5000".parse().unwrap(), stream)
+                .await;
+            assert!(
+                rejected.is_none_or(|answer| !answer.ends_with(&[192, 0, 2, 7])),
+                "the DNS rules do not see the client's address"
+            );
+        }
+        let query = a_query("localhost");
+        let as_is = json_router(serde_json::json!({ "dns": {
+            "servers": [{ "tag": "d", "type": "udp", "server": "127.0.0.1" }], "final": "as_is"
+        } }))
+        .unwrap()
+        .handle_dns(&query, local_src(), false)
+        .await
+        .unwrap();
+        assert!(as_is.ends_with(&[127, 0, 0, 1]), "{as_is:?}");
+        assert!(
+            router
+                .handle_dns(b"junk", local_src(), false)
+                .await
+                .is_none()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dns_uses_rule_sets_and_crosses_its_detour() {
+        use crate::test_support::routed_udp::{Peer, front};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dns = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dns_addr = dns.local_addr().unwrap();
+        let _dns = Peer::start(dns, |mut stream, _| async move {
+            while let Ok(len) = stream.read_u16().await {
+                let mut reply = vec![0; len.into()];
+                stream.read_exact(&mut reply).await.unwrap();
+                let (_, qtype) = honk_dns::forwarder::parse_dns_question(&reply).unwrap();
+                reply[2..4].copy_from_slice(&[0x81, 0x80]);
+                if qtype == 1 {
+                    reply[6..8].copy_from_slice(&1_u16.to_be_bytes());
+                    let mut name_end = 12;
+                    assert!(honk_dns::wire::skip_dns_name(&reply, &mut name_end));
+                    reply.truncate(name_end + 4);
+                    reply[10..12].copy_from_slice(&[0, 0]);
+                    reply.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+                    reply.extend_from_slice(&[192, 0, 2, 1]);
+                }
+                stream.write_u16(reply.len() as u16).await.unwrap();
+                stream.write_all(&reply).await.unwrap();
+            }
+        });
+        let entry = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let entry_addr = entry.local_addr().unwrap();
+        let entry = Peer::start(entry, move |stream, _| front(stream, dns_addr, false));
+
+        for detour in ["front", "proxy"] {
+            let crossed = entry.count();
+            let router = json_router(serde_json::json!({
+                "dns": {
+                    "servers": [{
+                        "tag": "remote", "type": "tcp", "server": dns_addr.ip(),
+                        "server_port": dns_addr.port(), "detour": detour
+                    }],
+                    "rules": [{ "rule_set": ["ads"], "action": "reject" }]
+                },
+                "outbounds": [
+                    { "tag": "front", "type": "socks", "server": entry_addr.ip(), "server_port": entry_addr.port() },
+                    { "tag": "proxy", "type": "selector", "outbounds": ["front"] }
+                ],
+                "route": {
+                    "rule_set": [{ "tag": "ads", "type": "inline", "rules": [{ "domain_suffix": ["ads.example"] }] }]
+                }
+            }))
+            .unwrap();
+            let dns = flow_dns_for(&router);
+            let lookup = |host| dns.resolve_for_source(host, local_src());
+            let ips = tokio::time::timeout(Duration::from_secs(5), lookup("site.example"))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(ips, ["192.0.2.1".parse::<IpAddr>().unwrap()]);
+            assert!(entry.count() > crossed, "{detour} was not used");
+            assert!(lookup("x.ads.example").await.is_err());
+        }
+    }
+
+    fn sniffing_router(rules: serde_json::Value, last: &str) -> UserspaceRouter {
+        json_router(serde_json::json!({ "route": { "rules": rules, "final": last } })).unwrap()
+    }
+
+    fn tun_meta() -> InboundMeta {
+        InboundMeta {
+            inbound_name: "tun-in".to_owned(),
+            inbound_type: "tun",
+            protocol: "tun",
+            auth_user: None,
+            src_addr: local_src(),
+        }
+    }
+
+    async fn sniffed_tcp(
+        router: &UserspaceRouter,
+        listener: &tokio::net::TcpListener,
+        data: &[u8],
+    ) -> Option<Vec<u8>> {
+        use tokio::io::AsyncWriteExt;
+        let target = TargetAddr::Ip(listener.local_addr().unwrap());
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        client.write_all(data).await.unwrap();
+        match router
+            .open_tcp_with_sniff(&tun_meta(), &target, &mut server)
+            .await
+        {
+            Ok((_, buffered)) => Some(buffered),
+            Err(error) => {
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+                None
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn tcp_is_routed_by_what_its_first_bytes_show() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let plain = tls_hello("www.example.com", &[]);
+        let ech = tls_hello("www.example.com", ECH);
+        for (rule, data, blocked) in [
+            (serde_json::json!({ "protocol": "tls" }), &plain, true),
+            (
+                serde_json::json!({ "protocol": "tls", "invert": true }),
+                &plain,
+                false,
+            ),
+            (
+                serde_json::json!({ "domain_suffix": ["example.com"] }),
+                &plain,
+                true,
+            ),
+            (serde_json::json!({ "domain_is_ech": true }), &plain, false),
+            (serde_json::json!({ "domain_is_ech": true }), &ech, true),
+        ] {
+            let mut full = rule.clone();
+            full["outbound"] = "block".into();
+            let router = sniffing_router(serde_json::json!([full]), "direct");
+            let expected = (!blocked).then(|| data.clone());
+            assert_eq!(
+                sniffed_tcp(&router, &listener, data).await,
+                expected,
+                "{rule}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_flow_whose_rule_needs_no_sniffing_is_not_read() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let router = sniffing_router(
+            serde_json::json!([
+                { "ip_cidr": ["127.0.0.0/8"], "outbound": "direct" },
+                { "protocol": "tls", "outbound": "block" }
+            ]),
+            "block",
+        );
+        let hello = tls_hello("www.example.com", &[]);
+        assert_eq!(
+            sniffed_tcp(&router, &listener, &hello).await,
+            Some(Vec::new())
+        );
+    }
+
+    #[tokio::test]
+    async fn protocols_a_sniff_rule_does_not_ask_for_do_not_turn_sniffing_off() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let router = sniffing_router(
+            serde_json::json!([
+                { "action": "sniff", "sniffer": "tls" },
+                { "protocol": "tls", "outbound": "block" }
+            ]),
+            "direct",
+        );
+        for _ in 0..4 {
+            assert!(
+                sniffed_tcp(&router, &listener, b"SSH-2.0-client\r\n")
+                    .await
+                    .is_some()
+            );
+        }
+        let hello = tls_hello("www.example.com", &[]);
+        assert_eq!(sniffed_tcp(&router, &listener, &hello).await, None);
+    }
+
+    #[tokio::test]
+    async fn udp_is_routed_by_what_its_first_packets_show() {
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target = TargetAddr::Ip(peer.local_addr().unwrap());
+        let mut stun = vec![0; 20];
+        stun[1] = 1;
+        stun[4..8].copy_from_slice(&[0x21, 0x12, 0xa4, 0x42]);
+        let plain = quic_hello("www.example.com", &[]).to_vec();
+        let ech = quic_hello("www.example.com", ECH).to_vec();
+        for (rule, packets, blocked) in [
+            (serde_json::json!({ "protocol": "stun" }), vec![stun], true),
+            (
+                serde_json::json!({ "domain_suffix": ["example.com"] }),
+                plain.clone(),
+                true,
+            ),
+            (
+                serde_json::json!({ "domain_suffix": ["example.com"] }),
+                plain[..1].to_vec(),
+                false,
+            ),
+            (serde_json::json!({ "domain_is_ech": true }), plain, false),
+            (serde_json::json!({ "domain_is_ech": true }), ech, true),
+        ] {
+            let mut full = rule.clone();
+            full["outbound"] = "block".into();
+            let router = sniffing_router(serde_json::json!([full]), "direct");
+            let (sender, mut more) = tokio::sync::mpsc::channel(4);
+            let mut held = vec![packets[0].clone()];
+            for packet in &packets[1..] {
+                sender.send(packet.clone()).await.unwrap();
+            }
+            let opened = router
+                .open_udp_with_sniff(&tun_meta(), &target, &mut held, Some(&mut more))
+                .await;
+            assert_eq!(opened.is_err(), blocked, "{rule}");
+            assert_eq!(held, packets, "{rule}");
+        }
+    }
+
+    #[tokio::test]
+    async fn udp_domain_block_before_ip_rule_does_not_resolve_first() {
+        let router = json_router(serde_json::json!({
+            "route": {
+                "rules": [
+                    { "domain": ["blocked.invalid"], "outbound": "block" },
+                    { "ip_cidr": ["10.0.0.0/8"], "outbound": "direct" }
+                ],
+                "final": "direct"
+            }
+        }))
+        .unwrap();
+        let target = TargetAddr::Domain("blocked.invalid".into(), 443);
+        let err = router
+            .open_udp(&tun_meta(), &target)
+            .await
+            .map(drop)
+            .expect_err("blocked domain must fail");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+    }
+
     crate::proxy_sniff_tests::proxy_sniff_tests!(|config: Config| {
         Arc::new(UserspaceRouter::from_config(&config, None, None).unwrap())
             as Arc<dyn InboundRouter>
     });
+}
+
+#[cfg(test)]
+mod reload_tests {
+    use super::*;
+    use crate::connection_tracker::FlowPath;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    fn meta() -> InboundMeta {
+        InboundMeta {
+            inbound_name: "in".into(),
+            inbound_type: "mixed",
+            protocol: "socks",
+            auth_user: None,
+            src_addr: "127.0.0.1:50000".parse().unwrap(),
+        }
+    }
+
+    struct Flow {
+        client: Box<dyn AsyncReadWrite>,
+        remote: tokio::net::TcpStream,
+    }
+
+    impl Flow {
+        async fn open(
+            router: &UserspaceRouter,
+            target: SocketAddr,
+            server: &TcpListener,
+            socks: bool,
+        ) -> Self {
+            let accept = async {
+                let (mut remote, _) = server.accept().await.unwrap();
+                if socks {
+                    remote.read_exact(&mut [0; 3]).await.unwrap();
+                    remote.write_all(&[5, 0]).await.unwrap();
+                    remote.read_exact(&mut [0; 10]).await.unwrap();
+                    remote
+                        .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+                        .await
+                        .unwrap();
+                }
+                remote
+            };
+            let target = TargetAddr::Ip(target);
+            let meta = meta();
+            let (client, remote) = tokio::time::timeout(WAIT, async {
+                tokio::join!(router.open_tcp(&meta, &target), accept)
+            })
+            .await
+            .unwrap();
+            Self {
+                client: client.unwrap(),
+                remote,
+            }
+        }
+
+        async fn is_open(&mut self) -> bool {
+            tokio::time::timeout(WAIT, async {
+                if self.client.write_all(b"q").await.is_err() {
+                    return false;
+                }
+                assert_eq!(self.remote.read_u8().await.unwrap(), b'q');
+                self.remote.write_all(b"r").await.unwrap();
+                self.client.read_u8().await.is_ok()
+            })
+            .await
+            .unwrap()
+        }
+    }
+
+    /// #290
+    #[tokio::test]
+    async fn a_reload_ends_only_the_flows_it_no_longer_covers() {
+        let [kept, changed, direct] = [
+            TcpListener::bind("127.0.0.1:0").await.unwrap(),
+            TcpListener::bind("127.0.0.1:0").await.unwrap(),
+            TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        ];
+        let port = |listener: &TcpListener| listener.local_addr().unwrap().port();
+        let config = |changed_port: u16, last: &str| {
+            let node = |tag: &str, port: u16| {
+                serde_json::json!({
+                    "tag": tag, "type": "socks", "server": "127.0.0.1", "server_port": port
+                })
+            };
+            let config = serde_json::json!({
+                "outbounds": [
+                    node("kept", port(&kept)),
+                    node("changed", changed_port),
+                    { "tag": "one", "type": "selector", "outbounds": ["kept"] },
+                    { "tag": "two", "type": "selector", "outbounds": ["changed", "kept"] }
+                ],
+                "route": {
+                    "rules": [
+                        { "port": [1001], "outbound": "one" },
+                        { "port": [1002], "outbound": "two" }
+                    ],
+                    "final": last
+                }
+            });
+            Config::from_json_str(&config.to_string()).unwrap()
+        };
+        let first = config(port(&changed), "direct");
+        let router = UserspaceRouter::from_config(&first, None, None).unwrap();
+        router.connection_tracker().enable();
+        let direct_addr = direct.local_addr().unwrap();
+        let mut on_kept = Flow::open(&router, "192.0.2.1:1001".parse().unwrap(), &kept, true).await;
+        let mut on_changed =
+            Flow::open(&router, "192.0.2.1:1002".parse().unwrap(), &changed, true).await;
+        let mut on_direct = Flow::open(&router, direct_addr, &direct, false).await;
+        let session = router
+            .open_udp(&meta(), &TargetAddr::Ip(direct_addr))
+            .await
+            .unwrap();
+        let mut buf = [0; 8];
+
+        router
+            .reload(&config(port(&changed), "direct"))
+            .await
+            .unwrap();
+        router
+            .reload(&config(port(&changed), "typo"))
+            .await
+            .unwrap_err();
+        for flow in [&mut on_kept, &mut on_changed, &mut on_direct] {
+            assert!(flow.is_open().await);
+        }
+
+        router.reload(&config(1, "direct")).await.unwrap();
+        assert!(!on_changed.is_open().await);
+        assert!(on_kept.is_open().await);
+        assert!(on_direct.is_open().await);
+        let receive =
+            tokio::time::timeout(Duration::from_millis(100), session.recv_packet(&mut buf)).await;
+        assert!(receive.is_err(), "the UDP session stays open");
+
+        router.reload(&config(1, "block")).await.unwrap();
+        assert!(!on_direct.is_open().await);
+        let receive = tokio::time::timeout(WAIT, session.recv_packet(&mut buf)).await;
+        assert!(receive.unwrap().is_err());
+        assert!(
+            !on_kept.is_open().await,
+            "routed by rules that were replaced"
+        );
+    }
+
+    /// #302
+    #[tokio::test]
+    async fn new_and_deleted_group_members_leave_the_other_flows_open() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = server.local_addr().unwrap().port();
+        let config = |nodes: &[&str], members: &[&str], inner: &[&str]| {
+            let mut outbounds: Vec<_> = nodes
+                .iter()
+                .enumerate()
+                .map(|(i, tag)| {
+                    let port = if *tag == "used" { port } else { 1 + i as u16 };
+                    serde_json::json!({
+                        "tag": tag, "type": "socks", "server": "127.0.0.1", "server_port": port
+                    })
+                })
+                .collect();
+            outbounds.extend([
+                serde_json::json!({ "tag": "edited", "type": "selector", "outbounds": members }),
+                serde_json::json!({ "tag": "outer", "type": "selector", "outbounds": inner }),
+                serde_json::json!({ "tag": "inner", "type": "selector", "outbounds": ["used"] }),
+                serde_json::json!({ "tag": "other", "type": "selector", "outbounds": ["used"] }),
+            ]);
+            let config = serde_json::json!({
+                "outbounds": outbounds, "route": { "final": "other" }
+            });
+            Config::from_json_str(&config.to_string()).unwrap()
+        };
+        let first = config(&["used", "a"], &["used", "a"], &["used"]);
+        let router = UserspaceRouter::from_config(&first, None, None).unwrap();
+        router.connection_tracker().enable();
+        let target = "192.0.2.1:80".parse().unwrap();
+        let mut flow = Flow::open(&router, target, &server, true).await;
+
+        for (step, next) in [
+            (
+                "new node",
+                config(&["used", "a", "b"], &["used", "a", "b"], &["used"]),
+            ),
+            (
+                "new order",
+                config(&["used", "a", "b"], &["b", "a", "used"], &["used"]),
+            ),
+            (
+                "deleted node",
+                config(&["used", "a"], &["a", "used"], &["used"]),
+            ),
+            (
+                "new subgroup",
+                config(&["used", "a"], &["a", "used"], &["used", "inner"]),
+            ),
+        ] {
+            router.reload(&next).await.unwrap();
+            assert!(flow.is_open().await, "{step}");
+        }
+
+        router
+            .reload(&config(&["used", "a"], &["a", "used"], &["used"]))
+            .await
+            .unwrap();
+        assert!(!flow.is_open().await);
+        let mut flow = Flow::open(&router, target, &server, true).await;
+        router
+            .reload(&config(&["used", "a"], &["used"], &["used"]))
+            .await
+            .unwrap();
+        assert!(!flow.is_open().await);
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_reload_keeps_provider_members_and_their_flows() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = server.local_addr().unwrap().port();
+        let parse = || {
+            let config = serde_json::json!({
+                "providers": [
+                    { "tag": "sub", "type": "remote", "url": "https://sub.example/nodes" }
+                ],
+                "outbounds": [
+                    { "tag": "picked", "type": "selector", "providers": ["sub"] }
+                ],
+                "route": { "final": "picked" }
+            });
+            Config::from_json_str(&config.to_string()).unwrap()
+        };
+        let node = serde_json::json!({ "outbounds": [
+            { "tag": "fetched", "type": "socks", "server": "127.0.0.1", "server_port": port }
+        ]});
+        let fetched: Vec<_> = Config::from_json_str(&node.to_string())
+            .unwrap()
+            .nodes()
+            .cloned()
+            .collect();
+
+        let router = UserspaceRouter::from_config(&parse(), None, None).unwrap();
+        router.connection_tracker().enable();
+        router
+            .set_subscription_nodes(HashMap::from([("sub".to_owned(), fetched)]))
+            .await
+            .unwrap();
+        let target = "192.0.2.1:80".parse().unwrap();
+        let mut flow = Flow::open(&router, target, &server, true).await;
+
+        router.reload(&parse()).await.unwrap();
+        assert!(flow.is_open().await);
+        Flow::open(&router, target, &server, true).await;
+    }
+
+    #[tokio::test]
+    async fn a_flow_routed_before_the_reload_ends_when_it_is_listed_after() {
+        let tracker = Arc::new(ConnectionTracker::new());
+        tracker.enable();
+        let path = || FlowPath {
+            dial: None,
+            reloads: 0,
+        };
+        let track = |path: FlowPath| {
+            let (client, remote) = tokio::io::duplex(8);
+            let source = "127.0.0.1:50000".parse().unwrap();
+            let client = tracker.track_stream(
+                Box::new(client),
+                source,
+                "192.0.2.1:1".into(),
+                None,
+                "direct".into(),
+                "Fallback".into(),
+                None,
+                Vec::new(),
+                path,
+            );
+            (client, remote)
+        };
+        let (mut before, _remote) = track(path());
+        assert_eq!(tracker.close_after_reload(false, |_| false), 0);
+        before.write_u8(1).await.unwrap();
+
+        let (mut late, _remote) = track(path());
+        late.write_u8(1).await.unwrap_err();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod health_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    const WAIT: Duration = Duration::from_secs(5);
+    type Paths = Arc<parking_lot::Mutex<std::collections::BTreeSet<String>>>;
+
+    async fn origin() -> (SocketAddr, Paths) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let paths = Paths::default();
+        let seen = Arc::clone(&paths);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let seen = Arc::clone(&seen);
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    while let Ok(byte) = stream.read_u8().await {
+                        request.push(byte);
+                        if !request.ends_with(b"\r\n\r\n") {
+                            continue;
+                        }
+                        let text = String::from_utf8(std::mem::take(&mut request)).unwrap();
+                        let path = text.split(' ').nth(1).unwrap().to_owned();
+                        seen.lock().insert(path);
+                        let reply = b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n";
+                        if stream.write_all(reply).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (addr, paths)
+    }
+
+    /// #321
+    #[tokio::test]
+    async fn probes_go_through_the_nodes_of_the_applied_configuration() {
+        let relay = crate::test_support::socks5_relay().await;
+        let (origin, paths) = origin().await;
+        let config = |global: &str, group: &str| {
+            let url = |path: &str| format!("http://{origin}{path}");
+            let config = serde_json::json!({
+                "outbounds": [
+                    { "tag": "node", "type": "socks",
+                      "server": "127.0.0.1", "server_port": relay.addr.port() },
+                    { "tag": "auto", "type": "urltest", "outbounds": ["node"], "url": url(group) },
+                    { "tag": "pick", "type": "selector", "outbounds": ["node"], "url": url("/pick") }
+                ],
+                "route": { "final": "auto" },
+                "experimental": { "runtime": { "tcp_check_url": [url(global)] } }
+            });
+            Config::from_json_str(&config.to_string()).unwrap()
+        };
+        let asked = || {
+            std::mem::take(&mut *paths.lock())
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        let router =
+            UserspaceRouter::from_config(&config("/global", "/group"), None, None).unwrap();
+        let alive = router.alive_set();
+        let meta = InboundMeta {
+            inbound_name: "in".into(),
+            inbound_type: "mixed",
+            protocol: "socks",
+            auth_user: None,
+            src_addr: "127.0.0.1:50000".parse().unwrap(),
+        };
+        drop(
+            router
+                .open_tcp(&meta, &TargetAddr::Ip(origin))
+                .await
+                .unwrap(),
+        );
+        alive.run_health_check_cycle(WAIT).await;
+        assert_eq!(asked(), ["/global", "/group"]);
+        assert!(relay.requests.lock().iter().all(|target| *target == origin));
+        let url = format!("http://{origin}/group");
+        assert!(alive.get_avg_latency_for_url("node", &url).is_some());
+
+        router.reload(&config("/global2", "/group2")).await.unwrap();
+        alive.run_health_check_cycle(WAIT).await;
+        assert_eq!(asked(), ["/global2", "/group2"]);
+    }
+
+    #[tokio::test]
+    async fn an_exit_is_never_probed_without_its_front() {
+        let relay = crate::test_support::socks5_relay().await;
+        let land = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (origin, paths) = origin().await;
+        let node = |tag: &str, port: u16| {
+            serde_json::json!({ "tag": tag, "type": "socks",
+                "server": "127.0.0.1", "server_port": port })
+        };
+        let config = serde_json::json!({
+            "outbounds": [
+                node("front", relay.addr.port()),
+                node("land", land.local_addr().unwrap().port()),
+                { "tag": "through", "type": "selector", "outbounds": ["front"], "exit": "land" }
+            ],
+            "experimental": { "runtime": { "tcp_check_url": [format!("http://{origin}/global")] } }
+        });
+        let config = Config::from_json_str(&config.to_string()).unwrap();
+        let router = UserspaceRouter::from_config(&config, None, None).unwrap();
+        router.alive_set().run_health_check_cycle(WAIT).await;
+        assert!(paths.lock().contains("/global"));
+        let probe = tokio::time::timeout(Duration::from_millis(100), land.accept()).await;
+        assert!(probe.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_nodes_of_an_unused_group_are_not_probed() {
+        let relay = crate::test_support::socks5_relay().await;
+        let (origin, paths) = origin().await;
+        let config = serde_json::json!({
+            "outbounds": [
+                { "tag": "node", "type": "socks",
+                  "server": "127.0.0.1", "server_port": relay.addr.port() },
+                { "tag": "auto", "type": "urltest", "outbounds": ["node"],
+                  "url": format!("http://{origin}/group") }
+            ],
+            "experimental": { "runtime": { "tcp_check_url": [format!("http://{origin}/global")] } }
+        });
+        let config = Config::from_json_str(&config.to_string()).unwrap();
+        let router = UserspaceRouter::from_config(&config, None, None).unwrap();
+        router.alive_set().run_health_check_cycle(WAIT).await;
+        assert!(paths.lock().is_empty());
+    }
+}
+
+#[cfg(all(test, feature = "tailscale"))]
+mod tailscale_tests {
+    use super::*;
+    use crate::tailscale::TailscaleManager;
+    use honk_group::alive::{IpVersion, ProbeDomain};
+    use honk_tailscale::control::{ControlEvent, DnsMapConfig, MapSnapshot, PeerInfo};
+    use honk_tailscale::engine::TailscaleEngine;
+    use honk_tailscale::keys::NodeIdentity;
+    use honk_tailscale::transport::MarkedDirectTransport;
+
+    fn config(last: &str) -> Config {
+        let config = serde_json::json!({
+            "endpoints": [{
+                "type": "tailscale", "tag": "home", "control_url": "http://127.0.0.1:9"
+            }],
+            "outbounds": [
+                { "type": "selector", "tag": "pick", "outbounds": ["home", "direct"] }
+            ],
+            "dns": {
+                "servers": [
+                    { "tag": "tailnet", "type": "tailscale", "endpoint": "home" },
+                    { "tag": "other", "type": "hosts" }
+                ],
+                "rules": [{ "preferred_by": "tailnet", "server": "tailnet" }],
+                "final": "other"
+            },
+            "route": {
+                "rules": [{ "ip_cidr": ["100.64.0.0/10"], "outbound": "home" }],
+                "final": last
+            }
+        });
+        Config::from_json_str(&config.to_string()).unwrap()
+    }
+
+    fn router() -> UserspaceRouter {
+        UserspaceRouter::from_config(&config("direct"), None, None).unwrap()
+    }
+
+    fn decide(router: &UserspaceRouter, ip: &str) -> RouteDecision {
+        let source = "127.0.0.1:50000".parse().unwrap();
+        router.decide(None, Some(ip.parse().unwrap()), 443, source, "tcp", None)
+    }
+
+    fn snapshot() -> MapSnapshot {
+        MapSnapshot {
+            self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
+            peers: vec![PeerInfo {
+                id: 1,
+                node_key: NodeIdentity::generate().node.public,
+                disco_key: None,
+                name: "nas.tailnet.ts.net.".into(),
+                addresses: vec!["100.64.0.2/32".parse().unwrap()],
+                allowed_ips: vec!["100.64.0.2/32".parse().unwrap()],
+                endpoints: Vec::new(),
+                home_derp: None,
+                online: true,
+                hybrid: false,
+            }],
+            dns_config: Some(DnsMapConfig {
+                hosts: [(
+                    "nas.tailnet.ts.net".to_owned(),
+                    vec!["100.64.0.2".parse().unwrap()],
+                )]
+                .into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn manager(
+        snapshot: Option<MapSnapshot>,
+    ) -> (
+        Arc<TailscaleManager>,
+        tokio::sync::mpsc::Sender<ControlEvent>,
+    ) {
+        let (engine, handle, control) = TailscaleEngine::from_manual_snapshot_for_tests(
+            NodeIdentity::generate(),
+            Arc::new(MarkedDirectTransport::new(0, None)),
+            snapshot,
+        );
+        (
+            TailscaleManager::with_engine_for_test("home", engine, handle),
+            control,
+        )
+    }
+
+    #[tokio::test]
+    async fn rules_and_groups_reach_a_tailnet() {
+        let router = router();
+        for last in ["home", "pick"] {
+            router.reload(&config(last)).await.unwrap();
+            router.reload(&router.config()).await.unwrap();
+            for ip in ["100.64.0.2", "192.0.2.1"] {
+                let decision = decide(&router, ip);
+                assert!(
+                    matches!(&decision, RouteDecision::Node(target) if target.node.name == "home"),
+                    "{last} {ip}: {decision:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tailnet_answers_its_names_also_after_a_reload() {
+        let router = router();
+        let name = "nas.tailnet.ts.net";
+        assert!(
+            router
+                .dns_resolver()
+                .resolve_without_fallback(name)
+                .await
+                .is_err()
+        );
+        let (manager, _control) = manager(Some(snapshot()));
+        router.core.attach_tailscale(Arc::clone(&manager)).await;
+        for _ in 0..2 {
+            let found = router
+                .dns_resolver()
+                .resolve_without_fallback(name)
+                .await
+                .unwrap();
+            assert_eq!(
+                found.into_addrs(),
+                ["100.64.0.2".parse::<IpAddr>().unwrap()]
+            );
+            router.reload(&config("direct")).await.unwrap();
+        }
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_engines_dial_through_the_reloaded_rules() {
+        let router = router();
+        let (manager, _control) = manager(Some(snapshot()));
+        let outbounds = router.shared_outbounds();
+        router.core.attach_tailscale(Arc::clone(&manager)).await;
+        router.reload(&config("block")).await.unwrap();
+        let blocked = async {
+            loop {
+                let decision = outbounds
+                    .outbounds()
+                    .decide(None, "test", "test", ("192.0.2.1", 443), None, None)
+                    .await;
+                if matches!(
+                    decision.unwrap().route,
+                    honk_provider::download_route::Route::Block
+                ) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), blocked)
+            .await
+            .expect("the engines follow a reload");
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_group_passes_over_a_tailnet_until_it_connects() {
+        let router = router();
+        let (manager, control) = manager(None);
+        router.core.attach_tailscale(Arc::clone(&manager)).await;
+        let home = router.nodes()["home"].id;
+        let alive = |domain, family| router.alive_set().is_alive_for(home, domain, family);
+        assert!(!alive(ProbeDomain::Tcp, IpVersion::V4));
+        router.reload(&config("direct")).await.unwrap();
+        assert!(!alive(ProbeDomain::DataUdp, IpVersion::V6));
+
+        control.send(ControlEvent::Map(snapshot())).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !alive(ProbeDomain::DataUdp, IpVersion::V6) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(alive(ProbeDomain::Tcp, IpVersion::V4));
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_dial_does_not_mark_the_tailnet_dead() {
+        let router = router();
+        let node = router.nodes()["home"].clone();
+        assert!(!router.alive_set().is_registered(node.id));
+        let meta = InboundMeta {
+            inbound_name: "tun".into(),
+            inbound_type: "tun",
+            protocol: "tun",
+            auth_user: None,
+            src_addr: "127.0.0.1:50000".parse().unwrap(),
+        };
+        let peer: SocketAddr = "100.64.0.9:443".parse().unwrap();
+        for _ in 0..5 {
+            assert!(router.open_tcp(&meta, &TargetAddr::Ip(peer)).await.is_err());
+        }
+        let alive = router.alive_set();
+        assert!(alive.is_alive_for(node.id, ProbeDomain::Tcp, IpVersion::V4));
+        assert!(!alive.is_failure_demoted(node.id, ProbeDomain::Tcp, IpVersion::V4));
+    }
 }

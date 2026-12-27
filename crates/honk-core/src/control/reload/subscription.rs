@@ -8,7 +8,7 @@ impl ControlPlane {
         &self,
         subscription_id: uuid::Uuid,
         nodes: Vec<Node>,
-        mut diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
+        diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
         drain: &DrainTracker,
     ) -> Result<ReloadOutcome, honk_config::error::DetailedConfigError> {
         let config_guard = self.config.read().await;
@@ -24,29 +24,14 @@ impl ControlPlane {
                     .get(),
             });
         }
-        let incoming_len = nodes.len();
-        let mut new_config = config_with_subscription_nodes(&current, subscription_id, nodes)?;
-        if let Some(subscription) = current
-            .subscriptions
-            .iter()
-            .find(|subscription| subscription.id == subscription_id)
-        {
-            honk_provider::config_diagnostics::declare_provider_diagnostics(
-                subscription,
-                &mut diagnostics,
-            );
-        }
-        let diagnostic_update = DiagnosticUpdate::ReplaceProvider {
-            id: subscription_id,
-            diagnostics,
-        };
-        let mut candidate_nodes = new_config.nodes_vec();
-        let candidate_start = candidate_nodes.len() - incoming_len;
-        if subscription_nodes_unchanged(
-            &current,
-            subscription_id,
-            &mut candidate_nodes[candidate_start..],
-        ) {
+        let (mut new_config, diagnostic_update, unchanged) =
+            crate::engine::reload::stage_subscription_merge(
+                &current,
+                subscription_id,
+                nodes,
+                diagnostics,
+            )?;
+        if unchanged {
             drop(config_guard);
             let _config = self.config.write().await;
             self.diagnostics.write().buckets.apply(diagnostic_update);

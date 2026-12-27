@@ -237,29 +237,37 @@ mod userspace_entry {
             None
         };
 
-        let _instance_lock = if !cfg.runtime().data_dir.trim().is_empty() {
+        let (_instance_lock, instance_locked) = if !cfg.runtime().data_dir.trim().is_empty() {
             match honk_platform::secure_fs::acquire_data_dir_instance_lock(
                 std::path::Path::new(cfg.runtime().data_dir.trim()),
                 std::time::Duration::ZERO,
             ) {
-                Ok(lock) => Some(lock),
+                Ok(lock) => (Some(lock), true),
+                Err(error)
+                    if error.downcast_ref::<honk_platform::secure_fs::SecureFsError>()
+                        == Some(&honk_platform::secure_fs::SecureFsError::WouldBlock) =>
+                {
+                    anyhow::bail!("{error:#}");
+                }
                 Err(error) => {
                     tracing::warn!(
                         error = format_args!("{error:#}"),
-                        "failed to acquire userspace instance lock"
+                        "failed to acquire userspace instance lock; continuing without persistence"
                     );
-                    None
+                    (None, false)
                 }
             }
         } else {
-            None
+            (None, false)
         };
         let userspace = Arc::new(
-            UserspaceRouter::from_config(
+            UserspaceRouter::from_config_with_options(
                 &cfg,
                 cli.outbound.as_deref(),
                 // Only Windows has a lookup; elsewhere it always returns nothing.
                 cfg!(windows).then(|| Arc::new(lookup_process_name) as ProcessLookupFn),
+                instance_locked,
+                cli.config.parent(),
             )?
             .with_os_resolver(cli.tun.then_some(cli.tun_dns.into())),
         );

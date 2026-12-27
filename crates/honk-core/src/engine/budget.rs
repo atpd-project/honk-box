@@ -1,8 +1,6 @@
 //! Cross-platform process-wide descriptor and memory partitioning for [`super::EngineCore`].
-
 use crate::pool::MAX_TOTAL_ENTRIES;
 use honk_dns::transport::DEFAULT_DNS_SOCKET_LIMIT;
-
 pub(crate) const MAX_UDP_CLIENT_QUERIES: usize = 1536;
 pub(crate) const MAX_ENDPOINTS: usize = 32_768;
 pub(crate) const MAX_REPLY_SOCKETS_PER_ENDPOINT: usize = 4;
@@ -49,7 +47,6 @@ impl ResourceBudget {
         }
         budget
     }
-
     pub(crate) fn for_nofile(nofile: usize) -> Self {
         let effective_nofile = nofile.min(MAX_EFFECTIVE_NOFILE);
         let fixed_reserve = (effective_nofile / 8).min(MAX_FIXED_RESERVE);
@@ -98,7 +95,6 @@ impl ResourceBudget {
             dns_udp_queries: MAX_UDP_CLIENT_QUERIES,
         }
     }
-
     pub(crate) fn with_memory(mut self, total_bytes: u64) -> Self {
         let cap = total_bytes / 4 / UDP_ENDPOINT_MEMORY_BYTES;
         self.udp_endpoints = self
@@ -111,11 +107,9 @@ impl ResourceBudget {
             .min(usize::try_from(dns_cap).unwrap_or(usize::MAX));
         self
     }
-
     pub(crate) fn clamp_dials(self, requested: usize) -> usize {
         requested.max(1).min(self.transient_dials)
     }
-
     pub(crate) fn elastic_tcp_flows(self, active_permits: usize, open_fds: usize) -> usize {
         let floor = self.active_tcp_flows;
         if floor == 0 {
@@ -137,7 +131,6 @@ impl ResourceBudget {
             .min(floor.saturating_mul(2))
             .max(active_permits)
     }
-
     #[cfg(test)]
     pub(crate) fn accounted_descriptors(self) -> usize {
         self.fixed_reserve
@@ -149,14 +142,3 @@ impl ResourceBudget {
             + self.udp_endpoints * UDP_ENDPOINT_DESCRIPTOR_COST
     }
 }
-
-#[cfg(test)]
-#[cfg(unix)]
-const _: () = {
-    assert!(MAX_UDP_CLIENT_QUERIES == crate::control::dns_control::MAX_UDP_CLIENT_QUERIES);
-    assert!(MAX_ENDPOINTS == crate::control::udp_endpoint::MAX_ENDPOINTS);
-    assert!(
-        MAX_REPLY_SOCKETS_PER_ENDPOINT
-            == crate::control::udp_endpoint::MAX_REPLY_SOCKETS_PER_ENDPOINT
-    );
-};

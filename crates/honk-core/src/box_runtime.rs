@@ -335,12 +335,23 @@ impl EngineBackgroundComponent {
         &self,
         cfg: &mut Config,
     ) -> anyhow::Result<honk_provider::subscription::SubscriptionSupervisor> {
-        let sup = honk_provider::subscription::SubscriptionSupervisor::prepare(
+        let mut sup = honk_provider::subscription::SubscriptionSupervisor::prepare(
             cfg,
             self.core.subscription_store.clone(),
             Vec::new(),
         )
         .await?;
+        let startup = sup.take_startup_diagnostics();
+        if !startup.static_diagnostics.is_empty() || !startup.providers.is_empty() {
+            let mut diags = self.core.diagnostics.write();
+            diags
+                .buckets
+                .static_diagnostics
+                .extend(startup.static_diagnostics);
+            for (id, body) in startup.providers {
+                diags.buckets.replace_provider(id, body);
+            }
+        }
         sup.route_through(self.core.shared_outbounds());
         Ok(sup)
     }
@@ -353,31 +364,32 @@ impl Lifecycle for EngineBackgroundComponent {
     }
 
     async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
+        let mut sup = self.supervisor.lock().await;
         match stage {
             StartStage::Initialize => {
-                self.core.init_cache_db(None, None).await;
+                self.core.start_dns_cache_and_tick().await;
                 let mut cfg = self.core.state.config.read().await.as_ref().clone();
                 if cfg.has_enabled_subscription() {
-                    let supervisor = self.prepare_supervisor(&mut cfg).await?;
-                    for entry in self.core.committed_subscriptions(&cfg.subscriptions) {
+                    let s = self.prepare_supervisor(&mut cfg).await?;
+                    for e in self.core.committed_subscriptions(&cfg.subscriptions) {
                         let nodes: Vec<_> = cfg
                             .nodes()
-                            .filter(|n| n.subscription_id == Some(entry.subscription.id))
+                            .filter(|n| n.subscription_id == Some(e.subscription.id))
                             .cloned()
                             .collect();
                         if !nodes.is_empty() {
                             let _ = self
                                 .core
                                 .merge_authorized_subscription(
-                                    entry.subscription.id,
-                                    entry.revision,
+                                    e.subscription.id,
+                                    e.revision,
                                     nodes,
                                     Vec::new(),
                                 )
                                 .await;
                         }
                     }
-                    *self.supervisor.lock().await = Some(supervisor);
+                    *sup = Some(s);
                 }
             }
             StartStage::Started => {
@@ -387,36 +399,35 @@ impl Lifecycle for EngineBackgroundComponent {
                         .alive_set
                         .spawn_health_check_loop(interval, timeout),
                 );
-                let mut sup_guard = self.supervisor.lock().await;
-                if sup_guard.is_none() {
+                if sup.is_none() {
                     let mut cfg = self.core.state.config.read().await.as_ref().clone();
-                    *sup_guard = Some(self.prepare_supervisor(&mut cfg).await?);
+                    *sup = Some(self.prepare_supervisor(&mut cfg).await?);
                 }
-                if let Some(supervisor) = sup_guard.as_mut() {
+                if let Some(supervisor) = sup.as_mut() {
                     let (tx, mut rx) = tokio::sync::mpsc::channel(32);
                     supervisor.start(tx);
                     let handle = supervisor.handle();
                     self.core.set_supervisor_handle(Some(handle.clone()));
+                    let core = Arc::clone(&self.core);
+                    *self.merge_task.lock() = Some(tokio::spawn(async move {
+                        while let Some(cmd) = rx.recv().await {
+                            let _ = cmd.result.send(
+                                core.merge_authorized_subscription(
+                                    cmd.subscription_id,
+                                    cmd.revision,
+                                    cmd.nodes,
+                                    cmd.diagnostics,
+                                )
+                                .await,
+                            );
+                        }
+                    }));
                     let authorized = self.core.committed_subscriptions(
                         &self.core.state.config.read().await.subscriptions,
                     );
                     if let Err(error) = handle.reconcile(authorized).await {
                         tracing::warn!(%error, "initial subscription reconcile failed");
                     }
-                    let core = Arc::clone(&self.core);
-                    *self.merge_task.lock() = Some(tokio::spawn(async move {
-                        while let Some(cmd) = rx.recv().await {
-                            let reply = core
-                                .merge_authorized_subscription(
-                                    cmd.subscription_id,
-                                    cmd.revision,
-                                    cmd.nodes,
-                                    cmd.diagnostics,
-                                )
-                                .await;
-                            let _ = cmd.result.send(reply);
-                        }
-                    }));
                 }
             }
             StartStage::Start | StartStage::PostStart => {}

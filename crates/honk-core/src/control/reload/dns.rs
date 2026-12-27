@@ -4,24 +4,11 @@ use honk_dns::policy::PolicyId;
 use honk_dns::routing::DnsRouter;
 
 pub(super) fn load_hosts_and_policy(config: &Config) -> Option<(HostsSourceSet, PolicyId)> {
-    let hosts_sources = match HostsSourceSet::load(&config.dns) {
-        Ok(sources) => sources,
-        Err(error) => {
-            warn!(target: "honk_core::control::reload::transaction", %error, "Failed to load DNS hosts snapshot");
-            return None;
-        }
-    };
-    let policy = match PolicyId::from_config_with_artifacts(
-        &config.dns,
-        &hosts_sources.fingerprint(),
-    ) {
-        Ok(policy) => policy,
-        Err(error) => {
-            warn!(target: "honk_core::control::reload::transaction", %error, "Failed to derive DNS policy identity");
-            return None;
-        }
-    };
-    Some((hosts_sources, policy))
+    crate::engine::build::load_hosts_and_policy(config)
+        .map_err(|(msg, error)| {
+            warn!(target: "honk_core::control::reload::transaction", %error, "{msg}");
+        })
+        .ok()
 }
 
 pub(super) fn reuse_or_build_dns_router(
@@ -58,18 +45,11 @@ pub(super) fn reuse_or_parse_hosts(
     hosts_sources: HostsSourceSet,
     current_hosts: HostsSnapshot,
 ) -> Option<HostsSnapshot> {
-    let hosts_changed = hosts_sources.fingerprint() != current_hosts.fingerprint();
-    if !hosts_changed {
-        Some(current_hosts)
-    } else {
-        match hosts_sources.parse() {
-            Ok(snapshot) => Some(snapshot),
-            Err(error) => {
-                warn!(target: "honk_core::control::reload::transaction", %error, "Failed to parse DNS hosts snapshot");
-                None
-            }
-        }
-    }
+    crate::engine::build::reuse_or_parse_hosts(hosts_sources, &current_hosts)
+        .map_err(|error| {
+            warn!(target: "honk_core::control::reload::transaction", %error, "Failed to parse DNS hosts snapshot");
+        })
+        .ok()
 }
 
 impl ControlPlane {

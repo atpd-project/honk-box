@@ -4,49 +4,56 @@ pub mod budget;
 pub(crate) mod build;
 mod flow_source;
 pub mod reload;
-
-use std::collections::HashSet;
-use std::future::Future;
-use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
-use std::time::Duration;
-
+use crate::{
+    bridged::Bridges,
+    connection_tracker::ConnectionTracker,
+    control::{cache::StateTick, probers::QuicScoreProbeTarget},
+    flow_router::{FlowRouter, dns::SystemResolver},
+    mode::{ModeController, ModeMutationError, ModeState},
+    pool::ConnectionPool,
+    stats::StatsManager,
+};
+pub use budget::ResourceBudget;
 use honk_adapter::ReloadOutcome;
 use honk_config::{
     Config, diagnostic::DetailedDiagnostic, error::DetailedConfigError, node::Node,
     subscription::Subscription,
 };
-use honk_dns::cache::DnsCache;
-use honk_dns::runtime::DnsServiceProvider;
-use honk_dns::transport::DnsSocketBudget;
-use honk_dns::upstream_pool::UpstreamPool;
-use honk_dns::{DnsResolver, DnsService, ReverseMapping};
+use honk_dns::{
+    DnsResolver, DnsService, ReverseMapping, cache::DnsCache, runtime::DnsServiceProvider,
+    transport::DnsSocketBudget, upstream_pool::UpstreamPool,
+};
 use honk_endpoint::EndpointManager;
-use honk_group::alive::AliveDialerSet;
-use honk_group::group::{GroupManager, SharedGroupManager};
-use honk_outbound::proxy::ProxyRegistry;
-use honk_outbound::runtime::{OutboundRuntimeRegistry, SharedRuntimeRegistry};
-use honk_provider::config_diagnostics::SharedDiagnostics;
-use honk_provider::download_route::SharedOutbounds;
-use honk_provider::state::{StateDb, cache::CacheDb};
-use honk_provider::subscription::{
-    AuthorizedSubscription, SubscriptionAuthorizations, SubscriptionManager,
-    SubscriptionMergeReply, SubscriptionStore, SubscriptionSupervisorHandle,
+use honk_group::{
+    alive::AliveDialerSet,
+    group::{GroupManager, SharedGroupManager},
+};
+use honk_outbound::{
+    proxy::ProxyRegistry,
+    runtime::{OutboundRuntimeRegistry, SharedRuntimeRegistry},
+};
+use honk_provider::{
+    config_diagnostics::SharedDiagnostics,
+    download_route::SharedOutbounds,
+    state::{StateDb, cache::CacheDb},
+    subscription::{
+        AuthorizedSubscription, SubscriptionAuthorizations, SubscriptionManager,
+        SubscriptionMergeReply, SubscriptionStore, SubscriptionSupervisorHandle,
+    },
 };
 use honk_router::{CompiledPredicate, Router};
+use std::{
+    collections::HashSet,
+    future::Future,
+    net::IpAddr,
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 use tokio_util::task::TaskTracker;
-
-use crate::bridged::Bridges;
-use crate::connection_tracker::ConnectionTracker;
-use crate::control::cache::StateTick;
-use crate::control::probers::QuicScoreProbeTarget;
-use crate::flow_router::{FlowRouter, dns::SystemResolver};
-use crate::mode::{ModeController, ModeMutationError, ModeState};
-use crate::pool::ConnectionPool;
-use crate::stats::StatsManager;
-pub use budget::ResourceBudget;
 
 pub type DegradationReporter = Arc<dyn Fn(&'static str, String) + Send + Sync>;
 pub type SharedEndpointManager = Arc<parking_lot::RwLock<Arc<EndpointManager>>>;
@@ -148,9 +155,7 @@ pub struct EngineCore {
     pub(crate) resource_budget: ResourceBudget,
     pub(crate) dns_socket_budget: DnsSocketBudget,
     pub(crate) state_db: Option<Arc<StateDb>>,
-    pub(crate) cache_db: parking_lot::RwLock<Option<Arc<CacheDb>>>,
-    #[allow(dead_code)] // Task 5 ControlPlane reads mode_db.
-    pub(crate) mode_db: parking_lot::RwLock<Option<Arc<CacheDb>>>,
+    pub(crate) cache_db: Option<Arc<CacheDb>>,
     pub(crate) subscription_store: Option<SubscriptionStore>,
     pub(crate) state_tick: parking_lot::Mutex<Option<StateTick>>,
     pub(crate) reload_lock: Mutex<()>,
@@ -184,6 +189,7 @@ pub struct EngineCore {
     pub(crate) flow_router: FlowRouter,
 }
 
+#[derive(Clone)]
 enum ModeOp {
     Mode(String),
     Global(String),
@@ -249,7 +255,6 @@ impl EngineCore {
             .ok_or_else(|| anyhow::anyhow!("subscription '{name}' is not authorized"))?;
         Ok(Some((sub, rev)))
     }
-
     pub async fn run_daemon_mutation<T, F>(&self, fut: F) -> Result<T, MutationCancelled>
     where
         T: Send + 'static,
@@ -264,7 +269,6 @@ impl EngineCore {
         });
         rx.await.map_err(|_| MutationCancelled)
     }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn publish_sync_view(
         &self,
@@ -283,14 +287,52 @@ impl EngineCore {
         *published_guard =
             PublishedEngineView::build(config, router, groups, runtimes, endpoints, generation);
     }
-
-    pub fn publish_endpoints_view(&self, endpoints: &Arc<EndpointManager>) {
-        let mut guard = self.state.published_view.write();
-        let mut next = (**guard).clone();
-        next.endpoints = Arc::clone(endpoints);
-        *guard = Arc::new(next);
+    pub(crate) async fn dispatch_mutation<T, F, Fut>(
+        self: &Arc<Self>,
+        make_cmd: impl FnOnce(oneshot::Sender<T>) -> ControlMutationCommand,
+        local: F,
+        on_err: impl FnOnce(&'static str) -> T,
+    ) -> T
+    where
+        T: Send + 'static,
+        F: FnOnce(Arc<Self>) -> Fut + Send + 'static,
+        Fut: Future<Output = T> + Send + 'static,
+    {
+        if let Some(tx) = self.datapath_executor.read().clone() {
+            let (result, rx) = oneshot::channel();
+            if tx.send(make_cmd(result)).await.is_err() {
+                return on_err("datapath executor stopped");
+            }
+            return rx
+                .await
+                .unwrap_or_else(|_| on_err("datapath executor dropped"));
+        }
+        let core = Arc::clone(self);
+        self.run_daemon_mutation(async move { local(core).await })
+            .await
+            .unwrap_or_else(|_| on_err("engine is shutting down"))
     }
-
+    pub fn publish_endpoints_view(&self, _endpoints: &Arc<EndpointManager>) {
+        // Lock order: 10 (endpoints) -> 11 (published_view).
+        let endpoints_guard = self.state.endpoints.read();
+        let mut published_guard = self.state.published_view.write();
+        let (cfg, router, groups, runtimes, generation) = (
+            Arc::clone(&published_guard.config),
+            published_guard.router.clone(),
+            Arc::clone(&published_guard.groups),
+            Arc::clone(&published_guard.runtimes),
+            published_guard.generation,
+        );
+        self.publish_sync_view(
+            &mut published_guard,
+            cfg,
+            router,
+            groups,
+            runtimes,
+            Arc::clone(&endpoints_guard),
+            generation,
+        );
+    }
     pub fn shared_outbounds(&self) -> SharedOutbounds {
         SharedOutbounds {
             router: Arc::clone(&self.state.router),
@@ -300,88 +342,75 @@ impl EngineCore {
             runtime_registry: Arc::clone(&self.state.runtime_registry),
         }
     }
-
     async fn run_mode_mutation(
         self: &Arc<Self>,
         op: ModeOp,
     ) -> Result<ModeState, ModeMutationError> {
-        if let Some(tx) = self.datapath_executor.read().clone() {
-            let (result, rx) = oneshot::channel();
-            let cmd = match op {
+        let remote = op.clone();
+        self.dispatch_mutation(
+            |result| match remote {
                 ModeOp::Mode(mode) => ControlMutationCommand::SetClashMode { mode, result },
                 ModeOp::Global(selection) => {
                     ControlMutationCommand::SetClashGlobalSelection { selection, result }
                 }
-            };
-            tx.send(cmd)
-                .await
-                .map_err(|_| ModeMutationError::Unavailable("datapath executor stopped".into()))?;
-            return rx
-                .await
-                .map_err(|_| ModeMutationError::Unavailable("datapath executor dropped".into()))?;
-        }
-        let core = Arc::clone(self);
-        self.run_daemon_mutation(async move {
-            let _reload = core.reload_lock.lock().await;
-            let view = core.view();
-            match op {
-                ModeOp::Mode(m) => {
-                    core.state
-                        .mode_controller
-                        .apply_clash_mode(&m, &view.config, &view.endpoints)
-                        .await
+            },
+            move |core| async move {
+                let _reload = core.reload_lock.lock().await;
+                let view = core.view();
+                match op {
+                    ModeOp::Mode(m) => {
+                        core.state
+                            .mode_controller
+                            .apply_clash_mode(&m, &view.config, &view.endpoints)
+                            .await
+                    }
+                    ModeOp::Global(s) => {
+                        core.state
+                            .mode_controller
+                            .apply_global_selection(s, &view.config, &view.endpoints)
+                            .await
+                    }
                 }
-                ModeOp::Global(s) => {
-                    core.state
-                        .mode_controller
-                        .apply_global_selection(s, &view.config, &view.endpoints)
-                        .await
-                }
-            }
-        })
+            },
+            |msg| Err(ModeMutationError::Unavailable(msg.into())),
+        )
         .await
-        .map_err(|e| ModeMutationError::Unavailable(e.to_string()))?
     }
-
     pub async fn set_clash_mode(
         self: &Arc<Self>,
         mode: String,
     ) -> Result<ModeState, ModeMutationError> {
         self.run_mode_mutation(ModeOp::Mode(mode)).await
     }
-
     pub async fn set_clash_global_selection(
         self: &Arc<Self>,
         selection: String,
     ) -> Result<ModeState, ModeMutationError> {
         self.run_mode_mutation(ModeOp::Global(selection)).await
     }
-
-    pub async fn init_cache_db(
-        &self,
-        legacy: Option<honk_provider::state::import::LegacyCache>,
-        reporter: Option<&DegradationReporter>,
-    ) {
+    pub(crate) async fn start_dns_cache_and_tick(&self) {
         let Some(state) = self.state_db.clone() else {
             return;
         };
-        let dns_policy = self.dns_provider.current().forwarder().policy_id();
-        let init = crate::control::cache::init_state_cache(
-            &self.state.config,
-            &self.state.group_manager,
-            &self.alive_set,
-            Some(Arc::clone(&self.dns_cache)),
-            dns_policy,
-            Some(state),
-            legacy,
-            reporter,
-        )
-        .await;
-        *self.mode_db.write() = init.mode_db;
-        *self.cache_db.write() = init.cache_db;
-        *self.state_tick.lock() = Some(init.state_tick);
+        if let Some(db) = &self.cache_db {
+            let cfg = Arc::clone(&self.state.config.read().await);
+            let dns_policy = self.dns_provider.current().forwarder().policy_id();
+            crate::control::cache::restore_dns_cache_and_prune(
+                &cfg,
+                db,
+                Some(Arc::clone(&self.dns_cache)),
+                dns_policy,
+            )
+            .await;
+        }
+        let tick = crate::control::cache::start_state_tick(
+            state,
+            self.cache_db.clone(),
+            Arc::clone(&self.alive_set),
+            Arc::clone(&self.state.config),
+        );
+        *self.state_tick.lock() = Some(tick);
     }
-
     pub fn check_schedule(&self) -> (Duration, Duration) {
         let rt = self.view().config.runtime();
         (
@@ -389,7 +418,6 @@ impl EngineCore {
             Duration::from_millis(rt.connect_timeout_ms.clamp(1000, 10000)),
         )
     }
-
     pub async fn refresh_subscription(self: &Arc<Self>, name: &str) -> anyhow::Result<usize> {
         let (mut sub, rev) = self
             .authorized_subscription(name)?
@@ -405,7 +433,6 @@ impl EngineCore {
         anyhow::ensure!(reply.outcome.accepted(), "subscription merge rejected");
         Ok(count)
     }
-
     pub async fn shutdown(&self) {
         self.inflight_mutations.close();
         self.inflight_mutations.wait().await;
@@ -413,7 +440,6 @@ impl EngineCore {
             let _ = tick.stop_and_join().await;
         }
     }
-
     #[cfg(feature = "tailscale")]
     pub async fn start_tailscale(
         self: &Arc<Self>,
@@ -428,7 +454,6 @@ impl EngineCore {
         self.attach_tailscale(Arc::clone(&mgr)).await;
         Ok(mgr)
     }
-
     #[cfg(feature = "tailscale")]
     pub(crate) async fn attach_tailscale(&self, manager: Arc<crate::tailscale::TailscaleManager>) {
         use honk_group::alive::{IpVersion, ProbeDomain};
@@ -466,7 +491,6 @@ impl EngineCore {
             .read()
             .sync_tailscale_handles(|name| manager.get(name));
     }
-
     #[cfg(feature = "tailscale")]
     pub fn tailscale_status(&self) -> Vec<crate::tailscale::TailscaleStatusSnapshot> {
         self.tailscale
