@@ -180,13 +180,12 @@ pub struct EngineCore {
     pub(crate) authorizations: Arc<parking_lot::Mutex<SubscriptionAuthorizations>>,
     pub(crate) diagnostics: SharedDiagnostics,
     #[cfg(feature = "tailscale")]
-    pub(crate) tailscale: parking_lot::RwLock<Option<Arc<crate::tailscale::TailscaleManager>>>,
+    pub(crate) tailscale: Arc<parking_lot::RwLock<Option<Arc<crate::tailscale::TailscaleManager>>>>,
     pub(crate) box_runtime: parking_lot::RwLock<Option<Weak<crate::box_runtime::BoxRuntime>>>,
     pub(crate) supervisor_handle: parking_lot::RwLock<Option<SubscriptionSupervisorHandle>>,
     pub(crate) delivered_subscriptions: parking_lot::Mutex<HashSet<uuid::Uuid>>,
     pub(crate) generation: AtomicU64,
-    #[cfg_attr(not(feature = "userspace"), allow(dead_code))]
-    pub(crate) flow_router: FlowRouter,
+    pub(crate) flow_router: Arc<FlowRouter>,
 }
 
 #[derive(Clone)]
@@ -198,6 +197,9 @@ enum ModeOp {
 impl EngineCore {
     pub fn attach_box_runtime(&self, rt: &Arc<crate::box_runtime::BoxRuntime>) {
         *self.box_runtime.write() = Some(Arc::downgrade(rt));
+    }
+    pub fn flow_router(&self) -> Arc<FlowRouter> {
+        Arc::clone(&self.flow_router)
     }
     pub fn set_datapath_executor(&self, tx: Option<mpsc::Sender<ControlMutationCommand>>) {
         *self.datapath_executor.write() = tx;
@@ -433,12 +435,20 @@ impl EngineCore {
         anyhow::ensure!(reply.outcome.accepted(), "subscription merge rejected");
         Ok(count)
     }
-    pub async fn shutdown(&self) {
+    pub async fn finalize_persistence(&self) {
         self.inflight_mutations.close();
         self.inflight_mutations.wait().await;
         if let Some(mut tick) = self.state_tick.lock().take() {
             let _ = tick.stop_and_join().await;
         }
+    }
+    pub async fn shutdown(&self) {
+        self.finalize_persistence().await;
+    }
+    pub(crate) fn retire_generations(&self) {
+        let rt = self.state.runtime_registry.read().clone();
+        rt.begin_retirement();
+        self.connection_pool.retire_generation(rt.generation());
     }
     #[cfg(feature = "tailscale")]
     pub async fn start_tailscale(
@@ -486,6 +496,27 @@ impl EngineCore {
             });
         }
         let _reload = self.reload_lock.lock().await;
+        let mut next_eps = EndpointManager::new();
+        {
+            let cur = self.state.endpoints.read();
+            for tag in cur.tags() {
+                if let Some(ep) = cur.get(tag)
+                    && ep.kind() != honk_config::endpoint::EndpointType::Tailscale
+                {
+                    let _ = next_eps.register(ep);
+                }
+            }
+        }
+        for ts in self.started_config.tailscales() {
+            if let Some(handle) = manager.get(&ts.name) {
+                let ep = honk_endpoint::TailscaleEndpoint::new(ts.clone());
+                ep.attach_handle(handle);
+                let _ = next_eps.register(Arc::new(ep));
+            }
+        }
+        let next_eps = Arc::new(next_eps);
+        *self.state.endpoints.write() = Arc::clone(&next_eps);
+        self.publish_endpoints_view(&next_eps);
         *self.tailscale.write() = Some(Arc::clone(&manager));
         self.dns_pool
             .read()

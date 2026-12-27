@@ -53,6 +53,8 @@ impl PreparedBoxReload {
     }
 }
 
+type PreCloseDrain = Box<dyn FnOnce() -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+
 /// Top-level unified cross-platform runtime container mirroring `sing-box` `Box`.
 pub struct BoxRuntime {
     pub http_clients: HttpClientManager,
@@ -60,6 +62,7 @@ pub struct BoxRuntime {
     pub providers: ProviderManager,
     pub services: ServiceManager,
     components: Vec<Arc<dyn Lifecycle>>,
+    pre_close_drain: parking_lot::Mutex<Option<PreCloseDrain>>,
 }
 
 impl Default for BoxRuntime {
@@ -76,7 +79,17 @@ impl BoxRuntime {
             providers: ProviderManager::new(),
             services: ServiceManager::new(),
             components: Vec::new(),
+            pre_close_drain: parking_lot::Mutex::new(None),
         }
+    }
+
+    /// Register a drain future invoked before reverse `close()` if `start()` fails,
+    /// executing outside `close_within_limit`.
+    pub fn set_pre_close_drain(
+        &self,
+        hook: impl FnOnce() -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + 'static,
+    ) {
+        *self.pre_close_drain.lock() = Some(Box::new(hook));
     }
 
     /// Populate orthogonal managers from a parsed [`Config`].
@@ -210,10 +223,13 @@ impl BoxRuntime {
     }
 
     /// Run `Initialize -> Start -> PostStart -> Started` atomically across all
-    /// managers and registered components, rolling back on any failure.
+    /// managers and registered components, draining and rolling back on any failure.
     pub async fn start(&self) -> anyhow::Result<()> {
         for stage in StartStage::ALL {
             if let Err(err) = self.start_stage(stage).await {
+                if let Some(drain) = self.pre_close_drain.lock().take() {
+                    drain().await;
+                }
                 if let Err(error) = self.close().await {
                     tracing::warn!(%error, "startup rollback was incomplete");
                 }
@@ -270,7 +286,9 @@ async fn close_within_limit(
     honk_adapter::record_close(name, closed, result);
 }
 
+mod ebpf_stub;
 mod reload;
+pub use ebpf_stub::EbpfInboundStub;
 pub use reload::{EndpointComponent, InboundComponent, resolve_inbound_certificate_providers};
 
 /// Cross-platform Tailscale/Headscale runtime lifecycle component for [`BoxRuntime`].
@@ -319,6 +337,7 @@ pub struct EngineBackgroundComponent {
     health_task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
     merge_task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
     supervisor: tokio::sync::Mutex<Option<honk_provider::subscription::SubscriptionSupervisor>>,
+    gateway_mode: bool,
 }
 
 impl EngineBackgroundComponent {
@@ -328,6 +347,22 @@ impl EngineBackgroundComponent {
             health_task: parking_lot::Mutex::new(None),
             merge_task: parking_lot::Mutex::new(None),
             supervisor: tokio::sync::Mutex::new(None),
+            gateway_mode: false,
+        }
+    }
+
+    /// Construct for Unix gateway mode where `[1] EbpfInboundComponent` owns health checks
+    /// and startup already prepared `supervisor`.
+    pub fn with_gateway_supervisor(
+        core: Arc<crate::engine::EngineCore>,
+        supervisor: honk_provider::subscription::SubscriptionSupervisor,
+    ) -> Self {
+        Self {
+            core,
+            health_task: parking_lot::Mutex::new(None),
+            merge_task: parking_lot::Mutex::new(None),
+            supervisor: tokio::sync::Mutex::new(Some(supervisor)),
+            gateway_mode: true,
         }
     }
 
@@ -367,6 +402,9 @@ impl Lifecycle for EngineBackgroundComponent {
         let mut sup = self.supervisor.lock().await;
         match stage {
             StartStage::Initialize => {
+                if self.gateway_mode {
+                    return Ok(());
+                }
                 self.core.start_dns_cache_and_tick().await;
                 let mut cfg = self.core.state.config.read().await.as_ref().clone();
                 if cfg.has_enabled_subscription() {
@@ -393,17 +431,22 @@ impl Lifecycle for EngineBackgroundComponent {
                 }
             }
             StartStage::Started => {
-                let (interval, timeout) = self.core.check_schedule();
-                *self.health_task.lock() = Some(
-                    self.core
-                        .alive_set
-                        .spawn_health_check_loop(interval, timeout),
-                );
+                if !self.gateway_mode {
+                    let (interval, timeout) = self.core.check_schedule();
+                    *self.health_task.lock() = Some(
+                        self.core
+                            .alive_set
+                            .spawn_health_check_loop(interval, timeout),
+                    );
+                }
                 if sup.is_none() {
                     let mut cfg = self.core.state.config.read().await.as_ref().clone();
                     *sup = Some(self.prepare_supervisor(&mut cfg).await?);
                 }
                 if let Some(supervisor) = sup.as_mut() {
+                    if self.gateway_mode {
+                        supervisor.route_through(self.core.shared_outbounds());
+                    }
                     let (tx, mut rx) = tokio::sync::mpsc::channel(32);
                     supervisor.start(tx);
                     let handle = supervisor.handle();
@@ -1209,5 +1252,69 @@ mod tests {
                 detour
             );
         }
+    }
+
+    #[tokio::test]
+    async fn failed_later_component_start_runs_ebpf_drain_and_retire_before_cleanup() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut rt = BoxRuntime::new();
+        rt.register_component(Arc::new(RecordingComponent {
+            name: "ebpf_inbound".into(),
+            fail_on: None,
+            fail_close: false,
+            log: Arc::clone(&log),
+        }));
+        rt.register_component(Arc::new(RecordingComponent {
+            name: "later_inbound".into(),
+            fail_on: Some(StartStage::Start),
+            fail_close: false,
+            log: Arc::clone(&log),
+        }));
+        let drain_log = Arc::clone(&log);
+        rt.set_pre_close_drain(move || {
+            Box::pin(async move {
+                drain_log
+                    .lock()
+                    .push(("ebpf_inbound".into(), "drain_and_retire"));
+            })
+        });
+
+        assert!(rt.start().await.is_err());
+        let events = log.lock().clone();
+        let drain_idx = events
+            .iter()
+            .position(|e| e == &("ebpf_inbound".into(), "drain_and_retire"))
+            .expect("pre-close drain_and_retire must run on failed later component start");
+        let later_close_idx = events
+            .iter()
+            .position(|e| e == &("later_inbound".into(), "close"))
+            .expect("later component must close");
+        let ebpf_close_idx = events
+            .iter()
+            .position(|e| e == &("ebpf_inbound".into(), "close"))
+            .expect("ebpf component cleanup close must run");
+        assert!(drain_idx < later_close_idx);
+        assert!(later_close_idx < ebpf_close_idx);
+    }
+
+    #[tokio::test]
+    async fn unprivileged_box_starts_without_ebpf_and_stub_rejects_explicit_ebpf_inbound() {
+        let cfg = Config::default();
+        assert!(!cfg.has_ebpf_inbound());
+        let rt = BoxRuntime::from_config(&cfg).expect("build unprivileged BoxRuntime");
+        rt.start().await.expect("start without ebpf inbound");
+        rt.close().await.expect("close without ebpf inbound");
+
+        let mut stub_rt = BoxRuntime::new();
+        stub_rt.register_component(Arc::new(EbpfInboundStub));
+        let err = stub_rt
+            .start()
+            .await
+            .expect_err("stub must reject explicit ebpf inbound");
+        assert!(
+            err.to_string()
+                .contains("eBPF inbound is not included in this build"),
+            "{err:#}"
+        );
     }
 }

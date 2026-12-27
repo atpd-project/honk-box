@@ -313,41 +313,6 @@ impl ModeState {
     }
 }
 
-/// Apply a request under the command owner's reload lock and config read barrier.
-#[cfg(all(unix, feature = "native_api"))]
-pub async fn apply_mode_request(
-    config: &honk_config::Config,
-    groups: &std::collections::HashMap<String, String>,
-    flags: &DatapathFlagsHandle,
-    request: crate::control::client::ModeRequest,
-) -> Result<ModeState, crate::control::client::ControlError> {
-    use crate::control::client::{ControlError, ModeRequest};
-
-    match request {
-        ModeRequest::ClashMode(mode) => {
-            if flags.snapshot().resolve(&mode).is_none() {
-                return Err(ControlError::Unsupported);
-            }
-            flags.set_clash_mode(&mode, config, groups).await
-        }
-        #[cfg(feature = "clash_api")]
-        ModeRequest::ClashSelection(selection) => {
-            if flags.snapshot().is_native()
-                && ModeTarget::from_name(&selection, config, groups).is_none()
-            {
-                return Err(ControlError::Unsupported);
-            }
-            flags
-                .set_clash_global_selection(selection, config, groups)
-                .await
-        }
-    }
-    .map_err(|error| {
-        tracing::warn!(%error, "mode publication failed");
-        ControlError::Unavailable
-    })
-}
-
 /// Typed error returned by [`ModeController`] mutations.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ModeMutationError {
@@ -441,9 +406,9 @@ impl PreparedModePublication {
 /// Cross-platform async owner of active Clash mode and GLOBAL selection.
 pub struct ModeController {
     state: SharedModeState,
-    mode_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
+    mode_db: parking_lot::RwLock<Option<Arc<honk_provider::state::cache::CacheDb>>>,
     #[cfg(feature = "native_api")]
-    observation: Option<Arc<crate::observe::Observation>>,
+    observation: parking_lot::RwLock<Option<Arc<crate::observe::Observation>>>,
     #[cfg(unix)]
     datapath_flags: parking_lot::RwLock<Option<DatapathFlagsHandle>>,
 }
@@ -474,12 +439,36 @@ impl ModeController {
         honk_adapter::publish_mode_id(mode_value.mode_id);
         Self {
             state: Arc::new(parking_lot::RwLock::new(mode_value)),
-            mode_db,
+            mode_db: parking_lot::RwLock::new(mode_db),
             #[cfg(feature = "native_api")]
-            observation: None,
+            observation: parking_lot::RwLock::new(None),
             #[cfg(unix)]
             datapath_flags: parking_lot::RwLock::new(None),
         }
+    }
+
+    /// Update `mode_db` and restore mode state in-place while preserving `shared_state()` identity.
+    #[cfg(unix)]
+    pub(crate) fn restore_from_cache(
+        &self,
+        config: &honk_config::Config,
+        mode_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
+    ) {
+        *self.mode_db.write() = mode_db.clone();
+        let modes: Arc<[String]> = config.experimental.clash_api.effective_modes().into();
+        let restored = {
+            #[cfg(feature = "native_api")]
+            if config.experimental.native_api.enabled {
+                ModeState::native(modes)
+            } else {
+                Self::restore_legacy_state(config, modes, mode_db.as_deref())
+            }
+            #[cfg(not(feature = "native_api"))]
+            {
+                Self::restore_legacy_state(config, modes, mode_db.as_deref())
+            }
+        };
+        publish_mode(&self.state, restored);
     }
 
     fn restore_legacy_state(
@@ -516,9 +505,24 @@ impl ModeController {
     }
 
     #[cfg(feature = "native_api")]
-    pub fn with_observation(mut self, observation: Arc<crate::observe::Observation>) -> Self {
-        self.observation = Some(observation);
+    pub fn with_observation(self, observation: Arc<crate::observe::Observation>) -> Self {
+        *self.observation.write() = Some(observation);
         self
+    }
+
+    #[cfg(feature = "native_api")]
+    pub(crate) fn set_observation(&self, observation: Arc<crate::observe::Observation>) {
+        *self.observation.write() = Some(observation);
+    }
+
+    #[cfg(feature = "native_api")]
+    pub(crate) fn observation_catalog(
+        &self,
+    ) -> Option<Arc<crate::observe::catalog::CatalogIdentity>> {
+        self.observation
+            .read()
+            .as_ref()
+            .map(|obs| obs.catalog.snapshot())
     }
 
     #[cfg(unix)]
@@ -584,7 +588,7 @@ impl ModeController {
         let persist = !mode.is_native();
         #[cfg(not(feature = "native_api"))]
         let persist = true;
-        if persist && let Some(db) = &self.mode_db {
+        if persist && let Some(db) = self.mode_db.read().as_ref() {
             match persistence {
                 Persistence::None => {}
                 Persistence::Mode => db.save_clash_mode(&mode.mode),
@@ -592,7 +596,7 @@ impl ModeController {
             }
         }
         #[cfg(feature = "native_api")]
-        if let Some(obs) = &self.observation {
+        if let Some(obs) = self.observation.read().as_ref() {
             obs.events
                 .publish("runtime.updated", serde_json::json!({}), None);
         }
@@ -644,46 +648,21 @@ impl ModeController {
         #[cfg(feature = "native_api")]
         let groups = self
             .observation
+            .read()
             .as_ref()
             .map(|obs| obs.catalog.snapshot().groups)
             .unwrap_or_default();
-        #[cfg(not(feature = "native_api"))]
-        let _ = cfg;
         self.apply_change(move |current| {
-            let resolved = current
-                .resolve(mode)
-                .ok_or_else(|| ModeMutationError::InvalidMode(mode.to_owned()))?;
             #[cfg(feature = "native_api")]
-            if let Selection::Target(target) = &mut current.selection {
-                if resolved.1 == 1 {
-                    if target.is_none() {
-                        *target = cfg
-                            .groups()
-                            .find_map(|group| {
-                                groups.get(&group.name).map(|id| ModeTarget::Group {
-                                    id: id.clone(),
-                                    name: group.name.clone(),
-                                })
-                            })
-                            .or_else(|| {
-                                cfg.nodes().next().map(|node| ModeTarget::Node {
-                                    id: node.id,
-                                    name: node.name.clone(),
-                                })
-                            });
-                    }
-                    if !target
-                        .as_ref()
-                        .is_some_and(|target| target.present(cfg, &groups))
-                    {
-                        return Err(ModeMutationError::Unavailable(
-                            "global mode target is unavailable in catalog".to_owned(),
-                        ));
-                    }
-                }
-                current.source = ModeSource::Runtime;
+            apply_native_clash_mode(current, mode, cfg, &groups)?;
+            #[cfg(not(feature = "native_api"))]
+            {
+                let _ = cfg;
+                let resolved = current
+                    .resolve(mode)
+                    .ok_or_else(|| ModeMutationError::InvalidMode(mode.to_owned()))?;
+                current.set(resolved);
             }
-            current.set(resolved);
             Ok(Persistence::Mode)
         })
         .await
@@ -701,6 +680,7 @@ impl ModeController {
         #[cfg(feature = "native_api")]
         let groups = self
             .observation
+            .read()
             .as_ref()
             .map(|obs| obs.catalog.snapshot().groups)
             .unwrap_or_default();
@@ -754,7 +734,7 @@ impl ModeController {
             state: Arc::clone(&self.state),
             reset_native,
             #[cfg(feature = "native_api")]
-            observation: self.observation.clone(),
+            observation: self.observation.read().clone(),
             #[cfg(all(unix, feature = "native_api"))]
             flags_inner,
             #[cfg(all(unix, feature = "native_api"))]
@@ -814,6 +794,47 @@ struct DatapathFlagsInner {
     state: DatapathFlagsState,
 }
 
+#[cfg(feature = "native_api")]
+fn apply_native_clash_mode(
+    current: &mut ModeState,
+    mode: &str,
+    config: &honk_config::Config,
+    groups: &std::collections::HashMap<String, String>,
+) -> Result<(), ModeMutationError> {
+    let resolved = current
+        .resolve(mode)
+        .ok_or_else(|| ModeMutationError::InvalidMode(mode.to_owned()))?;
+    if let Selection::Target(target) = &mut current.selection {
+        if resolved.1 == 1 {
+            // Never replace a stale pinned identity by today's same-name object.
+            if target.is_none() {
+                *target = config
+                    .groups()
+                    .find_map(|g| {
+                        groups.get(&g.name).map(|id| ModeTarget::Group {
+                            id: id.clone(),
+                            name: g.name.clone(),
+                        })
+                    })
+                    .or_else(|| {
+                        config.nodes().next().map(|n| ModeTarget::Node {
+                            id: n.id,
+                            name: n.name.clone(),
+                        })
+                    });
+            }
+            if !target.as_ref().is_some_and(|t| t.present(config, groups)) {
+                return Err(ModeMutationError::Unavailable(
+                    "mode target is unavailable".to_owned(),
+                ));
+            }
+        }
+        current.source = ModeSource::Runtime;
+    }
+    current.set(resolved);
+    Ok(())
+}
+
 #[cfg(unix)]
 impl DatapathFlagsHandle {
     pub fn new(
@@ -854,36 +875,7 @@ impl DatapathFlagsHandle {
     ) -> anyhow::Result<ModeState> {
         self.update(false, move |state, current| {
             anyhow::ensure!(state.initialized, "datapath flags are not initialized");
-            let mode = current.resolve(mode).context("invalid clash mode")?;
-            if let Selection::Target(target) = &mut current.selection {
-                if mode.1 == 1 {
-                    // Never replace a stale pinned identity by today's same-name object.
-                    if target.is_none() {
-                        *target = config
-                            .groups()
-                            .find_map(|group| {
-                                groups.get(&group.name).map(|id| ModeTarget::Group {
-                                    id: id.clone(),
-                                    name: group.name.clone(),
-                                })
-                            })
-                            .or_else(|| {
-                                config.nodes().next().map(|node| ModeTarget::Node {
-                                    id: node.id,
-                                    name: node.name.clone(),
-                                })
-                            });
-                    }
-                    anyhow::ensure!(
-                        target
-                            .as_ref()
-                            .is_some_and(|target| target.present(config, groups)),
-                        "mode target is unavailable"
-                    );
-                }
-                current.source = ModeSource::Runtime;
-            }
-            current.set(mode);
+            apply_native_clash_mode(current, mode, config, groups).map_err(anyhow::Error::from)?;
             Ok(Persistence::Mode)
         })
         .await

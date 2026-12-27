@@ -184,8 +184,9 @@ impl ControlPlane {
             .expect_err("a retained startup error fails the rollback")
     }
 
-    // Tests enter without an epoch, like a startup that failed before binding.
-    pub(in crate::control) async fn shutdown_runtime(
+    /// Drain admitted work, detach hooks, stop watchers/warm tasks/retirement owners
+    /// (joining retirement owners without a 10s cap), and disable datapath flags.
+    pub(crate) async fn drain_and_retire(
         &mut self,
         mut epoch: Option<&mut RuntimeEpoch>,
         mut fatal: Option<anyhow::Error>,
@@ -259,6 +260,16 @@ impl ControlPlane {
         if let Some(flags) = &self.datapath_flags {
             retain_error(&mut fatal, flags.disable().await);
         }
+        fatal.map_or(Ok(()), Err)
+    }
+
+    // Tests enter without an epoch, like a startup that failed before binding.
+    pub(in crate::control) async fn shutdown_runtime(
+        &mut self,
+        epoch: Option<&mut RuntimeEpoch>,
+        mut fatal: Option<anyhow::Error>,
+    ) -> anyhow::Result<()> {
+        retain_error(&mut fatal, self.drain_and_retire(epoch, None).await);
         retain_error(&mut fatal, self.finalize_shutdown().await);
         fatal.map_or(Ok(()), Err)
     }

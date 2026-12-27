@@ -1,5 +1,6 @@
 mod cli;
 mod compiled;
+mod ebpf_component;
 mod gateway;
 mod process;
 

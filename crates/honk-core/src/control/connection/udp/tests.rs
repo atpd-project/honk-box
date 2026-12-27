@@ -400,6 +400,7 @@ async fn ordinary_udp_handoff_and_staged_mapping_use_the_committed_group_owner()
         "Rule", "",
     )));
     cp.set_mode_state(mode.clone());
+    let mode = cp.mode_state_handle();
     let handle = cp.spawn_handle();
     let base = OutboundIndex::UserBase as u8;
     let context = honk_group::group::ScoreSelectionContext::aggregate(
@@ -962,6 +963,7 @@ async fn udp_handoff_revalidates_the_original_group_after_a_mode_replacement() -
         "Global", "neighbor",
     )));
     cp.set_mode_state(Arc::clone(&mode));
+    let mode = cp.mode_state_handle();
     let handle = cp.spawn_handle();
     let capture = async |generation| {
         let backend = handle.ebpf.read().await;

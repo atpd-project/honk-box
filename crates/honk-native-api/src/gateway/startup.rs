@@ -136,7 +136,7 @@ impl NativeRuntime {
     }
 
     /// Stops the coordinator, publishes a failed run, then stops the listener.
-    pub(crate) async fn shutdown(native: Option<Self>, control_plane: &ControlPlane, failed: bool) {
+    pub(crate) async fn shutdown(native: Option<Self>) {
         let (server, mcp_server, stop_configuration) = match native {
             Some(native) => (
                 Some(native.server),
@@ -147,9 +147,6 @@ impl NativeRuntime {
         };
         if let Some(stop) = stop_configuration {
             stop.await;
-        }
-        if failed {
-            control_plane.publish_phase(EnginePhase::Failed);
         }
         if let Some(mcp_server) = mcp_server {
             mcp_server.shutdown().await;
@@ -312,9 +309,9 @@ impl honk_core::native_bridge::NativeApiBridge for GatewayNativeApiBridge {
         })
     }
 
-    async fn shutdown(&self, control_plane: &ControlPlane, failed: bool) {
+    async fn shutdown(&self, _failed: bool) {
         let runtime = self.runtime.lock().await.take();
-        NativeRuntime::shutdown(runtime, control_plane, failed).await;
+        NativeRuntime::shutdown(runtime).await;
     }
 }
 

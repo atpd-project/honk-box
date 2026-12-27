@@ -392,6 +392,7 @@ async fn spawn_clash(config: Config) -> (Arc<ControlPlane>, SocketAddr, JoinHand
     let mut control = control_plane(config);
     let mode_state = Arc::new(parking_lot::RwLock::new(ModeState::new("Rule", "pool")));
     control.set_mode_state(Arc::clone(&mode_state));
+    let mode_state = control.mode_state_handle();
     control.start_datapath_flags_coordinator().unwrap();
     control
         .initialize_datapath_flags(false, false)

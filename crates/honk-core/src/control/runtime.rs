@@ -399,26 +399,35 @@ impl ControlPlane {
         match command {
             #[cfg(any(feature = "native_api", feature = "clash_api"))]
             ControlCommand::SetRuntimeMode { request, reply } => {
-                #[cfg(feature = "native_api")]
-                let result = {
-                    let _reload = self.reload_lock.lock().await;
-                    let config = self.config.read().await;
-                    if let (Some(native), Some(flags)) = (&self.native, &self.datapath_flags) {
-                        crate::mode::apply_mode_request(
-                            &config,
-                            &native.catalog.snapshot().groups,
-                            flags,
-                            request,
-                        )
-                        .await
-                    } else {
-                        Err(super::client::ControlError::Unavailable)
-                    }
-                };
-                #[cfg(not(feature = "native_api"))]
-                let result = {
-                    let _ = request;
+                let _reload = self.reload_lock.lock().await;
+                let result = if self.datapath_flags.is_none() {
                     Err(super::client::ControlError::Unavailable)
+                } else {
+                    let view = self.core.view();
+                    let config = self.config.read().await;
+                    match request {
+                        super::client::ModeRequest::ClashMode(mode) => {
+                            self.core
+                                .state
+                                .mode_controller
+                                .apply_clash_mode(&mode, &config, &view.endpoints)
+                                .await
+                        }
+                        #[cfg(feature = "clash_api")]
+                        super::client::ModeRequest::ClashSelection(selection) => {
+                            self.core
+                                .state
+                                .mode_controller
+                                .apply_global_selection(selection, &config, &view.endpoints)
+                                .await
+                        }
+                    }
+                    .map_err(|err| match err {
+                        crate::mode::ModeMutationError::Unavailable(_) => {
+                            super::client::ControlError::Unavailable
+                        }
+                        _ => super::client::ControlError::Unsupported,
+                    })
                 };
                 let _ = reply.send(result);
             }
@@ -459,6 +468,7 @@ impl ControlPlane {
                 };
                 let authorized = if outcome.accepted() {
                     info!(?outcome, "SIGHUP reload request {request_id} applied");
+                    *self.core.authorizations.lock() = subscription_authorizations.clone();
                     let config = self.config.read().await;
                     subscription_authorizations.committed(&config.subscriptions)
                 } else {
@@ -488,8 +498,8 @@ impl ControlPlane {
                     nodes = nodes.len(),
                     message = "Publishing accepted subscription body"
                 );
-                let (outcome, rejection) = match self
-                    .merge_authorized_subscription_nodes_with_drain(
+                let reply = self
+                    .apply_merge_subscription(
                         subscription_id,
                         revision,
                         subscription_authorizations,
@@ -497,34 +507,8 @@ impl ControlPlane {
                         diagnostics,
                         drain,
                     )
-                    .await
-                {
-                    Ok(outcome) if outcome.accepted() => {
-                        debug!(
-                            ?outcome,
-                            message = "Subscription runtime publication applied"
-                        );
-                        (outcome, None)
-                    }
-                    Ok(outcome) => {
-                        debug!(message = "Subscription runtime publication rejected");
-                        (outcome, None)
-                    }
-                    Err(error) => {
-                        crate::report_runtime_admission_error(&error);
-                        (ReloadOutcome::Rejected, Some(error.diagnostic.code))
-                    }
-                };
-                let config = self.config.read().await;
-                let _ = result.send(honk_provider::subscription::SubscriptionMergeReply {
-                    outcome,
-                    node_count: config
-                        .nodes()
-                        .filter(|node| node.subscription_id == Some(subscription_id))
-                        .count(),
-                    authorized: subscription_authorizations.committed(&config.subscriptions),
-                    rejection,
-                });
+                    .await;
+                let _ = result.send(reply);
             }
             ControlCommand::NetworkChanged => {
                 let _reload = self.reload_lock.lock().await;
@@ -592,6 +576,118 @@ impl ControlPlane {
             ControlCommand::Shutdown => return false,
         }
         true
+    }
+
+    async fn apply_merge_subscription(
+        &self,
+        subscription_id: uuid::Uuid,
+        revision: u64,
+        authorizations: &honk_provider::subscription::SubscriptionAuthorizations,
+        nodes: Vec<honk_config::node::Node>,
+        diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
+        drain: &DrainTracker,
+    ) -> honk_provider::subscription::SubscriptionMergeReply {
+        let (outcome, rejection) = match self
+            .merge_authorized_subscription_nodes_with_drain(
+                subscription_id,
+                revision,
+                authorizations,
+                nodes,
+                diagnostics,
+                drain,
+            )
+            .await
+        {
+            Ok(outcome) => (outcome, None),
+            Err(error) => {
+                crate::report_runtime_admission_error(&error);
+                (ReloadOutcome::Rejected, Some(error.diagnostic.code))
+            }
+        };
+        let config = self.config.read().await;
+        honk_provider::subscription::SubscriptionMergeReply {
+            outcome,
+            node_count: config
+                .nodes()
+                .filter(|n| n.subscription_id == Some(subscription_id))
+                .count(),
+            authorized: authorizations.committed(&config.subscriptions),
+            rejection,
+        }
+    }
+
+    pub(crate) async fn dispatch_mutation_command(
+        &mut self,
+        command: crate::engine::ControlMutationCommand,
+        drain: &DrainTracker,
+        authorizations: &mut honk_provider::subscription::SubscriptionAuthorizations,
+    ) {
+        use crate::engine::ControlMutationCommand as Cmd;
+        match command {
+            Cmd::ReloadConfig {
+                config,
+                diagnostics,
+                result,
+            } => {
+                let reply = self
+                    .apply_sighup_config(
+                        *config,
+                        diagnostics,
+                        drain,
+                        authorizations,
+                        #[cfg(feature = "native_api")]
+                        None,
+                        #[cfg(feature = "native_api")]
+                        None,
+                    )
+                    .await;
+                if matches!(reply, Ok(outcome) if outcome.accepted()) {
+                    *self.core.authorizations.lock() = authorizations.clone();
+                }
+                let _ = result.send(reply);
+            }
+            Cmd::MergeAuthorizedSubscription {
+                subscription_id,
+                revision,
+                nodes,
+                diagnostics,
+                result,
+            } => {
+                let reply = self
+                    .apply_merge_subscription(
+                        subscription_id,
+                        revision,
+                        authorizations,
+                        nodes,
+                        diagnostics,
+                        drain,
+                    )
+                    .await;
+                let _ = result.send(reply);
+            }
+            Cmd::SetClashMode { mode, result } => {
+                let _reload = self.reload_lock.lock().await;
+                let (view, config) = (self.core.view(), self.config.read().await);
+                let _ = result.send(
+                    self.core
+                        .state
+                        .mode_controller
+                        .apply_clash_mode(&mode, &config, &view.endpoints)
+                        .await,
+                );
+            }
+            Cmd::SetClashGlobalSelection { selection, result } => {
+                let _reload = self.reload_lock.lock().await;
+                let (view, config) = (self.core.view(), self.config.read().await);
+                let _ = result.send(
+                    self.core
+                        .state
+                        .mode_controller
+                        .apply_global_selection(selection, &config, &view.endpoints)
+                        .await,
+                );
+            }
+        }
     }
 
     pub(super) fn spawn_handle(&self) -> ControlPlaneHandle {

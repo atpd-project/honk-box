@@ -22,6 +22,7 @@ use nfqueue_runtime::{
 use nfqueue_runtime::{NfqueueRuntime, NfqueueRuntimeEvent, wait_nfqueue_event};
 mod lifecycle;
 pub use honk_router::sniff::packet_sniffer;
+pub(crate) use lifecycle::RuntimeEpoch;
 mod preconnect;
 pub(crate) mod probers;
 pub use honk_router::sniff::quic;
@@ -157,6 +158,7 @@ pub enum EnginePhase {
 
 /// The main control plane.
 pub struct ControlPlane {
+    pub(crate) core: Arc<crate::engine::EngineCore>,
     dns_audit: Option<honk_dns::audit::DnsAuditWorker>,
     config: Arc<RwLock<Arc<Config>>>,
     diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
@@ -265,8 +267,6 @@ pub struct ControlPlane {
     #[cfg(feature = "ebpf")]
     iface_watcher: Option<honk_ebpf_runtime::ebpf::real::IfaceWatcher>,
     vpn_watcher: Option<vpn_ready::VpnWatcher>,
-    #[cfg(feature = "tailscale")]
-    tailscale_manager: Option<Arc<crate::tailscale::TailscaleManager>>,
 }
 
 pub(in crate::control) use retirement_worker::spawn_retirement_worker;
@@ -277,6 +277,16 @@ impl ControlPlane {
         self.phase
             .get_or_insert_with(|| tokio::sync::watch::channel(EnginePhase::Starting).0)
             .subscribe()
+    }
+
+    #[cfg(feature = "native_api")]
+    pub(crate) fn phase_notifier(
+        &self,
+    ) -> (
+        Option<tokio::sync::watch::Sender<EnginePhase>>,
+        Option<Arc<crate::observe::Observation>>,
+    ) {
+        (self.phase.clone(), self.native.clone())
     }
 
     #[cfg(feature = "native_api")]
@@ -311,13 +321,25 @@ impl ControlPlane {
         Arc::clone(&self.janitor_telemetry)
     }
 
+    pub(crate) fn core(&self) -> &Arc<crate::engine::EngineCore> {
+        &self.core
+    }
+
+    pub fn mode_state_handle(&self) -> crate::mode::SharedModeState {
+        Arc::clone(self.core.state.mode_controller.shared_state())
+    }
+
     /// Install the startup mode snapshot before the flags writer starts.
     pub fn set_mode_state(&mut self, mode_state: crate::mode::SharedModeState) {
         assert!(
             self.datapath_flags.is_none(),
             "mode state cannot be replaced after datapath flags startup"
         );
-        self.mode_state = Some(mode_state);
+        let shared = self.core.state.mode_controller.shared_state();
+        if !Arc::ptr_eq(&mode_state, shared) {
+            *shared.write() = mode_state.read().clone();
+        }
+        self.mode_state = Some(Arc::clone(shared));
     }
 
     #[cfg(feature = "ebpf")]
@@ -337,15 +359,20 @@ impl ControlPlane {
         if self.datapath_flags.is_some() {
             anyhow::bail!("datapath flags writer already started");
         }
+        let shared = self.core.state.mode_controller.shared_state();
         let mode_state = self
             .mode_state
             .clone()
+            .filter(|state| Arc::ptr_eq(state, shared))
             .ok_or_else(|| anyhow::anyhow!("mode state is not initialized"))?;
-        self.datapath_flags = Some(crate::mode::DatapathFlagsHandle::new(
-            Arc::clone(&self.ebpf),
-            mode_state,
-            self.mode_db.clone(),
-        ));
+        // Pass cache_db: None so ModeController remains the sole CacheDb writer.
+        let handle =
+            crate::mode::DatapathFlagsHandle::new(Arc::clone(&self.ebpf), mode_state, None);
+        self.core
+            .state
+            .mode_controller
+            .set_datapath_flags(handle.clone());
+        self.datapath_flags = Some(handle);
         Ok(())
     }
 
@@ -528,12 +555,19 @@ impl ControlPlane {
         &mut self,
         manager: Arc<crate::tailscale::TailscaleManager>,
     ) {
-        self.tailscale_manager = Some(manager);
+        *self.core.tailscale.write() = Some(manager);
     }
 
     #[cfg(feature = "tailscale")]
-    pub fn tailscale_manager(&self) -> Option<&Arc<crate::tailscale::TailscaleManager>> {
-        self.tailscale_manager.as_ref()
+    pub fn tailscale_slot(
+        &self,
+    ) -> Arc<parking_lot::RwLock<Option<Arc<crate::tailscale::TailscaleManager>>>> {
+        Arc::clone(&self.core.tailscale)
+    }
+
+    #[cfg(feature = "tailscale")]
+    pub fn tailscale_manager(&self) -> Option<Arc<crate::tailscale::TailscaleManager>> {
+        self.core.tailscale.read().clone()
     }
 
     pub(crate) fn shutdown_intent(&self) -> Arc<std::sync::atomic::AtomicBool> {

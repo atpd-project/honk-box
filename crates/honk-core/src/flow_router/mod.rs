@@ -11,8 +11,6 @@ use tokio::{io::AsyncRead, sync::mpsc::Receiver};
 mod decide;
 mod dial;
 pub(crate) mod dns;
-#[cfg(all(unix, feature = "server"))]
-pub(crate) mod gateway;
 pub(crate) mod source;
 use decide::{RouteReq, build_info, rule_desc};
 use source::{FlowSnapshot, FlowStateSource, ResolvedOutbound};

@@ -5,9 +5,6 @@ pub const REVISION: &str = env!("HONK_REVISION");
 /// The target triple this binary was built for.
 pub const TARGET: &str = env!("HONK_TARGET");
 
-#[cfg(feature = "clash_api")]
-use honk_group::group;
-use honk_outbound::proxy;
 pub use honk_platform::configure_process_environment;
 
 use crate::box_runtime;
@@ -17,15 +14,7 @@ use crate::configuration;
 pub use crate::configuration::load_operator_config;
 #[cfg(feature = "native_api")]
 pub use crate::configuration::{admit_operator_config, load_operator_config_captured};
-#[cfg(feature = "clash_api")]
-use crate::connection_tracker;
-use crate::control;
-#[cfg(feature = "server")]
-use crate::flow_router;
-#[cfg(test)]
 pub(crate) use crate::logging::RotatingLogFile;
-#[cfg(not(test))]
-use crate::logging::RotatingLogFile;
 pub use crate::logging::console_log_layer;
 use crate::logging::{
     LOG_FILE_LIMIT, LocalTime, QUIET_LOG_TARGETS, console_ansi, resolved_log_file_path,
@@ -33,31 +22,21 @@ use crate::logging::{
 use crate::mode;
 #[cfg(feature = "native_api")]
 use crate::native_bridge;
-#[cfg(feature = "clash_api")]
-use crate::pool;
 use crate::rule_set_remote;
-#[cfg(feature = "clash_api")]
-use crate::stats;
-#[cfg(feature = "tailscale")]
-use crate::tailscale;
 use honk_config::Config;
 use honk_config::diagnostic::{DetailedDiagnostic, report_detailed_diagnostics};
 use honk_config::error::DetailedConfigError;
 #[cfg(not(feature = "dns_syslog"))]
 use honk_dns::audit;
-use honk_ebpf_runtime::degradations;
-use honk_ebpf_runtime::ebpf;
 #[cfg(feature = "ebpf")]
 use honk_ebpf_runtime::{DEFAULT_BPF_OBJECT, daens};
+use honk_ebpf_runtime::{degradations, ebpf};
+use honk_outbound::proxy;
 use honk_platform as platform;
-use honk_provider::config_diagnostics;
-use honk_provider::download_route;
-#[cfg(test)]
-pub(crate) use honk_provider::state::startup::open_state_db;
-use honk_provider::state::startup::{
-    DeferredClaimSpec, claim_state, claim_state_with_spec, spawn_open_state_db,
+pub(crate) use honk_provider::state::startup::{
+    DeferredClaimSpec, claim_state, claim_state_with_spec, open_state_db, spawn_open_state_db,
 };
-use honk_provider::subscription;
+use honk_provider::{config_diagnostics, subscription};
 use honk_router as routing;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -65,6 +44,7 @@ use tracing::{error, info, warn};
 
 use super::cli::{Cli, ConfigStore};
 use super::compiled::CompiledFeatures;
+use super::ebpf_component::EbpfInboundComponent;
 #[cfg(all(target_os = "android", feature = "ebpf"))]
 use super::process::detect_default_interface;
 #[cfg(feature = "ebpf")]
@@ -78,7 +58,6 @@ pub(crate) fn prepare_nfqueue_startup(config: &mut Config, mock_mode: bool) -> b
     if !config.ebpf_inbound().nfqueue_enable {
         return false;
     }
-
     let reason = if platform::is_android_host() {
         Some("rooted Android supports device-local interception without NFQUEUE".to_string())
     } else if mock_mode {
@@ -95,13 +74,8 @@ pub(crate) fn prepare_nfqueue_startup(config: &mut Config, mock_mode: bool) -> b
                 .map(|error| error.to_string())
         }
     };
-
     if let Some(reason) = reason {
-        warn!(
-            requested = true,
-            %reason,
-            "NFQUEUE is unavailable at startup; continuing with NFQUEUE staging disabled"
-        );
+        warn!(requested = true, %reason, "NFQUEUE is unavailable at startup; continuing with NFQUEUE staging disabled");
         config.ebpf_inbound_mut().nfqueue_enable = false;
         return true;
     }
@@ -126,18 +100,11 @@ pub(crate) fn prepare_runtime_data_dir_with_fallback(
         Ok(()) => return Ok((requested.to_path_buf(), None)),
         Err(error) => error,
     };
-    let fallback = fallback().map_err(|fallback_error| {
-        anyhow::anyhow!(
-            "runtime data directory {} is unusable: {requested_error}; determine fallback working directory: {fallback_error}",
-            requested.display()
-        )
+    let fallback = fallback().map_err(|e| {
+        anyhow::anyhow!("runtime data directory {} is unusable: {requested_error}; determine fallback working directory: {e}", requested.display())
     })?;
-    probe_runtime_data_dir(&fallback).map_err(|fallback_error| {
-        anyhow::anyhow!(
-            "runtime data directory {} is unusable: {requested_error}; fallback {} is unusable: {fallback_error}",
-            requested.display(),
-            fallback.display()
-        )
+    probe_runtime_data_dir(&fallback).map_err(|e| {
+        anyhow::anyhow!("runtime data directory {} is unusable: {requested_error}; fallback {} is unusable: {e}", requested.display(), fallback.display())
     })?;
     Ok((fallback, Some(requested_error)))
 }
@@ -164,81 +131,136 @@ pub(crate) fn startup_clash_mode(
 }
 
 fn report_startup_failure(diagnostics: &[DetailedDiagnostic]) {
-    for diagnostic in diagnostics.iter().filter(|diagnostic| !diagnostic.terminal) {
+    for d in diagnostics.iter().filter(|d| !d.terminal) {
         eprintln!(
             "{:?} code={} setting={} value={}: {}",
-            diagnostic.severity,
-            diagnostic.code,
-            diagnostic.setting,
-            diagnostic.value,
-            diagnostic.message,
+            d.severity, d.code, d.setting, d.value, d.message
         );
     }
 }
 
 /// Render one runtime admission rejection at the process reporting boundary.
 pub(crate) fn report_runtime_admission_error(error: &DetailedConfigError) {
-    let diagnostic = error.diagnostic.as_ref();
-    tracing::warn!(
-        code = diagnostic.code,
-        setting = %diagnostic.setting,
-        value = %diagnostic.value,
-        "runtime configuration rejected: {}",
-        diagnostic.message
-    );
+    let d = error.diagnostic.as_ref();
+    warn!(code = d.code, setting = %d.setting, value = %d.value, "runtime configuration rejected: {}", d.message);
 }
 
-/// Startup failed after the backend, watcher and maintenance owners went live;
-/// the singleton lock must outlive their joined cleanup.
-async fn abort_startup(
-    control_plane: &mut control::ControlPlane,
-    subscriptions: subscription::SubscriptionSupervisor,
-    box_rt: Option<box_runtime::BoxRuntime>,
-    error: anyhow::Error,
-) -> anyhow::Error {
-    if let Some(rt) = box_rt
-        && let Err(close_error) = rt.close().await
-    {
-        warn!(%close_error, "box runtime startup state failed to stop");
+#[cfg(feature = "native_api")]
+type PhaseNotifier = (
+    Option<tokio::sync::watch::Sender<crate::control::EnginePhase>>,
+    Option<Arc<crate::observe::Observation>>,
+);
+
+#[cfg(feature = "native_api")]
+fn publish_failed_phase(notifier: &PhaseNotifier) {
+    if let Some(sender) = &notifier.0 {
+        sender.send_replace(crate::control::EnginePhase::Failed);
     }
-    let error = control_plane.abort_startup(error).await;
-    if let Err(shutdown) = subscriptions.shutdown().await {
-        warn!(%shutdown, "subscription startup state failed to stop");
+    if let Some(native) = &notifier.1 {
+        native
+            .events
+            .publish("runtime.updated", serde_json::json!({}), None);
     }
-    error
+}
+
+/// D2/B5/N9: Once `ControlPlane` exists, close APIs, stop mutations, run
+/// `drain_and_retire(true)` outside the 10s limit, retire generations, close
+/// `BoxRuntime` (or finalize directly if `[1]` was never registered), then
+/// finalize persistence before returning `error` (locks outlive all joins).
+struct AbortState<'a> {
+    cp: Option<crate::control::ControlPlane>,
+    ebpf: Option<Arc<EbpfInboundComponent>>,
+    core: Option<Arc<crate::engine::EngineCore>>,
+    subscriptions: Option<subscription::SubscriptionSupervisor>,
+    #[cfg(feature = "clash_api")]
+    clash_api: Option<Arc<dyn honk_adapter::Lifecycle>>,
+    #[cfg(feature = "native_api")]
+    native_bridge: Option<&'a dyn native_bridge::NativeApiBridge>,
+    #[cfg(feature = "native_api")]
+    native_started: bool,
+    #[cfg(feature = "native_api")]
+    phase_notifier: Option<PhaseNotifier>,
+    #[cfg(not(feature = "native_api"))]
+    _marker: std::marker::PhantomData<&'a ()>,
+}
+
+impl AbortState<'_> {
+    async fn abort(mut self, error: anyhow::Error) -> anyhow::Error {
+        #[cfg(feature = "clash_api")]
+        if let Some(c) = self.clash_api.take() {
+            let _ = c.close().await;
+        }
+        #[cfg(feature = "native_api")]
+        if self.native_started {
+            if let Some(n) = &self.phase_notifier {
+                publish_failed_phase(n);
+            }
+            if let Some(bridge) = self.native_bridge {
+                bridge.shutdown(true).await;
+            }
+        }
+        if let Some(c) = &self.core {
+            c.set_datapath_executor(None);
+            c.inflight_mutations.close();
+            c.inflight_mutations.wait().await;
+        }
+        if let Some(comp) = &self.ebpf {
+            if let Err(err) = comp.drain_and_retire(true).await {
+                warn!(%err, "startup eBPF drain_and_retire was incomplete");
+            }
+        } else if let Some(cp) = self.cp.as_mut() {
+            if let Err(err) = cp
+                .drain_and_retire(None, Some(anyhow::anyhow!("{error:#}")))
+                .await
+            {
+                warn!(%err, "startup ControlPlane drain_and_retire was incomplete");
+            }
+        }
+        if let Some(c) = &self.core {
+            c.retire_generations();
+        }
+        if self.ebpf.is_none()
+            && let Some(cp) = self.cp.as_mut()
+            && let Err(err) = cp.finalize_shutdown().await
+        {
+            warn!(%err, "startup ControlPlane finalize_shutdown failed");
+        }
+        if let Some(sup) = self.subscriptions.take()
+            && let Err(err) = sup.shutdown().await
+        {
+            warn!(%err, "subscription startup state failed to stop");
+        }
+        if let Some(c) = &self.core {
+            c.finalize_persistence().await;
+        }
+        error
+    }
 }
 
 async fn prepare_startup_subscriptions(
-    config: &mut honk_config::Config,
+    config: &mut Config,
     store: Option<subscription::SubscriptionStore>,
-    diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
+    diagnostics: Vec<DetailedDiagnostic>,
 ) -> anyhow::Result<(
     subscription::SubscriptionSupervisor,
     config_diagnostics::DiagnosticBuckets,
 )> {
     let mut supervisor =
         subscription::SubscriptionSupervisor::prepare(config, store, diagnostics).await?;
-    let mut diagnostics = supervisor.take_startup_diagnostics();
+    let mut buckets = supervisor.take_startup_diagnostics();
     *config = config
         .clone()
         .assemble(honk_config::resolve_group_filters)
         .map_err(|error| anyhow::anyhow!("invalid assembled configuration: {error}"))?;
-    let source = diagnostics.static_diagnostics.first().map_or_else(
+    let source = buckets.static_diagnostics.first().map_or_else(
         || honk_config::diagnostic::DiagnosticSources::new(None).root(),
         |d| d.source.clone(),
     );
     config.sync_unresolved_routing_target_warnings(
         &source,
         config.awaiting_subscription_body(),
-        &mut diagnostics.static_diagnostics,
+        &mut buckets.static_diagnostics,
     );
-    for group in config.groups() {
-        info!(
-            "Group '{}' resolved {} node(s)",
-            group.name,
-            group.nodes.len()
-        );
-    }
     info!(
         "Loaded {} nodes, {} groups, {} routing rules",
         config.node_count(),
@@ -251,118 +273,57 @@ async fn prepare_startup_subscriptions(
             "route.default_domain_match_strategy is parsed for compatibility but not yet enforced at runtime (#64)"
         );
     }
-    Ok((supervisor, diagnostics))
+    Ok((supervisor, buckets))
 }
 
 async fn prepare_control_plane_inputs(
-    mut config: honk_config::Config,
+    mut config: Config,
     dns_socket_budget: honk_dns::transport::DnsSocketBudget,
-    resource_budget: control::ResourceBudget,
-) -> anyhow::Result<control::PreparedControlPlane> {
-    let queued = std::time::Instant::now();
+    resource_budget: crate::control::ResourceBudget,
+) -> anyhow::Result<crate::control::PreparedControlPlane> {
     honk_dns::ecs::resolve_client_subnet(&mut config.dns).await;
     honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut config).await?;
     tokio::task::spawn_blocking(move || {
-        let started = std::time::Instant::now();
-        let dns_client_subnet = config
-            .dns
-            .effective_client_subnet()
-            .map_err(anyhow::Error::new)?;
         let mut shared = routing::SharedMatchers::default();
+        let modes = config.experimental.clash_api.effective_modes();
         let router = routing::Router::from_config_sharing(
             &config.routing_for_router(),
-            &config.experimental.clash_api.effective_modes(),
+            &modes,
             &mut shared,
         )?;
-        info!(
-            queue_ms = format_args!("{:.1}", (started - queued).as_secs_f64() * 1000.0),
-            compile_ms = format_args!("{:.1}", started.elapsed().as_secs_f64() * 1000.0),
-            "Router ready with {} compiled routes",
-            router.route_count()
-        );
-
-        let proxy_registry = std::sync::Arc::new(proxy::ProxyRegistry::default_resolver()?);
-        info!(
-            "Proxy registry ready ({} handlers)",
-            proxy_registry.handler_count()
-        );
-
-        let dns_cache = std::sync::Arc::new(tokio::sync::Mutex::new(
+        let proxy_registry = Arc::new(proxy::ProxyRegistry::default_resolver()?);
+        let dns_cache = Arc::new(tokio::sync::Mutex::new(
             honk_dns::cache::DnsCache::new(config.dns.cache.max_size)
                 .with_disable_expire(config.dns.disable_expire),
         ));
-        let dns_router = std::sync::Arc::new(honk_dns::routing::DnsRouter::new_sharing(
+        let dns_router = Arc::new(honk_dns::routing::DnsRouter::new_sharing(
             &config.dns,
-            &config.experimental.clash_api.effective_modes(),
+            &modes,
             &mut shared,
         )?);
         drop(shared);
         platform::reclaim_heap_pages();
-        let dns_upstreams = honk_dns::node_host::upstreams(&config);
-        let dns_upstream_pool = std::sync::Arc::new(
-            honk_dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
-                &dns_upstreams,
-                dns_router.clone(),
-                Some(proxy_registry.clone()),
-                config.nodes_vec(),
-                config.groups_vec(),
-                honk_transport::bootstrap::BootstrapResolver::parse(
-                    config.routing.default_domain_resolver_server(),
-                ),
-                config.dns.strategy,
-            )?
-            .with_socket_budget(dns_socket_budget.clone())
-            .with_client_subnet(dns_client_subnet)
-            .with_timeouts(
-                config.dns.query_timeout().unwrap_or_else(|| {
-                    std::time::Duration::from_millis(config.runtime().dns_resolve_timeout_ms)
-                }),
-                std::time::Duration::from_millis(config.runtime().connect_timeout_ms),
-            ),
-        );
-        for u in &dns_upstreams {
-            info!(
-                "DNS upstream config: name={} addr={} proto={:?} outbound={:?}",
-                u.name, u.address, u.protocol, u.outbound
-            );
-        }
-        let hosts_sources = honk_dns::forwarder::HostsSourceSet::load(&config.dns)?;
-        let dns_policy = honk_dns::policy::PolicyId::from_config_with_artifacts(
-            &config.dns,
-            &hosts_sources.fingerprint(),
-        )?;
+        let (hosts_sources, dns_policy) =
+            crate::engine::build::load_hosts_and_policy(&config).map_err(|(_, e)| e)?;
         let hosts_snapshot = hosts_sources.parse()?;
-        let dns_forwarder = std::sync::Arc::new(
-            honk_dns::forwarder::DnsForwarder::new(
-                dns_upstream_pool.clone()
-                    as std::sync::Arc<dyn honk_dns::forwarder::DnsUpstreamPool>,
-                dns_cache,
-                dns_router,
-            )
-            .with_socket_budget(dns_socket_budget)
-            .with_configured_upstreams(&config.dns)
-            .with_timeouts(
-                config.dns.query_timeout().unwrap_or_else(|| {
-                    std::time::Duration::from_millis(config.runtime().dns_resolve_timeout_ms)
-                }),
-                std::time::Duration::from_millis(config.runtime().connect_timeout_ms),
-            )
-            .with_strategy(config.dns.strategy)
-            .with_cache_enabled(config.dns.cache.enabled)
-            .with_cache_ttl(config.dns.cache.ttl.min(u64::from(u32::MAX)) as u32)
-            .with_stale_reply_ttl(config.dns.cache.stale_reply_ttl)
-            .with_policy_id(dns_policy)
-            .with_hosts_snapshot(hosts_snapshot)
-            .with_nodes_of(&config),
-        );
-        info!("DNS forwarder ready");
-
-        control::PreparedControlPlane::prepare(
+        let (dns_forwarder, dns_pool) = crate::engine::build::build_dns_stack(
+            &config,
+            &config.dns,
+            config.nodes_vec(),
+            config.groups_vec(),
+            dns_router,
+            &proxy_registry,
+            dns_cache,
+            &dns_socket_budget,
+            hosts_snapshot,
+            dns_policy,
+        )?;
+        crate::control::PreparedControlPlane::prepare(
             config,
             router,
             proxy_registry,
             dns_forwarder,
-            dns_upstream_pool,
+            dns_pool,
             resource_budget,
         )
     })
@@ -370,29 +331,27 @@ async fn prepare_control_plane_inputs(
     .map_err(|error| anyhow::anyhow!("control-plane preparation blocking task panicked: {error}"))?
 }
 
-/// Runtime handles passed from `honk-core` into the external `honk-clash-api`
-/// crate so `honk-core` stays free of Clash HTTP/WebSocket server dependencies.
+/// Runtime handles passed from `honk-core` into `honk-clash-api`.
 #[cfg(feature = "clash_api")]
 pub struct ClashApiLaunch {
-    /// `None` runs only the `type: "api"` services of the configuration.
     pub listen: Option<std::net::SocketAddr>,
     pub ready_rx: tokio::sync::oneshot::Receiver<()>,
     pub diagnostics: config_diagnostics::SharedDiagnostics,
     pub config: Arc<tokio::sync::RwLock<Arc<Config>>>,
-    pub stats: Arc<stats::StatsManager>,
+    pub stats: Arc<crate::stats::StatsManager>,
     pub alive_set: Arc<honk_group::alive::AliveDialerSet>,
-    pub group_manager: group::SharedGroupManager,
+    pub group_manager: honk_group::group::SharedGroupManager,
     pub cache_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
-    pub connection_tracker: Arc<connection_tracker::ConnectionTracker>,
+    pub connection_tracker: Arc<crate::connection_tracker::ConnectionTracker>,
     pub proxy_registry: Arc<proxy::ProxyRegistry>,
     pub runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
     pub mode_state: mode::SharedModeState,
     pub datapath_flags: mode::DatapathFlagsHandle,
-    pub control: Option<control::ControlClient>,
+    pub control: Option<crate::control::ControlClient>,
     pub reload: configuration::ReloadRequester,
-    pub ui_download: Arc<tokio::sync::Mutex<Option<control::ui_download::UiDownloadTask>>>,
+    pub ui_download: Arc<tokio::sync::Mutex<Option<crate::control::ui_download::UiDownloadTask>>>,
     pub settings: honk_config::experimental::ClashApiConfig,
-    pub connection_pool: Arc<pool::ConnectionPool>,
+    pub connection_pool: Arc<crate::pool::ConnectionPool>,
     pub external_ui: String,
     pub router: Arc<tokio::sync::RwLock<routing::Router>>,
     pub log_handle: clash_log::ClashLogHandle,
@@ -404,14 +363,14 @@ pub type ClashApiFactory =
     Box<dyn FnOnce(ClashApiLaunch) -> anyhow::Result<Arc<dyn honk_adapter::Lifecycle>> + Send>;
 
 pub async fn run(cli: Cli) -> anyhow::Result<()> {
-    #[cfg(feature = "clash_api")]
-    {
-        run_with_clash_api(cli, None).await
-    }
-    #[cfg(not(feature = "clash_api"))]
-    {
-        run_with_clash_api(cli).await
-    }
+    run_with_apis(
+        cli,
+        #[cfg(feature = "clash_api")]
+        None,
+        #[cfg(feature = "native_api")]
+        None,
+    )
+    .await
 }
 
 pub async fn run_with_clash_api(
@@ -436,12 +395,7 @@ pub async fn run_with_apis(
     >,
 ) -> anyhow::Result<()> {
     #[cfg(feature = "native_api")]
-    let started_at = std::time::SystemTime::now();
-    #[cfg(feature = "native_api")]
-    let started = std::time::Instant::now();
-    // Load the configuration before initializing logging so `log_level` in
-    // the config file is honored (previously only --debug/RUST_LOG had any
-    // effect and config log_level was silently ignored).
+    let (started_at, started) = (std::time::SystemTime::now(), std::time::Instant::now());
     let mut diagnostics = Vec::new();
     #[cfg(feature = "native_api")]
     let mut native_sources = None;
@@ -451,7 +405,6 @@ pub async fn run_with_apis(
         "--store db needs the native-api feature"
     );
     let mock_mode = cli.mock_ebpf || cfg!(not(feature = "ebpf"));
-    // Everything else in `run` drops before it.
     let _instance_lock = instance_lock(mock_mode)?;
     #[cfg(feature = "ebpf")]
     let btf_preload = (!mock_mode).then(|| {
@@ -465,25 +418,23 @@ pub async fn run_with_apis(
     let startup = (|| -> anyhow::Result<_> {
         #[cfg(feature = "native_api")]
         let mut config = if cli.store == ConfigStore::Db {
-            // DbStore needs an absolute, lexically normal entry; a missing -c
-            // is fine once the db holds a revision.
             let bridge = native_api_bridge.as_deref().ok_or_else(|| {
                 anyhow::anyhow!("--store db requires a registered native-api bridge")
             })?;
             let entry =
                 std::fs::canonicalize(&cli.config).or_else(|_| std::path::absolute(&cli.config))?;
-            let startup = bridge.open_db(&entry, &cli.data_dir, &mut diagnostics)?;
-            native_sources = Some(startup.sources);
-            db_startup_meta = Some((startup.state, startup.entry));
-            startup.config
+            let s = bridge.open_db(&entry, &cli.data_dir, &mut diagnostics)?;
+            native_sources = Some(s.sources);
+            db_startup_meta = Some((s.state, s.entry));
+            s.config
         } else {
-            let (config, sources) = load_operator_config_captured(&cli.config, &mut diagnostics)?;
+            let (cfg, sources) = load_operator_config_captured(&cli.config, &mut diagnostics)?;
             anyhow::ensure!(
-                sources.is_some() || !config.experimental.native_api.config_write,
+                sources.is_some() || !cfg.experimental.native_api.config_write,
                 "native configuration administration requires a dae source file"
             );
             native_sources = sources;
-            config
+            cfg
         };
         #[cfg(not(feature = "native_api"))]
         let mut config = load_operator_config(cli.config.to_str().unwrap(), &mut diagnostics)?;
@@ -522,26 +473,23 @@ pub async fn run_with_apis(
             requested_data_dir.display(),
             runtime_data_dir.display()
         );
-        honk_config::paths::set_data_dir(runtime_data_dir).map_err(|requested| {
+        honk_config::paths::set_data_dir(runtime_data_dir).map_err(|req| {
             anyhow::anyhow!(
                 "runtime data directory is already {}; cannot switch to {}",
                 honk_config::paths::data_dir().display(),
-                requested.display()
+                req.display()
             )
         })?;
-        // Make `direct`/`block` usable as group members without declaring them
-        // in the config (Direct/Block protocols → DirectHandler/BlockHandler).
         config.ensure_builtin_nodes();
-
-        // Effective log level: --debug flag > RUST_LOG env > config log.level >
-        // "info".
-        let config_level = config.log.effective_level();
-        let default_level = if cli.debug { "debug" } else { config_level };
+        let default_level = if cli.debug {
+            "debug"
+        } else {
+            config.log.effective_level()
+        };
         let env_filter =
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
                 tracing_subscriber::EnvFilter::new(format!("{default_level},{QUIET_LOG_TARGETS}"))
             });
-
         let log_file_path = resolved_log_file_path(&config, cli.log_file.as_deref());
         let (log_file_layer, log_file_level) = if let Some(path) = log_file_path.as_ref() {
             let file = RotatingLogFile::open(path, LOG_FILE_LIMIT)?;
@@ -578,22 +526,17 @@ pub async fn run_with_apis(
         log_file_level,
         env_filter,
     ) = match startup {
-        Ok(startup) => startup,
-        Err(error) => {
+        Ok(s) => s,
+        Err(err) => {
             report_startup_failure(&diagnostics);
-            return Err(error);
+            return Err(err);
         }
     };
 
-    // Console, optional file, and Clash API output use independent layers.
-    // With no `/logs` subscription, the API layer contributes no callsite interest.
     #[cfg(feature = "clash_api")]
     let (clash_log_layer, clash_log_handle) = clash_log::layer();
     #[cfg(feature = "native_api")]
-    let native_log_layer = native_api_bridge
-        .as_deref()
-        .map(|bridge| bridge.tracing_layer());
-
+    let native_log_layer = native_api_bridge.as_deref().map(|b| b.tracing_layer());
     use tracing_subscriber::prelude::*;
     let (console_filter, console_level) =
         tracing_subscriber::reload::Layer::new(env_filter.clone());
@@ -627,26 +570,14 @@ pub async fn run_with_apis(
     let _ = (console_level, log_file_level, env_filter);
 
     info!(
-        since_main_ms = format_args!(
-            "{:.1}",
-            platform::PROCESS_ENTRY
-                .get()
-                .map_or(0.0, |entry| entry.elapsed().as_secs_f64() * 1000.0)
-        ),
-        "honk-core {} starting", VERSION
+        "honk-core {} starting (config: {})",
+        VERSION,
+        cli.config.display()
     );
-    info!("Config: {}", cli.config.display());
     if let Some(error) = data_dir_creation_error {
-        warn!(
-            requested = %requested_data_dir.display(),
-            fallback = %honk_config::paths::data_dir().display(),
-            %error,
-            "Runtime data directory is unusable; using process working directory"
-        );
+        warn!(requested = %requested_data_dir.display(), fallback = %honk_config::paths::data_dir().display(), %error, "Runtime data directory is unusable; using process working directory");
     }
     report_detailed_diagnostics(&diagnostics);
-    info!(directory = %honk_config::paths::data_dir().display(), "Runtime data directory configured");
-    // Before dae0 is replaced below, so a bad mark leaves it alone.
     let parsed_bypass_marks = config
         .ebpf_inbound()
         .parse_bypass_marks()
@@ -654,7 +585,6 @@ pub async fn run_with_apis(
     let bypass_mark_table = honk_ebpf_common::BypassMarkTable::from_rules(&parsed_bypass_marks)
         .map_err(anyhow::Error::msg)?;
     let degradations = Arc::new(degradations::Degradations::default());
-    // Before `/run/netns` may be mounted over.
     let _namespaces = honk_transport::netns::install(&config.network_namespaces)?;
     #[cfg(all(feature = "ebpf", not(target_os = "android")))]
     let (mut _dae0_guard, daens_cfg_tx, mut daens_setup_task) = if !mock_mode {
@@ -672,53 +602,31 @@ pub async fn run_with_apis(
     let db_store_state = db_startup_meta.as_ref().map(|(state, _)| Arc::clone(state));
     #[cfg(not(feature = "native_api"))]
     let db_store_state: Option<Arc<honk_provider::state::StateDb>> = None;
-    let state_db_task = if db_store_state.is_none() {
+    let state_db_task = db_store_state.is_none().then(|| {
         spawn_open_state_db(
             cli.store == ConfigStore::Db,
             &config,
             honk_config::paths::data_dir().to_path_buf(),
             Arc::clone(&degradations),
         )
-    } else {
-        None
-    };
+    });
     let legacy_cache = {
         let config_dir = cli.config.parent();
         #[cfg(feature = "native_api")]
         let config_dir = db_startup_meta
             .as_ref()
-            .map_or(config_dir, |(_, entry)| entry.parent());
+            .map_or(config_dir, |(_, e)| e.parent());
         honk_provider::state::import::LegacyCache::locate(None, None, config_dir)
     };
-    if let Some(path) = log_file_path.as_ref() {
-        info!(path = %path.display(), "File logging enabled");
-    }
-
-    let effective_nofile = match raise_nofile_rlimit() {
-        Ok(limit) => limit,
-        Err(error) => {
-            warn!(%error, "Failed to read NOFILE rlimit; using conservative budget");
-            1_024
-        }
-    };
-    let mut resource_budget = control::ResourceBudget::for_nofile(effective_nofile);
-    match total_memory_bytes() {
-        Some(memory) => resource_budget = resource_budget.with_memory(memory),
-        None => warn!(
-            "Failed to read MemTotal; using descriptor-only UDP endpoints and the default DNS query ceiling"
-        ),
+    let effective_nofile = raise_nofile_rlimit().unwrap_or_else(|e| {
+        warn!(%e, "Failed to read NOFILE rlimit; using conservative budget");
+        1_024
+    });
+    let mut resource_budget = crate::control::ResourceBudget::for_nofile(effective_nofile);
+    if let Some(memory) = total_memory_bytes() {
+        resource_budget = resource_budget.with_memory(memory);
     }
     let dns_socket_budget = honk_dns::transport::DnsSocketBudget::new(resource_budget.dns_sockets);
-    let tcp_flow_max = resource_budget.active_tcp_flows.saturating_mul(2);
-    if tcp_flow_max < 256 {
-        warn!(
-            nofile = resource_budget.effective_nofile,
-            tcp_floor = resource_budget.active_tcp_flows,
-            tcp_max = tcp_flow_max,
-            "Low TCP flow admission ceiling; raise RLIMIT_NOFILE in the service limits to avoid gateway-wide backpressure"
-        );
-    }
-
     honk_transport::util::init_bypass_mark(config.ebpf_inbound().effective_so_mark())?;
     crate::install_roots(&config)?;
     honk_transport::util::init_bypass_marks(bypass_mark_table)?;
@@ -726,55 +634,34 @@ pub async fn run_with_apis(
     platform::network::set_default_interface_probe(|| {
         honk_ebpf_runtime::detect_default_interface()
             .and_then(platform::DefaultInterface::named)
-            // The first lookup knows IPv4 routes only.
             .or_else(|| platform::detect_default_interface(&[]))
     });
     #[cfg(all(target_os = "android", feature = "ebpf"))]
     honk_transport::util::set_wan_device(detect_default_interface().as_deref());
-
     #[cfg(feature = "ebpf")]
-    let bpf_object_bytes: Option<std::borrow::Cow<'static, [u8]>> = if cli.mock_ebpf {
-        None
-    } else {
-        Some(match &cli.bpf_object {
-            Some(path) => {
-                info!("Loading real eBPF backend from {}", path.display());
-                std::borrow::Cow::Owned(std::fs::read(path).map_err(|e| {
-                    anyhow::anyhow!("failed to read eBPF object file {}: {}", path.display(), e)
-                })?)
-            }
-            None => {
-                info!("Loading real eBPF backend from built-in object");
-                std::borrow::Cow::Borrowed(DEFAULT_BPF_OBJECT)
-            }
+    let bpf_object_bytes: Option<std::borrow::Cow<'static, [u8]>> = (!cli.mock_ebpf)
+        .then(|| match &cli.bpf_object {
+            Some(path) => std::fs::read(path)
+                .map(std::borrow::Cow::Owned)
+                .map_err(|e| {
+                    anyhow::anyhow!("failed to read eBPF object file {}: {e}", path.display())
+                }),
+            None => Ok(std::borrow::Cow::Borrowed(DEFAULT_BPF_OBJECT)),
         })
-    };
-
+        .transpose()?;
     #[cfg(feature = "ebpf")]
     if bpf_object_bytes.is_some() {
         raise_memlock_rlimit();
     }
-
     #[cfg(all(feature = "ebpf", target_os = "android"))]
     if let Some(object) = bpf_object_bytes.as_deref() {
         ebpf::real::android_preflight(object, config.ebpf_inbound().effective_so_mark())
-            .map_err(|error| error.context("Android eBPF phase-0 preflight"))?;
-        info!("Android eBPF phase-0 preflight passed without network mutations");
+            .map_err(|e| e.context("Android eBPF phase-0 preflight"))?;
     }
-
-    // Install the bootstrap resolver for proxy-server hostname lookups so
-    // node dials never depend on the (potentially self-intercepted) regular
-    // DNS path — without it a restart can deadlock: nodes are unreachable
-    // because their hostnames do not resolve, and the hostnames do not
-    // resolve because no node is reachable yet.
     let bootstrap_server = config.routing.default_domain_resolver_server();
     honk_transport::bootstrap::set_global(honk_transport::bootstrap::BootstrapResolver::parse(
         bootstrap_server,
     ));
-    if !bootstrap_server.is_empty() {
-        info!("Bootstrap resolver: {}", bootstrap_server);
-    }
-
     #[cfg(feature = "native_api")]
     if let Some(bridge) = native_api_bridge.as_deref() {
         bridge.record_db()?;
@@ -791,7 +678,7 @@ pub async fn run_with_apis(
             None,
             None,
             Some((
-                state_db_task.expect("checked above"),
+                state_db_task.expect("checked"),
                 DeferredClaimSpec::from_config(&config),
             )),
         )
@@ -802,7 +689,7 @@ pub async fn run_with_apis(
                 .map_err(|_| anyhow::anyhow!("state database loader thread panicked"))??,
             None => (None, false),
         };
-        let claimed = claim_state(
+        let c = claim_state(
             db_store_state.or(opened_db),
             state_reset,
             &config,
@@ -810,19 +697,15 @@ pub async fn run_with_apis(
             subscription::legacy_store_roots(),
             &degradations,
         );
-        (claimed.state_db, claimed.subscriptions, None)
+        (c.state_db, c.subscriptions, None)
     };
     let mut subscription_inputs = Some((claimed_subscriptions, diagnostics));
     let mut prepared_subscriptions = if deferred_subscriptions {
         None
     } else {
-        let (store, diagnostics) = subscription_inputs.take().unwrap();
-        Some(prepare_startup_subscriptions(&mut config, store, diagnostics).await?)
+        let (store, diags) = subscription_inputs.take().unwrap();
+        Some(prepare_startup_subscriptions(&mut config, store, diags).await?)
     };
-
-    // The old instance owns queue 320 until this lock is released. Check
-    // NFQUEUE only after the handoff so a transient busy result cannot turn
-    // a healthy restart into a permanently degraded process.
     let nfqueue_unavailable =
         !cli.userspace_only && prepare_nfqueue_startup(&mut config, mock_mode);
     #[cfg(feature = "ebpf")]
@@ -838,23 +721,21 @@ pub async fn run_with_apis(
     #[cfg(feature = "native_api")]
     let native_enabled = config.experimental.native_api.enabled;
     #[cfg(feature = "ebpf")]
-    let (startup_tproxy_port, startup_lan_interface, startup_wan_interface) = (
+    let (startup_tproxy_port, startup_tproxy_mark, startup_lan_interface, startup_wan_interface) = (
         config.ebpf_inbound().tproxy_port,
+        config.ebpf_inbound().tproxy_mark,
         config.ebpf_inbound().lan_interface.clone(),
         config.ebpf_inbound().wan_interface.clone(),
     );
-    let startup_tproxy_mark = config.ebpf_inbound().tproxy_mark;
     #[cfg(all(feature = "ebpf", not(target_os = "android")))]
     if let Some(tx) = daens_cfg_tx {
         let _ = tx.send((startup_tproxy_mark, startup_tproxy_port));
     }
     let mut deferred_config = None;
     let control_plane_prep = if !mock_mode && prepared_subscriptions.is_some() {
-        // A task spawned here waits in this worker's LIFO slot, which no other
-        // worker steals, until the synchronous eBPF startup below yields.
-        let runtime = tokio::runtime::Handle::current();
+        let rt = tokio::runtime::Handle::current();
         let prep = prepare_control_plane_inputs(config, dns_socket_budget.clone(), resource_budget);
-        Some(tokio::task::spawn_blocking(move || runtime.block_on(prep)))
+        Some(tokio::task::spawn_blocking(move || rt.block_on(prep)))
     } else {
         deferred_config = Some(config);
         None
@@ -867,25 +748,14 @@ pub async fn run_with_apis(
         {
             _dae0_guard = None;
         }
-        if cli.userspace_only {
-            info!("No ebpf inbound configured; running without the kernel datapath");
-        } else {
-            info!("Using mock eBPF backend");
-        }
         Box::new(ebpf::mock::MockEbpfBackend::new())
     } else {
         #[cfg(feature = "ebpf")]
         {
-            let bpf_object_bytes = bpf_object_bytes
-                .as_deref()
-                .expect("real eBPF startup has phase-0 object bytes");
+            let obj = bpf_object_bytes.as_deref().expect("real eBPF object bytes");
             #[cfg(target_os = "android")]
             let (guard, dae0_setup) = {
                 let (guard, dae0_setup) = daens::create_dae0_link()?;
-                info!(
-                    "dae0 link created before eBPF load (ifindex={})",
-                    dae0_setup.ifindex()
-                );
                 daens_setup_task = Some(std::thread::spawn(move || {
                     daens::setup_daens_namespace(startup_tproxy_mark, startup_tproxy_port)
                 }));
@@ -896,15 +766,12 @@ pub async fn run_with_apis(
                 _dae0_guard = Some(guard);
             }
             #[cfg(not(target_os = "android"))]
-            let dae0_source = daens::Dae0Source::Pending(
-                _dae0_guard
-                    .as_mut()
-                    .expect("real eBPF startup initialized pending dae0 guard"),
-            );
+            let dae0_source =
+                daens::Dae0Source::Pending(_dae0_guard.as_mut().expect("pending dae0 guard"));
             #[cfg(target_os = "android")]
             let dae0_source = daens::Dae0Source::Ready(&dae0_setup);
             let (backend, handoff) = ebpf::real::start_interfaces_with_btf(
-                bpf_object_bytes,
+                obj,
                 &cli.bpf_pin_root,
                 startup_tproxy_port,
                 dae0_source,
@@ -918,24 +785,21 @@ pub async fn run_with_apis(
             )
             .await?;
             interface_handoff = Some(handoff);
-
             Box::new(backend)
         }
         #[cfg(not(feature = "ebpf"))]
         {
-            info!("eBPF feature not compiled in, using mock backend");
             Box::new(ebpf::mock::MockEbpfBackend::new())
         }
     };
     #[cfg(feature = "ebpf")]
     let mut ebpf_backend = ebpf_backend;
-
     let (state_db, deferred_subscriptions_store) = if let Some((task, spec)) = deferred_state_claim
     {
         let (opened_db, state_reset) = task
             .join()
             .map_err(|_| anyhow::anyhow!("state database loader thread panicked"))??;
-        let claimed = claim_state_with_spec(
+        let c = claim_state_with_spec(
             opened_db,
             state_reset,
             &spec,
@@ -943,104 +807,55 @@ pub async fn run_with_apis(
             subscription::legacy_store_roots(),
             &degradations,
         );
-        (claimed.state_db, claimed.subscriptions)
+        (c.state_db, c.subscriptions)
     } else {
         (state_db, None)
     };
-
-    // First-fetch tasks may outlive the startup grace period. The Android
-    // registrar must therefore exist before any subscription opens a socket.
-    let (mut subscription_supervisor, startup_diagnostics) =
-        if let Some(mut prepared) = prepared_subscriptions.take() {
-            if deferred_subscriptions_store.is_some() {
-                prepared.0.set_store(deferred_subscriptions_store);
-            }
-            prepared
-        } else {
-            let (store, diagnostics) = subscription_inputs.take().unwrap();
-            let store = deferred_subscriptions_store.or(store);
-            let cfg = deferred_config
-                .as_mut()
-                .expect("deferred subscriptions retain mutable startup config");
-            prepare_startup_subscriptions(cfg, store, diagnostics).await?
-        };
-
-    if !mock_mode {
-        #[cfg(feature = "ebpf")]
-        {
-            // Attach dae0_ingress on dae0 in the host namespace, then ensure the
-            // concurrent daens namespace setup succeeded before attaching sk_lookup
-            // and dae0peer_ingress inside daens.
-            ebpf_backend.attach_dae0_programs()?;
-            info!("dae0 programs attached");
-
-            if let Some(handle) = daens_setup_task.take() {
-                handle
-                    .join()
-                    .map_err(|_| anyhow::anyhow!("daens namespace setup thread panicked"))??;
-            }
-            info!("dae0peer configured in daens netns");
-
-            // Attach the sk_lookup program in daens (scoped switch inside
-            // the backend).  It overrides socket selection for proxy-bound
-            // packets arriving on dae0peer and delivers them to the TPROXY
-            // listener while keeping the original destination intact.
-            ebpf_backend.attach_sk_lookup()?;
-            info!("tproxy_sk_lookup attached in daens");
-
-            // Attach the dae0peer TC ingress program (scoped switch inside
-            // the backend).  It uses bpf_sk_assign() to hand proxy-bound
-            // packets to the transparent listener socket while preserving
-            // the original destination.
-            ebpf_backend.attach_dae0peer_ingress()?;
-            info!("dae0peer_ingress attached in daens");
+    let (subscription_supervisor, startup_diagnostics) = if let Some(mut prepared) =
+        prepared_subscriptions.take()
+    {
+        if deferred_subscriptions_store.is_some() {
+            prepared.0.set_store(deferred_subscriptions_store);
         }
+        prepared
     } else {
-        info!("Skipping real interface binding (mock mode)");
-    }
-
-    // We follow Go dae-core: no global iptables PREROUTING rules. Proxy-bound
-    // traffic is selected by the LAN ingress TC eBPF program and redirected to
-    // the dae0 link; dae0peer_ingress / tproxy_sk_lookup in daens then assign
-    // it (bpf_sk_assign) to the TPROXY listener sockets bound inside daens.
-    // Accepted connections are handled on host-netns worker threads, and
-    // replies to the client egress dae0peer and take the host dae0_ingress
-    // rewrite path. Direct traffic bypasses userspace.
+        let (store, diags) = subscription_inputs.take().unwrap();
+        let cfg = deferred_config.as_mut().expect("deferred startup config");
+        prepare_startup_subscriptions(cfg, deferred_subscriptions_store.or(store), diags).await?
+    };
+    #[cfg(feature = "ebpf")]
     if !mock_mode {
-        info!(
-            "Using eBPF TC redirect datapath (tproxy_mark=0x{:x})",
-            startup_tproxy_mark
-        );
-    } else {
-        info!("Skipping eBPF datapath setup (mock mode)");
+        ebpf_backend.attach_dae0_programs()?;
+        if let Some(h) = daens_setup_task.take() {
+            h.join()
+                .map_err(|_| anyhow::anyhow!("daens namespace setup thread panicked"))??;
+        }
+        ebpf_backend.attach_sk_lookup()?;
+        ebpf_backend.attach_dae0peer_ingress()?;
     }
-
-    let prep_wait = std::time::Instant::now();
     let prepared_cp = match control_plane_prep {
-        Some(handle) => handle
+        Some(h) => h
             .await
-            .map_err(|error| anyhow::anyhow!("control-plane preparation panicked: {error}"))??,
+            .map_err(|e| anyhow::anyhow!("control-plane preparation panicked: {e}"))??,
         None => {
             prepare_control_plane_inputs(
-                deferred_config.expect("startup config available for control-plane prep"),
+                deferred_config.expect("startup config"),
                 dns_socket_budget,
                 resource_budget,
             )
             .await?
         }
     };
-    info!(
-        wait_ms = format_args!("{:.1}", prep_wait.elapsed().as_secs_f64() * 1000.0),
-        "Control-plane preparation joined"
-    );
     ebpf::record_pname_routing(prepared_cp.router(), ebpf_backend.as_ref(), &degradations);
     let dns_upstream_pool = prepared_cp.dns_upstream_pool();
-    let finish_started = std::time::Instant::now();
-    let mut control_plane = control::ControlPlane::finish_with_ebpf(
+    let mut control_plane = crate::control::ControlPlane::finish_with_ebpf_and_state(
         prepared_cp,
         ebpf_backend,
         Arc::clone(&degradations),
+        state_db.clone(),
+        None,
     )?;
+    let core = Arc::clone(control_plane.core());
     honk_transport::bootstrap::set_node_host_resolver(Some(honk_dns::node_host::resolver(
         &control_plane.dns_service(),
     )));
@@ -1052,13 +867,29 @@ pub async fn run_with_apis(
             .startup_downgrades()
             .record_nfqueue_unavailable();
     }
+    let mut abort = AbortState {
+        cp: None,
+        ebpf: None,
+        core: Some(Arc::clone(&core)),
+        subscriptions: None,
+        #[cfg(feature = "clash_api")]
+        clash_api: None,
+        #[cfg(feature = "native_api")]
+        native_bridge: native_api_bridge.as_deref(),
+        #[cfg(feature = "native_api")]
+        native_started: false,
+        #[cfg(feature = "native_api")]
+        phase_notifier: None,
+        #[cfg(not(feature = "native_api"))]
+        _marker: std::marker::PhantomData,
+    };
     #[cfg(feature = "native_api")]
     if native_enabled {
-        let bridge = native_api_bridge.as_deref().ok_or_else(|| {
-            anyhow::anyhow!(
-                "experimental.native_api.enabled is true, but no native-api bridge was registered"
-            )
-        })?;
+        let Some(bridge) = native_api_bridge.as_deref() else {
+            abort.cp = Some(control_plane);
+            abort.subscriptions = Some(subscription_supervisor);
+            return Err(abort.abort(anyhow::anyhow!("experimental.native_api.enabled is true, but no native-api bridge was registered")).await);
+        };
         bridge.attach_observation(&mut control_plane).await;
     }
     control_plane
@@ -1073,335 +904,47 @@ pub async fn run_with_apis(
             control_plane.ebpf_handle(),
             control_plane.config_handle(),
             control_plane.command_sender(),
-            || control::ControlCommand::NetworkChanged,
+            || crate::control::ControlCommand::NetworkChanged,
             Arc::clone(&degradations),
             handoff,
         )
     }));
-
-    // Wire GroupManager into DNS outbound selection (Selector/URLTest/…).
     dns_upstream_pool.set_group_manager(Some(control_plane.group_manager()));
     dns_upstream_pool.set_traffic_router(Some(control_plane.traffic_router()));
-    info!(
-        finish_ms = format_args!("{:.1}", finish_started.elapsed().as_secs_f64() * 1000.0),
-        "DNS upstream pool attached to SharedGroupManager + traffic Router"
-    );
-    let wiring_started = std::time::Instant::now();
-
-    // Runtime state (selector choices, clash mode): with
-    // `experimental.cache_file` enabled, imports a legacy cache.db, restores
-    // Selector choices, and wires change persistence into the group manager.
-    control_plane
-        .init_cache_db(state_db.clone(), Some(legacy_cache))
-        .await;
-
-    #[cfg(feature = "tailscale")]
-    let tailscale_manager = {
-        let config_handle = control_plane.config_handle();
-        let cfg = config_handle.read().await;
-        if !cfg.has_tailscales() {
-            None
-        } else {
-            let alive = control_plane.alive_set();
-            let shared_outbounds = download_route::SharedOutbounds {
-                router: control_plane.traffic_router(),
-                config: Arc::clone(&config_handle),
-                group_manager: control_plane.group_manager(),
-                proxy_registry: control_plane.proxy_registry(),
-                runtime_registry: control_plane.runtime_registry(),
-            };
-            let manager = tailscale::TailscaleManager::start_all_with_outbounds(
-                &cfg,
-                state_db.clone(),
-                Some(shared_outbounds),
-                Arc::new(move |_| {
-                    alive.notify_policy_change();
-                }),
-            )
-            .await?;
-            manager.register_outbounds(&control_plane.proxy_registry());
-            dns_upstream_pool.sync_tailscale_handles(|host| manager.get(host));
-            drop(cfg);
-            control_plane.set_tailscale_manager(Arc::clone(&manager));
-            Some(manager)
-        }
-    };
-    // The initial runtime owns the pool now; keeping this handle would pin the
-    // startup traffic router snapshot after that runtime retires.
     drop(dns_upstream_pool);
-
-    #[cfg(feature = "clash_api")]
-    let clash_cfg = control_plane
-        .config_handle()
-        .read()
-        .await
-        .experimental
-        .clash_api
-        .clone();
-    let clash_modes: std::sync::Arc<[String]> = control_plane
-        .config_handle()
-        .read()
-        .await
-        .experimental
-        .clash_api
-        .effective_modes()
-        .into();
-    let native_mode = cfg!(feature = "native_api")
-        && control_plane
-            .config_handle()
-            .read()
-            .await
-            .experimental
-            .native_api
-            .enabled;
-    let mode_value = match native_mode {
-        #[cfg(feature = "native_api")]
-        true => mode::ModeState::native(clash_modes.clone()),
-        #[cfg(not(feature = "native_api"))]
-        true => unreachable!("native mode needs the native-api feature"),
-        false => {
-            let mode_db = control_plane.mode_db();
-            #[cfg(feature = "clash_api")]
-            let mode =
-                startup_clash_mode(mode_db.as_deref(), &clash_modes, &clash_cfg.default_mode);
-            #[cfg(not(feature = "clash_api"))]
-            let mode = "Rule".to_owned();
-            let (default_selection, valid_global_selections) = {
-                let config = control_plane.config_handle();
-                let config = config.read().await;
-                let selections = config
-                    .groups()
-                    .map(|group| group.name.clone())
-                    .chain(config.nodes().map(|node| node.name.clone()))
-                    .collect::<Vec<_>>();
-                (selections.first().cloned().unwrap_or_default(), selections)
-            };
-            let global_selection = mode_db
-                .as_ref()
-                .and_then(|db| db.load_clash_global())
-                .filter(|selection| {
-                    valid_global_selections
-                        .iter()
-                        .any(|valid| valid == selection)
-                })
-                .unwrap_or(default_selection);
-            mode::ModeState::with_modes(clash_modes.clone(), &mode, global_selection)
-        }
-    };
-    let mode_state: mode::SharedModeState =
-        std::sync::Arc::new(parking_lot::RwLock::new(mode_value));
-    control_plane.set_mode_state(mode_state.clone());
-
-    let box_rt = {
-        let config_handle = control_plane.config_handle();
-        let cfg_snapshot = config_handle.read().await.clone();
-        let has_server_work = {
-            #[cfg(feature = "server")]
-            {
-                let has_tailscale_endpoints = {
-                    #[cfg(feature = "tailscale")]
-                    {
-                        tailscale_manager.is_some() && cfg_snapshot.has_tailscales()
-                    }
-                    #[cfg(not(feature = "tailscale"))]
-                    {
-                        false
-                    }
-                };
-                let has_non_ts_endpoints = cfg_snapshot
-                    .endpoints
-                    .iter()
-                    .any(|e| e.kind() != honk_config::endpoint::EndpointType::Tailscale);
-                let has_userspace_inbounds = cfg_snapshot
-                    .inbounds
-                    .iter()
-                    .any(|i| i.kind() != honk_config::inbound::InboundType::Ebpf);
-                has_userspace_inbounds || has_non_ts_endpoints || has_tailscale_endpoints
-            }
-            #[cfg(not(feature = "server"))]
-            {
-                false
-            }
-        };
-        if !has_server_work
-            && cfg_snapshot.services.is_empty()
-            && cfg_snapshot.certificate_providers.is_empty()
-        {
-            None
-        } else {
-            #[cfg_attr(not(feature = "server"), allow(unused_mut))]
-            let mut rt = box_runtime::BoxRuntime::from_config(&cfg_snapshot)?;
-            #[cfg(feature = "server")]
-            if has_server_work {
-                let non_ts_endpoints: Vec<_> = cfg_snapshot
-                    .endpoints
-                    .iter()
-                    .filter(|e| e.kind() != honk_config::endpoint::EndpointType::Tailscale)
-                    .cloned()
-                    .collect();
-                #[cfg_attr(not(feature = "tailscale"), allow(unused_mut))]
-                let mut ep_mgr = honk_endpoint::EndpointManager::from_configs(&non_ts_endpoints)?;
-                #[cfg(feature = "tailscale")]
-                if let Some(ts_mgr) = &tailscale_manager {
-                    for ts in cfg_snapshot.tailscales() {
-                        if let Some(handle) = ts_mgr.get(&ts.name)
-                            && ep_mgr.get(&ts.name).is_none()
-                        {
-                            let ep = honk_endpoint::TailscaleEndpoint::new(ts.clone());
-                            ep.attach_handle(handle);
-                            let _ = ep_mgr.register(Arc::new(ep));
-                        }
-                    }
-                }
-                let ep_mgr = Arc::new(ep_mgr);
-                let source = Arc::new(flow_router::gateway::GatewayFlowSource::new(
-                    control_plane.traffic_router(),
-                    Arc::clone(&config_handle),
-                    control_plane.group_manager(),
-                    control_plane.runtime_registry(),
-                    &cfg_snapshot,
-                    Some(Arc::clone(&ep_mgr)),
-                    Some(control_plane.dns_service()),
-                    mode_state.clone(),
-                    #[cfg(feature = "native_api")]
-                    control_plane.observation(),
-                    std::time::Duration::from_secs(10),
-                ));
-                let router: Arc<dyn honk_inbound::InboundRouter> = Arc::new(
-                    flow_router::FlowRouter::new(source, control_plane.proxy_registry())
-                        .with_tracker(Some(control_plane.connection_tracker()))
-                        .with_supports_dns(true),
-                );
-                let mut userspace_inbounds: Vec<_> = cfg_snapshot
-                    .inbounds
-                    .iter()
-                    .filter(|i| i.kind() != honk_config::inbound::InboundType::Ebpf)
-                    .cloned()
-                    .collect();
-                for inbound in &mut userspace_inbounds {
-                    let inbound_tag = inbound.tag().to_owned();
-                    if let Some(tls) = inbound.tls_mut()
-                        && let Some(provider_tag) = tls
-                            .certificate_provider
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                    {
-                        let provider_cfg = cfg_snapshot
-                            .certificate_providers
-                            .iter()
-                            .find(|cp| cp.tag() == provider_tag)
-                            .ok_or_else(|| {
-                                anyhow::anyhow!(
-                                    "inbound '{inbound_tag}': certificate_provider '{provider_tag}' not found"
-                                )
-                            })?;
-                        match provider_cfg {
-                            honk_config::experimental::CertificateProviderConfig::OriginCa {
-                                certificate_path,
-                                key_path,
-                                certificate,
-                                key,
-                                ..
-                            } => {
-                                if !certificate.is_empty() && !key.is_empty() {
-                                    tls.certificate = certificate.clone();
-                                    tls.key = key.clone();
-                                } else if let (Some(c), Some(k)) =
-                                    (certificate_path.as_deref(), key_path.as_deref())
-                                {
-                                    tls.certificate_path = Some(c.to_owned());
-                                    tls.key_path = Some(k.to_owned());
-                                } else {
-                                    anyhow::bail!(
-                                        "inbound '{inbound_tag}': certificate_provider '{provider_tag}' has no certificate/key"
-                                    );
-                                }
-                            }
-                            honk_config::experimental::CertificateProviderConfig::Acme {
-                                domain,
-                                data_directory,
-                                certificate_path,
-                                key_path,
-                                ..
-                            } => {
-                                if let (Some(c), Some(k)) =
-                                    (certificate_path.as_deref(), key_path.as_deref())
-                                {
-                                    tls.certificate_path = Some(c.to_owned());
-                                    tls.key_path = Some(k.to_owned());
-                                } else if let (Some(dir), Some(primary)) =
-                                    (data_directory.as_deref(), domain.first())
-                                {
-                                    let base = std::path::PathBuf::from(dir);
-                                    tls.certificate_path = Some(
-                                        base.join(format!("{primary}.crt"))
-                                            .to_string_lossy()
-                                            .into_owned(),
-                                    );
-                                    tls.key_path = Some(
-                                        base.join(format!("{primary}.key"))
-                                            .to_string_lossy()
-                                            .into_owned(),
-                                    );
-                                } else {
-                                    anyhow::bail!(
-                                        "inbound '{inbound_tag}': acme certificate_provider '{provider_tag}' requires certificate_path/key_path or data_directory+domain"
-                                    );
-                                }
-                            }
-                        }
-                        tls.certificate_provider = None;
-                    }
-                }
-                if !userspace_inbounds.is_empty() {
-                    rt.register_component(Arc::new(box_runtime::InboundComponent::new(
-                        userspace_inbounds,
-                        Arc::clone(&router),
-                    )));
-                }
-                if !ep_mgr.is_empty() {
-                    rt.register_component(Arc::new(box_runtime::EndpointComponent::new(
-                        Arc::clone(&ep_mgr),
-                        Arc::clone(&router),
-                    )));
-                }
-            }
-            rt.start().await?;
-            Some(rt)
-        }
-    };
-
+    control_plane
+        .init_cache_db(state_db, Some(legacy_cache))
+        .await;
+    let mode_state = control_plane.mode_state_handle();
+    control_plane.set_mode_state(Arc::clone(&mode_state));
     if let Err(error) = control_plane.start_datapath_flags_coordinator() {
-        return Err(
-            abort_startup(&mut control_plane, subscription_supervisor, box_rt, error).await,
-        );
+        abort.cp = Some(control_plane);
+        abort.subscriptions = Some(subscription_supervisor);
+        return Err(abort.abort(error).await);
     }
 
     #[cfg(feature = "native_api")]
+    let phase_notifier = control_plane.phase_notifier();
+    #[cfg(feature = "native_api")]
+    {
+        abort.phase_notifier = Some(phase_notifier.clone());
+    }
+    #[cfg(feature = "native_api")]
     let native_started = if native_enabled {
-        let bridge = match native_api_bridge.as_deref() {
-            Some(bridge) => bridge,
-            None => {
-                return Err(abort_startup(
-                    &mut control_plane,
-                    subscription_supervisor,
-                    box_rt,
-                    anyhow::anyhow!(
-                        "experimental.native_api.enabled is true, but no native-api bridge was registered"
-                    ),
-                )
-                .await);
-            }
+        let Some(bridge) = native_api_bridge.as_deref() else {
+            abort.cp = Some(control_plane);
+            abort.subscriptions = Some(subscription_supervisor);
+            return Err(abort.abort(anyhow::anyhow!("experimental.native_api.enabled is true, but no native-api bridge was registered")).await);
         };
         if let Err(error) = bridge
             .start_listener(&mut control_plane, started_at, started, engine_level)
             .await
         {
-            return Err(
-                abort_startup(&mut control_plane, subscription_supervisor, box_rt, error).await,
-            );
+            abort.cp = Some(control_plane);
+            abort.subscriptions = Some(subscription_supervisor);
+            return Err(abort.abort(error).await);
         }
+        abort.native_started = true;
         true
     } else {
         false
@@ -1410,8 +953,14 @@ pub async fn run_with_apis(
     #[cfg_attr(not(feature = "clash_api"), allow(unused_variables))]
     let (reload_requester, mut reload_requests) =
         configuration::ReloadRequester::new((!cli.merged_config).then(|| cli.config.clone()));
-    // Starts only when external_controller is configured; bind/parse
-    // failures are logged and never abort startup.
+    #[cfg(feature = "clash_api")]
+    let clash_cfg = control_plane
+        .config_handle()
+        .read()
+        .await
+        .experimental
+        .clash_api
+        .clone();
     #[cfg(feature = "clash_api")]
     let mut clash_api_component: Option<Arc<dyn honk_adapter::Lifecycle>> = None;
     #[cfg(feature = "clash_api")]
@@ -1431,124 +980,75 @@ pub async fn run_with_apis(
                 .to_string_lossy()
                 .into_owned()
         };
-        // A bare ":port" listens on all IPv4 interfaces.
         let listen_str = if clash_cfg.external_controller.starts_with(':') {
             format!("0.0.0.0{}", clash_cfg.external_controller)
         } else {
             clash_cfg.external_controller.clone()
         };
-        let listen = match listen_str.parse::<std::net::SocketAddr>() {
-            Ok(listen) => Some(listen),
-            Err(_) if clash_cfg.external_controller.is_empty() => None,
-            Err(error) => {
-                warn!(
-                    "invalid clash_api external_controller '{}': {}",
-                    clash_cfg.external_controller, error
-                );
-                None
-            }
-        };
+        let listen = listen_str.parse::<std::net::SocketAddr>().ok();
         if listen.is_some() || has_api_services {
-            let factory = match clash_api_factory {
-                Some(factory) => factory,
-                None => {
-                    return Err(abort_startup(
-                        &mut control_plane,
-                        subscription_supervisor,
-                        box_rt,
-                        anyhow::anyhow!(
-                            "a control API is configured, but no Clash API constructor was registered"
-                        ),
-                    )
+            let Some(factory) = clash_api_factory else {
+                abort.cp = Some(control_plane);
+                abort.subscriptions = Some(subscription_supervisor);
+                return Err(abort
+                    .abort(anyhow::anyhow!(
+                        "a control API is configured, but no Clash API constructor was registered"
+                    ))
                     .await);
-                }
             };
-            let connection_tracker = control_plane.connection_tracker();
-            let ready_rx = control_plane.subscribe_clash_api_ready();
             let component = match factory(ClashApiLaunch {
                 listen,
-                ready_rx,
+                ready_rx: control_plane.subscribe_clash_api_ready(),
                 diagnostics: control_plane.diagnostics_handle(),
                 config: control_plane.config_handle(),
                 stats: control_plane.stats_handle(),
                 alive_set: control_plane.alive_set(),
                 group_manager: control_plane.group_manager(),
                 cache_db: control_plane.cache_db(),
-                connection_tracker,
+                connection_tracker: control_plane.connection_tracker(),
                 proxy_registry: control_plane.proxy_registry(),
                 runtime_registry: control_plane.runtime_registry(),
                 mode_state,
                 datapath_flags: control_plane
                     .datapath_flags_handle()
-                    .expect("datapath flags writer started above"),
+                    .expect("flags started"),
                 control: Some(control_plane.control_client()),
                 reload: reload_requester.clone(),
                 ui_download: control_plane.ui_download_handle(),
-                settings: clash_cfg.clone(),
+                settings: clash_cfg,
                 connection_pool: control_plane.connection_pool(),
                 external_ui,
                 router: control_plane.traffic_router(),
                 log_handle: clash_log_handle.clone(),
                 dns_service: control_plane.dns_service(),
             }) {
-                Ok(component) => component,
-                Err(error) => {
-                    return Err(abort_startup(
-                        &mut control_plane,
-                        subscription_supervisor,
-                        box_rt,
-                        error,
-                    )
-                    .await);
+                Ok(c) => c,
+                Err(err) => {
+                    abort.cp = Some(control_plane);
+                    abort.subscriptions = Some(subscription_supervisor);
+                    return Err(abort.abort(err).await);
                 }
             };
-            if let Err(error) = component.start(honk_adapter::StartStage::Initialize).await {
-                return Err(abort_startup(
-                    &mut control_plane,
-                    subscription_supervisor,
-                    box_rt,
-                    error,
-                )
-                .await);
-            }
-            if let Err(error) = component.start(honk_adapter::StartStage::Start).await {
-                return Err(abort_startup(
-                    &mut control_plane,
-                    subscription_supervisor,
-                    box_rt,
-                    error,
-                )
-                .await);
+            for stage in [
+                honk_adapter::StartStage::Initialize,
+                honk_adapter::StartStage::Start,
+            ] {
+                if let Err(err) = component.start(stage).await {
+                    abort.cp = Some(control_plane);
+                    abort.subscriptions = Some(subscription_supervisor);
+                    abort.clash_api = Some(component);
+                    return Err(abort.abort(err).await);
+                }
             }
             clash_api_component = Some(component);
         }
     }
 
-    info!(
-        wiring_ms = format_args!("{:.1}", wiring_started.elapsed().as_secs_f64() * 1000.0),
-        "Starting control plane listeners and accept loop"
-    );
-
     let cmd_tx = control_plane.command_sender();
-
-    let updater_outbounds = download_route::SharedOutbounds {
-        router: control_plane.traffic_router(),
-        config: control_plane.config_handle(),
-        group_manager: control_plane.group_manager(),
-        proxy_registry: control_plane.proxy_registry(),
-        runtime_registry: control_plane.runtime_registry(),
-    };
-    subscription_supervisor.route_through(updater_outbounds.clone());
-    subscription_supervisor.start(cmd_tx.clone());
-    if let Some(ntp) = control_plane.config_handle().read().await.ntp.clone() {
-        let outbounds = updater_outbounds.clone();
-        crate::ntp::spawn(ntp, move || outbounds.clone());
-    }
-    let _rule_set_updater_handle =
-        rule_set_remote::spawn_rule_set_updater(updater_outbounds, cmd_tx.clone());
-    #[cfg(feature = "native_api")]
-    control_plane.attach_subscriptions(subscription_supervisor.handle());
+    let shutdown_intent = control_plane.shutdown_intent();
     let reload_subscription_supervisor = subscription_supervisor.handle();
+    #[cfg(feature = "native_api")]
+    control_plane.attach_subscriptions(reload_subscription_supervisor.clone());
     #[cfg(feature = "native_api")]
     let native_configuration = if native_started {
         match native_api_bridge.as_deref() {
@@ -1569,21 +1069,97 @@ pub async fn run_with_apis(
         None
     };
 
-    // SIGHUP handler: reload configuration from disk and push it to the
-    // control plane without interrupting established connections.
-    let config_path = cli.config.clone();
-    let reload_tx = cmd_tx.clone();
+    // Build unified BoxRuntime in exact [0..=5] registration order (N8, N9).
+    let cfg_snapshot = core.view().config.clone();
+    let mut rt = match box_runtime::BoxRuntime::from_config(&cfg_snapshot) {
+        Ok(rt) => rt,
+        Err(err) => {
+            abort.cp = Some(control_plane);
+            abort.subscriptions = Some(subscription_supervisor);
+            #[cfg(feature = "clash_api")]
+            {
+                abort.clash_api = clash_api_component;
+            }
+            return Err(abort.abort(err).await);
+        }
+    };
+    let (fatal_tx, mut fatal_rx) = tokio::sync::oneshot::channel();
+    let ebpf_comp = Arc::new(EbpfInboundComponent::new(control_plane, fatal_tx));
+    let inbound_router: Arc<dyn honk_inbound::InboundRouter> = core.flow_router();
+    // [0] NtpComponent
+    if let Some(ntp) = cfg_snapshot.ntp.clone() {
+        let outbounds = core.shared_outbounds();
+        rt.register_component(Arc::new(crate::ntp::NtpComponent::new(ntp, move || {
+            outbounds.clone()
+        })));
+    }
+    // [1] EbpfInboundComponent
+    rt.register_component(Arc::clone(&ebpf_comp) as _);
+    // [2] InboundComponent (reusing resolve_inbound_certificate_providers)
+    let userspace_inbounds: Vec<_> = cfg_snapshot
+        .inbounds
+        .iter()
+        .filter(|i| i.kind() != honk_config::inbound::InboundType::Ebpf)
+        .cloned()
+        .collect();
+    rt.register_component(Arc::new(
+        box_runtime::InboundComponent::new(userspace_inbounds, Arc::clone(&inbound_router))
+            .with_certificate_providers(cfg_snapshot.certificate_providers.clone()),
+    ));
+    // [3] TailscaleComponent (PostStart, N8)
+    #[cfg(feature = "tailscale")]
+    if cfg_snapshot.has_tailscales() {
+        rt.register_component(Arc::new(box_runtime::TailscaleComponent::new(Arc::clone(
+            &core,
+        ))));
+    }
+    // [4] EndpointComponent sharing EngineCore's live EndpointManager
+    rt.register_component(Arc::new(
+        box_runtime::EndpointComponent::with_shared_manager(
+            Arc::clone(core.endpoints_handle()),
+            Arc::clone(&inbound_router),
+        )
+        .with_update_hook({
+            let core = Arc::clone(&core);
+            Arc::new(move |mgr| core.publish_endpoints_view(mgr))
+        }),
+    ));
+    // [5] EngineBackgroundComponent (Started)
+    rt.register_component(Arc::new(
+        box_runtime::EngineBackgroundComponent::with_gateway_supervisor(
+            Arc::clone(&core),
+            subscription_supervisor,
+        ),
+    ));
+    let box_rt = Arc::new(rt);
+    core.attach_box_runtime(&box_rt);
+    {
+        let comp = Arc::clone(&ebpf_comp);
+        box_rt.set_pre_close_drain(move || {
+            Box::pin(async move {
+                let _ = comp.drain_and_retire(true).await;
+            })
+        });
+    }
+    if let Err(error) = box_rt.start().await {
+        abort.ebpf = Some(ebpf_comp);
+        #[cfg(feature = "clash_api")]
+        {
+            abort.clash_api = clash_api_component;
+        }
+        return Err(abort.abort(error).await);
+    }
+
+    let _rule_set_updater =
+        rule_set_remote::spawn_rule_set_updater(core.shared_outbounds(), cmd_tx.clone());
+    let (config_path, reload_tx) = (cli.config.clone(), cmd_tx.clone());
     let mut activation =
         configuration::Activation::new(reload_tx.clone(), reload_subscription_supervisor);
-    // Registered before `honk-box reload` can find this process: SIGHUP would kill it.
     let sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup());
     let sighup_handle = tokio::spawn(async move {
-        let mut sighup = match sighup {
-            Ok(s) => s,
-            Err(e) => {
-                warn!("failed to register SIGHUP handler: {}", e);
-                return;
-            }
+        let Ok(mut sighup) = sighup else {
+            warn!("failed to register SIGHUP handler");
+            return;
         };
         let mut request_id = 0u64;
         loop {
@@ -1600,19 +1176,18 @@ pub async fn run_with_apis(
                 }
                 continue;
             }
-            let mut diagnostics = Vec::new();
-            let result = load_operator_config(
+            let mut diags = Vec::new();
+            let completion = match load_operator_config(
                 config_path.to_str().unwrap_or("/etc/honk/config.json"),
-                &mut diagnostics,
-            );
-            report_detailed_diagnostics(&diagnostics);
-            let completion = match result {
-                Ok(mut new_config) => {
-                    new_config.ensure_builtin_nodes();
+                &mut diags,
+            ) {
+                Ok(mut next) => {
+                    report_detailed_diagnostics(&diags);
+                    next.ensure_builtin_nodes();
                     activation
                         .activate(configuration::ActivationRequest {
-                            candidate: new_config,
-                            diagnostics,
+                            candidate: next,
+                            diagnostics: diags,
                             #[cfg(feature = "native_api")]
                             sources: None,
                             #[cfg(feature = "native_api")]
@@ -1633,7 +1208,7 @@ pub async fn run_with_apis(
             match completion {
                 Ok(_) | Err(configuration::ActivationFailure::Rejected) => {}
                 Err(configuration::ActivationFailure::Degraded(generation)) => {
-                    warn!(generation, "SIGHUP reload committed with degraded datapath");
+                    warn!(generation, "SIGHUP reload committed with degraded datapath")
                 }
                 Err(configuration::ActivationFailure::Reconciliation(generation)) => {
                     error!(generation, "SIGHUP reload worker reconciliation failed");
@@ -1641,85 +1216,58 @@ pub async fn run_with_apis(
                 }
                 Err(failure) => {
                     error!(?failure, "SIGHUP reload request {request_id} failed");
-                    let _ = reload_tx.send(control::ControlCommand::Shutdown).await;
+                    let _ = reload_tx
+                        .send(crate::control::ControlCommand::Shutdown)
+                        .await;
                     break;
                 }
             }
         }
     });
 
-    let shutdown_intent = control_plane.shutdown_intent();
-    let sig_handle = tokio::spawn(async move {
-        // The shell may start us with SIGINT/SIGTERM ignored (e.g. background
-        // job). Reset them to the default disposition so tokio can install its
-        // own handlers.
-        unsafe {
-            libc::signal(libc::SIGINT, libc::SIG_DFL);
-            libc::signal(libc::SIGTERM, libc::SIG_DFL);
-        }
-
-        let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-            .expect("failed to register SIGINT handler");
-        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("failed to register SIGTERM handler");
-
-        tokio::select! {
-            _ = sigint.recv() => {
-                info!("Received SIGINT, shutting down...");
-            }
-            _ = sigterm.recv() => {
-                info!("Received SIGTERM, shutting down...");
-            }
-        }
-        shutdown_intent.store(true, std::sync::atomic::Ordering::Release);
-        let _ = cmd_tx.send(control::ControlCommand::Shutdown).await;
-    });
-
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_DFL);
+        libc::signal(libc::SIGTERM, libc::SIG_DFL);
+    }
+    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+        .expect("failed to register SIGINT handler");
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("failed to register SIGTERM handler");
     let _published = mock_mode.then(|| publish_userspace_instance(honk_config::paths::data_dir()));
-    // Under a service manager nobody is at a terminal to press it.
-    if std::io::IsTerminal::is_terminal(&std::io::stdin())
-        || std::io::IsTerminal::is_terminal(&std::io::stdout())
-    {
-        info!("honk-core is running. Press Ctrl+C to stop.");
-    } else {
-        info!("honk-core is running.");
-    }
-    let control_result = control_plane.run().await;
-    #[cfg(feature = "native_api")]
-    if let Some(bridge) = native_api_bridge.as_deref() {
-        bridge
-            .shutdown(&control_plane, control_result.is_err())
-            .await;
-    } else if control_result.is_err() {
-        control_plane.publish_phase(control::EnginePhase::Failed);
-    }
-
-    // Signal systemd that we're stopping (Type=notify)
+    info!("honk-core is running.");
+    let fatal_err = tokio::select! {
+        _ = sigint.recv() => { info!("Received SIGINT, shutting down..."); None }
+        _ = sigterm.recv() => { info!("Received SIGTERM, shutting down..."); None }
+        res = &mut fatal_rx => match res {
+            Ok(err) => { error!(error = %format_args!("{err:#}"), "fatal datapath error; shutting down"); Some(err) }
+            Err(_) => None,
+        },
+    };
+    shutdown_intent.store(true, std::sync::atomic::Ordering::Release);
     #[cfg(target_os = "linux")]
     let _ = libsystemd::daemon::notify(false, &[libsystemd::daemon::NotifyState::Stopping]);
-
-    sig_handle.abort();
     sighup_handle.abort();
-    let _ = sig_handle.await;
     let _ = sighup_handle.await;
-    let subscription_result = subscription_supervisor.shutdown().await;
+    #[cfg(feature = "native_api")]
+    if native_started {
+        if fatal_err.is_some() {
+            publish_failed_phase(&phase_notifier);
+        }
+        if let Some(bridge) = native_api_bridge.as_deref() {
+            bridge.shutdown(fatal_err.is_some()).await;
+        }
+    }
     #[cfg(feature = "clash_api")]
     if let Some(component) = clash_api_component.take() {
         let _ = component.close().await;
     }
-    if let Some(rt) = box_rt {
-        let _ = rt.close().await;
-    }
-    #[cfg(feature = "tailscale")]
-    if let Some(manager) = &tailscale_manager {
-        manager.shutdown().await;
-    }
+    let drain_res = ebpf_comp.drain_and_retire(fatal_err.is_some()).await;
+    core.retire_generations();
+    let close_res = box_rt.close().await;
+    core.finalize_persistence().await;
     info!("honk-core stopped");
-
-    control_result?;
-    anyhow::ensure!(
-        subscription_result? == 0,
-        "subscription tasks remained after shutdown"
-    );
-    Ok(())
+    if let Some(err) = fatal_err {
+        return Err(err);
+    }
+    drain_res.and(close_res)
 }
