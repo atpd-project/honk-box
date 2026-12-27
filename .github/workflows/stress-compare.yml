@@ -52,6 +52,11 @@ on:
         required: false
         type: string
         default: "12"
+      binaries_run_id:
+        description: Internal workflow run ID to reuse built honk binaries across AWS retries
+        required: false
+        type: string
+        default: ""
       archive_to_bench:
         description: Archive stress comparison report to the bench branch on success
         required: false
@@ -92,6 +97,7 @@ concurrency:
 jobs:
   build:
     name: Build honk binaries (off AWS runner)
+    if: inputs.binaries_run_id == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     container:
@@ -167,6 +173,7 @@ jobs:
 
   stress-compare:
     needs: build
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     name: honk vs sing-box / concord stress comparison
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -190,15 +197,19 @@ jobs:
           set -euo pipefail
           attempt="${{ inputs.attempt }}"
           max_attempts="${{ inputs.max_attempts }}"
+          bin_run_id="${{ inputs.binaries_run_id }}"
           [[ "$attempt" =~ ^[1-9][0-9]*$ ]] || { echo "invalid attempt: $attempt"; exit 1; }
           [[ "$max_attempts" =~ ^[1-9][0-9]*$ ]] || { echo "invalid max_attempts: $max_attempts"; exit 1; }
+          [[ -z "$bin_run_id" || "$bin_run_id" =~ ^[1-9][0-9]*$ ]] || { echo "invalid binaries_run_id: $bin_run_id"; exit 1; }
+          effective_bin_run_id="${bin_run_id:-${{ github.run_id }}}"
+          echo "binaries_run_id=$effective_bin_run_id" >> "$GITHUB_OUTPUT"
           vendor=$(cat /sys/devices/virtual/dmi/id/sys_vendor 2>/dev/null || true)
           krel=$(uname -r)
-          echo "uname=$krel vendor=$vendor attempt=$attempt/$max_attempts"
+          echo "uname=$krel vendor=$vendor attempt=$attempt/$max_attempts binaries_run_id=$effective_bin_run_id"
           if [[ "${{ inputs.require_aws }}" == "true" && "$krel" != *-aws* && "$vendor" != *Amazon* ]]; then
             next=$(( attempt + 1 ))
             if (( next <= max_attempts )); then
-              echo "::notice::Non-AWS runner ($krel); re-dispatching attempt $next/$max_attempts."
+              echo "::notice::Non-AWS runner ($krel); re-dispatching attempt $next/$max_attempts (reusing binaries from run $effective_bin_run_id)."
               payload=$(
                 REF_NAME="${{ github.ref_name }}" \
                 IN_DURATION="${{ inputs.duration }}" \
@@ -209,6 +220,7 @@ jobs:
                 IN_IMAGE="${{ inputs.bench_image }}" \
                 NEXT_ATTEMPT="$next" \
                 MAX_ATTEMPTS="$max_attempts" \
+                BINARIES_RUN_ID="$effective_bin_run_id" \
                 IN_ARCHIVE="${{ inputs.archive_to_bench }}" \
                 IN_PROTOCOLS="${{ inputs.protocols }}" \
                 IN_BUILD_PROFILE="${{ inputs.build_profile }}" \
@@ -227,6 +239,7 @@ jobs:
                   "require_aws": "true",
                   "attempt": os.environ["NEXT_ATTEMPT"],
                   "max_attempts": os.environ["MAX_ATTEMPTS"],
+                  "binaries_run_id": os.environ["BINARIES_RUN_ID"],
                   "archive_to_bench": os.environ["IN_ARCHIVE"],
                   "protocols": os.environ["IN_PROTOCOLS"],
                   "build_profile": os.environ["IN_BUILD_PROFILE"],
@@ -266,7 +279,9 @@ jobs:
         if: steps.cloud-gate.outputs.skip != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: stress-honk-binaries-${{ github.run_id }}
+          name: stress-honk-binaries-${{ steps.cloud-gate.outputs.binaries_run_id }}
+          run-id: ${{ steps.cloud-gate.outputs.binaries_run_id }}
+          github-token: ${{ github.token }}
           path: target/release
 
       - name: Make honk binaries executable
