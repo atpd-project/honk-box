@@ -1,1 +1,0 @@
-- **Config**: Removed unused `experimental.runtime.fallback_resolver` and `experimental.runtime.relay_idle_timeout_secs` fields, dropped the stale `experimental.native_api` deprecation warning (now separate from `services[type="api"]`), and updated stale `bootstrap_resolver` references in documentation to `route.default_domain_resolver`.
