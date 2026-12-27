@@ -368,7 +368,7 @@ mod tests {
         // Read-only `LockMode::Shared` without `create`/`tighten` must not create `.honk.lock`.
         let ro_empty = root.path().join("ro_empty");
         std::fs::create_dir(&ro_empty).unwrap();
-        let ro_dir = SecureDir::open_existing(&ro_empty).unwrap();
+        let ro_dir = open_existing_dir(&ro_empty).unwrap();
         let ro_lock = ro_dir.try_lock(LockMode::Shared).unwrap();
         assert!(!ro_empty.join(".honk.lock").exists());
         drop(ro_lock);
@@ -403,7 +403,7 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success(), "mklink /J for .honk.lock failed");
-        let lj_dir = SecureDir::open_existing(&lock_junction_dir).unwrap();
+        let lj_dir = open_existing_dir(&lock_junction_dir).unwrap();
         assert_eq!(
             lj_dir.try_lock(LockMode::Shared).unwrap_err(),
             SecureFsError::Unsafe(RefusalRule::Symlink)
