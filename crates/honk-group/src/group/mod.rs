@@ -667,6 +667,11 @@ impl GroupManager {
         })
     }
 
+    /// Node with this bound ID, if present in this manager snapshot.
+    pub fn node(&self, id: &uuid::Uuid) -> Option<&Node> {
+        self.nodes.get(id)
+    }
+
     /// First declared node with this display name; finals and API lookups agree
     /// with config order. Sub-group tags and unknown names yield `None`.
     pub fn node_by_name(&self, name: &str) -> Option<&Node> {

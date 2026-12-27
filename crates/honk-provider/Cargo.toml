@@ -17,7 +17,6 @@ native_api = ["honk-dns/native_api", "honk-router/native_api"]
 test_support = ["honk-dns/test_support"]
 # Mirrors of the `honk-core` features that gate provider code paths.
 clash_api = []
-server = []
 tailscale = []
 
 [dependencies]
