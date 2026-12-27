@@ -35,16 +35,8 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           set -euo pipefail
-          if [[ "$RELEASE_TAG" != v* ]]; then
-            echo "error: release tag '$RELEASE_TAG' must start with 'v'" >&2
-            exit 1
-          fi
-          tag_ver="${RELEASE_TAG#v}"
+          bash .github/ci/check-release-version.sh "$RELEASE_TAG" Cargo.toml
           cargo_ver=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
-          if [ "$tag_ver" != "$cargo_ver" ]; then
-            echo "error: release tag version ($tag_ver) != Cargo.toml workspace.package.version ($cargo_ver)" >&2
-            exit 1
-          fi
           # The build and test jobs use the commit of this run, so it must be the tagged one.
           tag_sha=$(git rev-parse HEAD)
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$tag_sha" != "$GITHUB_SHA" ]; then
