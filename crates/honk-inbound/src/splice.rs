@@ -46,6 +46,10 @@ async fn pump_lazy(
     let res: io::Result<()> = async {
         loop {
             if staged == 0 {
+                // A hot pump finds both sockets ready and never awaits readiness, so it would
+                // keep its worker forever. Charge Tokio's cooperative budget once per moved
+                // chunk instead, as Tokio's own I/O does, so other tasks on the worker run.
+                tokio::task::coop::consume_budget().await;
                 let pipe = match pipe_opt.as_ref() {
                     Some(p) => p,
                     None => {
@@ -111,13 +115,10 @@ async fn run_parallel_splice(
         Some((u, d)) => (Some(u.as_ref()), Some(d.as_ref())),
         None => (None, None),
     };
-    let res = tokio::task::coop::unconstrained(async {
-        tokio::try_join!(
-            pump_lazy(&a, &b, initial_ab, upload),
-            pump_lazy(&b, &a, None, download)
-        )
-    })
-    .await;
+    let res = tokio::try_join!(
+        pump_lazy(&a, &b, initial_ab, upload),
+        pump_lazy(&b, &a, None, download)
+    );
     if let Err(err) = res {
         debug!(inbound = label, error = %err, "inbound TCP splice ended with error");
     }
