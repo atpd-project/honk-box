@@ -16,7 +16,8 @@ use tokio::net::TcpStream;
 use tracing::debug;
 
 const PIPE_SIZE: usize = 1024 * 1024;
-const MAX_COPY_BYTES_PER_YIELD: usize = 16 * 1024 * 1024;
+const SPLICE_FLAGS: SpliceFFlags =
+    SpliceFFlags::SPLICE_F_NONBLOCK.union(SpliceFFlags::SPLICE_F_MOVE);
 
 const SPLICE_UNKNOWN: u8 = 0;
 const SPLICE_SUPPORTED: u8 = 1;
@@ -24,12 +25,7 @@ const SPLICE_UNSUPPORTED: u8 = 2;
 static SPLICE_STATE: AtomicU8 = AtomicU8::new(SPLICE_UNKNOWN);
 
 fn probe(src: &TcpStream, pipe: &SplicePipe) -> Result<usize, io::Error> {
-    match raw_splice(
-        src,
-        &pipe.write,
-        pipe.capacity,
-        SpliceFFlags::SPLICE_F_NONBLOCK,
-    ) {
+    match raw_splice(src, &pipe.write, pipe.capacity, SPLICE_FLAGS) {
         Ok(n) => Ok(n),
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(0),
         Err(e) => Err(e),
@@ -47,14 +43,9 @@ async fn pump_lazy(
         None => (None, 0),
     };
 
-    let mut copied = 0usize;
     let res: io::Result<()> = async {
         loop {
             if staged == 0 {
-                if copied >= MAX_COPY_BYTES_PER_YIELD {
-                    copied = 0;
-                    tokio::task::yield_now().await;
-                }
                 let pipe = match pipe_opt.as_ref() {
                     Some(p) => p,
                     None => {
@@ -63,12 +54,7 @@ async fn pump_lazy(
                     }
                 };
                 match src.try_io(Interest::READABLE, || {
-                    raw_splice(
-                        src,
-                        &pipe.write,
-                        pipe.capacity,
-                        SpliceFFlags::SPLICE_F_NONBLOCK,
-                    )
+                    raw_splice(src, &pipe.write, pipe.capacity, SPLICE_FLAGS)
                 }) {
                     Ok(0) => {
                         shutdown_write(dst);
@@ -85,16 +71,10 @@ async fn pump_lazy(
             let pipe = pipe_opt.as_ref().expect("pipe acquired when staged > 0");
             while staged > 0 {
                 match dst.try_io(Interest::WRITABLE, || {
-                    raw_splice(
-                        &pipe.read,
-                        dst,
-                        staged,
-                        SpliceFFlags::SPLICE_F_NONBLOCK | SpliceFFlags::SPLICE_F_MOVE,
-                    )
+                    raw_splice(&pipe.read, dst, staged, SPLICE_FLAGS)
                 }) {
                     Ok(n) => {
                         staged -= n;
-                        copied += n;
                         if let Some(c) = counter
                             && n > 0
                         {
@@ -182,7 +162,7 @@ pub(crate) async fn relay_tcp_splice_tracked(
         }
     }
 
-    crate::relay::copy_plain_tcp(a, b, counters, label).await;
+    Box::pin(crate::relay::copy_plain_tcp(a, b, counters, label)).await;
 }
 
 #[cfg(test)]

@@ -276,9 +276,10 @@ pub(crate) async fn relay_bidirectional_with_reply_prefix<A, B>(
         }
     };
 
-    if let Err(err) =
-        tokio::task::coop::unconstrained(adaptive_copy_bidirectional(&mut a, &mut b, reply_prefix))
-            .await
+    if let Err(err) = Box::pin(tokio::task::coop::unconstrained(
+        adaptive_copy_bidirectional(&mut a, &mut b, reply_prefix),
+    ))
+    .await
     {
         warn!(inbound = label, error = %err, "inbound TCP relay ended with error");
     }
