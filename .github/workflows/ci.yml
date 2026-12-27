@@ -1429,16 +1429,32 @@ jobs:
           HONK_XRAY_BIN="$peers/xray" \
             ci/run-exact-ignored-tests.sh -p honk-group --test chain_interop official_peers_carry_configured_tcp_chains
 
-  # Windows clippy and unit tests+e2e are separate parallel jobs: serially
-  # they were 14m18s + 17m41s + 3m38s cold / 4m44s + 7m57s + 2m50s warm.
-  # Separate rust-cache keys: a shared key would let whichever job saves
-  # first (clippy, no test artifacts) block the other's save (immutable).
-  windows-clippy:
-    name: Windows clippy
+  # Windows clippy and unit tests+e2e are matrix legs running in parallel:
+  # serially they were 14m18s + 17m41s + 3m38s cold / 4m44s + 7m57s + 2m50s
+  # warm. Separate rust-cache keys per leg: a shared key would let whichever
+  # leg saves first (clippy, no test artifacts) block the other's save
+  # (immutable). intended_lanes keeps the per-leg names windows-clippy /
+  # windows-lint; ci-ok maps both to this job (like ebpf-recent -> ebpf).
+  windows:
+    name: ${{ matrix.name }}
     needs: [changes]
     if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_windows == 'true') }}
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: clippy
+            name: Windows clippy
+            timeout: 25
+            cache_key: windows-clippy
+            components: clippy
+          - lane: tests
+            name: Windows unit tests & WinDivert e2e
+            timeout: 35
+            cache_key: windows-lint
+            components: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read Rust toolchain
@@ -1448,10 +1464,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.stable }}
-          components: clippy
+          components: ${{ matrix.components }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: windows-clippy-${{ steps.toolchain.outputs.stable }}
+          key: ${{ matrix.cache_key }}-${{ steps.toolchain.outputs.stable }}
           cache-on-failure: true
           # Save on PRs too (PR-scoped, same-PR re-push reuse) and on the
           # daily schedule/protected pushes (base-branch scope PRs restore).
@@ -1462,6 +1478,7 @@ jobs:
         shell: pwsh
         run: ci/fetch-windows-drivers.ps1
       - name: Run Windows clippy (-D warnings)
+        if: ${{ matrix.lane == 'clippy' }}
         shell: pwsh
         run: |
           cargo clippy --locked -p honk-box --no-default-features --features clash_api,userspace_native_api,tailscale --all-targets -- -D warnings
@@ -1472,37 +1489,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --locked -p honk-core --no-default-features --features userspace,rprx,tailscale --lib -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-  windows-lint:
-    name: Windows unit tests & WinDivert e2e
-    needs: [changes]
-    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_windows == 'true') }}
-    runs-on: windows-2025
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read Rust toolchain
-        id: toolchain
-        shell: bash
-        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.toolchain.outputs.stable }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: windows-lint-${{ steps.toolchain.outputs.stable }}
-          cache-on-failure: true
-          # Save on PRs too (PR-scoped, same-PR re-push reuse) and on the
-          # daily schedule/protected pushes (base-branch scope PRs restore).
-          # Previously save-if excluded PRs while the lane never ran on
-          # testing pushes, so no windows cache ever existed.
-          save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable' }}
-      - name: Download & verify the drivers honk-box.exe embeds
-        shell: pwsh
-        run: ci/fetch-windows-drivers.ps1
       # honk-adapter, honk-endpoint and most of honk-router have no Windows-specific
-      # code, so the Linux `test` lane covers their tests; clippy above still builds them.
+      # code, so the Linux `test` lane covers their tests; clippy leg still builds them.
       - name: Run Windows-dependent unit tests
+        if: ${{ matrix.lane == 'tests' }}
         shell: pwsh
         run: |
           cargo test --locked -p honk-box --no-default-features --features clash_api,userspace_native_api,tailscale
@@ -1516,8 +1506,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p honk-core --no-default-features --features userspace,rprx,tailscale --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
       - name: Pass packets of a TUN through the WinDivert driver
+        if: ${{ matrix.lane == 'tests' }}
         shell: pwsh
         run: |
           cargo build --locked -p honk-box --bin honk-box --no-default-features --features clash_api,userspace_native_api,tailscale
@@ -1552,7 +1542,7 @@ jobs:
         with:
           key: android-lint-${{ steps.toolchain.outputs.stable }}
           cache-on-failure: true
-          # Same cache-save fix as windows-lint (see there).
+          # Same cache-save fix as windows (see there).
           save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable' }}
       - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
@@ -1619,8 +1609,7 @@ jobs:
       - features-check
       - features-native
       - features-boundaries
-      - windows-clippy
-      - windows-lint
+      - windows
       - android-lint
     if: ${{ always() }}
     runs-on: ubuntu-24.04
@@ -1647,8 +1636,9 @@ jobs:
                 else
                   ($intended | map(
                     . as $lane
-                    # Both kernels are legs of the job `ebpf`.
-                    | ($needs[if $lane == "ebpf-recent" then "ebpf" else $lane end].result // "missing") as $res
+                    # ebpf-recent and the windows-* lanes are matrix legs
+                    # of the jobs `ebpf` and `windows` respectively.
+                    | ($needs[if $lane == "ebpf-recent" then "ebpf" elif ($lane == "windows-clippy" or $lane == "windows-lint") then "windows" else $lane end].result // "missing") as $res
                     | select($res != "success")
                     | "\($lane)=\($res)(intended)"
                   ))
