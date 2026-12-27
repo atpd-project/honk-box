@@ -288,6 +288,9 @@ impl InboundRouter for FlowRouter {
         l.retain(|k| (k.kind, &k.tag, k.listen) != (s.kind, &s.tag, s.listen));
         l.push(Arc::new(s));
     }
+    fn inbound_stopped(&self, tag: &str) {
+        self.inbounds.lock().retain(|k| k.tag != tag);
+    }
     fn supports_dns(&self) -> bool {
         self.supports_dns
     }

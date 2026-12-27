@@ -972,6 +972,10 @@ impl InboundRouter for UserspaceRouter {
         self.flow_router.inbound_started(status);
     }
 
+    fn inbound_stopped(&self, tag: &str) {
+        self.flow_router.inbound_stopped(tag);
+    }
+
     fn supports_dns(&self) -> bool {
         self.flow_router.supports_dns()
     }

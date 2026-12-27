@@ -28,6 +28,11 @@ pub trait Endpoint: Send + Sync {
     fn kind(&self) -> EndpointType;
     fn is_ready(&self) -> bool;
 
+    /// Returns the configuration this endpoint instance was built from, when available.
+    fn config(&self) -> Option<EndpointConfig> {
+        None
+    }
+
     async fn start(
         &self,
         stage: EndpointStartStage,
@@ -43,6 +48,22 @@ pub trait Endpoint: Send + Sync {
     ) -> anyhow::Result<ProxyStream>;
 
     async fn dial_udp(&self, target: SocketAddr) -> anyhow::Result<Arc<dyn PacketTransport>>;
+}
+
+/// Validates an [`EndpointConfig`] (keys, peers, TLS files, pool) without binding sockets.
+pub fn prevalidate(cfg: &EndpointConfig) -> anyhow::Result<()> {
+    cfg.validate().map_err(anyhow::Error::msg)?;
+    match cfg {
+        EndpointConfig::WireGuard(wg) => WireGuardEndpoint::new(wg.clone()).prevalidate(),
+        EndpointConfig::Masque(mq) => MasqueEndpoint::new(mq.clone()).prevalidate(),
+        EndpointConfig::Tailscale(ts) => {
+            anyhow::ensure!(
+                !ts.name.trim().is_empty(),
+                "endpoint name must not be empty"
+            );
+            Ok(())
+        }
+    }
 }
 
 /// Manages active bidirectional L3 endpoints with atomic 3-stage startup and tag lookup.

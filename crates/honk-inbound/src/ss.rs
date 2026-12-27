@@ -20,6 +20,7 @@ use sha1::Sha1;
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
+use tokio_util::task::TaskTracker;
 use tracing::debug;
 
 use crate::socks_addr::{decode_socks_addr_slice, encode_socket_addr};
@@ -153,10 +154,18 @@ fn user_handle(cfg: &SsInboundConfig) -> Option<Arc<ManagedShadowsocksHandle>> {
     Some(handle)
 }
 
+pub(crate) fn prevalidate(cfg: &SsInboundConfig) -> anyhow::Result<()> {
+    let _ = CipherKind::from_method(cfg.method.as_deref().unwrap_or(""))?;
+    let _ = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
+    Ok(())
+}
+
 pub async fn spawn(
     cfg: SsInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
+    tracker: TaskTracker,
+    shutdown: crate::InboundShutdown,
 ) -> anyhow::Result<Vec<JoinHandle<()>>> {
     let kind = CipherKind::from_method(cfg.method.as_deref().unwrap_or(""))?;
     let password = cfg.password.as_deref().unwrap_or("");
@@ -181,10 +190,16 @@ pub async fn spawn(
     let tcp_key = Arc::clone(&master_key);
     let tcp_managed = managed_handle.clone();
     let tcp_router = Arc::clone(&router);
-    tasks.push(tokio::spawn(async move {
+    let tcp_tracker = tracker.clone();
+    let mut tcp_shutdown = shutdown.clone();
+    tasks.push(tracker.spawn(async move {
         loop {
-            let Ok((stream, src_addr)) = crate::accept_with_backoff(&tcp_listener).await else {
-                continue;
+            let (stream, src_addr) = tokio::select! {
+                _ = tcp_shutdown.cancelled() => break,
+                res = crate::accept_with_backoff(&tcp_listener) => match res {
+                    Ok(pair) => pair,
+                    Err(_) => continue,
+                },
             };
             let _ = stream.set_nodelay(true);
             let name = tcp_name.clone();
@@ -192,7 +207,7 @@ pub async fn spawn(
             let managed = tcp_managed.clone();
             let router = Arc::clone(&tcp_router);
             let server_transport = server_transport.clone();
-            tokio::spawn(async move {
+            tcp_tracker.spawn(async move {
                 if matches!(server_transport, crate::transport::ServerTransport::Raw) {
                     if let Err(err) = handle_tcp(
                         stream,
@@ -243,7 +258,8 @@ pub async fn spawn(
     // Optional UDP listener
     if let Some(udp_socket) = udp_socket {
         let udp_name = cfg.tag.clone();
-        tasks.push(tokio::spawn(async move {
+        let udp_tracker = tracker.clone();
+        tasks.push(tracker.spawn(async move {
             run_udp(
                 udp_socket,
                 udp_name,
@@ -251,6 +267,8 @@ pub async fn spawn(
                 master_key,
                 managed_handle,
                 router,
+                udp_tracker,
+                shutdown,
             )
             .await;
         }));
@@ -711,6 +729,12 @@ struct UdpSessionEntry {
     reply_task: JoinHandle<()>,
 }
 
+impl Drop for UdpSessionEntry {
+    fn drop(&mut self) {
+        self.reply_task.abort();
+    }
+}
+
 fn evict_udp_sessions(map: &mut HashMap<(SocketAddr, TargetAddr), UdpSessionEntry>, now: Instant) {
     map.retain(|_, v| {
         let alive = now.saturating_duration_since(*v.last_active.lock()) < UDP_SESSION_IDLE_TTL;
@@ -733,6 +757,7 @@ fn evict_udp_sessions(map: &mut HashMap<(SocketAddr, TargetAddr), UdpSessionEntr
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_udp(
     socket: Arc<UdpSocket>,
     name: String,
@@ -740,6 +765,8 @@ async fn run_udp(
     master_key: Arc<Vec<u8>>,
     managed: Option<Arc<ManagedShadowsocksHandle>>,
     router: Arc<dyn InboundRouter>,
+    tracker: TaskTracker,
+    mut shutdown: crate::InboundShutdown,
 ) {
     let sessions: Arc<Mutex<HashMap<(SocketAddr, TargetAddr), UdpSessionEntry>>> =
         Arc::new(Mutex::new(HashMap::new()));
@@ -747,8 +774,12 @@ async fn run_udp(
     let key_len = kind.key_len();
 
     loop {
-        let Ok((n, client_addr)) = socket.recv_from(&mut buf).await else {
-            continue;
+        let (n, client_addr) = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            res = socket.recv_from(&mut buf) => match res {
+                Ok(pair) => pair,
+                Err(_) => continue,
+            },
         };
         if n <= key_len + TAG_LEN {
             continue;
@@ -834,10 +865,18 @@ async fn run_udp(
                 let reply_accounting = managed
                     .as_ref()
                     .and_then(|h| auth_user.as_ref().map(|u| (Arc::clone(h), u.clone())));
-                let reply_task = tokio::spawn(async move {
+                let mut reply_shutdown = shutdown.clone();
+                let reply_task = tracker.spawn(async move {
                     let mut rbuf = vec![0u8; 65535];
                     let mut out = Vec::with_capacity(2048);
-                    while let Ok((rn, peer)) = reply_t.recv_packet(&mut rbuf).await {
+                    loop {
+                        let (rn, peer) = tokio::select! {
+                            _ = reply_shutdown.cancelled() => break,
+                            res = reply_t.recv_packet(&mut rbuf) => match res {
+                                Ok(pair) => pair,
+                                Err(_) => break,
+                            },
+                        };
                         *reply_active.lock() = Instant::now();
                         if let Some((ref handle, ref user)) = reply_accounting {
                             handle.record_traffic(user, 0, rn as u64);
@@ -1175,7 +1214,15 @@ mod tests {
             ..Default::default()
         };
 
-        let res = spawn(cfg, listen, Arc::new(DummyRouter)).await;
+        let (_stop, shutdown) = crate::InboundShutdown::new_pair();
+        let res = spawn(
+            cfg,
+            listen,
+            Arc::new(DummyRouter),
+            TaskTracker::new(),
+            shutdown,
+        )
+        .await;
         assert!(
             res.is_err(),
             "spawn must fail when UDP port is already bound"

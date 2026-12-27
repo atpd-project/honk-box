@@ -1832,6 +1832,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "futures-util",
+ "honk-config",
  "nix 0.32.0",
  "parking_lot 0.13.0",
  "serde_json",
@@ -2129,6 +2130,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "quinn",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 

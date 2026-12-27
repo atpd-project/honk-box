@@ -21,6 +21,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
+use tokio_util::task::TaskTracker;
 use tracing::debug;
 
 use crate::socks_addr::{decode_socks_addr_slice, encode_socket_addr};
@@ -323,11 +324,19 @@ impl Ss2022ServerKey {
     }
 }
 
+pub(crate) fn prevalidate(cfg: &SsInboundConfig, cipher: Ss2022Cipher) -> anyhow::Result<()> {
+    let _ = Ss2022ServerKey::from_config(cfg, cipher)?;
+    let _ = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
+    Ok(())
+}
+
 pub(crate) async fn spawn(
     cfg: SsInboundConfig,
     listen: SocketAddr,
     cipher: Ss2022Cipher,
     router: Arc<dyn InboundRouter>,
+    tracker: TaskTracker,
+    shutdown: crate::InboundShutdown,
 ) -> anyhow::Result<Vec<JoinHandle<()>>> {
     let key = Arc::new(Ss2022ServerKey::from_config(&cfg, cipher)?);
     let mux_enabled = cfg.multiplex.as_ref().is_some_and(|m| m.enabled);
@@ -338,21 +347,26 @@ pub(crate) async fn spawn(
     let tcp_key = Arc::clone(&key);
     let tcp_router = Arc::clone(&router);
     let tcp_name = cfg.tag.clone();
-    handles.push(tokio::spawn(async move {
+    let tcp_tracker = tracker.clone();
+    let mut tcp_shutdown = shutdown.clone();
+    handles.push(tracker.spawn(async move {
         loop {
-            let (stream, peer) = match crate::accept_with_backoff(&tcp_listener).await {
-                Ok(pair) => pair,
-                Err(err) => {
-                    debug!(inbound = %tcp_name, error = %err, "SS-2022 TCP accept error");
-                    continue;
-                }
+            let (stream, peer) = tokio::select! {
+                _ = tcp_shutdown.cancelled() => break,
+                res = crate::accept_with_backoff(&tcp_listener) => match res {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        debug!(inbound = %tcp_name, error = %err, "SS-2022 TCP accept error");
+                        continue;
+                    }
+                },
             };
             let _ = stream.set_nodelay(true);
             let key = Arc::clone(&tcp_key);
             let router = Arc::clone(&tcp_router);
             let name = tcp_name.clone();
             let server_transport = server_transport.clone();
-            tokio::spawn(async move {
+            tcp_tracker.spawn(async move {
                 if matches!(server_transport, crate::transport::ServerTransport::Raw) {
                     if let Err(err) = handle_tcp(stream, peer, &key, &name, mux_enabled, router).await
                     {
@@ -385,8 +399,17 @@ pub(crate) async fn spawn(
         let udp_key = Arc::clone(&key);
         let udp_router = router;
         let udp_name = cfg.tag.clone();
-        handles.push(tokio::spawn(async move {
-            run_udp_loop(udp_sock, udp_key, udp_name, udp_router).await;
+        let udp_tracker = tracker.clone();
+        handles.push(tracker.spawn(async move {
+            run_udp_loop(
+                udp_sock,
+                udp_key,
+                udp_name,
+                udp_router,
+                udp_tracker,
+                shutdown,
+            )
+            .await;
         }));
     }
 
@@ -690,6 +713,8 @@ async fn run_udp_loop(
     key: Arc<Ss2022ServerKey>,
     inbound_name: String,
     router: Arc<dyn InboundRouter>,
+    tracker: TaskTracker,
+    mut shutdown: crate::InboundShutdown,
 ) {
     struct UdpSession {
         transport: Arc<dyn honk_adapter::PacketTransport>,
@@ -698,18 +723,27 @@ async fn run_udp_loop(
         reply: Arc<UdpReplySession>,
     }
 
+    impl Drop for UdpSession {
+        fn drop(&mut self) {
+            self.reply_task.abort();
+        }
+    }
+
     let sessions: Arc<Mutex<HashMap<(SocketAddr, TargetAddr), UdpSession>>> =
         Arc::new(Mutex::new(HashMap::new()));
     let mut replay_tracker = UdpReplayTracker::new(UDP_REPLAY_SESSION_TTL, UDP_MAX_REPLAY_SESSIONS);
     let mut buf = vec![0u8; 65535];
 
     loop {
-        let (n, peer) = match sock.recv_from(&mut buf).await {
-            Ok(pair) => pair,
-            Err(err) => {
-                debug!(inbound = %inbound_name, error = %err, "SS-2022 UDP recv error");
-                continue;
-            }
+        let (n, peer) = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            res = sock.recv_from(&mut buf) => match res {
+                Ok(pair) => pair,
+                Err(err) => {
+                    debug!(inbound = %inbound_name, error = %err, "SS-2022 UDP recv error");
+                    continue;
+                }
+            },
         };
         let min_len = 16 + if key.is_multi_user() { 16 } else { 0 } + TAG_LEN + 11;
         if n < min_len {
@@ -825,10 +859,18 @@ async fn run_udp_loop(
             let task_reply = Arc::clone(&reply);
             let last_active = Arc::new(Mutex::new(Instant::now()));
             let reply_active = Arc::clone(&last_active);
-            let reply_task = tokio::spawn(async move {
+            let mut reply_shutdown = shutdown.clone();
+            let reply_task = tracker.spawn(async move {
                 let reply = task_reply;
                 let mut rbuf = vec![0u8; 65535];
-                while let Ok((rn, src_addr)) = reply_t.recv_packet(&mut rbuf).await {
+                loop {
+                    let (rn, src_addr) = tokio::select! {
+                        _ = reply_shutdown.cancelled() => break,
+                        res = reply_t.recv_packet(&mut rbuf) => match res {
+                            Ok(pair) => pair,
+                            Err(_) => break,
+                        },
+                    };
                     *reply_active.lock() = Instant::now();
                     let mut sep = [0u8; 16];
                     sep[..8].copy_from_slice(&reply.server_sid);
@@ -1306,7 +1348,15 @@ mod tests {
         let server = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
         let server_addr = server.local_addr().unwrap();
         let router = Arc::new(crate::uot::tests::UdpEchoRouter);
-        let task = tokio::spawn(run_udp_loop(server, Arc::new(key), "in".into(), router));
+        let (_stop, shutdown) = crate::InboundShutdown::new_pair();
+        let task = tokio::spawn(run_udp_loop(
+            server,
+            Arc::new(key),
+            "in".into(),
+            router,
+            TaskTracker::new(),
+            shutdown,
+        ));
 
         let aead = |session: &[u8]| {
             let subkey = derive_subkey("shadowsocks 2022 session subkey", &USER_PSK, session, 16);

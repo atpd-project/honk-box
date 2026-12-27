@@ -107,6 +107,12 @@ impl Endpoint for TailscaleEndpoint {
             && self.handle.lock().as_ref().is_some_and(|h| h.is_ready())
     }
 
+    fn config(&self) -> Option<honk_config::endpoint::EndpointConfig> {
+        Some(honk_config::endpoint::EndpointConfig::from_tailscale(
+            self.cfg.clone(),
+        ))
+    }
+
     async fn start(
         &self,
         stage: EndpointStartStage,

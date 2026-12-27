@@ -449,6 +449,9 @@ pub trait InboundRouter: Send + Sync + 'static {
     /// Told of every inbound that starts; a TUN that starts again replaces its earlier status.
     fn inbound_started(&self, _status: InboundStatus) {}
 
+    /// Told when an inbound listener stops during reload or shutdown.
+    fn inbound_stopped(&self, _tag: &str) {}
+
     /// Whether [`handle_dns`](Self::handle_dns) is wired to a live DNS resolver.
     fn supports_dns(&self) -> bool {
         false

@@ -21,6 +21,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
+use tokio_util::task::TaskTracker;
 use tracing::{debug, warn};
 
 use crate::{InboundMeta, InboundRouter, TargetAddr};
@@ -95,11 +96,30 @@ fn build_hysteria2_transport(cc: Arc<Hy2CongestionConfig>) -> anyhow::Result<Tra
     Ok(transport)
 }
 
+pub(crate) fn prevalidate(cfg: &Hysteria2InboundConfig) -> anyhow::Result<()> {
+    if cfg.effective_users().is_empty() {
+        anyhow::bail!("hysteria2 inbound requires at least one password/user");
+    }
+    let _ = crate::tls::build_quic_server_config(cfg.tls.as_ref(), "hysteria2", &[b"h3"])?;
+    let server_down_bps = cfg
+        .down_mbps
+        .filter(|&v| v > 0)
+        .map_or(0, |down| u64::from(down) * 1_000_000);
+    let default_cc = Arc::new(Hy2CongestionConfig::from_bps_with_bbr_profile(
+        server_down_bps,
+        BbrProfile::default(),
+    ));
+    let _ = build_hysteria2_transport(default_cc)?;
+    Ok(())
+}
+
 pub async fn spawn(
     cfg: Hysteria2InboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
-) -> anyhow::Result<JoinHandle<()>> {
+    tracker: TaskTracker,
+    mut shutdown: crate::InboundShutdown,
+) -> anyhow::Result<(JoinHandle<()>, Endpoint)> {
     let passwords: Arc<Vec<(String, String)>> = Arc::new(
         cfg.effective_users()
             .into_iter()
@@ -175,33 +195,58 @@ pub async fn spawn(
                 )
             }
         })?;
+    let endpoint_handle = endpoint.clone();
     let name = cfg.tag.clone();
-    Ok(tokio::spawn(async move {
-        while let Some(incoming) = endpoint.accept().await {
+    let task = tracker.spawn(async move {
+        loop {
+            let incoming = tokio::select! {
+                _ = shutdown.cancelled() => break,
+                next = endpoint.accept() => match next {
+                    Some(inc) => inc,
+                    None => break,
+                },
+            };
             let router = Arc::clone(&router);
             let policy = policy.clone();
             let name = name.clone();
             let crypto = Arc::clone(&crypto);
-            tokio::spawn(async move {
+            let conn_tracker = tracker.clone();
+            let mut conn_shutdown = shutdown.clone();
+            tracker.spawn(async move {
                 let conn_cc = Arc::new(Hy2CongestionConfig::from_bps_with_bbr_profile(
                     server_down_bps,
                     BbrProfile::default(),
                 ));
-                let conn_result = match build_hysteria2_transport(Arc::clone(&conn_cc)) {
-                    Ok(transport) => {
-                        let mut per_conn_cfg = ServerConfig::with_crypto(crypto);
-                        per_conn_cfg.transport_config(Arc::new(transport));
-                        match incoming.accept_with(Arc::new(per_conn_cfg)) {
-                            Ok(connecting) => connecting.await,
-                            Err(err) => Err(err),
+                let conn_fut = async {
+                    match build_hysteria2_transport(Arc::clone(&conn_cc)) {
+                        Ok(transport) => {
+                            let mut per_conn_cfg = ServerConfig::with_crypto(crypto);
+                            per_conn_cfg.transport_config(Arc::new(transport));
+                            match incoming.accept_with(Arc::new(per_conn_cfg)) {
+                                Ok(connecting) => connecting.await,
+                                Err(err) => Err(err),
+                            }
                         }
+                        Err(_) => incoming.await,
                     }
-                    Err(_) => incoming.await,
+                };
+                let conn_result = tokio::select! {
+                    _ = conn_shutdown.cancelled() => return,
+                    res = conn_fut => res,
                 };
                 match conn_result {
                     Ok(conn) => {
                         let cc_rate = conn_cc.take_connection_rate();
-                        handle_connection(conn, policy, cc_rate, name, router).await;
+                        handle_connection(
+                            conn,
+                            policy,
+                            cc_rate,
+                            name,
+                            router,
+                            conn_tracker,
+                            conn_shutdown,
+                        )
+                        .await;
                     }
                     Err(err) => {
                         debug!(inbound = %name, error = %err, "hysteria2 QUIC handshake failed");
@@ -209,7 +254,8 @@ pub async fn spawn(
                 }
             });
         }
-    }))
+    });
+    Ok((task, endpoint_handle))
 }
 
 async fn handle_connection(
@@ -218,6 +264,8 @@ async fn handle_connection(
     cc_rate: Option<Arc<AtomicU64>>,
     inbound_name: String,
     router: Arc<dyn InboundRouter>,
+    tracker: TaskTracker,
+    mut shutdown: crate::InboundShutdown,
 ) {
     let peer = conn.remote_address();
 
@@ -236,11 +284,30 @@ async fn handle_connection(
 
     // Drain client unidirectional H3 control / QPACK streams.
     let uni_conn = conn.clone();
-    let uni_task = tokio::spawn(async move {
-        while let Ok(mut recv) = uni_conn.accept_uni().await {
-            tokio::spawn(async move {
+    let uni_tracker = tracker.clone();
+    let mut uni_shutdown = shutdown.clone();
+    let uni_task = tracker.spawn(async move {
+        loop {
+            let mut recv = tokio::select! {
+                _ = uni_shutdown.cancelled() => break,
+                res = uni_conn.accept_uni() => match res {
+                    Ok(recv) => recv,
+                    Err(_) => break,
+                },
+            };
+            let mut stream_shutdown = uni_shutdown.clone();
+            uni_tracker.spawn(async move {
                 let mut buf = [0u8; 1024];
-                while matches!(recv.read(&mut buf).await, Ok(Some(_))) {}
+                loop {
+                    tokio::select! {
+                        _ = stream_shutdown.cancelled() => break,
+                        res = recv.read(&mut buf) => {
+                            if !matches!(res, Ok(Some(_))) {
+                                break;
+                            }
+                        }
+                    }
+                }
             });
         }
     });
@@ -252,14 +319,16 @@ async fn handle_connection(
         let conn = conn.clone();
         let authed = Arc::clone(&authed_user);
         let name = inbound_name.clone();
-        tokio::spawn(async move {
-            if tokio::time::timeout(AUTH_TIMEOUT, auth_rx.wait_for(|&ok| ok))
-                .await
-                .is_err()
-                && authed.get().is_none()
-            {
-                debug!(inbound = %name, %peer, "hysteria2 auth deadline exceeded");
-                conn.close(quinn::VarInt::from_u32(0), b"auth timeout");
+        let mut watchdog_shutdown = shutdown.clone();
+        tracker.spawn(async move {
+            tokio::select! {
+                _ = watchdog_shutdown.cancelled() => {}
+                res = tokio::time::timeout(AUTH_TIMEOUT, auth_rx.wait_for(|&ok| ok)) => {
+                    if res.is_err() && authed.get().is_none() {
+                        debug!(inbound = %name, %peer, "hysteria2 auth deadline exceeded");
+                        conn.close(quinn::VarInt::from_u32(0), b"auth timeout");
+                    }
+                }
             }
         })
     };
@@ -272,27 +341,39 @@ async fn handle_connection(
     let bi_name = inbound_name.clone();
     let bi_policy = policy.clone();
     let bi_cc_rate = cc_rate.clone();
-    let bi_task = tokio::spawn(async move {
-        while let Ok((send, recv)) = bi_conn.accept_bi().await {
+    let bi_tracker = tracker.clone();
+    let mut bi_shutdown = shutdown.clone();
+    let bi_task = tracker.spawn(async move {
+        loop {
+            let (send, recv) = tokio::select! {
+                _ = bi_shutdown.cancelled() => break,
+                res = bi_conn.accept_bi() => match res {
+                    Ok(pair) => pair,
+                    Err(_) => break,
+                },
+            };
             let auth = Arc::clone(&bi_auth);
             let auth_tx = bi_auth_tx.clone();
             let policy = bi_policy.clone();
             let cc_rate = bi_cc_rate.clone();
             let router = Arc::clone(&bi_router);
             let name = bi_name.clone();
-            tokio::spawn(async move {
-                handle_bi_stream(
-                    send,
-                    recv,
-                    peer,
-                    auth,
-                    auth_tx,
-                    &policy,
-                    cc_rate.as_ref(),
-                    &name,
-                    router,
-                )
-                .await;
+            let mut stream_shutdown = bi_shutdown.clone();
+            bi_tracker.spawn(async move {
+                tokio::select! {
+                    _ = stream_shutdown.cancelled() => {}
+                    _ = handle_bi_stream(
+                        send,
+                        recv,
+                        peer,
+                        auth,
+                        auth_tx,
+                        &policy,
+                        cc_rate.as_ref(),
+                        &name,
+                        router,
+                    ) => {}
+                }
             });
         }
     });
@@ -308,7 +389,14 @@ async fn handle_connection(
     let next_pkt_id = Arc::new(AtomicU16::new(1));
     let defrag_sentinel_peer = SocketAddr::from(([0, 0, 0, 0], 0));
 
-    while let Ok(datagram) = conn.read_datagram().await {
+    loop {
+        let datagram = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            res = conn.read_datagram() => match res {
+                Ok(dg) => dg,
+                Err(_) => break,
+            },
+        };
         let Some(auth_user) = authed_user.get() else {
             continue;
         };
@@ -367,11 +455,16 @@ async fn handle_connection(
                         let conn_reply = conn.clone();
                         let pkt_counter = Arc::clone(&next_pkt_id);
                         let reply_active = Arc::clone(&last_active);
-                        let reply_task = tokio::spawn(async move {
+                        let mut reply_shutdown = shutdown.clone();
+                        let reply_task = tracker.spawn(async move {
                             let mut buf = vec![0u8; MAX_UDP_SIZE];
                             loop {
-                                let Ok((n, src)) = t_recv.recv_packet(&mut buf).await else {
-                                    break;
+                                let (n, src) = tokio::select! {
+                                    _ = reply_shutdown.cancelled() => break,
+                                    res = t_recv.recv_packet(&mut buf) => match res {
+                                        Ok(pair) => pair,
+                                        Err(_) => break,
+                                    },
                                 };
                                 *reply_active.lock() = Instant::now();
                                 let addr_str = src.to_string();

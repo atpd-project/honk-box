@@ -241,12 +241,54 @@ impl StartStage {
     ];
 }
 
+/// Degradation summary emitted by Phase 4 post-commit reload work.
+#[derive(Debug, Default)]
+pub struct PostCommitReport {
+    /// `(degradation_code, safe_redacted_message)`; non-empty degrades reload outcome to [`ReloadOutcome::CommittedDegraded`].
+    pub degradations: Vec<(&'static str, String)>,
+}
+
+/// Out-of-lock async cleanup and overlap-rebind work returned by [`PreparedReload::commit`].
+pub type PostCommitTask =
+    std::pin::Pin<Box<dyn std::future::Future<Output = PostCommitReport> + Send + 'static>>;
+
+/// Staged component reload created in Phase 1 and finalized in Phase 3/4.
+#[async_trait::async_trait]
+pub trait PreparedReload: Send {
+    /// Phase 3 synchronous infallible swap under write locks (zero `.await`);
+    /// returns optional Phase 4 out-of-lock async cleanup and overlap-rebind task.
+    fn commit(self: Box<Self>) -> Option<PostCommitTask>;
+
+    /// Destroys any non-overlapping listeners/endpoints started in Phase 1 if reload is rejected or aborted.
+    async fn rollback(self: Box<Self>);
+}
+
+/// Hot-reloadable [`Lifecycle`] component participating in two-phase `BoxRuntime` reload.
+#[async_trait::async_trait]
+pub trait Reloadable: Lifecycle {
+    async fn prepare_reload(
+        &self,
+        current: &honk_config::Config,
+        next: &honk_config::Config,
+    ) -> anyhow::Result<Option<Box<dyn PreparedReload>>>;
+
+    /// Whether this component currently has an unhealed Phase 4 delayed-bind degradation.
+    /// When `true`, the outer reload orchestrator MUST NOT take the `Noop` fast path.
+    fn has_reload_degradation(&self) -> bool {
+        false
+    }
+}
+
 /// Generic 4-stage lifecycle contract for runtime managers and components.
 #[async_trait::async_trait]
 pub trait Lifecycle: Send + Sync {
     fn name(&self) -> &str;
     async fn start(&self, stage: StartStage) -> anyhow::Result<()>;
     async fn close(&self) -> anyhow::Result<()>;
+
+    fn as_reloadable(&self) -> Option<&dyn Reloadable> {
+        None
+    }
 }
 
 /// Collects one component's close result: the others still close, and none is forgotten.

@@ -46,12 +46,7 @@ impl StartupDowngrades {
     }
 }
 
-/// A restart-only setting that differs, with a safe message naming it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RestartField {
-    pub path: &'static str,
-    pub message: &'static str,
-}
+pub use crate::reload_policy::RestartField;
 
 macro_rules! field {
     ($path:literal) => {
@@ -254,9 +249,9 @@ pub fn restart_required_changes(
     {
         changed.push(field!("experimental.cache_file"));
     }
-    if current.tailscales().ne(candidate.tailscales()) {
-        changed.push(field!("tailscale"));
-    }
+    changed.extend(crate::reload_policy::shared_restart_required_fields(
+        current, candidate,
+    ));
     changed
 }
 

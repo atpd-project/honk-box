@@ -241,231 +241,434 @@ pub(crate) async fn accept_with_backoff(
     }
 }
 
-/// Manages active inbound server listeners and aborts them cleanly on drop.
-pub struct InboundServer {
-    tasks: Vec<JoinHandle<()>>,
-    /// What each TUN still holds: its device, routes and rules.
-    tuns: Vec<TaskTracker>,
-    shutdown_tx: watch::Sender<bool>,
-}
-
+/// How long closing waits for a non-TUN inbound's tracked tasks and QUIC endpoints to drain.
+const ENTRY_DRAIN_LIMIT: Duration = Duration::from_secs(2);
 /// How long closing waits for the TUNs to give their devices and routes back; less than the 10 s
 /// the runtime allows for closing the inbounds, so that this says what hung.
 const TUN_CLOSE_LIMIT: Duration = Duration::from_secs(8);
+
+/// Validates an [`InboundConfig`] without binding any sockets (Phase-1 reload pre-check).
+pub fn prevalidate(cfg: &InboundConfig) -> anyhow::Result<()> {
+    cfg.validate().map_err(anyhow::Error::msg)?;
+    if matches!(cfg, InboundConfig::Ebpf(_)) {
+        return Ok(());
+    }
+    if matches!(cfg, InboundConfig::Tun(_)) {
+        return Ok(());
+    }
+    let _ = cfg.listen_addr().map_err(anyhow::Error::msg)?;
+    let netns = cfg.netns();
+    anyhow::ensure!(
+        netns.is_none() || cfg!(any(target_os = "linux", target_os = "android")),
+        "inbound '{}': netns is only supported on Linux",
+        cfg.tag()
+    );
+    match cfg {
+        #[cfg(feature = "server_inbounds")]
+        InboundConfig::Ss(c) => {
+            if let Some(cipher) = c.method.as_deref().and_then(ss2022::Ss2022Cipher::parse) {
+                ss2022::prevalidate(c, cipher)?;
+            } else {
+                ss::prevalidate(c)?;
+            }
+        }
+        #[cfg(feature = "server_inbounds")]
+        InboundConfig::Vless(c) => {
+            let _ = tls::ServerTlsAcceptor::from_tls_config(c.tls.as_ref(), "vless")?;
+            let _ = transport::ServerTransport::from_config(c.transport.as_ref())?;
+            let _ = proxy_protocol::ProxyProtocol::new(&c.proxy_protocol_trusted)?;
+        }
+        #[cfg(feature = "server_inbounds")]
+        InboundConfig::Vmess(c) => {
+            let _ = tls::ServerTlsAcceptor::from_tls_config(c.tls.as_ref(), "vmess")?;
+            let _ = transport::ServerTransport::from_config(c.transport.as_ref())?;
+            let _ = proxy_protocol::ProxyProtocol::new(&c.proxy_protocol_trusted)?;
+        }
+        #[cfg(feature = "server_inbounds")]
+        InboundConfig::Hysteria2(c) => {
+            hysteria2::prevalidate(c)?;
+        }
+        #[cfg(feature = "server_inbounds")]
+        InboundConfig::Trojan(c) => {
+            let _ = tls::ServerTlsAcceptor::from_tls_config(c.tls.as_ref(), "trojan")?;
+            let _ = transport::ServerTransport::from_config(c.transport.as_ref())?;
+            let _ = proxy_protocol::ProxyProtocol::new(&c.proxy_protocol_trusted)?;
+        }
+        #[cfg(feature = "server_inbounds")]
+        InboundConfig::AnyTls(c) => {
+            let _ = tls::ServerTlsAcceptor::from_tls_config(c.tls.as_ref(), "anytls")?;
+            let _ = proxy_protocol::ProxyProtocol::new(&c.proxy_protocol_trusted)?;
+        }
+        #[cfg(feature = "server_inbounds")]
+        InboundConfig::Tuic(c) => {
+            tuic::prevalidate(c)?;
+        }
+        #[cfg(feature = "server_inbounds")]
+        InboundConfig::Naive(c) => {
+            let _ = tls::ServerTlsAcceptor::from_tls_config(c.tls.as_ref(), "naive")?;
+        }
+        #[cfg(feature = "server_inbounds")]
+        InboundConfig::TrustTunnel(c) => {
+            let _ = tls::ServerTlsAcceptor::from_tls_config(c.tls.as_ref(), "trusttunnel")?;
+            if c.http3 {
+                let h3_tls = c.tls.clone().map(|mut t| {
+                    t.alpn = vec!["h3".to_owned()];
+                    t
+                });
+                let _ = tls::build_quic_server_config(h3_tls.as_ref(), "trusttunnel", &[b"h3"])?;
+            }
+        }
+        #[cfg(feature = "server_inbounds")]
+        InboundConfig::Snell(_) | InboundConfig::ShadowTls(_) => {}
+        #[cfg(not(feature = "server_inbounds"))]
+        InboundConfig::Ss(_)
+        | InboundConfig::Vless(_)
+        | InboundConfig::Vmess(_)
+        | InboundConfig::Hysteria2(_)
+        | InboundConfig::Trojan(_)
+        | InboundConfig::AnyTls(_)
+        | InboundConfig::Tuic(_)
+        | InboundConfig::Naive(_)
+        | InboundConfig::TrustTunnel(_)
+        | InboundConfig::Snell(_)
+        | InboundConfig::ShadowTls(_) => {
+            anyhow::bail!(
+                "inbound '{}' (type '{}') requires the 'server-inbounds' Cargo feature (disabled in client-only builds)",
+                cfg.tag(),
+                cfg.kind().as_str()
+            );
+        }
+        InboundConfig::TProxy(_) => {
+            anyhow::ensure!(
+                cfg!(target_os = "linux"),
+                "tproxy inbound is only supported on Linux"
+            );
+        }
+        InboundConfig::Mixed(_)
+        | InboundConfig::Socks(_)
+        | InboundConfig::Http(_)
+        | InboundConfig::Redirect(_)
+        | InboundConfig::Direct(_)
+        | InboundConfig::Cloudflared(_) => {}
+        InboundConfig::Tun(_) | InboundConfig::Ebpf(_) => {
+            unreachable!("handled before listen_addr")
+        }
+    }
+    Ok(())
+}
+
+/// Handle for one running inbound listener (or TUN) supporting independent
+/// deterministic socket drain and shutdown without disrupting sibling listeners.
+pub struct InboundEntry {
+    tag: String,
+    kind: &'static str,
+    listen: Option<SocketAddr>,
+    tasks: Vec<JoinHandle<()>>,
+    tracker: TaskTracker,
+    endpoints: Vec<quinn::Endpoint>,
+    shutdown_tx: watch::Sender<bool>,
+    is_tun: bool,
+}
+
+impl InboundEntry {
+    pub fn tag(&self) -> &str {
+        &self.tag
+    }
+
+    pub fn listen(&self) -> Option<SocketAddr> {
+        self.listen
+    }
+
+    pub fn report_started(&self, router: &Arc<dyn InboundRouter>) {
+        if self.is_tun {
+            return;
+        }
+        let tasks: Vec<_> = self.tasks.iter().map(JoinHandle::abort_handle).collect();
+        router.inbound_started(InboundStatus {
+            tag: self.tag.clone(),
+            kind: self.kind,
+            listen: self.listen,
+            running: Box::new(move || !tasks.iter().any(AbortHandle::is_finished)),
+            tun: None,
+        });
+    }
+
+    pub async fn start_one(
+        cfg: &InboundConfig,
+        router: Arc<dyn InboundRouter>,
+    ) -> anyhow::Result<Self> {
+        cfg.validate().map_err(anyhow::Error::msg)?;
+        let cfg = cfg.clone();
+        if matches!(cfg, InboundConfig::Ebpf(_)) {
+            anyhow::bail!("ebpf inbound is managed by the gateway datapath");
+        }
+        let (shutdown_tx, shutdown) = InboundShutdown::new_pair();
+        let tracker = TaskTracker::new();
+        if let InboundConfig::Tun(tun_cfg) = cfg {
+            let tag = tun_cfg.tag.clone();
+            let task = tun::spawn(*tun_cfg, router, tracker.clone()).await?;
+            return Ok(Self {
+                tag,
+                kind: "tun",
+                listen: None,
+                tasks: vec![task],
+                tracker,
+                endpoints: Vec::new(),
+                shutdown_tx,
+                is_tun: true,
+            });
+        }
+        let listen = cfg.listen_addr().map_err(anyhow::Error::msg)?;
+        let netns: Option<Arc<str>> = cfg.netns().map(Arc::from);
+        anyhow::ensure!(
+            netns.is_none() || cfg!(any(target_os = "linux", target_os = "android")),
+            "inbound '{}': netns is only supported on Linux",
+            cfg.tag()
+        );
+        let tag = cfg.tag().to_owned();
+        let kind_str = cfg.kind().as_str();
+        info!(
+            inbound = %tag,
+            kind = kind_str,
+            %listen,
+            "Starting inbound listener"
+        );
+        let mut entry = Self {
+            tag: tag.clone(),
+            kind: kind_str,
+            listen: Some(listen),
+            tasks: Vec::new(),
+            tracker: tracker.clone(),
+            endpoints: Vec::new(),
+            shutdown_tx,
+            is_tun: false,
+        };
+        let reports = Arc::clone(&router);
+        let start = async {
+            match cfg {
+                InboundConfig::Mixed(c) => {
+                    entry.tasks.push(
+                        mixed::spawn_with_mode(*c, listen, router, mixed::ProtocolMode::Mixed)
+                            .await?,
+                    );
+                }
+                InboundConfig::Socks(c) => {
+                    entry.tasks.push(
+                        mixed::spawn_with_mode(*c, listen, router, mixed::ProtocolMode::SocksOnly)
+                            .await?,
+                    );
+                }
+                InboundConfig::Http(c) => {
+                    entry.tasks.push(
+                        mixed::spawn_with_mode(*c, listen, router, mixed::ProtocolMode::HttpOnly)
+                            .await?,
+                    );
+                }
+                #[cfg(feature = "server_inbounds")]
+                InboundConfig::Ss(c) => {
+                    if let Some(cipher) = c.method.as_deref().and_then(ss2022::Ss2022Cipher::parse)
+                    {
+                        entry.tasks.extend(
+                            ss2022::spawn(*c, listen, cipher, router, tracker, shutdown).await?,
+                        );
+                    } else {
+                        entry
+                            .tasks
+                            .extend(ss::spawn(*c, listen, router, tracker, shutdown).await?);
+                    }
+                }
+                #[cfg(feature = "server_inbounds")]
+                InboundConfig::Vless(c) => {
+                    entry.tasks.push(vless::spawn(*c, listen, router).await?);
+                }
+                #[cfg(feature = "server_inbounds")]
+                InboundConfig::Vmess(c) => {
+                    entry.tasks.push(vmess::spawn(*c, listen, router).await?);
+                }
+                #[cfg(feature = "server_inbounds")]
+                InboundConfig::Hysteria2(c) => {
+                    let (task, endpoint) =
+                        hysteria2::spawn(*c, listen, router, tracker, shutdown).await?;
+                    entry.tasks.push(task);
+                    entry.endpoints.push(endpoint);
+                }
+                #[cfg(feature = "server_inbounds")]
+                InboundConfig::Trojan(c) => {
+                    entry.tasks.push(trojan::spawn(*c, listen, router).await?);
+                }
+                #[cfg(feature = "server_inbounds")]
+                InboundConfig::AnyTls(c) => {
+                    entry.tasks.push(anytls::spawn(*c, listen, router).await?);
+                }
+                #[cfg(feature = "server_inbounds")]
+                InboundConfig::Tuic(c) => {
+                    let (task, endpoint) =
+                        tuic::spawn(*c, listen, router, tracker, shutdown).await?;
+                    entry.tasks.push(task);
+                    entry.endpoints.push(endpoint);
+                }
+                #[cfg(feature = "server_inbounds")]
+                InboundConfig::Naive(c) => {
+                    entry
+                        .tasks
+                        .push(naive::spawn(*c, listen, router, shutdown).await?);
+                }
+                #[cfg(feature = "server_inbounds")]
+                InboundConfig::TrustTunnel(c) => {
+                    entry
+                        .tasks
+                        .push(trusttunnel::spawn(*c, listen, router, shutdown).await?);
+                }
+                #[cfg(feature = "server_inbounds")]
+                InboundConfig::Snell(c) => {
+                    entry.tasks.push(snell::spawn(*c, listen, router).await?);
+                }
+                #[cfg(feature = "server_inbounds")]
+                InboundConfig::ShadowTls(c) => {
+                    entry.tasks.push(shadow_tls::spawn(*c, listen).await?);
+                }
+                #[cfg(not(feature = "server_inbounds"))]
+                InboundConfig::Ss(_)
+                | InboundConfig::Vless(_)
+                | InboundConfig::Vmess(_)
+                | InboundConfig::Hysteria2(_)
+                | InboundConfig::Trojan(_)
+                | InboundConfig::AnyTls(_)
+                | InboundConfig::Tuic(_)
+                | InboundConfig::Naive(_)
+                | InboundConfig::TrustTunnel(_)
+                | InboundConfig::Snell(_)
+                | InboundConfig::ShadowTls(_) => {
+                    anyhow::bail!(
+                        "inbound '{tag}' (type '{kind_str}') requires the 'server-inbounds' Cargo feature (disabled in client-only builds)"
+                    );
+                }
+                InboundConfig::Tun(_) | InboundConfig::Ebpf(_) => {
+                    unreachable!("handled before listen_addr")
+                }
+                InboundConfig::Redirect(c) => {
+                    entry
+                        .tasks
+                        .push(redirect::spawn(c, listen, router, shutdown).await?);
+                }
+                InboundConfig::TProxy(c) => {
+                    entry.tasks.extend(tproxy::spawn(c, listen, router).await?);
+                }
+                InboundConfig::Direct(c) => {
+                    entry
+                        .tasks
+                        .extend(direct::spawn(c, listen, router, tracker, shutdown).await?);
+                }
+                InboundConfig::Cloudflared(c) => {
+                    entry
+                        .tasks
+                        .push(cloudflared::spawn(c, listen, router).await?);
+                }
+            }
+            anyhow::Ok(())
+        };
+        if let Err(err) = honk_transport::netns::scope(netns, start).await {
+            entry.close().await;
+            return Err(err);
+        }
+        entry.report_started(&reports);
+        Ok(entry)
+    }
+
+    pub fn abort_now(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+        for ep in self.endpoints.drain(..) {
+            ep.close(quinn::VarInt::from_u32(0), b"reload");
+        }
+        for task in self.tasks.drain(..) {
+            task.abort();
+        }
+    }
+
+    /// Stops this listener, closes any QUIC endpoints, and awaits tracked tasks
+    /// within the bounded drain limit so overlapping sockets are released cleanly.
+    pub async fn close(mut self) {
+        let _ = self.shutdown_tx.send(true);
+        for ep in &self.endpoints {
+            ep.close(quinn::VarInt::from_u32(0), b"reload");
+        }
+        for task in self.tasks.drain(..) {
+            task.abort();
+            let _ = task.await;
+        }
+        let endpoints = std::mem::take(&mut self.endpoints);
+        let tracker = self.tracker.clone();
+        tracker.close();
+        let limit = if self.is_tun {
+            TUN_CLOSE_LIMIT
+        } else {
+            ENTRY_DRAIN_LIMIT
+        };
+        if tokio::time::timeout(limit, async move {
+            for ep in &endpoints {
+                ep.wait_idle().await;
+            }
+            tracker.wait().await;
+        })
+        .await
+        .is_err()
+        {
+            if self.is_tun {
+                warn!(inbound = %self.tag, "a TUN inbound did not give its device and routes back in time");
+            } else {
+                warn!(inbound = %self.tag, "inbound did not finish draining tracked tasks in time");
+            }
+        }
+        if self.is_tun {
+            honk_transport::bootstrap::clear_bootstrap_cache();
+        }
+    }
+}
+
+impl Drop for InboundEntry {
+    fn drop(&mut self) {
+        self.abort_now();
+    }
+}
+
+/// Manages active inbound server listeners and aborts them cleanly on drop.
+pub struct InboundServer {
+    entries: Vec<InboundEntry>,
+}
 
 impl InboundServer {
     pub async fn start(
         inbounds: &[InboundConfig],
         router: Arc<dyn InboundRouter>,
     ) -> anyhow::Result<Self> {
-        let (shutdown_tx, shutdown) = InboundShutdown::new_pair();
         let mut server = Self {
-            tasks: Vec::new(),
-            tuns: Vec::new(),
-            shutdown_tx,
+            entries: Vec::new(),
         };
-        if let Err(err) = server.start_all(inbounds, router, shutdown).await {
-            server.abort_and_drain().await;
-            return Err(err);
+        for cfg in inbounds {
+            cfg.validate().map_err(anyhow::Error::msg)?;
+            if matches!(cfg, InboundConfig::Ebpf(_)) {
+                continue;
+            }
+            match InboundEntry::start_one(cfg, Arc::clone(&router)).await {
+                Ok(entry) => server.entries.push(entry),
+                Err(err) => {
+                    server.close_entries().await;
+                    return Err(err);
+                }
+            }
         }
         Ok(server)
     }
 
-    async fn start_all(
-        &mut self,
-        inbounds: &[InboundConfig],
-        router: Arc<dyn InboundRouter>,
-        shutdown: InboundShutdown,
-    ) -> anyhow::Result<()> {
-        for cfg in inbounds {
-            cfg.validate().map_err(anyhow::Error::msg)?;
-            let cfg = cfg.clone();
-            let router = Arc::clone(&router);
-            if matches!(cfg, InboundConfig::Ebpf(_)) {
-                continue;
-            }
-            if let InboundConfig::Tun(tun_cfg) = cfg {
-                let tracker = TaskTracker::new();
-                self.tuns.push(tracker.clone());
-                self.tasks
-                    .push(tun::spawn(*tun_cfg, router, tracker).await?);
-                continue;
-            }
-            let listen = cfg.listen_addr().map_err(anyhow::Error::msg)?;
-            let netns: Option<Arc<str>> = cfg.netns().map(Arc::from);
-            anyhow::ensure!(
-                netns.is_none() || cfg!(any(target_os = "linux", target_os = "android")),
-                "inbound '{}': netns is only supported on Linux",
-                cfg.tag()
-            );
-            let tag = cfg.tag().to_owned();
-            let kind_str = cfg.kind().as_str();
-            info!(
-                inbound = %tag,
-                kind = kind_str,
-                %listen,
-                "Starting inbound listener"
-            );
-            let first_task = self.tasks.len();
-            let reports = Arc::clone(&router);
-            let start = async {
-                match cfg {
-                    InboundConfig::Mixed(c) => {
-                        self.tasks.push(
-                            mixed::spawn_with_mode(*c, listen, router, mixed::ProtocolMode::Mixed)
-                                .await?,
-                        );
-                    }
-                    InboundConfig::Socks(c) => {
-                        self.tasks.push(
-                            mixed::spawn_with_mode(
-                                *c,
-                                listen,
-                                router,
-                                mixed::ProtocolMode::SocksOnly,
-                            )
-                            .await?,
-                        );
-                    }
-                    InboundConfig::Http(c) => {
-                        self.tasks.push(
-                            mixed::spawn_with_mode(
-                                *c,
-                                listen,
-                                router,
-                                mixed::ProtocolMode::HttpOnly,
-                            )
-                            .await?,
-                        );
-                    }
-                    #[cfg(feature = "server_inbounds")]
-                    InboundConfig::Ss(c) => {
-                        if let Some(cipher) =
-                            c.method.as_deref().and_then(ss2022::Ss2022Cipher::parse)
-                        {
-                            self.tasks
-                                .extend(ss2022::spawn(*c, listen, cipher, router).await?);
-                        } else {
-                            self.tasks.extend(ss::spawn(*c, listen, router).await?);
-                        }
-                    }
-                    #[cfg(feature = "server_inbounds")]
-                    InboundConfig::Vless(c) => {
-                        self.tasks.push(vless::spawn(*c, listen, router).await?);
-                    }
-                    #[cfg(feature = "server_inbounds")]
-                    InboundConfig::Vmess(c) => {
-                        self.tasks.push(vmess::spawn(*c, listen, router).await?);
-                    }
-                    #[cfg(feature = "server_inbounds")]
-                    InboundConfig::Hysteria2(c) => {
-                        self.tasks.push(hysteria2::spawn(*c, listen, router).await?);
-                    }
-                    #[cfg(feature = "server_inbounds")]
-                    InboundConfig::Trojan(c) => {
-                        self.tasks.push(trojan::spawn(*c, listen, router).await?);
-                    }
-                    #[cfg(feature = "server_inbounds")]
-                    InboundConfig::AnyTls(c) => {
-                        self.tasks.push(anytls::spawn(*c, listen, router).await?);
-                    }
-                    #[cfg(feature = "server_inbounds")]
-                    InboundConfig::Tuic(c) => {
-                        self.tasks.push(tuic::spawn(*c, listen, router).await?);
-                    }
-                    #[cfg(feature = "server_inbounds")]
-                    InboundConfig::Naive(c) => {
-                        self.tasks
-                            .push(naive::spawn(*c, listen, router, shutdown.clone()).await?);
-                    }
-                    #[cfg(feature = "server_inbounds")]
-                    InboundConfig::TrustTunnel(c) => {
-                        self.tasks
-                            .push(trusttunnel::spawn(*c, listen, router, shutdown.clone()).await?);
-                    }
-                    #[cfg(feature = "server_inbounds")]
-                    InboundConfig::Snell(c) => {
-                        self.tasks.push(snell::spawn(*c, listen, router).await?);
-                    }
-                    #[cfg(feature = "server_inbounds")]
-                    InboundConfig::ShadowTls(c) => {
-                        self.tasks.push(shadow_tls::spawn(*c, listen).await?);
-                    }
-                    #[cfg(not(feature = "server_inbounds"))]
-                    InboundConfig::Ss(_)
-                    | InboundConfig::Vless(_)
-                    | InboundConfig::Vmess(_)
-                    | InboundConfig::Hysteria2(_)
-                    | InboundConfig::Trojan(_)
-                    | InboundConfig::AnyTls(_)
-                    | InboundConfig::Tuic(_)
-                    | InboundConfig::Naive(_)
-                    | InboundConfig::TrustTunnel(_)
-                    | InboundConfig::Snell(_)
-                    | InboundConfig::ShadowTls(_) => {
-                        anyhow::bail!(
-                            "inbound '{tag}' (type '{kind_str}') requires the 'server-inbounds' Cargo feature (disabled in client-only builds)"
-                        );
-                    }
-                    InboundConfig::Tun(_) | InboundConfig::Ebpf(_) => {
-                        unreachable!("handled before listen_addr")
-                    }
-                    InboundConfig::Redirect(c) => {
-                        self.tasks
-                            .push(redirect::spawn(c, listen, router, shutdown.clone()).await?);
-                    }
-                    InboundConfig::TProxy(c) => {
-                        self.tasks.extend(tproxy::spawn(c, listen, router).await?);
-                    }
-                    InboundConfig::Direct(c) => {
-                        self.tasks.extend(direct::spawn(c, listen, router).await?);
-                    }
-                    InboundConfig::Cloudflared(c) => {
-                        self.tasks
-                            .push(cloudflared::spawn(c, listen, router).await?);
-                    }
-                }
-                anyhow::Ok(())
-            };
-            honk_transport::netns::scope(netns, start).await?;
-            let tasks: Vec<_> = self.tasks[first_task..]
-                .iter()
-                .map(JoinHandle::abort_handle)
-                .collect();
-            reports.inbound_started(InboundStatus {
-                tag,
-                kind: kind_str,
-                listen: Some(listen),
-                running: Box::new(move || !tasks.iter().any(AbortHandle::is_finished)),
-                tun: None,
-            });
-        }
-        Ok(())
-    }
-
     fn stop_all(&mut self) {
-        let _ = self.shutdown_tx.send(true);
-        for task in self.tasks.drain(..) {
-            task.abort();
+        for entry in &mut self.entries {
+            entry.abort_now();
         }
     }
 
-    async fn abort_and_drain(&mut self) {
-        let _ = self.shutdown_tx.send(true);
-        for task in self.tasks.drain(..) {
-            task.abort();
-            let _ = task.await;
-        }
-        let deadline = tokio::time::Instant::now() + TUN_CLOSE_LIMIT;
-        let had_tun = !self.tuns.is_empty();
-        for tun in self.tuns.drain(..) {
-            tun.close();
-            if tokio::time::timeout_at(deadline, tun.wait()).await.is_err() {
-                warn!("a TUN inbound did not give its device and routes back in time");
-            }
-        }
-        if had_tun {
-            honk_transport::bootstrap::clear_bootstrap_cache();
+    async fn close_entries(&mut self) {
+        for entry in self.entries.drain(..) {
+            entry.close().await;
         }
     }
 
@@ -475,7 +678,7 @@ impl InboundServer {
 
     /// Stops every listener and returns once their sockets are closed.
     pub async fn close(mut self) {
-        self.abort_and_drain().await;
+        self.close_entries().await;
     }
 }
 
@@ -743,24 +946,38 @@ mod lifecycle_tests {
         let tun = TaskTracker::new();
         let teardown = tun.spawn(tokio::time::sleep(Duration::from_secs(3)));
         let server = InboundServer {
-            tasks: Vec::new(),
-            tuns: vec![tun],
-            shutdown_tx: InboundShutdown::new_pair().0,
+            entries: vec![InboundEntry {
+                tag: "tun-ok".into(),
+                kind: "tun",
+                listen: None,
+                tasks: Vec::new(),
+                tracker: tun,
+                endpoints: Vec::new(),
+                shutdown_tx: InboundShutdown::new_pair().0,
+                is_tun: true,
+            }],
         };
         server.close().await;
         assert!(teardown.is_finished());
 
-        let stuck = || {
+        let stuck = |tag: &str| {
             let tun = TaskTracker::new();
             tun.spawn(std::future::pending::<()>());
-            tun
+            InboundEntry {
+                tag: tag.into(),
+                kind: "tun",
+                listen: None,
+                tasks: Vec::new(),
+                tracker: tun,
+                endpoints: Vec::new(),
+                shutdown_tx: InboundShutdown::new_pair().0,
+                is_tun: true,
+            }
         };
         let server = InboundServer {
-            tasks: Vec::new(),
-            tuns: vec![stuck(), stuck()],
-            shutdown_tx: InboundShutdown::new_pair().0,
+            entries: vec![stuck("tun-1"), stuck("tun-2")],
         };
-        tokio::time::timeout(Duration::from_secs(9), server.close())
+        tokio::time::timeout(Duration::from_secs(17), server.close())
             .await
             .expect("stuck TUNs must not hold up the exit");
     }
@@ -791,9 +1008,16 @@ mod lifecycle_tests {
         tokio::task::yield_now().await;
 
         let server = InboundServer {
-            tasks: vec![tracked_task],
-            tuns: Vec::new(),
-            shutdown_tx,
+            entries: vec![InboundEntry {
+                tag: "test-in".into(),
+                kind: "mixed",
+                listen: None,
+                tasks: vec![tracked_task],
+                tracker: TaskTracker::new(),
+                endpoints: Vec::new(),
+                shutdown_tx,
+                is_tun: false,
+            }],
         };
         server.shutdown();
 

@@ -12,6 +12,7 @@ name = "honk_adapter"
 path = "src/lib.rs"
 
 [dependencies]
+honk-config.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
