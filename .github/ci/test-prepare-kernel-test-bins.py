@@ -13,29 +13,30 @@ import unittest
 
 PREPARE = Path(__file__).with_name("prepare-kernel-test-bins.sh")
 TARGETS = ("honk_core", "ebpf_datapath_test", "honk_ebpf_runtime", "honk_nfqueue", "honk_outbound")
-PACKAGES = ("honk-core", "honk-ebpf-runtime", "honk-nfqueue", "honk-outbound")
+PACKAGES = ("honk-core", "honk-ebpf-runtime", "honk-nfqueue")
 CARGO_STUB = """#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
-package = args[args.index('-p') + 1]
+packages = [args[i + 1] for i, a in enumerate(args) if a == '-p']
 with open(os.environ['TEST_CALLS'], 'a') as log:
     log.write(json.dumps(args) + '\\n')
-if package == os.environ.get('TEST_FAIL'):
+if os.environ.get('TEST_FAIL') in packages:
     sys.exit(23)
 targets = {'honk-core': ['honk_core', 'ebpf_datapath_test'],
            'honk-ebpf-runtime': ['honk_ebpf_runtime'],
            'honk-nfqueue': ['honk_nfqueue'], 'honk-outbound': ['honk_outbound']}
-for name in targets[package]:
-    mode = os.environ.get('TEST_MODE', '')
-    if mode == 'empty' or (mode == 'missing' and name == os.environ['TEST_TARGET']):
-        continue
-    paths = ["/tmp/VM test's binaries/" + name]
-    if mode == 'ambiguous' and name == os.environ['TEST_TARGET']:
-        paths.append(paths[0] + '-other')
-    for path in paths:
-        print(json.dumps({'reason': 'compiler-artifact', 'target': {'name': name},
-                          'executable': path}))
+for package in packages:
+    for name in targets[package]:
+        mode = os.environ.get('TEST_MODE', '')
+        if mode == 'empty' or (mode == 'missing' and name == os.environ['TEST_TARGET']):
+            continue
+        paths = ["/tmp/VM test's binaries/" + name]
+        if mode == 'ambiguous' and name == os.environ['TEST_TARGET']:
+            paths.append(paths[0] + '-other')
+        for path in paths:
+            print(json.dumps({'reason': 'compiler-artifact', 'target': {'name': name},
+                              'executable': path}))
 """
 
 
@@ -79,8 +80,8 @@ class PrepareTests(unittest.TestCase):
              "--test", "ebpf_datapath_test", "--no-run", "--message-format=json-render-diagnostics"],
             ["test", "-p", "honk-ebpf-runtime", "--features", "ebpf,native_api", "--lib",
              "--no-run", "--message-format=json-render-diagnostics"],
-            ["test", "-p", "honk-nfqueue", "--lib", "--no-run", "--message-format=json-render-diagnostics"],
-            ["test", "-p", "honk-outbound", "--lib", "--no-run", "--message-format=json-render-diagnostics"],
+            ["test", "-p", "honk-nfqueue", "-p", "honk-outbound", "--lib",
+             "--no-run", "--message-format=json-render-diagnostics"],
         ])
 
     def test_each_cargo_failure_stops_preparation(self):
