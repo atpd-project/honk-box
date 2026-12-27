@@ -382,7 +382,7 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 
 ### 节点服务器域名
 
-节点服务器域名经配置的 `bootstrap_resolver`、`/etc/hosts` 和系统 nameserver 解析，不走 DNS 路由。含 `subtag` 条件的 request 规则会接管匹配订阅里节点的服务器域名，XHTTP 下载域名也包括在内：
+节点服务器域名经配置的 `route.default_domain_resolver`、`/etc/hosts` 和系统 nameserver 解析，不走 DNS 路由。含 `subtag` 条件的 request 规则会接管匹配订阅里节点的服务器域名，XHTTP 下载域名也包括在内：
 
 ```json
 {

@@ -1166,7 +1166,7 @@ DELETE 不接受請求內容與查詢參數：帶了任意一個就回傳 `400 i
 
 更新需要 `config_write`、來源寫入權限，且每個已載入資產都要有下載 URL：來自設定檔的 `assets.geodata.geosite`/`assets.geodata.geoip`，或在來源可設定時來自已儲存或內建的 URL，見下節。URL 不作為請求參數。只接受最終直達的 HTTP(S) URL，拒絕 userinfo、片段、redirect 與 content encoding。
 
-HTTPS 會驗證憑證。直連請求只用設定中那個數字位址的 `global.bootstrap_resolver` 解析網域名稱，不會退回系統 DNS。`routing` 依路由規則匹配時，先用這個解析器查網域名稱；沒設定或查詢失敗時，再查 `/etc/hosts` 與系統網域名稱伺服器。
+HTTPS 會驗證憑證。直連請求只用設定中的 `route.default_domain_resolver` 解析網域名稱，不會退回系統 DNS。`routing` 依路由規則匹配時，先用這個解析器查網域名稱；沒設定或查詢失敗時，再查 `/etc/hosts` 與系統網域名稱伺服器。
 
 請求使用下一節說的下載路由，預設是 `routing`。一次更新最多兩個資產，各 256 MiB。每個 URL 對應的檔案必須在請求送出後 30 秒內送出回應 header；內容每次停頓不得超過 30 秒，整個下載最長 10 分鐘。
 

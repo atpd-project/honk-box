@@ -51,7 +51,6 @@ Cross-platform runtime tuning lives under `experimental.runtime` (`ExperimentalR
 | --- | --- | --- |
 | `data_dir` | `"/var/lib/honk"` (Linux), `"/data/adb/honk"` (Android), `%LOCALAPPDATA%\honk` (Windows) | Root for generated state and relative runtime-supplied assets. |
 | `store_subscribe` | `true` | Persist fetched subscription bodies under `data_dir/state/honk.db` for startup recovery. |
-| `fallback_resolver` | `"8.8.8.8:53"` | Retained compatibility key; currently unused at runtime (non-default values log a startup warning). |
 | `tcp_check_url` | `["https://www.gstatic.com/generate_204"]` | URLs used for TCP/HTTP health checks. |
 | `tcp_check_http_method` | `"HEAD"` | HTTP method used for TCP/HTTP health checks. |
 | `udp_check_dns` | omitted (defaults to `["dns.google:53", "8.8.8.8", "2001:4860:4860::8888"]`) | Explicit DNS targets for UDP health checks and routed UDP recovery. |
@@ -59,7 +58,6 @@ Cross-platform runtime tuning lives under `experimental.runtime` (`ExperimentalR
 | `check_tolerance_ms` | `50` | Latency improvement threshold in milliseconds before URLTest switches members. |
 | `connect_timeout_ms` | `3000` | Timeout for TCP connect and protocol handshakes in milliseconds. |
 | `dns_resolve_timeout_ms` | `2000` | Timeout for control-plane DNS resolution in milliseconds. |
-| `relay_idle_timeout_secs` | `300` | Retained compatibility key; established relays have no userspace idle timeout (non-default values log a startup warning; see [Long connections](../operations/long-connections.md)). |
 | `preconnect_node_count` | `auto` (`min(nodes, 8)`) | Startup bare-TCP warm-up node count (`0` disables). |
 | `udp_warm_node_count` | `0` | Per-group UDP warm-candidate count (`0` disables). |
 | `max_concurrent_dials` | `64` | Process-wide cap on physical proxied connects and protocol handshakes. |

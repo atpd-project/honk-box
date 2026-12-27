@@ -1166,7 +1166,7 @@ DELETE 不接受请求体和查询参数：带了任意一个就返回 `400 inva
 
 更新需要 `config_write`、源写入权限，且每个已加载资产都要有下载 URL：来自配置文件的 `assets.geodata.geosite`/`assets.geodata.geoip`，或在来源可配置时来自已存储或内置的 URL，见下节。URL 不作为请求参数。只接受最终直达的 HTTP(S) URL，拒绝 userinfo、片段、redirect 和 content encoding。
 
-HTTPS 会验证证书。直连请求只用配置里那个数字地址的 `global.bootstrap_resolver` 解析域名，不回退到系统 DNS。`routing` 按路由规则匹配时，先用这个解析器查域名；没配置或查询失败时，再查 `/etc/hosts` 和系统域名服务器。
+HTTPS 会验证证书。直连请求只用配置里的 `route.default_domain_resolver` 解析域名，不回退到系统 DNS。`routing` 按路由规则匹配时，先用这个解析器查域名；没配置或查询失败时，再查 `/etc/hosts` 和系统域名服务器。
 
 请求走下一节说的下载路由，默认是 `routing`。一次更新最多两个资产，各 256 MiB。每个 URL 对应的文件必须在请求发出后 30 秒内返回响应 header；正文每次停顿不得超过 30 秒，整个下载最长 10 分钟。
 

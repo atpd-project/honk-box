@@ -595,14 +595,6 @@ impl<'de> DeserializeSeed<'de> for ExperimentalSeed<'_> {
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         let mut exp_val = serde_json::Value::deserialize(deserializer)?;
-        if exp_val
-            .as_object()
-            .is_some_and(|obj| obj.contains_key("native_api"))
-        {
-            tracing::warn!(
-                "experimental.native_api is deprecated; configure it under services with \"type\": \"api\" instead"
-            );
-        }
         strip_compat_experimental_fields(&mut exp_val, self.diagnostics, self.source);
         serde_json::from_value(exp_val).map_err(D::Error::custom)
     }
@@ -640,30 +632,6 @@ fn strip_compat_experimental_fields(
                     "this cache_file key is no longer a setting and can be removed; honk-box keeps runtime state in <data_dir>/state/honk.db",
                 ));
             }
-        }
-    }
-    if let Some(runtime) = obj.get("runtime").and_then(serde_json::Value::as_object) {
-        if runtime.contains_key("fallback_resolver") {
-            diagnostics.push(DetailedDiagnostic::warning(
-                "ignored-experimental-field",
-                source.clone(),
-                SettingPath::new("experimental")
-                    .field("runtime")
-                    .field("fallback_resolver"),
-                crate::diagnostic::SafeValue::Redacted,
-                "experimental.runtime.fallback_resolver is currently unused and has no runtime effect",
-            ));
-        }
-        if runtime.contains_key("relay_idle_timeout_secs") {
-            diagnostics.push(DetailedDiagnostic::warning(
-                "ignored-experimental-field",
-                source.clone(),
-                SettingPath::new("experimental")
-                    .field("runtime")
-                    .field("relay_idle_timeout_secs"),
-                crate::diagnostic::SafeValue::Redacted,
-                "experimental.runtime.relay_idle_timeout_secs is currently unused and has no runtime effect",
-            ));
         }
     }
 }

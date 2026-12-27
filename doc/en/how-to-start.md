@@ -290,13 +290,18 @@ After `honk-core is running` appears, verify connectivity from a real LAN client
 }
 ```
 
-When a proxy server uses a hostname, add an independent `bootstrap_resolver` to the ebpf inbound to avoid recursive DNS interception:
+When a proxy server uses a hostname, configure `route.default_domain_resolver` (pointing to a direct numeric DNS server) to avoid recursive DNS interception:
 
 ```json
 {
-  "inbounds": [
-    { "type": "ebpf", "tag": "ebpf-in", "bootstrap_resolver": "1.1.1.1:53" }
-  ]
+  "dns": {
+    "servers": [
+      { "tag": "bootstrap", "type": "udp", "server": "1.1.1.1" }
+    ]
+  },
+  "route": {
+    "default_domain_resolver": "bootstrap"
+  }
 }
 ```
 
