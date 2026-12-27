@@ -290,3 +290,16 @@ pub(super) async fn probe(State(engine): State<Arc<Engine>>, raw: Bytes) -> Repl
         "results": results,
     })))
 }
+
+pub(super) async fn get_mode(State(engine): State<Arc<Engine>>) -> Json<Value> {
+    let mode = engine.userspace.mode_state().read().mode.clone();
+    Json(json!({ "mode": mode }))
+}
+
+pub(super) async fn geodata(State(engine): State<Arc<Engine>>) -> Json<Value> {
+    Json(crate::geodata::assets(&engine.userspace.config()))
+}
+
+pub(super) async fn geodata_update(State(engine): State<Arc<Engine>>) -> Json<Value> {
+    Json(crate::geodata::update(&engine.userspace.config()).await)
+}

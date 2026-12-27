@@ -1093,3 +1093,56 @@ async fn closing_every_connection_needs_to_be_asked_for() {
         json!({ "closed": 0, "skipped": 0 })
     );
 }
+
+#[tokio::test]
+async fn discovery_geodata_and_mode_get_answer_a_dashboard() {
+    let cfg = Config::from_json_str(
+        r#"{
+            "outbounds": [{ "tag": "direct", "type": "direct" }],
+            "route": { "final": "direct" },
+            "experimental": {
+                "native_api": { "enabled": true, "listen": "127.0.0.1:18080", "secret": "test-secret-1" }
+            }
+        }"#,
+    )
+    .expect("parse config");
+    let [app]: [Router; 1] = apps(&cfg).try_into().expect("one listener");
+    // Discovery is public and reports token mode, so no login round trip.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let discovery: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(discovery["auth"]["mode"], "token");
+    assert_eq!(discovery["links"]["geodata"], "/api/v1/geodata");
+
+    for (method, uri) in [
+        ("GET", "/api/v1/geodata"),
+        ("POST", "/api/v1/geodata/update"),
+        ("GET", "/api/v1/x-honk/runtime/mode"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(header::AUTHORIZATION, "Bearer test-secret-1")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{method} {uri}");
+    }
+}

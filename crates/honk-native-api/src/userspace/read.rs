@@ -64,6 +64,7 @@ pub(super) async fn capabilities(State(engine): State<Arc<Engine>>) -> Json<Valu
         "dns_cache",
         "config_validate",
         "reload",
+        "geodata",
     ]
     .into_iter()
     .map(|name| (name.to_owned(), json!({ "available": true })))
