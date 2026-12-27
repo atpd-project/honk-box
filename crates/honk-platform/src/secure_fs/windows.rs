@@ -23,8 +23,9 @@ use windows_sys::Win32::Security::{
     GetSecurityDescriptorOwner, GetTokenInformation, INHERITED_ACE, InitializeSecurityDescriptor,
     IsValidSid, NO_INHERITANCE, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
     PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
-    SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER,
-    TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE, SetSecurityDescriptorControl,
+    SetSecurityDescriptorDacl, TOKEN_QUERY, TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid,
+    WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, DeleteFileW,
@@ -33,8 +34,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FlushFileBuffers,
     GetFileInformationByHandle, GetFinalPathNameByHandleW, LOCKFILE_EXCLUSIVE_LOCK,
     LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-    MoveFileExW, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, REPLACEFILE_IGNORE_MERGE_ERRORS,
-    ReplaceFileW, UnlockFileEx, VOLUME_NAME_DOS, WRITE_DAC,
+    MoveFileExW, OPEN_EXISTING, READ_CONTROL, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW,
+    UnlockFileEx, VOLUME_NAME_DOS, WRITE_DAC,
 };
 use windows_sys::Win32::System::IO::OVERLAPPED;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -183,6 +184,8 @@ impl PrivateSecurity {
 #[derive(Debug)]
 pub(super) struct SecureDir {
     path: PathBuf,
+    create_lock: bool,
+    tighten: bool,
     _handle: OwnedHandle,
 }
 
@@ -208,6 +211,8 @@ impl SecureDir {
                 }
             }
         }
+        // Reject reparse points and non-directories before requesting `WRITE_DAC`.
+        let _probe = ensure_dir_not_reparse(&child)?;
         let access = READ_CONTROL | FILE_READ_ATTRIBUTES | if tighten { WRITE_DAC } else { 0 };
         let handle = open_handle_nofollow(
             &child,
@@ -226,27 +231,19 @@ impl SecureDir {
         let resolved = final_path_from_handle(&handle).unwrap_or(child);
         Ok(Self {
             path: resolved,
+            create_lock: create,
+            tighten,
             _handle: handle,
         })
     }
 
     pub(super) fn open_existing(path: &Path) -> Result<Self, SecureFsError> {
-        let handle = open_handle_nofollow(
-            path,
-            FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            None,
-        )?;
-        let info = query_handle_info(&handle)?;
-        ensure_not_reparse(&info)?;
-        if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
-            return Err(SecureFsError::Unsafe(RefusalRule::NotDirectory));
-        }
+        let handle = ensure_dir_not_reparse(path)?;
         let resolved = final_path_from_handle(&handle).unwrap_or_else(|_| path.to_path_buf());
         Ok(Self {
             path: resolved,
+            create_lock: false,
+            tighten: false,
             _handle: handle,
         })
     }
@@ -282,6 +279,10 @@ impl SecureDir {
         tighten: bool,
     ) -> Result<FileIdentity, SecureFsError> {
         let path = self.path.join(name);
+        // Reject reparse points and directories before requesting `WRITE_DAC`.
+        if !probe_existing_regular_file(&path)? {
+            return Err(SecureFsError::NotFound);
+        }
         let access = READ_CONTROL | FILE_READ_ATTRIBUTES | if tighten { WRITE_DAC } else { 0 };
         let handle = open_handle_nofollow(
             &path,
@@ -331,7 +332,7 @@ impl SecureDir {
 
     pub(super) fn try_lock(&self, mode: LockMode) -> Result<FileLock, SecureFsError> {
         let lock_path = self.path.join(DIR_LOCK_FILE);
-        open_and_lock(&lock_path, mode)
+        open_and_lock(&lock_path, mode, self.create_lock, self.tighten)
     }
 
     pub(super) fn rename_noreplace(&self, from: &str, to: &str) -> Result<(), SecureFsError> {
@@ -360,18 +361,24 @@ impl SecureDir {
 
 #[derive(Debug)]
 pub(super) struct FileLock {
-    handle: OwnedHandle,
+    handle: Option<OwnedHandle>,
 }
 
 impl FileLock {
     pub(super) fn write_pid(&mut self, pid: u32) -> io::Result<()> {
-        let mut file = borrow_for_io(self.handle.0)?;
+        let Some(handle) = self.handle.as_ref() else {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "cannot write PID to absent read-only lock",
+            ));
+        };
+        let mut file = borrow_for_io(handle.0)?;
         file.set_len(0)?;
         file.rewind()?;
         writeln!(file, "{pid}")?;
         // SAFETY: flushes the underlying Win32 handle without closing it via `ManuallyDrop`.
         unsafe {
-            let _ = FlushFileBuffers(self.handle.0);
+            let _ = FlushFileBuffers(handle.0);
         }
         Ok(())
     }
@@ -379,32 +386,67 @@ impl FileLock {
 
 impl Drop for FileLock {
     fn drop(&mut self) {
-        let mut overlapped = sentinel_overlapped();
-        // SAFETY: unlocks the sentinel range acquired by `open_and_lock` before handle closes.
-        unsafe {
-            let _ = UnlockFileEx(self.handle.0, 0, 1, 0, &mut overlapped);
+        if let Some(handle) = self.handle.as_ref() {
+            let mut overlapped = sentinel_overlapped();
+            // SAFETY: unlocks the sentinel range acquired by `open_and_lock` before handle closes.
+            unsafe {
+                let _ = UnlockFileEx(handle.0, 0, 1, 0, &mut overlapped);
+            }
         }
     }
 }
 
-fn open_and_lock(path: &Path, mode: LockMode) -> Result<FileLock, SecureFsError> {
-    let mut security = PrivateSecurity::new(false)?;
-    let attrs = security.attrs();
-    // Explicitly omit `FILE_SHARE_DELETE` so locked files cannot be unlinked or renamed.
-    let handle = open_handle_nofollow(
-        path,
-        GENERIC_READ | GENERIC_WRITE | READ_CONTROL | WRITE_DAC,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
-        OPEN_ALWAYS,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
-        Some(&attrs),
-    )?;
+fn open_and_lock(
+    path: &Path,
+    mode: LockMode,
+    create: bool,
+    tighten: bool,
+) -> Result<FileLock, SecureFsError> {
+    let read_only = matches!(mode, LockMode::Shared) && !tighten;
+    let may_create = create || matches!(mode, LockMode::Exclusive);
+
+    let exists = probe_existing_regular_file(path)?;
+    let handle = if !exists {
+        if !may_create {
+            // Read-only shared lock on a directory with no lock file yet leaves it untouched.
+            return Ok(FileLock { handle: None });
+        }
+        let mut security = PrivateSecurity::new(false)?;
+        let attrs = security.attrs();
+        let access = if read_only {
+            GENERIC_READ | READ_CONTROL | FILE_READ_ATTRIBUTES
+        } else {
+            GENERIC_READ | GENERIC_WRITE | READ_CONTROL | if tighten { WRITE_DAC } else { 0 }
+        };
+        // Explicitly omit `FILE_SHARE_DELETE` so locked files cannot be unlinked or renamed.
+        match open_handle_nofollow(
+            path,
+            access,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            Some(&attrs),
+        ) {
+            Ok(handle) => handle,
+            Err(SecureFsError::AlreadyExists) => {
+                // Re-probe before reopening so a racing symlink/reparse point reports `Symlink`.
+                if !probe_existing_regular_file(path)? {
+                    return Err(SecureFsError::NotFound);
+                }
+                open_existing_lock_handle(path, read_only, tighten)?
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        open_existing_lock_handle(path, read_only, tighten)?
+    };
+
     let info = query_handle_info(&handle)?;
     ensure_not_reparse(&info)?;
     if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
         return Err(SecureFsError::Unsafe(RefusalRule::NotFile));
     }
-    check_or_tighten_dacl(&handle, false, true)?;
+    check_or_tighten_dacl(&handle, false, tighten)?;
     let flags = LOCKFILE_FAIL_IMMEDIATELY
         | match mode {
             LockMode::Exclusive => LOCKFILE_EXCLUSIVE_LOCK,
@@ -421,7 +463,30 @@ fn open_and_lock(path: &Path, mode: LockMode) -> Result<FileLock, SecureFsError>
             Err(map_win32_err(code))
         };
     }
-    Ok(FileLock { handle })
+    Ok(FileLock {
+        handle: Some(handle),
+    })
+}
+
+fn open_existing_lock_handle(
+    path: &Path,
+    read_only: bool,
+    tighten: bool,
+) -> Result<OwnedHandle, SecureFsError> {
+    let access = if read_only {
+        GENERIC_READ | READ_CONTROL | FILE_READ_ATTRIBUTES
+    } else {
+        GENERIC_READ | GENERIC_WRITE | READ_CONTROL | if tighten { WRITE_DAC } else { 0 }
+    };
+    // Explicitly omit `FILE_SHARE_DELETE` so locked files cannot be unlinked or renamed.
+    open_handle_nofollow(
+        path,
+        access,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        None,
+    )
 }
 
 pub(super) fn verify_path_identity(
@@ -450,8 +515,11 @@ pub(super) fn write_atomic(target: &Path, data: &[u8], replace: bool) -> Result<
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or(SecureFsError::NotFound)?;
+    let parent_handle = ensure_dir_not_reparse(parent)?;
+    let resolved_parent = final_path_from_handle(&parent_handle).unwrap_or_else(|_| parent.into());
+    let target = resolved_parent.join(name);
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    let temp = resolved_parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
     let mut security = PrivateSecurity::new(false)?;
     let attrs = security.attrs();
     let handle = open_handle_nofollow(
@@ -463,7 +531,7 @@ pub(super) fn write_atomic(target: &Path, data: &[u8], replace: bool) -> Result<
         Some(&attrs),
     )?;
     let temp_w = to_wide(&temp);
-    let target_w = to_wide(target);
+    let target_w = to_wide(&target);
     let result = (|| -> Result<(), SecureFsError> {
         let mut file = borrow_for_io(handle.0)?;
         file.write_all(data)?;
@@ -522,8 +590,11 @@ pub(super) fn write_atomic(target: &Path, data: &[u8], replace: bool) -> Result<
 }
 
 pub(super) fn probe_writable_dir(dir: &Path) -> io::Result<()> {
+    let dir_handle = ensure_dir_not_reparse(dir)
+        .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error.to_string()))?;
+    let resolved_dir = final_path_from_handle(&dir_handle).unwrap_or_else(|_| dir.to_path_buf());
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let probe = dir.join(format!(".honk-probe-{}-{seq}", std::process::id()));
+    let probe = resolved_dir.join(format!(".honk-probe-{}-{seq}", std::process::id()));
     let mut security = PrivateSecurity::new(false).map_err(|_| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -562,7 +633,7 @@ pub(super) fn acquire_data_dir_instance_lock(
     let lock_path = run_dir.resolved_path()?.join(USERSPACE_LOCK_FILE);
     let deadline = Instant::now() + wait;
     loop {
-        match open_and_lock(&lock_path, LockMode::Exclusive) {
+        match open_and_lock(&lock_path, LockMode::Exclusive, true, true) {
             Ok(mut lock) => {
                 lock.write_pid(std::process::id())?;
                 return Ok(lock);
@@ -645,6 +716,44 @@ fn open_handle_nofollow(
         return Err(last_err());
     }
     Ok(OwnedHandle(handle))
+}
+
+fn ensure_dir_not_reparse(dir: &Path) -> Result<OwnedHandle, SecureFsError> {
+    let handle = open_handle_nofollow(
+        dir,
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        None,
+    )?;
+    let info = query_handle_info(&handle)?;
+    ensure_not_reparse(&info)?;
+    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+        return Err(SecureFsError::Unsafe(RefusalRule::NotDirectory));
+    }
+    Ok(handle)
+}
+
+fn probe_existing_regular_file(path: &Path) -> Result<bool, SecureFsError> {
+    let handle = match open_handle_nofollow(
+        path,
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        None,
+    ) {
+        Ok(handle) => handle,
+        Err(SecureFsError::NotFound) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let info = query_handle_info(&handle)?;
+    ensure_not_reparse(&info)?;
+    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        return Err(SecureFsError::Unsafe(RefusalRule::NotFile));
+    }
+    Ok(true)
 }
 
 fn query_handle_info(handle: &OwnedHandle) -> Result<BY_HANDLE_FILE_INFORMATION, SecureFsError> {

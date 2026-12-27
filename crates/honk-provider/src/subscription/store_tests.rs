@@ -1,5 +1,8 @@
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
+#[cfg(unix)]
 use std::path::Path;
 
 use super::*;
@@ -208,6 +211,7 @@ async fn a_queued_write_cannot_evict_a_newly_enabled_body() {
     assert!(store.body(&subscription("replacement")).is_none());
 }
 
+#[cfg(unix)]
 fn legacy_directory(root: &Path, bodies: &[(&Subscription, String)]) {
     fs::create_dir(root).unwrap();
     fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
@@ -219,6 +223,7 @@ fn legacy_directory(root: &Path, bodies: &[(&Subscription, String)]) {
     fs::write(root.join(".left.123.tmp"), b"partial").unwrap();
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn legacy_bodies_are_copied_at_open_and_removed_only_by_remove() {
     let temp = tempfile::tempdir().unwrap();
@@ -257,6 +262,7 @@ async fn legacy_bodies_are_copied_at_open_and_removed_only_by_remove() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_disabled_legacy_body_is_imported_when_a_later_start_enables_it() {
     let temp = tempfile::tempdir().unwrap();
@@ -290,6 +296,7 @@ async fn a_disabled_legacy_body_is_imported_when_a_later_start_enables_it() {
     assert!(!root.exists());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_legacy_import_stops_at_the_cap_and_skips_an_unsafe_directory() {
     let temp = tempfile::tempdir().unwrap();
@@ -322,6 +329,7 @@ async fn a_legacy_import_stops_at_the_cap_and_skips_an_unsafe_directory() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_legacy_body_that_cannot_be_copied_stays_for_a_retry() {
     let temp = tempfile::tempdir().unwrap();

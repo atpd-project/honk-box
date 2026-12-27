@@ -356,5 +356,61 @@ mod tests {
         let (id, created) = state.create_or_inspect_file("test.db", true).unwrap();
         assert!(created);
         assert_eq!(state.inspect_file("test.db", false).unwrap(), id);
+
+        // `write_atomic` and `probe_writable_dir` must reject a junction parent directory.
+        assert_eq!(
+            write_atomic(&junction.join("item.bin"), b"nope", true).unwrap_err(),
+            SecureFsError::Unsafe(RefusalRule::Symlink)
+        );
+        assert!(probe_writable_dir(&junction).is_err());
+        assert!(std::fs::read_dir(&real).unwrap().next().is_none());
+
+        // Read-only `LockMode::Shared` without `create`/`tighten` must not create `.honk.lock`.
+        let ro_empty = root.path().join("ro_empty");
+        std::fs::create_dir(&ro_empty).unwrap();
+        let ro_dir = SecureDir::open_existing(&ro_empty).unwrap();
+        let ro_lock = ro_dir.try_lock(LockMode::Shared).unwrap();
+        assert!(!ro_empty.join(".honk.lock").exists());
+        drop(ro_lock);
+
+        // Read-only `LockMode::Shared` still contends against an existing exclusive `.honk.lock`.
+        let excl = state.try_lock(LockMode::Exclusive).unwrap();
+        let state_ro = SecureDir::open_child(root.path(), "private", false, false).unwrap();
+        assert_eq!(
+            state_ro.try_lock(LockMode::Shared).unwrap_err(),
+            SecureFsError::WouldBlock
+        );
+        drop(excl);
+        let shared = state_ro.try_lock(LockMode::Shared).unwrap();
+        assert_eq!(
+            state.try_lock(LockMode::Exclusive).unwrap_err(),
+            SecureFsError::WouldBlock
+        );
+        drop(shared);
+
+        // A junction placed at `.honk.lock` must report `Symlink` before any `WRITE_DAC` open.
+        let lock_junction_dir = root.path().join("lock_junction");
+        std::fs::create_dir(&lock_junction_dir).unwrap();
+        let lock_junction = lock_junction_dir.join(".honk.lock");
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/c",
+                "mklink",
+                "/J",
+                &lock_junction.to_string_lossy(),
+                &real.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J for .honk.lock failed");
+        let lj_dir = SecureDir::open_existing(&lock_junction_dir).unwrap();
+        assert_eq!(
+            lj_dir.try_lock(LockMode::Shared).unwrap_err(),
+            SecureFsError::Unsafe(RefusalRule::Symlink)
+        );
+        assert_eq!(
+            lj_dir.try_lock(LockMode::Exclusive).unwrap_err(),
+            SecureFsError::Unsafe(RefusalRule::Symlink)
+        );
     }
 }
