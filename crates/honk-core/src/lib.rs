@@ -46,6 +46,8 @@ pub use experimental::mode;
 #[cfg(feature = "userspace")]
 mod bridged;
 #[cfg(feature = "userspace")]
+pub mod flow_router;
+#[cfg(feature = "userspace")]
 mod flow_sniff;
 #[cfg(any(unix, feature = "userspace"))]
 mod group_health;
