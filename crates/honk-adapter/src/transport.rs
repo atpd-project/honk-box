@@ -37,15 +37,38 @@ where
     }
 }
 
-/// Leave to pass on the packets of one flow.
-pub struct BridgeGrant {
+/// How the packets of a `bridge` outbound leave the host.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct BridgeVia {
     /// The interface to send from instead of the one the routes give.
     pub interface: Option<String>,
+    /// The bridge's own device, routing table and rule priority, which Linux needs.
+    pub name: Option<String>,
+    pub table: Option<u32>,
+    pub rule_priority: Option<u32>,
+}
+
+/// Leave to pass on the packets of one flow.
+pub struct BridgeGrant {
+    pub via: BridgeVia,
     pub upload: Arc<AtomicU64>,
     pub download: Arc<AtomicU64>,
     pub close: Arc<StreamClose>,
     /// Lists the flow while it lives.
     pub guard: Box<dyn Send + Sync>,
+}
+
+impl BridgeGrant {
+    /// For a flow that is not listed.
+    pub fn unlisted(via: BridgeVia) -> Self {
+        BridgeGrant {
+            via,
+            upload: Arc::default(),
+            download: Arc::default(),
+            close: Arc::default(),
+            guard: Box::new(()),
+        }
+    }
 }
 
 /// Ends a stream from outside the task that relays it.
@@ -404,9 +427,10 @@ pub trait InboundRouter: Send + Sync + 'static {
         self.open_udp(meta, target).await
     }
 
-    /// Whether [`bridge_flow`](Self::bridge_flow) may now take any flow. Asked very often.
-    fn may_bridge(&self) -> bool {
-        false
+    /// Every way that [`bridge_flow`](Self::bridge_flow) may now grant, `None` without any.
+    /// Asked very often, so it is the same `Arc` until a reload.
+    fn bridges(&self) -> Option<Arc<[BridgeVia]>> {
+        None
     }
 
     /// Whether the packets of a new `tcp`, `udp` or `icmp` flow leave the host by themselves,

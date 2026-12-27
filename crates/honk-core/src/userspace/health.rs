@@ -1,5 +1,7 @@
 //! Health probes of the applied configuration: which members they cover, and how they are sent.
 
+use std::collections::HashSet;
+
 use honk_config::node::{Group, GroupPolicy};
 use honk_group::alive::{ResolveHook, UrlProbeMember};
 use tokio::sync::RwLock;

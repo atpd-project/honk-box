@@ -33,6 +33,7 @@ use super::reply_packet::most_reply_slots;
 use super::stats::report;
 use super::udp::{TABLE_LIMIT, UdpTable};
 use super::{DnsConfig, FlowSink, StackOptions};
+use crate::bridge::Offload;
 use crate::device::{Device, MAX_BATCH};
 use bridged::Bridging;
 use tx::{BlockedFrame, DeviceEgress, PoolEgress};
@@ -237,6 +238,8 @@ struct Driver<D: Device> {
     icmp_inflight: Arc<std::sync::atomic::AtomicUsize>,
     dns_inflight: Arc<std::sync::atomic::AtomicUsize>,
     bridging: Option<Bridging>,
+    /// What came with the packet in hand.
+    offload: Offload,
     drained: bool,
 }
 
@@ -282,7 +285,7 @@ impl<D: Device> Driver<D> {
         let mut replies = ReplySources::new(Arc::clone(&pool), mtu, Arc::clone(&stats));
         replies.watch_with(dev.socket_watcher());
         let udp_limit = udp_table_limit(&queue);
-        let bridging = Bridging::new(&dev, &queue);
+        let bridging = Bridging::new(&dev);
         Driver {
             dev,
             tcp,
@@ -311,6 +314,7 @@ impl<D: Device> Driver<D> {
             icmp_inflight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             dns_inflight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             bridging,
+            offload: Offload::default(),
             drained: true,
         }
     }

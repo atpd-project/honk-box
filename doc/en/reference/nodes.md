@@ -347,7 +347,7 @@ Identity is stable across rename, reload, and subscription refresh when the dial
 | `wireguard` | `wg` | Yes | Yes* | Userspace Noise + netstack WireGuard peer (`tailscale` feature) |
 | `masque` | `masque://` | Yes | Yes* | Standard RFC 9484 `CONNECT-IP` over H3 (QUIC Datagram + Capsule fallback) -> H2 -> H1 with userspace netstack (`tailscale` feature); imports sing-box `masque-client` endpoints |
 | `direct` | — | Yes | Yes | Reserved built-in bypass outbound; no share-link scheme |
-| `bridge` | — | Yes | Yes | Connects directly, by the interface that `interface` names if it is set. The Windows x64 client forwards the packets of TUN flows instead; see [Packet bridge on Windows](#packet-bridge-on-windows). Loads with a warning that says so. `bridge_name`, `iproute2_table_index` and `iproute2_rule_index` are ignored. |
+| `bridge` | — | Yes | Yes | Passes on the packets of TUN flows on Linux, rooted Android and Windows x64; see [Packet bridge](#packet-bridge). Everything else connects directly, by the interface that `interface` names if it is set. |
 | `block` | — | No | No | Reserved built-in reject outbound; no share-link scheme |
 | `chain` | — | Yes | Requires an eligible prefix and exit | Dials through two to four nodes in order. See [Proxy chains](#proxy-chains). |
 
@@ -390,9 +390,40 @@ VMess and VLESS nodes still parse without the `rprx` Cargo feature, but no handl
 
 The honk-box engine injects `direct` and `block` at startup and reload with fixed reserved IDs. User nodes may use neither those names nor those protocols. Groups do not draw them from the pool: only a group that names `direct` or `block` in `outbounds` has it as a member; see the [group reference](./groups.md#filter-resolution).
 
-### Packet bridge on Windows
+### Packet bridge
 
-On 64-bit x86 Windows, a flow that a TUN inbound receives and the rules send to a `bridge` outbound leaves the host as the packets the application sent. Only the source address and port change, as on a router with NAT. TCP keeps its end-to-end behavior, and a `ping` is answered by the real host.
+On Linux, rooted Android and 64-bit x86 Windows, a flow that a TUN inbound receives and the rules send to a `bridge` outbound leaves the host as the packets the application sent. Only the source address and port change, as on a router with NAT. TCP keeps its end-to-end behavior, and a `ping` is answered by the real host.
+
+These flows connect directly instead:
+
+- traffic from inbounds other than TUN, which includes the eBPF inbound and the TCP that `auto_redirect` takes;
+- TCP whose rules need sniffing, because the client sends nothing before its connection is accepted, and QUIC whose server name does not fit in the first packet;
+- flows that reach the bridge through a group with a load-balancing or `score` policy;
+- outbounds with `inet4_bind_address`, `inet6_bind_address` or `netns`;
+- everything on other systems and on Windows on ARM.
+
+A TUN flow to an address of the host itself is refused. If the bridge cannot start, honk logs one warning, connects these flows directly and tries again after a minute. A `ping` that is not passed on is answered by honk itself, whether or not the target is up.
+
+#### Linux and Android
+
+honk forwards through the kernel. The first flow for the outbound creates a second TUN, policy rules and routes that lead out of `interface`, and an nftables table for the source NAT. It also turns on IP forwarding. All of it is undone when honk stops, and within 30 seconds after a reload that no longer uses the outbound.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `interface` | the current default route | The interface that packets leave by. Changes of its routes are followed. |
+| `bridge_name` | `honk-bridge0`, `honk-bridge1`, … | Name of the TUN, at most 15 characters. |
+| `iproute2_table_index` | `2200` plus the number of the bridge | Routing table. 253 to 255 are refused. |
+| `iproute2_rule_index` | `100` | Priority of the policy rules, below 32766. It must come before the rules of the TUN inbound. |
+
+- honk needs root or `CAP_NET_ADMIN`, and a kernel with nftables NAT for `inet` tables (Linux 5.2). Android apps without root, whose TUN comes from `VpnService`, connect directly.
+- IP forwarding applies to the whole host: while a bridge runs, the host also routes for other machines that send it packets, unless a firewall refuses them.
+- Inside the host the packets use addresses from `192.0.2.0/24` and `2001:db8::/120`.
+- A firewall that drops forwarded packets, such as the one of Docker or of Android, keeps the bridge from starting. The warning names the interface: accept what comes from it and goes to it, and set `bridge_name` so that the name stays the same.
+- Every bridge needs a `bridge_name` and an `iproute2_table_index` of its own, also when two TUN inbounds use the same outbound. The second one connects directly. Nothing else may use the table.
+- Software that starts while a bridge runs, such as Docker, may rely on the forwarding that honk turned on. Turn it on yourself with `sysctl` if so, and honk leaves it on.
+- A honk that was killed leaves the rules, the nftables table and the forwarding switch behind. The next bridge of the same name removes the rules and the table.
+
+#### Windows
 
 This uses the [WinDivert](https://github.com/basil00/WinDivert) 2.2.2 kernel driver:
 
@@ -400,14 +431,6 @@ This uses the [WinDivert](https://github.com/basil00/WinDivert) 2.2.2 kernel dri
 - honk must run as administrator.
 - The driver stays loaded until Windows restarts or `sc stop WinDivert` runs with honk stopped.
 - Antivirus and anti-cheat software may object to the driver, because other programs also use it to change traffic. A configuration without a `bridge` outbound or without a TUN never loads it.
-
-If the driver cannot be loaded, honk logs a warning, connects these flows directly and tries again after a minute. A `ping` that is not passed on is answered by honk itself, whether or not the target is up. These flows also connect directly:
-
-- traffic from inbounds other than TUN;
-- TCP whose rules need sniffing, because the client sends nothing before its connection is accepted, and QUIC whose server name does not fit in the first packet;
-- flows that reach the bridge through a group with a load-balancing or `score` policy;
-- outbounds with `inet4_bind_address` or `inet6_bind_address`;
-- everything on other systems and on Windows on ARM.
 
 Replies that arrive in IP fragments, such as those to `ping -l 2000`, are lost.
 

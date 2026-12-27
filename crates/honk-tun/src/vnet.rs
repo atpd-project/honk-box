@@ -2,7 +2,6 @@
 
 use std::io::{self, IoSlice};
 use std::net::IpAddr;
-use std::os::fd::RawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use honk_netstack::wire::{finish, fold, pseudo_header, sum_bytes};
@@ -19,19 +18,6 @@ const GSO_UDP_L4: u8 = 5;
 const GSO_ECN: u8 = 0x80;
 const PROTO_TCP: u8 = 6;
 const PROTO_UDP: u8 = 17;
-
-/// Turns off the UDP segmentation tun-rs enables where it can: the stack takes a TCP
-/// aggregate as one segment, but a UDP one would have to be split into datagrams first.
-pub fn restrict_to_tcp(fd: RawFd) -> io::Result<()> {
-    let flags = libc::TUN_F_CSUM | libc::TUN_F_TSO4 | libc::TUN_F_TSO6;
-    #[allow(unsafe_code, reason = "TUNSETOFFLOAD has no safe wrapper")]
-    // SAFETY: `fd` is an open TUN descriptor and the argument is a plain flag word.
-    let result = unsafe { libc::ioctl(fd, libc::TUNSETOFFLOAD, libc::c_ulong::from(flags)) };
-    if result < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
 
 pub fn packet_len(buf: &[u8], read: usize) -> usize {
     let gso_type = buf.get(1).copied().unwrap_or_default() & !GSO_ECN;

@@ -52,9 +52,8 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+honk-nfqueue.workspace = true
 mio.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
 rtnetlink.workspace = true
 
 [dev-dependencies]

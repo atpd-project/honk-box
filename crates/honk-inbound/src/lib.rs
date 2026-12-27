@@ -66,7 +66,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use honk_adapter::normalize_ip;
-pub use honk_adapter::{BridgeGrant, InboundMeta, InboundRouter, InboundStatus, TargetAddr};
+pub use honk_adapter::{
+    BridgeGrant, BridgeVia, InboundMeta, InboundRouter, InboundStatus, TargetAddr,
+};
 use honk_config::inbound::InboundConfig;
 use parking_lot::Mutex;
 pub use relay::relay_bidirectional;

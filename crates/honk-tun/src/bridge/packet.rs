@@ -4,8 +4,8 @@ use std::net::{IpAddr, SocketAddr};
 
 use honk_netstack::wire::{
     FLAG_FIN, FLAG_PSH, FLAG_SYN, IPV4_HEADER, IPV6_HEADER, IpView, L4Kind, PROTO_ICMP,
-    PROTO_ICMPV6, PROTO_TCP, PROTO_UDP, TCP_HEADER, UDP_HEADER, emit_ip, finish, fragment_count,
-    pseudo_header, sum_bytes, write_fragment,
+    PROTO_ICMPV6, PROTO_TCP, PROTO_UDP, TCP_HEADER, UDP_HEADER, emit_ip, finish, fold,
+    fragment_count, pseudo_header, sum_bytes, write_fragment,
 };
 
 const FLAG_CWR: u8 = 0x80;
@@ -142,10 +142,22 @@ fn change(old: &[u8], new: &[u8]) -> u64 {
     u64::from(finish(sum_bytes(0, old))) + sum_bytes(0, new)
 }
 
+/// Whether a transport checksum is there, or only the sum over the pseudo-header, which the
+/// kernel or a network card completes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sum {
+    Whole,
+    Pseudo,
+}
+
 /// Applies `change` to the checksum at `at` (RFC 1624), if the packet reaches that far.
-fn adjust(packet: &mut [u8], at: usize, change: u64) {
-    if let Some(sum) = get16(packet, at) {
-        let _ = put16(packet, at, finish(u64::from(!sum) + change));
+fn adjust(packet: &mut [u8], at: usize, change: u64, sum: Sum) {
+    if let Some(old) = get16(packet, at) {
+        let new = match sum {
+            Sum::Whole => finish(u64::from(!old) + change),
+            Sum::Pseudo => fold(u64::from(old) + change),
+        };
+        let _ = put16(packet, at, new);
     }
 }
 
@@ -166,7 +178,7 @@ pub(super) fn set_address(packet: &mut [u8], side: Side, new: IpAddr) -> Option<
     let changed = change(packet.get(at..at + len)?, new);
     put(packet, at, new)?;
     if len == 4 {
-        adjust(packet, 10, changed);
+        adjust(packet, 10, changed, Sum::Whole);
     }
     Some(changed)
 }
@@ -178,6 +190,7 @@ pub(super) fn set_end(
     kind: L4Kind,
     side: Side,
     new: SocketAddr,
+    sum: Sum,
 ) -> Option<()> {
     let address = set_address(packet, side, new.ip())?;
     let (port_at, sum_at) = match (kind, side) {
@@ -189,21 +202,24 @@ pub(super) fn set_end(
     };
     let old = get16(packet, l4 + port_at)?;
     put16(packet, l4 + port_at, new.port())?;
-    let mut changed = change(&old.to_be_bytes(), &new.port().to_be_bytes());
+    let mut changed = match sum {
+        Sum::Whole => change(&old.to_be_bytes(), &new.port().to_be_bytes()),
+        Sum::Pseudo => 0,
+    };
     if kind != L4Kind::Icmp || new.is_ipv6() {
         changed += address;
     }
     let sum_at = l4 + sum_at;
-    if kind == L4Kind::Udp {
+    if kind == L4Kind::Udp && sum == Sum::Whole {
         if get16(packet, sum_at) == Some(0) {
             return Some(());
         }
-        adjust(packet, sum_at, changed);
+        adjust(packet, sum_at, changed, sum);
         if get16(packet, sum_at) == Some(0) {
             put16(packet, sum_at, 0xffff)?;
         }
     } else {
-        adjust(packet, sum_at, changed);
+        adjust(packet, sum_at, changed, sum);
     }
     Some(())
 }
@@ -240,7 +256,7 @@ pub(super) fn fill_checksum(
 }
 
 /// Lowers the MSS a SYN announces to `max`.
-pub(super) fn clamp_mss(packet: &mut [u8], l4: usize, max: u16) -> Option<()> {
+pub(super) fn clamp_mss(packet: &mut [u8], l4: usize, max: u16, sum: Sum) -> Option<()> {
     let end = l4 + usize::from(packet.get(l4 + 12)? >> 4) * 4;
     let mut at = l4 + TCP_HEADER;
     while at < end {
@@ -257,7 +273,9 @@ pub(super) fn clamp_mss(packet: &mut [u8], l4: usize, max: u16) -> Option<()> {
                         old.reverse();
                         new.reverse();
                     }
-                    adjust(packet, l4 + 16, change(&old, &new));
+                    if sum == Sum::Whole {
+                        adjust(packet, l4 + 16, change(&old, &new), sum);
+                    }
                 }
                 break;
             }
@@ -429,7 +447,7 @@ pub(super) fn too_big(packet: &[u8], ends: &Ends, mtu: usize) -> Option<Vec<u8>>
 /// Whether the IP and transport checksums of a whole packet are right.
 #[cfg(test)]
 pub(super) fn checksums_ok(packet: &[u8]) -> bool {
-    use honk_netstack::wire::{fold, parse_ip};
+    use honk_netstack::wire::parse_ip;
     let view = parse_ip(packet).unwrap();
     let proto = match view.kind {
         L4Kind::Tcp => PROTO_TCP,

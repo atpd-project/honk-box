@@ -1,17 +1,21 @@
 //! Lets the packets of a TUN flow that the router sends to a `bridge` outbound leave by
 //! themselves.
 
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use honk_adapter::{BridgeGrant, StreamClose};
-use honk_transport::util::{egress_mtu, egress_source};
+use honk_adapter::{BridgeGrant, BridgeVia, StreamClose};
+use honk_transport::util::{bypass_mark, egress_mtu, egress_source, is_host_address};
 use honk_tun::L4Kind;
-use honk_tun::bridge::{Bridge, BridgedFlow, FlowMeter};
+use honk_tun::bridge::{
+    Bridge, BridgeOptions, BridgedFlow, FlowMeter, PER_OUTBOUND, Router, SourceLookup,
+};
 use parking_lot::Mutex;
+use tokio::sync::SetOnce;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::{info, warn};
@@ -20,50 +24,122 @@ use crate::{InboundMeta, InboundRouter};
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
-/// The bridge of one TUN, opened for its first flow.
+type Open = fn(&BridgeOptions) -> io::Result<Bridge>;
+
+/// The bridges of one TUN, each opened for its first flow.
 pub(super) struct BridgeSlot {
-    open: fn() -> io::Result<Bridge>,
-    bridge: tokio::sync::Mutex<Option<Arc<Bridge>>>,
-    retry_at: Mutex<Option<Instant>>,
+    open: Open,
+    bridges: tokio::sync::Mutex<HashMap<BridgeOptions, Arc<Bridge>>>,
+    retry_at: Mutex<HashMap<BridgeOptions, Instant>>,
+    /// What the router granted last.
+    vias: Mutex<Option<Arc<[BridgeVia]>>>,
+    /// The name of the TUN, which only a bridge of its own kind needs to know.
+    device: SetOnce<Option<String>>,
 }
 
 impl BridgeSlot {
     /// `None` where the system has no way to pass packets on.
     pub fn for_system() -> Option<Self> {
-        honk_tun::bridge::SUPPORTED.then(|| Self::new(Bridge::open))
+        let slot = honk_tun::bridge::SUPPORTED.then(|| Self::new(Bridge::open))?;
+        if !PER_OUTBOUND {
+            slot.set_device("");
+        }
+        Some(slot)
     }
 
-    pub fn new(open: fn() -> io::Result<Bridge>) -> Self {
+    pub fn new(open: Open) -> Self {
         BridgeSlot {
             open,
-            bridge: tokio::sync::Mutex::default(),
-            retry_at: Mutex::default(),
+            bridges: Default::default(),
+            retry_at: Default::default(),
+            vias: Default::default(),
+            device: SetOnce::new(),
         }
     }
 
-    /// `false` for a while after the bridge failed to open; its flows connect directly then.
-    pub fn usable(&self) -> bool {
-        self.retry_at.lock().is_none_or(|at| Instant::now() >= at)
+    /// Flows wait for this. A name that is empty is not known.
+    pub fn set_device(&self, name: &str) {
+        let _ = self.device.set((!name.is_empty()).then(|| name.to_owned()));
     }
 
-    async fn get(&self) -> Option<Arc<Bridge>> {
-        let mut bridge = self.bridge.lock().await;
-        if bridge.is_none() && self.usable() {
-            let opened = tokio::task::spawn_blocking(self.open).await;
-            match opened.map_err(io::Error::other).flatten() {
-                Ok(opened) => {
-                    info!("bridge outbounds pass the packets of TUN flows on");
-                    *bridge = Some(Arc::new(opened));
+    /// Whether a flow may be asked about at all, now that the router has `vias`. Bridges that a
+    /// reload has left without an outbound are closed.
+    pub fn follow(self: &Arc<Self>, vias: Option<Arc<[BridgeVia]>>) -> bool {
+        let usable = vias.is_some() && (PER_OUTBOUND || !self.rests(&BridgeOptions::default()));
+        let mut known = self.vias.lock();
+        if known.as_ref().map(Arc::as_ptr) != vias.as_ref().map(Arc::as_ptr) {
+            *known = vias;
+            let slot = Arc::clone(self);
+            tokio::spawn(async move { slot.close_unused().await });
+        }
+        usable
+    }
+
+    async fn close_unused(&self) {
+        let device = self.device.wait().await;
+        let mut bridges = self.bridges.lock().await;
+        self.close_unused_of(&mut bridges, device).await;
+    }
+
+    /// Comes before a bridge is opened, which may take over the name of an old one.
+    async fn close_unused_of(
+        &self,
+        bridges: &mut HashMap<BridgeOptions, Arc<Bridge>>,
+        device: &Option<String>,
+    ) {
+        let vias = self.vias.lock().clone();
+        let vias = vias.as_deref().unwrap_or_default();
+        let wanted: Vec<_> = vias.iter().map(|via| options(via, device)).collect();
+        self.retry_at.lock().retain(|key, _| wanted.contains(key));
+        let unused: Vec<_> = bridges
+            .extract_if(|key, _| !wanted.contains(key))
+            .map(|(_, bridge)| bridge)
+            .collect();
+        if !unused.is_empty() {
+            let close = move || unused.iter().for_each(|bridge| bridge.close());
+            let _ = tokio::task::spawn_blocking(close).await;
+        }
+    }
+
+    /// `true` for a while after a bridge failed to open; its flows connect directly then.
+    fn rests(&self, options: &BridgeOptions) -> bool {
+        let retry_at = self.retry_at.lock();
+        retry_at.get(options).is_some_and(|at| Instant::now() < *at)
+    }
+
+    async fn get(&self, options: &BridgeOptions) -> Option<Arc<Bridge>> {
+        let mut bridges = self.bridges.lock().await;
+        if let Some(bridge) = bridges.get(options) {
+            let ended = |router: &dyn Router| router.source(false).is_none();
+            if !bridge.router().is_some_and(ended) {
+                return Some(Arc::clone(bridge));
+            }
+            bridges.remove(options);
+        }
+        if self.rests(options) {
+            return None;
+        }
+        self.close_unused_of(&mut bridges, &options.client).await;
+        let (open, wanted) = (self.open, options.clone());
+        let opened = tokio::task::spawn_blocking(move || open(&wanted)).await;
+        match opened.map_err(io::Error::other).flatten() {
+            Ok(opened) => {
+                info!("bridge outbounds pass the packets of TUN flows on");
+                self.retry_at.lock().remove(options);
+                let opened = Arc::new(opened);
+                bridges.insert(options.clone(), Arc::clone(&opened));
+                Some(opened)
+            }
+            Err(error) => {
+                let retry_at = Instant::now() + RETRY_INTERVAL;
+                let failed = self.retry_at.lock().insert(options.clone(), retry_at);
+                if failed.is_none() {
+                    let interface = options.interface.as_deref().unwrap_or("default");
+                    warn!(%error, interface, "no packet bridge; bridge outbounds connect directly");
                 }
-                Err(error) => {
-                    if self.retry_at.lock().is_none() {
-                        warn!(%error, "no packet bridge; bridge outbounds connect directly");
-                    }
-                    *self.retry_at.lock() = Some(Instant::now() + RETRY_INTERVAL);
-                }
+                None
             }
         }
-        bridge.clone()
     }
 
     /// Asks the router about a new flow. An echo flow has its identifier as the port of `src`.
@@ -75,6 +151,10 @@ impl BridgeSlot {
         first: &[u8],
         udp_timeout: Duration,
     ) -> Option<BridgedFlow> {
+        // What the host sends to itself never reaches a network.
+        if is_host_address(dst.ip()) || PER_OUTBOUND && !is_routable(dst.ip()) {
+            return None;
+        }
         let (network, port) = match kind {
             L4Kind::Tcp => ("tcp", src.port()),
             L4Kind::Udp => ("udp", src.port()),
@@ -88,18 +168,51 @@ impl BridgeSlot {
             src_addr: SocketAddr::new(src.ip(), port),
         };
         let mut grant = router.bridge_flow(&meta, network, dst, first).await?;
-        let interface = grant.interface.take();
-        let lookup = move || egress_source(dst.ip(), interface.as_deref()).ok();
-        // What the host sends to itself never reaches a network.
-        let source: IpAddr = lookup().filter(|source| *source != dst.ip())?;
+        let options = options(&grant.via, self.device.wait().await);
+        let bridge = self.get(&options).await?;
+        let interface = grant.via.interface.take();
+        let (source, mtu, lookup): (IpAddr, _, SourceLookup) = match bridge.router() {
+            Some(router) => {
+                let v6 = dst.is_ipv6();
+                let source = router.source(v6)?;
+                (source, router.mtu(v6), Box::new(move || Some(source)))
+            }
+            None => {
+                let lookup = move || egress_source(dst.ip(), interface.as_deref()).ok();
+                let source = lookup()?;
+                (source, egress_mtu(source), Box::new(lookup))
+            }
+        };
         Some(BridgedFlow {
-            bridge: self.get().await?,
+            bridge,
             source,
-            mtu: egress_mtu(source),
-            lookup: Box::new(lookup),
+            mtu,
+            lookup,
             meter: Arc::new(GrantMeter::new(grant)),
             udp_timeout,
         })
+    }
+}
+
+fn options(via: &BridgeVia, device: &Option<String>) -> BridgeOptions {
+    if !PER_OUTBOUND {
+        return BridgeOptions::default();
+    }
+    BridgeOptions {
+        interface: via.interface.clone(),
+        name: via.name.clone(),
+        table: via.table,
+        rule_priority: via.rule_priority,
+        client: device.clone(),
+        mark: bypass_mark(),
+    }
+}
+
+/// Whether a router passes on what is sent to `ip`.
+fn is_routable(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => !ip.is_link_local() && !ip.is_multicast() && !ip.is_broadcast(),
+        IpAddr::V6(ip) => !ip.is_unicast_link_local() && !ip.is_multicast(),
     }
 }
 
@@ -191,7 +304,7 @@ mod tests {
         ) -> Option<BridgeGrant> {
             assert_eq!(meta.src_addr.port() == 0, network == "icmp");
             Some(BridgeGrant {
-                interface: None,
+                via: BridgeVia::default(),
                 upload: Arc::default(),
                 download: Arc::default(),
                 close: Arc::clone(&self.0),
@@ -210,7 +323,7 @@ mod tests {
         }
     }
 
-    fn opened() -> io::Result<Bridge> {
+    fn opened(_: &BridgeOptions) -> io::Result<Bridge> {
         Bridge::over(|_| Ok(Box::new(Nowhere) as Box<dyn Wire>))
     }
 
@@ -225,6 +338,7 @@ mod tests {
     async fn a_flow_to_the_host_itself_is_not_bridged() {
         let router = Granting(Arc::default(), Arc::default());
         let slot = BridgeSlot::new(opened);
+        slot.set_device("tun0");
         assert!(flow(&slot, &router, "127.0.0.1:0").await.is_none());
     }
 
@@ -232,7 +346,7 @@ mod tests {
     async fn a_closed_flow_is_unlisted_at_once() {
         let router = Granting(Arc::default(), Arc::default());
         let grant = |router: &Granting| BridgeGrant {
-            interface: None,
+            via: BridgeVia::default(),
             upload: Arc::default(),
             download: Arc::default(),
             close: Arc::clone(&router.0),
@@ -256,14 +370,37 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_bridge_that_does_not_open_is_tried_again_later() {
-        let slot = BridgeSlot::new(|| Err(io::ErrorKind::PermissionDenied.into()));
-        assert!(slot.usable());
-        assert!(slot.get().await.is_none());
-        assert!(!slot.usable());
+        let slot = BridgeSlot::new(|_| Err(io::ErrorKind::PermissionDenied.into()));
+        let options = BridgeOptions::default();
+        assert!(!slot.rests(&options));
+        assert!(slot.get(&options).await.is_none());
+        assert!(slot.rests(&options));
         tokio::time::advance(RETRY_INTERVAL).await;
-        assert!(slot.usable());
+        assert!(!slot.rests(&options));
         let slot = BridgeSlot::new(opened);
-        let bridge = slot.get().await.unwrap();
-        assert!(Arc::ptr_eq(&bridge, &slot.get().await.unwrap()));
+        let bridge = slot.get(&options).await.unwrap();
+        assert!(Arc::ptr_eq(&bridge, &slot.get(&options).await.unwrap()));
+    }
+
+    #[tokio::test]
+    async fn a_reload_closes_the_bridges_it_leaves_without_an_outbound() {
+        let slot = Arc::new(BridgeSlot::new(opened));
+        slot.set_device("tun0");
+        let device = Some("tun0".to_owned());
+        let lan = BridgeVia {
+            interface: Some("eth7".into()),
+            ..BridgeVia::default()
+        };
+        let options = options(&lan, &device);
+        let first = slot.get(&options).await.unwrap();
+        let open = async || slot.bridges.lock().await.len();
+        assert!(slot.follow(Some([lan].into())));
+        slot.close_unused().await;
+        assert_eq!(open().await, 1);
+
+        assert!(!slot.follow(None));
+        slot.close_unused().await;
+        assert_eq!(open().await, 0);
+        assert!(!Arc::ptr_eq(&first, &slot.get(&options).await.unwrap()));
     }
 }

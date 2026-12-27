@@ -44,6 +44,8 @@ pub mod logging;
 pub mod rule_set_remote;
 pub use experimental::mode;
 #[cfg(feature = "userspace")]
+mod bridged;
+#[cfg(feature = "userspace")]
 mod flow_sniff;
 #[cfg(any(unix, feature = "userspace"))]
 mod group_health;

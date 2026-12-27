@@ -73,6 +73,8 @@ pub(crate) fn build_nft_script(
     let tun = validate_iface_name(tun_name)?;
     let (excludes_v4, excludes_v6) = split_cidrs(&options.route_exclude_address);
     let (routes_v4, routes_v6) = split_cidrs(&options.route_address);
+    // What a packet bridge forwards has been through the rules already.
+    let [inside_v4, inside_v6] = honk_tun::bridge::INSIDE;
     let mut lines = vec![
         format!("delete table inet {NFT_TABLE}"),
         format!("add table inet {NFT_TABLE}"),
@@ -81,6 +83,8 @@ pub(crate) fn build_nft_script(
         ),
         format!("add rule inet {NFT_TABLE} prerouting iifname \"{tun}\" return"),
         format!("add rule inet {NFT_TABLE} prerouting iifname \"lo\" return"),
+        format!("add rule inet {NFT_TABLE} prerouting ip saddr {inside_v4} return"),
+        format!("add rule inet {NFT_TABLE} prerouting ip6 saddr {inside_v6} return"),
     ];
     for iface in &options.exclude_interface {
         let iface = validate_iface_name(iface)?;
@@ -193,6 +197,14 @@ pub(crate) fn build_android_iptables_cmds(
             chain.into(),
             "-i".into(),
             "lo".into(),
+            "-j".into(),
+            "RETURN".into(),
+        ],
+        vec![
+            "-A".into(),
+            chain.into(),
+            "-s".into(),
+            honk_tun::bridge::INSIDE[0].into(),
             "-j".into(),
             "RETURN".into(),
         ],

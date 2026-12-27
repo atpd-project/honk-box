@@ -212,6 +212,13 @@ impl RouterFlowSink {
         }
     }
 
+    /// Names the TUN that these flows come from, once it is there.
+    pub fn set_device(&self, name: &str) {
+        if let Some(slot) = &self.bridge {
+            slot.set_device(name);
+        }
+    }
+
     /// The flow's session, opened if it has none.
     fn udp_session(&self, flow: FlowKey, reply: &Arc<dyn UdpReply>) -> Arc<UdpSessionState> {
         let key = (flow.src, flow.dst);
@@ -518,7 +525,8 @@ impl FlowSink for RouterFlowSink {
     }
 
     fn may_bridge(&self) -> bool {
-        self.bridge.as_ref().is_some_and(|slot| slot.usable()) && self.router.may_bridge()
+        let slot = self.bridge.as_ref();
+        slot.is_some_and(|slot| slot.follow(self.router.bridges()))
     }
 
     fn bridge(
@@ -898,7 +906,7 @@ async fn start(
     let dns = dns_hijack(router, &opts);
     let hijacks_dns = dns.is_some();
     let deps = TunDeps {
-        sink,
+        sink: Arc::clone(&sink) as Arc<dyn FlowSink>,
         dns,
         congestion,
         exclusion: None,
@@ -909,6 +917,9 @@ async fn start(
         honk_transport::util::mark_direct_sockets();
     }
     let runner = TunRunner::start(&opts, source, deps).wait().await?;
+    sink.set_device(runner.device_name());
+    // The stack alone holds it from here on.
+    drop(sink);
     let auto_redirect = if tun.auto_redirect {
         let redirect = start_auto_redirect(tun, router, &opts, runner.device_name()).await;
         match redirect {

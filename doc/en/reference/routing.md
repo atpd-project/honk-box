@@ -193,7 +193,7 @@ A rule is one object in `route.rules[]`: matcher fields, an `outbound` target, a
 | `direct` | Built-in direct outbound |
 | `block` | Built-in blocking outbound. An HTTP client of a `mixed` or `http` inbound gets `403 Forbidden`, unless honk had to accept its `CONNECT` first to sniff it |
 | Group name | Resolve through that outbound group and its policy |
-| Tag of a `bridge` outbound | Connect directly, by its `interface` if set. On Windows x64, [pass on the packets](nodes.md#packet-bridge-on-windows) of a TUN flow |
+| Tag of a `bridge` outbound | [Pass on the packets](nodes.md#packet-bridge) of a TUN flow; connect other traffic directly, by its `interface` if set |
 
 `Config::validate` rejects a bare node name as an outbound target. Wrap the node in a group, for example `"outbounds": ["node"]`, and reference the group. A group and a node may not share a name. A configuration may define at most 250 top-level user groups; higher routing ordinals are reserved by the ABI.
 

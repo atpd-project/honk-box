@@ -193,7 +193,7 @@ eBPF 資料路徑和使用者空間判斷的是同一個模式：透過 Clash AP
 | `direct` | 內建直連出站 |
 | `block` | 內建阻斷出站。`mixed` 或 `http` inbound 的 HTTP 用戶端會收到 `403 Forbidden`；如果 honk 為了嗅探已先接受其 `CONNECT`，則直接關閉連線 |
 | 代理群組名 | 依該出站群組及其策略解析 |
-| `bridge` 出站的 tag | 直連；設定了 `interface` 時從該網路介面卡送出。在 Windows x64 上[直接轉送](nodes.md#windows-上的封包轉送) TUN 流量的封包 |
+| `bridge` 出站的 tag | [直接轉送](nodes.md#封包轉送) TUN 流量的封包；其他流量直連，設定了 `interface` 時從該網路介面卡送出 |
 
 `Config::validate` 拒絕裸節點名作出站目標。先把節點加入群組，例如用 `"outbounds": ["node"]` 建一個群組，再引用群組名。群組與節點也不允許同名。每份設定最多可定義 250 個頂層使用者群組；更高的路由序號由 ABI 保留。
 

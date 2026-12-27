@@ -71,7 +71,7 @@ if [[ "${HONK_ANDROID_CLIPPY_ONLY:-0}" == "1" ]]; then
     --target "$target" \
     -- -D warnings
   cargo clippy --locked \
-    -p honk-platform -p honk-router -p honk-netstack -p honk-tun \
+    -p honk-platform -p honk-router -p honk-netstack -p honk-nfqueue -p honk-tun \
     --lib \
     --target "$target" \
     -- -D warnings
