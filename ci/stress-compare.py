@@ -3032,8 +3032,12 @@ def main() -> int:
     ap.add_argument("--compare-shoes", action="store_true")
     ap.add_argument("--server-compare-only", action="store_true")
     ap.add_argument("--protocols", default="", help="Comma-separated protocol filter (empty = all)")
+    ap.add_argument("--suite-tier", choices=["full", "standard", "quick"], default="full",
+                    help="full: formal baseline; standard: direct full-suite only for honk/sing-box eBPF+TUN; quick: 5s stages, direct honk vs sing-box eBPF, protocol honk vs sing-box eBPF only")
     args = ap.parse_args()
     selected_protocols = parse_protocols(args.protocols)
+    if args.suite_tier == "quick":
+        args.duration = min(args.duration, 5)
     if args.server_compare_only:
         args.compare_shoes = True
     if args.compare_shoes and not args.shoes_bin:
@@ -3116,6 +3120,16 @@ def main() -> int:
                         (f"concord_tproxy_{mode_slug}", "concord", "tproxy", mode_key, False),
                         (f"concord_tun_system_{mode_slug}", "concord", "tun_system", mode_key, False),
                     ])
+        if args.suite_tier == "standard":
+            keep_full = {"honk_direct", "singbox_ebpf_socket_assign_direct", "singbox_tun_go_direct"}
+            plan = [(n, e, st, m, f and n in keep_full) for (n, e, st, m, f) in plan]
+        elif args.suite_tier == "quick":
+            plan = [
+                (n, e, st, m, False)
+                for (n, e, st, m, f) in plan
+                if (m == "direct" and n in {"honk_direct", "singbox_ebpf_socket_assign_direct"})
+                or (m != "direct" and (n.startswith("honk_") and not n.startswith("honk_shoes_") or n.startswith("singbox_ebpf_")))
+            ]
         if not plan:
             ap.error("no scenarios selected by --protocols")
 
@@ -3354,6 +3368,7 @@ def main() -> int:
                     )
                 ),
                 "duration": args.duration,
+                "suite_tier": args.suite_tier,
                 "concurrency": args.concurrency,
                 "max_conns": args.max_conns,
             },
