@@ -9,6 +9,12 @@ use super::{
 };
 
 impl GroupManager {
+    fn is_tailscale_node(&self, id: uuid::Uuid) -> bool {
+        self.nodes
+            .get(&id)
+            .is_some_and(|node| node.protocol() == NodeProtocol::Tailscale)
+    }
+
     /// Counts the result of a real TCP dial in the health of the node behind it. Successes
     /// matter too: only they end a streak of failures.
     pub fn report_tcp_dial(
@@ -19,22 +25,56 @@ impl GroupManager {
     ) {
         // Health checks judge a route. One offline peer, or a login still pending, says
         // nothing about a tailnet.
-        if target.uses_route_evidence() || target.node.protocol() == NodeProtocol::Tailscale {
+        if target.uses_route_evidence() {
             return;
         }
         let Some(alive) = &self.alive_set else {
             return;
         };
         match outcome {
-            Ok(()) => alive.report_available_traffic(target.node.id, ProbeDomain::Tcp, family),
-            Err(error) => {
-                if let Some(owner) = target.failure_owner(error) {
-                    alive.report_unavailable_traffic(owner, ProbeDomain::Tcp, family);
-                    alive.record_dial_failure(owner, ProbeDomain::Tcp, family);
-                    alive.notify_check_tcp(owner);
+            Ok(()) => {
+                if target.node.protocol() == NodeProtocol::Tailscale {
+                    return;
                 }
+                alive.report_available_traffic(target.node.id, ProbeDomain::Tcp, family);
+            }
+            Err(error) => {
+                let Some(owner) = target.failure_owner(error) else {
+                    return;
+                };
+                if self.is_tailscale_node(owner) {
+                    return;
+                }
+                alive.report_unavailable_traffic(owner, ProbeDomain::Tcp, family);
+                alive.record_dial_failure(owner, ProbeDomain::Tcp, family);
+                alive.notify_check_tcp(owner);
             }
         }
+    }
+
+    /// Counts a failed UDP dial in the health of the node that caused it, ignoring
+    /// route-evidenced targets and Tailscale nodes (including Tailscale front hops).
+    pub fn report_udp_dial_failure(
+        &self,
+        target: &OwnedTarget,
+        error: &anyhow::Error,
+        family: IpVersion,
+    ) {
+        if target.uses_route_evidence() {
+            return;
+        }
+        let Some(alive) = &self.alive_set else {
+            return;
+        };
+        let Some(owner) = target.failure_owner(error) else {
+            return;
+        };
+        if self.is_tailscale_node(owner) {
+            return;
+        }
+        alive.report_unavailable_traffic(owner, ProbeDomain::DataUdp, family);
+        alive.record_dial_failure(owner, ProbeDomain::DataUdp, family);
+        alive.notify_check_dns_udp(owner);
     }
 
     /// Members that can take a TCP connection `failed` could not open, each with its whole
