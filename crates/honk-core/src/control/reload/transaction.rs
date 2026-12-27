@@ -155,7 +155,7 @@ impl ControlPlane {
         if !new_config.awaiting_subscription_body() {
             new_config.reject_unknown_routing_targets(&source)?;
         } else {
-            new_config.append_unresolved_routing_target_warnings(&source, true, &mut diagnostics);
+            new_config.sync_unresolved_routing_target_warnings(&source, true, &mut diagnostics);
         }
         // The previous subnet only lets ECS log a change rather than every re-resolution.
         new_config.dns.resolved_client_subnet = current.dns.resolved_client_subnet;
@@ -386,7 +386,9 @@ impl ControlPlane {
                 }
                 let generation = self.diagnostics.read().generation;
                 if !matches!(&diagnostic_update, DiagnosticUpdate::Preserve) {
-                    self.diagnostics.write().buckets.apply(diagnostic_update);
+                    let mut active_diagnostics = self.diagnostics.write();
+                    active_diagnostics.buckets.apply(diagnostic_update);
+                    sync_active_routing_target_warnings(&config, &mut active_diagnostics.buckets);
                     #[cfg(feature = "native_api")]
                     if let Some(native) = &self.native {
                         native
@@ -950,6 +952,10 @@ impl ControlPlane {
                         }
                     }
                     active_diagnostics.buckets.apply(diagnostic_update);
+                    sync_active_routing_target_warnings(
+                        &config_guard,
+                        &mut active_diagnostics.buckets,
+                    );
                     #[cfg(feature = "native_api")]
                     if let Some(native) = &self.native {
                         self.alive_set.invalidate_group_health_observations();

@@ -223,8 +223,12 @@ async fn prepare_startup_subscriptions(
         .clone()
         .assemble(honk_config::resolve_group_filters)
         .map_err(|error| anyhow::anyhow!("invalid assembled configuration: {error}"))?;
-    config.append_unresolved_routing_target_warnings(
-        &honk_config::diagnostic::DiagnosticSources::new(None).root(),
+    let source = diagnostics.static_diagnostics.first().map_or_else(
+        || honk_config::diagnostic::DiagnosticSources::new(None).root(),
+        |d| d.source.clone(),
+    );
+    config.sync_unresolved_routing_target_warnings(
+        &source,
         config.awaiting_subscription_body(),
         &mut diagnostics.static_diagnostics,
     );
