@@ -16,7 +16,7 @@ impl CapturedConfig {
             .map_err(|cause| dependency_error(source, "dns", cause))?;
         let mut shared = honk_router::SharedMatchers::default();
         let router = Router::from_config_sharing(
-            &config.routing,
+            &config.routing_for_router(),
             &config.experimental.clash_api.effective_modes(),
             &mut shared,
         )
@@ -28,14 +28,23 @@ impl CapturedConfig {
                 "routing configuration cannot be compiled",
             )
         })?;
-        ControlPlane::compile_routing_plan(&config, &router).map_err(|_| {
-            error(
-                source,
-                "routing",
-                "invalid-routing-config",
-                "routing configuration cannot be compiled",
-            )
-        })?;
+        if config.has_ebpf_inbound() {
+            ControlPlane::compile_routing_plan(&config, &router).map_err(|err| {
+                err.downcast::<DetailedConfigError>()
+                    .map(|mut detailed| {
+                        detailed.diagnostic.source = source.clone();
+                        detailed
+                    })
+                    .unwrap_or_else(|_| {
+                        error(
+                            source,
+                            "routing",
+                            "invalid-routing-config",
+                            "routing configuration cannot be compiled",
+                        )
+                    })
+            })?;
+        }
         DnsRouter::new_sharing(
             &config.dns,
             &config.experimental.clash_api.effective_modes(),

@@ -56,6 +56,14 @@ impl ControlPlaneHandle {
     /// empties the group too.
     pub(super) fn probe_unavailable_group(&self, group: &str) {
         let group_manager = self.group_manager.read().clone();
+        if group_manager.group(group).is_none()
+            && let Some(node) = group_manager
+                .node_by_name(group)
+                .filter(|node| Config::is_s1_bare_node(node))
+        {
+            self.alive_set.notify_check_tcp(node.id);
+            return;
+        }
         for node in group_manager.leaf_nodes_in_group(group) {
             self.alive_set.notify_check_tcp(node.id);
         }
@@ -81,14 +89,12 @@ impl ControlPlaneHandle {
         let outbound = if handoff.outbound == OutboundIndex::Direct as u8 {
             "direct".to_owned()
         } else {
-            handoff
-                .outbound
-                .checked_sub(OutboundIndex::UserBase as u8)
-                .filter(|_| handoff.outbound < OutboundIndex::MustRules as u8)
-                .and_then(|index| config.groups().nth(index as usize))
+            self.active_routing_plan
+                .read()
+                .plan
+                .group_name(handoff.outbound)
                 .ok_or_else(|| anyhow::anyhow!("invalid terminal TCP DNS outbound"))?
-                .name
-                .clone()
+                .to_owned()
         };
         let decision = super::routing::RoutingDecision {
             outbound,

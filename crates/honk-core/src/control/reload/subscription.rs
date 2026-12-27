@@ -110,6 +110,11 @@ impl ControlPlane {
         }
         let incoming_len = nodes.len();
         let mut new_config = config_with_subscription_nodes(&current, subscription_id, nodes)?;
+        new_config.append_unresolved_routing_target_warnings(
+            &honk_config::diagnostic::DiagnosticSources::new(None).root(),
+            new_config.awaiting_subscription_body(),
+            &mut diagnostics,
+        );
         if let Some(subscription) = current
             .subscriptions
             .iter()

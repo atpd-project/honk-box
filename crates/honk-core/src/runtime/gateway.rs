@@ -218,11 +218,16 @@ async fn prepare_startup_subscriptions(
 )> {
     let mut supervisor =
         subscription::SubscriptionSupervisor::prepare(config, store, diagnostics).await?;
-    let diagnostics = supervisor.take_startup_diagnostics();
+    let mut diagnostics = supervisor.take_startup_diagnostics();
     *config = config
         .clone()
         .assemble(honk_config::resolve_group_filters)
         .map_err(|error| anyhow::anyhow!("invalid assembled configuration: {error}"))?;
+    config.append_unresolved_routing_target_warnings(
+        &honk_config::diagnostic::DiagnosticSources::new(None).root(),
+        config.awaiting_subscription_body(),
+        &mut diagnostics.static_diagnostics,
+    );
     for group in config.groups() {
         info!(
             "Group '{}' resolved {} node(s)",
@@ -261,7 +266,7 @@ async fn prepare_control_plane_inputs(
             .map_err(anyhow::Error::new)?;
         let mut shared = routing::SharedMatchers::default();
         let router = routing::Router::from_config_sharing(
-            &config.routing,
+            &config.routing_for_router(),
             &config.experimental.clash_api.effective_modes(),
             &mut shared,
         )?;

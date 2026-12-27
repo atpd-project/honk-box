@@ -169,6 +169,28 @@ pub(in crate::control) fn build_outbound_id_map(config: &Config) -> OutboundHeal
     map
 }
 
+/// Extend [`build_outbound_id_map`] with S1 bare-node slots (and bound chain hops).
+pub(in crate::control) fn build_outbound_id_map_with_plan(
+    config: &Config,
+    plan: &routing_matcher::RoutingPushPlan,
+) -> OutboundHealthIndex {
+    let mut map = build_outbound_id_map(config);
+    for &(slot, ref name) in plan.group_slots.get(config.group_count()..).unwrap_or(&[]) {
+        if let Some(node) = config
+            .nodes()
+            .find(|node| Config::is_s1_bare_node(node) && node.name == *name)
+        {
+            map.entry(node.id).or_insert(slot);
+            if let Some(hops) = node.resolved_chain_hops() {
+                for &hop in hops {
+                    map.entry(hop).or_insert(slot);
+                }
+            }
+        }
+    }
+    map
+}
+
 pub(in crate::control) type OutboundHealthIndex = std::collections::HashMap<uuid::Uuid, u8>;
 
 /// Extend only the callback dispatch map, after raw probe registrations were derived.
@@ -236,16 +258,83 @@ pub(crate) fn group_connectivity_snapshot(
     })
 }
 
+/// Connectivity state for an S1 bare-node slot, matching a 1-leaf explicit group
+/// with no `final_outbound` (TCP stays open for recovery; UDP requires capability and liveness).
+pub(in crate::control) fn bare_node_datapath_alive(
+    node: &Node,
+    group_manager: &GroupManager,
+    alive_set: &AliveDialerSet,
+    domain: ProbeDomain,
+    ipver: IpVersion,
+) -> bool {
+    if domain == ProbeDomain::Tcp {
+        return true;
+    }
+    if node.protocol() != NodeProtocol::Block && !group_manager.node_carries_udp(node) {
+        return false;
+    }
+    if let Some(hops) = node.resolved_chain_hops()
+        && !group_manager.udp_route_path_available(node.id, hops, domain, ipver)
+    {
+        return false;
+    }
+    alive_set.is_alive_for(node.id, domain, ipver)
+}
+
+pub(in crate::control) fn routing_plan_connectivity_snapshot(
+    config: &Config,
+    plan: &routing_matcher::RoutingPushPlan,
+    group_manager: &GroupManager,
+    alive_set: &AliveDialerSet,
+) -> Vec<GroupConnectivity> {
+    let mut snapshot = group_connectivity_snapshot(config, group_manager, alive_set);
+    if let Some(s1_slots) = plan.group_slots.get(config.group_count()..) {
+        snapshot.reserve(s1_slots.len() * 6);
+        for &(outbound, ref name) in s1_slots {
+            let Some(node) = group_manager
+                .node_by_name(name)
+                .filter(|node| Config::is_s1_bare_node(node))
+            else {
+                continue;
+            };
+            for domain in [ProbeDomain::Tcp, ProbeDomain::DnsUdp, ProbeDomain::DataUdp] {
+                for family in [IpVersion::V4, IpVersion::V6] {
+                    snapshot.push((
+                        outbound,
+                        domain as u32,
+                        family as u32,
+                        bare_node_datapath_alive(node, group_manager, alive_set, domain, family),
+                    ));
+                }
+            }
+        }
+    }
+    snapshot
+}
+
 pub(in crate::control) fn initial_route_connectivity(
     plan: &routing_matcher::RoutingPushPlan,
     manager: &GroupManager,
+    alive_set: &AliveDialerSet,
 ) -> Vec<GroupConnectivity> {
     let groups = plan
         .group_slots
         .iter()
         .map(|(slot, name)| (*slot, name.as_str()));
     connectivity_snapshot(groups, |name, domain, family| {
-        manager.routed_group_available(name, domain, family)
+        if let Some(alive) = manager.routed_group_available(name, domain, family) {
+            return Some(alive);
+        }
+        if manager.group(name).is_none()
+            && let Some(node) = manager
+                .node_by_name(name)
+                .filter(|node| Config::is_s1_bare_node(node))
+        {
+            return Some(bare_node_datapath_alive(
+                node, manager, alive_set, domain, family,
+            ));
+        }
+        None
     })
 }
 

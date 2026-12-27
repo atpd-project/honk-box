@@ -252,6 +252,8 @@ pub struct ControlPlane {
     #[cfg(feature = "clash_api")]
     clash_api_ready: Option<tokio::sync::oneshot::Sender<()>>,
     active_routing_plan: routing_matcher::SharedRoutingPlan,
+    s1_slot_fences: Arc<parking_lot::RwLock<S1SlotFences>>,
+    s1_slot_owners: parking_lot::RwLock<S1SlotOwners>,
     #[cfg(feature = "reload_bench_counters")]
     reload_slow_path_entries: std::sync::atomic::AtomicU64,
     #[cfg(test)]
@@ -568,17 +570,170 @@ impl ControlPlane {
     }
 }
 
+pub(in crate::control) type S1SlotOwners =
+    [Option<(String, Option<uuid::Uuid>)>; honk_config::Config::S1_USER_SLOTS];
+pub(in crate::control) type S1SlotFences = [u64; honk_config::Config::S1_USER_SLOTS];
+
+/// Compute the dense `(slot, name)` layout for `config`, reusing in-place S1 indices
+/// from `prev_plan` when its explicit-group prefix matches `config`.
+pub(in crate::control) fn effective_group_slots(
+    config: &Config,
+    prev_plan: Option<&routing_matcher::RoutingPushPlan>,
+) -> Result<Vec<(u8, String)>, honk_config::error::DetailedConfigError> {
+    let group_count = config.group_count();
+    let s1_targets = config.s1_routing_targets();
+    let total = group_count + s1_targets.len();
+    if total > honk_config::Config::S1_USER_SLOTS {
+        let source = honk_config::diagnostic::DiagnosticSources::new(None).root();
+        config.validate_s1_slot_limit(&source)?;
+        return Err(honk_config::error::DetailedConfigError::new(
+            honk_config::error::ErrorCategory::Validation,
+            "S1_SYNTHETIC_GROUP_LIMIT",
+            source,
+            honk_config::diagnostic::SettingPath::new("routing"),
+            format!(
+                "eBPF routing slot limit exceeded: {group_count} groups + {} direct-node targets exceed maximum {} slots (2..=251)",
+                s1_targets.len(),
+                honk_config::Config::S1_USER_SLOTS,
+            ),
+        ));
+    }
+    let mut slots: Vec<Option<String>> = vec![None; total];
+    for (idx, group) in config.groups().enumerate() {
+        slots[idx] = Some(group.name.clone());
+    }
+    let prev_s1 = prev_plan.filter(|prev| {
+        prev.group_slots.len() >= group_count
+            && prev.group_slots[..group_count]
+                .iter()
+                .map(|(_, name)| name.as_str())
+                .eq(config.groups().map(|group| group.name.as_str()))
+    });
+    let mut pending = Vec::new();
+    if let Some(prev) = prev_s1 {
+        for target in s1_targets {
+            let reused = prev.group_slots[group_count..]
+                .iter()
+                .find(|(_, name)| name == target)
+                .and_then(|(slot, _)| {
+                    usize::from(*slot).checked_sub(OutboundIndex::UserBase as usize)
+                })
+                .filter(|&idx| idx >= group_count && idx < total && slots[idx].is_none());
+            if let Some(idx) = reused {
+                slots[idx] = Some(target.to_owned());
+            } else {
+                pending.push(target);
+            }
+        }
+    } else {
+        pending = s1_targets;
+    }
+    let mut next_free = group_count;
+    for target in pending {
+        while slots[next_free].is_some() {
+            next_free += 1;
+        }
+        slots[next_free] = Some(target.to_owned());
+        next_free += 1;
+    }
+    Ok(slots
+        .into_iter()
+        .enumerate()
+        .map(|(idx, name)| {
+            (
+                OutboundIndex::UserBase as u8 + idx as u8,
+                name.expect("dense effective slot layout"),
+            )
+        })
+        .collect())
+}
+
+pub(in crate::control) fn plan_matches_effective_slots(
+    plan: &routing_matcher::RoutingPushPlan,
+    config: &Config,
+) -> bool {
+    effective_group_slots(config, Some(plan)).is_ok_and(|effective| plan.group_slots == effective)
+}
+
+pub(in crate::control) fn compute_s1_slot_owners(
+    config: &Config,
+    plan: &routing_matcher::RoutingPushPlan,
+) -> S1SlotOwners {
+    let mut owners: S1SlotOwners = std::array::from_fn(|_| None);
+    let group_count = config.group_count();
+    for (idx, (slot, name)) in plan.group_slots.iter().enumerate() {
+        debug_assert_eq!(
+            usize::from(*slot),
+            usize::from(OutboundIndex::UserBase as u8) + idx
+        );
+        if idx >= honk_config::Config::S1_USER_SLOTS {
+            break;
+        }
+        owners[idx] = if idx < group_count {
+            Some((name.clone(), None))
+        } else {
+            let node_id = config
+                .nodes()
+                .find(|node| Config::is_s1_bare_node(node) && node.name == *name)
+                .map(|node| node.id);
+            Some((name.clone(), node_id))
+        };
+    }
+    owners
+}
+
+/// Borrow `config`, or clone it with temporary 1-node synthetic groups for S1 slots
+/// when constructing a kernel flow-trace dictionary (never mutating runtime `Config`).
+#[cfg(feature = "native_api_ebpf")]
+pub(in crate::control) fn config_with_s1_trace_groups<'a>(
+    config: &'a Config,
+    plan: &routing_matcher::RoutingPushPlan,
+) -> std::borrow::Cow<'a, Config> {
+    let group_count = config.group_count();
+    if plan.group_slots.len() <= group_count {
+        return std::borrow::Cow::Borrowed(config);
+    }
+    let mut extended = config.clone();
+    for (_, name) in &plan.group_slots[group_count..] {
+        let nodes = config
+            .nodes()
+            .find(|node| Config::is_s1_bare_node(node) && node.name == *name)
+            .map(|node| vec![node.id])
+            .unwrap_or_default();
+        extended.push_group(Group {
+            name: name.clone(),
+            nodes,
+            ..Default::default()
+        });
+    }
+    std::borrow::Cow::Owned(extended)
+}
+
 impl ControlPlane {
     pub fn compile_routing_plan(
         config: &Config,
         router: &Router,
     ) -> anyhow::Result<routing_matcher::RoutingPushPlan> {
+        Self::compile_routing_plan_with_previous(config, router, None)
+    }
+
+    pub fn compile_routing_plan_with_previous(
+        config: &Config,
+        router: &Router,
+        prev_plan: Option<&routing_matcher::RoutingPushPlan>,
+    ) -> anyhow::Result<routing_matcher::RoutingPushPlan> {
         let mut outbound_name_to_id = std::collections::HashMap::new();
         outbound_name_to_id.insert("direct".into(), OutboundIndex::Direct as u8);
         outbound_name_to_id.insert("block".into(), OutboundIndex::Block as u8);
-        // A Tailscale instance is a node, not a group slot; userspace resolves it.
+        // Tailscale instances and endpoints are resolved by userspace, not group slots.
         for ts in config.tailscales() {
             outbound_name_to_id.insert(ts.name.clone(), OutboundIndex::ControlPlaneRouting as u8);
+        }
+        for ep in &config.endpoints {
+            outbound_name_to_id.insert(
+                ep.tag().to_owned(),
+                OutboundIndex::ControlPlaneRouting as u8,
+            );
         }
         // The kernel sends by its own routes: only a bridge without socket options leaves it that.
         for node in config.nodes() {
@@ -591,14 +746,22 @@ impl ControlPlane {
                 outbound_name_to_id.insert(node.name.clone(), index as u8);
             }
         }
-        anyhow::ensure!(
-            config.group_count()
-                <= (OutboundIndex::MustRules as usize - OutboundIndex::UserBase as usize),
-            "too many routing groups for the outbound index namespace"
-        );
-        for (i, group) in config.groups().enumerate() {
-            let id = OutboundIndex::UserBase as u8 + i as u8;
-            outbound_name_to_id.insert(group.name.clone(), id);
+        let slots = effective_group_slots(config, prev_plan)?;
+        for (slot, name) in &slots {
+            outbound_name_to_id.insert(name.clone(), *slot);
+        }
+        if config.has_enabled_subscription() {
+            for target in config
+                .routing
+                .rules
+                .iter()
+                .map(|rule| rule.outbound.as_str())
+                .chain(std::iter::once(config.routing.default_outbound.as_str()))
+            {
+                outbound_name_to_id
+                    .entry(target.to_owned())
+                    .or_insert(OutboundIndex::Block as u8);
+            }
         }
 
         let dial_mode = config
@@ -608,16 +771,7 @@ impl ControlPlane {
             .map_err(|_| anyhow::anyhow!("invalid global.dial_mode"))?;
         let mut plan =
             routing_matcher::RoutingPushPlan::compile(router, &outbound_name_to_id, dial_mode)?;
-        plan.group_slots = config
-            .groups()
-            .enumerate()
-            .map(|(index, group)| {
-                let name = outbound_name_to_id
-                    .remove_entry(group.name.as_str())
-                    .map_or_else(|| group.name.clone(), |(name, _)| name);
-                (OutboundIndex::UserBase as u8 + index as u8, name)
-            })
-            .collect();
+        plan.group_slots = slots;
         plan.enable_trace(
             cfg!(feature = "native_api_ebpf")
                 && config.experimental.native_api.enabled
@@ -625,13 +779,15 @@ impl ControlPlane {
         );
         // Witnesses of a policy without a dictionary could not be decoded.
         #[cfg(feature = "native_api_ebpf")]
-        if plan.trace_enabled()
-            && !honk_ebpf_runtime::kernel::KernelTraceDictionary::fits(router, config, &plan)
-        {
-            tracing::warn!(
-                "routing policy too large for its kernel trace dictionary; kernel route tracing is off"
-            );
-            plan.enable_trace(false);
+        if plan.trace_enabled() {
+            let trace_config = config_with_s1_trace_groups(config, &plan);
+            if !honk_ebpf_runtime::kernel::KernelTraceDictionary::fits(router, &trace_config, &plan)
+            {
+                tracing::warn!(
+                    "routing policy too large for its kernel trace dictionary; kernel route tracing is off"
+                );
+                plan.enable_trace(false);
+            }
         }
         Ok(plan)
     }
