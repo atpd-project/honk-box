@@ -50,6 +50,7 @@ use honk_provider::state::StateDb;
 mod bridge;
 mod decide;
 mod failover;
+mod health;
 mod inspect;
 mod reload;
 mod reload_check;
@@ -207,13 +208,8 @@ impl UserspaceState {
             .collect();
         alive.sync_registrations(health_targets);
 
-        let group_urls: Vec<(String, String)> = cfg_groups
-            .iter()
-            .filter_map(|g| g.check_url.as_ref().map(|u| (g.name.clone(), u.clone())))
-            .collect();
-        alive.sync_group_check_urls(&group_urls);
         let check_interval = Duration::from_secs(cfg.runtime().check_interval_secs.max(10));
-        alive.sync_probe_intervals(check_interval, &cfg_groups);
+        health::sync_groups(alive, &cfg_groups, &cfg_nodes, check_interval);
 
         let groups = Arc::new(GroupManager::with_alive_set(
             &cfg_groups,
@@ -467,6 +463,12 @@ impl UserspaceRouter {
         router.warn_unusable_references(&router.state());
         router.interrupt_flows_on_change(&router.groups());
         install_node_host_resolver(&router.state());
+        health::install_probers(
+            &router.state(),
+            &router.alive,
+            &router.registry,
+            &router.stats,
+        );
         Ok(router)
     }
 

@@ -1,51 +1,9 @@
 use std::collections::BTreeSet;
-use std::ops::ControlFlow;
 
-use honk_config::group_graph::{GroupGraph, Leaf, Step, Visitor};
+use honk_config::group_graph::GroupGraph;
 
 use super::*;
-
-/// Leaf ids `group` reaches through membership and explicit final edges.
-/// This walks the configuration's graph, whose cycles GroupManager's copy
-/// cuts, so the leaf sets (and the eBPF outbound ids built from them) do
-/// not depend on which back edge that cut removed. Exits are not followed:
-/// health is registered on leaves only.
-fn group_leaf_ids(graph: &GroupGraph<'_>, group: usize) -> BTreeSet<uuid::Uuid> {
-    struct Leaves<'g, 'a> {
-        graph: &'g GroupGraph<'a>,
-        path: Vec<&'a str>,
-        ids: BTreeSet<uuid::Uuid>,
-    }
-    impl Visitor for Leaves<'_, '_> {
-        // Groups of one name share a path entry, as when groups were
-        // looked up by name.
-        fn enter(&mut self, group: usize, depth: usize, _: &[uuid::Uuid]) -> ControlFlow<(), Step> {
-            let name = self.graph.name(group);
-            self.path.truncate(depth);
-            if self.path.contains(&name) {
-                return ControlFlow::Continue(Step::Skip);
-            }
-            self.path.push(name);
-            ControlFlow::Continue(Step::Descend)
-        }
-
-        fn leaf(&mut self, leaf: Leaf, _: &[uuid::Uuid]) -> ControlFlow<()> {
-            self.ids.insert(match leaf {
-                Leaf::Node(id) => id,
-                Leaf::Direct => honk_config::config::DIRECT_NODE_ID,
-                Leaf::Block => honk_config::config::BLOCK_NODE_ID,
-            });
-            ControlFlow::Continue(())
-        }
-    }
-    let mut leaves = Leaves {
-        graph,
-        path: Vec::with_capacity(honk_group::group::MAX_GROUP_DEPTH),
-        ids: BTreeSet::new(),
-    };
-    let _ = graph.visit(group, &mut leaves);
-    leaves.ids
-}
+use crate::group_health::{group_leaf_ids, idle_groups};
 
 /// Nodes reachable through group membership or explicit finals are probed
 /// for alive display and recovery, including Selector leaves. Ungrouped
@@ -85,78 +43,11 @@ pub(in crate::control) fn sync_health_check_nodes(
     alive_set.sync_registrations(health_registrations(config, &leaves))
 }
 
-/// Direct idle-group registrations for the alive set, covering every policy.
-///
-/// Each entry lists only that group's direct node members and any direct-node
-/// `final` edge so activating an automatic group wakes its own members while
-/// chosen subgroups activate on traversal, and `Selector` groups stay isolated
-/// to their fixed selections. Automatic groups also carry their reachable
-/// non-builtin TCP and UDP recovery leaves for datapath-parity idle recovery.
+/// [`idle_groups`] of `config`.
 pub(in crate::control) fn idle_group_registrations(
     config: &Config,
 ) -> Vec<honk_group::alive::IdleGroupRegistration> {
-    let groups = config.groups_vec();
-    let nodes = config.nodes_vec();
-    let graph = GroupGraph::new(&groups, &nodes);
-    let node_by_id: std::collections::HashMap<uuid::Uuid, &honk_config::node::Node> =
-        nodes.iter().map(|node| (node.id, node)).collect();
-    groups
-        .iter()
-        .enumerate()
-        .map(|(index, group)| {
-            let mut members: BTreeSet<uuid::Uuid> = group.nodes.iter().copied().collect();
-            match group.final_outbound.as_deref() {
-                None => {}
-                Some(Config::BUILTIN_DIRECT_NODE) => {
-                    members.insert(honk_config::config::DIRECT_NODE_ID);
-                }
-                Some(Config::BUILTIN_BLOCK_NODE) => {
-                    members.insert(honk_config::config::BLOCK_NODE_ID);
-                }
-                Some(name) => {
-                    if let Some(node) = nodes.iter().find(|node| node.name == name) {
-                        members.insert(node.id);
-                    }
-                }
-            }
-            let (kind, tcp_recovery_members, udp_recovery_members) =
-                if group.policy == GroupPolicy::Selector {
-                    (
-                        honk_group::alive::IdleGroupKind::Selector,
-                        Vec::new(),
-                        Vec::new(),
-                    )
-                } else {
-                    let tcp: Vec<uuid::Uuid> = group_leaf_ids(&graph, index)
-                        .into_iter()
-                        .filter(|id| {
-                            *id != honk_config::config::DIRECT_NODE_ID
-                                && *id != honk_config::config::BLOCK_NODE_ID
-                        })
-                        .collect();
-                    let udp: Vec<uuid::Uuid> = tcp
-                        .iter()
-                        .copied()
-                        .filter(|id| {
-                            node_by_id.get(id).is_some_and(|node| {
-                                honk_outbound::descriptor::node_carries_udp(node, |hop| {
-                                    node_by_id.get(hop).copied()
-                                })
-                            })
-                        })
-                        .collect();
-                    (honk_group::alive::IdleGroupKind::Automatic, tcp, udp)
-                };
-            honk_group::alive::IdleGroupRegistration {
-                name: group.name.clone(),
-                members: members.into_iter().collect(),
-                idle_timeout: group.idle_timeout.map(std::time::Duration::from_secs),
-                kind,
-                tcp_recovery_members,
-                udp_recovery_members,
-            }
-        })
-        .collect()
+    idle_groups(&config.groups_vec(), &config.nodes_vec())
 }
 
 /// Build `(group name, check_url)` for every group with a custom

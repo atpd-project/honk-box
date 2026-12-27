@@ -84,6 +84,7 @@ impl UserspaceRouter {
         }
         self.interrupt_flows_on_change(&new_state.groups);
         install_node_host_resolver(&new_state);
+        health::install_probers(&new_state, &self.alive, &self.registry, &self.stats);
         #[cfg(feature = "tailscale")]
         if let Some(tailnets) = self.tailnets.get() {
             tailnets.serve_dns(&new_state);

@@ -23,7 +23,7 @@ use nfqueue_runtime::{NfqueueRuntime, NfqueueRuntimeEvent, wait_nfqueue_event};
 mod lifecycle;
 pub mod packet_sniffer;
 mod preconnect;
-mod probers;
+pub(crate) mod probers;
 pub mod quic;
 pub mod reload;
 #[cfg(test)]

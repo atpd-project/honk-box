@@ -275,14 +275,13 @@ mod userspace_entry {
                 Arc::clone(&userspace),
             )));
         }
-        if cfg.nodes().next().is_some() {
-            let (check_interval, check_timeout) = userspace.check_schedule();
-            box_rt.register_component(Arc::new(HealthCheckComponent::new(
-                Arc::clone(userspace.alive_set()),
-                check_interval,
-                check_timeout,
-            )));
-        }
+        // Also without nodes: a subscription or a reload can add some.
+        let (check_interval, check_timeout) = userspace.check_schedule();
+        box_rt.register_component(Arc::new(HealthCheckComponent::new(
+            Arc::clone(userspace.alive_set()),
+            check_interval,
+            check_timeout,
+        )));
         // Before the subscriptions, whose servers may have their certificates checked.
         if let Some(ntp) = &cfg.ntp {
             let userspace = Arc::clone(&userspace);

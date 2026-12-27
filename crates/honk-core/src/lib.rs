@@ -24,6 +24,8 @@ pub mod control;
 #[cfg(not(unix))]
 pub mod control {
     pub mod packet_sniffer;
+    #[cfg(feature = "userspace")]
+    pub(crate) mod probers;
     pub mod quic;
     pub mod tcp_sniff;
 }
@@ -43,6 +45,8 @@ pub mod rule_set_remote;
 pub use experimental::mode;
 #[cfg(feature = "userspace")]
 mod flow_sniff;
+#[cfg(any(unix, feature = "userspace"))]
+mod group_health;
 #[cfg(all(unix, feature = "native_api"))]
 pub mod native_bridge;
 #[cfg(all(target_os = "linux", test))]
