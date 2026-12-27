@@ -1,11 +1,11 @@
 # honk-box 单引擎统一实施计划（对齐 `sing-box` 单 `Box` + `ebpf` Inbound 模型）
 
-- Status date: 2026-12-27（Rev 4 Final：Claude Code Rev 3 复审已签发 `GO`，并合入 N1–N5 全部任务级补丁）
-- Baseline: `testing` @ `dcb203ad6` / `ef6b470c8`（`origin/main` @ `0b632da7a`）
+- Status date: 2026-12-28（Rev 5：PR 1 已于 PR #347 `c1ffa60ce` 全量落地并通过 20/20 `ci:full`；新增 §4 落地 PR 2 §2.2 全部 9 项派工前深化规格与 Tasks 1–6，提交 Claude Code 复审）
+- Baseline: `refactor/single-engine-phase1-flow-router` @ `c1ffa60ce`（`testing` @ `ef6b470c8`，`origin/main` @ `0b632da7a`；`honk-core` 当前实测 `prod_lines()` = `51,011`，较基线 `51,916` 净降 `-905` 行）
 - Reference: 本地 `sing-box` `testing-ebpf`（`box.go`、`include/ebpf.go`、`include/ebpf_stub.go`、`protocol/ebpf/`、`experimental/clashapi/ebpf.go`）与 `sing-ebpf`（`ARCHITECTURE.md`）
 - Governance & Review Decision:
   - **路线裁决**：采用 `sing-box`「单 `BoxRuntime` + 跨平台 `EngineCore`/`FlowRouter` + Unix `EbpfInboundComponent`」路线；原 `single-engine-unification-design-v3.md` 已退役移除。
-  - **执行状态**：**PR 1 已获最终 `GO` 签发，按 Subagent-driven 模式派工**（B1–B8 与 N1–N5 已全部闭环）；**PR 2–4 设派工前深化门禁（§2.2 全部 9 项）**。
+  - **执行状态**：**PR 1（PR #347 `c1ffa60ce`）已完成并 20/20 `ci:full` 全绿**；**PR 2 已在 §4 完成 §2.2 全部 9 项精确签名与锁序深化（本地独立架构预审 `9/9 PASS`），待 Claude Code 复审签发 `GO` 后按 Subagent-driven 派工**；PR 3–4 设派工前深化门禁。
   - **Risk Class (`honk-change`)**：**High**（零内核 eBPF ABI / NFQUEUE 状态机变更）。
 
 ---
@@ -307,3 +307,248 @@ pub(crate) struct FlowSnapshot {
 - [ ] **Step 2**：提交 `TZ=Asia/Tokyo git commit -m "docs(changelog): record unified FlowRouter fixes"`，核实 `git log --oneline --first-parent -n 6` 线性历史与 GPG 签名。
 - [ ] **Step 3**：派发独立 Whole-Branch Reviewer 子代理按 `.agents/rules/review.md` 对整个 PR 1 diff 终审。
 - [ ] **Step 4**：推送分支并在 `.github/workflows/ci.yml` 执行全量验证（先等 PR fast gate 全绿，再加 `ci:full` 标签做单次 `gh run rerun <run-id>` 覆盖 `features`、`windows`、`android-lint`、`smoke`、`aarch64` 与 `ebpf` 真实内核 VM，禁止后台轮询），在 PR 描述记录精确 run URL、各具名 lane 结论及 `honk-core` prod LOC 净降实测值。
+
+---
+
+## 4. PR 2 可执行深化规格与实施计划（基于 `c1ffa60ce`，§2.2 九项必过门禁全量落地）
+
+### 4.0 全局硬约束（绑定 PR 2 全部任务）
+
+1. **零 §2 内核/ABI/NFQUEUE/UDP 端点变更**：`crates/honk-ebpf/`、`crates/honk-ebpf-common/`、`crates/honk-ebpf-runtime/`、`crates/honk-nfqueue/` 与 `crates/honk-core/src/control/udp_endpoint/` **必须保持 100% 零改动**（每任务显式执行 `git diff --exit-code` 校验此 5 个路径）。
+2. **零新增第三方依赖**：仅在 `crates/honk-platform/Cargo.toml` 既有 `windows-sys = "0.61"`（`Cargo.lock` 已锁定 `0.61.2`）上启用 `"Win32_Storage_FileSystem"`、`"Win32_Security"`、`"Win32_Security_Authorization"`、`"Win32_System_IO"` 四个内置 feature。
+3. **诚实解除双掩蔽并严格压降至 `<= 50,000` prod LOC**：同时解除 `crates/honk-core/src/runtime/gateway.rs`（第 25、55 行）与 `crates/honk-core/src/userspace.rs`（第 45、52 行）顶层 `#[cfg(test)]` 计数截断；最终 `python3 ci/check-arch-limits.py --strict-files` 必须满足 **`honk-core prod LOC <= 50,000`（消除 `WARN:`）且全仓 0 文件 `> 1,500` prod 行**（特别保证 `crates/honk-router/src/lib.rs` 维持在 `1,449 <= 1,500` 行）。
+
+---
+
+### 4.1 §2.2 九项必过门禁精确规格
+
+#### 门禁 1：`EngineCore` 与 `EbpfInboundComponent` 无环字段切分表及 9 步 DAG 构造顺序
+
+**跨平台依赖前提（修复非 `userspace` feature 构建边界）**：
+- 在 `crates/honk-core/Cargo.toml` 中将 `honk-inbound = { workspace = true, default-features = false }`、`honk-endpoint.workspace = true` 与 `jiff.workspace = true` 提升为顶层无条件 `[dependencies]`（保留 `userspace = ["honk-service/ssmapi"]` 兼容至 PR 4），并在 `crates/honk-core/src/lib.rs` 解除 `flow_router`、`bridged`、`flow_sniff` 的 `userspace` 条件门禁，确保 `ci.yml` 的 `features-boundaries`（`--no-default-features --features dns_syslog`）与 `features-check`（`--no-default-features --features ebpf,native_api_ebpf,rprx`）均可无条件编译 `EngineCore`。
+- 在 `crates/honk-core/src/engine/budget.rs` 定义跨平台预算常量（`MAX_UDP_CLIENT_QUERIES = 1536`、`MAX_ENDPOINTS`、`MAX_REPLY_SOCKETS_PER_ENDPOINT`，并在 `#[cfg(all(unix, test))]` 下用 `const` 断言与 `control::{dns_control, udp_endpoint}` 完全相等）；将 `StateTick`/`init_cache_db`（`control/cache.rs`）与 `QuicScoreProbeTarget::new`（`control/probers.rs`）通过可选回调 `DegradationReporter = Arc<dyn Fn(&'static str, String) + Send + Sync>` 与 `honk_ebpf_runtime::degradations` 解耦。
+
+| 资源 / 字段 | 唯一所有者 | 精确 Rust 类型 | 所有权与线程安全说明 |
+| :--- | :--- | :--- | :--- |
+| `resource_budget` / `dns_socket_budget` | `EngineCore` | `ResourceBudget`, `honk_dns::transport::DnsSocketBudget` | Unix 调 `raise_nofile_rlimit()`；Windows 默认按 `8192` FD 等效预算与主机内存计算。 |
+| `state_db` / `cache_db` / `mode_db` / `state_tick` | `EngineCore` | `Option<Arc<StateDb>>`, `Option<Arc<CacheDb>>`, `Option<Arc<CacheDb>>`, `parking_lot::Mutex<Option<StateTick>>` | 统一由 `honk_platform::secure_fs` 保护 `<data_dir>/state/honk.db`。 |
+| `reload_lock` | `EngineCore` | `tokio::sync::Mutex<()>` | 配置重载、订阅合并、远程规则集刷新、网络变更与运行时 Mode 写入的**唯一异步串行锁**。 |
+| `router` / `config` / `started_config` | `EngineCore` | `Arc<tokio::sync::RwLock<Router>>`, `Arc<tokio::sync::RwLock<Arc<Config>>>`, `Arc<Config>` | 锁序固定为 `router -> config`，对齐 `transaction.rs:722-723`。 |
+| `group_manager` / `runtime_registry` / `endpoints` | `EngineCore` | `SharedGroupManager`, `SharedRuntimeRegistry`, `SharedEndpointManager`（`Arc<parking_lot::RwLock<Arc<EndpointManager>>>`） | 位于 `router -> config` 下游，同步锁内禁止 `.await`。 |
+| `published_view` | `EngineCore` | `parking_lot::RwLock<Arc<PublishedEngineView>>` | **同步一致性读视图**：聚合 `(Arc<Config>, Router, Arc<GroupManager>, Arc<OutboundRuntimeRegistry>, Arc<EndpointManager>, Arc<Bridges>, [u8; 32], u64)`，在 Phase-3 持写锁期间同步原子替换，供 `UserspaceRouter` 兼容外观在 Tokio 异步上下文中 `O(1)` 同步无 panic 读取。 |
+| `proxy_registry` / `connection_pool` / `connection_tracker` / `stats` | `EngineCore` | `Arc<ProxyRegistry>`, `Arc<ConnectionPool>`, `Arc<ConnectionTracker>`, `Arc<StatsManager>` | 进程级存活；重载提交后 `ConnectionPool::retire_generation` 淘汰旧世代。 |
+| `alive_set` / `quic_score_target` | `EngineCore` | `Arc<AliveDialerSet>`, `Option<Arc<QuicScoreProbeTarget>>` | 一次性绑定读取 `EngineCore` 活锁的跨平台 `ProxyHttpProber` 与 `ProxyUdpProber`（删除 `userspace/health.rs`）。 |
+| `dns_provider` / `dns_service` / `dns_cache` / `dns_resolver` | `EngineCore` | `Arc<DnsServiceProvider>`, `DnsService`, `Arc<tokio::sync::Mutex<DnsCache>>`, `Arc<DnsResolver>` | 全平台统一采用 `DnsService::with_provider`；`dns_service.reverse` 为跨重载唯一 `ReverseMapping`。 |
+| `mode_controller` | `EngineCore` | `Arc<ModeController>` | 单一异步 Mode 状态机，与 `DatapathFlagsHandle` 及 Clash API 共享同一 `SharedModeState`（`Arc::ptr_eq`）。 |
+| `authorizations` / `diagnostics` | `EngineCore` | `Arc<parking_lot::Mutex<SubscriptionAuthorizations>>`, `SharedDiagnostics` | 跨重载 `(Uuid, u64)` 订阅版本围栏（门禁 8）。 |
+| `native` / `configuration` | `EngineCore` | `Option<Arc<crate::observe::Observation>>`, `#[cfg(feature = "native_api")] Option<Arc<AcceptedSources>>` | `native_api` 启用时全平台共享同一 `Observation` 与 `Catalog`。 |
+| `tailscale` | `EngineCore` | `#[cfg(feature = "tailscale")] parking_lot::RwLock<Option<Arc<TailscaleManager>>>` | 进程级存活（`tailscale` 配置变更保持 restart-required）。 |
+| `flow_router` | `EngineCore` | `FlowRouter`（内部持有 `Arc<EngineFlowSource>`） | 统一替代 `GatewayFlowSource` 与 `UserspaceFlowSource`。 |
+| `ebpf`, `udp_pool`, `sniffer_pool`, `tcp_sniff_neg_cache`, `tcp_flow_pins`, `drain_tracker`, `janitor_telemetry`, `retirement`, `concurrency_limit`, `udp_concurrency_limit`, `outbound_id_map`, `active_routing_plan`, `datapath_flags`, `pending_udp_verdicts`, `nfqueue_prebind`, `iface_watcher`, `vpn_watcher`, `dns_controller`, `dns_audit`, `udp_warm_*`, `selector_warm_*`, `degradations` | `EbpfInboundComponent`（Unix `ControlPlane`） | `ControlPlane { core: Arc<EngineCore>, ... }` | `ControlPlane` 通过 `self.core` 访问全部可移植状态，彻底删除双份 `Arc<RwLock<...>>` 字段。 |
+
+**9 步无环 DAG 构造顺序（`EngineCore::build`）**：
+1. `ResourceBudget` + `DnsSocketBudget`；
+2. `StateDb`（`honk_platform::secure_fs` + `open_state_db_with_reporter` / `claim_state`）+ `SubscriptionStore`；
+3. `SubscriptionSupervisor::prepare(&mut cfg)` → `cfg.assemble(resolve_group_filters)` → `prepare_remote_rule_sets(&mut cfg)`；
+4. `SharedMatchers` → `Router` → `ProxyRegistry` → `DnsCache` → `DnsRouter` → `UpstreamPool`（运行时/组/路由槽初始未绑定）→ `DnsForwarder`；
+5. `AliveDialerSet` → `GroupManager::with_alive_set` → 回填 `alive_set.set_score_feedback_factory` 与 `install_url_member_resolver`（打破 `AliveDialerSet <-> GroupManager` 环）；
+6. `OutboundRuntimeRegistry::build_reusing_with_dial_ceiling` → `bind_transport_quality` → `activate_background_dial_admission` → 回填 `UpstreamPool`（`set_runtime_generation`、`set_group_manager`、`set_traffic_router`）；
+7. `DnsRuntime` → `DnsServiceProvider` → `DnsService::with_provider`（`reverse.set_enabled(cfg.dns.reverse_mapping)`）→ `DnsResolver` → 回填 `alive_set.set_resolver`、`urltest::set_urltest_resolver`、`bootstrap::set_node_host_resolver`；
+8. `ConnectionPool`、`ConnectionTracker`、`StatsManager`、`EndpointManager`、`CacheDb`/`StateTick`（恢复 Selector 选择与测速样本）、`Observation`（`Catalog`）、`ModeController`、初始 `PublishedEngineView`、`ProxyHttpProber` + `ProxyUdpProber`、断流与节点死亡回调；
+9. `EngineFlowSource`（持有内部 `Arc<EngineStateHandles>`，避免 `EngineCore <-> FlowRouter` `Arc` 自环）→ `FlowRouter`。
+
+---
+
+#### 门禁 2：`BoxRuntime` 两阶段 `Reloadable`、`transaction.rs:722-735` 锁序映射与 `InboundServer` 热重载策略
+
+**两阶段热重载 Trait 契约（`crates/honk-adapter/src/lib.rs`）**：
+```rust
+pub type PostCommitTask = std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+
+#[async_trait::async_trait]
+pub trait PreparedReload: Send {
+    /// Phase 3 写锁内同步无失败指针切换（严禁 .await）；返回可选的 Phase 4 锁外异步清理/同端口重绑任务。
+    fn commit(self: Box<Self>) -> Option<PostCommitTask>;
+
+    /// 重载被拒绝或中止时，异步回滚销毁 Phase 1 预创建的监听套接字与端点任务。
+    async fn rollback(self: Box<Self>);
+}
+
+#[async_trait::async_trait]
+pub trait Reloadable: Lifecycle {
+    async fn prepare_reload(
+        &self,
+        current: &honk_config::Config,
+        next: &honk_config::Config,
+    ) -> anyhow::Result<Option<Box<dyn PreparedReload>>>;
+}
+```
+
+**Prepare → Fence → Commit 11 把锁严格拓扑序 → Post-Commit / Rollback**：
+1. **外层串行化**：`let _guard = core.reload_lock.lock().await;`
+2. **Phase 1（无写锁 `prepare`）**：校验候选配置与统一跨平台 `restart_required_fields`（覆盖 `inbounds.tun`、`certificate_providers` 及非 `api`/`mcp` `services`）；构建新 `Router`、`GroupManager`、`OutboundRuntimeRegistry`、`DnsForwarder`/`UpstreamPool`/`DnsRuntime`（若 Tailscale 已启用则同步 `new_upstream_pool.sync_tailscale_handles(...)`）、可选 eBPF `RoutingPushPlan`（含 `S1` 槽位），并调用 `box_rt.prepare_reload(&current_cfg, &next_cfg).await?`（若第 `i` 个组件失败，`BoxRuntime` 立即逆序 `i-1..=0` 执行 `rollback().await` 并返回 `Rejected`，现役世代零抖动）。
+3. **Phase 2（Unix eBPF 数据面围栏）**：`fence_nfqueue` → `drain.start_rejecting()` → 排空挂起 UDP 裁决与初始化器；失败则调 `prepared_box.rollback().await` + `restore_datapath_flags_after_rejected_reload`。
+4. **Phase 3（原子提交——严格对齐 `transaction.rs:722-735` 自顶向下加锁序）**：
+   1) `router_guard = core.router.write().await`（`tokio::sync::RwLock`）
+   2) `config_guard = core.config.write().await`（`tokio::sync::RwLock`）
+   3) `mode_pub = core.mode_controller.prepare_publication(replaces_sources).await`
+   4) *(仅 Unix eBPF)* `ebpf_guard = cp.ebpf.write().await`
+   5) *(仅 Unix eBPF)* `proj_pub = cp.dns_controller.prepare_projection_publication()`
+   6) `group_guard = core.group_manager.write()`（`parking_lot::RwLock`，`!Send`，此行以下严禁 `.await`！）
+   7) *(仅 Unix eBPF)* `outbound_guard = cp.outbound_id_map.write()`（`parking_lot::RwLock`）
+   8) *(仅 Unix eBPF)* `plan_guard = cp.active_routing_plan.write()`（`parking_lot::RwLock`）
+   9) `runtime_guard = core.runtime_registry.write()`（`parking_lot::RwLock`）
+   10) `endpoints_guard = core.endpoints.write()`（`parking_lot::RwLock`）
+   11) `published_guard = core.published_view.write()`（`parking_lot::RwLock`）
+   - 最后一个可失败步骤：*(仅 Unix eBPF)* `open_group_connectivity` + `ebpf_guard.publish_routing_plan`（`transaction.rs:797`）。若失败：逆序释锁、执行 `prepared_box.rollback().await` 并恢复数据面标志返回 `Rejected`。
+   - 锁内无失败同步切换：提交 `dns_provider` 新世代，替换 `runtime_guard`、`group_guard`、`endpoints_guard`、`router_guard`、`config_guard`、`*published_guard = Arc::new(next_view)`、`policy_fingerprint`、`authorizations.publish`、`diagnostics`、`mode_pub.commit()`，并调用 `let post_box_tasks = prepared_box.commit()`；随后按 `11..=1` 逆序释放全部写锁。
+   - `EngineFlowSource::snapshot(&self)` 严格按前缀顺序获取读锁：`router.read().await` → `config.read().await` → `{ group_manager.read(), runtime_registry.read(), endpoints.read(), mode_controller.snapshot(), native_catalog, bridges_cache }`，彻底杜绝锁序反转。
+5. **Phase 4（锁外退役与恢复）**：执行 `post_box_tasks`（关闭被移除的入站监听/端点、完成同端口监听平滑换绑）、`connection_tracker.close_after_reload`、`old_registry.begin_retirement()`、`connection_pool.retire_generation` 并重开 NFQUEUE / `DrainTracker`。
+
+**用户态 `InboundServer` 按条目差异热重载策略（`honk-inbound` + `InboundComponent`）**：
+- `InboundConfig::Tun` 与 `InboundConfig::Ebpf` 的增删改统一由 `restart_required_changes` 拒绝（报 `inbounds.tun` / `inbounds`）。
+- `InboundComponent` 在 `start` 与 `prepare_reload` 入口均先调用共享辅助函数 `resolve_inbound_certificate_providers(&next.inbounds, &cert_providers)` 解析 TLS 证书路径。
+- 非 TUN、非 eBPF 入站在 `InboundServer` 内拆分为独立条目 `RunningInbound { config: InboundConfig, listen: SocketAddr, netns: Option<Arc<str>>, tasks: Vec<JoinHandle<()>>, shutdown_tx: watch::Sender<bool> }`：
+  - **配置未变（`old == new`）**：原位保留监听，零端口重绑、零断流；
+  - **新增或改绑到空闲 `(listen, netns)`**：在 Phase 1 `prepare_reload` 直接完成端口绑定与启动（端口占用或证书错误立即回滚拒绝重载，不影响现役监听）；
+  - **在原条目腾出的同一 `(listen, netns)` 上修改认证/协议参数**：Phase 1 完成配置与 TLS 证书校验，Phase 4 `PostCommitTask` 先中止并等待旧 accept 任务释放套接字后立即绑定新监听（已建立连接运行在独立 relay task 上不断连）；
+  - **移除条目**：在 Phase 4 `PostCommitTask` 中止并等待任务退出。
+
+---
+
+#### 门禁 3：`S1` 合成隐式单节点 BPF 槽位规格书
+
+1. **BPF `u8` 槽位分区（`crates/honk-ebpf-common/src/lib.rs:367-402`，`honk-ebpf*` 零改动）**：
+   - `0x00`：`Direct`；`0x01`：`Block`；
+   - `0x02 .. 0x02 + G`（`G = config.group_count()`）：用户显式声明的出站组（保持声明顺序）；
+   - `0x02 + G .. 0x02 + G + S`：`S1` 合成单节点槽位，按需分配给 `routing.rules[*].outbound` 或 `routing.default_outbound` 直接引用的去重裸 `Node` 名称（排除 `direct`、`block`、`Tailscale` 与 `Bridge`；`config.endpoints` 中的 `Endpoint` tag 在 `compile_routing_plan` 中映射为 `OutboundIndex::ControlPlaneRouting = 0xFD`，与 `Tailscale` 对齐）；
+   - `0xFC..=0xFF`：`MustRules (0xFC)`、`ControlPlaneRouting (0xFD)`、`LogicalOr (0xFE)`、`LogicalAnd (0xFF)`。
+2. **容量上限与脱敏 `S1_SYNTHETIC_GROUP_LIMIT` 诊断契约**：
+   - 硬容量上限：`USER_SLOTS = 250`（`0xFC - 2`），要求 **`G + S <= 250`**。
+   - 当 `config.has_ebpf_inbound()` 为真且 `G + S > 250` 时，`Config::validate_references_detailed`（`crates/honk-config/src/config/validate.rs`）与 `compile_routing_plan_with_previous` 均通过 `config_validation_error`（强制 `SafeValue::Redacted`，绝不在 `DetailedDiagnostic.value` 回显原始目标名，严守 `detailed_diagnostics.rs:132` 脱敏不变量）报错：
+     `code = "S1_SYNTHETIC_GROUP_LIMIT"`，`setting = "<routing.rules[i].outbound|routing.fallback>"`，`message = "eBPF routing slot limit exceeded: <G> groups + <S> direct-node targets exceed maximum 250 slots (2..=251)"`。
+   - 离线校验 `crates/honk-native-api/src/gateway/offline/admission.rs:31` 仅在 `config.has_ebpf_inbound()` 为真时调用 `ControlPlane::compile_routing_plan`，确保纯用户态配置不受 250 槽位上限限制；同步更新 `crates/honk-config/src/config.rs:1588` 既有 `test_validate_rejects_bare_node_outbounds` 单测。
+3. **紧凑索引与跨世代槽位复用算法（`compile_routing_plan_with_previous` & `plan_matches_effective_slots`）**：
+   - `honk-ebpf-runtime` 的 `RoutingPushPlan::group_name(slot)` 与 `ActiveRoutingPlan` 均按 `index = usize::from(slot - 2)` 对 `plan.group_slots` 做 `0`-based 紧凑索引，因此 `plan.group_slots` 必须保持紧凑长度 `G + S`（`slot == 2 + index`）。
+   - 当上一世代 `prev_plan` 的显式组数 `prev_G == G` 时，所有在新世代仍被引用的 `S1` 目标名若其旧索引 `idx` 满足 `G <= idx < G + S`，**原位保留同一 `idx`（`slot = 2 + idx`）**；新增 `S1` 目标名按规则首次引用顺序确定性填入 `G .. G + S` 空缺槽位。槽位易主或收缩时，既有 `ActiveRoutingPlan::publish` 自动推进 `slot.owner_since` 与 `slot.minimum = generation` 围栏旧世代冷 UDP 包。
+   - 在 `transaction.rs:306` 以 `honk-core` 辅助函数 `plan_matches_effective_slots(&old_plan, &new_config)` 替代只比对显式组的 `old_plan.matches_group_slots(&new_config_groups)`，确保 `S > 0` 时无变更重载仍走 `ReloadOutcome::Noop` 快速路径（`transaction.rs:337`）与路由状态复用（`transaction.rs:489`）。
+4. **用户态 6 类消费点全覆盖（零污染 `Config.groups` / `GroupManager`，零改动 `honk-ebpf*`）**：
+   - `compile_routing_plan_with_previous`（`control/mod.rs`）：产出紧凑 `plan.group_slots`（`G + S`）；仅在调用 `KernelTraceDictionary::prepare` / `fits` 时构造附加了 1 节点合成 `Group` 描述的临时 `Cow<Config>`，使内核流追踪无需修改 `honk-ebpf-runtime/src/kernel.rs` 即可解码 `S1` 槽位名；
+   - `outbound_index_to_name`（`handoff.rs:778`）、`pin_tcp_dns_route`（`connection/tcp.rs:68`）与 `probe_unavailable_group`（`connection/tcp.rs:57`）：统一通过 `active_routing_plan.read().plan.group_name(slot)` 反查名称，允许 `S1` 裸节点经 `resolve_outbound_plan_for_target` 产出单节点拨号计划，并在不可达时触发 `alive_set.notify_check_tcp(node.id)`；
+   - `check_udp_group`（`handoff.rs:96`）、`committed_udp_slot_owner`（`handoff.rs:587` 及 `udp_ingress.rs:460`）与 `staged_udp_outbound`（`handoff.rs:647-677`）：同时认可 `GroupManager` 与 `active_routing_plan` 中的 `S1` 裸节点（修复 `must` UDP/53 走 `S1` 槽位被丢弃的问题，并在 `staged_udp_outbound` 中优先返回 `S1` 槽位而非短路退回 `0xFD`）；
+   - `connection/udp.rs:290,331,469` 与 `control/reload/mod.rs:141,188`：在 `OutboundConstraint::Group` 下放行 `active_routing_plan` 登记的 `S1` 裸节点（避免冷/分阶段 UDP 误判 `PacketRejection::Cancelled`），并在 `resolve_outbound_plan_for_target` 中为 `S1` 裸节点保留与单叶组一致的 sole-TCP-leaf 恢复拨号例外；
+   - `transaction.rs:747,878`、`lifecycle.rs:1331`、`reload/connectivity.rs` 与 `OutboundHealthPublisher::publish`（`control/runtime.rs:199`）：将 `transition_group_count` 修正为 `plan_guard.plan.group_slots.len().max(new_plan.group_slots.len())`；`group_connectivity_snapshot` 改收 `&RoutingPushPlan`，将 `S1` 裸节点纳入 `health_registrations` 与 `OutboundHealthIndex`，并向 `OUTBOUND_CONNECTIVITY_MAP` 发布其 6 维 `(TCP/DnsUdp/DataUdp x IPv4/IPv6)` 连通性位。
+
+---
+
+#### 门禁 4：跨平台 `observe`、`native_api_ebpf` 拆分与 `honk-platform::secure_fs` 契约
+
+1. **兼容全量 CI 矩阵的 `native_api` / `native_api_ebpf` 拆分**：
+   - `crates/honk-ebpf-runtime/` 保持 **0 改动**；
+   - `crates/honk-core/Cargo.toml`：`native_api` 仅保留跨平台依赖（`honk-dns/native_api`、`honk-provider/native_api`、`honk-group/{flow_observation,owned_tasks}`、`honk-outbound/{flow_observation,owned_tasks}`、`honk-router/native_api`），新增 `native_api_ebpf = ["native_api", "honk-ebpf-runtime/native_api"]` 并纳入 `default`；
+   - `crates/honk-native-api/Cargo.toml:16`：`gateway = ["honk-core/native_api", "honk-core/native_api_ebpf"]`；
+   - `crates/honk-box/Cargo.toml:34`：`native_api = ["dep:honk-native-api", "honk-core/native_api"]`，新增 `native_api_ebpf = ["honk-core/native_api_ebpf"]`（由于 `core` 激活 `"honk-native-api?/gateway"`，`smoke`、`ci/build-android.sh`、`build.yml` 与 `Justfile` 的 `--features core,ebpf,...,native_api` 自动获得 `honk-core/native_api_ebpf`，零命令破坏）；
+   - `.github/workflows/ci.yml`（`features-check` 直接测 `-p honk-core --no-default-features` 处改为 `ebpf,native_api_ebpf` 并新增 `--features userspace,native_api,rprx` 跨平台编译检查；`windows` lane 为 `honk-core` 增加 `native_api`）与 `.github/ci/prepare-kernel-test-bins.sh:13` 同步更新；
+   - 移除 `crates/honk-core/src/observe.rs:13` 零调用的 `pub use honk_ebpf_runtime::kernel;`，解除 `crates/honk-core/src/lib.rs:18` `pub mod configuration;` 的 `#[cfg(unix)]`，将 `control/` 内 `KernelTraceDictionary` / `CapturedKernelRoute` 调用点收拢至 `#[cfg(all(unix, feature = "native_api_ebpf"))]`。
+2. **`crates/honk-platform/src/secure_fs/`（`mod.rs`、`unix.rs`、`windows.rs`）跨平台安全文件原语**：
+   - **Symlink / Reparse-point 拒绝**：Unix 全路径/子项 `O_NOFOLLOW`；Windows 以 `CreateFileW(..., FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, ...)` 打开并经 `GetFileInformationByHandle` 拒绝 `dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0`。
+   - **语言无关保护态 SID DACL**：Windows 严禁使用本地化账户字符串（如 `"Administrators"`），统一通过 `OpenProcessToken` + `GetTokenInformation(TokenUser)` 与 `CreateWellKnownSid(WinLocalSystemSid / WinBuiltinAdministratorsSid)` 构造 SID，设置 `PROTECTED_DACL_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION` 切断 `%TEMP%`/`ProgramData` 继承，仅授予该 3 个 SID `GENERIC_ALL`（目录含 `OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE`）；`GetSecurityInfo` 校验拒绝任何外部 SID ACE（支持与 Unix `0o700`/`0o600` 对等的 `tighten` 收紧）。
+   - **打开后身份与重解析点复核（`FileIdentity`）**：Unix 比对 `(st_dev, st_ino)`；Windows 比对 `(dwVolumeSerialNumber, file_index)` 并强制复核 `!FILE_ATTRIBUTE_REPARSE_POINT`（显式弥补 SQLite Windows VFS 忽略 `SQLITE_OPEN_NOFOLLOW` 的缺口）。
+   - **高偏移哨兵 `FileLock`（解决 Windows 强制字节锁冲突）**：Unix 使用 `Flock<File>`；Windows 以 `FILE_SHARE_READ | FILE_SHARE_WRITE`（不含 `FILE_SHARE_DELETE`）打开 `<dir>/.honk.lock` 或 `<data_dir>/run/honk-userspace.lock`，对高偏移哨兵字节 `0xFFFF_FFFF_0000_0000`（长度 `1`）调用 `LockFileEx(LOCKFILE_FAIL_IMMEDIATELY [| LOCKFILE_EXCLUSIVE_LOCK])`，在互斥并发锁获取的同时保留偏移 `0..64` 无强制读锁，供其他进程读取持有者 PID。
+   - **原子替换与防覆盖创建**：Unix 写同目录 `0o600` 临时文件 + 权限继承 + `fsync` + `renameat` / `renameat2(RENAME_NOREPLACE)` + 目录 `fsync`；Windows 写保护态 DACL 临时文件 + `FlushFileBuffers` + `ReplaceFileW(..., REPLACEFILE_IGNORE_MERGE_ERRORS)`（保留目标文件既有 DACL；目标不存在时回退 `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)`），防覆盖创建走 `MoveFileExW(..., 0)`。
+   - **统一 `StateDb` 与 `SubscriptionSupervisor`**：将 `crates/honk-provider/src/state.rs` 与 `state/startup.rs` 统一至 `secure_fs`，将 `state/import.rs`（`LegacyFile`）与 `subscription/store.rs`（`LegacySubscriptionStore`）的旧版迁移器标为 `#[cfg(unix)]`（非 Unix 提供空桩），删除 `crates/honk-provider/src/state/non_unix.rs`；同时移除 `crates/honk-provider/src/subscription.rs` 中全部 5 处 `unix` 门禁（`mod network` 与 `new_owned`/`SubscriptionHttp::Owned` 改为 `#[cfg(feature = "native_api")]`；`pause_network`、`persist_content`、`fetch_and_store*`、`route::{failure_code, failure_stage}`、`store`/`supervisor` 改为无条件导出，删除重复的 `#[cfg(not(unix))] pub fn prune_bodies`）。
+
+---
+
+#### 门禁 5：`gateway.rs` 与 `userspace.rs` 掩蔽解除、`< 1,500` 行拆分及 `<= 50,000` LOC 实测台账
+
+- **双文件顶层 `#[cfg(test)]` 掩蔽彻底解除**：
+  - `crates/honk-core/src/runtime/gateway.rs`：移除第 25–28 行（`RotatingLogFile`）与第 55–56 行（`open_state_db`）两处顶层 `#[cfg(test)]`（统一改为无条件 `pub(crate) use`），并将 `gateway.rs`（真实 1,730 行）拆分为 `engine/build.rs`、`runtime/ebpf_component.rs`、`box_runtime.rs` 与 `~850` 行的 `runtime/gateway.rs`（`< 1,500` 行）。
+  - `crates/honk-core/src/userspace.rs`：将第 45 行 `#[cfg(test)] mod bridge;` 与第 52 行 `#[cfg(test)] mod resolve;` 移至文件最末尾（避免精简后的 `~320` 行兼容外观被截断为 44 行）。
+- **无环叶模块归位与 `ci/check-arch-limits.py` 精确行数预算台账**：
+
+| 变更项 | 计入 `prod_lines()` 变化 | 累计行数 |
+| :--- | ---: | ---: |
+| 当前基线（PR #347 `c1ffa60ce`） | — | `51,011` |
+| 解除 `runtime/gateway.rs`（第 25、55 行）与 `userspace.rs`（第 45、52 行，精简为 ~320 行外观）掩蔽 | `+1,982` | `52,993` |
+| 将无状态协议嗅探 `sniffing.rs` [399] + `control/{quic [501], packet_sniffer [685], tcp_sniff [188]}` 下沉至 `crates/honk-router/src/sniff/`（`honk-router/src/lib.rs` 仅加一行 `pub mod sniff;` 保持 `1,449 <= 1,500`；`bridged.rs` 与 `flow_sniff.rs` 留在 `honk-core` 以保持 `honk-dns -> honk-router` 无环），`honk-core` 原路径 `pub use` 重导出 | `-1,758` | `51,235` |
+| 将零反向依赖的 `stats/{mod [293], udp [587], outbound [181], warm [133]}` [1,194] 与 `ntp.rs` [244] 下沉至 `crates/honk-provider/`（在 `honk-adapter` 新增 3 行 `BarePoolProbe` trait 解耦 `ConnectionPool`，并将 `update_udp_nfqueue_*_stats` 改为原始整数参数），`honk-core` 原路径 `pub use` 重导出 | `-1,430` | `49,805` |
+| 将 `runtime/process.rs` 实例锁辅助与 `prepare_runtime_data_dir` 收拢至 `honk-platform::secure_fs` | `-120` | `49,685` |
+| 将 `experimental/mode.rs` 内联测试（第 353 行辅助与第 729–1152 行 `#[cfg(all(unix, test))]`）移至文件末尾 `#[cfg(test)] mod tests`（计入 `ModeController` 新增后净值） | `-260` | `49,425` |
+| 删除 `flow_router/gateway.rs` [-135]、`userspace/{health,reload,reload_check,tailscale}.rs` [-539]、`control/bootstrap.rs` 重复 `PreparedControlPlane`/`ControlPlane::new` [-250]、`box_runtime.rs` 旧 `SubscriptionRefresh`/`HealthCheck`/`Tailscale` 组件 [-230] | `-1,154` | `48,271` |
+| 新增 `engine/{mod,budget,build,reload,flow_source}.rs` [+720]、`BoxRuntime` `Reloadable` + `ebpf_component.rs` + `ebpf_stub.rs` [+220]、`S1` 控制面接线 [+160] | `+1,100` | **`~49,371` (`<= 50,000`)** |
+
+---
+
+#### 门禁 6：单一 Mode 所有权契约（异步 `ModeController`）
+
+- `ModeController`（`crates/honk-core/src/experimental/mode.rs`）是 `SharedModeState` 的**唯一所有者与写入入口**（与 Unix `DatapathFlagsHandle` 及 Clash API 共享同一 `SharedModeState` `Arc`）：
+  - **启动初始化**：当 `cfg!(feature = "native_api") && config.experimental.native_api.enabled` 时，在**全平台**统一初始化 `ModeState::native(modes)`（`Rule`、`Selection::Target(None)`、`ModeSource::Config`）并挂载 `Observation.catalog`；否则从 `mode_db`（`CacheDb`）恢复 `clash_mode` 与 `clash_global`，构造时立即调用 `honk_adapter::publish_mode_id(mode_id)`。
+  - **异步串行写入（统一在 `EngineCore.reload_lock` 保护下执行）**：
+    1) `pub async fn apply_clash_mode(&self, mode: &str, cfg: &Config, endpoints: &EndpointManager) -> Result<ModeState, ModeMutationError>`：大小写不敏感匹配 `modes`；Native 模式下切入 `"Global"` 时若目标为空则自动选取首个 catalog 组或首个节点，仍不可用返回 `ModeMutationError::Unavailable`（`503`）；等待可选 Unix `DatapathFlagsHandle` 写 BPF map（失败回滚）；更新 `SharedModeState` + `publish_mode_id`；非 Native 模式持久化 `CacheDb`；挂载 `Observation` 时发布 `"runtime.updated"` SSE 事件。
+    2) `pub async fn apply_global_selection(&self, selection: String, cfg: &Config, endpoints: &EndpointManager) -> Result<ModeState, ModeMutationError>`：未重名遮蔽时规范化 `"DIRECT" -> "direct"`、`"REJECT" -> "block"`；校验 `groups ∪ nodes ∪ endpoints ∪ builtins`；同步更新可选 `DatapathFlagsHandle`（`Global + direct` 切换 `DATAPATH_FLAG_OFFLOAD_ALL`）、`SharedModeState`、`publish_mode_id`、`CacheDb` 与 `"runtime.updated"` 事件。
+    3) `pub async fn prepare_publication(&self, replaces_sources: bool) -> PreparedModePublication`：在配置源激活重载（`replaces_sources && is_native()`）的 Phase-3 提交中全平台原子重置回 `ModeState::native(modes)`；订阅合并（`replaces_sources == false`）保持现役运行模式。
+
+---
+
+#### 门禁 7：DNS 运行时与 `EndpointManager` 世代所有权
+
+- **DNS 运行时（全平台统一 `DnsServiceProvider` 世代租约）**：
+  - `EngineCore` 持有单一跨重载 `Arc<tokio::sync::Mutex<DnsCache>>`、`Arc<DnsServiceProvider>` 与 `DnsService::with_provider(...)`（`dns_service.reverse` 为跨重载唯一 `ReverseMapping`，退役 `UserspaceRouter.dns_names`）。
+  - 重载构建 `new_upstream_pool` 时自动同步活跃 `TailscaleManager` 句柄（`sync_tailscale_handles`），提交时将旧 `DnsRuntime` 迁入 `Draining`（`MAX_RETIRED_RUNTIMES = 4`，`30s` 租约排空上限）并完整保留 `DnsCache`。
+  - 平台默认 DNS：`DnsConfig::default()` 在 Android 保持 `223.5.5.5:53`，在 Linux/Windows/macOS 保持 `Local`；无 `ebpf` 入站时应用 `servable_dns` + `FlowDns { default_dns_fallback: cfg.dns == DnsConfig::default(), system_fallback: UserspaceHostOrBesideTun }`，有 `ebpf` 入站时使用 `FlowDns { default_dns_fallback: false, system_fallback: MarkedBootstrap }`。
+- **`EndpointManager`（`SharedEndpointManager` + `EndpointComponent` `Reloadable`）**：
+  - 非 Tailscale 端点（`WireGuard`、`Masque`）按 tag 差异热重载：未变 tag 直接复用 `Arc<dyn Endpoint>`；新增/变更 tag 在 Phase 1 跑完 4 阶段启动（失败回滚关闭），Phase 3 写入 `EngineCore.endpoints` 与 `published_view`，Phase 4 关闭移除/替换端点，同时跨重载完整保留进程级 `TailscaleEndpoint` 条目。
+
+---
+
+#### 门禁 8：Reload 与 Subscription 更新的唯一串行化规则
+
+- 彻底删除 `UserspaceRouter::sources: parking_lot::Mutex<Sources>` 与 `box_runtime::SubscriptionRefreshComponent`（消除旧用户态刷新在重载改 URL 期间无版本围栏回写覆盖新配置的竞态）。
+- 全平台统一由 `SubscriptionSupervisor` 并发拉取（`MAX_ACTIVE_FETCHES = 4`，无锁 HTTP 请求携带 `(subscription_id: Uuid, revision: u64)`），所有配置重载与订阅合并统一获取 `EngineCore.reload_lock`：重载调用 `rebase_subscription_nodes` 并经 `authorizations.publish` 仅对新增/变更订阅递增 `revision`，合并调用 `authorizations.authorizes(subscription_id, revision)` 拦截丢弃跨重载过期拉取结果。
+
+---
+
+#### 门禁 9：`BoxRuntime`、`EngineCore` 与 `EbpfInboundComponent` 的启动、中止回滚与关闭（`drain -> retire -> close`）顺序契约
+
+1. **启动顺序**：
+   1) 获取实例锁（`has_ebpf_inbound() && !mock_ebpf` 取宿主 `/run/honk-core.lock`；其余取作用域 `<data_dir>/run/honk-userspace.lock`）；
+   2) 加载并准入 `Config`，`secure_fs` 准备私有 `data_dir`，`ensure_builtin_nodes()`，初始化日志/证书根/netns/bypass mark；
+   3) 打开 `StateDb` → `SubscriptionSupervisor::prepare` → `Config::assemble` → `prepare_remote_rule_sets`；
+   4) 按 9 步 DAG 构建 `EngineCore` + 启动 `TailscaleManager`（若配置）；
+   5) 构建 `BoxRuntime::from_config` 并按固定正向依赖序注册组件：`[0] NtpComponent`（若配置 NTP）→ `[1] EndpointComponent` → `[2] InboundComponent` → `[3] EbpfInboundComponent`（仅当 `has_ebpf_inbound()` 为真：Unix `ebpf`/mock 注册真实数据面组件，非 eBPF 构建注册 20 行 `EbpfInboundStub` 在 `Initialize` 报错 `"eBPF inbound is not included in this build"`；未配置 `ebpf` 入站时零注册，保障普通用户无特权启动 `S5`）→ `[4] EngineBackgroundComponent`（健康检查、`SubscriptionSupervisor`、`rule_set_remote`）；
+   6) 执行 `box_rt.start().await`（若 `start()` 任一阶段失败，除 `BoxRuntime` 自身逆序 `close()` 外，外层**必须**继续调用 `abort_startup` 执行 `engine_core.shutdown().await`、`tailscale_manager.shutdown().await` 与 `subscription_supervisor.shutdown().await`，防止泄漏 `StateTick` 与 `DnsCache` 持久化任务），随后启动 API 监听与信号处理。
+2. **中止回滚（`abort_startup`）**：关闭已启动 API 监听及 `Option<BoxRuntime>::close()` → `control_plane.abort_startup()`（卸载内核钩子并清理 BPF pin）→ `subscription_supervisor.shutdown()` → `tailscale_manager.shutdown()` → `engine_core.shutdown()` → 释放 `StateDb` 锁与实例锁。
+3. **优雅关闭（`drain -> retire -> close`）**：
+   - **Drain**：停止 API/配置变更准入；若启用 `EbpfInboundComponent`，执行 `fence_runtime()` → `quiesce_udp_epoch()` → 停止网卡/VPN watcher → `ebpf.detach_hooks()`；停止健康探测、后台更新器及用户态 `InboundComponent` accept 循环；若 `shutdown_wait_connections` 为真，等待最多 5s 连接排空；
+   - **Retire**：`engine_core.retire_generations().await`（`runtime_registry.begin_retirement()`、`connection_tracker.close_all()`、停止 epoch 维护/NFQUEUE、`runtime_registry.shutdown()` [10s]、`connection_pool.clear()`、`dns_provider` 全世代排空退役 [10s]）；
+   - **Close**：`box_rt.close().await`（逆序关闭 TUN 设备/路由、端点、NTP、系统服务、Provider、证书提供者及 `ebpf.cleanup()`）→ `tailscale_manager.shutdown().await` → `engine_core.finalize_persistence().await`（`state_tick.stop_and_join()` 与 `dns_cache` 落盘）→ 释放 `StateDb` 与实例锁。
+
+---
+
+### 4.2 PR 2 分任务实施清单（Subagent-Driven，Tasks 1–6）
+
+- **Task 1：跨平台 `honk_platform::secure_fs`、统一 `StateDb`/`SubscriptionSupervisor`、`native_api_ebpf` 拆分与无环叶模块下沉（`sniff`/`stats`/`ntp`）**
+  - 实现 `crates/honk-platform/src/secure_fs/{mod,unix,windows}.rs` 及跨平台单测（含重解析点/软链拒绝、高偏移锁互斥且允许读 PID、共享/排他锁、`ReplaceFileW` 原子替换与防覆盖创建）；
+  - 将 `crates/honk-provider/src/state.rs`、`state/startup.rs`、`subscription.rs`（解除全部 5 处 `unix` 门禁）统一为全平台编译，删除 `state/non_unix.rs`；
+  - 完成 `honk-core`、`honk-native-api`、`honk-box` 与 `ci.yml`/`prepare-kernel-test-bins.sh` 的 `native_api_ebpf` 接线及 `honk-inbound`/`honk-endpoint` 顶层依赖提升；
+  - 将无状态嗅探迁入 `crates/honk-router/src/sniff/`（`honk-router/src/lib.rs` 仅增 1 行保持 `1,449 <= 1,500`），通过 `honk_adapter::BarePoolProbe` 与原始整数 NFQUEUE 统计参数将 `stats/` 与 `ntp.rs` 无环迁入 `crates/honk-provider/` 并在 `honk-core` 原路径重导出。
+  - 提交：`feat(platform,core): add cross-platform secure_fs, unified StateDb, and portable observe`。
+- **Task 2：异步 `ModeController` 与 `BoxRuntime` 原地两阶段 `Reloadable`（`InboundComponent` & `EndpointComponent` 差异重载）**
+  - 将 `experimental/mode.rs` 内联测试移至文件末尾 `#[cfg(test)] mod tests` 并实现跨平台异步 `ModeController`；
+  - 在 `honk-adapter` 定义 `PreparedReload`/`Reloadable`，将 `honk-inbound::InboundServer` 改造为按条目 `RunningInbound` 差异热重载，在 `InboundComponent`（含 `certificate_provider` 路径解析）、`EndpointComponent`（保留 `TailscaleEndpoint`）与 `BoxRuntime` 实现两阶段重载及失败逆序回滚，并统一跨平台 `restart_required_fields`。
+  - 提交：`feat(core,inbound): add two-phase BoxRuntime Reloadable and unified ModeController`。
+- **Task 3：`S1` 合成隐式单节点 BPF 槽位（`S1_SYNTHETIC_GROUP_LIMIT` 全链路闭环）**
+  - 更新 `honk-config/src/config/validate.rs`（放行裸 `Node`/`Endpoint` 路由目标，eBPF 下 `G + S > 250` 以 `SafeValue::Redacted` 报 `S1_SYNTHETIC_GROUP_LIMIT`）、`config.rs:1588` 单测与 `honk-native-api/src/gateway/offline/admission.rs:31`；
+  - 实现 `compile_routing_plan_with_previous` 与 `plan_matches_effective_slots` 跨重载槽位复用，打通 `handoff.rs`、`udp_ingress.rs`、`connection/{tcp,udp}.rs`、`control/reload/{mod,connectivity,transaction}.rs` 与 `control/runtime.rs` 全部 6 类消费点，验证 `honk-ebpf*`/`honk-nfqueue`/`udp_endpoint` 零 diff。
+  - 提交：`feat(core,config): support S1 synthetic single-node BPF slots with cross-reload reuse`。
+- **Task 4：跨平台 `EngineCore`、`PublishedEngineView`、`EngineFlowSource` 与 `UserspaceRouter` 兼容外观精简**
+  - 建立 `crates/honk-core/src/engine/{mod,budget,build,reload,flow_source}.rs` 与 `EngineBackgroundComponent`，落地 9 步无环 DAG、全平台 `DnsServiceProvider` + `ReverseMapping` 保留、`PublishedEngineView` 与 `(Uuid, revision)` 订阅围栏；
+  - 将 `userspace.rs` 顶层 `#[cfg(test)]` 移至文件末尾，删除 `userspace/{health,reload,reload_check,tailscale}.rs` 及 `box_runtime.rs` 旧后台组件，将 `UserspaceRouter` 精简为委托 `Arc<EngineCore>` 的薄外观（`reload`/`set_mode` 升级为 `async fn` 并更新 `honk-clash-api`/`honk-native-api`/`honk-box` 4 处异步调用点）。
+  - 提交：`refactor(core): introduce cross-platform EngineCore and slim UserspaceRouter facade`。
+- **Task 5：`ControlPlane` 收敛为 Unix `EbpfInboundComponent` + 20 行 stub、解除 `gateway.rs` 双掩蔽并校验 `honk-core` LOC `<= 50,000`**
+  - 新建 `box_runtime/ebpf_stub.rs`（20 行）与 `runtime/ebpf_component.rs`，让 `ControlPlane` 内嵌 `Arc<EngineCore>` 消除全部重复字段，切换 `gateway.rs` 至 `EngineFlowSource` 并删除 `flow_router/gateway.rs`，在 `transaction.rs` 接入 `BoxRuntime` 两阶段 `Reloadable`；
+  - 解除 `runtime/gateway.rs` 第 25、55 行 `#[cfg(test)]` 掩蔽，统一 `abort_startup` 与 `drain -> retire -> close` 关闭序列，新增 `S5` 无特权启动与 stub 拒绝单测，并硬性断言 `honk-core prod LOC <= 50,000`（无 `WARN:`）且 0 文件 `> 1,500` 行。
+  - 提交：`refactor(core): unify ControlPlane on EngineCore, unmask gateway.rs, and enforce <=50k LOC`。
+- **Task 6：Changelog 片段、整分支独立终审与 GitHub Actions `ci:full` 20/20 全矩阵验收**
+  - 新增 `changes/single-engine-phase2-engine-core.md`，通过 Whole-Branch Deep Review（`.agents/rules/review.md`）后推送并在 GitHub Actions 完成 `ci:full` 全具名 lane 全绿验收。
