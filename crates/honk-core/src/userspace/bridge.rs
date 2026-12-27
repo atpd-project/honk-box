@@ -1,91 +1,10 @@
-//! Which flows of a TUN leave through a `bridge` outbound as the packets they came in.
-
-use std::net::SocketAddr;
-
-use honk_group::alive::{IpVersion, ProbeDomain};
-use honk_inbound::{BridgeGrant, InboundMeta, TargetAddr};
-use honk_router::Sniffed;
-
-use super::{RouteDecision, UserspaceRouter};
-use crate::bridged::{sniff_first, via};
-use crate::connection_tracker::FlowPath;
-use crate::flow_sniff::or_dns_name;
-
-impl UserspaceRouter {
-    pub(super) async fn grant_bridge(
-        &self,
-        meta: &InboundMeta,
-        network: &'static str,
-        dst: SocketAddr,
-        first: &[u8],
-    ) -> Option<BridgeGrant> {
-        let reloads = self.tracker.reloads();
-        let (process, sniffed) = if network == "icmp" {
-            (None, Sniffed::default())
-        } else {
-            let process = self.process_name(meta.src_addr, network == "udp");
-            let process = process.await.ok()?;
-            let plan = self.sniff_plan(meta, dst, network, process.as_deref());
-            let sniffed = sniff_first(&self.sniffer, plan, meta, network, dst, first).await?;
-            (process, sniffed)
-        };
-        let sniffed = or_dns_name(sniffed, &self.dns_names, &TargetAddr::Ip(dst));
-
-        let state = self.state();
-        let (name, rule) = self.route_target(
-            &state,
-            None,
-            Some(dst.ip()),
-            dst.port(),
-            meta.src_addr,
-            network,
-            process.as_deref(),
-            Some(meta),
-            &sniffed,
-            &[],
-        );
-        if !state.bridges.may_take(&name) {
-            return None;
-        }
-        let probe = if network == "udp" {
-            ProbeDomain::DataUdp
-        } else {
-            ProbeDomain::Tcp
-        };
-        let family = if dst.is_ipv6() {
-            IpVersion::V6
-        } else {
-            IpVersion::V4
-        };
-        let to = (Some(dst.ip()), dst.port());
-        let (decision, groups) = self.resolve_outbound_name(&state, &name, to, probe, family);
-        let RouteDecision::Node(target) = decision else {
-            return None;
-        };
-        let via = via(&target)?;
-        let path = FlowPath {
-            dial: Some(target.key()),
-            reloads,
-        };
-        Some(self.tracker.track_bridged(
-            network,
-            meta.src_addr,
-            dst.to_string(),
-            target.node.name.clone(),
-            rule,
-            process,
-            groups,
-            path,
-            via,
-        ))
-    }
-}
+//! Bridge routing tests for [`super::UserspaceRouter`].
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::super::UserspaceRouter;
     use honk_config::Config;
-    use honk_inbound::{BridgeVia, InboundRouter};
+    use honk_inbound::{BridgeGrant, BridgeVia, InboundMeta, InboundRouter, TargetAddr};
     use std::sync::atomic::Ordering;
 
     fn router(route: serde_json::Value) -> UserspaceRouter {

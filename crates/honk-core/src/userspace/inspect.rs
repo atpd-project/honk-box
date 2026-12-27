@@ -65,7 +65,7 @@ impl UserspaceRouter {
 
     /// The inbounds that started, in that order.
     pub fn inbounds(&self) -> Vec<Arc<InboundStatus>> {
-        self.inbounds.lock().clone()
+        self.flow_router.inbounds()
     }
 
     /// How many nodes the subscription delivered; `None` before its first fetch.
