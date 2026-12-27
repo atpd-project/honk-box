@@ -1146,7 +1146,7 @@ async fn discovery_geodata_and_mode_get_answer_a_dashboard() {
         .oneshot(
             Request::builder()
                 .uri("/api")
-                .header(header::AUTHORIZATION, "Bearer <redacted>")
+                .header(header::AUTHORIZATION, "Bearer native-only-secret")
                 .body(axum::body::Body::empty())
                 .unwrap(),
         )
