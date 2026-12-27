@@ -525,3 +525,234 @@ async fn subscription_merge_enforces_250_slot_limit_and_operator_reload_rejects_
             })
     );
 }
+
+#[tokio::test]
+async fn s1_health_publisher_updates_all_six_slots_for_plain_and_chain_prefix_hop_flips() {
+    let hop1 = crate::control::tests::support::canonical_socks5("hop1", "127.0.0.1", 15001, None);
+    let hop1_id = hop1.id;
+    let hop2 = crate::control::tests::support::canonical_socks5("hop2", "127.0.0.1", 15002, None);
+    let plain = crate::control::tests::support::canonical_socks5("plain", "127.0.0.1", 15003, None);
+    let plain_id = plain.id;
+    let chain = Node::chain("chain", vec!["hop1".into(), "hop2".into()]);
+
+    let mut cfg = Config::default();
+    cfg.ebpf_inbound_mut().nfqueue_enable = false;
+    cfg.ensure_builtin_nodes();
+    cfg.extend_nodes([hop1, hop2, plain, chain]);
+    cfg.routing.rules = vec![
+        s1_rule("plain.example", "plain"),
+        s1_rule("chain.example", "chain"),
+    ];
+    let cp = s1_control_plane(cfg);
+    let base = OutboundIndex::UserBase as u8;
+    let publisher = Arc::new(crate::control::runtime::OutboundHealthPublisher::new(
+        cp.ebpf_handle(),
+        cp.config_handle(),
+        Arc::clone(&cp.active_routing_plan),
+        cp.group_manager(),
+        cp.alive_set(),
+    ));
+
+    // Plain S1 node: flipping DnsUdp/V4 dead must update DnsUdp/V4 even when publish() is invoked
+    // with a different raw_slot (Tcp/V4), while keeping Tcp/V4 open for sole-leaf recovery.
+    cp.alive_set
+        .report_unavailable_forced(plain_id, ProbeDomain::DnsUdp, IpVersion::V4);
+    Arc::clone(&publisher)
+        .publish(
+            Some(plain_id),
+            Some((ProbeDomain::Tcp as u32, IpVersion::V4 as u32)),
+        )
+        .await;
+    {
+        let backend = cp.ebpf.read().await;
+        assert!(
+            backend
+                .get_outbound_alive(base, ProbeDomain::Tcp as u32, IpVersion::V4 as u32)
+                .unwrap()
+        );
+        assert!(
+            !backend
+                .get_outbound_alive(base, ProbeDomain::DnsUdp as u32, IpVersion::V4 as u32)
+                .unwrap()
+        );
+    }
+
+    // S1 chain node: a prefix-hop Tcp/V4 failure must close DnsUdp/V4 and DataUdp/V4 (while
+    // keeping Tcp/V4 open), and recovery must reopen both — including via raw_slot == None.
+    cp.alive_set
+        .report_unavailable_forced(hop1_id, ProbeDomain::Tcp, IpVersion::V4);
+    Arc::clone(&publisher)
+        .publish(
+            Some(hop1_id),
+            Some((ProbeDomain::Tcp as u32, IpVersion::V4 as u32)),
+        )
+        .await;
+    {
+        let backend = cp.ebpf.read().await;
+        assert!(
+            backend
+                .get_outbound_alive(base + 1, ProbeDomain::Tcp as u32, IpVersion::V4 as u32)
+                .unwrap()
+        );
+        assert!(
+            !backend
+                .get_outbound_alive(base + 1, ProbeDomain::DnsUdp as u32, IpVersion::V4 as u32)
+                .unwrap()
+        );
+        assert!(
+            !backend
+                .get_outbound_alive(base + 1, ProbeDomain::DataUdp as u32, IpVersion::V4 as u32)
+                .unwrap()
+        );
+    }
+
+    cp.alive_set
+        .report_available_traffic(hop1_id, ProbeDomain::Tcp, IpVersion::V4);
+    Arc::clone(&publisher).publish(Some(hop1_id), None).await;
+    {
+        let backend = cp.ebpf.read().await;
+        assert!(
+            backend
+                .get_outbound_alive(base + 1, ProbeDomain::DnsUdp as u32, IpVersion::V4 as u32)
+                .unwrap()
+        );
+        assert!(
+            backend
+                .get_outbound_alive(base + 1, ProbeDomain::DataUdp as u32, IpVersion::V4 as u32)
+                .unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+async fn s1_subscription_refresh_clears_startup_warning_and_never_duplicates_across_providers() {
+    let is_target_warning = |d: &honk_config::diagnostic::DetailedDiagnostic| {
+        matches!(
+            d.code,
+            "unresolved-routing-target-awaiting-subscription"
+                | "missing-subscription-routing-target"
+        )
+    };
+
+    // Case 1: awaiting startup warning clears once the subscription delivers the target.
+    let sub1 = enabled_sub("prov1", "https://example.com/sub1");
+    let sub1_id = sub1.id;
+    let mut awaiting_cfg = Config::default();
+    awaiting_cfg.ebpf_inbound_mut().nfqueue_enable = false;
+    awaiting_cfg.ensure_builtin_nodes();
+    awaiting_cfg.subscriptions.push(sub1);
+    awaiting_cfg
+        .routing
+        .rules
+        .push(s1_rule("sub.example", "sub-node"));
+    let cp_awaiting = s1_control_plane(awaiting_cfg);
+    assert_eq!(
+        cp_awaiting
+            .diagnostics
+            .read()
+            .buckets
+            .static_diagnostics
+            .iter()
+            .filter(|d| d.code == "unresolved-routing-target-awaiting-subscription")
+            .count(),
+        1
+    );
+    let delivered =
+        crate::control::tests::support::canonical_socks5("sub-node", "127.0.0.1", 15101, None);
+    cp_awaiting
+        .merge_subscription_nodes(sub1_id, vec![delivered], Vec::new())
+        .await;
+    {
+        let buckets = &cp_awaiting.diagnostics.read().buckets;
+        assert!(!buckets.static_diagnostics.iter().any(is_target_warning));
+        assert!(
+            buckets
+                .providers
+                .iter()
+                .all(|(_, rows)| !rows.iter().any(is_target_warning))
+        );
+    }
+    assert_eq!(
+        cp_awaiting.active_routing_plan.read().plan.group_slots,
+        vec![(OutboundIndex::UserBase as u8, "sub-node".to_owned())]
+    );
+
+    // Case 2: 2 loaded subscriptions with missing target keep exactly one warning in
+    // static_diagnostics (never duplicated into provider buckets) and clear it on restore.
+    let sub1 = enabled_sub("prov1", "https://example.com/sub1");
+    let sub1_id = sub1.id;
+    let sub2 = enabled_sub("prov2", "https://example.com/sub2");
+    let sub2_id = sub2.id;
+    let mut cfg = Config::default();
+    cfg.ebpf_inbound_mut().nfqueue_enable = false;
+    cfg.ensure_builtin_nodes();
+    cfg.subscriptions.extend([sub1, sub2]);
+    let other1 = crate::control::tests::support::canonical_socks5(
+        "other1",
+        "127.0.0.1",
+        15102,
+        Some(sub1_id),
+    );
+    let other2 = crate::control::tests::support::canonical_socks5(
+        "other2",
+        "127.0.0.1",
+        15103,
+        Some(sub2_id),
+    );
+    cfg.extend_nodes([other1.clone(), other2.clone()]);
+    cfg.routing.rules.push(s1_rule("sub.example", "sub-node"));
+    let cp = s1_control_plane(cfg);
+    assert_eq!(
+        cp.diagnostics
+            .read()
+            .buckets
+            .static_diagnostics
+            .iter()
+            .filter(|d| d.code == "missing-subscription-routing-target")
+            .count(),
+        1
+    );
+
+    // Refresh sub2 without restoring the missing target.
+    let other2b =
+        crate::control::tests::support::canonical_socks5("other2b", "127.0.0.1", 15104, None);
+    cp.merge_subscription_nodes(sub2_id, vec![other2, other2b], Vec::new())
+        .await;
+    {
+        let buckets = &cp.diagnostics.read().buckets;
+        assert_eq!(
+            buckets
+                .static_diagnostics
+                .iter()
+                .filter(|d| d.code == "missing-subscription-routing-target")
+                .count(),
+            1
+        );
+        assert!(
+            buckets
+                .providers
+                .iter()
+                .all(|(_, rows)| !rows.iter().any(is_target_warning))
+        );
+    }
+
+    // Refresh sub1 restoring the target: warning clears completely.
+    let restored =
+        crate::control::tests::support::canonical_socks5("sub-node", "127.0.0.1", 15105, None);
+    cp.merge_subscription_nodes(sub1_id, vec![other1, restored], Vec::new())
+        .await;
+    {
+        let buckets = &cp.diagnostics.read().buckets;
+        assert!(!buckets.static_diagnostics.iter().any(is_target_warning));
+        assert!(
+            buckets
+                .providers
+                .iter()
+                .all(|(_, rows)| !rows.iter().any(is_target_warning))
+        );
+    }
+    assert_eq!(
+        cp.router.read().await.compiled_routes()[0].action.outbound,
+        "sub-node"
+    );
+}

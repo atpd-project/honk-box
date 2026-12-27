@@ -293,11 +293,7 @@ impl ControlPlane {
         let initial_s1_owners = compute_s1_slot_owners(&config, &initial_routing_plan);
         let mut startup_diagnostics =
             honk_provider::config_diagnostics::ActiveDiagnostics::default();
-        config.append_unresolved_routing_target_warnings(
-            &honk_config::diagnostic::DiagnosticSources::new(None).root(),
-            config.awaiting_subscription_body(),
-            &mut startup_diagnostics.buckets.static_diagnostics,
-        );
+        sync_active_routing_target_warnings(&config, &mut startup_diagnostics.buckets);
         let initial_routing_plan = routing_matcher::ActiveRoutingPlan::new(
             initial_routing_plan,
             &pinned_groups,

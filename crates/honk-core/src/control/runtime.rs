@@ -204,7 +204,19 @@ impl OutboundHealthPublisher {
     ) {
         if raw_slot.is_none() {
             let manager = self.group_manager.read();
-            if !manager.has_exits() && !manager.has_udp_route_health() {
+            let has_s1_chain = self
+                .routing_plan
+                .read()
+                .plan
+                .group_slots
+                .iter()
+                .any(|(_, name)| {
+                    manager.group(name).is_none()
+                        && manager.node_by_name(name).is_some_and(|node| {
+                            Config::is_s1_bare_node(node) && node.resolved_chain_hops().is_some()
+                        })
+                });
+            if !manager.has_exits() && !manager.has_udp_route_health() && !has_s1_chain {
                 return;
             }
         }
@@ -270,16 +282,14 @@ impl OutboundHealthPublisher {
                             Some(alive) => alive,
                             None => continue,
                         },
-                        (None, Some(node)) if raw_slot == Some((domain, ipver)) => {
-                            reload::bare_node_datapath_alive(
-                                node,
-                                &group_manager,
-                                &self.alive_set,
-                                probe_domain,
-                                ip_version,
-                            )
-                        }
-                        (None, _) => continue,
+                        (None, Some(node)) => reload::bare_node_datapath_alive(
+                            node,
+                            &group_manager,
+                            &self.alive_set,
+                            probe_domain,
+                            ip_version,
+                        ),
+                        (None, None) => continue,
                     };
                     let slot = probe_domain as u8 * 2 + ip_version as u8;
                     if let Err(error) =

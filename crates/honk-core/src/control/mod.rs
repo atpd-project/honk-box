@@ -388,9 +388,10 @@ impl ControlPlane {
 
     pub async fn install_startup_diagnostics(
         &self,
-        buckets: honk_provider::config_diagnostics::DiagnosticBuckets,
+        mut buckets: honk_provider::config_diagnostics::DiagnosticBuckets,
     ) {
-        let _config = self.config.write().await;
+        let config = self.config.write().await;
+        sync_active_routing_target_warnings(&config, &mut buckets);
         self.diagnostics.write().buckets = buckets;
     }
 
@@ -653,6 +654,21 @@ pub(in crate::control) fn plan_matches_effective_slots(
     config: &Config,
 ) -> bool {
     effective_group_slots(config, Some(plan)).is_ok_and(|effective| plan.group_slots == effective)
+}
+
+pub(in crate::control) fn sync_active_routing_target_warnings(
+    config: &Config,
+    buckets: &mut honk_provider::config_diagnostics::DiagnosticBuckets,
+) {
+    let source = buckets.static_diagnostics.first().map_or_else(
+        || honk_config::diagnostic::DiagnosticSources::new(None).root(),
+        |d| d.source.clone(),
+    );
+    config.sync_unresolved_routing_target_warnings(
+        &source,
+        config.awaiting_subscription_body(),
+        &mut buckets.static_diagnostics,
+    );
 }
 
 pub(in crate::control) fn compute_s1_slot_owners(
