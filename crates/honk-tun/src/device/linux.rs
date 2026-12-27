@@ -122,45 +122,9 @@ impl Device for TunDevice {
         let DeviceIo::Queued { device, ready, .. } = &self.inner else {
             return recv_one(self, cx, buf, stride, lens);
         };
-        if lens.is_empty() || stride == 0 {
-            return Poll::Ready(Ok(0));
-        }
-        loop {
-            ready!(ready.poll_read_ready(cx))?;
-            let mut received = 0usize;
-            let mut total_bytes = 0usize;
-            while received < lens.len() && total_bytes < ROUND_READ_BYTES {
-                let start = received * stride;
-                let Some(slot) = buf.get_mut(start..start + stride) else {
-                    break;
-                };
-                match ready.try_read(|| device.recv(slot)) {
-                    Ok(read) => {
-                        let len = if self.offload.vnet {
-                            crate::vnet::packet_len(slot, read)
-                        } else {
-                            read
-                        };
-                        if let Some(out) = lens.get_mut(received) {
-                            *out = len;
-                        }
-                        received += 1;
-                        total_bytes += len;
-                    }
-                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(err) => {
-                        if received > 0 {
-                            return Poll::Ready(Ok(received));
-                        }
-                        return Poll::Ready(Err(err));
-                    }
-                }
-            }
-            if received > 0 {
-                return Poll::Ready(Ok(received));
-            }
-        }
+        recv_batch(ready, cx, buf, stride, lens, self.offload.vnet, |slot| {
+            device.recv(slot)
+        })
     }
 
     fn poll_send(&self, cx: &mut Context<'_>, packet: &[u8]) -> Poll<io::Result<usize>> {
@@ -266,6 +230,59 @@ impl Device for TunDevice {
     }
 }
 
+/// One readiness check, then `recv` until the batch fills, the round's byte budget runs
+/// out, or the device would block. An error after some packets returns those packets; the
+/// error resurfaces on the next call because readiness is cleared only on `WouldBlock`.
+fn recv_batch(
+    ready: &honk_netstack::SocketReady,
+    cx: &mut Context<'_>,
+    buf: &mut [u8],
+    stride: usize,
+    lens: &mut [usize],
+    vnet: bool,
+    mut recv: impl FnMut(&mut [u8]) -> io::Result<usize>,
+) -> Poll<io::Result<usize>> {
+    if lens.is_empty() || stride == 0 {
+        return Poll::Ready(Ok(0));
+    }
+    loop {
+        ready!(ready.poll_read_ready(cx))?;
+        let mut received = 0usize;
+        let mut total_bytes = 0usize;
+        while received < lens.len() && total_bytes < ROUND_READ_BYTES {
+            let start = received * stride;
+            let Some(slot) = buf.get_mut(start..start + stride) else {
+                break;
+            };
+            match ready.try_read(|| recv(slot)) {
+                Ok(read) => {
+                    let len = if vnet {
+                        crate::vnet::packet_len(slot, read)
+                    } else {
+                        read
+                    };
+                    if let Some(out) = lens.get_mut(received) {
+                        *out = len;
+                    }
+                    received += 1;
+                    total_bytes += len;
+                }
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    if received > 0 {
+                        return Poll::Ready(Ok(received));
+                    }
+                    return Poll::Ready(Err(err));
+                }
+            }
+        }
+        if received > 0 {
+            return Poll::Ready(Ok(received));
+        }
+    }
+}
+
 /// Adds the IPv4 prefixes after the first to interface `index`: tun-rs sets further ones on
 /// Linux only through its `address-management` feature. An address already there is skipped, as
 /// sing-tun does (`tun_linux.go:185`). Any other failure leaves the caller to drop the device,
@@ -295,5 +312,134 @@ pub(crate) async fn add_ipv4_addresses(
     tokio::select! {
         added = add => added,
         () = connection => Err(io::Error::other("the netlink connection ended")),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test setup and assertions")]
+mod tests {
+    use std::collections::VecDeque;
+
+    use super::*;
+
+    /// A scripted device: each `recv` pops the next outcome, a packet or an error kind.
+    struct Fake {
+        ready: honk_netstack::SocketReady,
+        outcomes: VecDeque<Result<&'static [u8], io::ErrorKind>>,
+    }
+
+    impl Fake {
+        fn new(outcomes: Vec<Result<&'static [u8], io::ErrorKind>>) -> Self {
+            let ready = honk_netstack::SocketReady::default();
+            ready.set(true, false);
+            Fake {
+                ready,
+                outcomes: outcomes.into(),
+            }
+        }
+
+        fn poll_batch(
+            &mut self,
+            cx: &mut Context<'_>,
+            buf: &mut [u8],
+            stride: usize,
+            lens: &mut [usize],
+        ) -> Poll<io::Result<usize>> {
+            let outcomes = &mut self.outcomes;
+            recv_batch(
+                &self.ready,
+                cx,
+                buf,
+                stride,
+                lens,
+                false,
+                |slot| match outcomes.pop_front() {
+                    Some(Ok(packet)) => {
+                        slot.get_mut(..packet.len())
+                            .ok_or(io::ErrorKind::InvalidInput)?
+                            .copy_from_slice(packet);
+                        Ok(packet.len())
+                    }
+                    Some(Err(kind)) => Err(kind.into()),
+                    None => Err(io::ErrorKind::WouldBlock.into()),
+                },
+            )
+        }
+    }
+
+    fn cx() -> Context<'static> {
+        Context::from_waker(std::task::Waker::noop())
+    }
+
+    #[tokio::test]
+    async fn a_partial_batch_returns_what_arrived() {
+        let mut fake = Fake::new(vec![Ok(b"one"), Ok(b"two!")]);
+        let mut buf = [0u8; 64];
+        let mut lens = [0usize; 4];
+        let received = fake
+            .poll_batch(&mut cx(), &mut buf, 16, &mut lens)
+            .map(|result| result.unwrap());
+        assert_eq!(received, Poll::Ready(2));
+        assert_eq!(lens, [3, 4, 0, 0]);
+        assert_eq!(&buf[..3], b"one");
+        assert_eq!(&buf[16..20], b"two!");
+    }
+
+    #[tokio::test]
+    async fn would_block_mid_batch_ends_it_and_clears_readiness() {
+        let mut fake = Fake::new(vec![Ok(b"one")]);
+        let mut buf = [0u8; 64];
+        let mut lens = [0usize; 4];
+        let received = fake
+            .poll_batch(&mut cx(), &mut buf, 16, &mut lens)
+            .map(|result| result.unwrap());
+        assert_eq!(received, Poll::Ready(1));
+        assert_eq!(lens, [3, 0, 0, 0]);
+        // The WouldBlock cleared readiness, so the next call parks instead of spinning.
+        assert!(
+            fake.poll_batch(&mut cx(), &mut buf, 16, &mut lens)
+                .is_pending()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_error_after_a_partial_batch_returns_packets_then_resurfaces() {
+        let mut fake = Fake::new(vec![
+            Ok(b"one"),
+            Err(io::ErrorKind::ConnectionReset),
+            Err(io::ErrorKind::ConnectionReset),
+        ]);
+        let mut buf = [0u8; 64];
+        let mut lens = [0usize; 4];
+        let received = fake
+            .poll_batch(&mut cx(), &mut buf, 16, &mut lens)
+            .map(|result| result.unwrap());
+        assert_eq!(received, Poll::Ready(1));
+        assert_eq!(lens, [3, 0, 0, 0]);
+        assert_eq!(&buf[..3], b"one");
+        // Readiness was not cleared by the error, so the next call retries and reports it.
+        let failed = fake.poll_batch(&mut cx(), &mut buf, 16, &mut lens);
+        assert_eq!(
+            failed.map(|result| result.unwrap_err().kind()),
+            Poll::Ready(io::ErrorKind::ConnectionReset)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_error_with_no_packets_and_interrupted_retries() {
+        let mut fake = Fake::new(vec![Err(io::ErrorKind::Interrupted), Ok(b"one")]);
+        let mut buf = [0u8; 64];
+        let mut lens = [0usize; 4];
+        let received = fake
+            .poll_batch(&mut cx(), &mut buf, 16, &mut lens)
+            .map(|result| result.unwrap());
+        assert_eq!(received, Poll::Ready(1));
+
+        let mut fake = Fake::new(vec![Err(io::ErrorKind::ConnectionReset)]);
+        let failed = fake.poll_batch(&mut cx(), &mut buf, 16, &mut lens);
+        assert_eq!(
+            failed.map(|result| result.unwrap_err().kind()),
+            Poll::Ready(io::ErrorKind::ConnectionReset)
+        );
     }
 }
