@@ -370,7 +370,7 @@ impl EngineCore {
         subscription_id: uuid::Uuid,
         revision: u64,
         nodes: Vec<Node>,
-        mut diagnostics: Vec<DetailedDiagnostic>,
+        diagnostics: Vec<DetailedDiagnostic>,
     ) -> SubscriptionMergeReply {
         let _reload = self.reload_lock.lock().await;
         if !self
