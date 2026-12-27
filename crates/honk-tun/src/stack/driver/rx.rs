@@ -27,7 +27,7 @@ impl ReadRound {
 
 impl<D: Device> Driver<D> {
     pub(super) fn retire_rx(&mut self) {
-        if self.tcp.len() != 0 {
+        if !self.tcp.is_empty() {
             return;
         }
         let epoch = self.tcp.receive_epoch();
