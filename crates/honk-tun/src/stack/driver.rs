@@ -34,15 +34,12 @@ use super::stats::report;
 use super::udp::{TABLE_LIMIT, UdpTable};
 use super::{DnsConfig, FlowSink, StackOptions};
 use crate::bridge::Offload;
-use crate::device::{Device, MAX_BATCH};
+use crate::device::{Device, MAX_BATCH, ROUND_READ_BYTES};
 use bridged::Bridging;
 use tx::{BlockedFrame, DeviceEgress, PoolEgress};
 
 const RX_BATCH: usize = 64;
 const RX_BATCH_START: usize = 8;
-/// Bytes a round reads before the stack answers them, as sing-tun ends a read burst: an
-/// upload's ACKs go out while the sender still has window, not after the device runs dry.
-const ROUND_READ_BYTES: usize = 1 << 20;
 const SWEEP_INTERVAL: u64 = 30_000_000;
 const RX_BUFFER: usize = 65_536 + 10;
 const MAX_FRAME: usize = 65_535;
@@ -253,7 +250,11 @@ impl<D: Device> Driver<D> {
     fn new(options: StackOptions, dev: D, sink: Arc<dyn FlowSink>, queue: QueueRole) -> Self {
         let mtu = options.mtu.clamp(576, 65_535);
         let device_batch = D::BATCH.clamp(1, MAX_BATCH);
-        let rx_stride = if device_batch == 1 { RX_BUFFER } else { mtu };
+        let rx_stride = if device_batch == 1 || D::RX_FULL_FRAME {
+            RX_BUFFER
+        } else {
+            mtu
+        };
         let (checksum, segment_limit) = if dev.checksum_offload() {
             (L4Checksum::Pseudo, dev.segment_limit())
         } else {

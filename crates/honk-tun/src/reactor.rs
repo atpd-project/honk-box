@@ -248,16 +248,32 @@ impl Reactor {
         if events.is_empty() {
             return Ok(false);
         }
-        for event in events.iter() {
-            let ready = lock(&self.inner.state)
-                .entries
-                .get(&event.token().0)
-                .and_then(|entry| entry.ready.upgrade());
-            if let Some(ready) = ready {
-                ready.set(
-                    event.is_readable() || event.is_read_closed() || event.is_error(),
-                    event.is_writable() || event.is_write_closed() || event.is_error(),
-                );
+        let mut wakes: [Option<(Arc<SocketReady>, bool, bool)>; EVENT_CAPACITY] =
+            [const { None }; EVENT_CAPACITY];
+        let mut wake_count = 0usize;
+        {
+            let state = lock(&self.inner.state);
+            for event in events.iter() {
+                let Some(ready) = state
+                    .entries
+                    .get(&event.token().0)
+                    .and_then(|entry| entry.ready.upgrade())
+                else {
+                    continue;
+                };
+                if let Some(slot) = wakes.get_mut(wake_count) {
+                    *slot = Some((
+                        ready,
+                        event.is_readable() || event.is_read_closed() || event.is_error(),
+                        event.is_writable() || event.is_write_closed() || event.is_error(),
+                    ));
+                    wake_count += 1;
+                }
+            }
+        }
+        for entry in wakes.iter_mut().take(wake_count) {
+            if let Some((ready, readable, writable)) = entry.take() {
+                ready.set(readable, writable);
             }
         }
         Ok(true)
