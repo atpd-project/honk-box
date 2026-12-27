@@ -1,11 +1,11 @@
 # honk-box 单引擎统一实施计划（对齐 `sing-box` 单 `Box` + `ebpf` Inbound 模型）
 
-- Status date: 2026-12-27（Rev 3：清零 Claude Code 对 Rev 2 `408ecc96f` 的全部 8 项 P1 阻断项与 P2 实施细节）
+- Status date: 2026-12-27（Rev 4 Final：Claude Code Rev 3 复审已签发 `GO`，并合入 N1–N5 全部任务级补丁）
 - Baseline: `testing` @ `dcb203ad6` / `ef6b470c8`（`origin/main` @ `0b632da7a`）
 - Reference: 本地 `sing-box` `testing-ebpf`（`box.go`、`include/ebpf.go`、`include/ebpf_stub.go`、`protocol/ebpf/`、`experimental/clashapi/ebpf.go`）与 `sing-ebpf`（`ARCHITECTURE.md`）
 - Governance & Review Decision:
   - **路线裁决**：采用 `sing-box`「单 `BoxRuntime` + 跨平台 `EngineCore`/`FlowRouter` + Unix `EbpfInboundComponent`」路线；原 `single-engine-unification-design-v3.md` 已退役移除。
-  - **执行状态**：**PR 1 批准按 Subagent-driven 模式派工**（Rev 3 已修复 B1–B8 全部阻断项）；**PR 2–4 设派工前深化门禁（§2.2 全部 9 项）**。
+  - **执行状态**：**PR 1 已获最终 `GO` 签发，按 Subagent-driven 模式派工**（B1–B8 与 N1–N5 已全部闭环）；**PR 2–4 设派工前深化门禁（§2.2 全部 9 项）**。
   - **Risk Class (`honk-change`)**：**High**（零内核 eBPF ABI / NFQUEUE 状态机变更）。
 
 ---
@@ -105,7 +105,9 @@ pub(crate) enum SystemDnsFallback {
     /// Gateway 模式强制使用此项（遵循 .agents/rules/datapath.md）。
     MarkedBootstrap,
     /// 纯用户态模式（无 eBPF 钩子）：
-    /// 若 honk_transport::system_dns::nameservers_beside_tun().is_some()（桌面/Linux TUN 激活），退化为 MarkedBootstrap 防环；
+    /// 在默认实现中，当 honk_transport::system_dns::nameservers_beside_tun().is_some() 为真时，
+    /// 必须通过显式构造并递归调用 SystemDnsFallback::MarkedBootstrap 分支来委托防环（N2 修复：
+    /// 确保无 server feature 的 Windows 构建在 -D warnings 下同样构造 MarkedBootstrap 变体，消除 dead_code 告警）；
     /// 无该列表时调用 tokio::net::lookup_host。
     UserspaceHostOrBesideTun,
 }
@@ -130,7 +132,7 @@ pub(crate) struct FlowDns {
 1. 若 `host` 为字面量 IP（含 `[ipv6]`），直接返回，不发网络请求。
 2. **当 `self.service` 为 `Some(svc)` 时，永远先查询 `svc.resolve_name_for_source(host, src_addr).await`**（绝不可因 `default_dns_fallback == true` 而跳过 `svc`！在 Android 上，`DnsConfig::default()` 会配置 `223.5.5.5` 为默认上游以规避系统解析器回环进 53 端口拦截，而 `nameservers_beside_tun()` 在 Android 恒返回 `None`；先问 `svc` 才能保证 Android 默认走 `223.5.5.5`）：
    - `Ok(ans)` → 非空返回 `ans.into_addrs()`，空返回 `ErrorKind::AddrNotAvailable`；
-   - `Err(err)` 且 **`self.default_dns_fallback || matches!(err.downcast_ref(), Some(PlanError::MissingOriginalDestination))`** → 调用 `self.system_resolver.resolve_system(self.system_fallback, host).await`（桌面默认配置经 `servable_dns` 将 fallback 改写为 `AsIs` 返回 `MissingOriginalDestination`，自动落入此分支；`userspace.rs:2410` 强制置 `os_dns_fallback = true` 的单测同样兼容）；
+   - `Err(err)` 且 **`self.default_dns_fallback || matches!(err.downcast_ref(), Some(PlanError::MissingOriginalDestination))`** → 调用 `self.system_resolver.resolve_system(self.system_fallback, host).await`（N4 说明：桌面默认 `DnsConfig::default()` 自带 `Local` 服务器，由 `DnsService` 内部直接读 hosts + 系统 nameserver，不会返回 `MissingOriginalDestination`——单测不得对默认配置断言 `MissingOriginalDestination`；仅当 `servers` 为空被 `servable_dns` 改写为 `AsIs`、显式配置 `as_is`、或默认配置下 `Local` 失败且 `default_dns_fallback == true` 时落入此回退分支）；
    - 其他 `Err(err)`（即用户显式配置了 `cfg.dns` 且被 `reject` 或上游失败）→ 立即 fail-closed 返回 `io::Error::other(format!("configured DNS failed: {err:#}"))`，**严禁回退 `system_resolver`**。
 3. 当 `self.service` 为 `None`（无 DNS 的单测夹具）时：调用 `self.system_resolver.resolve_system(self.system_fallback, host).await`。
 4. **注意**：`UserspaceFlowSource` 构造 `FlowDns` 时必须传 `reverse: Some(self.dns_names.clone())`（因为 `UserspaceRouter` 的 `DnsService` 自身内部 mapping 默认未开启，反向映射由跨重载持久化的 `self.dns_names` 持有）；`GatewayFlowSource` 传 `reverse: Some(dns_service.reverse.clone())`。
@@ -173,7 +175,9 @@ pub(crate) struct FlowSnapshot {
    - **入口时机**：嗅探（`sniff_plan` 仅用一次短快照即释放）与 `process_lookup` 完成后，再取建连入口 `snapshot`。
    - **显式 `action: "resolve"` 查询后**：只要发起了 `>= 1` 次异步 DNS 查询，返回后立即重取 `latest = self.source.snapshot().await`；校验 `latest.stamp == initial.stamp`（同时比对 `policy_fingerprint` **与** `mode_id`），不一致则中止报错 `"the routing rules changed while '<host>' was being looked up"`，一致则切换至 `latest` 继续选路与拨号。
    - **隐式路由前域名解析后**（`!has_resolve_rules()` 且初筛命中 `needs_destination_ip`）：解析 `.await` 返回后，立即重取 `latest = self.source.snapshot().await`，在 `latest` 上填入解析所得 IP 执行最终 `route_action` 与出站选路（若重载后 `latest.router.has_resolve_rules()` 变为 `true`，则在 `latest` 上转入 `run_resolve_rules` 流程一次）。
-   - **终端成帧跳域名解析后**（选定 `Direct` / `Bridge` / `Endpoint` / IP-only `Node` 后发起的拨号前 DNS `.await`）：若解析返回后检测到 `snapshot.runtimes.is_shutdown()` 为真（查询期间发生了热重载），立即重取 `latest = self.source.snapshot().await` 并用已解析出的地址在 `latest` 上重新求值选路与拨号。
+   - **终端成帧跳域名解析后**（选定 `Direct` / `Bridge` / `Endpoint` / IP-only `Node` 后发起的拨号前 DNS `.await`，N3 修复）：解析返回后**无条件重取 `latest = self.source.snapshot().await`**（不能仅靠 `snapshot.runtimes.is_shutdown()` 触发，因为 `UserspaceRouter::reload` 替换快照时不会对旧 `OutboundRuntimeRegistry` 置 `terminal`）；若 `!Arc::ptr_eq(&latest.runtimes, &snapshot.runtimes) || latest.stamp != snapshot.stamp`：
+     - 若此前已携带显式 `action: "resolve"` 结果且 `latest.stamp != snapshot.stamp`，按显式 `resolve` 规则中止报错 `"the routing rules changed while '<host>' was being looked up"`；
+     - 否则在 `latest` 上使用已解析地址重新求值选路与拨号，确保 Userspace 与 Gateway 两端在终端跳 DNS 等待期间发生重载时均遵循新世代规则与 `runtimes`。
    - **`tracker.reloads()` 采样点**：在最终用于实际拨号的那个 `FlowSnapshot` 确定前读取 `reloads = tracker.reloads()`（对齐 `userspace.rs:1249`）。
 
 ### 3.3 模式覆盖、终端成帧跳与路由拨号细则（B1、B4 与 P2 修正）
@@ -198,7 +202,9 @@ pub(crate) struct FlowSnapshot {
    - 终端成帧节点提取规则：若有 `target.route()` 取 `&route.exit`；若为 `Chain` 节点取 `node.chain_hops().last()`；其余（含带 `detour` 的节点）取 `&target.node` 自身。
    - **TCP 需预先经 `snapshot.dns.resolve_for_source` 解析 IP 的终端协议**：`Direct`、`Bridge`（保留全部 IP 顺序尝试，并调 `bridged::refuse_host`）、`Tailscale`、`WireGuard`、`Masque`、`Socks5`（仅 `SocksVersion::V4`）。（注：已核实 `honk-proto-shadowtls/src/lib.rs:81-84`，`ShadowTLS` 为纯 TLS 握手传输封装，不编码目标地址，无需预解析。）
    - **UDP 需预先经 `snapshot.dns.resolve_for_source` 解析 IP（并传 `domain_opt = None`）的终端协议**：上述全部协议 **外加** **`TrustTunnel`**（`_udp2` 帧只编码 IP，不预解析会漏向 `bootstrap::resolve` 绕过 `cfg.dns` `reject`/`hosts`，`honk-outbound/src/proxy/trusttunnel.rs:177-190`）、以及 `packet_encoding == "packetaddr"` 的 **`VLess`**（`VlessUdpEncoding::PacketAddr`）和 **`VMess`**。
-4. **UDP 失败归属 Tailnet 豁免（P2 修正）**：`GroupManager::report_udp_dial_failure` 在取得 `owner = target.failure_owner(error)` 后，必须通过 `self.is_tailscale_node(owner)`（检查 `owner` 节点本身的协议是否为 `NodeProtocol::Tailscale`，而非仅看终端 `target.node`）豁免计入死亡，与 `userspace.rs:1018-1024` 严格一致。
+4. **TCP + UDP 拨号健康上报过滤与 Tailnet 归属豁免（N5 修复）**：
+   - **已退役世代与目标侧拒绝过滤（`flow_router/dial.rs`）**：无论 TCP 还是 UDP，仅在 `!snapshot.runtimes.is_shutdown()` 时上报拨号结果；当拨号失败且 `matches!(dial_failure_scope(error.as_ref()), DialFailureScope::Target | DialFailureScope::LocalRejection)` 时，**严禁调用 `report_tcp_dial` 或 `report_udp_dial_failure`**（目标拒绝连接或本地策略拒绝不代表代理节点故障）。
+   - **TCP 与 UDP 统一按 `failure_owner` 检查 Tailnet 豁免（`crates/honk-group/src/group/alternatives.rs`）**：在 `GroupManager` 上新增私有辅助 `fn is_tailscale_node(&self, id: uuid::Uuid) -> bool { self.nodes.get(&id).is_some_and(|n| n.protocol() == NodeProtocol::Tailscale) }`，并在 **`report_tcp_dial`（替换原先仅检查终端 leaf 的逻辑）与 `report_udp_dial_failure`** 的失败分支中统一在取得 `owner = target.failure_owner(error)` 后若 `self.is_tailscale_node(owner)` 为真即直接豁免返回，防止经由 Tailnet 转发的多跳 TCP/UDP 链路误把该 Tailnet 标死。
 
 ### 3.4 核心必测用例清单與归属（B1、B2、B4、B8 校准）
 
@@ -228,9 +234,9 @@ pub(crate) struct FlowSnapshot {
 - Modify: `crates/honk-core/src/lib.rs`（新增 `#[cfg(feature = "userspace")] pub mod flow_router;`）
 
 **Steps:**
-- [ ] **Step 1**：在 `crates/honk-group/src/group/alternatives.rs` 新增 `GroupManager::report_udp_dial_failure`（按 `owner` 节点 ID 检查 Tailscale 豁免，使用 `ProbeDomain::DataUdp`）。
-- [ ] **Step 2**：在 `flow_router/dns.rs` 与 `flow_router/source.rs` 实现 §3.1/§3.2 的 `pub(crate)` `FlowDns` 与 `FlowSnapshot` / `FlowStateSource`（含 `#[cfg(feature = "native_api")] native_catalog`）。
-- [ ] **Step 3**：在 `flow_router/decide.rs`、`flow_router/dial.rs`、`flow_router/mod.rs` 实现完整 `FlowRouter`（每文件 `< 400` prod 行，`#[cfg(test)] mod tests;` 置于 `mod.rs` 最后一行）。
+- [ ] **Step 1**：在 `crates/honk-group/src/group/alternatives.rs` 新增 `GroupManager::is_tailscale_node` 与 `GroupManager::report_udp_dial_failure`，并同步更新 `report_tcp_dial` 失败分支改按 `failure_owner` 检查 `is_tailscale_node(owner)`（N5）。
+- [ ] **Step 2**：在 `flow_router/dns.rs` 与 `flow_router/source.rs` 实现 §3.1/§3.2 的 `pub(crate)` `FlowDns`（`UserspaceHostOrBesideTun` 在有 TUN 时显式构造 `SystemDnsFallback::MarkedBootstrap` 递归委托，N2）与 `FlowSnapshot` / `FlowStateSource`（含 `#[cfg(feature = "native_api")] native_catalog`）。
+- [ ] **Step 3**：在 `flow_router/decide.rs`、`flow_router/dial.rs`、`flow_router/mod.rs` 实现完整 `FlowRouter`（含终端跳 DNS 后无条件重取 `latest` 比对 `ptr_eq(&runtimes)` 与 `stamp` N3，以及 `!runtimes.is_shutdown()` + 非 `Target`/`LocalRejection` 健康上报过滤 N5；每文件 `< 400` prod 行，`#[cfg(test)] mod tests;` 置于 `mod.rs` 最后一行）。
 - [ ] **Step 4**：在 `flow_router/tests.rs` 实现 §3.4 的用例 1–7（`inbound_udp_crosses_every_hop_of_its_outbound` 及其 `test_support` 导入加 `#[cfg(unix)]`）。
 - [ ] **Step 5**：执行 `cargo fmt --all -- --check && python3 ci/check-arch-limits.py --strict-files`，通过独立 Task Reviewer 子代理审查后提交：`TZ=Asia/Tokyo git commit -m "feat(core): add unified FlowRouter module with FlowDns and coherent snapshots"`。
 
@@ -277,15 +283,15 @@ pub(crate) struct FlowSnapshot {
   - 将 `crates/honk-core/src/userspace/tailscale.rs:238` 的 `decision.unwrap().outbound_tag == "block"` 改为 `matches!(decision.unwrap().route, honk_provider::download_route::Route::Block)`；
   - 在 `crates/honk-provider/src/download_route.rs` 中完整删除全部 15 处 `feature = "server"` 相关项：`DownloadProxy` 的 `manager` 与 `family` 字段及构造赋值、`Decision` 的 `selection_chain`/`outbound_tag`/`rule_desc`/`dial_addrs` 字段、`InboundRoutingContext` 及其 `impl`、`struct Resolved`、`fn needs_destination_ip`、`Outbounds::inbound_sniff_plan`、`Outbounds::inbound_outbound`、`Outbounds::resolve_inbound`、`Outbounds::decide_inbound`、`DownloadProxy::report_dial`、`DownloadProxy::alternatives`；收拢 `Outbounds::decide_with_inbound` 签名移除 `inbound_ctx` 参数；将 `Tunnel::dial_with_guard` 的门禁由 `#[cfg(any(feature = "tailscale", feature = "server"))]` 改为 `#[cfg(feature = "tailscale")]`（保留供 `crates/honk-core/src/tailscale/mod.rs:262` 调用）；清理失效导入；
   - 从 `crates/honk-provider/Cargo.toml` 移除 `server = []`，从 `crates/honk-core/Cargo.toml` 移除 `"honk-provider/server"`。
-- [ ] **Step 5（含显式 `<= 51,916` 校验与零残留 `server` cfg 门禁）**：执行：
+- [ ] **Step 5（含显式 `<= 51,916` 校验与零残留 `server` cfg 门禁，N1 修复全 `&&` 串联）**：执行：
   ```bash
-  cargo fmt --all -- --check
-  out=$(python3 ci/check-arch-limits.py --strict-files)
-  echo "$out"
-  loc=$(printf '%s\n' "$out" | sed -n 's/^honk-core prod LOC: \([0-9]*\).*/\1/p')
-  test -n "$loc" && test "$loc" -le 51916
-  ! git grep -n 'CoreInboundRouter\|honk-provider/server' crates/
-  ! git grep -n 'feature = "server"' crates/honk-provider/
+  cargo fmt --all -- --check && \
+    out=$(python3 ci/check-arch-limits.py --strict-files) && \
+    printf '%s\n' "$out" && \
+    loc=$(printf '%s\n' "$out" | sed -n 's/^honk-core prod LOC: \([0-9]*\).*/\1/p') && \
+    test -n "$loc" && test "$loc" -le 51916 && \
+    ! git grep -n 'CoreInboundRouter\|honk-provider/server' crates/ && \
+    ! git grep -n 'feature = "server"' crates/honk-provider/
   ```
   通过独立 Task Reviewer 子代理审查后提交：`TZ=Asia/Tokyo git commit -m "refactor(core): replace CoreInboundRouter with unified FlowRouter"`。
 
