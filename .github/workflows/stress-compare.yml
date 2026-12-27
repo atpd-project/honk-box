@@ -379,6 +379,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           short_sha="$(git rev-parse --short HEAD)"
           bench_dir="$RUNNER_TEMP/bench-repo"
           rm -rf "$bench_dir"
