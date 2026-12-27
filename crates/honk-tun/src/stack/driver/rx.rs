@@ -6,7 +6,7 @@ use crate::compat::SparseBuf;
 use honk_netstack::Gather;
 use honk_netstack::wire::DropReason;
 
-use super::{Driver, ROUND_READ_BYTES, RX_BATCH};
+use super::{Driver, ROUND_READ_BYTES, RX_BATCH, RX_BATCH_START};
 use crate::bridge::Offload;
 use crate::device::{Device, MAX_BATCH};
 
@@ -27,12 +27,15 @@ impl ReadRound {
 
 impl<D: Device> Driver<D> {
     pub(super) fn retire_rx(&mut self) {
+        if self.tcp.len() != 0 {
+            return;
+        }
         let epoch = self.tcp.receive_epoch();
         if epoch != self.rx_receive_epoch {
             self.rx_receive_epoch = epoch;
             if self.rx_extended {
-                // Every gather has been flushed; closed receive owners no longer need this
-                // working set. Keep single-frame traffic from rebuilding it on each close.
+                // Every gather has been flushed and no TCP flows remain; release the
+                // extended working set. Keep single-frame traffic from rebuilding it.
                 self.rx_buf = SparseBuf::zeroed(self.rx_stride * RX_BATCH);
                 self.rx_extended = false;
             }
@@ -66,9 +69,10 @@ impl<D: Device> Driver<D> {
         gather: &mut Gather<'a>,
     ) -> bool {
         let device_batch = D::BATCH.clamp(1, MAX_BATCH);
+        let min_batch = RX_BATCH_START.min(device_batch);
         let stride = self.rx_stride;
         let offset = self.dev.rx_offset();
-        let lens = [0usize; MAX_BATCH];
+        let mut lens = [0usize; MAX_BATCH];
         let capacity = buf.len();
         let mut free: &'a mut [u8] = buf;
         while round.has_room() {
@@ -79,7 +83,6 @@ impl<D: Device> Driver<D> {
             if want == 0 {
                 return false;
             }
-            let mut lens = lens;
             let wanted = lens.get_mut(..want).unwrap_or_default();
             let received = match self.dev.poll_recv_batch(cx, free, stride, wanted) {
                 Poll::Pending => return false,
@@ -95,7 +98,7 @@ impl<D: Device> Driver<D> {
                 if received == want {
                     self.rx_batch = (want * 2).min(device_batch);
                 } else if received * 2 < want {
-                    self.rx_batch = (want / 2).max(1);
+                    self.rx_batch = (want / 2).max(min_batch);
                 }
             }
             round.packets += received.max(1);

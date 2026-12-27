@@ -30,10 +30,16 @@ mod windows;
 use self::windows::set_windows_dns;
 
 pub const MAX_BATCH: usize = 64;
+/// Bytes a round reads before the stack answers them, as sing-tun ends a read burst: an
+/// upload's ACKs go out while the sender still has window, not after the device runs dry.
+pub(crate) const ROUND_READ_BYTES: usize = 1 << 20;
 
 pub trait Device: Send + Sync + 'static {
     /// Packets one batch call may move, at most `MAX_BATCH`.
     const BATCH: usize = 1;
+
+    /// Whether a batched device can still return full GSO/TSO frames larger than the MTU.
+    const RX_FULL_FRAME: bool = false;
 
     fn poll_recv(&self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>>;
 

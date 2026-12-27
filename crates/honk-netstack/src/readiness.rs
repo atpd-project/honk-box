@@ -1,7 +1,7 @@
 use std::io;
 use std::net::TcpStream;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll, ready};
 
 use crate::compat::SocketObserver;
@@ -14,6 +14,7 @@ const FLAGS: u64 = READ | WRITE;
 
 #[derive(Default)]
 pub struct SocketReady {
+    has_native: AtomicBool,
     native: std::sync::Mutex<Option<SocketObserver>>,
     state: AtomicU64,
     reader: AtomicWaker,
@@ -22,7 +23,11 @@ pub struct SocketReady {
 
 impl SocketReady {
     pub fn set_native(&self, native: Option<SocketObserver>) {
-        *lock(&self.native) = native;
+        let mut guard = lock(&self.native);
+        let has_native = native.is_some();
+        *guard = native;
+        self.has_native.store(has_native, Ordering::Release);
+        drop(guard);
         // A waiter parked with the old observer hears nothing from the new one until it polls
         // again, and its connection may have no other event coming.
         self.reader.wake();
@@ -69,6 +74,7 @@ impl SocketReady {
 
     pub fn poll_read_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         if SocketObserver::AVAILABLE
+            && self.has_native.load(Ordering::Acquire)
             && let Some(native) = lock(&self.native).as_ref()
         {
             self.reader.register(cx.waker());
@@ -79,6 +85,7 @@ impl SocketReady {
 
     pub fn poll_write_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         if SocketObserver::AVAILABLE
+            && self.has_native.load(Ordering::Acquire)
             && let Some(native) = lock(&self.native).as_ref()
         {
             self.writer.register(cx.waker());
@@ -89,6 +96,7 @@ impl SocketReady {
 
     fn try_io<T>(&self, flag: u64, operation: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
         if SocketObserver::AVAILABLE
+            && self.has_native.load(Ordering::Acquire)
             && let Some(native) = lock(&self.native).as_ref()
         {
             let interest = if flag == READ {

@@ -99,6 +99,9 @@ impl TunDevice {
 }
 
 impl Device for TunDevice {
+    const BATCH: usize = MAX_BATCH;
+    const RX_FULL_FRAME: bool = true;
+
     queued_device!();
 
     fn poll_recv(&self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
@@ -107,6 +110,57 @@ impl Device for TunDevice {
             return Poll::Ready(Ok(crate::vnet::packet_len(buf, read)));
         }
         self.inner.poll_recv(cx, buf)
+    }
+
+    fn poll_recv_batch(
+        &self,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+        stride: usize,
+        lens: &mut [usize],
+    ) -> Poll<io::Result<usize>> {
+        let DeviceIo::Queued { device, ready, .. } = &self.inner else {
+            return recv_one(self, cx, buf, stride, lens);
+        };
+        if lens.is_empty() || stride == 0 {
+            return Poll::Ready(Ok(0));
+        }
+        loop {
+            ready!(ready.poll_read_ready(cx))?;
+            let mut received = 0usize;
+            let mut total_bytes = 0usize;
+            while received < lens.len() && total_bytes < ROUND_READ_BYTES {
+                let start = received * stride;
+                let Some(slot) = buf.get_mut(start..start + stride) else {
+                    break;
+                };
+                match ready.try_read(|| device.recv(slot)) {
+                    Ok(read) => {
+                        let len = if self.offload.vnet {
+                            crate::vnet::packet_len(slot, read)
+                        } else {
+                            read
+                        };
+                        if let Some(out) = lens.get_mut(received) {
+                            *out = len;
+                        }
+                        received += 1;
+                        total_bytes += len;
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(err) => {
+                        if received > 0 {
+                            return Poll::Ready(Ok(received));
+                        }
+                        return Poll::Ready(Err(err));
+                    }
+                }
+            }
+            if received > 0 {
+                return Poll::Ready(Ok(received));
+            }
+        }
     }
 
     fn poll_send(&self, cx: &mut Context<'_>, packet: &[u8]) -> Poll<io::Result<usize>> {

@@ -253,11 +253,13 @@ impl<D: Device> Driver<D> {
         };
         let packets = queues.take(*index);
         let any = !packets.is_empty();
-        for (offload, packet) in packets {
-            self.offload = offload;
-            let mut own = Gather::default();
-            self.handle_packet(&packet, &mut own);
-            self.tcp.flush(&mut own);
+        if any {
+            let mut gather = Gather::default();
+            for (offload, packet) in &packets {
+                self.offload = *offload;
+                self.handle_packet(packet, &mut gather);
+            }
+            self.tcp.flush(&mut gather);
         }
         any
     }
