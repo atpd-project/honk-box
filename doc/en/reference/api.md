@@ -1220,7 +1220,7 @@ It is null for an asset without URLs or a URL that cannot be shown safely. Unuse
 
 Updates require `config_write`, source authority and download URLs for every loaded asset. URLs come from the configuration file's `assets.geodata.geosite` or `assets.geodata.geoip` setting. When sources are configurable, they come from the stored or built-in URLs described below. URLs are never request parameters. Only direct final HTTP(S) URLs are accepted: no userinfo, fragments, redirects or content encoding.
 
-HTTPS verifies certificates. A direct request resolves a non-literal host only with the configured numeric `global.bootstrap_resolver`, without system-DNS fallback. To match routing rules, `routing` first looks up the host with that resolver. If it is unset or fails, lookup uses `/etc/hosts` and the system nameserver.
+HTTPS verifies certificates. A direct request resolves a non-literal host only with the configured `route.default_domain_resolver`, without system-DNS fallback. To match routing rules, `routing` first looks up the host with that resolver. If it is unset or fails, lookup uses `/etc/hosts` and the system nameserver.
 
 Requests take the download route described below, `routing` by default. One update owns at most two 256 MiB assets. Each URL's file must return headers within 30 seconds of the request.
 

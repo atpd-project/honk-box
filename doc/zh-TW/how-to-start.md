@@ -290,13 +290,18 @@ honk 不提供 OpenRC 服務指令碼。OpenRC 主機用這條前景命令完成
 }
 ```
 
-代理伺服器使用網域時，應在 ebpf inbound 中設定獨立的 `bootstrap_resolver`，避免 DNS 自我攔截：
+代理伺服器使用網域時，應設定 `route.default_domain_resolver`（指向獨立的純 IP 上游 DNS）以避免 DNS 自我攔截：
 
 ```json
 {
-  "inbounds": [
-    { "type": "ebpf", "tag": "ebpf-in", "bootstrap_resolver": "1.1.1.1:53" }
-  ]
+  "dns": {
+    "servers": [
+      { "tag": "bootstrap", "type": "udp", "server": "1.1.1.1" }
+    ]
+  },
+  "route": {
+    "default_domain_resolver": "bootstrap"
+  }
 }
 ```
 

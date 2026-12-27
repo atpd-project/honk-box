@@ -382,7 +382,7 @@ Every request, internal and Clash API queries included, sees the mode the datapa
 
 ### Node server hosts
 
-Node server hosts resolve through the configured `bootstrap_resolver`, then `/etc/hosts` and the system nameserver, not through DNS routing. A request rule containing a `subtag` condition instead claims the server hosts, including XHTTP download hosts, of nodes from matching subscriptions:
+Node server hosts resolve through the configured `route.default_domain_resolver`, then `/etc/hosts` and the system nameserver, not through DNS routing. A request rule containing a `subtag` condition instead claims the server hosts, including XHTTP download hosts, of nodes from matching subscriptions:
 
 ```json
 {

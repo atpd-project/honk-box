@@ -382,7 +382,7 @@ Request 規則帶 matcher 欄位，外加 `server`（伺服器 tag）或 `action
 
 ### 節點伺服器網域
 
-節點伺服器網域經設定的 `bootstrap_resolver`、`/etc/hosts` 和系統 nameserver 解析，不走 DNS 路由。含 `subtag` 條件的 request 規則會接管匹配訂閱裡節點的伺服器網域，XHTTP 下載網域也包括在內：
+節點伺服器網域經設定的 `route.default_domain_resolver`、`/etc/hosts` 和系統 nameserver 解析，不走 DNS 路由。含 `subtag` 條件的 request 規則會接管匹配訂閱裡節點的伺服器網域，XHTTP 下載網域也包括在內：
 
 ```json
 {

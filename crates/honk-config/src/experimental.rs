@@ -760,10 +760,6 @@ fn default_store_subscribe() -> bool {
     true
 }
 
-fn default_fallback_resolver() -> String {
-    "8.8.8.8:53".into()
-}
-
 fn default_tcp_check_urls() -> Vec<String> {
     vec!["https://www.gstatic.com/generate_204".into()]
 }
@@ -802,10 +798,6 @@ fn default_dns_resolve_timeout_ms() -> u64 {
     2000
 }
 
-fn default_relay_idle_timeout_secs() -> u64 {
-    300
-}
-
 fn default_preconnect_node_count() -> usize {
     crate::config::PRECONNECT_NODE_COUNT_AUTO
 }
@@ -832,9 +824,6 @@ pub struct ExperimentalRuntimeConfig {
     /// runtime data directory so startup can recover without the network.
     #[serde(default = "default_store_subscribe")]
     pub store_subscribe: bool,
-    /// Fallback DNS resolver address (`ip:port`).
-    #[serde(default = "default_fallback_resolver")]
-    pub fallback_resolver: String,
     /// URLs used for TCP/HTTP health checks.
     #[serde(default = "default_tcp_check_urls")]
     pub tcp_check_url: Vec<String>,
@@ -861,10 +850,6 @@ pub struct ExperimentalRuntimeConfig {
     /// (used when resolving target domains for non-domain-capable proxies).
     #[serde(default = "default_dns_resolve_timeout_ms")]
     pub dns_resolve_timeout_ms: u64,
-    /// Relay idle timeout: if no data flows in either direction for this
-    /// many seconds, the relay is terminated. 0 disables the timeout.
-    #[serde(default = "default_relay_idle_timeout_secs")]
-    pub relay_idle_timeout_secs: u64,
     /// Number of proxy nodes to preconnect on startup. `0` disables the
     /// warm-up entirely; [`crate::config::PRECONNECT_NODE_COUNT_AUTO`] picks
     /// `min(nodes, 8)`.
@@ -898,7 +883,6 @@ impl Default for ExperimentalRuntimeConfig {
         Self {
             data_dir: default_data_dir(),
             store_subscribe: default_store_subscribe(),
-            fallback_resolver: default_fallback_resolver(),
             tcp_check_url: default_tcp_check_urls(),
             tcp_check_http_method: default_tcp_check_http_method(),
             udp_check_dns: None,
@@ -906,7 +890,6 @@ impl Default for ExperimentalRuntimeConfig {
             check_tolerance_ms: default_check_tolerance_ms(),
             connect_timeout_ms: default_connect_timeout_ms(),
             dns_resolve_timeout_ms: default_dns_resolve_timeout_ms(),
-            relay_idle_timeout_secs: default_relay_idle_timeout_secs(),
             preconnect_node_count: default_preconnect_node_count(),
             udp_warm_node_count: default_udp_warm_node_count(),
             max_concurrent_dials: default_max_concurrent_dials(),

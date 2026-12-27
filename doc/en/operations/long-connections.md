@@ -14,7 +14,7 @@ New mappings are rejected at the process-wide 32,768-endpoint hard cap, counting
 
 ## TCP: idle is not a relay deadline
 
-Established relays have no general userspace idle timeout; `global.relay_idle_timeout_secs` has no effect. Accepted relays keep their kernel records while they are alive. After the first EOF, the remaining direction ends only after 30 s without byte progress. Connect, sniff and handshake deadlines apply only during setup.
+Established relays have no general userspace idle timeout. Accepted relays keep their kernel records while they are alive. After the first EOF, the remaining direction ends only after 30 s without byte progress. Connect, sniff and handshake deadlines apply only during setup.
 
 Linux TCP keepalive uses 3600 s idle / 15 s interval / 4 probes on client-facing transparent sockets. Outbound dials and TCP carriers use 15 s / 10 s / 3 probes. A live idle peer can answer indefinitely; probes prove transport reachability, not application progress. See [TCP relay ownership](../design/control-plane.md#tcp-relay-and-conn-state-ownership).
 

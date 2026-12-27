@@ -260,32 +260,17 @@ fn group_include_exclude_aliases_and_interval_load_without_a_warning() {
 }
 
 #[test]
-fn unused_experimental_runtime_fields_emit_structured_warnings() {
-    use honk_config::{config::ConfigSeed, diagnostic::DiagnosticSources};
-    use serde::de::DeserializeSeed;
-
-    let json = r#"{
-        "experimental": {
-            "runtime": {
-                "fallback_resolver": "1.1.1.1:53",
-                "relay_idle_timeout_secs": 120
-            }
-        }
-    }"#;
-    let mut diagnostics = Vec::new();
-    ConfigSeed {
-        diagnostics: &mut diagnostics,
-        source: DiagnosticSources::new(None).root(),
-    }
-    .deserialize(&mut serde_json::Deserializer::from_str(json))
-    .expect("unused runtime fields must still parse");
-    for field in ["fallback_resolver", "relay_idle_timeout_secs"] {
+fn removed_experimental_runtime_fields_are_rejected() {
+    for (field, value) in [
+        ("fallback_resolver", r#""1.1.1.1:53""#),
+        ("relay_idle_timeout_secs", "120"),
+    ] {
+        let json = format!(r#"{{ "experimental": {{ "runtime": {{ "{field}": {value} }} }} }}"#);
+        let err = Config::from_json_str(&json)
+            .expect_err(&format!("removed runtime field {field} must be rejected"));
         assert!(
-            diagnostics
-                .iter()
-                .any(|d| d.code == "ignored-experimental-field"
-                    && d.setting.to_string().contains(field)),
-            "expected ignored-experimental-field warning for {field}, got: {diagnostics:?}"
+            err.to_string().contains("experimental"),
+            "unexpected error for {field}: {err}"
         );
     }
 }
