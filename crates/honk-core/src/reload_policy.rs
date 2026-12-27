@@ -1,9 +1,84 @@
 //! What a reload changes for flows that are already open, for the gateway and userspace.
 
 use honk_config::Config;
+#[cfg(any(unix, feature = "userspace"))]
 use honk_config::node::Group;
 
+/// A restart-only setting that differs, with a safe message naming it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RestartField {
+    pub path: &'static str,
+    pub message: &'static str,
+}
+
+fn non_control_services(cfg: &Config) -> Vec<&honk_config::experimental::SystemServiceConfig> {
+    cfg.services
+        .iter()
+        .filter(|svc| {
+            !matches!(
+                svc,
+                honk_config::experimental::SystemServiceConfig::Api(_)
+                    | honk_config::experimental::SystemServiceConfig::Mcp(_)
+            )
+        })
+        .collect()
+}
+
+/// Process-scoped settings shared by both the Unix gateway and standalone engines:
+/// `inbounds.tun`, `certificate_providers`, non-`api`/non-`mcp` `services`, and `tailscale`.
+pub(crate) fn shared_restart_required_fields(
+    current: &Config,
+    candidate: &Config,
+) -> Vec<RestartField> {
+    let mut changed = Vec::new();
+    let tuns = |cfg: &Config| -> Vec<_> {
+        cfg.inbounds
+            .iter()
+            .filter_map(honk_config::inbound::InboundConfig::as_tun)
+            .collect()
+    };
+    if tuns(current) != tuns(candidate) {
+        changed.push(RestartField {
+            path: "inbounds.tun",
+            message: "Changing inbounds.tun requires restarting honk",
+        });
+    }
+    if current.certificate_providers != candidate.certificate_providers {
+        changed.push(RestartField {
+            path: "certificate_providers",
+            message: "Changing certificate_providers requires restarting honk",
+        });
+    }
+    if non_control_services(current) != non_control_services(candidate) {
+        changed.push(RestartField {
+            path: "services",
+            message: "Changing services requires restarting honk",
+        });
+    }
+    if current.tailscales().ne(candidate.tailscales()) {
+        changed.push(RestartField {
+            path: "tailscale",
+            message: "Changing tailscale requires restarting honk",
+        });
+    }
+    changed
+}
+
+/// Unified cross-platform restart-required check for callers outside the Unix gateway
+/// datapath policy (`control::reload::restart_required_fields`).
+pub fn restart_required_fields(current: &Config, candidate: &Config) -> Vec<RestartField> {
+    let mut changed = shared_restart_required_fields(current, candidate);
+    if current.has_ebpf_inbound() != candidate.has_ebpf_inbound() {
+        changed.push(RestartField {
+            path: "inbounds",
+            message: "Changing ebpf inbounds requires restarting honk",
+        });
+    }
+    changed
+}
+
 /// Gives groups of `candidate` the ids they have in `current`, and keeps parse times.
+#[cfg(any(unix, feature = "userspace"))]
 pub(crate) fn normalize_reload_metadata(current: &Config, candidate: &mut Config) {
     let current_nodes: std::collections::HashMap<_, _> = current
         .nodes()
@@ -71,6 +146,7 @@ pub(crate) fn normalize_reload_metadata(current: &Config, candidate: &mut Config
 /// Whether a flow routed through `current` may take another group member now. Reordered
 /// groups and new members leave it valid; a node or subgroup that still exists but left its
 /// group does not. Group ids must match, see [`normalize_reload_metadata`].
+#[cfg(any(unix, feature = "userspace"))]
 pub(crate) fn groups_changed(
     current: &[Group],
     candidate: &[Group],

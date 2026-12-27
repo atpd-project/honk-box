@@ -12,7 +12,46 @@ use honk_adapter::{
     CertificateProviderManager, HttpClientManager, HttpClientSpec, Lifecycle, ProviderManager,
     ServiceManager, StartStage,
 };
+pub use honk_adapter::{PostCommitReport, PostCommitTask, PreparedReload, Reloadable};
 use honk_config::Config;
+
+/// Combined Phase-3 / rollback handle across all reloadable components in [`BoxRuntime`].
+pub struct PreparedBoxReload {
+    items: Vec<Box<dyn PreparedReload>>,
+}
+
+impl PreparedBoxReload {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Commit all prepared components synchronously (zero `.await`) and merge any
+    /// Phase 4 post-commit tasks into a single future.
+    pub fn commit(self) -> Option<PostCommitTask> {
+        let tasks: Vec<PostCommitTask> = self
+            .items
+            .into_iter()
+            .filter_map(PreparedReload::commit)
+            .collect();
+        if tasks.is_empty() {
+            return None;
+        }
+        Some(Box::pin(async move {
+            let mut report = PostCommitReport::default();
+            for task in tasks {
+                report.degradations.extend(task.await.degradations);
+            }
+            report
+        }))
+    }
+
+    /// Roll back all prepared components in reverse registration order.
+    pub async fn rollback(self) {
+        for item in self.items.into_iter().rev() {
+            item.rollback().await;
+        }
+    }
+}
 
 /// Top-level unified cross-platform runtime container mirroring `sing-box` `Box`.
 pub struct BoxRuntime {
@@ -132,6 +171,44 @@ impl BoxRuntime {
         self.components.push(component);
     }
 
+    /// Whether any registered reloadable component currently has an unhealed Phase 4
+    /// delayed-bind degradation. When `true`, reload MUST NOT take the `Noop` fast path.
+    pub fn has_reload_degradation(&self) -> bool {
+        self.components.iter().any(|component| {
+            component
+                .as_reloadable()
+                .is_some_and(Reloadable::has_reload_degradation)
+        })
+    }
+
+    /// Phase 1 reload preparation across all registered [`Reloadable`] components.
+    ///
+    /// If component `i` fails, components `i - 1..=0` are rolled back immediately in
+    /// reverse order before returning the error.
+    pub async fn prepare_reload(
+        &self,
+        current: &Config,
+        next: &Config,
+    ) -> anyhow::Result<PreparedBoxReload> {
+        let mut items = Vec::new();
+        for component in &self.components {
+            let Some(reloadable) = component.as_reloadable() else {
+                continue;
+            };
+            match reloadable.prepare_reload(current, next).await {
+                Ok(Some(item)) => items.push(item),
+                Ok(None) => {}
+                Err(err) => {
+                    for earlier in items.into_iter().rev() {
+                        earlier.rollback().await;
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Ok(PreparedBoxReload { items })
+    }
+
     /// Run `Initialize -> Start -> PostStart -> Started` atomically across all
     /// managers and registered components, rolling back on any failure.
     pub async fn start(&self) -> anyhow::Result<()> {
@@ -193,112 +270,8 @@ async fn close_within_limit(
     honk_adapter::record_close(name, closed, result);
 }
 
-/// [`Lifecycle`] adapter hosting `honk_inbound::InboundServer` inside [`BoxRuntime`].
-#[cfg(feature = "userspace")]
-pub struct InboundComponent {
-    inbounds: Vec<honk_config::inbound::InboundConfig>,
-    router: Arc<dyn honk_inbound::InboundRouter>,
-    server: parking_lot::Mutex<Option<honk_inbound::InboundServer>>,
-}
-
-#[cfg(feature = "userspace")]
-impl InboundComponent {
-    pub fn new(
-        inbounds: Vec<honk_config::inbound::InboundConfig>,
-        router: Arc<dyn honk_inbound::InboundRouter>,
-    ) -> Self {
-        Self {
-            inbounds,
-            router,
-            server: parking_lot::Mutex::new(None),
-        }
-    }
-}
-
-#[cfg(feature = "userspace")]
-#[async_trait::async_trait]
-impl Lifecycle for InboundComponent {
-    fn name(&self) -> &str {
-        "inbounds"
-    }
-
-    async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
-        match stage {
-            StartStage::Initialize => {
-                for cfg in &self.inbounds {
-                    cfg.validate().map_err(anyhow::Error::msg)?;
-                }
-                Ok(())
-            }
-            StartStage::Start => {
-                let userspace: Vec<_> = self
-                    .inbounds
-                    .iter()
-                    .filter(|c| c.kind() != honk_config::inbound::InboundType::Ebpf)
-                    .cloned()
-                    .collect();
-                if !userspace.is_empty() {
-                    let srv =
-                        honk_inbound::InboundServer::start(&userspace, Arc::clone(&self.router))
-                            .await?;
-                    *self.server.lock() = Some(srv);
-                }
-                Ok(())
-            }
-            StartStage::PostStart | StartStage::Started => Ok(()),
-        }
-    }
-
-    async fn close(&self) -> anyhow::Result<()> {
-        let server = self.server.lock().take();
-        if let Some(server) = server {
-            server.close().await;
-        }
-        Ok(())
-    }
-}
-
-/// [`Lifecycle`] adapter hosting `honk_endpoint::EndpointManager` inside [`BoxRuntime`].
-#[cfg(feature = "userspace")]
-pub struct EndpointComponent {
-    manager: Arc<honk_endpoint::EndpointManager>,
-    router: Arc<dyn honk_inbound::InboundRouter>,
-}
-
-#[cfg(feature = "userspace")]
-impl EndpointComponent {
-    pub fn new(
-        manager: Arc<honk_endpoint::EndpointManager>,
-        router: Arc<dyn honk_inbound::InboundRouter>,
-    ) -> Self {
-        Self { manager, router }
-    }
-
-    pub fn manager(&self) -> &Arc<honk_endpoint::EndpointManager> {
-        &self.manager
-    }
-}
-
-#[cfg(feature = "userspace")]
-#[async_trait::async_trait]
-impl Lifecycle for EndpointComponent {
-    fn name(&self) -> &str {
-        "endpoints"
-    }
-
-    async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
-        for tag in self.manager.tags() {
-            if let Some(ep) = self.manager.get(tag) {
-                ep.start(stage, Arc::clone(&self.router)).await?;
-            }
-        }
-        Ok(())
-    }
-
-    async fn close(&self) -> anyhow::Result<()> {
-        self.manager.close_all().await
-    }
-}
+mod reload;
+pub use reload::{EndpointComponent, InboundComponent, resolve_inbound_certificate_providers};
 
 /// Cross-platform background URLTest/Score health-check lifecycle component.
 #[cfg(feature = "userspace")]
@@ -680,6 +653,385 @@ mod tests {
             rt.http_clients.get("proxy-http").unwrap().detour.as_deref(),
             Some("direct")
         );
+    }
+
+    #[tokio::test]
+    async fn box_runtime_prepare_reload_rolls_back_earlier_components_on_failure() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct RollbackProbe {
+            name: &'static str,
+            fail_prepare: bool,
+            rolled_back: Arc<AtomicBool>,
+        }
+
+        struct ProbePrepared(Arc<AtomicBool>);
+
+        #[async_trait::async_trait]
+        impl PreparedReload for ProbePrepared {
+            fn commit(self: Box<Self>) -> Option<PostCommitTask> {
+                None
+            }
+
+            async fn rollback(self: Box<Self>) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl Lifecycle for RollbackProbe {
+            fn name(&self) -> &str {
+                self.name
+            }
+
+            async fn start(&self, _stage: StartStage) -> anyhow::Result<()> {
+                Ok(())
+            }
+
+            async fn close(&self) -> anyhow::Result<()> {
+                Ok(())
+            }
+
+            fn as_reloadable(&self) -> Option<&dyn Reloadable> {
+                Some(self)
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl Reloadable for RollbackProbe {
+            async fn prepare_reload(
+                &self,
+                _current: &Config,
+                _next: &Config,
+            ) -> anyhow::Result<Option<Box<dyn PreparedReload>>> {
+                if self.fail_prepare {
+                    anyhow::bail!("injected prepare failure");
+                }
+                Ok(Some(Box::new(ProbePrepared(Arc::clone(&self.rolled_back)))))
+            }
+        }
+
+        let rolled_back = Arc::new(AtomicBool::new(false));
+        let mut rt = BoxRuntime::new();
+        rt.register_component(Arc::new(RollbackProbe {
+            name: "first",
+            fail_prepare: false,
+            rolled_back: Arc::clone(&rolled_back),
+        }));
+        rt.register_component(Arc::new(RollbackProbe {
+            name: "second",
+            fail_prepare: true,
+            rolled_back: Arc::new(AtomicBool::new(false)),
+        }));
+
+        let cfg = Config::default();
+        assert!(rt.prepare_reload(&cfg, &cfg).await.is_err());
+        assert!(
+            rolled_back.load(Ordering::Acquire),
+            "earlier prepared component must be rolled back immediately on failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn overlap_reload_hands_over_fixed_port_endpoint_and_quic_inbound_with_live_session_and_heals_degradation()
+     {
+        use honk_config::endpoint::{EndpointConfig, EndpointPeer, WireGuardEndpointConfig};
+        use honk_config::inbound::{DirectInboundConfig, InboundConfig, MixedInboundConfig};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        #[derive(Debug)]
+        struct LiveUdpTransport {
+            relay: std::net::SocketAddr,
+            started: Arc<tokio::sync::Notify>,
+            dropped: Arc<AtomicBool>,
+        }
+
+        impl Drop for LiveUdpTransport {
+            fn drop(&mut self) {
+                self.dropped.store(true, Ordering::Release);
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl honk_adapter::PacketTransport for LiveUdpTransport {
+            fn relay_addr(&self) -> std::net::SocketAddr {
+                self.relay
+            }
+
+            async fn send_packet(&self, _data: &[u8]) -> std::io::Result<()> {
+                Ok(())
+            }
+
+            async fn recv_packet(
+                &self,
+                _buf: &mut [u8],
+            ) -> std::io::Result<(usize, std::net::SocketAddr)> {
+                self.started.notify_waiters();
+                std::future::pending().await
+            }
+        }
+
+        struct OverlapRouter {
+            udp_started: Arc<tokio::sync::Notify>,
+            udp_dropped: Arc<AtomicBool>,
+        }
+
+        #[async_trait::async_trait]
+        impl honk_inbound::InboundRouter for OverlapRouter {
+            async fn open_tcp(
+                &self,
+                _meta: &honk_inbound::InboundMeta,
+                _target: &honk_inbound::TargetAddr,
+            ) -> std::io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "unused",
+                ))
+            }
+
+            async fn open_udp(
+                &self,
+                _meta: &honk_inbound::InboundMeta,
+                target: &honk_inbound::TargetAddr,
+            ) -> std::io::Result<Arc<dyn honk_adapter::PacketTransport>> {
+                let relay = match target {
+                    honk_inbound::TargetAddr::Ip(addr) => *addr,
+                    honk_inbound::TargetAddr::Domain(_, port) => {
+                        std::net::SocketAddr::from(([198, 51, 100, 1], *port))
+                    }
+                };
+                Ok(Arc::new(LiveUdpTransport {
+                    relay,
+                    started: Arc::clone(&self.udp_started),
+                    dropped: Arc::clone(&self.udp_dropped),
+                }))
+            }
+        }
+
+        let free_tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mixed_port = free_tcp.local_addr().unwrap().port();
+        drop(free_tcp);
+        let free_udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let udp_port = free_udp.local_addr().unwrap().port();
+        drop(free_udp);
+        let free_wg = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let wg_port = free_wg.local_addr().unwrap().port();
+        drop(free_wg);
+
+        let mixed_cfg = InboundConfig::Mixed(Box::new(MixedInboundConfig {
+            tag: "sibling-mixed".into(),
+            listen: Some(format!("127.0.0.1:{mixed_port}")),
+            udp: false,
+            ..Default::default()
+        }));
+        let direct_cfg = |host: &str, override_port: u16| {
+            InboundConfig::Direct(DirectInboundConfig {
+                tag: "udp-direct".into(),
+                listen: Some(format!("{host}:{udp_port}")),
+                network: vec!["udp".into()],
+                override_address: Some("198.51.100.1".into()),
+                override_port: Some(override_port),
+                ..Default::default()
+            })
+        };
+        let wg_cfg = |host: &str, mtu: u16| {
+            EndpointConfig::WireGuard(WireGuardEndpointConfig {
+                tag: "wg-fixed".into(),
+                listen: Some(format!("{host}:{wg_port}")),
+                listen_port: None,
+                address: vec!["10.66.0.1/24".into()],
+                private_key: Some("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=".into()),
+                peers: vec![EndpointPeer {
+                    public_key: "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=".into(),
+                    preshared_key: None,
+                    endpoint: None,
+                    address: None,
+                    port: None,
+                    allowed_ips: vec!["10.66.0.2/32".into()],
+                    persistent_keepalive: None,
+                }],
+                mtu: Some(mtu),
+                advertise_routes: Vec::new(),
+            })
+        };
+
+        #[cfg(feature = "server")]
+        let (tuic_port, tuic_cert, tuic_key) = {
+            use boring::asn1::Asn1Time;
+            use boring::ec::{EcGroup, EcKey};
+            use boring::hash::MessageDigest;
+            use boring::nid::Nid;
+            use boring::pkey::PKey;
+            use boring::x509::{X509Builder, X509NameBuilder};
+
+            let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let port = free.local_addr().unwrap().port();
+            drop(free);
+            let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+            let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+            let mut name = X509NameBuilder::new().unwrap();
+            name.append_entry_by_text("CN", "localhost").unwrap();
+            let name = name.build();
+            let mut cert = X509Builder::new().unwrap();
+            cert.set_version(2).unwrap();
+            cert.set_subject_name(&name).unwrap();
+            cert.set_issuer_name(&name).unwrap();
+            cert.set_pubkey(&key).unwrap();
+            cert.set_not_before(&Asn1Time::days_from_now(0).unwrap())
+                .unwrap();
+            cert.set_not_after(&Asn1Time::days_from_now(30).unwrap())
+                .unwrap();
+            cert.sign(&key, MessageDigest::sha256()).unwrap();
+            (
+                port,
+                String::from_utf8(cert.build().to_pem().unwrap()).unwrap(),
+                String::from_utf8(key.private_key_to_pem_pkcs8().unwrap()).unwrap(),
+            )
+        };
+        #[cfg(feature = "server")]
+        let tuic_cfg = |password: &str| {
+            InboundConfig::Tuic(Box::new(honk_config::inbound::TuicInboundConfig {
+                tag: "tuic-fixed".into(),
+                listen: Some(format!("127.0.0.1:{tuic_port}")),
+                uuid: Some("550e8400-e29b-41d4-a716-446655440000".into()),
+                password: Some(password.into()),
+                congestion_control: Some("bbr".into()),
+                tls: Some(honk_config::inbound::InboundTlsConfig {
+                    enabled: Some(true),
+                    certificate: vec![tuic_cert.clone()],
+                    key: vec![tuic_key.clone()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }))
+        };
+
+        let mut base = Config::default();
+        base.inbounds = vec![mixed_cfg.clone(), direct_cfg("127.0.0.1", 53)];
+        #[cfg(feature = "server")]
+        base.inbounds.push(tuic_cfg("secret-1"));
+        base.endpoints = vec![wg_cfg("127.0.0.1", 1280)];
+
+        let udp_started = Arc::new(tokio::sync::Notify::new());
+        let udp_dropped = Arc::new(AtomicBool::new(false));
+        let router: Arc<dyn honk_inbound::InboundRouter> = Arc::new(OverlapRouter {
+            udp_started: Arc::clone(&udp_started),
+            udp_dropped: Arc::clone(&udp_dropped),
+        });
+
+        let mut rt = BoxRuntime::new();
+        rt.register_component(Arc::new(InboundComponent::new(
+            base.inbounds.clone(),
+            Arc::clone(&router),
+        )));
+        rt.register_component(Arc::new(EndpointComponent::new(
+            Arc::new(honk_endpoint::EndpointManager::from_configs(&base.endpoints).unwrap()),
+            Arc::clone(&router),
+        )));
+        rt.start().await.unwrap();
+
+        // Trigger a live UDP reply_task holding a clone of the Direct listener Arc<UdpSocket>.
+        let client_udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let started_wait = udp_started.notified();
+        client_udp
+            .send_to(b"hello", ("127.0.0.1", udp_port))
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), started_wait)
+            .await
+            .expect("direct UDP reply_task should start");
+
+        // On server builds, also hold an active TUIC QUIC session across the overlap reload.
+        #[cfg(feature = "server")]
+        let (_client_ep, quic_conn) = {
+            use honk_transport::quic::boring::{BoringQuicClientConfig, BoringQuicOptions};
+            let crypto = BoringQuicClientConfig::new(BoringQuicOptions {
+                alpn_wire: b"\x02h3".to_vec(),
+                skip_cert_verify: true,
+                ..Default::default()
+            })
+            .unwrap();
+            let mut ep = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+            ep.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
+            let conn = ep
+                .connect(
+                    std::net::SocketAddr::from(([127, 0, 0, 1], tuic_port)),
+                    "localhost",
+                )
+                .unwrap()
+                .await
+                .unwrap();
+            (ep, conn)
+        };
+
+        // 1. Hot-replace overlapping fixed-port entries while live sessions are active.
+        let mut rotated = base.clone();
+        rotated.inbounds[1] = direct_cfg("127.0.0.1", 5353);
+        #[cfg(feature = "server")]
+        {
+            rotated.inbounds[2] = tuic_cfg("secret-2");
+        }
+        rotated.endpoints[0] = wg_cfg("127.0.0.1", 1320);
+        let prepared = rt.prepare_reload(&base, &rotated).await.unwrap();
+        assert!(!prepared.is_empty());
+        let report = prepared.commit().expect("phase-4 task").await;
+        assert!(
+            report.degradations.is_empty(),
+            "unexpected degradations: {:?}",
+            report.degradations
+        );
+        assert!(!rt.has_reload_degradation());
+        assert!(
+            udp_dropped.load(Ordering::Acquire),
+            "tracked UDP reply_task must drain before overlapping rebind"
+        );
+        #[cfg(feature = "server")]
+        {
+            tokio::time::timeout(std::time::Duration::from_secs(2), quic_conn.closed())
+                .await
+                .expect("old TUIC QUIC session must close on reload");
+        }
+        // Unchanged sibling TCP listener stays reachable.
+        tokio::net::TcpStream::connect(("127.0.0.1", mixed_port))
+            .await
+            .expect("sibling mixed listener must remain live");
+
+        // 2. Induce Phase-4 bind degradation via external 127.0.0.2 blockers and heal via live diff.
+        let udp_blocker = std::net::UdpSocket::bind(("127.0.0.2", udp_port)).unwrap();
+        let wg_blocker = std::net::UdpSocket::bind(("127.0.0.2", wg_port)).unwrap();
+        let mut widened = rotated.clone();
+        widened.inbounds[1] = direct_cfg("0.0.0.0", 5353);
+        widened.endpoints[0] = wg_cfg("0.0.0.0", 1320);
+        let degraded_prep = rt.prepare_reload(&rotated, &widened).await.unwrap();
+        assert!(!degraded_prep.is_empty());
+        let degraded_report = degraded_prep.commit().expect("phase-4 task").await;
+        let codes: Vec<_> = degraded_report
+            .degradations
+            .iter()
+            .map(|(code, _)| *code)
+            .collect();
+        assert!(codes.contains(&"inbound_reload_degraded"), "{codes:?}");
+        assert!(codes.contains(&"endpoint_reload_degraded"), "{codes:?}");
+        assert!(rt.has_reload_degradation());
+
+        // Release blockers and retry passing `widened` as BOTH `current` and `next` (C2).
+        drop(udp_blocker);
+        drop(wg_blocker);
+        assert!(rt.has_reload_degradation());
+        let heal_prep = rt.prepare_reload(&widened, &widened).await.unwrap();
+        assert!(
+            !heal_prep.is_empty(),
+            "prepare_reload must diff against live state, not committed current"
+        );
+        let heal_report = heal_prep.commit().expect("phase-4 heal task").await;
+        assert!(
+            heal_report.degradations.is_empty(),
+            "unexpected heal degradations: {:?}",
+            heal_report.degradations
+        );
+        assert!(!rt.has_reload_degradation());
+
+        rt.close().await.unwrap();
     }
 
     #[cfg(feature = "userspace")]

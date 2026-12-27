@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use honk_config::inbound::DirectInboundConfig;
 use parking_lot::Mutex;
 use tokio::task::JoinHandle;
+use tokio_util::task::TaskTracker;
 use tracing::{debug, warn};
 
 use crate::udp_sessions::{UdpSession, UdpSessions};
@@ -62,6 +63,8 @@ pub(crate) async fn spawn(
     cfg: DirectInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
+    tracker: TaskTracker,
+    shutdown: crate::InboundShutdown,
 ) -> anyhow::Result<Vec<JoinHandle<()>>> {
     let mut tasks = Vec::new();
     if cfg.allows_tcp() {
@@ -71,15 +74,21 @@ pub(crate) async fn spawn(
         let name = cfg.tag.clone();
         let override_address = cfg.override_address.clone();
         let override_port = cfg.override_port;
-        tasks.push(tokio::spawn(async move {
+        let tcp_tracker = tracker.clone();
+        let mut tcp_shutdown = shutdown.clone();
+        tasks.push(tracker.spawn(async move {
             loop {
-                match crate::accept_with_backoff(&listener).await {
+                let res = tokio::select! {
+                    _ = tcp_shutdown.cancelled() => break,
+                    res = crate::accept_with_backoff(&listener) => res,
+                };
+                match res {
                     Ok((stream, src_addr)) => {
                         let _ = stream.set_nodelay(true);
                         let router = Arc::clone(&router);
                         let name = name.clone();
                         let override_address = override_address.clone();
-                        tokio::spawn(async move {
+                        tcp_tracker.spawn(async move {
                             let Ok(local) = stream.local_addr() else {
                                 return;
                             };
@@ -137,11 +146,17 @@ pub(crate) async fn spawn(
             );
         }
         let name = cfg.tag.clone();
-        tasks.push(tokio::spawn(async move {
+        let udp_tracker = tracker.clone();
+        let mut udp_shutdown = shutdown;
+        tasks.push(tracker.spawn(async move {
             let mut sessions = UdpSessions::new(MAX_UDP_SESSIONS, UDP_IDLE_TIMEOUT);
             let mut buf = vec![0u8; 65535];
             loop {
-                let (n, src_addr) = match sock.recv_from(&mut buf).await {
+                let res = tokio::select! {
+                    _ = udp_shutdown.cancelled() => break,
+                    res = sock.recv_from(&mut buf) => res,
+                };
+                let (n, src_addr) = match res {
                     Ok(res) => res,
                     Err(err) => {
                         warn!(inbound = %name, error = %err, "direct UDP recv error");
@@ -165,9 +180,17 @@ pub(crate) async fn spawn(
                         let reply_t = Arc::clone(&t);
                         let reply_sock = Arc::clone(&sock);
                         let reply_active = Arc::clone(&last_active);
-                        let reply_task = tokio::spawn(async move {
+                        let mut reply_shutdown = udp_shutdown.clone();
+                        let reply_task = udp_tracker.spawn(async move {
                             let mut rbuf = vec![0u8; 65535];
-                            while let Ok((rn, _)) = reply_t.recv_packet(&mut rbuf).await {
+                            loop {
+                                let (rn, _) = tokio::select! {
+                                    _ = reply_shutdown.cancelled() => break,
+                                    res = reply_t.recv_packet(&mut rbuf) => match res {
+                                        Ok(pair) => pair,
+                                        Err(_) => break,
+                                    },
+                                };
                                 *reply_active.lock() = Instant::now();
                                 if reply_sock.send_to(&rbuf[..rn], src_addr).await.is_err() {
                                     break;
@@ -263,7 +286,16 @@ mod tests {
             override_port: Some(tcp_target.port()),
             ..Default::default()
         };
-        let tcp_tasks = spawn(tcp_cfg, listen, Arc::new(TestRouter)).await.unwrap();
+        let (_stop, shutdown) = crate::InboundShutdown::new_pair();
+        let tcp_tasks = spawn(
+            tcp_cfg,
+            listen,
+            Arc::new(TestRouter),
+            TaskTracker::new(),
+            shutdown.clone(),
+        )
+        .await
+        .unwrap();
         let mut client = TcpStream::connect(listen).await.unwrap();
         client.write_all(b"ping").await.unwrap();
         let mut out = [0u8; 4];
@@ -284,9 +316,15 @@ mod tests {
             override_port: Some(udp_target.port()),
             ..Default::default()
         };
-        let udp_tasks = spawn(udp_cfg, udp_listen, Arc::new(TestRouter))
-            .await
-            .unwrap();
+        let udp_tasks = spawn(
+            udp_cfg,
+            udp_listen,
+            Arc::new(TestRouter),
+            TaskTracker::new(),
+            shutdown,
+        )
+        .await
+        .unwrap();
         let uclient = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         uclient.send_to(b"hello", udp_listen).await.unwrap();
         let mut uout = [0u8; 16];
@@ -341,10 +379,13 @@ mod tests {
             override_port: None,
             ..Default::default()
         };
+        let (_stop, shutdown) = crate::InboundShutdown::new_pair();
         let tcp_tasks = spawn(
             tcp_cfg,
             listen,
             Arc::clone(&router) as Arc<dyn InboundRouter>,
+            TaskTracker::new(),
+            shutdown.clone(),
         )
         .await
         .unwrap();
@@ -373,9 +414,15 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            spawn(udp_cfg, udp_listen, router as Arc<dyn InboundRouter>)
-                .await
-                .is_err()
+            spawn(
+                udp_cfg,
+                udp_listen,
+                router as Arc<dyn InboundRouter>,
+                TaskTracker::new(),
+                shutdown,
+            )
+            .await
+            .is_err()
         );
     }
 }

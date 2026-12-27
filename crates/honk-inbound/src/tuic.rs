@@ -13,6 +13,7 @@ use quinn::{ServerConfig, TransportConfig};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Mutex, Notify, RwLock};
 use tokio::task::JoinHandle;
+use tokio_util::task::TaskTracker;
 use tracing::{debug, warn};
 
 use crate::{InboundMeta, InboundRouter, TargetAddr};
@@ -196,11 +197,33 @@ fn encode_tuic_packet(assoc_id: u16, pkt_id: u16, target: &TargetAddr, payload: 
     out
 }
 
+pub(crate) fn prevalidate(cfg: &TuicInboundConfig) -> anyhow::Result<()> {
+    let mut has_cred = false;
+    for u in &cfg.users {
+        let _ = parse_uuid_bytes(&u.uuid)?;
+        has_cred = true;
+    }
+    if !has_cred
+        && let Some(raw_uuid) = cfg.uuid.as_deref()
+        && !raw_uuid.trim().is_empty()
+    {
+        let _ = parse_uuid_bytes(raw_uuid)?;
+        has_cred = true;
+    }
+    if !has_cred {
+        anyhow::bail!("tuic inbound requires at least one uuid/user");
+    }
+    let _ = crate::tls::build_quic_server_config(cfg.tls.as_ref(), "tuic", &[b"h3", b"tuic"])?;
+    Ok(())
+}
+
 pub async fn spawn(
     cfg: TuicInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
-) -> anyhow::Result<JoinHandle<()>> {
+    tracker: TaskTracker,
+    mut shutdown: crate::InboundShutdown,
+) -> anyhow::Result<(JoinHandle<()>, quinn::Endpoint)> {
     let mut creds = Vec::new();
     for u in &cfg.users {
         creds.push(TuicCredential {
@@ -255,26 +278,40 @@ pub async fn spawn(
 
     let endpoint = honk_transport::quic::server_endpoint(listen, server_cfg, true)?;
 
+    let endpoint_handle = endpoint.clone();
     let name = cfg.tag.clone();
-    Ok(tokio::spawn(async move {
+    let task = tracker.spawn(async move {
         debug!(inbound = %name, %listen, "tuic QUIC endpoint listening");
-        while let Some(incoming) = endpoint.accept().await {
+        loop {
+            let incoming = tokio::select! {
+                _ = shutdown.cancelled() => break,
+                next = endpoint.accept() => match next {
+                    Some(inc) => inc,
+                    None => break,
+                },
+            };
             debug!(inbound = %name, remote = %incoming.remote_address(), "tuic QUIC incoming");
             let router = Arc::clone(&router);
             let creds = Arc::clone(&creds);
             let name = name.clone();
-            tokio::spawn(async move {
-                let conn = match incoming.await {
-                    Ok(c) => c,
-                    Err(err) => {
-                        warn!(inbound = %name, error = %err, "tuic QUIC accept failed");
-                        return;
-                    }
+            let conn_tracker = tracker.clone();
+            let mut conn_shutdown = shutdown.clone();
+            tracker.spawn(async move {
+                let conn = tokio::select! {
+                    _ = conn_shutdown.cancelled() => return,
+                    res = incoming => match res {
+                        Ok(c) => c,
+                        Err(err) => {
+                            warn!(inbound = %name, error = %err, "tuic QUIC accept failed");
+                            return;
+                        }
+                    },
                 };
-                serve_connection(conn, creds, name, router).await;
+                serve_connection(conn, creds, name, router, conn_tracker, conn_shutdown).await;
             });
         }
-    }))
+    });
+    Ok((task, endpoint_handle))
 }
 
 struct UdpSessionEntry {
@@ -302,6 +339,8 @@ async fn serve_connection(
     creds: Arc<Vec<TuicCredential>>,
     inbound_name: String,
     router: Arc<dyn InboundRouter>,
+    tracker: TaskTracker,
+    mut shutdown: crate::InboundShutdown,
 ) {
     let peer = conn.remote_address();
     let auth_user: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
@@ -314,10 +353,16 @@ async fn serve_connection(
         let auth_user = Arc::clone(&auth_user);
         let auth_notify = Arc::clone(&auth_notify);
         let name = inbound_name.clone();
-        tokio::spawn(async move {
-            if wait_authenticated(&auth_user, &auth_notify).await.is_none() {
-                debug!(inbound = %name, %peer, "tuic auth deadline exceeded");
-                conn.close(quinn::VarInt::from_u32(1), b"auth timeout");
+        let mut watchdog_shutdown = shutdown.clone();
+        tracker.spawn(async move {
+            tokio::select! {
+                _ = watchdog_shutdown.cancelled() => {}
+                authed = wait_authenticated(&auth_user, &auth_notify) => {
+                    if authed.is_none() {
+                        debug!(inbound = %name, %peer, "tuic auth deadline exceeded");
+                        conn.close(quinn::VarInt::from_u32(1), b"auth timeout");
+                    }
+                }
             }
         })
     };
@@ -330,8 +375,17 @@ async fn serve_connection(
     let uni_sessions = Arc::clone(&udp_sessions);
     let uni_router = Arc::clone(&router);
     let uni_name = inbound_name.clone();
-    let uni_task = tokio::spawn(async move {
-        while let Ok(mut recv) = uni_conn.accept_uni().await {
+    let uni_tracker = tracker.clone();
+    let mut uni_shutdown = shutdown.clone();
+    let uni_task = tracker.spawn(async move {
+        loop {
+            let mut recv = tokio::select! {
+                _ = uni_shutdown.cancelled() => break,
+                res = uni_conn.accept_uni() => match res {
+                    Ok(recv) => recv,
+                    Err(_) => break,
+                },
+            };
             let conn = uni_conn.clone();
             let auth_user = Arc::clone(&uni_auth);
             let auth_notify = Arc::clone(&uni_notify);
@@ -339,81 +393,99 @@ async fn serve_connection(
             let sessions = Arc::clone(&uni_sessions);
             let router = Arc::clone(&uni_router);
             let name = uni_name.clone();
-            tokio::spawn(async move {
-                let mut head = [0u8; 2];
-                if recv.read_exact(&mut head).await.is_err() || head[0] != TUIC_VERSION {
-                    return;
-                }
-                match head[1] {
-                    CMD_AUTHENTICATE => {
-                        let mut body = [0u8; 48];
-                        if recv.read_exact(&mut body).await.is_err() {
-                            conn.close(quinn::VarInt::from_u32(1), b"short auth");
-                            return;
-                        }
-                        let uuid = &body[..16];
-                        let token = &body[16..48];
-                        let matched = creds.iter().find(|c| {
-                            if !constant_time_eq(&c.uuid, uuid) {
-                                return false;
+            let stream_tracker = uni_tracker.clone();
+            let mut stream_shutdown = uni_shutdown.clone();
+            uni_tracker.spawn(async move {
+                let handle = async {
+                    let mut head = [0u8; 2];
+                    if recv.read_exact(&mut head).await.is_err() || head[0] != TUIC_VERSION {
+                        return;
+                    }
+                    match head[1] {
+                        CMD_AUTHENTICATE => {
+                            let mut body = [0u8; 48];
+                            if recv.read_exact(&mut body).await.is_err() {
+                                conn.close(quinn::VarInt::from_u32(1), b"short auth");
+                                return;
                             }
-                            let mut expected = [0u8; 32];
-                            conn.export_keying_material(
-                                &mut expected,
-                                &c.uuid,
-                                c.password.as_bytes(),
+                            let uuid = &body[..16];
+                            let token = &body[16..48];
+                            let matched = creds.iter().find(|c| {
+                                if !constant_time_eq(&c.uuid, uuid) {
+                                    return false;
+                                }
+                                let mut expected = [0u8; 32];
+                                conn.export_keying_material(
+                                    &mut expected,
+                                    &c.uuid,
+                                    c.password.as_bytes(),
+                                )
+                                .is_ok()
+                                    && constant_time_eq(&expected, token)
+                            });
+                            match matched {
+                                Some(cred) => {
+                                    *auth_user.write().await = Some(cred.name.clone());
+                                    auth_notify.notify_waiters();
+                                    debug!(inbound = %name, user = %cred.name, %peer, "tuic authenticated");
+                                }
+                                None => {
+                                    warn!(inbound = %name, %peer, "tuic authentication failed");
+                                    conn.close(quinn::VarInt::from_u32(1), b"auth failed");
+                                }
+                            }
+                        }
+                        CMD_DISSOCIATE => {
+                            if auth_user.read().await.is_none() {
+                                return;
+                            }
+                            let mut id_buf = [0u8; 2];
+                            if recv.read_exact(&mut id_buf).await.is_ok() {
+                                let assoc_id = u16::from_be_bytes(id_buf);
+                                if let Some(entry) = sessions.lock().await.remove(&assoc_id) {
+                                    entry.recv_task.abort();
+                                }
+                            }
+                        }
+                        CMD_PACKET => {
+                            let Some(user) = wait_authenticated(&auth_user, &auth_notify).await else {
+                                return;
+                            };
+                            let mut fixed = [0u8; 8];
+                            if recv.read_exact(&mut fixed).await.is_err() {
+                                return;
+                            }
+                            let assoc_id = u16::from_be_bytes([fixed[0], fixed[1]]);
+                            let size = u16::from_be_bytes([fixed[6], fixed[7]]) as usize;
+                            let Ok(Some(target)) = read_tuic_addr_async(&mut recv).await else {
+                                return;
+                            };
+                            let mut payload = vec![0u8; size];
+                            if recv.read_exact(&mut payload).await.is_err() {
+                                return;
+                            }
+                            forward_udp_packet(
+                                &conn,
+                                &sessions,
+                                assoc_id,
+                                target,
+                                &payload,
+                                true,
+                                peer,
+                                &name,
+                                &user,
+                                &router,
+                                &stream_tracker,
+                                &stream_shutdown,
                             )
-                            .is_ok()
-                                && constant_time_eq(&expected, token)
-                        });
-                        match matched {
-                            Some(cred) => {
-                                *auth_user.write().await = Some(cred.name.clone());
-                                auth_notify.notify_waiters();
-                                debug!(inbound = %name, user = %cred.name, %peer, "tuic authenticated");
-                            }
-                            None => {
-                                warn!(inbound = %name, %peer, "tuic authentication failed");
-                                conn.close(quinn::VarInt::from_u32(1), b"auth failed");
-                            }
+                            .await;
                         }
+                        _ => {}
                     }
-                    CMD_DISSOCIATE => {
-                        if auth_user.read().await.is_none() {
-                            return;
-                        }
-                        let mut id_buf = [0u8; 2];
-                        if recv.read_exact(&mut id_buf).await.is_ok() {
-                            let assoc_id = u16::from_be_bytes(id_buf);
-                            if let Some(entry) = sessions.lock().await.remove(&assoc_id) {
-                                entry.recv_task.abort();
-                            }
-                        }
-                    }
-                    CMD_PACKET => {
-                        let Some(user) = wait_authenticated(&auth_user, &auth_notify).await else {
-                            return;
-                        };
-                        let mut fixed = [0u8; 8];
-                        if recv.read_exact(&mut fixed).await.is_err() {
-                            return;
-                        }
-                        let assoc_id = u16::from_be_bytes([fixed[0], fixed[1]]);
-                        let size = u16::from_be_bytes([fixed[6], fixed[7]]) as usize;
-                        let Ok(Some(target)) = read_tuic_addr_async(&mut recv).await else {
-                            return;
-                        };
-                        let mut payload = vec![0u8; size];
-                        if recv.read_exact(&mut payload).await.is_err() {
-                            return;
-                        }
-                        forward_udp_packet(
-                            &conn, &sessions, assoc_id, target, &payload, true, peer, &name, &user,
-                            &router,
-                        )
-                        .await;
-                    }
-                    _ => {}
+                };
+                tokio::select! {
+                    _ = stream_shutdown.cancelled() => {}
+                    _ = handle => {}
                 }
             });
         }
@@ -426,8 +498,17 @@ async fn serve_connection(
     let dg_sessions = Arc::clone(&udp_sessions);
     let dg_router = Arc::clone(&router);
     let dg_name = inbound_name.clone();
-    let dg_task = tokio::spawn(async move {
-        while let Ok(dg) = dg_conn.read_datagram().await {
+    let dg_tracker = tracker.clone();
+    let mut dg_shutdown = shutdown.clone();
+    let dg_task = tracker.spawn(async move {
+        loop {
+            let dg = tokio::select! {
+                _ = dg_shutdown.cancelled() => break,
+                res = dg_conn.read_datagram() => match res {
+                    Ok(dg) => dg,
+                    Err(_) => break,
+                },
+            };
             if dg.len() < 2 || dg[0] != TUIC_VERSION {
                 continue;
             }
@@ -466,6 +547,8 @@ async fn serve_connection(
                         &dg_name,
                         &user,
                         &dg_router,
+                        &dg_tracker,
+                        &dg_shutdown,
                     )
                     .await;
                 }
@@ -475,49 +558,64 @@ async fn serve_connection(
     });
 
     // 3. Bidirectional streams: CMD_CONNECT (TCP)
-    while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+    loop {
+        let (mut send, mut recv) = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            res = conn.accept_bi() => match res {
+                Ok(pair) => pair,
+                Err(_) => break,
+            },
+        };
         let auth_user = Arc::clone(&auth_user);
         let auth_notify = Arc::clone(&auth_notify);
         let router = Arc::clone(&router);
         let name = inbound_name.clone();
-        tokio::spawn(async move {
-            let Some(user) = wait_authenticated(&auth_user, &auth_notify).await else {
-                let _ = send.finish();
-                return;
+        let mut bi_shutdown = shutdown.clone();
+        tracker.spawn(async move {
+            let handle = async {
+                let Some(user) = wait_authenticated(&auth_user, &auth_notify).await else {
+                    let _ = send.finish();
+                    return;
+                };
+                let mut head = [0u8; 2];
+                if recv.read_exact(&mut head).await.is_err()
+                    || head[0] != TUIC_VERSION
+                    || head[1] != CMD_CONNECT
+                {
+                    let _ = send.finish();
+                    return;
+                }
+                let Ok(Some(target)) = read_tuic_addr_async(&mut recv).await else {
+                    let _ = send.finish();
+                    return;
+                };
+                let meta = InboundMeta {
+                    inbound_name: name,
+                    inbound_type: "tuic",
+                    protocol: "tuic",
+                    auth_user: Some(user),
+                    src_addr: peer,
+                };
+                let Ok(outbound) = crate::uot::open_tcp_or_uot(&router, &meta, &target).await
+                else {
+                    let _ = send.finish();
+                    return;
+                };
+                let (mut out_r, mut out_w) = tokio::io::split(outbound);
+                let up = async {
+                    let _ = tokio::io::copy(&mut recv, &mut out_w).await;
+                    let _ = out_w.shutdown().await;
+                };
+                let down = async {
+                    let _ = tokio::io::copy(&mut out_r, &mut send).await;
+                    let _ = send.finish();
+                };
+                tokio::join!(up, down);
             };
-            let mut head = [0u8; 2];
-            if recv.read_exact(&mut head).await.is_err()
-                || head[0] != TUIC_VERSION
-                || head[1] != CMD_CONNECT
-            {
-                let _ = send.finish();
-                return;
+            tokio::select! {
+                _ = bi_shutdown.cancelled() => {}
+                _ = handle => {}
             }
-            let Ok(Some(target)) = read_tuic_addr_async(&mut recv).await else {
-                let _ = send.finish();
-                return;
-            };
-            let meta = InboundMeta {
-                inbound_name: name,
-                inbound_type: "tuic",
-                protocol: "tuic",
-                auth_user: Some(user),
-                src_addr: peer,
-            };
-            let Ok(outbound) = crate::uot::open_tcp_or_uot(&router, &meta, &target).await else {
-                let _ = send.finish();
-                return;
-            };
-            let (mut out_r, mut out_w) = tokio::io::split(outbound);
-            let up = async {
-                let _ = tokio::io::copy(&mut recv, &mut out_w).await;
-                let _ = out_w.shutdown().await;
-            };
-            let down = async {
-                let _ = tokio::io::copy(&mut out_r, &mut send).await;
-                let _ = send.finish();
-            };
-            tokio::join!(up, down);
         });
     }
 
@@ -542,6 +640,8 @@ async fn forward_udp_packet(
     inbound_name: &str,
     user: &str,
     router: &Arc<dyn InboundRouter>,
+    tracker: &TaskTracker,
+    shutdown: &crate::InboundShutdown,
 ) {
     let existing = sessions
         .lock()
@@ -570,10 +670,18 @@ async fn forward_udp_packet(
             let conn_rx = conn.clone();
             let reply_target = target.clone();
             let reply_active = Arc::clone(&last_active);
-            let recv_task = tokio::spawn(async move {
+            let mut reply_shutdown = shutdown.clone();
+            let recv_task = tracker.spawn(async move {
                 let mut buf = vec![0u8; 65535];
                 let mut pkt_id = 0u16;
-                while let Ok((n, _from)) = t_rx.recv_packet(&mut buf).await {
+                loop {
+                    let (n, _from) = tokio::select! {
+                        _ = reply_shutdown.cancelled() => break,
+                        res = t_rx.recv_packet(&mut buf) => match res {
+                            Ok(pair) => pair,
+                            Err(_) => break,
+                        },
+                    };
                     *reply_active.lock() = Instant::now();
                     pkt_id = pkt_id.wrapping_add(1);
                     let frame = encode_tuic_packet(assoc_id, pkt_id, &reply_target, &buf[..n]);
@@ -738,9 +846,16 @@ mod tests {
             ..Default::default()
         };
 
-        let task = spawn(cfg, listen, Arc::new(EchoRouter))
-            .await
-            .expect("spawn tuic");
+        let (_stop, shutdown) = crate::InboundShutdown::new_pair();
+        let (task, server_endpoint) = spawn(
+            cfg,
+            listen,
+            Arc::new(EchoRouter),
+            TaskTracker::new(),
+            shutdown,
+        )
+        .await
+        .expect("spawn tuic");
 
         let mut node = honk_config::node::Node {
             name: "tuic-cli".into(),
@@ -783,6 +898,7 @@ mod tests {
         ps.stream.read_exact(&mut buf).await.unwrap();
         assert_eq!(&buf, b"hello-tuic");
         drop(ps);
+        server_endpoint.close(quinn::VarInt::from_u32(0), b"test");
         task.abort();
     }
 
@@ -833,9 +949,16 @@ mod tests {
             ..Default::default()
         };
 
-        let task = spawn(cfg, listen, Arc::new(EchoRouter))
-            .await
-            .expect("spawn tuic");
+        let (_stop, shutdown) = crate::InboundShutdown::new_pair();
+        let (task, server_endpoint) = spawn(
+            cfg,
+            listen,
+            Arc::new(EchoRouter),
+            TaskTracker::new(),
+            shutdown,
+        )
+        .await
+        .expect("spawn tuic");
 
         let crypto = BoringQuicClientConfig::new(BoringQuicOptions {
             alpn_wire: b"\x02h3".to_vec(),
@@ -878,6 +1001,7 @@ mod tests {
         );
 
         conn.close(quinn::VarInt::from_u32(0), b"done");
+        server_endpoint.close(quinn::VarInt::from_u32(0), b"test");
         task.abort();
     }
 }

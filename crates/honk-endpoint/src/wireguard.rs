@@ -15,13 +15,16 @@ use honk_transport::ProxyStream;
 use ipnet::IpNet;
 use parking_lot::Mutex;
 use tokio::net::UdpSocket;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
 
 use crate::bridge::{L3Bridge, NetstackPacketTransport};
 use crate::{Endpoint, EndpointStartStage};
 
 const WG_TIMER_TICK: Duration = Duration::from_millis(250);
+const WG_CLOSE_DRAIN_LIMIT: Duration = Duration::from_secs(2);
 
 struct WgPeerState {
     tunn: WgPeerTunn,
@@ -32,6 +35,8 @@ struct WgPeerState {
 struct RunningState {
     netstack: Arc<ShardedNetstack>,
     task: JoinHandle<()>,
+    tracker: TaskTracker,
+    cancel: watch::Sender<bool>,
 }
 
 pub struct WireGuardEndpoint {
@@ -62,6 +67,13 @@ impl WireGuardEndpoint {
             ready: AtomicBool::new(false),
             running: Mutex::new(None),
         }
+    }
+
+    pub fn prevalidate(&self) -> anyhow::Result<()> {
+        self.cfg.validate().map_err(anyhow::Error::msg)?;
+        let _ = self.cfg.listen_addr().map_err(anyhow::Error::msg)?;
+        let _ = self.build_peers()?;
+        Ok(())
     }
 
     fn select_local_ip(&self, target: SocketAddr) -> anyhow::Result<IpAddr> {
@@ -163,18 +175,19 @@ impl Endpoint for WireGuardEndpoint {
         self.ready.load(Ordering::Acquire)
     }
 
+    fn config(&self) -> Option<honk_config::endpoint::EndpointConfig> {
+        Some(honk_config::endpoint::EndpointConfig::WireGuard(
+            self.cfg.clone(),
+        ))
+    }
+
     async fn start(
         &self,
         stage: EndpointStartStage,
         router: Arc<dyn InboundRouter>,
     ) -> anyhow::Result<()> {
         match stage {
-            EndpointStartStage::Initialize => {
-                self.cfg.validate().map_err(anyhow::Error::msg)?;
-                let _ = self.cfg.listen_addr().map_err(anyhow::Error::msg)?;
-                let _ = self.build_peers()?;
-                Ok(())
-            }
+            EndpointStartStage::Initialize => self.prevalidate(),
             EndpointStartStage::Start => {
                 let listen = self.cfg.listen_addr().map_err(anyhow::Error::msg)?;
                 let mut peers = self.build_peers()?;
@@ -205,13 +218,16 @@ impl Endpoint for WireGuardEndpoint {
 
                 let mut bridge = L3Bridge::spawn(mtu, name, "wireguard-endpoint", router);
                 let netstack = Arc::clone(&bridge.netstack);
+                let (cancel_tx, mut cancel_rx) = watch::channel(false);
+                let tracker = TaskTracker::new();
 
-                let task = tokio::spawn(async move {
+                let task = tracker.spawn(async move {
                     let mut recv_buf = vec![0u8; 65535];
                     let mut timer = tokio::time::interval(WG_TIMER_TICK);
 
                     loop {
                         tokio::select! {
+                            _ = cancel_rx.wait_for(|&c| c) => break,
                             recv_res = socket.recv_from(&mut recv_buf) => {
                                 let Ok((n, peer_addr)) = recv_res else { continue };
                                 let pkt = &recv_buf[..n];
@@ -281,7 +297,12 @@ impl Endpoint for WireGuardEndpoint {
                     bridge.netstack.shutdown().await;
                 });
 
-                *self.running.lock() = Some(RunningState { netstack, task });
+                *self.running.lock() = Some(RunningState {
+                    netstack,
+                    task,
+                    tracker,
+                    cancel: cancel_tx,
+                });
                 self.ready.store(true, Ordering::Release);
                 Ok(())
             }
@@ -293,7 +314,15 @@ impl Endpoint for WireGuardEndpoint {
         self.ready.store(false, Ordering::Release);
         let state = self.running.lock().take();
         if let Some(state) = state {
-            honk_adapter::stop_task(Some(state.task)).await;
+            let _ = state.cancel.send(true);
+            state.tracker.close();
+            if tokio::time::timeout(WG_CLOSE_DRAIN_LIMIT, state.tracker.wait())
+                .await
+                .is_err()
+            {
+                state.task.abort();
+                let _ = state.task.await;
+            }
             state.netstack.shutdown().await;
         }
         Ok(())
@@ -342,6 +371,7 @@ impl Drop for WireGuardEndpoint {
     fn drop(&mut self) {
         self.ready.store(false, Ordering::Release);
         if let Some(state) = self.running.lock().take() {
+            let _ = state.cancel.send(true);
             state.task.abort();
         }
     }

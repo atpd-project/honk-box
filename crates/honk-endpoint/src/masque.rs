@@ -21,6 +21,7 @@ use parking_lot::Mutex;
 use quinn::{Endpoint as QuicEndpoint, ServerConfig, TransportConfig};
 use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
+use tokio_util::task::TaskTracker;
 use tracing::{info, warn};
 
 use crate::bridge::L3Bridge;
@@ -37,6 +38,7 @@ const MAX_CAPSULE_PAYLOAD: u64 = 65_536;
 const PEER_TX_QUEUE: usize = 256;
 const MAX_MASQUE_SESSIONS: usize = 256;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const MASQUE_CLOSE_DRAIN_LIMIT: Duration = Duration::from_secs(2);
 const AUTH_FAILURE_THRESHOLD: u32 = 5;
 const AUTH_WINDOW: Duration = Duration::from_secs(60);
 const AUTH_BASE_LOCKOUT: Duration = Duration::from_secs(15);
@@ -215,6 +217,8 @@ pub struct MasqueEndpoint {
     cfg: MasqueEndpointConfig,
     ready: AtomicBool,
     task: Mutex<Option<JoinHandle<()>>>,
+    tracker: Mutex<Option<TaskTracker>>,
+    endpoint: Mutex<Option<QuicEndpoint>>,
     cancel: Mutex<Option<watch::Sender<bool>>>,
 }
 
@@ -224,8 +228,32 @@ impl MasqueEndpoint {
             cfg,
             ready: AtomicBool::new(false),
             task: Mutex::new(None),
+            tracker: Mutex::new(None),
+            endpoint: Mutex::new(None),
             cancel: Mutex::new(None),
         }
+    }
+
+    pub fn prevalidate(&self) -> anyhow::Result<()> {
+        self.cfg.validate().map_err(anyhow::Error::msg)?;
+        let _ = self.cfg.listen_addr().map_err(anyhow::Error::msg)?;
+        let cert_path = self
+            .cfg
+            .tls_cert()
+            .ok_or_else(|| anyhow::anyhow!("masque endpoint requires tls.certificate_path"))?;
+        let key_path = self
+            .cfg
+            .tls_key()
+            .ok_or_else(|| anyhow::anyhow!("masque endpoint requires tls.key_path"))?;
+        let cert_path = honk_config::paths::resolve_dependency_path(cert_path);
+        let key_path = honk_config::paths::resolve_dependency_path(key_path);
+        let _ = BoringQuicServerConfig::from_pem_files(
+            &cert_path.to_string_lossy(),
+            &key_path.to_string_lossy(),
+            &[b"h3"],
+        )?;
+        let _ = MasqueServerPool::from_config(&self.cfg).map_err(anyhow::Error::msg)?;
+        Ok(())
     }
 }
 
@@ -243,20 +271,19 @@ impl Endpoint for MasqueEndpoint {
         self.ready.load(Ordering::Acquire)
     }
 
+    fn config(&self) -> Option<honk_config::endpoint::EndpointConfig> {
+        Some(honk_config::endpoint::EndpointConfig::Masque(
+            self.cfg.clone(),
+        ))
+    }
+
     async fn start(
         &self,
         stage: EndpointStartStage,
         router: Arc<dyn InboundRouter>,
     ) -> anyhow::Result<()> {
         match stage {
-            EndpointStartStage::Initialize => {
-                self.cfg.validate().map_err(anyhow::Error::msg)?;
-                let _ = self.cfg.listen_addr().map_err(anyhow::Error::msg)?;
-                if self.cfg.tls_cert().is_none() || self.cfg.tls_key().is_none() {
-                    anyhow::bail!("masque endpoint requires tls.certificate_path and tls.key_path");
-                }
-                Ok(())
-            }
+            EndpointStartStage::Initialize => self.prevalidate(),
             EndpointStartStage::Start => {
                 let listen = self.cfg.listen_addr().map_err(anyhow::Error::msg)?;
                 let cert_path = self.cfg.tls_cert().ok_or_else(|| {
@@ -300,8 +327,10 @@ impl Endpoint for MasqueEndpoint {
                 let peers: PeerTable = Arc::new(Mutex::new(HashMap::new()));
                 let auth_limiter = Arc::new(AuthRateLimiter::default());
                 let conn_limit = Arc::new(Semaphore::new(MAX_MASQUE_SESSIONS));
-                let (cancel_tx, cancel_rx) = watch::channel(false);
+                let (cancel_tx, mut cancel_rx) = watch::channel(false);
+                let tracker = TaskTracker::new();
                 let endpoint = QuicEndpoint::server(server_cfg, listen)?;
+                let endpoint_handle = endpoint.clone();
                 let cfg = Arc::new(self.cfg.clone());
                 info!(
                     endpoint = %cfg.tag,
@@ -310,8 +339,16 @@ impl Endpoint for MasqueEndpoint {
                     "Starting bidirectional L3 endpoint"
                 );
 
-                let task = tokio::spawn(async move {
-                    while let Some(incoming) = endpoint.accept().await {
+                let accept_tracker = tracker.clone();
+                let task = tracker.spawn(async move {
+                    loop {
+                        let incoming = tokio::select! {
+                            _ = cancel_rx.wait_for(|&c| c) => break,
+                            next = endpoint.accept() => match next {
+                                Some(inc) => inc,
+                                None => break,
+                            },
+                        };
                         let Ok(permit) = Arc::clone(&conn_limit).try_acquire_owned() else {
                             warn!(endpoint = %cfg.tag, "masque session limit reached; dropping connection");
                             drop(incoming);
@@ -322,12 +359,15 @@ impl Endpoint for MasqueEndpoint {
                         let peers = Arc::clone(&peers);
                         let auth_limiter = Arc::clone(&auth_limiter);
                         let router = Arc::clone(&router);
-                        let cancel_rx = cancel_rx.clone();
-                        tokio::spawn(async move {
+                        let mut cancel_rx = cancel_rx.clone();
+                        let conn_tracker = accept_tracker.clone();
+                        accept_tracker.spawn(async move {
                             let _permit = permit;
-                            if let Ok(Ok(conn)) =
-                                tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming).await
-                            {
+                            let accepted = tokio::select! {
+                                _ = cancel_rx.wait_for(|&c| c) => return,
+                                res = tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming) => res,
+                            };
+                            if let Ok(Ok(conn)) = accepted {
                                 handle_masque_conn(
                                     conn,
                                     cfg,
@@ -336,6 +376,7 @@ impl Endpoint for MasqueEndpoint {
                                     auth_limiter,
                                     router,
                                     cancel_rx,
+                                    conn_tracker,
                                 )
                                 .await;
                             }
@@ -344,6 +385,8 @@ impl Endpoint for MasqueEndpoint {
                 });
 
                 *self.cancel.lock() = Some(cancel_tx);
+                *self.endpoint.lock() = Some(endpoint_handle);
+                *self.tracker.lock() = Some(tracker);
                 *self.task.lock() = Some(task);
                 self.ready.store(true, Ordering::Release);
                 Ok(())
@@ -357,8 +400,25 @@ impl Endpoint for MasqueEndpoint {
         if let Some(cancel) = self.cancel.lock().take() {
             let _ = cancel.send(true);
         }
+        let endpoint = self.endpoint.lock().take();
+        if let Some(ep) = &endpoint {
+            ep.close(quinn::VarInt::from_u32(0), b"reload");
+        }
         let task = self.task.lock().take();
         honk_adapter::stop_task(task).await;
+        let tracker = self.tracker.lock().take();
+        if let Some(t) = &tracker {
+            t.close();
+        }
+        let _ = tokio::time::timeout(MASQUE_CLOSE_DRAIN_LIMIT, async move {
+            if let Some(ep) = endpoint {
+                ep.wait_idle().await;
+            }
+            if let Some(t) = tracker {
+                t.wait().await;
+            }
+        })
+        .await;
         Ok(())
     }
 
@@ -387,6 +447,9 @@ impl Drop for MasqueEndpoint {
         if let Some(cancel) = self.cancel.lock().take() {
             let _ = cancel.send(true);
         }
+        if let Some(ep) = self.endpoint.lock().take() {
+            ep.close(quinn::VarInt::from_u32(0), b"reload");
+        }
         if let Some(task) = self.task.lock().take() {
             task.abort();
         }
@@ -410,6 +473,7 @@ fn h3_masque_server_preface() -> Vec<u8> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_masque_conn(
     conn: quinn::Connection,
     cfg: Arc<MasqueEndpointConfig>,
@@ -418,6 +482,7 @@ async fn handle_masque_conn(
     auth_limiter: Arc<AuthRateLimiter>,
     router: Arc<dyn InboundRouter>,
     mut cancel_rx: watch::Receiver<bool>,
+    tracker: TaskTracker,
 ) {
     let _control = match conn.open_uni().await {
         Ok(mut send) => {
@@ -431,11 +496,30 @@ async fn handle_masque_conn(
     };
 
     let uni_conn = conn.clone();
-    let uni_task = tokio::spawn(async move {
-        while let Ok(mut recv) = uni_conn.accept_uni().await {
-            tokio::spawn(async move {
+    let uni_tracker = tracker.clone();
+    let mut uni_cancel = cancel_rx.clone();
+    let uni_task = tracker.spawn(async move {
+        loop {
+            let mut recv = tokio::select! {
+                _ = uni_cancel.wait_for(|&c| c) => break,
+                res = uni_conn.accept_uni() => match res {
+                    Ok(recv) => recv,
+                    Err(_) => break,
+                },
+            };
+            let mut stream_cancel = uni_cancel.clone();
+            uni_tracker.spawn(async move {
                 let mut buf = [0u8; 1024];
-                while matches!(recv.read(&mut buf).await, Ok(Some(_))) {}
+                loop {
+                    tokio::select! {
+                        _ = stream_cancel.wait_for(|&c| c) => break,
+                        res = recv.read(&mut buf) => {
+                            if !matches!(res, Ok(Some(_))) {
+                                break;
+                            }
+                        }
+                    }
+                }
             });
         }
     });
@@ -596,8 +680,16 @@ async fn handle_masque_conn(
 
                 // Own `recv` in a dedicated task so `tokio::select!` never cancels mid-frame.
                 let (cap_tx, mut cap_rx) = mpsc::channel::<Vec<u8>>(64);
-                let cap_task = tokio::spawn(async move {
-                    while let Ok(item) = read_capsule_packet(&mut recv).await {
+                let mut cap_cancel = cancel_rx.clone();
+                let cap_task = tracker.spawn(async move {
+                    loop {
+                        let item = tokio::select! {
+                            _ = cap_cancel.wait_for(|&c| c) => break,
+                            res = read_capsule_packet(&mut recv) => match res {
+                                Ok(item) => item,
+                                Err(_) => break,
+                            },
+                        };
                         if let Some(ip_pkt) = item
                             && cap_tx.send(ip_pkt).await.is_err()
                         {

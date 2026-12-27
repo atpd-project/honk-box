@@ -17,6 +17,9 @@ pub(crate) struct UdpSession {
 
 impl Drop for UdpSession {
     fn drop(&mut self) {
+        // Callers spawn `reply_task` on the owning `InboundEntry`'s `TaskTracker`,
+        // so `InboundEntry::close()` awaits exit after aborting to guarantee any
+        // cloned listener `Arc<UdpSocket>` is dropped before overlapping rebind.
         self.reply_task.abort();
     }
 }
