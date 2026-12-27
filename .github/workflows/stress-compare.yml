@@ -51,22 +51,12 @@ on:
         description: Max attempts when require_aws is true
         required: false
         type: string
-        default: "20"
+        default: "12"
       binaries_run_id:
         description: Internal workflow run ID to reuse built honk binaries across AWS retries
         required: false
         type: string
         default: ""
-      completed_shards:
-        description: Internal JSON map of completed shard names to their workflow run IDs
-        required: false
-        type: string
-        default: "{}"
-      parallel_shards:
-        description: Split full all-protocol suite into 3 parallel protocol shards
-        required: false
-        type: boolean
-        default: true
       archive_to_bench:
         description: Archive stress comparison report to the bench branch on success
         required: false
@@ -105,82 +95,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  plan:
-    name: Plan stress shards
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      need_build: ${{ steps.plan.outputs.need_build }}
-      binaries_run_id: ${{ steps.plan.outputs.binaries_run_id }}
-      sharded: ${{ steps.plan.outputs.sharded }}
-      has_pending: ${{ steps.plan.outputs.has_pending }}
-      pending_matrix: ${{ steps.plan.outputs.pending_matrix }}
-      all_shards: ${{ steps.plan.outputs.all_shards }}
-    steps:
-      - name: Compute shard execution plan
-        id: plan
-        env:
-          RUN_ID: ${{ github.run_id }}
-          IN_ATTEMPT: ${{ inputs.attempt }}
-          IN_MAX_ATTEMPTS: ${{ inputs.max_attempts }}
-          IN_BINARIES_RUN_ID: ${{ inputs.binaries_run_id }}
-          IN_COMPLETED_SHARDS: ${{ inputs.completed_shards }}
-          IN_PARALLEL_SHARDS: ${{ inputs.parallel_shards }}
-          IN_SUITE_TIER: ${{ inputs.suite_tier }}
-          IN_PROTOCOLS: ${{ inputs.protocols }}
-        run: |
-          python3 - <<'PYEOF'
-          import json, os, re
-
-          attempt = os.environ["IN_ATTEMPT"]
-          max_attempts = os.environ["IN_MAX_ATTEMPTS"]
-          bin_run_id = os.environ["IN_BINARIES_RUN_ID"]
-          if not re.fullmatch(r"[1-9][0-9]*", attempt):
-              raise SystemExit(f"invalid attempt: {attempt}")
-          if not re.fullmatch(r"[1-9][0-9]*", max_attempts):
-              raise SystemExit(f"invalid max_attempts: {max_attempts}")
-          if bin_run_id and not re.fullmatch(r"[1-9][0-9]*", bin_run_id):
-              raise SystemExit(f"invalid binaries_run_id: {bin_run_id}")
-
-          raw_completed = os.environ["IN_COMPLETED_SHARDS"] or "{}"
-          completed = json.loads(raw_completed)
-          if not isinstance(completed, dict):
-              raise SystemExit("completed_shards must be a JSON object")
-          for k, v in completed.items():
-              if not isinstance(k, str) or not re.fullmatch(r"[1-9][0-9]*", str(v)):
-                  raise SystemExit(f"invalid completed_shards entry: {k}={v}")
-
-          sharded = (
-              os.environ["IN_PARALLEL_SHARDS"] == "true"
-              and os.environ["IN_SUITE_TIER"] == "full"
-              and not os.environ["IN_PROTOCOLS"].strip()
-          )
-          if sharded:
-              shards = [
-                  {"shard": "direct", "protocols": "direct"},
-                  {"shard": "tcp-core", "protocols": "vless-tls,vless-vision,ss-aead,ss-2022"},
-                  {"shard": "tls-quic", "protocols": "snell-v6,hy2,trojan,vmess,anytls,tuic,naive,trusttunnel-h2,trusttunnel-h3"},
-              ]
-          else:
-              shards = [{"shard": "single", "protocols": os.environ["IN_PROTOCOLS"].strip()}]
-
-          pending = [s for s in shards if s["shard"] not in completed]
-          need_build = "true" if not bin_run_id else "false"
-          effective_bin_run_id = bin_run_id or os.environ["RUN_ID"]
-
-          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              out.write(f"need_build={need_build}\n")
-              out.write(f"binaries_run_id={effective_bin_run_id}\n")
-              out.write(f"sharded={'true' if sharded else 'false'}\n")
-              out.write(f"has_pending={'true' if pending else 'false'}\n")
-              out.write(f"pending_matrix={json.dumps(pending, separators=(',', ':'))}\n")
-              out.write(f"all_shards={json.dumps([s['shard'] for s in shards], separators=(',', ':'))}\n")
-          PYEOF
-
   build:
     name: Build honk binaries (off AWS runner)
-    needs: plan
-    if: needs.plan.outputs.need_build == 'true'
+    if: inputs.binaries_run_id == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     container:
@@ -255,15 +172,11 @@ jobs:
           if-no-files-found: error
 
   stress-compare:
-    needs: [plan, build]
-    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') && needs.plan.outputs.has_pending == 'true' }}
-    name: stress (${{ matrix.shard }})
+    needs: build
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    name: honk vs sing-box / concord stress comparison
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJson(needs.plan.outputs.pending_matrix) }}
     container:
       image: ${{ inputs.bench_image }}
       credentials:
@@ -278,13 +191,87 @@ jobs:
     steps:
       - name: Check AWS runner
         id: cloud-gate
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          attempt="${{ inputs.attempt }}"
+          max_attempts="${{ inputs.max_attempts }}"
+          bin_run_id="${{ inputs.binaries_run_id }}"
+          [[ "$attempt" =~ ^[1-9][0-9]*$ ]] || { echo "invalid attempt: $attempt"; exit 1; }
+          [[ "$max_attempts" =~ ^[1-9][0-9]*$ ]] || { echo "invalid max_attempts: $max_attempts"; exit 1; }
+          [[ -z "$bin_run_id" || "$bin_run_id" =~ ^[1-9][0-9]*$ ]] || { echo "invalid binaries_run_id: $bin_run_id"; exit 1; }
+          effective_bin_run_id="${bin_run_id:-${{ github.run_id }}}"
+          artifact_ok="true"
+          if [[ -n "$bin_run_id" ]]; then
+            if ! curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/runs/${bin_run_id}/artifacts" 2>/dev/null \
+              | grep -q "\"stress-honk-binaries-${bin_run_id}\""; then
+              echo "::warning::Source artifact stress-honk-binaries-${bin_run_id} not found (run deleted or expired)."
+              artifact_ok="false"
+              effective_bin_run_id=""
+            fi
+          fi
+          echo "binaries_run_id=$effective_bin_run_id" >> "$GITHUB_OUTPUT"
+          echo "artifact_ok=$artifact_ok" >> "$GITHUB_OUTPUT"
           vendor=$(cat /sys/devices/virtual/dmi/id/sys_vendor 2>/dev/null || true)
           krel=$(uname -r)
-          echo "shard=${{ matrix.shard }} uname=$krel vendor=$vendor attempt=${{ inputs.attempt }}/${{ inputs.max_attempts }} binaries_run_id=${{ needs.plan.outputs.binaries_run_id }}"
+          echo "uname=$krel vendor=$vendor attempt=$attempt/$max_attempts binaries_run_id=$effective_bin_run_id"
           if [[ "${{ inputs.require_aws }}" == "true" && "$krel" != *-aws* && "$vendor" != *Amazon* ]]; then
-            echo "::notice::Non-AWS runner ($krel) for shard ${{ matrix.shard }}; skipping so coordinate can retry."
+            next=$(( attempt + 1 ))
+            if (( next <= max_attempts )); then
+              echo "::notice::Non-AWS runner ($krel); re-dispatching attempt $next/$max_attempts (reusing binaries from run $effective_bin_run_id)."
+              payload=$(
+                REF_NAME="${{ github.ref_name }}" \
+                IN_DURATION="${{ inputs.duration }}" \
+                IN_CONCURRENCY="${{ inputs.concurrency }}" \
+                IN_MAX_CONNS="${{ inputs.max_conns }}" \
+                IN_GVISOR="${{ inputs.include_gvisor }}" \
+                IN_UPSTREAM_COMPARE="${{ inputs.upstream_compare }}" \
+                IN_IMAGE="${{ inputs.bench_image }}" \
+                NEXT_ATTEMPT="$next" \
+                MAX_ATTEMPTS="$max_attempts" \
+                BINARIES_RUN_ID="$effective_bin_run_id" \
+                IN_ARCHIVE="${{ inputs.archive_to_bench }}" \
+                IN_PROTOCOLS="${{ inputs.protocols }}" \
+                IN_BUILD_PROFILE="${{ inputs.build_profile }}" \
+                IN_SUITE_TIER="${{ inputs.suite_tier }}" \
+                python3 -c '
+          import json, os
+          print(json.dumps({
+              "ref": os.environ["REF_NAME"],
+              "inputs": {
+                  "duration": os.environ["IN_DURATION"],
+                  "concurrency": os.environ["IN_CONCURRENCY"],
+                  "max_conns": os.environ["IN_MAX_CONNS"],
+                  "include_gvisor": os.environ["IN_GVISOR"],
+                  "upstream_compare": os.environ["IN_UPSTREAM_COMPARE"],
+                  "bench_image": os.environ["IN_IMAGE"],
+                  "require_aws": "true",
+                  "attempt": os.environ["NEXT_ATTEMPT"],
+                  "max_attempts": os.environ["MAX_ATTEMPTS"],
+                  "binaries_run_id": os.environ["BINARIES_RUN_ID"],
+                  "archive_to_bench": os.environ["IN_ARCHIVE"],
+                  "protocols": os.environ["IN_PROTOCOLS"],
+                  "build_profile": os.environ["IN_BUILD_PROFILE"],
+                  "suite_tier": os.environ["IN_SUITE_TIER"],
+              },
+          }))
+          '
+              )
+              curl -fsSL -X POST \
+                -H "Accept: application/vnd.github+json" \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                "https://api.github.com/repos/${{ github.repository }}/actions/workflows/stress-compare.yml/dispatches" \
+                -d "$payload"
+            else
+              echo "::error::Exhausted $max_attempts attempts without landing on AWS."
+              exit 1
+            fi
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -303,13 +290,35 @@ jobs:
           /opt/bench/bin/sing-box version
 
       - name: Download honk binaries from build job
-        if: steps.cloud-gate.outputs.skip != 'true'
+        if: steps.cloud-gate.outputs.skip != 'true' && steps.cloud-gate.outputs.artifact_ok == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: stress-honk-binaries-${{ needs.plan.outputs.binaries_run_id }}
-          run-id: ${{ needs.plan.outputs.binaries_run_id }}
+          name: stress-honk-binaries-${{ steps.cloud-gate.outputs.binaries_run_id }}
+          run-id: ${{ steps.cloud-gate.outputs.binaries_run_id }}
           github-token: ${{ github.token }}
           path: target/release
+
+      - name: Fallback inline build if source artifact run was deleted
+        if: steps.cloud-gate.outputs.skip != 'true' && steps.cloud-gate.outputs.artifact_ok != 'true'
+        run: |
+          set -euo pipefail
+          profile="${{ inputs.build_profile }}"
+          [[ "$profile" =~ ^(release|release-perf)$ ]] || { echo "invalid build_profile: $profile"; exit 1; }
+          (cd crates/honk-ebpf && cargo build --release -Zbuild-std=core --target bpfel-unknown-none)
+          mkdir -p target/release
+          if ldd --version 2>&1 | grep -qi musl; then
+            cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-box --bin honk-box \
+              --no-default-features --features core,ebpf,jemalloc,rprx,clash_api,native_api,server
+            cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-core
+            cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-box --bin honk-box
+            cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-server
+          else
+            cargo build --profile "$profile" -p honk-box --bin honk-box \
+              --no-default-features --features core,ebpf,jemalloc,rprx,clash_api,native_api,server
+            cp "target/$profile/honk-box" target/release/honk-core
+            cargo build --profile "$profile" -p honk-box --bin honk-box
+            cp "target/$profile/honk-box" target/release/honk-server
+          fi
 
       - name: Make honk binaries executable
         if: steps.cloud-gate.outputs.skip != 'true'
@@ -346,7 +355,7 @@ jobs:
       - name: Run stress comparison suite
         if: steps.cloud-gate.outputs.skip != 'true'
         env:
-          BENCH_PROTOCOLS: ${{ matrix.protocols }}
+          BENCH_PROTOCOLS: ${{ inputs.protocols }}
         run: |
           set -euo pipefail
           gvisor_flag=""
@@ -386,213 +395,22 @@ jobs:
             $concord_flags \
             $meow_flags \
             "${proto_flags[@]}"
-          if [[ "${{ needs.plan.outputs.sharded }}" != "true" ]]; then
-            cat "$PWD/target/stress-compare/summary.md" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          cat "$PWD/target/stress-compare/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean bpf pins
         if: always() && steps.cloud-gate.outputs.skip != 'true'
         run: rm -rf /sys/fs/bpf/stress_* /sys/fs/bpf/sing-box* || true
 
-      - name: Upload shard report
-        if: success() && steps.cloud-gate.outputs.skip != 'true' && needs.plan.outputs.sharded == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bench-shard-${{ matrix.shard }}-${{ github.run_id }}
-          path: target/stress-compare
-          retention-days: 2
-
-      - name: Upload single-job stress comparison report
-        if: always() && steps.cloud-gate.outputs.skip != 'true' && needs.plan.outputs.sharded != 'true'
+      - name: Upload stress comparison report
+        if: always() && steps.cloud-gate.outputs.skip != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-router-${{ github.run_id }}
           path: target/stress-compare
           retention-days: 30
-
-  coordinate:
-    name: Coordinate retries & merge report
-    needs: [plan, build, stress-compare]
-    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') && (needs.stress-compare.result == 'success' || needs.stress-compare.result == 'skipped') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    container:
-      image: ${{ inputs.bench_image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Check shard completion or re-dispatch remaining AWS shards
-        id: status
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-          REF_NAME: ${{ github.ref_name }}
-          SHARDED: ${{ needs.plan.outputs.sharded }}
-          ALL_SHARDS: ${{ needs.plan.outputs.all_shards }}
-          BINARIES_RUN_ID: ${{ needs.plan.outputs.binaries_run_id }}
-          IN_COMPLETED_SHARDS: ${{ inputs.completed_shards }}
-          IN_ATTEMPT: ${{ inputs.attempt }}
-          IN_MAX_ATTEMPTS: ${{ inputs.max_attempts }}
-          IN_DURATION: ${{ inputs.duration }}
-          IN_CONCURRENCY: ${{ inputs.concurrency }}
-          IN_MAX_CONNS: ${{ inputs.max_conns }}
-          IN_GVISOR: ${{ inputs.include_gvisor }}
-          IN_UPSTREAM_COMPARE: ${{ inputs.upstream_compare }}
-          IN_IMAGE: ${{ inputs.bench_image }}
-          IN_REQUIRE_AWS: ${{ inputs.require_aws }}
-          IN_PARALLEL_SHARDS: ${{ inputs.parallel_shards }}
-          IN_ARCHIVE: ${{ inputs.archive_to_bench }}
-          IN_PROTOCOLS: ${{ inputs.protocols }}
-          IN_BUILD_PROFILE: ${{ inputs.build_profile }}
-          IN_SUITE_TIER: ${{ inputs.suite_tier }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PYEOF'
-          import json, os, urllib.request
-
-          token = os.environ["GH_TOKEN"]
-          repo = os.environ["REPO"]
-          run_id = os.environ["RUN_ID"]
-          sharded = os.environ["SHARDED"] == "true"
-          all_shards = json.loads(os.environ["ALL_SHARDS"])
-          completed = json.loads(os.environ["IN_COMPLETED_SHARDS"] or "{}")
-
-          req = urllib.request.Request(
-              f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100",
-              headers={
-                  "Accept": "application/vnd.github+json",
-                  "Authorization": f"Bearer {token}",
-                  "X-GitHub-Api-Version": "2022-11-28",
-              },
-          )
-          with urllib.request.urlopen(req, timeout=30) as resp:
-              artifacts = json.loads(resp.read().decode()).get("artifacts", [])
-          names = {a["name"] for a in artifacts if not a.get("expired")}
-
-          for shard in all_shards:
-              expected = (
-                  f"bench-shard-{shard}-{run_id}"
-                  if sharded
-                  else f"bench-router-{run_id}"
-              )
-              if expected in names:
-                  completed[shard] = run_id
-
-          missing = [s for s in all_shards if s not in completed]
-          print(f"completed_shards={completed} missing={missing}")
-
-          if missing:
-              attempt = int(os.environ["IN_ATTEMPT"])
-              max_attempts = int(os.environ["IN_MAX_ATTEMPTS"])
-              next_attempt = attempt + 1
-              if next_attempt > max_attempts:
-                  raise SystemExit(
-                      f"::error::Exhausted {max_attempts} attempts without completing shards: {missing}"
-                  )
-              print(
-                  f"::notice::Re-dispatching attempt {next_attempt}/{max_attempts} for remaining shards {missing} "
-                  f"(reusing binaries from run {os.environ['BINARIES_RUN_ID']})."
-              )
-              payload = json.dumps({
-                  "ref": os.environ["REF_NAME"],
-                  "inputs": {
-                      "duration": os.environ["IN_DURATION"],
-                      "concurrency": os.environ["IN_CONCURRENCY"],
-                      "max_conns": os.environ["IN_MAX_CONNS"],
-                      "include_gvisor": os.environ["IN_GVISOR"],
-                      "upstream_compare": os.environ["IN_UPSTREAM_COMPARE"],
-                      "bench_image": os.environ["IN_IMAGE"],
-                      "require_aws": os.environ["IN_REQUIRE_AWS"],
-                      "attempt": str(next_attempt),
-                      "max_attempts": str(max_attempts),
-                      "binaries_run_id": os.environ["BINARIES_RUN_ID"],
-                      "completed_shards": json.dumps(completed, separators=(",", ":")),
-                      "parallel_shards": os.environ["IN_PARALLEL_SHARDS"],
-                      "archive_to_bench": os.environ["IN_ARCHIVE"],
-                      "protocols": os.environ["IN_PROTOCOLS"],
-                      "build_profile": os.environ["IN_BUILD_PROFILE"],
-                      "suite_tier": os.environ["IN_SUITE_TIER"],
-                  },
-              }).encode()
-              dispatch_req = urllib.request.Request(
-                  f"https://api.github.com/repos/{repo}/actions/workflows/stress-compare.yml/dispatches",
-                  data=payload,
-                  method="POST",
-                  headers={
-                      "Accept": "application/vnd.github+json",
-                      "Authorization": f"Bearer {token}",
-                      "Content-Type": "application/json",
-                      "X-GitHub-Api-Version": "2022-11-28",
-                  },
-              )
-              with urllib.request.urlopen(dispatch_req, timeout=30) as resp:
-                  print(f"dispatched status={resp.status}")
-              all_done = "false"
-          else:
-              all_done = "true"
-
-          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              out.write(f"all_done={all_done}\n")
-              out.write(f"completed_shards={json.dumps(completed, separators=(',', ':'))}\n")
-          PYEOF
-
-      - if: steps.status.outputs.all_done == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Download & merge sharded reports
-        if: steps.status.outputs.all_done == 'true' && needs.plan.outputs.sharded == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          ALL_SHARDS: ${{ needs.plan.outputs.all_shards }}
-          COMPLETED_SHARDS: ${{ steps.status.outputs.completed_shards }}
-        run: |
-          set -euo pipefail
-          rm -rf "$RUNNER_TEMP/shards" "$PWD/target/stress-compare"
-          mkdir -p "$RUNNER_TEMP/shards"
-          shard_dirs=()
-          while IFS=$'\t' read -r shard rid; do
-            dest="$RUNNER_TEMP/shards/$shard"
-            mkdir -p "$dest"
-            gh run download "$rid" -R "$REPO" -n "bench-shard-${shard}-${rid}" -D "$dest"
-            shard_dirs+=("$dest")
-          done < <(python3 - <<'PYEOF'
-          import json, os
-          shards = json.loads(os.environ["ALL_SHARDS"])
-          completed = json.loads(os.environ["COMPLETED_SHARDS"])
-          for s in shards:
-              print(f"{s}\t{completed[s]}")
-          PYEOF
-          )
-          python3 ci/stress-compare.py \
-            --merge-reports "${shard_dirs[@]}" \
-            --out-dir "$PWD/target/stress-compare"
-          cat "$PWD/target/stress-compare/summary.md" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload merged stress comparison report
-        if: steps.status.outputs.all_done == 'true' && needs.plan.outputs.sharded == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bench-router-${{ github.run_id }}
-          path: target/stress-compare
-          retention-days: 30
-
-      - name: Download single-job report for archiving
-        if: steps.status.outputs.all_done == 'true' && needs.plan.outputs.sharded != 'true' && inputs.archive_to_bench
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: bench-router-${{ github.run_id }}
-          path: target/stress-compare
 
       - name: Archive stress comparison report to bench branch
-        if: steps.status.outputs.all_done == 'true' && inputs.archive_to_bench
+        if: success() && steps.cloud-gate.outputs.skip != 'true' && inputs.archive_to_bench
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
