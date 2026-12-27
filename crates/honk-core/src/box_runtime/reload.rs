@@ -62,9 +62,17 @@ pub fn resolve_inbound_certificate_providers(
                 data_directory: Some(dir),
                 ..
             } if !domain.is_empty() => {
-                let base = std::path::Path::new(dir).join(&domain[0]);
-                tls.certificate_path = Some(base.with_extension("crt").to_string_lossy().into());
-                tls.key_path = Some(base.with_extension("key").to_string_lossy().into());
+                let base = std::path::Path::new(dir);
+                tls.certificate_path = Some(
+                    base.join(format!("{}.crt", domain[0]))
+                        .to_string_lossy()
+                        .into(),
+                );
+                tls.key_path = Some(
+                    base.join(format!("{}.key", domain[0]))
+                        .to_string_lossy()
+                        .into(),
+                );
             }
             Cp::OriginCa { .. } => anyhow::bail!(
                 "inbound '{tag}': certificate_provider '{cp_tag}' has no certificate/key"

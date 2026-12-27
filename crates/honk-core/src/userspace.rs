@@ -895,6 +895,7 @@ mod tests {
             json_router(serde_json::json!({}))
                 .unwrap()
                 .core
+                .state
                 .raw_default_dns
                 .load(std::sync::atomic::Ordering::Relaxed)
         );
