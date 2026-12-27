@@ -27,6 +27,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
   changes:
@@ -199,7 +201,7 @@ jobs:
             // Fail-closed: force rebuild on filter failure, force-push, ci:full, or manual dispatch.
             const ebpfForce = filterFailed || pushFallback || full || dispatch || (push && process.env.EVENT_FORCED === "true");
             const ebpfObjChanged = filters["ebpf-object"] === "true";
-            const needMainObj = code || floor || heavy || android || ebpfRecent;
+            const needMainObj = floor || heavy || android || ebpfRecent;
             const needRtObj = floor || ebpfRecent;
             const buildMain = needMainObj && (ebpfForce || ebpfObjChanged || process.env.EBPF_CACHE_HIT !== "true");
             const buildRt = needRtObj && (ebpfForce || ebpfObjChanged || process.env.EBPF_RT_CACHE_HIT !== "true");
@@ -429,8 +431,6 @@ jobs:
     timeout-minutes: 25
     env:
       WORKSPACE_FEATURES: honk-native-api/gateway,honk-core/dns_syslog,honk-core/server
-      CARGO_PROFILE_TEST_DEBUG: 0
-      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read Rust toolchain
@@ -899,8 +899,8 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
           workspaces: . -> target
-      - name: Install build and VM dependencies
-        run: .github/ci/install-vm-deps.sh
+      - name: Install build dependencies
+        run: .github/ci/install-vm-deps.sh build
       - name: Select the linker and generator
         run: |
           {
@@ -983,8 +983,6 @@ jobs:
         with:
           tool: nextest
       - name: Run eBPF-feature unit tests
-        env:
-          CARGO_PROFILE_TEST_DEBUG: 0
         run: cargo nextest run --locked -p honk-core --features ebpf,native_api --lib --profile ci
       - name: Upload eBPF unit-test JUnit
         if: failure()
@@ -993,8 +991,6 @@ jobs:
           name: ebpf-unit-junit
           path: target/nextest/ci/junit.xml
       - name: Build and archive kernel VM test binaries and eBPF objects
-        env:
-          CARGO_PROFILE_TEST_DEBUG: 0
         run: |
           set -euo pipefail
           bash .github/ci/prepare-kernel-test-bins.sh
@@ -1037,8 +1033,8 @@ jobs:
         run: |
           set -euo pipefail
           echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - name: Install build and VM dependencies
-        run: .github/ci/install-vm-deps.sh
+      - name: Install VM dependencies
+        run: .github/ci/install-vm-deps.sh vm
       - name: Configure KVM
         run: |
           set -euo pipefail
@@ -1455,17 +1451,9 @@ jobs:
         run: |
           cargo test --locked -p honk-box --no-default-features --features clash_api,userspace_native_api,tailscale
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p honk-config --lib
+          cargo test --locked -p honk-config -p honk-platform -p honk-netstack -p honk-tun --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p honk-platform --lib
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p honk-transport --lib system_dns::
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p honk-router --lib srs_mmap::
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p honk-netstack --lib
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p honk-tun --lib
+          cargo test --locked -p honk-transport -p honk-router --lib -- system_dns:: srs_mmap::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p honk-core --no-default-features --features userspace,rprx,tailscale --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

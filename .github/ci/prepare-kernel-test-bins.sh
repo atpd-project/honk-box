@@ -13,8 +13,7 @@ fi
 {
   cargo test -p honk-core --features ebpf,native_api --lib --test ebpf_datapath_test --no-run --message-format=json-render-diagnostics || exit $?
   cargo test -p honk-ebpf-runtime --features ebpf,native_api --lib --no-run --message-format=json-render-diagnostics || exit $?
-  cargo test -p honk-nfqueue --lib --no-run --message-format=json-render-diagnostics || exit $?
-  cargo test -p honk-outbound --lib --no-run --message-format=json-render-diagnostics || exit $?
+  cargo test -p honk-nfqueue -p honk-outbound --lib --no-run --message-format=json-render-diagnostics || exit $?
 } | jq -sr '
   def executable($name):
     [.[] | select(.reason == "compiler-artifact" and .target.name == $name and .executable != null) | .executable]
