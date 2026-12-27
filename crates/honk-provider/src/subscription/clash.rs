@@ -765,7 +765,7 @@ fn apply_protocol(mapping: &Mapping, node: &mut Node) -> Result<(), &'static str
         OutboundConfig::Direct
         | OutboundConfig::Block
         | OutboundConfig::Chain(_)
-        | OutboundConfig::Bridge
+        | OutboundConfig::Bridge(_)
         | OutboundConfig::Tailscale => {
             unreachable!()
         }

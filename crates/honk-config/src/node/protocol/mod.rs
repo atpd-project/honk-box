@@ -202,6 +202,53 @@ impl DialerOptions {
     }
 }
 
+/// How Linux and rooted Android set up the packet bridge of a `bridge` outbound. Zero numbers in
+/// the configuration mean unset, as in sing-box.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BridgeConfig {
+    /// The name of the bridge's own TUN.
+    pub bridge_name: Option<String>,
+    pub iproute2_table_index: Option<u32>,
+    pub iproute2_rule_index: Option<u32>,
+}
+
+impl BridgeConfig {
+    pub(in crate::node) fn check(&self) -> Result<(), ValidationFailure> {
+        let is_name = |name: &str| {
+            name.len() <= 15
+                && !matches!(name, "." | "..")
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_graphic() && !matches!(b, b'/' | b':' | b'%'))
+        };
+        if self
+            .bridge_name
+            .as_deref()
+            .is_some_and(|name| !is_name(name))
+        {
+            return Err(ValidationFailure::new(
+                Some("bridge_name"),
+                "bridge_name must be an interface name of at most 15 characters",
+            ));
+        }
+        // `default`, `main` and `local` belong to the system.
+        if matches!(self.iproute2_table_index, Some(253..=255)) {
+            return Err(ValidationFailure::new(
+                Some("iproute2_table_index"),
+                "iproute2_table_index must not be a table of the system (253 to 255)",
+            ));
+        }
+        // The rules of the bridge must come before those for `main`.
+        if self.iproute2_rule_index.is_some_and(|index| index >= 32766) {
+            return Err(ValidationFailure::new(
+                Some("iproute2_rule_index"),
+                "iproute2_rule_index must be below 32766",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum OutboundConfig {
     Shadowsocks(ShadowsocksConfig),
@@ -223,7 +270,7 @@ pub enum OutboundConfig {
     Block,
     Chain(ChainConfig),
     /// Its `interface` is the node's [`DialerOptions::bind_interface`](super::DialerOptions).
-    Bridge,
+    Bridge(BridgeConfig),
     Tailscale,
 }
 
@@ -254,7 +301,7 @@ impl OutboundConfig {
             NodeProtocol::Direct => Self::Direct,
             NodeProtocol::Block => Self::Block,
             NodeProtocol::Chain => Self::Chain(ChainConfig::new(Vec::new())),
-            NodeProtocol::Bridge => Self::Bridge,
+            NodeProtocol::Bridge => Self::Bridge(BridgeConfig::default()),
             NodeProtocol::Tailscale => Self::Tailscale,
         }
     }
@@ -279,7 +326,7 @@ impl OutboundConfig {
             Self::Direct => NodeProtocol::Direct,
             Self::Block => NodeProtocol::Block,
             Self::Chain(_) => NodeProtocol::Chain,
-            Self::Bridge => NodeProtocol::Bridge,
+            Self::Bridge(_) => NodeProtocol::Bridge,
             Self::Tailscale => NodeProtocol::Tailscale,
         }
     }
@@ -304,7 +351,7 @@ impl OutboundConfig {
             | Self::Direct
             | Self::Block
             | Self::Chain(_)
-            | Self::Bridge
+            | Self::Bridge(_)
             | Self::Tailscale => None,
         }
     }
@@ -329,7 +376,7 @@ impl OutboundConfig {
             | Self::Direct
             | Self::Block
             | Self::Chain(_)
-            | Self::Bridge
+            | Self::Bridge(_)
             | Self::Tailscale => None,
         }
     }
@@ -504,7 +551,7 @@ impl OutboundConfig {
                 }
                 fp
             }
-            Self::Direct | Self::Block | Self::Chain(_) | Self::Bridge | Self::Tailscale => {
+            Self::Direct | Self::Block | Self::Chain(_) | Self::Bridge(_) | Self::Tailscale => {
                 String::new()
             }
         }

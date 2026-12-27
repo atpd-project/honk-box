@@ -146,7 +146,7 @@ impl Node {
         if let Some(hops) = self.chain_hops() {
             return self.validate_chain(hops);
         }
-        if matches!(self.outbound, OutboundConfig::Bridge) {
+        if let OutboundConfig::Bridge(bridge) = &self.outbound {
             return if !self.host.is_empty() || self.port != 0 {
                 Err(invalid(Some("server"), "a bridge outbound has no server"))
             } else if self.dialer.detour.is_some() {
@@ -155,7 +155,7 @@ impl Node {
                     "detour is not supported on this outbound type",
                 ))
             } else {
-                Ok(())
+                bridge.check()
             };
         }
         if self.host().trim().is_empty()
@@ -817,7 +817,7 @@ fn validate_chain_hop_target(node: &Node, index: usize) -> Result<(), &'static s
     match node.outbound {
         OutboundConfig::Direct
         | OutboundConfig::Block
-        | OutboundConfig::Bridge
+        | OutboundConfig::Bridge(_)
         | OutboundConfig::Tailscale => Err("chain hop must be a proxy node, not a builtin"),
         OutboundConfig::Chain(_) => Err("chain hop must not be another chain"),
         _ if index > 0 && !node.supports_tunneled_dial() => {
@@ -1089,7 +1089,7 @@ fn visit_resolved_detours(
                 target.outbound,
                 OutboundConfig::Direct
                     | OutboundConfig::Block
-                    | OutboundConfig::Bridge
+                    | OutboundConfig::Bridge(_)
                     | OutboundConfig::Tailscale
                     | OutboundConfig::Chain(_)
             ) {

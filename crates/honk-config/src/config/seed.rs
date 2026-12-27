@@ -987,17 +987,18 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
             {
                 self.builtin_tags.insert(tag.to_owned(), builtin);
             }
-            if kind == "bridge" {
-                // They name sing-box's own device and policy routes.
-                for key in ["bridge_name", "iproute2_table_index", "iproute2_rule_index"] {
-                    obj.remove(key);
-                }
+            let bridges = cfg!(any(
+                target_os = "linux",
+                target_os = "android",
+                all(windows, target_arch = "x86_64")
+            ));
+            if kind == "bridge" && !bridges {
                 self.diagnostics.push(DetailedDiagnostic::warning(
                     "bridge-outbound-is-direct",
                     self.source.clone(),
                     SettingPath::new("outbounds").index(idx).field("type"),
                     crate::diagnostic::SafeValue::Redacted,
-                    "packets are forwarded only from a TUN of the Windows x64 client; elsewhere this outbound connects directly, by its 'interface' if set",
+                    "packets are forwarded only on Linux, rooted Android and Windows x64; here this outbound connects directly, by its 'interface' if set",
                 ));
             }
             if builtin.is_some() || kind == "dns" {

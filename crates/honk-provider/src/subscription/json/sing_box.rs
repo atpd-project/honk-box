@@ -144,7 +144,7 @@ fn parse_protocol(
         OutboundConfig::Direct
         | OutboundConfig::Block
         | OutboundConfig::Chain(_)
-        | OutboundConfig::Bridge
+        | OutboundConfig::Bridge(_)
         | OutboundConfig::Tailscale => unreachable!(),
     }
 
