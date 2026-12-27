@@ -11,6 +11,7 @@ pub mod config_diagnostics;
 pub mod download_route;
 pub mod marked_http;
 pub mod ntp;
+pub mod relay;
 pub mod rule_set;
 pub mod rule_set_remote;
 pub mod state;

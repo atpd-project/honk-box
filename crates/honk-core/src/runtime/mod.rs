@@ -27,8 +27,6 @@ pub use cli::{
 #[cfg(test)]
 pub(crate) use compiled::CompiledFeatures;
 pub(crate) use gateway::report_runtime_admission_error;
-#[cfg(all(test, feature = "clash_api"))]
-pub(crate) use gateway::startup_clash_mode;
 pub use gateway::*;
 #[cfg(test)]
 pub(crate) use gateway::{

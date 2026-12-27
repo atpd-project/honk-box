@@ -452,6 +452,21 @@ mod tests {
         );
     }
 
+    /// A cached Clash mode still in `modes`, else `default_mode`, else `Rule`.
+    #[cfg(feature = "clash_api")]
+    fn startup_clash_mode(
+        mode_db: Option<&CacheDb>,
+        modes: &[String],
+        default_mode: &str,
+    ) -> String {
+        let known = |mode: &str| honk_config::experimental::clash_mode_id(modes, mode).is_some();
+        mode_db
+            .and_then(|db| db.load_clash_mode())
+            .filter(|mode| known(mode))
+            .or_else(|| known(default_mode).then(|| default_mode.to_owned()))
+            .unwrap_or_else(|| "Rule".to_owned())
+    }
+
     #[cfg(feature = "clash_api")]
     #[tokio::test]
     async fn a_cached_clash_mode_is_restored_only_when_enabled_explicitly() {
@@ -468,7 +483,7 @@ mod tests {
             plane.init_cache_db(Some(Arc::clone(&state)), None).await;
             assert!(plane.cache_db().is_some());
             assert_eq!(
-                crate::runtime::startup_clash_mode(
+                startup_clash_mode(
                     plane.mode_db().as_deref(),
                     &honk_router::builtin_clash_modes(),
                     "Direct"
@@ -493,17 +508,13 @@ mod tests {
         plane.init_cache_db(Some(Arc::clone(&state)), None).await;
         let db = plane.mode_db();
         let declared = ["Rule", "Global", "Direct", "Google VPN"].map(str::to_owned);
-        let restored = crate::runtime::startup_clash_mode(db.as_deref(), &declared, "Direct");
+        let restored = startup_clash_mode(db.as_deref(), &declared, "Direct");
         // ModeState resolves the cached spelling to the declared one.
         let state = crate::mode::ModeState::with_modes(declared.into(), &restored, "");
         assert_eq!((state.mode.as_str(), state.mode_id), ("Google VPN", 3));
         // A removed custom mode falls back to default_mode.
         assert_eq!(
-            crate::runtime::startup_clash_mode(
-                db.as_deref(),
-                &honk_router::builtin_clash_modes(),
-                "Direct"
-            ),
+            startup_clash_mode(db.as_deref(), &honk_router::builtin_clash_modes(), "Direct"),
             "Direct"
         );
     }

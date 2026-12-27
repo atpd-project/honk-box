@@ -183,3 +183,106 @@ impl Lifecycle for EbpfInboundComponent {
         drain_res.and(finalize_res)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::box_runtime::BoxRuntime;
+
+    struct FailingLaterComponent {
+        log: Arc<parking_lot::Mutex<Vec<&'static str>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Lifecycle for FailingLaterComponent {
+        fn name(&self) -> &str {
+            "failing_later"
+        }
+
+        async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
+            if stage == StartStage::Start {
+                self.log.lock().push("later_start_fail");
+                anyhow::bail!("injected later component start failure");
+            }
+            Ok(())
+        }
+
+        async fn close(&self) -> anyhow::Result<()> {
+            self.log.lock().push("later_close");
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn ebpf_component_drains_prepared_plane_and_closes_idempotently_on_later_start_failure() {
+        let mut config = honk_config::Config::default();
+        config.ensure_builtin_nodes();
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        let dns_router = Arc::new(
+            honk_dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting::default()).unwrap(),
+        );
+        let forwarder = Arc::new(
+            honk_dns::forwarder::DnsForwarder::new(
+                Arc::new(
+                    honk_dns::upstream_pool::UpstreamPool::new(&[], dns_router.clone()).unwrap(),
+                ),
+                Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(1))),
+                dns_router,
+            )
+            .with_cache_enabled(false),
+        );
+        let plane = ControlPlane::new(
+            config,
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+            honk_router::Router::new(&[], "direct").unwrap(),
+            Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
+            honk_dns::DnsResolver::new(&honk_config::dns::DnsConfig::default()).unwrap(),
+            forwarder,
+        )
+        .unwrap();
+        plane.startup_downgrades().record_userspace_only();
+
+        let (fatal_tx, _fatal_rx) = oneshot::channel();
+        let comp = Arc::new(EbpfInboundComponent::new(plane, fatal_tx));
+        let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
+
+        let mut rt = BoxRuntime::new();
+        rt.register_component(Arc::clone(&comp) as Arc<dyn Lifecycle>);
+        rt.register_component(Arc::new(FailingLaterComponent {
+            log: Arc::clone(&log),
+        }));
+        {
+            let comp = Arc::clone(&comp);
+            let log = Arc::clone(&log);
+            rt.set_pre_close_drain(move || {
+                Box::pin(async move {
+                    assert!(matches!(*comp.slot.lock().await, EbpfSlot::Prepared { .. }));
+                    comp.drain_and_retire(true)
+                        .await
+                        .expect("prepared plane drains cleanly");
+                    assert!(matches!(*comp.slot.lock().await, EbpfSlot::Drained(_)));
+                    log.lock().push("drain_and_retire");
+                })
+            });
+        }
+
+        let err = rt.start().await.expect_err("later component fails Start");
+        assert!(
+            err.to_string()
+                .contains("injected later component start failure"),
+            "{err:#}"
+        );
+        assert_eq!(
+            *log.lock(),
+            vec!["later_start_fail", "drain_and_retire", "later_close"]
+        );
+        assert!(comp.drained.load(Ordering::Acquire));
+        assert!(matches!(*comp.slot.lock().await, EbpfSlot::Closed));
+
+        comp.drain_and_retire(true)
+            .await
+            .expect("repeated drain_and_retire is idempotent");
+        comp.close().await.expect("repeated close is idempotent");
+        assert!(matches!(*comp.slot.lock().await, EbpfSlot::Closed));
+    }
+}

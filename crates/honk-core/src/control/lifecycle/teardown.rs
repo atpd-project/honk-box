@@ -269,7 +269,8 @@ impl ControlPlane {
         epoch: Option<&mut RuntimeEpoch>,
         mut fatal: Option<anyhow::Error>,
     ) -> anyhow::Result<()> {
-        retain_error(&mut fatal, self.drain_and_retire(epoch, None).await);
+        let drain_fatal = fatal.as_ref().map(|err| anyhow::anyhow!("{err:#}"));
+        retain_error(&mut fatal, self.drain_and_retire(epoch, drain_fatal).await);
         retain_error(&mut fatal, self.finalize_shutdown().await);
         fatal.map_or(Ok(()), Err)
     }

@@ -16,7 +16,7 @@ use super::observation::NativeObservation;
 use super::store::{DatabaseStartup, SourceStore};
 use super::{NativeServer, NativeState};
 use honk_core::configuration::SourceUpdate;
-use honk_core::control::{ControlCommand, ControlPlane, EnginePhase};
+use honk_core::control::{ControlCommand, ControlPlane};
 use honk_provider::subscription::SubscriptionSupervisorHandle;
 
 /// The native listener and, once started, the configuration coordinator.

@@ -115,21 +115,6 @@ pub(crate) fn prepare_runtime_data_dir(
     prepare_runtime_data_dir_with_fallback(requested, std::env::current_dir)
 }
 
-/// A cached Clash mode still in `modes`, else `default_mode`, else `Rule`.
-#[cfg(feature = "clash_api")]
-pub(crate) fn startup_clash_mode(
-    mode_db: Option<&honk_provider::state::cache::CacheDb>,
-    modes: &[String],
-    default_mode: &str,
-) -> String {
-    let known = |mode: &str| honk_config::experimental::clash_mode_id(modes, mode).is_some();
-    mode_db
-        .and_then(|db| db.load_clash_mode())
-        .filter(|mode| known(mode))
-        .or_else(|| known(default_mode).then(|| default_mode.to_owned()))
-        .unwrap_or_else(|| "Rule".to_owned())
-}
-
 fn report_startup_failure(diagnostics: &[DetailedDiagnostic]) {
     for d in diagnostics.iter().filter(|d| !d.terminal) {
         eprintln!(
@@ -167,37 +152,41 @@ fn publish_failed_phase(notifier: &PhaseNotifier) {
 /// `drain_and_retire(true)` outside the 10s limit, retire generations, close
 /// `BoxRuntime` (or finalize directly if `[1]` was never registered), then
 /// finalize persistence before returning `error` (locks outlive all joins).
-struct AbortState<'a> {
+struct AbortState {
     cp: Option<crate::control::ControlPlane>,
     ebpf: Option<Arc<EbpfInboundComponent>>,
     core: Option<Arc<crate::engine::EngineCore>>,
     subscriptions: Option<subscription::SubscriptionSupervisor>,
     #[cfg(feature = "clash_api")]
-    clash_api: Option<Arc<dyn honk_adapter::Lifecycle>>,
+    clash_api: Arc<tokio::sync::Mutex<Option<Arc<dyn honk_adapter::Lifecycle>>>>,
     #[cfg(feature = "native_api")]
-    native_bridge: Option<&'a dyn native_bridge::NativeApiBridge>,
+    native_bridge: Option<Arc<dyn native_bridge::NativeApiBridge>>,
     #[cfg(feature = "native_api")]
     native_started: bool,
     #[cfg(feature = "native_api")]
+    native_shutdown_done: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(feature = "native_api")]
     phase_notifier: Option<PhaseNotifier>,
-    #[cfg(not(feature = "native_api"))]
-    _marker: std::marker::PhantomData<&'a ()>,
 }
 
-impl AbortState<'_> {
+impl AbortState {
     async fn abort(mut self, error: anyhow::Error) -> anyhow::Error {
-        #[cfg(feature = "clash_api")]
-        if let Some(c) = self.clash_api.take() {
-            let _ = c.close().await;
-        }
         #[cfg(feature = "native_api")]
-        if self.native_started {
+        if self.native_started
+            && !self
+                .native_shutdown_done
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
             if let Some(n) = &self.phase_notifier {
                 publish_failed_phase(n);
             }
-            if let Some(bridge) = self.native_bridge {
+            if let Some(bridge) = self.native_bridge.as_deref() {
                 bridge.shutdown(true).await;
             }
+        }
+        #[cfg(feature = "clash_api")]
+        if let Some(c) = self.clash_api.lock().await.take() {
+            let _ = c.close().await;
         }
         if let Some(c) = &self.core {
             c.set_datapath_executor(None);
@@ -394,6 +383,9 @@ pub async fn run_with_apis(
         Box<dyn native_bridge::NativeApiBridge>,
     >,
 ) -> anyhow::Result<()> {
+    #[cfg(feature = "native_api")]
+    let native_api_bridge: Option<Arc<dyn native_bridge::NativeApiBridge>> =
+        native_api_bridge.map(Arc::from);
     #[cfg(feature = "native_api")]
     let (started_at, started) = (std::time::SystemTime::now(), std::time::Instant::now());
     let mut diagnostics = Vec::new();
@@ -867,21 +859,26 @@ pub async fn run_with_apis(
             .startup_downgrades()
             .record_nfqueue_unavailable();
     }
+    #[cfg(feature = "clash_api")]
+    let clash_api_slot: Arc<tokio::sync::Mutex<Option<Arc<dyn honk_adapter::Lifecycle>>>> =
+        Arc::new(tokio::sync::Mutex::new(None));
+    #[cfg(feature = "native_api")]
+    let native_shutdown_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut abort = AbortState {
         cp: None,
         ebpf: None,
         core: Some(Arc::clone(&core)),
         subscriptions: None,
         #[cfg(feature = "clash_api")]
-        clash_api: None,
+        clash_api: Arc::clone(&clash_api_slot),
         #[cfg(feature = "native_api")]
-        native_bridge: native_api_bridge.as_deref(),
+        native_bridge: native_api_bridge.clone(),
         #[cfg(feature = "native_api")]
         native_started: false,
         #[cfg(feature = "native_api")]
+        native_shutdown_done: Arc::clone(&native_shutdown_done),
+        #[cfg(feature = "native_api")]
         phase_notifier: None,
-        #[cfg(not(feature = "native_api"))]
-        _marker: std::marker::PhantomData,
     };
     #[cfg(feature = "native_api")]
     if native_enabled {
@@ -962,8 +959,6 @@ pub async fn run_with_apis(
         .clash_api
         .clone();
     #[cfg(feature = "clash_api")]
-    let mut clash_api_component: Option<Arc<dyn honk_adapter::Lifecycle>> = None;
-    #[cfg(feature = "clash_api")]
     let has_api_services = control_plane
         .config_handle()
         .read()
@@ -985,7 +980,17 @@ pub async fn run_with_apis(
         } else {
             clash_cfg.external_controller.clone()
         };
-        let listen = listen_str.parse::<std::net::SocketAddr>().ok();
+        let listen = match listen_str.parse::<std::net::SocketAddr>() {
+            Ok(listen) => Some(listen),
+            Err(_) if clash_cfg.external_controller.is_empty() => None,
+            Err(error) => {
+                warn!(
+                    "invalid clash_api external_controller '{}': {}",
+                    clash_cfg.external_controller, error
+                );
+                None
+            }
+        };
         if listen.is_some() || has_api_services {
             let Some(factory) = clash_api_factory else {
                 abort.cp = Some(control_plane);
@@ -1036,11 +1041,11 @@ pub async fn run_with_apis(
                 if let Err(err) = component.start(stage).await {
                     abort.cp = Some(control_plane);
                     abort.subscriptions = Some(subscription_supervisor);
-                    abort.clash_api = Some(component);
+                    *abort.clash_api.lock().await = Some(component);
                     return Err(abort.abort(err).await);
                 }
             }
-            clash_api_component = Some(component);
+            *clash_api_slot.lock().await = Some(component);
         }
     }
 
@@ -1076,10 +1081,6 @@ pub async fn run_with_apis(
         Err(err) => {
             abort.cp = Some(control_plane);
             abort.subscriptions = Some(subscription_supervisor);
-            #[cfg(feature = "clash_api")]
-            {
-                abort.clash_api = clash_api_component;
-            }
             return Err(abort.abort(err).await);
         }
     };
@@ -1135,18 +1136,39 @@ pub async fn run_with_apis(
     core.attach_box_runtime(&box_rt);
     {
         let comp = Arc::clone(&ebpf_comp);
+        let core = Arc::clone(&core);
+        #[cfg(feature = "clash_api")]
+        let clash_api_slot = Arc::clone(&clash_api_slot);
+        #[cfg(feature = "native_api")]
+        let native_api_bridge = native_api_bridge.clone();
+        #[cfg(feature = "native_api")]
+        let native_shutdown_done = Arc::clone(&native_shutdown_done);
+        #[cfg(feature = "native_api")]
+        let phase_notifier = phase_notifier.clone();
         box_rt.set_pre_close_drain(move || {
             Box::pin(async move {
-                let _ = comp.drain_and_retire(true).await;
+                #[cfg(feature = "native_api")]
+                if native_started
+                    && !native_shutdown_done.swap(true, std::sync::atomic::Ordering::AcqRel)
+                {
+                    publish_failed_phase(&phase_notifier);
+                    if let Some(bridge) = native_api_bridge.as_deref() {
+                        bridge.shutdown(true).await;
+                    }
+                }
+                #[cfg(feature = "clash_api")]
+                if let Some(component) = clash_api_slot.lock().await.take() {
+                    let _ = component.close().await;
+                }
+                if let Err(err) = comp.drain_and_retire(true).await {
+                    warn!(%err, "startup eBPF drain_and_retire was incomplete");
+                }
+                core.retire_generations();
             })
         });
     }
     if let Err(error) = box_rt.start().await {
         abort.ebpf = Some(ebpf_comp);
-        #[cfg(feature = "clash_api")]
-        {
-            abort.clash_api = clash_api_component;
-        }
         return Err(abort.abort(error).await);
     }
 
@@ -1249,7 +1271,7 @@ pub async fn run_with_apis(
     sighup_handle.abort();
     let _ = sighup_handle.await;
     #[cfg(feature = "native_api")]
-    if native_started {
+    if native_started && !native_shutdown_done.swap(true, std::sync::atomic::Ordering::AcqRel) {
         if fatal_err.is_some() {
             publish_failed_phase(&phase_notifier);
         }
@@ -1258,7 +1280,7 @@ pub async fn run_with_apis(
         }
     }
     #[cfg(feature = "clash_api")]
-    if let Some(component) = clash_api_component.take() {
+    if let Some(component) = clash_api_slot.lock().await.take() {
         let _ = component.close().await;
     }
     let drain_res = ebpf_comp.drain_and_retire(fatal_err.is_some()).await;
