@@ -353,7 +353,9 @@ async fn auth_middleware(
     if state.deny_public && public_peer {
         return refuse(StatusCode::FORBIDDEN, "forbidden").into_response();
     }
-    if req.method() == axum::http::Method::OPTIONS {
+    if req.method() == axum::http::Method::OPTIONS
+        || (req.method() == axum::http::Method::GET && req.uri().path() == "/api")
+    {
         return next.run(req).await;
     }
     let peer = req
@@ -430,7 +432,9 @@ fn timestamp(at: SystemTime) -> String {
 fn build_router(state: Arc<NativeApiState>) -> Router {
     let mut router = Router::new();
     if state.native.enabled {
-        router = router.merge(api_routes().with_state(Arc::clone(&state.engine)));
+        router = router
+            .route("/api", get(discovery))
+            .merge(api_routes().with_state(Arc::clone(&state.engine)));
     }
     if state.mcp_enabled {
         router = router.route(
@@ -455,7 +459,13 @@ fn cors(native: &NativeApiConfig) -> CorsLayer {
         .filter_map(|origin| parse_native_origin(origin))
         .collect();
     CorsLayer::new()
-        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+        ])
         .allow_headers([
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
@@ -521,11 +531,52 @@ fn api_routes() -> Router<Arc<Engine>> {
         )
         .route("/api/v1/operations/reload", post(config::reload))
         .route("/api/v1/reload", post(config::reload_path))
-        .route("/api/v1/x-honk/runtime/mode", put(control::set_mode))
+        .route(
+            "/api/v1/x-honk/runtime/mode",
+            get(control::get_mode).put(control::set_mode),
+        )
+        .route("/api/v1/geodata", get(control::geodata))
+        .route("/api/v1/geodata/update", post(control::geodata_update))
         .route("/api/v1/x-honk/tailscale", get(read::tailscale))
         .route(
             "/api/v1/x-honk/datapath/diagnostics",
             get(datapath::diagnostics),
         )
         .layer(DefaultBodyLimit::max(config::MAX_BODY_BYTES))
+}
+
+/// Public like the gateway discovery: a dashboard learns the auth mode and
+/// links before it holds a credential. Token mode means the configured
+/// secret itself is the bearer token, so there is no login round trip.
+async fn discovery(State(state): State<Arc<NativeApiState>>) -> Json<Value> {
+    Json(json!({
+        "name": "daeuniverse/native",
+        "status": "draft",
+        "api_major": 1,
+        "base_path": "/api/v1",
+        "links": {
+            "version": "/api/v1/version",
+            "capabilities": "/api/v1/capabilities",
+            "config": "/api/v1/config",
+            "config_validate": "/api/v1/config/validate",
+            "runtime": "/api/v1/runtime",
+            "runtime_outbounds": "/api/v1/runtime/outbounds",
+            "logs": null,
+            "providers": "/api/v1/providers",
+            "rules": "/api/v1/rules",
+            "geodata": "/api/v1/geodata",
+            "auth_setup": null,
+            "auth_login": null,
+            "auth_logout": null,
+            "x-honk": {
+                "datapath_diagnostics": "/api/v1/x-honk/datapath/diagnostics",
+            },
+        },
+        "auth": {
+            "mode": "token",
+            "setup_required": false,
+            "anonymous_loopback": state.native.allow_anonymous_loopback,
+            "anonymous": state.anonymous,
+        },
+    }))
 }

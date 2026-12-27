@@ -634,6 +634,44 @@ pub(super) fn routes() -> Router<Arc<NativeState>> {
             ),
         )
         .route(
+            "/api/v1/geodata",
+            resource(
+                get(
+                    |State(state): App, Extension(id): Id, uri: Uri| async move {
+                        let config = state.config.read().await.clone();
+                        respond(
+                            parse_query(&uri, &[], &id)
+                                .map(|_| Json(crate::geodata::assets(&config)).into_response()),
+                            id,
+                        )
+                    },
+                ),
+                &["GET"],
+            ),
+        )
+        .route(
+            "/api/v1/geodata/update",
+            resource(
+                post(
+                    |State(state): App, Extension(id): Id, uri: Uri| async move {
+                        let result =
+                            parse_query(&uri, &[], &id).and_then(|_| state.require_running());
+                        respond(
+                            match result {
+                                Ok(()) => {
+                                    let config = state.config.read().await.clone();
+                                    Ok(Json(crate::geodata::update(&config).await).into_response())
+                                }
+                                Err(error) => Err(error),
+                            },
+                            id,
+                        )
+                    },
+                ),
+                &["POST"],
+            ),
+        )
+        .route(
             "/api/v1/dns/rules",
             resource(
                 get(

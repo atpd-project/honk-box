@@ -6,6 +6,7 @@
 mod dns_rule_text;
 #[cfg(all(unix, feature = "gateway"))]
 pub mod gateway;
+mod geodata;
 mod limits;
 mod mcp;
 pub mod userspace;
