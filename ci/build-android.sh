@@ -37,7 +37,7 @@ expected_ebpf=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' \
   "$repo_root/crates/honk-ebpf/rust-toolchain.toml")
 [[ -f "$ebpf" ]] || { echo "error: missing same-revision eBPF object $ebpf" >&2; exit 1; }
 [[ -f "$ebpf_toolchain" ]] || { echo "error: missing $ebpf_toolchain" >&2; exit 1; }
-if ! "$host_readelf" -S "$ebpf" | grep -q '\.BTF'; then
+if ! grep -q '\.BTF' <<<"$("$host_readelf" -S "$ebpf")"; then
   echo "error: same-revision eBPF object has no .BTF section" >&2
   exit 1
 fi

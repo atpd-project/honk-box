@@ -46,6 +46,7 @@ watchdog=$!
 heartbeat=$!
 # vng waits for the console to close, so the background jobs and their sleeps
 # must not hold it or outlive the gate.
+# shellcheck disable=SC2154 # job is the trap loop variable, assigned when the trap fires
 trap 'for job in "$watchdog" "$heartbeat"; do pkill -P "$job" 2>/dev/null || true; kill "$job" 2>/dev/null || true; done' EXIT
 
 # A single hung netns case otherwise burns the whole 45-minute step timeout
