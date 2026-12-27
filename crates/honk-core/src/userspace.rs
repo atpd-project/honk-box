@@ -25,21 +25,16 @@ use honk_group::group::{
     GroupManager, OwnedTarget, ScoreSelectionContext, SelectionNetwork, SelectorNetworks, Target,
 };
 use honk_inbound::{InboundMeta, InboundRouter, InboundStatus, TargetAddr};
-use honk_outbound::proxy::{
-    AsyncReadWrite, DialFailureScope, DialRef, PacketTransport, ProxyRegistry, ProxyStream,
-    UdpSocketTransport, dial_failure_scope,
-};
+use honk_outbound::proxy::{AsyncReadWrite, PacketTransport, ProxyRegistry};
 use honk_outbound::runtime::OutboundRuntimeRegistry;
 use honk_router::{
-    CompiledPredicate, ConnectionInfo, ResolvedName, Router, SharedMatchers, SniffPlan, Sniffed,
-    dial_addrs,
+    CompiledPredicate, ConnectionInfo, ResolvedName, Router, SharedMatchers, Sniffed, dial_addrs,
 };
-#[cfg(not(target_os = "windows"))]
-use tokio::net::TcpStream;
-use tokio::net::UdpSocket;
 
-use crate::connection_tracker::{ConnectionTracker, FlowPath};
-use crate::flow_sniff::{FlowSniffer, or_dns_name};
+use crate::connection_tracker::ConnectionTracker;
+use crate::flow_router::FlowRouter;
+use crate::flow_router::dns::{FlowDns, SystemDnsFallback, SystemResolver};
+use crate::flow_router::source::{FlowSnapshot, FlowStateSource, GenerationStamp};
 use crate::mode::{ModeState, SharedModeState};
 use crate::stats::StatsManager;
 use honk_dns::DnsResolver;
@@ -47,23 +42,23 @@ use honk_dns::routing::DnsRouter;
 use honk_dns::upstream_pool::UpstreamPool;
 use honk_provider::state::StateDb;
 
+#[cfg(test)]
 mod bridge;
 mod decide;
-mod failover;
 mod health;
 mod inspect;
 mod reload;
 mod reload_check;
+#[cfg(test)]
 mod resolve;
 #[cfg(feature = "tailscale")]
 mod tailscale;
-use resolve::dial_target;
 
 /// Update the global WAN egress interface used by bypass-marked outbound sockets.
 pub use honk_transport::util::set_wan_device;
 
 /// Optional platform hook resolving a client socket's owning process name.
-pub type ProcessLookupFn = Arc<dyn Fn(SocketAddr, bool) -> Option<String> + Send + Sync>;
+pub use crate::flow_router::ProcessLookupFn;
 
 /// Resolved outbound decision from [`UserspaceRouter::decide`].
 #[derive(Clone)]
@@ -81,38 +76,6 @@ fn groups_on_path(groups: &GroupManager, chain: &[String]) -> Vec<String> {
         .filter(|name| groups.get_group_policy(name).is_some())
         .cloned()
         .collect()
-}
-
-/// Keeps the kind of the I/O error that caused a failed dial.
-fn dial_io_error(error: anyhow::Error) -> io::Error {
-    let kind = error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<io::Error>())
-        .map_or(io::ErrorKind::Other, io::Error::kind);
-    io::Error::new(kind, error)
-}
-
-/// Tries every address in turn, each with an equal share of the time that is left.
-#[cfg(not(target_os = "windows"))]
-async fn connect_direct_any(addrs: &[SocketAddr], timeout: Duration) -> io::Result<TcpStream> {
-    let timed_out = || io::Error::new(io::ErrorKind::TimedOut, "direct TCP connect timed out");
-    if let [addr] = addrs {
-        return tokio::time::timeout(timeout, honk_transport::util::connect_direct(*addr))
-            .await
-            .map_err(|_| timed_out())?;
-    }
-    let deadline = std::time::Instant::now() + timeout;
-    let mut last = io::Error::new(io::ErrorKind::AddrNotAvailable, "DNS lookup empty");
-    for (index, addr) in addrs.iter().enumerate() {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        let share = left / u32::try_from(addrs.len() - index).unwrap_or(u32::MAX);
-        match tokio::time::timeout(share, honk_transport::util::connect_direct(*addr)).await {
-            Ok(Ok(stream)) => return Ok(stream),
-            Ok(Err(error)) => last = error,
-            Err(_) => last = timed_out(),
-        }
-    }
-    Err(last)
 }
 
 impl std::fmt::Debug for RouteDecision {
@@ -145,7 +108,8 @@ struct UserspaceState {
     rule_summaries: Vec<(String, String, String)>,
     nodes: Arc<HashMap<String, Node>>,
     /// What may lead to a `bridge` outbound.
-    bridges: crate::bridged::Bridges,
+    bridges: Arc<crate::bridged::Bridges>,
+    policy_fingerprint: [u8; 32],
     needs_process_lookup: bool,
     runtimes: Arc<OutboundRuntimeRegistry>,
     dns_resolver: Arc<DnsResolver>,
@@ -286,7 +250,11 @@ impl UserspaceState {
         groups.bind_transport_quality(&runtimes);
         dns_pool.set_group_manager_snapshot(Arc::clone(&groups));
 
-        let bridges = crate::bridged::Bridges::of(nodes.values(), cfg_groups.iter());
+        let bridges = Arc::new(crate::bridged::Bridges::of(
+            nodes.values(),
+            cfg_groups.iter(),
+        ));
+        let policy_fingerprint = router.policy_fingerprint();
         Ok(Self {
             config: Arc::new(cfg.clone()),
             router,
@@ -296,6 +264,7 @@ impl UserspaceState {
             rule_summaries,
             nodes,
             bridges,
+            policy_fingerprint,
             needs_process_lookup,
             runtimes,
             dns_resolver: Arc::new(dns_resolver),
@@ -380,6 +349,54 @@ fn with_tailnet_nodes(cfg: &Config) -> Config {
     cfg
 }
 
+struct UserspaceFlowSource {
+    state: Arc<parking_lot::RwLock<Arc<UserspaceState>>>,
+    endpoints: Arc<EndpointManager>,
+    mode: SharedModeState,
+    dns_names: honk_dns::ReverseMapping,
+    os_resolver: Arc<parking_lot::RwLock<Option<IpAddr>>>,
+    outbound_override: Option<String>,
+    system_resolver: Arc<dyn SystemResolver>,
+}
+
+#[async_trait]
+impl FlowStateSource for UserspaceFlowSource {
+    async fn snapshot(&self) -> FlowSnapshot {
+        let state = Arc::clone(&self.state.read());
+        let mode = self.mode.read().clone();
+        FlowSnapshot {
+            stamp: GenerationStamp {
+                policy_fingerprint: state.policy_fingerprint,
+                mode_id: mode.mode_id,
+            },
+            config: Arc::clone(&state.config),
+            router: state.router.clone(),
+            groups: Arc::clone(&state.groups),
+            runtimes: Arc::clone(&state.runtimes),
+            endpoints: Some(Arc::clone(&self.endpoints)),
+            bridges: Arc::clone(&state.bridges),
+            dns: FlowDns {
+                service: Some(state.dns_resolver.service().clone()),
+                reverse: Some(self.dns_names.clone()),
+                default_dns_fallback: state.os_dns_fallback,
+                system_fallback: SystemDnsFallback::UserspaceHostOrBesideTun,
+                system_resolver: Arc::clone(&self.system_resolver),
+            },
+            mode,
+            #[cfg(feature = "native_api")]
+            native_catalog: None,
+            os_resolver: *self.os_resolver.read(),
+            outbound_override: self.outbound_override.clone(),
+            needs_process_lookup: state.needs_process_lookup,
+            connect_timeout: state.connect_timeout,
+        }
+    }
+
+    fn bridges_hint(&self) -> Option<Arc<[honk_inbound::BridgeVia]>> {
+        self.state.read().bridges.vias.clone()
+    }
+}
+
 /// Unified cross-platform userspace router (`honk-router` + `GroupManager` +
 /// `OutboundRuntimeRegistry` + `EndpointManager` + `DnsResolver` +
 /// `AliveDialerSet` + `SharedModeState`).
@@ -393,17 +410,14 @@ pub struct UserspaceRouter {
     alive: Arc<AliveDialerSet>,
     endpoints: Arc<EndpointManager>,
     outbound_override: Option<String>,
-    os_resolver: Option<IpAddr>,
-    process_lookup: Option<ProcessLookupFn>,
+    os_resolver: Arc<parking_lot::RwLock<Option<IpAddr>>>,
     registry: Arc<ProxyRegistry>,
     state_db: Option<Arc<StateDb>>,
     mode: SharedModeState,
     tracker: Arc<ConnectionTracker>,
     stats: Arc<StatsManager>,
-    sniffer: FlowSniffer,
     dns_names: honk_dns::ReverseMapping,
-    /// The inbounds that started, one entry per tag.
-    inbounds: parking_lot::Mutex<Vec<Arc<InboundStatus>>>,
+    flow_router: FlowRouter,
     /// Counts the states applied so far.
     generation: AtomicU64,
 }
@@ -436,8 +450,28 @@ impl UserspaceRouter {
             default_mode,
             default_global,
         )));
+        let state = Arc::new(parking_lot::RwLock::new(initial_state));
+        let os_resolver = Arc::new(parking_lot::RwLock::new(None));
+        let outbound_override = outbound_override.map(str::to_owned);
+        let tracker = Arc::new(ConnectionTracker::new());
+        let dns_names = honk_dns::ReverseMapping::new(cfg.dns.reverse_mapping);
+        let flow_router = FlowRouter::new(
+            Arc::new(UserspaceFlowSource {
+                state: Arc::clone(&state),
+                endpoints: Arc::clone(&endpoints),
+                mode: Arc::clone(&mode),
+                dns_names: dns_names.clone(),
+                os_resolver: Arc::clone(&os_resolver),
+                outbound_override: outbound_override.clone(),
+                system_resolver: FlowDns::default_system_resolver(),
+            }),
+            Arc::clone(&registry),
+        )
+        .with_tracker(Some(Arc::clone(&tracker)))
+        .with_process_lookup(process_lookup)
+        .with_supports_dns(true);
         let router = Self {
-            state: Arc::new(parking_lot::RwLock::new(initial_state)),
+            state,
             #[cfg(feature = "tailscale")]
             tailnets: std::sync::OnceLock::new(),
             sources: parking_lot::Mutex::new(Sources {
@@ -447,28 +481,22 @@ impl UserspaceRouter {
             started: cfg.clone(),
             alive,
             endpoints,
-            outbound_override: outbound_override.map(str::to_owned),
-            os_resolver: None,
-            process_lookup,
+            outbound_override,
+            os_resolver,
             registry,
             state_db,
             mode,
-            tracker: Arc::new(ConnectionTracker::new()),
+            tracker,
             stats: Arc::new(StatsManager::new()),
-            sniffer: FlowSniffer::default(),
-            dns_names: honk_dns::ReverseMapping::new(cfg.dns.reverse_mapping),
-            inbounds: parking_lot::Mutex::default(),
+            dns_names,
+            flow_router,
             generation: AtomicU64::new(1),
         };
-        router.warn_unusable_references(&router.state());
-        router.interrupt_flows_on_change(&router.groups());
-        install_node_host_resolver(&router.state());
-        health::install_probers(
-            &router.state(),
-            &router.alive,
-            &router.registry,
-            &router.stats,
-        );
+        let initial = router.state();
+        router.warn_unusable_references(&initial);
+        router.interrupt_flows_on_change(&initial.groups, &initial.group_configs);
+        install_node_host_resolver(&initial);
+        health::install_probers(&initial, &router.alive, &router.registry, &router.stats);
         Ok(router)
     }
 
@@ -519,8 +547,8 @@ impl UserspaceRouter {
     }
 
     /// Names the DNS server this process gives the operating system, such as the TUN adapter's.
-    pub fn with_os_resolver(mut self, server: Option<IpAddr>) -> Self {
-        self.os_resolver = server;
+    pub fn with_os_resolver(self, server: Option<IpAddr>) -> Self {
+        *self.os_resolver.write() = server;
         self
     }
 
@@ -528,7 +556,7 @@ impl UserspaceRouter {
     fn is_known_resolver(&self, config: &Config, ip: IpAddr) -> bool {
         let ip = ip.to_canonical();
         if honk_config::experimental::is_non_public_ip(ip)
-            || self.os_resolver == Some(ip)
+            || *self.os_resolver.read() == Some(ip)
             || honk_transport::bootstrap::global_server()
                 .is_some_and(|server| server.ip().to_canonical() == ip)
         {
@@ -547,17 +575,26 @@ impl UserspaceRouter {
     }
 
     /// Lets a selection change end the flows a group with `interrupt_connections` carries.
-    fn interrupt_flows_on_change(&self, groups: &GroupManager) {
+    fn interrupt_flows_on_change(
+        &self,
+        groups: &GroupManager,
+        group_configs: &[honk_config::node::Group],
+    ) {
         if groups.has_interrupt_connections() {
             self.tracker.enable_for_interrupts();
         }
+        let group_ids: HashMap<String, String> = group_configs
+            .iter()
+            .map(|group| (group.name.clone(), group.id.to_string()))
+            .collect();
         let tracker = Arc::clone(&self.tracker);
         groups.set_interrupt_callback(Some(Arc::new(move |name, network| {
             let network = match network {
                 SelectionNetwork::Tcp => "tcp",
                 SelectionNetwork::Udp => "udp",
             };
-            for selected in tracker.snapshot_group(name, Some(network)) {
+            let group_key = group_ids.get(name).map_or(name, String::as_str);
+            for selected in tracker.snapshot_group(group_key, Some(network)) {
                 // Each stream's relay finishes its own close.
                 drop(tracker.start_close(selected));
             }
@@ -703,19 +740,6 @@ impl UserspaceRouter {
         self.state().rule_summaries.clone()
     }
 
-    /// The lookup copies the whole OS connection table, so it runs off the async workers.
-    async fn process_name(&self, src: SocketAddr, is_udp: bool) -> io::Result<Option<String>> {
-        let Some(lookup) = self.process_lookup.clone() else {
-            return Ok(None);
-        };
-        if !self.state().needs_process_lookup {
-            return Ok(None);
-        }
-        tokio::task::spawn_blocking(move || lookup(src, is_udp))
-            .await
-            .map_err(io::Error::other)
-    }
-
     pub fn decide(
         &self,
         domain: Option<&str>,
@@ -821,38 +845,6 @@ impl UserspaceRouter {
         (decision, rule_desc, groups)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn track_tcp(
-        &self,
-        stream: Box<dyn AsyncReadWrite>,
-        meta: &InboundMeta,
-        effective_target: &TargetAddr,
-        proxy: &str,
-        rule: String,
-        process: Option<String>,
-        groups: Vec<String>,
-        path: FlowPath,
-    ) -> Box<dyn AsyncReadWrite> {
-        if !self.tracker.is_enabled() {
-            return stream;
-        }
-        let (destination, domain) = match effective_target {
-            TargetAddr::Ip(addr) => (addr.to_string(), None),
-            TargetAddr::Domain(host, port) => (format!("{host}:{port}"), Some(host.clone())),
-        };
-        self.tracker.track_stream(
-            stream,
-            meta.src_addr,
-            destination,
-            domain,
-            proxy.to_owned(),
-            rule,
-            process,
-            groups,
-            path,
-        )
-    }
-
     fn resolve_outbound_name(
         &self,
         state: &UserspaceState,
@@ -919,444 +911,6 @@ impl UserspaceRouter {
     }
 }
 
-impl UserspaceRouter {
-    /// Dials one selected node and lets the result count for its health.
-    async fn dial_node(
-        &self,
-        state: &UserspaceState,
-        target: &OwnedTarget,
-        effective_target: &TargetAddr,
-        src_addr: SocketAddr,
-        family: IpVersion,
-    ) -> anyhow::Result<ProxyStream> {
-        let node = &target.node;
-        let (dial_addrs, dial_domain): (Vec<SocketAddr>, Option<&str>) = match effective_target {
-            TargetAddr::Ip(sock) => (vec![*sock], None),
-            TargetAddr::Domain(host, port) => {
-                let addrs = if matches!(
-                    node.protocol(),
-                    NodeProtocol::Socks5
-                        | NodeProtocol::Http
-                        | NodeProtocol::VLess
-                        | NodeProtocol::VMess
-                        | NodeProtocol::Trojan
-                        | NodeProtocol::SS
-                        | NodeProtocol::Hysteria2
-                        | NodeProtocol::Tuic
-                        | NodeProtocol::AnyTLS
-                        | NodeProtocol::Snell
-                        | NodeProtocol::Naive
-                        | NodeProtocol::TrustTunnel
-                ) {
-                    vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), *port)]
-                } else {
-                    let mut addrs =
-                        Self::resolve_domain_addrs(state, host, *port, src_addr).await?;
-                    // Only a bridge connects to the target itself, so only it can try the next.
-                    if !node.protocol().dials_target() {
-                        addrs.truncate(1);
-                    }
-                    anyhow::ensure!(!addrs.is_empty(), "DNS lookup empty");
-                    addrs
-                };
-                (addrs, Some(host.as_str()))
-            }
-        };
-        // A handshake can outlast the TCP connect that `connect_timeout` bounds.
-        let limit = state.connect_timeout * 2;
-        let dial = async {
-            let mut last = anyhow::anyhow!("no address to dial");
-            for dial_addr in dial_addrs {
-                let dialed = self.registry.dial_ref(
-                    Arc::clone(&state.runtimes),
-                    target.dial_ref(),
-                    dial_addr,
-                    dial_domain,
-                    state.connect_timeout,
-                );
-                match dialed.await {
-                    Ok(stream) => return Ok(stream),
-                    Err(error) => last = error,
-                }
-            }
-            Err(last)
-        };
-        let result = tokio::time::timeout(limit, dial).await.unwrap_or_else(|_| {
-            Err(io::Error::new(io::ErrorKind::TimedOut, "proxy dial timed out").into())
-        });
-        match &result {
-            Ok(_) if !target.uses_route_evidence() => {
-                self.alive_set()
-                    .report_available_traffic(node.id, ProbeDomain::Tcp, family);
-            }
-            Ok(_) => {}
-            Err(error) => {
-                self.report_dial_failure(state, target, error, ProbeDomain::Tcp, family);
-            }
-        }
-        result
-    }
-
-    /// Counts a failed dial against the node that caused it, as the gateway does.
-    fn report_dial_failure(
-        &self,
-        state: &UserspaceState,
-        target: &OwnedTarget,
-        error: &anyhow::Error,
-        domain: ProbeDomain,
-        family: IpVersion,
-    ) {
-        let scope = dial_failure_scope(error.as_ref());
-        if state.runtimes.is_shutdown()
-            || matches!(
-                scope,
-                DialFailureScope::Target | DialFailureScope::LocalRejection
-            )
-        {
-            return;
-        }
-        if let Some(owner) = target.failure_owner(error) {
-            // One offline peer, or a login still pending, says nothing about the tailnet.
-            let is_tailnet =
-                |node: &Node| node.id == owner && node.protocol() == NodeProtocol::Tailscale;
-            if state.nodes.values().any(is_tailnet) {
-                return;
-            }
-            self.alive_set()
-                .report_unavailable_traffic(owner, domain, family);
-            self.alive_set().record_dial_failure(owner, domain, family);
-            self.alive_set().notify_check_tcp(owner);
-        }
-    }
-
-    async fn connect_tcp(
-        &self,
-        meta: &InboundMeta,
-        target: &TargetAddr,
-        pname: Option<String>,
-        sniff: &Sniffed,
-    ) -> io::Result<Box<dyn AsyncReadWrite>> {
-        let reloads = self.tracker.reloads();
-        let state = self.state();
-        let effective_target = target;
-        let (domain, dst_ip) = match effective_target {
-            TargetAddr::Domain(d, _) => (Some(d.as_str()), None),
-            TargetAddr::Ip(sock) => (None, Some(sock.ip())),
-        };
-        let resolved = self
-            .run_resolve_rules(&state, meta, target, "tcp", pname.as_deref())
-            .await?;
-        let dial_target = dial_target(target, &resolved);
-        let (decision, rule_desc, groups) = self.decide_with_meta(
-            &state,
-            domain,
-            dst_ip,
-            effective_target.port(),
-            meta.src_addr,
-            "tcp",
-            pname.as_deref(),
-            Some(meta),
-            sniff,
-            &resolved,
-        );
-        let target = match decision {
-            RouteDecision::Direct => {
-                #[cfg(not(target_os = "windows"))]
-                let stream = {
-                    let stream = if let TargetAddr::Ip(addr) = target
-                        && resolved.is_empty()
-                    {
-                        connect_direct_any(std::slice::from_ref(addr), state.connect_timeout)
-                            .await?
-                    } else {
-                        let addrs =
-                            Self::target_addrs(&state, target, &resolved, meta.src_addr).await?;
-                        connect_direct_any(&addrs, state.connect_timeout).await?
-                    };
-                    let _ = stream.set_nodelay(true);
-                    stream
-                };
-                #[cfg(target_os = "windows")]
-                let stream = match effective_target {
-                    TargetAddr::Ip(addr) => {
-                        honk_transport::util::connect_marked_addr(
-                            *addr,
-                            None,
-                            state.connect_timeout,
-                        )
-                        .await?
-                    }
-                    TargetAddr::Domain(..) => {
-                        let addrs =
-                            Self::target_addrs(&state, target, &resolved, meta.src_addr).await?;
-                        honk_transport::util::connect_marked_resolved(
-                            &addrs,
-                            None,
-                            state.connect_timeout,
-                        )
-                        .await?
-                    }
-                };
-                return Ok(self.track_tcp(
-                    Box::new(stream),
-                    meta,
-                    effective_target,
-                    "direct",
-                    rule_desc,
-                    pname,
-                    groups,
-                    FlowPath {
-                        dial: None,
-                        reloads,
-                    },
-                ));
-            }
-            RouteDecision::Block => {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "blocked by outbound policy",
-                ));
-            }
-            RouteDecision::Endpoint(ep) => {
-                let target_addr =
-                    Self::first_target_addr(&state, target, &resolved, meta.src_addr).await?;
-                let ps = ep
-                    .dial_tcp(target_addr, state.connect_timeout)
-                    .await
-                    .map_err(io::Error::other)?;
-                return Ok(self.track_tcp(
-                    ps.stream,
-                    meta,
-                    effective_target,
-                    ep.tag(),
-                    rule_desc,
-                    pname,
-                    groups,
-                    FlowPath {
-                        dial: None,
-                        reloads,
-                    },
-                ));
-            }
-            RouteDecision::Node(n) => *n,
-        };
-        crate::bridged::refuse_host(meta, &target.node, &dial_target)?;
-        let family = match &dial_target {
-            TargetAddr::Ip(addr) if addr.is_ipv6() => IpVersion::V6,
-            _ => IpVersion::V4,
-        };
-        let mut result = self
-            .dial_node(&state, &target, &dial_target, meta.src_addr, family)
-            .await;
-        let (mut target, mut groups) = (target, groups);
-        if let Err(error) = &result
-            && !matches!(
-                dial_failure_scope(error.as_ref()),
-                DialFailureScope::Target | DialFailureScope::LocalRejection
-            )
-            && let Some(other) = self
-                .dial_other_member(
-                    &state,
-                    &target,
-                    &groups,
-                    &dial_target,
-                    meta.src_addr,
-                    family,
-                )
-                .await
-        {
-            result = Ok(other.stream);
-            (target, groups) = (other.target, other.groups);
-        }
-        let proxy_stream = result.map_err(dial_io_error)?;
-        let path = FlowPath {
-            dial: Some(target.key()),
-            reloads,
-        };
-        Ok(self.track_tcp(
-            proxy_stream.stream,
-            meta,
-            effective_target,
-            &target.node.name,
-            rule_desc,
-            pname,
-            groups,
-            path,
-        ))
-    }
-}
-
-impl UserspaceRouter {
-    async fn within_setup_limit<T>(
-        &self,
-        connect: impl Future<Output = io::Result<T>>,
-    ) -> io::Result<T> {
-        // The gateway's budget for one connection, here also covering lookups.
-        let limit = (self.state().connect_timeout * 4).max(Duration::from_secs(10));
-        tokio::time::timeout(limit, connect)
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connection setup timed out"))?
-    }
-
-    fn sniff_plan(
-        &self,
-        meta: &InboundMeta,
-        dst: SocketAddr,
-        protocol: &'static str,
-        process_name: Option<&str>,
-    ) -> Option<SniffPlan> {
-        let state = self.state();
-        if !state.router.may_sniff_userspace() {
-            return None;
-        }
-        let info = Self::build_conn_info(
-            None,
-            Some(dst.ip()),
-            dst.port(),
-            meta.src_addr,
-            protocol,
-            process_name,
-            Some(meta),
-            self.mode.read().mode_id,
-            &or_dns_name(Sniffed::default(), &self.dns_names, &TargetAddr::Ip(dst)),
-        );
-        state.router.userspace_sniff_plan(&info)
-    }
-
-    async fn open_udp_internal(
-        &self,
-        meta: &InboundMeta,
-        target: &TargetAddr,
-        held: &mut Vec<Vec<u8>>,
-        more: Option<&mut tokio::sync::mpsc::Receiver<Vec<u8>>>,
-    ) -> io::Result<Arc<dyn PacketTransport>> {
-        let effective_target = target;
-        let domain = match target {
-            TargetAddr::Ip(_) => None,
-            TargetAddr::Domain(host, _) => Some(host.as_str()),
-        };
-        let pname = self.process_name(meta.src_addr, true).await?;
-        let sniff = match target {
-            TargetAddr::Ip(dst) => {
-                let plan = self.sniff_plan(meta, *dst, "udp", pname.as_deref());
-                self.sniffer
-                    .udp(plan, meta.src_addr, *dst, held, more)
-                    .await
-            }
-            TargetAddr::Domain(..) => Sniffed::default(),
-        };
-        let sniff = or_dns_name(sniff, &self.dns_names, target);
-        let reloads = self.tracker.reloads();
-        let state = self.state();
-        let found = self
-            .run_resolve_rules(&state, meta, target, "udp", pname.as_deref())
-            .await?;
-        let resolved = Self::first_target_addr(&state, target, &found, meta.src_addr).await?;
-        // A reload may have finished during the awaits above, but what was found
-        // belongs to the rules of `state`.
-        let state = if found.is_empty() {
-            self.state()
-        } else {
-            state
-        };
-        let domain_opt = domain.filter(|_| dial_addrs(&found).is_none());
-        let (decision, rule, groups) = self.decide_with_meta(
-            &state,
-            domain,
-            Some(resolved.ip()),
-            resolved.port(),
-            meta.src_addr,
-            "udp",
-            pname.as_deref(),
-            Some(meta),
-            &sniff,
-            &found,
-        );
-        let target = match decision {
-            RouteDecision::Direct => {
-                let bind_addr = honk_transport::util::udp_bind_addr(resolved)?;
-                let sock = UdpSocket::bind(bind_addr).await?;
-                honk_transport::util::mark_direct_udp(&sock)?;
-                sock.connect(resolved).await?;
-                return Ok(self.tracker.track_packets(
-                    Arc::new(UdpSocketTransport::new(Arc::new(sock), resolved)),
-                    meta.src_addr,
-                    effective_target,
-                    "direct".to_owned(),
-                    rule,
-                    pname,
-                    groups,
-                    FlowPath {
-                        dial: None,
-                        reloads,
-                    },
-                ));
-            }
-            RouteDecision::Block => {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "blocked by outbound policy",
-                ));
-            }
-            RouteDecision::Endpoint(ep) => {
-                let transport = ep.dial_udp(resolved).await.map_err(io::Error::other)?;
-                return Ok(self.tracker.track_packets(
-                    transport,
-                    meta.src_addr,
-                    effective_target,
-                    ep.tag().to_owned(),
-                    rule,
-                    pname,
-                    groups,
-                    FlowPath {
-                        dial: None,
-                        reloads,
-                    },
-                ));
-            }
-            RouteDecision::Node(n) => *n,
-        };
-        crate::bridged::refuse_host(meta, &target.node, &TargetAddr::Ip(resolved))?;
-        let generation = Arc::clone(&state.runtimes);
-        let timeout = state.connect_timeout;
-        let family = if resolved.is_ipv6() {
-            IpVersion::V6
-        } else {
-            IpVersion::V4
-        };
-        let transport = match target.dial_ref() {
-            DialRef::Node(id) => {
-                self.registry
-                    .dial_udp_transport_runtime(generation, id, resolved, domain_opt, timeout)
-                    .await
-            }
-            DialRef::Route(route) => {
-                self.registry
-                    .dial_udp_route(generation, route, resolved, domain_opt, timeout)
-                    .await
-            }
-        }
-        .map_err(|error| {
-            self.report_dial_failure(&state, &target, &error, ProbeDomain::DataUdp, family);
-            dial_io_error(error)
-        })?;
-        let path = FlowPath {
-            dial: Some(target.key()),
-            reloads,
-        };
-        Ok(self.tracker.track_packets(
-            transport,
-            meta.src_addr,
-            effective_target,
-            target.node.name,
-            rule,
-            pname,
-            groups,
-            path,
-        ))
-    }
-}
-
 #[async_trait]
 impl InboundRouter for UserspaceRouter {
     async fn open_tcp(
@@ -1364,12 +918,7 @@ impl InboundRouter for UserspaceRouter {
         meta: &InboundMeta,
         target: &TargetAddr,
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
-        self.within_setup_limit(async {
-            let pname = self.process_name(meta.src_addr, false).await?;
-            let known = or_dns_name(Sniffed::default(), &self.dns_names, target);
-            self.connect_tcp(meta, target, pname, &known).await
-        })
-        .await
+        self.flow_router.open_tcp(meta, target).await
     }
 
     async fn open_tcp_with_sniff(
@@ -1378,26 +927,9 @@ impl InboundRouter for UserspaceRouter {
         target: &TargetAddr,
         stream: &mut (dyn tokio::io::AsyncRead + Unpin + Send),
     ) -> io::Result<(Box<dyn AsyncReadWrite>, Vec<u8>)> {
-        let state = self.state();
-        let pname = if self.process_lookup.is_some() && state.needs_process_lookup {
-            self.within_setup_limit(self.process_name(meta.src_addr, false))
-                .await?
-        } else {
-            None
-        };
-        // Sniffing has its own timeout, so a silent client does not use up the dial's.
-        let (sniff, buffered) = match target {
-            TargetAddr::Ip(dst) if state.router.may_sniff_userspace() => {
-                let plan = self.sniff_plan(meta, *dst, "tcp", pname.as_deref());
-                self.sniffer.tcp(plan, meta, *dst, stream).await
-            }
-            _ => Default::default(),
-        };
-        let sniff = or_dns_name(sniff, &self.dns_names, target);
-        let upstream = self
-            .within_setup_limit(self.connect_tcp(meta, target, pname, &sniff))
-            .await?;
-        Ok((upstream, buffered))
+        self.flow_router
+            .open_tcp_with_sniff(meta, target, stream)
+            .await
     }
 
     async fn open_udp(
@@ -1405,8 +937,7 @@ impl InboundRouter for UserspaceRouter {
         meta: &InboundMeta,
         target: &TargetAddr,
     ) -> io::Result<Arc<dyn PacketTransport>> {
-        self.open_udp_internal(meta, target, &mut Vec::new(), None)
-            .await
+        self.flow_router.open_udp(meta, target).await
     }
 
     async fn open_udp_with_sniff(
@@ -1416,11 +947,13 @@ impl InboundRouter for UserspaceRouter {
         held: &mut Vec<Vec<u8>>,
         more: Option<&mut tokio::sync::mpsc::Receiver<Vec<u8>>>,
     ) -> io::Result<Arc<dyn PacketTransport>> {
-        self.open_udp_internal(meta, target, held, more).await
+        self.flow_router
+            .open_udp_with_sniff(meta, target, held, more)
+            .await
     }
 
     fn bridges(&self) -> Option<Arc<[honk_inbound::BridgeVia]>> {
-        self.state.read().bridges.vias.clone()
+        self.flow_router.bridges()
     }
 
     async fn bridge_flow(
@@ -1430,19 +963,17 @@ impl InboundRouter for UserspaceRouter {
         dst: SocketAddr,
         first: &[u8],
     ) -> Option<honk_inbound::BridgeGrant> {
-        self.grant_bridge(meta, network, dst, first).await
+        self.flow_router
+            .bridge_flow(meta, network, dst, first)
+            .await
     }
 
     fn inbound_started(&self, status: InboundStatus) {
-        let mut inbounds = self.inbounds.lock();
-        inbounds.retain(|known| {
-            (known.kind, &known.tag, known.listen) != (status.kind, &status.tag, status.listen)
-        });
-        inbounds.push(Arc::new(status));
+        self.flow_router.inbound_started(status);
     }
 
     fn supports_dns(&self) -> bool {
-        true
+        self.flow_router.supports_dns()
     }
 
     async fn handle_dns(
@@ -1451,13 +982,7 @@ impl InboundRouter for UserspaceRouter {
         src_addr: SocketAddr,
         stream: bool,
     ) -> Option<Vec<u8>> {
-        let resolver = Arc::clone(&self.state().dns_resolver);
-        resolver
-            .answer_client(query, src_addr, stream)
-            .await
-            .inspect(|answer| self.dns_names.record(answer))
-            .inspect_err(|error| tracing::debug!(%error, "intercepted DNS query failed"))
-            .ok()
+        self.flow_router.handle_dns(query, src_addr, stream).await
     }
 }
 
@@ -1465,6 +990,17 @@ impl InboundRouter for UserspaceRouter {
 mod tests {
     use super::*;
     use crate::flow_sniff::test_packets::{ECH, quic_hello, tls_hello};
+    use tokio::net::UdpSocket;
+
+    fn flow_dns_for(state: &UserspaceState) -> FlowDns {
+        FlowDns {
+            service: Some(state.dns_resolver.service().clone()),
+            reverse: None,
+            default_dns_fallback: state.os_dns_fallback,
+            system_fallback: SystemDnsFallback::UserspaceHostOrBesideTun,
+            system_resolver: FlowDns::default_system_resolver(),
+        }
+    }
 
     #[test]
     fn raw_health_has_no_address_for_a_detoured_node() {
@@ -1887,12 +1423,25 @@ mod tests {
     async fn direct_tries_the_next_address() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let open = listener.local_addr().unwrap();
-        // Nothing listens on this loopback address.
-        let closed = SocketAddr::new("127.0.0.2".parse().unwrap(), open.port());
-        let stream = super::connect_direct_any(&[closed, open], Duration::from_secs(5))
-            .await
-            .unwrap();
-        assert_eq!(stream.peer_addr().unwrap(), open);
+        let router = json_router(serde_json::json!({
+            "dns": {
+                "servers": [{
+                    "tag": "h", "type": "hosts",
+                    "predefined": { "dual.example": ["127.0.0.2", "127.0.0.1"] }
+                }],
+                "final": "h"
+            },
+            "route": { "final": "direct" }
+        }))
+        .unwrap();
+        let target = TargetAddr::Domain("dual.example".into(), open.port());
+        let tm = tun_meta();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::try_join!(router.open_tcp(&tm, &target), listener.accept())
+        })
+        .await
+        .unwrap()
+        .unwrap();
     }
 
     #[test]
@@ -2375,7 +1924,9 @@ mod tests {
         let lookup = async |dns: serde_json::Value| {
             let router = json_router(serde_json::json!({ "dns": dns })).unwrap();
             let state = router.state();
-            UserspaceRouter::resolve_domain_addrs(&state, "localhost", 80, local_src()).await
+            flow_dns_for(&state)
+                .resolve_for_source("localhost", local_src())
+                .await
         };
         assert!(
             json_router(serde_json::json!({}))
@@ -2419,17 +1970,15 @@ mod tests {
         )
         .unwrap();
         state.os_dns_fallback = true;
-        UserspaceRouter::resolve_domain_addrs(&state, "localhost", 80, local_src())
+        flow_dns_for(&state)
+            .resolve_for_source("localhost", local_src())
             .await
             .unwrap();
 
         let as_is = lookup(serde_json::json!({ "servers": server, "final": "as_is" }))
             .await
             .unwrap();
-        assert!(
-            as_is.iter().all(|addr| addr.ip().is_loopback()),
-            "{as_is:?}"
-        );
+        assert!(as_is.iter().all(IpAddr::is_loopback), "{as_is:?}");
     }
 
     #[tokio::test]
@@ -2578,13 +2127,13 @@ mod tests {
             }))
             .unwrap();
             let state = router.state();
-            let lookup =
-                |host| UserspaceRouter::resolve_domain_addrs(&state, host, 443, local_src());
-            let addrs = tokio::time::timeout(Duration::from_secs(5), lookup("site.example"))
+            let dns = flow_dns_for(&state);
+            let lookup = |host| dns.resolve_for_source(host, local_src());
+            let ips = tokio::time::timeout(Duration::from_secs(5), lookup("site.example"))
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(addrs, ["192.0.2.1:443".parse().unwrap()]);
+            assert_eq!(ips, ["192.0.2.1".parse::<IpAddr>().unwrap()]);
             assert!(entry.count() > crossed, "{detour} was not used");
             assert!(lookup("x.ads.example").await.is_err());
         }
@@ -2730,6 +2279,27 @@ mod tests {
             assert_eq!(opened.is_err(), blocked, "{rule}");
             assert_eq!(held, packets, "{rule}");
         }
+    }
+
+    #[tokio::test]
+    async fn udp_domain_block_before_ip_rule_does_not_resolve_first() {
+        let router = json_router(serde_json::json!({
+            "route": {
+                "rules": [
+                    { "domain": ["blocked.invalid"], "outbound": "block" },
+                    { "ip_cidr": ["10.0.0.0/8"], "outbound": "direct" }
+                ],
+                "final": "direct"
+            }
+        }))
+        .unwrap();
+        let target = TargetAddr::Domain("blocked.invalid".into(), 443);
+        let err = router
+            .open_udp(&tun_meta(), &target)
+            .await
+            .map(drop)
+            .expect_err("blocked domain must fail");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
     }
 
     crate::proxy_sniff_tests::proxy_sniff_tests!(|config: Config| {

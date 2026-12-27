@@ -209,7 +209,7 @@ impl FlowSnapshot {
         if t.eq_ignore_ascii_case("block") {
             return (O::Block, Vec::new());
         }
-        if let Some(n) = self.config.nodes().find(|n| n.name == t) {
+        if let Some(n) = self.groups.node_by_name(t) {
             return (O::Node(Box::new(OwnedTarget::node(n.clone()))), Vec::new());
         }
         if let Some(ep) = self.endpoints.as_ref().and_then(|m| m.get(t)) {

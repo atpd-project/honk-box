@@ -276,25 +276,24 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_dial_does_not_mark_the_tailnet_dead() {
+        use honk_inbound::{InboundMeta, InboundRouter, TargetAddr};
         let router = router();
-        let state = router.state();
-        let node = state.nodes["home"].clone();
+        let node = router.state().nodes["home"].clone();
         assert!(!router.alive_set().is_registered(node.id));
-        let target = honk_group::group::OwnedTarget::node(node.clone());
+        let meta = InboundMeta {
+            inbound_name: "tun".into(),
+            inbound_type: "tun",
+            protocol: "tun",
+            auth_user: None,
+            src_addr: "127.0.0.1:50000".parse().unwrap(),
+        };
         let peer: SocketAddr = "100.64.0.9:443".parse().unwrap();
         for _ in 0..5 {
-            let dialed = router
-                .dial_node(
-                    &state,
-                    &target,
-                    &honk_inbound::TargetAddr::Ip(peer),
-                    "127.0.0.1:50000".parse().unwrap(),
-                    IpVersion::V4,
-                )
-                .await;
+            let dialed = router.open_tcp(&meta, &TargetAddr::Ip(peer)).await;
             assert!(dialed.is_err(), "no engine runs");
         }
         let alive = router.alive_set();
         assert!(alive.is_alive_for(node.id, ProbeDomain::Tcp, IpVersion::V4));
+        assert!(!alive.is_failure_demoted(node.id, ProbeDomain::Tcp, IpVersion::V4));
     }
 }

@@ -82,7 +82,7 @@ impl UserspaceRouter {
                     .set_selector_choice(group, &choice, SelectorNetworks::Udp);
             }
         }
-        self.interrupt_flows_on_change(&new_state.groups);
+        self.interrupt_flows_on_change(&new_state.groups, &new_state.group_configs);
         install_node_host_resolver(&new_state);
         health::install_probers(&new_state, &self.alive, &self.registry, &self.stats);
         #[cfg(feature = "tailscale")]
@@ -121,6 +121,7 @@ impl UserspaceRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connection_tracker::FlowPath;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
