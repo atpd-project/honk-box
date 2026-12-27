@@ -466,6 +466,18 @@ impl ControlPlaneHandle {
                 }
                 if matches!(mode_constraint, OutboundConstraint::Group)
                     && manager.group(&outbound_name).is_none()
+                    && !self
+                        .active_routing_plan
+                        .read()
+                        .plan
+                        .group_slots
+                        .get(config.group_count()..)
+                        .is_some_and(|s1_slots| {
+                            s1_slots.iter().any(|(_, name)| name == &outbound_name)
+                                && manager
+                                    .node_by_name(&outbound_name)
+                                    .is_some_and(Config::is_s1_bare_node)
+                        })
                 {
                     return Err(honk_outbound::proxy::PacketRejection::Cancelled.into());
                 }

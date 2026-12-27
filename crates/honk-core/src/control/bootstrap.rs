@@ -59,7 +59,10 @@ impl PreparedControlPlane {
         );
         let direct_target = direct_check_addr(config.routing.default_domain_resolver_server());
         alive_set.set_direct_check_addr(direct_target.clone());
-        let mut reachable = build_outbound_id_map(&config);
+        let initial_routing_plan = Arc::new(ControlPlane::compile_routing_plan_with_previous(
+            &config, &router, None,
+        )?);
+        let mut reachable = build_outbound_id_map_with_plan(&config, &initial_routing_plan);
         let (added, _) = alive_set.sync_registrations(health_registrations(&config, &reachable));
         let node_count = config.node_count();
         info!(
@@ -142,7 +145,6 @@ impl PreparedControlPlane {
         let pinned_groups = group_manager.read().clone();
         dns_upstream_pool.set_group_manager_snapshot(Arc::clone(&pinned_groups));
         dns_upstream_pool.set_traffic_router_snapshot(Arc::clone(&pinned_router));
-        let initial_routing_plan = Arc::new(ControlPlane::compile_routing_plan(&config, &router)?);
         Ok(Self {
             config,
             router,
@@ -280,13 +282,22 @@ impl ControlPlane {
         ebpf.publish_routing_plan(&initial_routing_plan, &[])
             .map_err(|error| anyhow::anyhow!("publish initial routing policy: {error:#}"))?;
         pinned_groups.publish_route_health_with_udp(config.runtime().udp_check_dns.as_deref());
-        let snapshot = initial_route_connectivity(&initial_routing_plan, &pinned_groups);
+        let snapshot =
+            initial_route_connectivity(&initial_routing_plan, &pinned_groups, &alive_set);
         publish_group_connectivity(ebpf.as_mut(), &snapshot)?;
         let initial_generation = ebpf.routing_policy_generation();
         let ebpf_arc = Arc::new(RwLock::new(ebpf));
         let router_arc = Arc::new(RwLock::new(router));
         let interrupt_groups = config.groups_vec();
         let config = Arc::new(config);
+        let initial_s1_owners = compute_s1_slot_owners(&config, &initial_routing_plan);
+        let mut startup_diagnostics =
+            honk_provider::config_diagnostics::ActiveDiagnostics::default();
+        config.append_unresolved_routing_target_warnings(
+            &honk_config::diagnostic::DiagnosticSources::new(None).root(),
+            config.awaiting_subscription_body(),
+            &mut startup_diagnostics.buckets.static_diagnostics,
+        );
         let initial_routing_plan = routing_matcher::ActiveRoutingPlan::new(
             initial_routing_plan,
             &pinned_groups,
@@ -350,9 +361,7 @@ impl ControlPlane {
         let control_plane = Self {
             dns_audit: dns_audit_worker,
             config: config_arc,
-            diagnostics: std::sync::Arc::new(parking_lot::RwLock::new(
-                honk_provider::config_diagnostics::ActiveDiagnostics::default(),
-            )),
+            diagnostics: std::sync::Arc::new(parking_lot::RwLock::new(startup_diagnostics)),
             reload_lock: tokio::sync::Mutex::new(()),
             log_files: LogFiles {
                 cli_override: None,
@@ -433,6 +442,10 @@ impl ControlPlane {
             #[cfg(feature = "clash_api")]
             clash_api_ready: None,
             active_routing_plan: Arc::new(parking_lot::RwLock::new(initial_routing_plan)),
+            s1_slot_fences: Arc::new(parking_lot::RwLock::new(
+                [0; honk_config::Config::S1_USER_SLOTS],
+            )),
+            s1_slot_owners: parking_lot::RwLock::new(initial_s1_owners),
             #[cfg(feature = "reload_bench_counters")]
             reload_slow_path_entries: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
@@ -527,12 +540,14 @@ impl ControlPlane {
         let provider = self.dns_controller.runtime_provider();
         #[cfg(feature = "native_api_ebpf")]
         {
+            let plan = Arc::clone(&self.active_routing_plan.read().plan);
+            let trace_config = config_with_s1_trace_groups(&config, &plan);
             let dictionary = honk_ebpf_runtime::kernel::KernelTraceDictionary::prepare(
                 &native.instance_id,
                 provider.current_generation().get(),
                 &*self.router.read().await,
-                &config,
-                &self.active_routing_plan.read().plan,
+                &trace_config,
+                &plan,
             );
             if let Some(dictionary) = dictionary {
                 self.ebpf

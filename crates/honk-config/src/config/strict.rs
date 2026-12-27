@@ -404,7 +404,10 @@ impl Config {
     pub fn check_references(&self) -> Result<Option<DetailedDiagnostic>, DetailedConfigError> {
         self.validate_detailed()?;
         let Err(error) = self.clone().assemble(crate::resolve_group_filters) else {
-            return Ok(None);
+            let mut warnings = Vec::new();
+            let source = DiagnosticSources::new(None).root();
+            self.append_unresolved_routing_target_warnings(&source, true, &mut warnings);
+            return Ok(warnings.into_iter().next());
         };
         // Fetched nodes join by name at runtime, so only a configuration
         // without subscriptions proves that a name has no target.

@@ -524,8 +524,11 @@ impl ControlPlane {
                 let _config = self.config.read().await;
                 let mut ebpf = self.ebpf.write().await;
                 let manager = self.group_manager.read();
-                let snapshot =
-                    initial_route_connectivity(&self.active_routing_plan.read().plan, &manager);
+                let snapshot = initial_route_connectivity(
+                    &self.active_routing_plan.read().plan,
+                    &manager,
+                    &self.alive_set,
+                );
                 publish_group_connectivity(ebpf.as_mut(), &snapshot)?;
             }
             #[cfg(feature = "ebpf")]

@@ -1585,23 +1585,16 @@ mod builtin_nodes_tests {
     }
 
     #[test]
-    fn test_validate_rejects_bare_node_outbounds() {
+    fn test_validate_accepts_bare_node_outbounds() {
         let mut config = Config::default();
         config.push_node(test_node("vn"));
 
         config.routing.rules.push(rule_to("vn"));
-        let error = config.validate_detailed().unwrap_err();
-        assert_eq!(error.diagnostic.code, "unknown-routing-target");
-        assert_eq!(
-            error.diagnostic.setting.to_string(),
-            "routing.rules[1].outbound"
-        );
+        assert!(config.validate_detailed().is_ok());
 
         config.routing.rules.clear();
         config.routing.default_outbound = "vn".into();
-        let error = config.validate_detailed().unwrap_err();
-        assert_eq!(error.diagnostic.code, "unknown-routing-target");
-        assert_eq!(error.diagnostic.setting.to_string(), "routing.fallback");
+        assert!(config.validate_detailed().is_ok());
     }
 
     #[test]

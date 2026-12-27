@@ -457,15 +457,15 @@ impl UdpLoopState {
             None
         } else {
             group_manager = self.handle.group_manager.read();
-            let Some(group) = self
+            let Some(owner) = self
                 .handle
-                .committed_udp_group(&group_manager, route.outbound())
+                .committed_udp_owner(&group_manager, route.outbound())
             else {
                 debug!(%src_addr, %original_dst, outbound = route.outbound(),
                     "Dropping UDP/53 with no current route owner");
                 return UdpSlowPathWork::Done;
             };
-            Some(RawDnsRoute::Group(group.name.as_str()))
+            Some(RawDnsRoute::Group(owner.name()))
         };
         if self.drain.should_reject() || !self.udp_pool.initialization_epoch_is(expected_epoch) {
             self.stats.record_udp_slow_permit_closed();

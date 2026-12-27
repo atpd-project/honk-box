@@ -43,10 +43,12 @@ pub fn admit_operator_config(
         })
     });
     let result = result.map_err(|mut error| {
-        error.diagnostic.source = source;
+        error.diagnostic.source = source.clone();
         error
     });
-    finish_attempt(result.map(|()| config), diagnostics)
+    let config = finish_attempt(result.map(|()| config), diagnostics)?;
+    config.append_unresolved_routing_target_warnings(&source, true, diagnostics);
+    Ok(config)
 }
 
 #[cfg(feature = "native_api")]

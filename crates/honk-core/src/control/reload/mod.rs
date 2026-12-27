@@ -32,11 +32,13 @@ pub(in crate::control) use subscription::config_with_subscription_nodes;
 #[cfg(test)]
 pub(in crate::control) use connectivity::sync_health_check_nodes;
 pub(in crate::control) use connectivity::{
-    OutboundHealthIndex, build_outbound_id_map, extend_route_health_dependencies,
+    OutboundHealthIndex, bare_node_datapath_alive, build_outbound_id_map,
+    build_outbound_id_map_with_plan, extend_route_health_dependencies,
     group_check_url_registrations, group_connectivity_snapshot, group_datapath_alive,
     health_registrations, idle_group_registrations, initial_route_connectivity,
     install_interrupt_callback, install_selector_warm_callback, open_group_connectivity,
-    publish_group_connectivity, publish_group_probe_state, sync_probe_intervals,
+    publish_group_connectivity, publish_group_probe_state, routing_plan_connectivity_snapshot,
+    sync_probe_intervals,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -139,7 +141,10 @@ pub(super) fn resolve_outbound_plan_for_target(
     context: &honk_group::group::ScoreSelectionContext,
     constraint: OutboundConstraint,
 ) -> ResolvedScorePlan {
-    if matches!(constraint, OutboundConstraint::Group) {
+    if matches!(constraint, OutboundConstraint::Group)
+        && (group_manager.group(outbound_name).is_some()
+            || !config.is_s1_routing_target(outbound_name))
+    {
         return resolve_group_outbound_plan_for_target(group_manager, outbound_name, context);
     }
     #[cfg(feature = "native_api")]
@@ -177,13 +182,15 @@ pub(super) fn resolve_outbound_plan_for_target(
     }
     if let Some(node) = config.nodes().find(|node| match constraint {
         OutboundConstraint::Any => node.name == outbound_name,
-        OutboundConstraint::Group => false,
+        OutboundConstraint::Group => Config::is_s1_bare_node(node) && node.name == outbound_name,
         #[cfg(feature = "native_api")]
         OutboundConstraint::Node(id) => node.id == id,
         #[cfg(feature = "native_api")]
         OutboundConstraint::Unavailable => false,
     }) {
-        // A bridge has no server that can be down.
+        let is_s1_target = Config::is_s1_bare_node(node) && config.is_s1_routing_target(&node.name);
+        // A bridge has no server that can be down. An S1 bare node retains the
+        // sole-TCP-leaf recovery dial matching a 1-leaf explicit group.
         let health_family = if node.protocol() == NodeProtocol::Bridge
             || group_manager.is_node_selectable_for_domain(
                 node.id,
@@ -199,6 +206,8 @@ pub(super) fn resolve_outbound_plan_for_target(
             )
         {
             Some(IpVersion::V4)
+        } else if is_s1_target && context.probe_domain == ProbeDomain::Tcp {
+            Some(context.health_family)
         } else {
             None
         };

@@ -93,15 +93,47 @@ impl UdpGroupProof {
     }
 }
 
+/// Owner of a committed numeric UDP slot in `active_routing_plan`.
+pub(in crate::control) enum CommittedUdpOwner<'a> {
+    Group(&'a Group),
+    BareNode(&'a str),
+}
+
+impl<'a> CommittedUdpOwner<'a> {
+    pub(in crate::control) fn name(self) -> &'a str {
+        match self {
+            Self::Group(group) => group.name.as_str(),
+            Self::BareNode(name) => name,
+        }
+    }
+}
+
+fn is_s1_bare_node_in_manager(manager: &GroupManager, name: &str) -> bool {
+    manager
+        .node_by_name(name)
+        .is_some_and(Config::is_s1_bare_node)
+}
+
 fn check_udp_group(
     manager: &GroupManager,
     routing: &routing_matcher::ActiveRoutingPlan,
+    s1_slot_fences: &S1SlotFences,
     slot: u8,
     generation: u64,
     expected_name: Option<&str>,
 ) -> anyhow::Result<()> {
+    let Some(idx) = usize::from(slot)
+        .checked_sub(usize::from(OutboundIndex::UserBase as u8))
+        .filter(|&idx| idx < honk_config::Config::S1_USER_SLOTS)
+    else {
+        return Err(honk_outbound::proxy::PacketRejection::Cancelled.into());
+    };
+    if generation < s1_slot_fences[idx] {
+        return Err(honk_outbound::proxy::PacketRejection::Cancelled.into());
+    }
     if routing.cold_udp_group(slot, generation).is_none_or(|name| {
-        expected_name.is_some_and(|expected| name != expected) || manager.group(name).is_none()
+        expected_name.is_some_and(|expected| name != expected)
+            || (manager.group(name).is_none() && !is_s1_bare_node_in_manager(manager, name))
     }) {
         return Err(honk_outbound::proxy::PacketRejection::Cancelled.into());
     }
@@ -588,12 +620,20 @@ impl ControlPlaneHandle {
         });
     }
     /// Resolve an index while the caller holds the backend read for its publication.
-    pub(in crate::control) fn committed_udp_group<'a>(
+    pub(in crate::control) fn committed_udp_owner<'a>(
         &self,
         manager: &'a GroupManager,
         index: u8,
-    ) -> Option<&'a Group> {
-        manager.group(self.active_routing_plan.read().plan.group_name(index)?)
+    ) -> Option<CommittedUdpOwner<'a>> {
+        let routing = self.active_routing_plan.read();
+        let name = routing.plan.group_name(index)?;
+        if let Some(group) = manager.group(name) {
+            return Some(CommittedUdpOwner::Group(group));
+        }
+        let node = manager
+            .node_by_name(name)
+            .filter(|node| Config::is_s1_bare_node(node))?;
+        Some(CommittedUdpOwner::BareNode(node.name.as_str()))
     }
 
     #[cfg(test)]
@@ -621,7 +661,14 @@ impl ControlPlaneHandle {
         if generation > backend.routing_policy_generation() {
             return Err(honk_outbound::proxy::PacketRejection::Cancelled.into());
         }
-        check_udp_group(&manager, &routing, slot, generation, None)?;
+        check_udp_group(
+            &manager,
+            &routing,
+            &self.s1_slot_fences.read(),
+            slot,
+            generation,
+            None,
+        )?;
         Ok(UdpGroupProof {
             slot,
             generation,
@@ -640,6 +687,7 @@ impl ControlPlaneHandle {
         check_udp_group(
             manager,
             &routing,
+            &self.s1_slot_fences.read(),
             original.slot,
             original.generation,
             expected_name,
@@ -666,16 +714,24 @@ impl ControlPlaneHandle {
                 "must_rules" => return Ok(OutboundIndex::MustRules as u8),
                 "control_plane_routing" => return Ok(OutboundIndex::ControlPlaneRouting as u8),
                 _ if config.nodes().any(|node| node.name == name) => {
-                    return Ok(OutboundIndex::ControlPlaneRouting as u8);
+                    return Ok(self
+                        .active_routing_plan
+                        .read()
+                        .plan
+                        .group_index(name)
+                        .unwrap_or(OutboundIndex::ControlPlaneRouting as u8));
                 }
                 _ => {}
             },
             OutboundConstraint::Group => {}
         }
         let slot = self.active_routing_plan.read().plan.group_index(name);
-        match (slot, manager.group(name)) {
-            (Some(index), Some(_)) => Ok(index),
-            (None, None) if matches!(constraint, OutboundConstraint::Any) => {
+        match (
+            slot,
+            manager.group(name).is_some() || is_s1_bare_node_in_manager(manager, name),
+        ) {
+            (Some(index), true) => Ok(index),
+            (None, false) if matches!(constraint, OutboundConstraint::Any) => {
                 Ok(OutboundIndex::ControlPlaneRouting as u8)
             }
             _ => anyhow::bail!("UDP selection has no committed group owner"),
@@ -786,19 +842,15 @@ impl ControlPlaneHandle {
             OutboundIndex::MustRules => "must_rules".into(),
             OutboundIndex::ControlPlaneRouting => "control_plane_routing".into(),
             _ => {
-                let config = self.config.read().await;
-                // Map user index back to the group name (same order as
-                // outbound_name_to_id above).
-                let user_idx = index.saturating_sub(OutboundIndex::UserBase as u8);
-                config
-                    .groups()
-                    .nth(user_idx as usize)
-                    .map(|g| g.name.clone())
+                let routing = self.active_routing_plan.read();
+                routing
+                    .plan
+                    .group_name(index)
+                    .map(str::to_owned)
                     .unwrap_or_else(|| {
                         tracing::warn!(
                             index,
-                            user_idx,
-                            group_count = config.group_count(),
+                            slot_count = routing.plan.group_slots.len(),
                             "kernel outbound group index out of range; failing closed to block"
                         );
                         "block".into()

@@ -222,12 +222,28 @@ impl OutboundHealthPublisher {
             dead_slots.clear();
         }
         for &(outbound_idx, ref name) in &routing_plan.plan.group_slots {
-            let Some(group) = group_manager.group(name) else {
+            let group = group_manager.group(name);
+            let bare_node = group.is_none().then(|| {
+                group_manager
+                    .node_by_name(name)
+                    .filter(|node| Config::is_s1_bare_node(node))
+            });
+            let bare_node = bare_node.flatten();
+            if group.is_none() && bare_node.is_none() {
                 continue;
-            };
-            if dependency.is_some_and(|id| {
-                !group_manager.group_reaches_node(name, id)
-                    && !group_manager.visit_route_health_dependencies(name, |node| node == id)
+            }
+            if dependency.is_some_and(|id| match (group, bare_node) {
+                (Some(_), _) => {
+                    !group_manager.group_reaches_node(name, id)
+                        && !group_manager.visit_route_health_dependencies(name, |node| node == id)
+                }
+                (None, Some(node)) => {
+                    node.id != id
+                        && !node
+                            .resolved_chain_hops()
+                            .is_some_and(|hops| hops.contains(&id))
+                }
+                (None, None) => true,
             }) {
                 continue;
             }
@@ -236,20 +252,34 @@ impl OutboundHealthPublisher {
                 for ip_version in [IpVersion::V4, IpVersion::V6] {
                     let domain = probe_domain as u32;
                     let ipver = ip_version as u32;
-                    let alive = if raw_slot == Some((domain, ipver)) {
-                        reload::group_datapath_alive(
-                            group,
-                            &group_manager,
-                            &self.alive_set,
+                    let alive = match (group, bare_node) {
+                        (Some(group), _) if raw_slot == Some((domain, ipver)) => {
+                            reload::group_datapath_alive(
+                                group,
+                                &group_manager,
+                                &self.alive_set,
+                                probe_domain,
+                                ip_version,
+                            )
+                        }
+                        (Some(group), _) => match group_manager.routed_group_available(
+                            &group.name,
                             probe_domain,
                             ip_version,
-                        )
-                    } else if let Some(alive) =
-                        group_manager.routed_group_available(&group.name, probe_domain, ip_version)
-                    {
-                        alive
-                    } else {
-                        continue;
+                        ) {
+                            Some(alive) => alive,
+                            None => continue,
+                        },
+                        (None, Some(node)) if raw_slot == Some((domain, ipver)) => {
+                            reload::bare_node_datapath_alive(
+                                node,
+                                &group_manager,
+                                &self.alive_set,
+                                probe_domain,
+                                ip_version,
+                            )
+                        }
+                        (None, _) => continue,
                     };
                     let slot = probe_domain as u8 * 2 + ip_version as u8;
                     if let Err(error) =
@@ -263,17 +293,17 @@ impl OutboundHealthPublisher {
                             "failed to update outbound health in eBPF"
                         );
                     }
-                    if group_slot_flipped(dead_slots, &group.name, slot, alive) {
+                    if group_slot_flipped(dead_slots, name, slot, alive) {
                         if alive {
                             info!(
-                                group = %group.name,
+                                group = %name,
                                 ?probe_domain,
                                 ?ip_version,
                                 "outbound group is alive again"
                             );
                         } else {
                             warn!(
-                                group = %group.name,
+                                group = %name,
                                 ?probe_domain,
                                 ?ip_version,
                                 "outbound group has no alive outbound"
@@ -569,6 +599,7 @@ impl ControlPlane {
             stats: self.stats.clone(),
             ebpf: self.ebpf.clone(),
             active_routing_plan: self.active_routing_plan.clone(),
+            s1_slot_fences: Arc::clone(&self.s1_slot_fences),
             udp_pool: self.udp_pool.clone(),
             #[cfg(feature = "ebpf")]
             pending_udp_verdicts: self.pending_udp_verdicts.clone(),

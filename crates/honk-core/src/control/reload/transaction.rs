@@ -126,7 +126,7 @@ impl ControlPlane {
     pub(in crate::control) async fn apply_sighup_config(
         &self,
         mut new_config: Config,
-        diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
+        mut diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
         drain: &DrainTracker,
         authorizations: &mut honk_provider::subscription::SubscriptionAuthorizations,
         #[cfg(feature = "native_api")] sources: Option<&crate::configuration::SourceUpdate>,
@@ -148,6 +148,15 @@ impl ControlPlane {
         let current = Arc::clone(&current_guard);
         let retained_providers = rebase_subscription_nodes(&current, &mut new_config);
         drop(current_guard);
+        let source = diagnostics.first().map_or_else(
+            || honk_config::diagnostic::DiagnosticSources::new(None).root(),
+            |d| d.source.clone(),
+        );
+        if !new_config.awaiting_subscription_body() {
+            new_config.reject_unknown_routing_targets(&source)?;
+        } else {
+            new_config.append_unresolved_routing_target_warnings(&source, true, &mut diagnostics);
+        }
         // The previous subnet only lets ECS log a change rather than every re-resolution.
         new_config.dns.resolved_client_subnet = current.dns.resolved_client_subnet;
         honk_dns::ecs::resolve_client_subnet(&mut new_config.dns).await;
@@ -303,7 +312,7 @@ impl ControlPlane {
 
         let config_unchanged = effective_config_unchanged(current_config.as_ref(), &mut new_config);
         let new_config_groups = new_config.groups_vec();
-        let group_slots_reusable = old_plan.matches_group_slots(&new_config_groups);
+        let group_slots_reusable = plan_matches_effective_slots(&old_plan, &new_config);
         let prepare_manager = |config: &Config| {
             let score = self.group_manager.read().score_state();
             Arc::new(GroupManager::with_alive_set_and_score_state(
@@ -498,7 +507,7 @@ impl ControlPlane {
             current_router
         } else {
             match Router::from_config_sharing(
-                &new_config.routing,
+                &new_config.routing_for_router(),
                 &new_config.experimental.clash_api.effective_modes(),
                 &mut shared,
             ) {
@@ -575,7 +584,24 @@ impl ControlPlane {
                 return Ok(ReloadOutcome::Rejected);
             }
         };
-        let mut new_outbound_id_map = build_outbound_id_map(&new_config);
+        let new_plan = if reuse_routing_state {
+            Arc::clone(&old_plan)
+        } else {
+            match Self::compile_routing_plan_with_previous(
+                &new_config,
+                &new_router,
+                Some(&old_plan),
+            ) {
+                Ok(plan) => Arc::new(plan),
+                Err(error) => {
+                    warn!(%error, "Failed to compile routing publication");
+                    self.stop_reload_rejection_if_healthy(drain);
+                    return Ok(ReloadOutcome::Rejected);
+                }
+            }
+        };
+        let next_s1_owners = compute_s1_slot_owners(&new_config, &new_plan);
+        let mut new_outbound_id_map = build_outbound_id_map_with_plan(&new_config, &new_plan);
         let health_targets = health_registrations(&new_config, &new_outbound_id_map);
         let idle_groups = idle_group_registrations(&new_config);
         let check_urls = group_check_url_registrations(&new_config);
@@ -586,18 +612,6 @@ impl ControlPlane {
             .to_owned();
         let direct_target = super::direct_check_addr(&bootstrap);
         let bootstrap_resolver = honk_transport::bootstrap::BootstrapResolver::parse(&bootstrap);
-        let new_plan = if reuse_routing_state {
-            Arc::clone(&old_plan)
-        } else {
-            match Self::compile_routing_plan(&new_config, &new_router) {
-                Ok(plan) => Arc::new(plan),
-                Err(error) => {
-                    warn!(%error, "Failed to compile routing publication");
-                    self.stop_reload_rejection_if_healthy(drain);
-                    return Ok(ReloadOutcome::Rejected);
-                }
-            }
-        };
         let policy_changed = !rule_sets_unchanged || {
             let previous = self.runtime_registry.read().clone();
             routing_policy_changed(&current_config, &new_config, |id| {
@@ -615,11 +629,12 @@ impl ControlPlane {
         );
         #[cfg(feature = "native_api_ebpf")]
         let prepared_dictionary = self.native.as_ref().and_then(|native| {
+            let trace_config = config_with_s1_trace_groups(&new_config, &new_plan);
             honk_ebpf_runtime::kernel::KernelTraceDictionary::prepare(
                 &native.instance_id,
                 generation.get(),
                 &new_router,
-                &new_config,
+                &trace_config,
                 &new_plan,
             )
         });
@@ -747,7 +762,7 @@ impl ControlPlane {
                     .plan
                     .group_slots
                     .len()
-                    .max(new_config_groups.len());
+                    .max(new_plan.group_slots.len());
                 // A manager-only rebind can change liveness without writing the slots.
                 // Restore the installed values on rejection, even when names match.
                 let old_connectivity = match super::connectivity::installed_group_connectivity(
@@ -762,10 +777,12 @@ impl ControlPlane {
                 };
                 let old_projection = projection_publication.project(&old_projection_snapshot);
                 let new_projection = projection_publication.project(&projection_snapshot);
+                let s1_owners_changed = *self.s1_slot_owners.read() != next_s1_owners;
                 // Recover a degraded runtime with a complete generation before reopening admission.
                 let routing_publication_needed = !self.is_datapath_healthy()
                     || plan_guard.needs_udp_publication(&new_composition)
                     || !old_plan.semantically_eq(&new_plan)
+                    || s1_owners_changed
                     || !old_projection
                         .iter()
                         .map(|(ip, bitmap)| (ip, &bitmap.bitmap))
@@ -874,8 +891,12 @@ impl ControlPlane {
                 new_group_manager.publish_score_membership();
                 new_group_manager
                     .publish_route_health_with_udp(new_config.runtime().udp_check_dns.as_deref());
-                let new_connectivity =
-                    group_connectivity_snapshot(&new_config, &new_group_manager, &self.alive_set);
+                let new_connectivity = routing_plan_connectivity_snapshot(
+                    &new_config,
+                    &new_plan,
+                    &new_group_manager,
+                    &self.alive_set,
+                );
                 if let Err(error) = publish_group_connectivity(ebpf.as_mut(), &new_connectivity) {
                     warn!(
                         %error,
@@ -948,12 +969,27 @@ impl ControlPlane {
                 }
                 *group_guard = Arc::clone(&new_group_manager);
                 *outbound_guard = new_outbound_id_map;
+                let new_routing_generation = ebpf.routing_policy_generation();
                 plan_guard.publish(
                     routing_publication_needed.then_some(&new_plan),
                     &new_composition,
-                    ebpf.routing_policy_generation(),
+                    new_routing_generation,
                     &config_guard,
                 );
+                if s1_owners_changed || routing_publication_needed {
+                    let mut owners = self.s1_slot_owners.write();
+                    let mut fences = self.s1_slot_fences.write();
+                    for (idx, (old_owner, new_owner)) in
+                        owners.iter().zip(next_s1_owners.iter()).enumerate()
+                    {
+                        let involves_s1 = matches!(old_owner, Some((_, Some(_))))
+                            || matches!(new_owner, Some((_, Some(_))));
+                        if old_owner != new_owner && involves_s1 {
+                            fences[idx] = new_routing_generation;
+                        }
+                    }
+                    *owners = next_s1_owners;
+                }
                 #[cfg(feature = "native_api_ebpf")]
                 if routing_publication_needed && let Some(dictionary) = prepared_dictionary {
                     ebpf.bind_kernel_trace_dictionary(dictionary);
