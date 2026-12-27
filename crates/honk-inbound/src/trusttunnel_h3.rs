@@ -15,6 +15,8 @@ use honk_proto_trusttunnel::{ConnectTarget, parse_connect_authority, verify_requ
 use http::{Method, Response, StatusCode};
 use quinn::{ServerConfig, TransportConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::task::JoinHandle;
+use tokio_util::task::TaskTracker;
 use tracing::debug;
 
 use crate::{InboundMeta, InboundRouter, TargetAddr};
@@ -25,8 +27,9 @@ pub(crate) fn spawn_h3(
     auth_headers: Arc<Vec<(String, String)>>,
     inbound_name: String,
     router: Arc<dyn InboundRouter>,
+    tracker: TaskTracker,
     mut shutdown: crate::InboundShutdown,
-) -> anyhow::Result<tokio::task::JoinHandle<()>> {
+) -> anyhow::Result<(JoinHandle<()>, quinn::Endpoint)> {
     let h3_tls = tls.cloned().map(|mut t| {
         t.alpn = vec!["h3".to_owned()];
         t
@@ -59,8 +62,10 @@ pub(crate) fn spawn_h3(
     server_cfg.transport_config(Arc::clone(&transport));
 
     let endpoint = honk_transport::quic::server_endpoint(listen, server_cfg, false)?;
+    let endpoint_handle = endpoint.clone();
 
-    Ok(tokio::spawn(async move {
+    let accept_tracker = tracker.clone();
+    let task = tracker.spawn(async move {
         loop {
             let incoming = tokio::select! {
                 _ = shutdown.cancelled() => {
@@ -80,20 +85,25 @@ pub(crate) fn spawn_h3(
             let auth_headers = Arc::clone(&auth_headers);
             let router = Arc::clone(&router);
             let inbound_name = inbound_name.clone();
-            let conn_shutdown = shutdown.clone();
-            tokio::spawn(async move {
-                let conn = match incoming.await {
-                    Ok(c) => c,
-                    Err(err) => {
-                        debug!(inbound = %inbound_name, error = %err, "trusttunnel H3 accept failed");
-                        return;
-                    }
+            let conn_tracker = accept_tracker.clone();
+            let mut conn_shutdown = shutdown.clone();
+            accept_tracker.spawn(async move {
+                let conn = tokio::select! {
+                    _ = conn_shutdown.cancelled() => return,
+                    res = incoming => match res {
+                        Ok(c) => c,
+                        Err(err) => {
+                            debug!(inbound = %inbound_name, error = %err, "trusttunnel H3 accept failed");
+                            return;
+                        }
+                    },
                 };
                 if let Err(err) = serve_h3_connection(
                     conn,
                     auth_headers,
                     inbound_name.clone(),
                     router,
+                    conn_tracker,
                     conn_shutdown,
                 )
                 .await
@@ -102,7 +112,8 @@ pub(crate) fn spawn_h3(
                 }
             });
         }
-    }))
+    });
+    Ok((task, endpoint_handle))
 }
 
 async fn send_h3_status(
@@ -120,6 +131,7 @@ async fn serve_h3_connection(
     auth_headers: Arc<Vec<(String, String)>>,
     inbound_name: String,
     router: Arc<dyn InboundRouter>,
+    tracker: TaskTracker,
     mut shutdown: crate::InboundShutdown,
 ) -> io::Result<()> {
     let peer = conn.remote_address();
@@ -140,8 +152,9 @@ async fn serve_h3_connection(
         let auth_headers = Arc::clone(&auth_headers);
         let router = Arc::clone(&router);
         let inbound_name = inbound_name.clone();
+        let stream_tracker = tracker.clone();
         let mut stream_shutdown = shutdown.clone();
-        tokio::spawn(async move {
+        tracker.spawn(async move {
             let Ok((req, mut stream)) = resolver.resolve_request().await else {
                 return;
             };
@@ -177,7 +190,7 @@ async fn serve_h3_connection(
                 ConnectTarget::TcpIp(sock) => router.open_tcp(&meta, &TargetAddr::Ip(sock)).await,
                 ConnectTarget::Udp2 => {
                     let (relayed, frames) = tokio::io::duplex(64 * 1024);
-                    tokio::spawn(crate::trusttunnel::serve_udp2_stream(
+                    stream_tracker.spawn(crate::trusttunnel::serve_udp2_stream(
                         frames,
                         router,
                         meta,
@@ -204,7 +217,7 @@ async fn serve_h3_connection(
             let (mut out_read, mut out_write) = tokio::io::split(outbound);
             let (mut h3_send, mut h3_recv) = stream.split();
 
-            let tx_task = tokio::spawn(async move {
+            let tx_task = stream_tracker.spawn(async move {
                 let mut buf = bytes::BytesMut::with_capacity(128 * 1024);
                 loop {
                     buf.reserve(128 * 1024);
@@ -221,7 +234,7 @@ async fn serve_h3_connection(
                     }
                 }
             });
-            let rx_task = tokio::spawn(async move {
+            let rx_task = stream_tracker.spawn(async move {
                 while let Ok(Some(mut chunk)) = h3_recv.recv_data().await {
                     while chunk.has_remaining() {
                         let slice = chunk.chunk();

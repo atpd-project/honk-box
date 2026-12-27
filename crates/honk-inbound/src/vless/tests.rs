@@ -688,9 +688,16 @@ async fn routing_sees_the_client_address_from_the_proxy_protocol() {
         ..Default::default()
     };
     let (sources, mut seen) = tokio::sync::mpsc::unbounded_channel();
-    let inbound = super::spawn(cfg, listen, Arc::new(SourceRouter(sources)))
-        .await
-        .unwrap();
+    let (_stop, shutdown) = crate::InboundShutdown::new_pair();
+    let (inbound, h3_endpoint) = super::spawn(
+        cfg,
+        listen,
+        Arc::new(SourceRouter(sources)),
+        tokio_util::task::TaskTracker::new(),
+        shutdown,
+    )
+    .await
+    .unwrap();
 
     let mut wire = b"PROXY TCP4 198.51.100.10 203.0.113.20 54321 443\r\n".to_vec();
     wire.push(VLESS_VERSION);
@@ -703,5 +710,10 @@ async fn routing_sees_the_client_address_from_the_proxy_protocol() {
         source.unwrap().unwrap(),
         "198.51.100.10:54321".parse().unwrap()
     );
-    inbound.abort();
+    if let Some(ep) = h3_endpoint {
+        ep.close(quinn::VarInt::from_u32(0), b"test");
+    }
+    for task in inbound {
+        task.abort();
+    }
 }

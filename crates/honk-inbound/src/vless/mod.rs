@@ -14,6 +14,7 @@ use honk_adapter::constant_time_eq;
 use honk_config::inbound::VlessInboundConfig;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::task::JoinHandle;
+use tokio_util::task::TaskTracker;
 use tracing::debug;
 
 use crate::tls::{AcceptedTlsStream, ServerTlsAcceptor};
@@ -46,7 +47,9 @@ pub async fn spawn(
     cfg: VlessInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
-) -> anyhow::Result<JoinHandle<()>> {
+    tracker: TaskTracker,
+    mut shutdown: crate::InboundShutdown,
+) -> anyhow::Result<(Vec<JoinHandle<()>>, Option<quinn::Endpoint>)> {
     let default_vision = cfg.flow.as_deref() == Some(VISION_FLOW);
     let mut parsed_users = Vec::new();
     for u in cfg.effective_users() {
@@ -73,7 +76,8 @@ pub async fn spawn(
     let actual_listen = listener.local_addr()?;
     let name = cfg.tag.clone();
 
-    let h3_guard = if let Some(xhttp_path) =
+    let mut tasks = Vec::new();
+    let h3_endpoint = if let Some(xhttp_path) =
         crate::xhttp_h3::wants_xhttp_h3(&server_transport, cfg.tls.as_ref())
     {
         let h3_users = Arc::clone(&users);
@@ -91,27 +95,33 @@ pub async fn spawn(
                 }
             })
         });
-        Some(crate::xhttp_h3::spawn_xhttp_h3(
+        let (h3_task, h3_ep) = crate::xhttp_h3::spawn_xhttp_h3(
             cfg.tls.as_ref(),
             actual_listen,
             "vless",
             xhttp_path.to_owned(),
             name.clone(),
             h3_handler,
-        )?)
+            tracker.clone(),
+            shutdown.clone(),
+        )?;
+        tasks.push(h3_task);
+        Some(h3_ep)
     } else {
         None
     };
 
-    Ok(tokio::spawn(async move {
-        let _h3_guard = h3_guard;
+    tasks.push(tracker.spawn(async move {
         loop {
-            let (stream, peer) = match crate::accept_with_backoff(&listener).await {
-                Ok(pair) => pair,
-                Err(err) => {
-                    debug!(inbound = %name, error = %err, "vless accept error");
-                    continue;
-                }
+            let (stream, peer) = tokio::select! {
+                _ = shutdown.cancelled() => break,
+                res = crate::accept_with_backoff(&listener) => match res {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        debug!(inbound = %name, error = %err, "vless accept error");
+                        continue;
+                    }
+                },
             };
             let _ = stream.set_nodelay(true);
             let proxy_protocol = proxy_protocol.clone();
@@ -181,7 +191,8 @@ pub async fn spawn(
                 }
             });
         }
-    }))
+    }));
+    Ok((tasks, h3_endpoint))
 }
 
 async fn handle_client<S>(

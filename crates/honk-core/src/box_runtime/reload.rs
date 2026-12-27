@@ -284,6 +284,18 @@ fn pick_restore_config<C>(
     Some(old_cfgs.swap_remove(pos).1)
 }
 
+fn can_restore_config<C>(
+    candidate: &C,
+    active_cfgs: &[C],
+    tag_of: impl Fn(&C) -> &str,
+    overlaps: impl Fn(&C, &C) -> bool,
+) -> bool {
+    let candidate_tag = tag_of(candidate);
+    !active_cfgs
+        .iter()
+        .any(|active| tag_of(active) == candidate_tag || overlaps(candidate, active))
+}
+
 struct RunningInbound {
     config: honk_config::inbound::InboundConfig,
     entry: honk_inbound::InboundEntry,
@@ -332,7 +344,6 @@ struct PreparedInboundReload {
     immediate_started: Vec<RunningInbound>,
     delayed_new: Vec<honk_config::inbound::InboundConfig>,
     stop_tags: Vec<String>,
-    rollback_new_tags: Vec<String>,
 }
 
 #[async_trait::async_trait]
@@ -348,12 +359,15 @@ impl PreparedReload for PreparedInboundReload {
                 keep.push(running);
             }
         }
-        let replaced_immediate_tags: Vec<String> = self
-            .immediate_started
-            .iter()
-            .filter(|r| self.stop_tags.iter().any(|t| t == r.config.tag()))
-            .map(|r| r.config.tag().to_owned())
-            .collect();
+        let mut replaced_immediate_tags = Vec::new();
+        for running in &self.immediate_started {
+            if self.stop_tags.iter().any(|t| t == running.config.tag()) {
+                replaced_immediate_tags.push(running.config.tag().to_owned());
+            } else {
+                // Brand-new tags have no old entry in `to_stop`, so report them at commit.
+                running.entry.report_started(&self.router);
+            }
+        }
         keep.extend(self.immediate_started);
         live.entries = keep;
         if to_stop.is_empty() && self.delayed_new.is_empty() {
@@ -372,21 +386,19 @@ impl PreparedReload for PreparedInboundReload {
                 let cfg = old.config;
                 old.entry.close().await;
                 router.inbound_stopped(&tag);
-                old_cfgs.push((tag, cfg));
-            }
-            if !replaced_immediate_tags.is_empty() {
-                let guard = live.lock();
-                for running in &guard.entries {
-                    if replaced_immediate_tags
-                        .iter()
-                        .any(|t| t == running.config.tag())
-                    {
+                if replaced_immediate_tags.iter().any(|t| t == &tag) {
+                    let guard = live.lock();
+                    if let Some(running) = guard.entries.iter().find(|r| r.config.tag() == tag) {
                         running.entry.report_started(&router);
                     }
                 }
+                old_cfgs.push((tag, cfg));
             }
             let mut report = PostCommitReport::default();
             let mut had_error = false;
+            let mut failed_new = Vec::new();
+            // Attempt all delayed new binds before any best-effort restore so a failed
+            // swap or wildcard split cannot cascade AddrInUse onto sibling targets.
             for new_cfg in delayed_new {
                 let tag = new_cfg.tag().to_owned();
                 match retry_addr_in_use(|| {
@@ -410,32 +422,55 @@ impl PreparedReload for PreparedInboundReload {
                                 safe_reload_error(&err)
                             ),
                         ));
-                        if let Some(old_cfg) = pick_restore_config(
-                            &new_cfg,
-                            &mut old_cfgs,
-                            &tag,
-                            inbound_binds_overlap,
-                        ) {
-                            let old_tag = old_cfg.tag().to_owned();
-                            match retry_addr_in_use(|| {
-                                honk_inbound::InboundEntry::start_one(&old_cfg, Arc::clone(&router))
-                            })
-                            .await
-                            {
-                                Ok(restored) => {
-                                    live.lock().entries.push(RunningInbound {
-                                        config: old_cfg,
-                                        entry: restored,
-                                    });
-                                }
-                                Err(restore_err) => {
-                                    tracing::warn!(
-                                        inbound = %old_tag,
-                                        error = %safe_reload_error(&restore_err),
-                                        "failed to restore previous inbound after reload bind failure"
-                                    );
-                                }
-                            }
+                        failed_new.push(new_cfg);
+                    }
+                }
+            }
+            if !failed_new.is_empty() {
+                let mut active_cfgs: Vec<_> = live
+                    .lock()
+                    .entries
+                    .iter()
+                    .map(|r| r.config.clone())
+                    .collect();
+                for failed_cfg in failed_new {
+                    let tag = failed_cfg.tag();
+                    let Some(old_cfg) =
+                        pick_restore_config(&failed_cfg, &mut old_cfgs, tag, inbound_binds_overlap)
+                    else {
+                        continue;
+                    };
+                    let old_tag = old_cfg.tag().to_owned();
+                    if !can_restore_config(
+                        &old_cfg,
+                        &active_cfgs,
+                        honk_config::inbound::InboundConfig::tag,
+                        inbound_binds_overlap,
+                    ) {
+                        tracing::warn!(
+                            inbound = %old_tag,
+                            "skipping restore of previous inbound because its bind overlaps an active listener"
+                        );
+                        continue;
+                    }
+                    match retry_addr_in_use(|| {
+                        honk_inbound::InboundEntry::start_one(&old_cfg, Arc::clone(&router))
+                    })
+                    .await
+                    {
+                        Ok(restored) => {
+                            active_cfgs.push(old_cfg.clone());
+                            live.lock().entries.push(RunningInbound {
+                                config: old_cfg,
+                                entry: restored,
+                            });
+                        }
+                        Err(restore_err) => {
+                            tracing::warn!(
+                                inbound = %old_tag,
+                                error = %safe_reload_error(&restore_err),
+                                "failed to restore previous inbound after reload bind failure"
+                            );
                         }
                     }
                 }
@@ -448,12 +483,10 @@ impl PreparedReload for PreparedInboundReload {
     }
 
     async fn rollback(self: Box<Self>) {
+        // Phase-1 immediate entries are started unreported, so closing them leaves
+        // FlowRouter untouched with zero ghost entries.
         for running in self.immediate_started.into_iter().rev() {
-            let tag = running.config.tag().to_owned();
             running.entry.close().await;
-            if self.rollback_new_tags.iter().any(|t| t == &tag) {
-                self.router.inbound_stopped(&tag);
-            }
         }
     }
 }
@@ -556,7 +589,6 @@ impl Reloadable for InboundComponent {
         let mut immediate_new = Vec::new();
         let mut delayed_new = Vec::new();
         let mut retained_tags = std::collections::HashSet::new();
-        let mut rollback_new_tags = Vec::new();
 
         for next_cfg in &next_inbounds {
             let tag = next_cfg.tag();
@@ -574,9 +606,6 @@ impl Reloadable for InboundComponent {
                 honk_inbound::prevalidate(next_cfg)?;
                 delayed_new.push(next_cfg.clone());
             } else {
-                if !live_configs.iter().any(|(old_tag, _)| old_tag == tag) {
-                    rollback_new_tags.push(tag.to_owned());
-                }
                 immediate_new.push(next_cfg.clone());
             }
         }
@@ -594,19 +623,13 @@ impl Reloadable for InboundComponent {
 
         let mut immediate_started = Vec::with_capacity(immediate_new.len());
         for cfg in immediate_new {
-            let is_brand_new = rollback_new_tags.iter().any(|t| t == cfg.tag());
-            match honk_inbound::InboundEntry::start_one(&cfg, Arc::clone(&self.router)).await {
+            match honk_inbound::InboundEntry::start_one_unreported(&cfg, Arc::clone(&self.router))
+                .await
+            {
                 Ok(entry) => immediate_started.push(RunningInbound { config: cfg, entry }),
                 Err(err) => {
-                    if is_brand_new {
-                        self.router.inbound_stopped(cfg.tag());
-                    }
                     for prev in immediate_started.into_iter().rev() {
-                        let prev_tag = prev.config.tag().to_owned();
                         prev.entry.close().await;
-                        if rollback_new_tags.iter().any(|t| t == &prev_tag) {
-                            self.router.inbound_stopped(&prev_tag);
-                        }
                     }
                     return Err(err);
                 }
@@ -619,7 +642,6 @@ impl Reloadable for InboundComponent {
             immediate_started,
             delayed_new,
             stop_tags,
-            rollback_new_tags,
         })))
     }
 }
@@ -812,6 +834,9 @@ impl PreparedReload for PreparedEndpointReload {
             }
             let mut report = PostCommitReport::default();
             let mut had_error = false;
+            let mut failed_new = Vec::new();
+            // Attempt all delayed new binds before any best-effort restore so a failed
+            // swap or wildcard split cannot cascade AddrInUse onto sibling targets.
             for new_cfg in delayed_new {
                 let tag = new_cfg.tag().to_owned();
                 match retry_addr_in_use(|| start_single_endpoint(&new_cfg, &router)).await {
@@ -838,39 +863,61 @@ impl PreparedReload for PreparedEndpointReload {
                                 safe_reload_error(&err)
                             ),
                         ));
-                        if let Some(old_cfg) = pick_restore_config(
-                            &new_cfg,
-                            &mut old_cfgs,
-                            &tag,
-                            endpoint_binds_overlap,
-                        ) {
-                            let old_tag = old_cfg.tag().to_owned();
-                            match retry_addr_in_use(|| start_single_endpoint(&old_cfg, &router))
-                                .await
-                            {
-                                Ok(restored) => {
-                                    let published = {
-                                        let mut guard = live.lock();
-                                        guard.entries.push(RunningEndpoint {
-                                            config: old_cfg,
-                                            endpoint: restored,
-                                        });
-                                        publish_endpoint_manager(&manager, &guard.entries)
-                                    };
-                                    if let (Some(next_mgr), Some(hook)) =
-                                        (published, on_updated.as_ref())
-                                    {
-                                        hook(&next_mgr);
-                                    }
-                                }
-                                Err(restore_err) => {
-                                    tracing::warn!(
-                                        endpoint = %old_tag,
-                                        error = %safe_reload_error(&restore_err),
-                                        "failed to restore previous endpoint after reload bind failure"
-                                    );
-                                }
+                        failed_new.push(new_cfg);
+                    }
+                }
+            }
+            if !failed_new.is_empty() {
+                let mut active_cfgs: Vec<_> = live
+                    .lock()
+                    .entries
+                    .iter()
+                    .map(|r| r.config.clone())
+                    .collect();
+                for failed_cfg in failed_new {
+                    let tag = failed_cfg.tag();
+                    let Some(old_cfg) = pick_restore_config(
+                        &failed_cfg,
+                        &mut old_cfgs,
+                        tag,
+                        endpoint_binds_overlap,
+                    ) else {
+                        continue;
+                    };
+                    let old_tag = old_cfg.tag().to_owned();
+                    if !can_restore_config(
+                        &old_cfg,
+                        &active_cfgs,
+                        honk_config::endpoint::EndpointConfig::tag,
+                        endpoint_binds_overlap,
+                    ) {
+                        tracing::warn!(
+                            endpoint = %old_tag,
+                            "skipping restore of previous endpoint because its bind overlaps an active endpoint"
+                        );
+                        continue;
+                    }
+                    match retry_addr_in_use(|| start_single_endpoint(&old_cfg, &router)).await {
+                        Ok(restored) => {
+                            active_cfgs.push(old_cfg.clone());
+                            let published = {
+                                let mut guard = live.lock();
+                                guard.entries.push(RunningEndpoint {
+                                    config: old_cfg,
+                                    endpoint: restored,
+                                });
+                                publish_endpoint_manager(&manager, &guard.entries)
+                            };
+                            if let (Some(next_mgr), Some(hook)) = (published, on_updated.as_ref()) {
+                                hook(&next_mgr);
                             }
+                        }
+                        Err(restore_err) => {
+                            tracing::warn!(
+                                endpoint = %old_tag,
+                                error = %safe_reload_error(&restore_err),
+                                "failed to restore previous endpoint after reload bind failure"
+                            );
                         }
                     }
                 }

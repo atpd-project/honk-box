@@ -24,6 +24,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::UdpSocket;
 use tokio::sync::{Mutex, Semaphore, mpsc};
 use tokio::task::JoinHandle;
+use tokio_util::task::TaskTracker;
 use tracing::debug;
 
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
@@ -115,10 +116,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for ServerSnellStream<S> {
     }
 }
 
+pub(crate) fn prevalidate(cfg: &SnellInboundConfig) -> anyhow::Result<()> {
+    if cfg.password.as_deref().is_none_or(|p| p.is_empty()) {
+        anyhow::bail!("snell inbound requires password (psk)");
+    }
+    let version = cfg.version.unwrap_or(4);
+    anyhow::ensure!(matches!(version, 4..=6), "snell version must be 4, 5, or 6");
+    SnellV6Mode::parse(cfg.snell_mode.as_deref().unwrap_or("")).ok_or_else(|| {
+        anyhow::anyhow!("invalid snell_mode (expected default, unshaped, or unsafe-raw)")
+    })?;
+    Ok(())
+}
+
 pub async fn spawn(
     cfg: SnellInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
+    tracker: TaskTracker,
+    mut shutdown: crate::InboundShutdown,
 ) -> anyhow::Result<JoinHandle<()>> {
     let psk: Arc<[u8]> = Arc::from(
         cfg.password
@@ -139,28 +154,44 @@ pub async fn spawn(
         None
     };
     let name = cfg.tag.clone();
+    let udp_tracker = tracker.clone();
+    let udp_shutdown = shutdown.clone();
 
-    Ok(tokio::spawn(async move {
+    Ok(tracker.spawn(async move {
         let _udp_guard = udp_sock.map(|sock| {
             let psk = Arc::clone(&psk);
             let users = Arc::clone(&users);
             let router = Arc::clone(&router);
             let name = name.clone();
+            let inner_tracker = udp_tracker.clone();
             AbortOnDrop(Some(
-                tokio::spawn(async move {
-                    run_quic_proxy_udp(sock, psk, users, name, router).await;
-                })
-                .abort_handle(),
+                udp_tracker
+                    .spawn(async move {
+                        run_quic_proxy_udp(
+                            sock,
+                            psk,
+                            users,
+                            name,
+                            router,
+                            inner_tracker,
+                            udp_shutdown,
+                        )
+                        .await;
+                    })
+                    .abort_handle(),
             ))
         });
 
         loop {
-            let (stream, peer) = match crate::accept_with_backoff(&listener).await {
-                Ok(pair) => pair,
-                Err(err) => {
-                    debug!(inbound = %name, error = %err, "snell accept error");
-                    continue;
-                }
+            let (stream, peer) = tokio::select! {
+                _ = shutdown.cancelled() => break,
+                res = crate::accept_with_backoff(&listener) => match res {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        debug!(inbound = %name, error = %err, "snell accept error");
+                        continue;
+                    }
+                },
             };
             let _ = stream.set_nodelay(true);
             let psk = Arc::clone(&psk);
@@ -551,6 +582,12 @@ struct QuicSession {
     last_used: Instant,
 }
 
+impl Drop for QuicSession {
+    fn drop(&mut self) {
+        self.reply_task.abort();
+    }
+}
+
 fn evict_quic_sessions(guard: &mut HashMap<SocketAddr, QuicSession>, now: Instant) {
     guard.retain(|_, s| {
         let alive = now.saturating_duration_since(s.last_used) < UDP_SESSION_IDLE_TTL;
@@ -579,6 +616,8 @@ async fn run_quic_proxy_udp(
     users: Arc<Vec<InboundUser>>,
     inbound_name: String,
     router: Arc<dyn InboundRouter>,
+    tracker: TaskTracker,
+    mut shutdown: crate::InboundShutdown,
 ) {
     let sessions: Arc<Mutex<HashMap<SocketAddr, QuicSession>>> =
         Arc::new(Mutex::new(HashMap::new()));
@@ -593,7 +632,14 @@ async fn run_quic_proxy_udp(
     let kdf_sem = Arc::new(Semaphore::new(QUIC_INIT_KDF_MAX_CONCURRENT));
     let mut buf = vec![0u8; 65535];
 
-    while let Ok((n, peer)) = sock.recv_from(&mut buf).await {
+    loop {
+        let (n, peer) = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            res = sock.recv_from(&mut buf) => match res {
+                Ok(pair) => pair,
+                Err(_) => break,
+            },
+        };
         let pkt = &buf[..n];
         if n == 0 {
             continue;
@@ -633,8 +679,13 @@ async fn run_quic_proxy_udp(
         let router = Arc::clone(&router);
         let sock = Arc::clone(&sock);
         let sessions = Arc::clone(&sessions);
+        let init_tracker = tracker.clone();
+        let init_shutdown = shutdown.clone();
 
-        tokio::spawn(async move {
+        tracker.spawn(async move {
+            if init_shutdown.is_triggered() {
+                return;
+            }
             let decoded =
                 tokio::task::spawn_blocking(move || decode_quic_proxy_init(&psk, &pkt_owned)).await;
             drop(permit);
@@ -677,9 +728,17 @@ async fn run_quic_proxy_udp(
                 };
                 let t_recv = Arc::clone(&t);
                 let sock_reply = Arc::clone(&sock);
-                let reply_task = tokio::spawn(async move {
+                let mut reply_shutdown = init_shutdown.clone();
+                let reply_task = init_tracker.spawn(async move {
                     let mut rbuf = vec![0u8; 65535];
-                    while let Ok((rn, _)) = t_recv.recv_packet(&mut rbuf).await {
+                    loop {
+                        let (rn, _) = tokio::select! {
+                            _ = reply_shutdown.cancelled() => break,
+                            res = t_recv.recv_packet(&mut rbuf) => match res {
+                                Ok(pair) => pair,
+                                Err(_) => break,
+                            },
+                        };
                         if sock_reply.send_to(&rbuf[..rn], peer).await.is_err() {
                             break;
                         }
@@ -917,12 +976,15 @@ mod tests {
         // 2. Test v5/v6 quic_proxy Init + short-header packet relay.
         let qp_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
         let qp_addr = qp_sock.local_addr().unwrap();
+        let (_stop, shutdown) = crate::InboundShutdown::new_pair();
         let qp_task = tokio::spawn(run_quic_proxy_udp(
             qp_sock,
             Arc::clone(&psk),
             users,
             "snell-qp".into(),
             router,
+            TaskTracker::new(),
+            shutdown,
         ));
         let cli_udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         cli_udp.connect(qp_addr).await.unwrap();
