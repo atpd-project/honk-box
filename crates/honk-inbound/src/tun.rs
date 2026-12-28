@@ -878,12 +878,34 @@ pub fn dns_hijack(
     Some(Arc::new(RouterDns(Arc::clone(router))))
 }
 
+static STARTUP_BYPASS_IPS: OnceLock<Vec<std::net::Ipv4Addr>> = OnceLock::new();
+
+/// Records the startup-only IPv4 bypass snapshot applied to TUN route exclusions
+/// without mutating source config, effective config, config hash, or reload diffs.
+/// Subsequent calls are ignored so the snapshot stays immutable for the process lifetime.
+pub fn set_startup_bypass_ips(ips: Vec<std::net::Ipv4Addr>) -> bool {
+    STARTUP_BYPASS_IPS.set(ips).is_ok()
+}
+
+/// Appends unique IPv4 `/32` host exclusions to `opts.route_exclude_address`.
+pub fn apply_bypass_ips(opts: &mut TunOptions, bypass_ips: &[std::net::Ipv4Addr]) {
+    for &ip in bypass_ips {
+        let prefix = Prefix::host(std::net::IpAddr::V4(ip));
+        if !opts.route_exclude_address.contains(&prefix) {
+            opts.route_exclude_address.push(prefix);
+        }
+    }
+}
+
 async fn start(
     tun: &TunInboundConfig,
     router: &Arc<dyn InboundRouter>,
     tracker: &TaskTracker,
 ) -> anyhow::Result<Running> {
     let (mut opts, congestion) = build_tun_options(&tun.tag, tun)?;
+    if let Some(bypass_ips) = STARTUP_BYPASS_IPS.get() {
+        apply_bypass_ips(&mut opts, bypass_ips);
+    }
     keep_direct_off_tun(&mut opts);
 
     #[cfg(unix)]
@@ -1188,6 +1210,23 @@ mod tests {
         for (ip, _) in honk_transport::util::OFF_TUN_RANGES {
             assert!(opts.route_exclude_address.iter().any(|p| p.contains(ip)));
         }
+    }
+
+    #[test]
+    fn apply_bypass_ips_appends_unique_host_prefixes() {
+        let mut opts = TunOptions::default();
+        let ip1 = std::net::Ipv4Addr::new(203, 0, 113, 10);
+        let ip2 = std::net::Ipv4Addr::new(198, 51, 100, 20);
+        apply_bypass_ips(&mut opts, &[ip1, ip2, ip1]);
+        assert_eq!(opts.route_exclude_address.len(), 2);
+        assert!(
+            opts.route_exclude_address
+                .contains(&Prefix::host(std::net::IpAddr::V4(ip1)))
+        );
+        assert!(
+            opts.route_exclude_address
+                .contains(&Prefix::host(std::net::IpAddr::V4(ip2)))
+        );
     }
 
     #[test]
