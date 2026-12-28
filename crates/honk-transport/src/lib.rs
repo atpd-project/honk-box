@@ -20,11 +20,11 @@ pub mod quic;
 pub mod reality;
 #[cfg(not(feature = "reality"))]
 pub mod reality {
+    use crate::tls::TlsStream;
     use boring::ssl::SslRef;
     use honk_config::node::Node;
     use std::io;
     use std::os::raw::c_int;
-    use tokio_boring::TlsStream;
 
     const REALITY_DISABLED_MSG: &str =
         "reality is not included in this build, rebuild with --features reality";
