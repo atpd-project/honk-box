@@ -1,5 +1,6 @@
 //! Server inbound listener configuration (`"inbounds"` section).
 
+mod cli_tun;
 mod protocols;
 mod proxy;
 mod quic;
@@ -13,6 +14,11 @@ use std::net::{IpAddr, SocketAddr};
 
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
+
+pub use cli_tun::{
+    CLI_TUN_DEFAULT_MTU, CLI_TUN_DEFAULT_PREFIX_LEN, CLI_TUN_TAG, CliTunConflict, CliTunOptions,
+    effective_tun_excluded_ifaces, synthesize_cli_tun,
+};
 
 pub use protocols::{
     AnyTlsInboundConfig, NaiveInboundConfig, ShadowTlsHandshakeConfig, ShadowTlsInboundConfig,
