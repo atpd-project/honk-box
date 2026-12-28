@@ -73,7 +73,7 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
         Box::new(child.stderr.take().unwrap()),
     ];
     let readers = pipes.map(|pipe| {
-        let output = output.clone();
+        let output = Arc::clone(&output);
         std::thread::spawn(move || {
             for line in BufReader::new(pipe).lines() {
                 let mut output = output.lock();
@@ -83,7 +83,8 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
                         output.push('\n');
                     }
                     Err(error) => {
-                        output.push_str(&format!("output read failed: {error}\n"));
+                        use std::fmt::Write as _;
+                        let _ = writeln!(output, "output read failed: {error}");
                         break;
                     }
                 }

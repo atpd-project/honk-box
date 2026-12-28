@@ -24,7 +24,6 @@ honk-transport.workspace = true
 honk-inbound = { workspace = true, default-features = false }
 honk-endpoint = { workspace = true, default-features = false }
 honk-mcp = { workspace = true, optional = true }
-honk-nfqueue = { workspace = true, optional = true }
 honk-tailscale = { workspace = true, optional = true }
 
 # Cross-platform core runtime, DNS, HTTP/TLS (shared across Linux, Windows, macOS, Android)
@@ -62,6 +61,7 @@ uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 honk-ebpf-runtime = { workspace = true, optional = true }
+honk-nfqueue = { workspace = true, optional = true }
 clap.workspace = true
 libc.workspace = true
 nix.workspace = true
