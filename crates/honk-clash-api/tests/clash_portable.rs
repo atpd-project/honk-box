@@ -36,10 +36,7 @@ async fn spawn_clash(
                 let outcome = async {
                     let new_cfg = Config::from_file(path.to_str().unwrap())
                         .map_err(|_| ActivationFailure::Rejected)?;
-                    match reload_engine
-                        .reload_with_diagnostics(new_cfg, Vec::new())
-                        .await
-                    {
+                    match reload_engine.reload_config(new_cfg, Vec::new()).await {
                         Ok(honk_adapter::ReloadOutcome::CommittedDegraded { generation }) => {
                             Err(ActivationFailure::Degraded(generation))
                         }

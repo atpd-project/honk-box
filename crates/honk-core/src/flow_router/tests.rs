@@ -1565,7 +1565,7 @@ async fn prepare_dial_upgrades_stale_literal_ip_and_pre_resolved_for_tcp_and_udp
     ));
     assert_eq!(
         router
-            .dial_tcp(tcp_dec, tcp_req, None)
+            .dial_tcp(tcp_dec, tcp_req, None, &super::observe::FlowRecord::none())
             .await
             .err()
             .map(|e| e.kind()),
@@ -1574,7 +1574,7 @@ async fn prepare_dial_upgrades_stale_literal_ip_and_pre_resolved_for_tcp_and_udp
     );
     assert_eq!(
         router
-            .dial_udp(udp_dec, udp_req, None)
+            .dial_udp(udp_dec, udp_req, None, &super::observe::FlowRecord::none())
             .await
             .err()
             .map(|e| e.kind()),
@@ -1605,7 +1605,12 @@ async fn prepare_dial_upgrades_stale_literal_ip_and_pre_resolved_for_tcp_and_udp
     ));
     assert_eq!(
         router
-            .dial_tcp(tcp_pre, tcp_dom_req, None)
+            .dial_tcp(
+                tcp_pre,
+                tcp_dom_req,
+                None,
+                &super::observe::FlowRecord::none(),
+            )
             .await
             .err()
             .map(|e| e.kind()),
@@ -1614,7 +1619,12 @@ async fn prepare_dial_upgrades_stale_literal_ip_and_pre_resolved_for_tcp_and_udp
     );
     assert_eq!(
         router
-            .dial_udp(udp_pre, udp_dom_req, None)
+            .dial_udp(
+                udp_pre,
+                udp_dom_req,
+                None,
+                &super::observe::FlowRecord::none(),
+            )
             .await
             .err()
             .map(|e| e.kind()),

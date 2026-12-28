@@ -369,10 +369,7 @@ mod userspace_entry {
                                 .map_err(|_| {
                                     honk_core::configuration::ActivationFailure::Rejected
                                 })?;
-                            match reload_core
-                                .reload_with_diagnostics(new_cfg, Vec::new())
-                                .await
-                            {
+                            match reload_core.reload_config(new_cfg, Vec::new()).await {
                                 Ok(honk_adapter::ReloadOutcome::CommittedDegraded {
                                     generation,
                                 }) => Err(honk_core::configuration::ActivationFailure::Degraded(

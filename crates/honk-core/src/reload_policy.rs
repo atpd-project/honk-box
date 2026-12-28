@@ -60,7 +60,7 @@ pub fn restart_required_fields_for_api(
     candidate: &Config,
     _log_files: &LogFiles,
     _startup_downgrades: &StartupDowngrades,
-) -> Vec<RestartRequiredField> {
+) -> Vec<RestartField> {
     restart_required_fields(active, candidate)
 }
 
@@ -70,6 +70,6 @@ pub fn restart_required_fields_for_api(
     candidate: &Config,
     log_files: &LogFiles,
     startup_downgrades: &StartupDowngrades,
-) -> Vec<RestartRequiredField> {
+) -> Vec<RestartField> {
     crate::control::restart_required_fields(active, candidate, log_files, startup_downgrades)
 }

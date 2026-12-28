@@ -161,7 +161,7 @@ impl Activation {
                     #[cfg(feature = "native_api")]
                     let sources = request.sources;
                     let res = core
-                        .reload_with_diagnostics(request.candidate, request.diagnostics)
+                        .reload_config(request.candidate, request.diagnostics)
                         .await;
                     #[cfg(feature = "native_api")]
                     if let Ok(outcome) = res
