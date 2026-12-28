@@ -2253,10 +2253,10 @@ def main():
                 )
                 print_par4_cpu(name, bench_results[-1])
                 if name in UDP_CAPABLE:
-                    msg = f"interop-udp-{tag}-{name}".encode()
+                    msg = f"interop-udp-honk-{name}".encode()
                     got = udp_echo_via_socks5(cport, msg)
                     assert got == b"echo:" + msg, f"{name} UDP mismatch: {got!r}"
-                    print(f"[bench-singbox] PASS {tag}/{name}-udp", flush=True)
+                    print(f"[e2e] PASS honk/{name}-udp", flush=True)
                 if name in profile_protocols() and not FUNCTIONAL_ONLY:
                     syscall_profile(name, {"server": server_proc.pid, "client": client_pid}, cport)
 
