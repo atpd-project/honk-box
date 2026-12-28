@@ -1,6 +1,6 @@
 //! Cross-platform non-Unix configuration file writer backed by `honk_platform::secure_fs`.
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
@@ -109,7 +109,7 @@ pub(crate) fn create_new(
 
 #[cfg(test)]
 pub(crate) fn remove_stale_temporaries(directory: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(directory) else {
+    let Ok(entries) = std::fs::read_dir(directory) else {
         return Vec::new();
     };
     let mut removed = Vec::new();
@@ -120,7 +120,7 @@ pub(crate) fn remove_stale_temporaries(directory: &Path) -> Vec<PathBuf> {
         };
         if text.starts_with(".honk-config-") && text.ends_with(".tmp") {
             let path = entry.path();
-            if fs::remove_file(&path).is_ok() {
+            if std::fs::remove_file(&path).is_ok() {
                 removed.push(path);
             }
         }
