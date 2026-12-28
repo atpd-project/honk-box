@@ -279,7 +279,14 @@ pub(super) fn write_atomic(target: &Path, data: &[u8], replace: bool) -> Result<
 }
 
 pub(super) fn probe_writable_dir(dir: &Path) -> io::Result<()> {
-    let parent = open(dir, DIR_FLAGS, Mode::empty()).map(File::from)?;
+    // Allow user-configured symlinked data directories while still rejecting
+    // symlinks when creating the probe file inside the directory.
+    let parent = open(
+        dir,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+    .map(File::from)?;
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let name = format!(".honk-probe-{}-{seq}", std::process::id());
     let mut file = File::from(openat(

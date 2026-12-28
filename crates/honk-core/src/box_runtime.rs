@@ -371,6 +371,13 @@ impl EngineBackgroundComponent {
         &self,
         cfg: &mut Config,
     ) -> anyhow::Result<honk_provider::subscription::SubscriptionSupervisor> {
+        if !self.gateway_mode {
+            for sub in &mut cfg.subscriptions {
+                if matches!(sub.download_detour.as_str(), "" | "routing") {
+                    sub.download_detour = "direct".to_owned();
+                }
+            }
+        }
         let mut sup = honk_provider::subscription::SubscriptionSupervisor::prepare(
             cfg,
             self.core.subscription_store.clone(),

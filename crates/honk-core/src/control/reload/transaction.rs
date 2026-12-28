@@ -69,16 +69,15 @@ impl ControlPlane {
         new_config.dns.resolved_client_subnet = self.config.read().await.dns.resolved_client_subnet;
         honk_dns::ecs::resolve_client_subnet(&mut new_config.dns).await;
         let update = DiagnosticUpdate::Replace(diagnostics);
-        match self
-            .apply_resolved_runtime_config_locked(
-                new_config,
-                drain,
-                update,
-                None,
-                #[cfg(feature = "native_api")]
-                None,
-            )
-            .await
+        match Box::pin(self.apply_resolved_runtime_config_locked(
+            new_config,
+            drain,
+            update,
+            None,
+            #[cfg(feature = "native_api")]
+            None,
+        ))
+        .await
         {
             Ok(applied) => {
                 crate::reclaim_memory();
@@ -135,20 +134,19 @@ impl ControlPlane {
                 Some((subscription.id, subscription.source.as_ref()?.0.clone()))
             })
             .collect();
-        let result = self
-            .apply_resolved_runtime_config_locked(
-                new_config,
-                drain,
-                DiagnosticUpdate::Rebase {
-                    static_diagnostics: diagnostics,
-                    retained_provider_ids: retained_providers,
-                    declared,
-                },
-                Some(authorizations),
-                #[cfg(feature = "native_api")]
-                sources,
-            )
-            .await;
+        let result = Box::pin(self.apply_resolved_runtime_config_locked(
+            new_config,
+            drain,
+            DiagnosticUpdate::Rebase {
+                static_diagnostics: diagnostics,
+                retained_provider_ids: retained_providers,
+                declared,
+            },
+            Some(authorizations),
+            #[cfg(feature = "native_api")]
+            sources,
+        ))
+        .await;
         if result.is_ok() {
             crate::reclaim_memory();
         }
