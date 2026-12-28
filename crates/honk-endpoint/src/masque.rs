@@ -343,7 +343,7 @@ impl Endpoint for MasqueEndpoint {
                 let task = tracker.spawn(async move {
                     loop {
                         let incoming = tokio::select! {
-                            _ = cancel_rx.wait_for(|&c| c) => break,
+                            _ = async { let _ = cancel_rx.wait_for(|&c| c).await; } => break,
                             next = endpoint.accept() => match next {
                                 Some(inc) => inc,
                                 None => break,
@@ -364,7 +364,7 @@ impl Endpoint for MasqueEndpoint {
                         accept_tracker.spawn(async move {
                             let _permit = permit;
                             let accepted = tokio::select! {
-                                _ = cancel_rx.wait_for(|&c| c) => return,
+                                _ = async { let _ = cancel_rx.wait_for(|&c| c).await; } => return,
                                 res = tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming) => res,
                             };
                             if let Ok(Ok(conn)) = accepted {
@@ -501,7 +501,7 @@ async fn handle_masque_conn(
     let uni_task = tracker.spawn(async move {
         loop {
             let mut recv = tokio::select! {
-                _ = uni_cancel.wait_for(|&c| c) => break,
+                _ = async { let _ = uni_cancel.wait_for(|&c| c).await; } => break,
                 res = uni_conn.accept_uni() => match res {
                     Ok(recv) => recv,
                     Err(_) => break,
@@ -512,7 +512,7 @@ async fn handle_masque_conn(
                 let mut buf = [0u8; 1024];
                 loop {
                     tokio::select! {
-                        _ = stream_cancel.wait_for(|&c| c) => break,
+                        _ = async { let _ = stream_cancel.wait_for(|&c| c).await; } => break,
                         res = recv.read(&mut buf) => {
                             if !matches!(res, Ok(Some(_))) {
                                 break;
@@ -684,7 +684,7 @@ async fn handle_masque_conn(
                 let cap_task = tracker.spawn(async move {
                     loop {
                         let item = tokio::select! {
-                            _ = cap_cancel.wait_for(|&c| c) => break,
+                            _ = async { let _ = cap_cancel.wait_for(|&c| c).await; } => break,
                             res = read_capsule_packet(&mut recv) => match res {
                                 Ok(item) => item,
                                 Err(_) => break,

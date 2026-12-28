@@ -304,7 +304,7 @@ pub(super) fn acquire_data_dir_instance_lock(
     let mut file = opened.file;
     loop {
         match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
-            Ok(mut flock) => {
+            Ok(flock) => {
                 crate::verify_instance_lock(&opened.directory, &flock, &opened.path)?;
                 let mut lock = FileLock { flock };
                 lock.write_pid(std::process::id())?;

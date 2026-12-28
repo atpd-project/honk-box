@@ -227,7 +227,7 @@ impl Endpoint for WireGuardEndpoint {
 
                     loop {
                         tokio::select! {
-                            _ = cancel_rx.wait_for(|&c| c) => break,
+                            _ = async { let _ = cancel_rx.wait_for(|&c| c).await; } => break,
                             recv_res = socket.recv_from(&mut recv_buf) => {
                                 let Ok((n, peer_addr)) = recv_res else { continue };
                                 let pkt = &recv_buf[..n];
