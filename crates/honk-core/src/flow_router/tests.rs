@@ -1529,6 +1529,9 @@ async fn inbound_udp_crosses_every_hop_of_its_outbound() {
 
 #[tokio::test]
 async fn prepare_dial_upgrades_stale_literal_ip_and_pre_resolved_for_tcp_and_udp() {
+    use super::decide::RouteReq;
+    use honk_router::Sniffed;
+
     let direct_cfg = Config::from_json_str(r#"{"route":{"final":"direct"}}"#).unwrap();
     let block_cfg = Config::from_json_str(r#"{"route":{"final":"block"}}"#).unwrap();
     let dns = || flow_dns(None, None, false, FlowDns::default_system_resolver());
@@ -1619,8 +1622,22 @@ async fn prepare_dial_upgrades_stale_literal_ip_and_pre_resolved_for_tcp_and_udp
 
 #[tokio::test]
 async fn prepare_dial_aborts_explicit_resolve_rule_on_pre_resolved_generation_change() {
-    let dns = || flow_dns(None, None, false, FlowDns::default_system_resolver());
-    let cfg1 = Config::from_json_str(r#"{"route":{"final":"direct"}}"#).unwrap();
+    use super::decide::RouteReq;
+    use honk_router::Sniffed;
+
+    let resolver: SystemResolver = Arc::new(|_host, _port| {
+        Box::pin(async { Ok(vec!["127.0.0.1".parse::<IpAddr>().unwrap()]) })
+    });
+    let dns = || flow_dns(None, None, false, Arc::clone(&resolver));
+    let cfg1 = Config::from_json_str(
+        r#"{
+            "route": {
+                "rules": [{"domain": ["resolve.example"], "action": "resolve"}],
+                "final": "direct"
+            }
+        }"#,
+    )
+    .unwrap();
     let cfg2 = Config::from_json_str(r#"{"route":{"final":"block"}}"#).unwrap();
     let source = TestSource::new(TestGeneration::build(
         cfg1,
@@ -1631,13 +1648,10 @@ async fn prepare_dial_aborts_explicit_resolve_rule_on_pre_resolved_generation_ch
     let router = make_router(Arc::clone(&source));
     let m = meta("socks");
     let sn = Sniffed::default();
-    let target_ip = TargetAddr::Ip("127.0.0.1:443".parse().unwrap());
-    let req = RouteReq(&m, &target_ip, "tcp", None, &sn);
-    let mut dec = router.decide_flow(req).await.unwrap();
-    dec.resolved.push(honk_router::ResolvedName {
-        ips: vec!["127.0.0.1".parse().unwrap()],
-        route_only: false,
-    });
+    let target = TargetAddr::Domain("resolve.example".into(), 443);
+    let req = RouteReq(&m, &target, "tcp", None, &sn);
+    let dec = router.decide_flow(req).await.unwrap();
+    assert!(!dec.resolved.is_empty());
     source.swap(TestGeneration::build(
         cfg2,
         None,
@@ -1710,7 +1724,6 @@ async fn direct_udp_fallback_and_multi_target_destinations() {
 
 #[tokio::test]
 async fn udp_member_failover_only_before_establishment_without_duplication() {
-    use honk_adapter::PacketTransport;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     async fn spawn_socks5_udp_relay(
@@ -1751,6 +1764,7 @@ async fn udp_member_failover_only_before_establishment_without_duplication() {
                         return;
                     }
                     let mut buf = [0u8; 2048];
+                    let mut ctrl = [0u8; 1];
                     loop {
                         tokio::select! {
                             res = udp.recv_from(&mut buf) => {
@@ -1760,7 +1774,7 @@ async fn udp_member_failover_only_before_establishment_without_duplication() {
                                     let _ = udp.send_to(&buf[..n], client).await;
                                 }
                             }
-                            res = s.read(&mut [0u8; 1]) => {
+                            res = s.read(&mut ctrl) => {
                                 if !matches!(res, Ok(1..)) { break; }
                             }
                         }

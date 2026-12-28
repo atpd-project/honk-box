@@ -324,7 +324,7 @@ async fn reload_and_persist_holds_reload_lock_across_persist_and_rollback() {
 
 #[tokio::test]
 async fn connect_timeout_clamping_is_unified_across_userspace_gateway_and_reloads() {
-    use crate::flow_router::source::FlowSource;
+    use crate::flow_router::FlowSource;
 
     let make_cfg = |ms: u64| {
         let mut c = Config::from_json_str(r#"{"route":{"final":"direct"}}"#).unwrap();
@@ -377,21 +377,45 @@ async fn connect_timeout_clamping_is_unified_across_userspace_gateway_and_reload
             cfg.ebpf_inbound_mut().nfqueue_enable = false;
             cfg.ensure_builtin_nodes();
             let router = honk_router::Router::from_config(&cfg.routing_for_router()).unwrap();
+            let dns_router = Arc::new(
+                honk_dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting::default())
+                    .unwrap(),
+            );
+            let upstream_pool = Arc::new(
+                honk_dns::upstream_pool::UpstreamPool::new(
+                    &[honk_config::dns::DnsUpstream {
+                        name: "default".into(),
+                        address: "8.8.8.8:53".into(),
+                        protocol: honk_config::types::DnsProtocol::Udp,
+                        ..Default::default()
+                    }],
+                    Arc::clone(&dns_router),
+                )
+                .unwrap(),
+            );
+            let forwarder = Arc::new(
+                honk_dns::forwarder::DnsForwarder::new(
+                    upstream_pool,
+                    Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(16))),
+                    dns_router,
+                )
+                .with_cache_enabled(false),
+            );
             let cp = crate::control::ControlPlane::new(
                 cfg,
                 Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
                 router,
                 Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
                 honk_dns::DnsResolver::new(&honk_config::dns::DnsConfig::default()).unwrap(),
-                crate::control::tests::support::test_dns_forwarder(),
+                forwarder,
             )
             .unwrap();
             assert_eq!(
-                cp.engine().view().connect_timeout,
+                cp.core().view().connect_timeout,
                 expected,
                 "gateway connect_timeout_ms={configured_ms}"
             );
-            assert_eq!(cp.engine().check_schedule().1, expected);
+            assert_eq!(cp.core().check_schedule().1, expected);
         }
     }
 }
