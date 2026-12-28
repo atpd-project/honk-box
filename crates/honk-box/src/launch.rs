@@ -2,7 +2,7 @@
 //!
 //! Pure helpers in this module run before any `-D` directory creation, config
 //! merge, stdin read, temp file write, DB open, instance lock, device open, or
-//! listener bind, and are shared by both `core_entry` and `userspace_entry`.
+//! listener bind, and are used by the unified daemon entrypoint.
 
 use std::path::{Path, PathBuf};
 
@@ -209,6 +209,61 @@ fn is_blank_path(path: &Path) -> bool {
     path.as_os_str().is_empty() || path.to_str().is_some_and(|s| s.trim().is_empty())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DatapathBackend {
+    Userspace,
+    MockEbpf,
+    RealEbpf,
+}
+
+/// Decide the datapath backend from target platform, config, explicit backend
+/// flags, and compiled-in backend capabilities.
+pub(crate) fn decide_backend(
+    platform: TargetPlatform,
+    has_ebpf_inbound: bool,
+    mock_ebpf: bool,
+    explicit_real_args: bool,
+    has_mock_ebpf: bool,
+    has_real_ebpf: bool,
+) -> Result<DatapathBackend> {
+    match platform {
+        TargetPlatform::Windows => {
+            if mock_ebpf {
+                bail!("--mock-ebpf and explicit eBPF backend flags are not supported on Windows");
+            }
+            if explicit_real_args {
+                bail!("-b/--bpf-object and --bpf-pin-root are not supported on Windows");
+            }
+            if has_ebpf_inbound {
+                bail!("eBPF inbound is not supported on Windows");
+            }
+            Ok(DatapathBackend::Userspace)
+        }
+        TargetPlatform::Unix => {
+            if mock_ebpf && explicit_real_args {
+                bail!("--mock-ebpf cannot be combined with -b/--bpf-object or --bpf-pin-root");
+            }
+            if !has_ebpf_inbound {
+                if explicit_real_args {
+                    bail!("-b/--bpf-object and --bpf-pin-root require an ebpf inbound");
+                }
+                return Ok(DatapathBackend::Userspace);
+            }
+            if mock_ebpf {
+                if has_mock_ebpf {
+                    Ok(DatapathBackend::MockEbpf)
+                } else {
+                    bail!("mock eBPF backend is not compiled into this build");
+                }
+            } else if has_real_ebpf {
+                Ok(DatapathBackend::RealEbpf)
+            } else {
+                bail!("real eBPF backend requires the `ebpf` feature");
+            }
+        }
+    }
+}
+
 /// Validate explicit backend flags (`--mock-ebpf`, `-b`/`--bpf-object`, `--bpf-pin-root`).
 pub(crate) fn validate_backend_flags(flags: &DaemonFlags, platform: TargetPlatform) -> Result<()> {
     if platform == TargetPlatform::Windows {
@@ -326,8 +381,8 @@ pub(crate) fn validate_daemon_launch(
     Ok(())
 }
 
-/// Validate raw `argv` (including `argv[0]`) directly inside `core_entry` and
-/// `userspace_entry` so direct callers cannot bypass `cli::dispatch_args`.
+/// Validate raw `argv` (including `argv[0]`) directly inside the unified daemon
+/// entrypoint so direct callers cannot bypass `cli::dispatch_args`.
 pub(crate) fn validate_raw_daemon_args(args: &[String], platform: TargetPlatform) -> Result<()> {
     let mut config_paths = Vec::new();
     let mut config_dirs = Vec::new();
@@ -406,7 +461,6 @@ pub(crate) fn validate_raw_daemon_args(args: &[String], platform: TargetPlatform
 }
 
 /// Convert a config path to UTF-8 without panicking.
-#[cfg(any(not(all(unix, feature = "core")), test))]
 pub(crate) fn config_path_str(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| anyhow::anyhow!("config path '{}' is not valid UTF-8", path.display()))
@@ -424,11 +478,11 @@ pub(crate) fn worker_threads_from_env() -> Option<usize> {
     parse_worker_threads(env_val.as_deref())
 }
 
-/// Build the Tokio runtime shared by `core_entry` and `userspace_entry`.
+/// Build the Tokio runtime for the unified daemon entrypoint.
 ///
-/// `core_entry` passes `allow_current_thread = false, android_default_clamp = true`
-/// so its top-level future always executes on a worker thread and Android keeps
-/// its `2..=4` default pool clamp. `userspace_entry` passes `true, false` so
+/// Callers pass `allow_current_thread = false, android_default_clamp = true`
+/// when the top-level future must always execute on a worker thread and Android
+/// keeps its `2..=4` default pool clamp, or `true, false` so
 /// `TOKIO_WORKER_THREADS=1` uses a current-thread runtime and other platforms
 /// keep Tokio's default multi-thread sizing.
 pub(crate) fn build_tokio_runtime(
@@ -455,7 +509,7 @@ pub(crate) fn build_tokio_runtime(
     }
 }
 
-/// Log fatal daemon errors consistently across both entrypoints before exiting.
+/// Log fatal daemon errors consistently in the unified daemon entrypoint before exiting.
 pub(crate) fn log_fatal_result(result: Result<()>) -> Result<()> {
     if let Err(error) = &result {
         tracing::error!("fatal error, shutting down: {error:#}");
@@ -767,6 +821,140 @@ mod tests {
                 TargetPlatform::Unix
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn decide_backend_matches_all_nine_rows() {
+        // Row 1: Windows | no eBPF | no mock | no real -> Userspace
+        for (has_mock, has_real) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(
+                decide_backend(
+                    TargetPlatform::Windows,
+                    false,
+                    false,
+                    false,
+                    has_mock,
+                    has_real
+                )
+                .unwrap(),
+                DatapathBackend::Userspace
+            );
+        }
+
+        // Row 2: Windows | any | mock | any -> Err
+        for has_ebpf in [false, true] {
+            for explicit_real in [false, true] {
+                let err = decide_backend(
+                    TargetPlatform::Windows,
+                    has_ebpf,
+                    true,
+                    explicit_real,
+                    true,
+                    true,
+                )
+                .unwrap_err();
+                assert!(err.to_string().contains("--mock-ebpf"), "{err}");
+            }
+        }
+
+        // Row 3: Windows | any | no mock | real -> Err
+        for has_ebpf in [false, true] {
+            let err = decide_backend(TargetPlatform::Windows, has_ebpf, false, true, true, true)
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("--bpf-object")
+                    && err.to_string().contains("--bpf-pin-root"),
+                "{err}"
+            );
+        }
+
+        // Row 4: Windows | eBPF | no mock | no real -> Err
+        let err =
+            decide_backend(TargetPlatform::Windows, true, false, false, true, true).unwrap_err();
+        assert!(err.to_string().contains("Windows"), "{err}");
+
+        // Row 5: Unix | any | mock | real -> Err
+        for has_ebpf in [false, true] {
+            let err =
+                decide_backend(TargetPlatform::Unix, has_ebpf, true, true, true, true).unwrap_err();
+            assert!(err.to_string().contains("--mock-ebpf"), "{err}");
+        }
+
+        // Row 6: Unix | no eBPF | no mock | real -> Err
+        let err = decide_backend(TargetPlatform::Unix, false, false, true, true, true).unwrap_err();
+        assert!(err.to_string().contains("ebpf inbound"), "{err}");
+
+        // Row 7: Unix | no eBPF | mock or no mock | no real -> Userspace (even without mock/real compiled)
+        for mock_ebpf in [false, true] {
+            assert_eq!(
+                decide_backend(TargetPlatform::Unix, false, mock_ebpf, false, false, false)
+                    .unwrap(),
+                DatapathBackend::Userspace
+            );
+        }
+
+        // Row 8: Unix | eBPF | mock | no real -> MockEbpf if has_mock_ebpf, else Err
+        assert_eq!(
+            decide_backend(TargetPlatform::Unix, true, true, false, true, false).unwrap(),
+            DatapathBackend::MockEbpf
+        );
+        let err = decide_backend(TargetPlatform::Unix, true, true, false, false, true).unwrap_err();
+        assert!(err.to_string().contains("mock eBPF"), "{err}");
+
+        // Row 9: Unix | eBPF | no mock | real or no real -> RealEbpf if has_real_ebpf, else Err
+        for explicit_real in [false, true] {
+            assert_eq!(
+                decide_backend(
+                    TargetPlatform::Unix,
+                    true,
+                    false,
+                    explicit_real,
+                    false,
+                    true
+                )
+                .unwrap(),
+                DatapathBackend::RealEbpf
+            );
+            let err = decide_backend(
+                TargetPlatform::Unix,
+                true,
+                false,
+                explicit_real,
+                true,
+                false,
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains("`ebpf` feature"), "{err}");
+        }
+    }
+
+    #[test]
+    fn raw_daemon_args_reject_explicit_default_pin_root_conflict_and_windows_directory_alone() {
+        let err = validate_raw_daemon_args(
+            &s(&[
+                "honk-box",
+                "-c",
+                "a.json",
+                "--bpf-pin-root",
+                "/sys/fs/bpf",
+                "--mock-ebpf",
+            ]),
+            TargetPlatform::Unix,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("--bpf-pin-root"), "{err}");
+
+        let err = validate_raw_daemon_args(
+            &s(&["honk-box", "-D", r"C:\some\dir"]),
+            TargetPlatform::Windows,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("-D/--directory")
+                && err.to_string().contains("-c/--config")
+                && err.to_string().contains("-C/--config-directory"),
+            "{err}"
         );
     }
 

@@ -139,6 +139,7 @@ pub trait NativeApiBridge: Send + Sync {
         config_path: &Path,
         commands: mpsc::Sender<ControlCommand>,
         subscriptions: SubscriptionSupervisorHandle,
+        cli_tun: Option<honk_config::inbound::CliTunOptions>,
     ) -> NativeSighupHandle;
 
     /// Stop the configuration coordinator and listeners.

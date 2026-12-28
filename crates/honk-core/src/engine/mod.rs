@@ -151,7 +151,7 @@ pub(crate) struct EngineStateHandles {
     pub(crate) dns_names: ReverseMapping,
     pub(crate) mode_controller: Arc<ModeController>,
     pub(crate) os_resolver: Arc<parking_lot::RwLock<Option<IpAddr>>>,
-    pub(crate) outbound_override: Option<String>,
+    pub(crate) outbound_override: parking_lot::RwLock<Option<String>>,
     pub(crate) system_resolver: Arc<dyn SystemResolver>,
     #[cfg(feature = "native_api")]
     pub(crate) native: parking_lot::RwLock<Option<Arc<crate::observe::Observation>>>,
@@ -291,6 +291,9 @@ impl EngineCore {
     }
     pub fn set_os_resolver(&self, server: Option<IpAddr>) {
         *self.state.os_resolver.write() = server;
+    }
+    pub fn set_outbound_override(&self, outbound: Option<String>) {
+        *self.state.outbound_override.write() = outbound;
     }
     pub fn publish_mode(&self) {
         honk_adapter::publish_mode_id(self.state.mode_controller.snapshot().mode_id);

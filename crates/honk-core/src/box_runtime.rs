@@ -338,7 +338,7 @@ pub struct EngineBackgroundComponent {
     health_task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
     merge_task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
     supervisor: tokio::sync::Mutex<Option<honk_provider::subscription::SubscriptionSupervisor>>,
-    gateway_mode: bool,
+    external_startup: bool,
 }
 
 impl EngineBackgroundComponent {
@@ -348,13 +348,12 @@ impl EngineBackgroundComponent {
             health_task: parking_lot::Mutex::new(None),
             merge_task: parking_lot::Mutex::new(None),
             supervisor: tokio::sync::Mutex::new(None),
-            gateway_mode: false,
+            external_startup: false,
         }
     }
 
-    /// Construct for Unix gateway mode where `[1] EbpfInboundComponent` owns health checks
-    /// and startup already prepared `supervisor`.
-    pub fn with_gateway_supervisor(
+    /// Construct when startup already prepared `supervisor` and `[1] EbpfInboundComponent` owns health checks.
+    pub fn with_prepared_supervisor(
         core: Arc<crate::engine::EngineCore>,
         supervisor: honk_provider::subscription::SubscriptionSupervisor,
     ) -> Self {
@@ -363,7 +362,7 @@ impl EngineBackgroundComponent {
             health_task: parking_lot::Mutex::new(None),
             merge_task: parking_lot::Mutex::new(None),
             supervisor: tokio::sync::Mutex::new(Some(supervisor)),
-            gateway_mode: true,
+            external_startup: true,
         }
     }
 
@@ -371,7 +370,7 @@ impl EngineBackgroundComponent {
         &self,
         cfg: &mut Config,
     ) -> anyhow::Result<honk_provider::subscription::SubscriptionSupervisor> {
-        if !self.gateway_mode {
+        if !self.external_startup {
             for sub in &mut cfg.subscriptions {
                 if matches!(sub.download_detour.as_str(), "" | "routing") {
                     sub.download_detour = "direct".to_owned();
@@ -410,7 +409,7 @@ impl Lifecycle for EngineBackgroundComponent {
         let mut sup = self.supervisor.lock().await;
         match stage {
             StartStage::Initialize => {
-                if self.gateway_mode {
+                if self.external_startup {
                     return Ok(());
                 }
                 self.core.start_dns_cache_and_tick().await;
@@ -439,7 +438,7 @@ impl Lifecycle for EngineBackgroundComponent {
                 }
             }
             StartStage::Started => {
-                if !self.gateway_mode {
+                if !self.external_startup {
                     let (interval, timeout) = self.core.check_schedule();
                     *self.health_task.lock() = Some(
                         self.core
@@ -452,7 +451,7 @@ impl Lifecycle for EngineBackgroundComponent {
                     *sup = Some(self.prepare_supervisor(&mut cfg).await?);
                 }
                 if let Some(supervisor) = sup.as_mut() {
-                    if self.gateway_mode {
+                    if self.external_startup {
                         supervisor.route_through(self.core.shared_outbounds());
                     }
                     let (tx, mut rx) = tokio::sync::mpsc::channel::<

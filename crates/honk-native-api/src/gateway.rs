@@ -33,7 +33,7 @@ pub(crate) mod store;
 pub(crate) mod telemetry;
 mod types;
 
-pub use component::UnifiedNativeApiComponent;
+pub use component::{PortableDbStartup, UnifiedNativeApiComponent};
 pub use observation::NativeObservation;
 pub use server::NativeServer;
 #[cfg(all(unix, feature = "gateway"))]

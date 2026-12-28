@@ -62,6 +62,10 @@ pub fn dispatch_from_env() -> Dispatch {
 }
 
 fn dispatch_args(args: &[String]) -> Dispatch {
+    dispatch_args_for_platform(args, launch::TargetPlatform::current())
+}
+
+fn dispatch_args_for_platform(args: &[String], platform: launch::TargetPlatform) -> Dispatch {
     let program = args
         .first()
         .cloned()
@@ -155,14 +159,14 @@ fn dispatch_args(args: &[String]) -> Dispatch {
             &global.config_dirs,
             global.directory.as_deref(),
             &rest,
-            launch::TargetPlatform::current(),
+            platform,
         ) {
             return Dispatch::Handled(Err(err));
         }
         if let Err(err) = apply_global_opts(&global) {
             return Dispatch::Handled(Err(err));
         }
-        return match build_run_args(&program, &global, &rest) {
+        return match build_run_args(&program, &global, &rest, platform) {
             Ok((run_args, merged)) => Dispatch::Run(run_args, merged),
             Err(err) => Dispatch::Handled(Err(err)),
         };
@@ -255,6 +259,7 @@ fn build_run_args(
     program: &str,
     global: &GlobalOpts,
     rest: &[String],
+    platform: launch::TargetPlatform,
 ) -> Result<(Vec<String>, Option<MergedConfig>)> {
     let mut temporary = None;
     let mut out = Vec::with_capacity(rest.len() + 4);
@@ -273,7 +278,10 @@ fn build_run_args(
         out.push("-c".to_owned());
         out.push(merged_path.0.to_string_lossy().into_owned());
         temporary = Some(merged_path);
-    } else if global.directory.is_some() {
+    } else if global.directory.is_some()
+        && platform == launch::TargetPlatform::Unix
+        && launch::parse_daemon_flags(rest)?.store == launch::ConfigStoreArg::File
+    {
         out.push("-c".to_owned());
         out.push("config.json".to_owned());
     }
@@ -947,5 +955,51 @@ mod tests {
             Dispatch::Handled(Err(_))
         ));
         assert!(!dup_dir.exists());
+    }
+
+    #[test]
+    fn windows_directory_alone_fails_before_creating_dir_and_gates_config_fallback() {
+        let nonexistent = tempfile::tempdir()
+            .unwrap()
+            .path()
+            .join("should-not-exist-win-d-dir");
+        match dispatch_args_for_platform(
+            &argv(&["honk-box", "run", "-D", nonexistent.to_str().unwrap()]),
+            launch::TargetPlatform::Windows,
+        ) {
+            Dispatch::Handled(Err(err)) => {
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("-D/--directory")
+                        && msg.contains("-c/--config")
+                        && msg.contains("-C/--config-directory"),
+                    "{msg}"
+                );
+            }
+            Dispatch::Handled(Ok(())) => panic!("expected error for Windows -D alone"),
+            Dispatch::Run(out, _) => panic!("expected error for Windows -D alone, got {out:?}"),
+        }
+        assert!(!nonexistent.exists());
+
+        let global = GlobalOpts {
+            directory: Some(nonexistent),
+            ..GlobalOpts::default()
+        };
+        let (unix_file, _) =
+            build_run_args("honk-box", &global, &[], launch::TargetPlatform::Unix).unwrap();
+        assert_eq!(unix_file, argv(&["honk-box", "-c", "config.json"]));
+
+        let (win_file, _) =
+            build_run_args("honk-box", &global, &[], launch::TargetPlatform::Windows).unwrap();
+        assert_eq!(win_file, argv(&["honk-box"]));
+
+        let (unix_db, _) = build_run_args(
+            "honk-box",
+            &global,
+            &argv(&["--store", "db"]),
+            launch::TargetPlatform::Unix,
+        )
+        .unwrap();
+        assert_eq!(unix_db, argv(&["honk-box", "--store", "db"]));
     }
 }

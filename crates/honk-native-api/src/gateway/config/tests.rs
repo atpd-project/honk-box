@@ -284,6 +284,7 @@ impl Fixture {
                 control_plane.diagnostics_handle(),
                 commands.clone(),
                 subscriptions.handle(),
+                None,
             )
             .await;
         let reloads = Arc::new(AtomicUsize::new(0));

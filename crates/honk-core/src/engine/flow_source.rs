@@ -69,7 +69,7 @@ impl EngineStateHandles {
             #[cfg(feature = "native_api")]
             native_catalog,
             os_resolver,
-            outbound_override: self.outbound_override.clone(),
+            outbound_override: self.outbound_override.read().clone(),
             needs_process_lookup: view.needs_process_lookup,
             connect_timeout: view.connect_timeout,
         }

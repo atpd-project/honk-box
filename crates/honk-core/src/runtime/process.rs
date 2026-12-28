@@ -285,20 +285,26 @@ pub(crate) fn reload_running_instance(cli: &Cli) -> anyhow::Result<(libc::pid_t,
     anyhow::bail!("{}", failures.join("; "))
 }
 
-/// Publishes the PID of an instance without the kernel datapath for `honk-box reload`.
-/// The lock protects nothing else, so a failure does not stop the instance.
-pub(crate) fn publish_userspace_instance(data_dir: &Path) -> Option<InstanceLockGuard> {
-    platform::secure_fs::acquire_data_dir_instance_lock(data_dir, std::time::Duration::ZERO)
-        .map(|lock| InstanceLockGuard {
+pub(crate) fn lock_data_dir(dir: &Path, strict: bool) -> anyhow::Result<Option<InstanceLockGuard>> {
+    match platform::secure_fs::acquire_data_dir_instance_lock(dir, std::time::Duration::ZERO) {
+        Ok(lock) => Ok(Some(InstanceLockGuard {
             _kind: InstanceLockKind::Secure { _lock: lock },
-        })
-        .inspect_err(|error| {
+        })),
+        Err(e)
+            if strict
+                || e.downcast_ref::<platform::secure_fs::SecureFsError>()
+                    == Some(&platform::secure_fs::SecureFsError::WouldBlock) =>
+        {
+            Err(e)
+        }
+        Err(e) => {
             warn!(
-                error = format_args!("{error:#}"),
+                error = format_args!("{e:#}"),
                 "`honk-box reload` cannot reach this instance"
             );
-        })
-        .ok()
+            Ok(None)
+        }
+    }
 }
 
 /// Take the process-wide instance lock: the datapath uses fixed names
