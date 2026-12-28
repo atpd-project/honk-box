@@ -359,6 +359,12 @@ mod userspace_entry {
                 Some(tokio::spawn(async move {
                     while let Some(answer) = reload_rx.recv().await {
                         let outcome = async {
+                            let raw = std::fs::read_to_string(&reload_path).map_err(|_| {
+                                honk_core::configuration::ActivationFailure::Rejected
+                            })?;
+                            honk_adapter::refuse_placeholder(&raw).map_err(|_| {
+                                honk_core::configuration::ActivationFailure::Rejected
+                            })?;
                             let mut new_cfg =
                                 honk_config::Config::from_file(reload_path.to_str().unwrap_or(""))
                                     .map_err(|_| {

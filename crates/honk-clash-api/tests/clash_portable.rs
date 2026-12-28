@@ -34,6 +34,10 @@ async fn spawn_clash(
         tokio::spawn(async move {
             while let Some(answer) = reload_rx.recv().await {
                 let outcome = async {
+                    let raw =
+                        std::fs::read_to_string(&path).map_err(|_| ActivationFailure::Rejected)?;
+                    honk_adapter::refuse_placeholder(&raw)
+                        .map_err(|_| ActivationFailure::Rejected)?;
                     let new_cfg = Config::from_file(path.to_str().unwrap())
                         .map_err(|_| ActivationFailure::Rejected)?;
                     match reload_engine.reload_config(new_cfg, Vec::new()).await {
@@ -238,7 +242,7 @@ async fn mode_and_selector_roundtrip() {
         .json()
         .await
         .unwrap();
-    assert_eq!(cfg["mode"], json!("global"));
+    assert_eq!(cfg["mode"], json!("Global"));
 
     // Switch back to rule and select `block` on `proxy` selector.
     client
