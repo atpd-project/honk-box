@@ -250,3 +250,74 @@ async fn concurrent_reload_never_yields_torn_engine_flow_snapshot() {
     stop.store(true, Ordering::Relaxed);
     assert!(reader.await.unwrap() > 0);
 }
+
+#[tokio::test]
+async fn userspace_reload_rejects_restart_required_sections_even_without_box_runtime() {
+    let base = Config::from_json_str(r#"{"route":{"final":"direct"}}"#).unwrap();
+    let core = build_core(&base);
+
+    let with_tun = Config::from_json_str(
+        r#"{
+            "inbounds": [{"type": "tun", "tag": "tun-in", "interface_name": "tun0", "address": ["172.19.0.1/30"]}],
+            "route": {"final": "direct"}
+        }"#,
+    )
+    .unwrap();
+    let err = core
+        .reload_config(with_tun, Vec::new())
+        .await
+        .expect_err("adding inbounds.tun must be rejected");
+    assert_eq!(err.diagnostic.setting.to_string(), "inbounds.tun");
+
+    let with_cp = Config::from_json_str(
+        r#"{
+            "certificate_providers": [{"type": "acme", "tag": "acme-1", "domain": ["example.com"]}],
+            "route": {"final": "direct"}
+        }"#,
+    )
+    .unwrap();
+    let err = core
+        .reload_config(with_cp, Vec::new())
+        .await
+        .expect_err("adding certificate_providers must be rejected");
+    assert_eq!(err.diagnostic.setting.to_string(), "certificate_providers");
+
+    let with_svc = Config::from_json_str(
+        r#"{
+            "services": [{"type": "resolved", "tag": "res-1", "listen": "127.0.0.1", "listen_port": 5353}],
+            "route": {"final": "direct"}
+        }"#,
+    )
+    .unwrap();
+    let err = core
+        .reload_config(with_svc, Vec::new())
+        .await
+        .expect_err("adding non-api/mcp service must be rejected");
+    assert_eq!(err.diagnostic.setting.to_string(), "services");
+}
+
+#[tokio::test]
+async fn reload_and_persist_holds_reload_lock_across_persist_and_rollback() {
+    let base = Config::from_json_str(r#"{"route":{"final":"direct"}}"#).unwrap();
+    let next = Config::from_json_str(
+        r#"{"route":{"rules":[{"domain":["failed-persist.example"],"outbound":"block"}],"final":"direct"}}"#,
+    )
+    .unwrap();
+    let core = build_core(&base);
+    let core_ref = Arc::clone(&core);
+    let res = core
+        .reload_and_persist(next, move || {
+            assert!(
+                core_ref.reload_lock.try_lock().is_err(),
+                "reload_lock must stay held across persist and rollback"
+            );
+            Err::<(), _>("disk full")
+        })
+        .await
+        .expect("reload itself succeeded before persist failed");
+    assert_eq!(res.unwrap_err(), "disk full");
+    assert!(
+        core.view().config.routing.rules.is_empty(),
+        "rollback under reload_lock must restore previous config"
+    );
+}

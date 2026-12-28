@@ -276,7 +276,6 @@ impl StatsManager {
         snapshot
     }
 
-    #[cfg(any(feature = "clash_api", test))]
     pub fn tcp_snapshot(&self) -> TcpStatsSnapshot {
         TcpStatsSnapshot {
             limit: self.tcp.limit.load(Ordering::Relaxed),

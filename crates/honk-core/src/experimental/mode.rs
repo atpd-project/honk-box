@@ -176,7 +176,7 @@ impl ModeState {
         (self.mode, self.mode_id) = (mode, id);
     }
 
-    #[cfg(feature = "userspace")]
+    #[cfg(any(test, feature = "userspace"))]
     pub fn set_mode_str(&mut self, mode: &str) -> bool {
         if let Some(resolved) = self.resolve(mode) {
             self.set(resolved);
