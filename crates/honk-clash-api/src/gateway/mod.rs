@@ -29,7 +29,9 @@ use axum::{
     routing::{delete, get, post},
 };
 use honk_config::Config;
-use honk_core::mode::{DatapathFlagsHandle, SharedModeState};
+#[cfg(unix)]
+use honk_core::mode::DatapathFlagsHandle;
+use honk_core::mode::SharedModeState;
 use honk_group::alive::AliveDialerSet;
 use honk_group::group::SharedGroupManager;
 use honk_provider::download_route::SharedOutbounds;
@@ -54,8 +56,12 @@ pub struct ClashState {
     /// Shared clash mode + GLOBAL selection (also held by the control
     /// plane, which applies the mode override on the outbound path).
     pub mode_state: SharedModeState,
-    /// Sole writer for mode/global persistence and datapath policy flags.
-    pub datapath_flags: DatapathFlagsHandle,
+    /// Cross-platform unified engine core for mode, selector, and reload mutations.
+    pub engine: Option<Arc<honk_core::engine::EngineCore>>,
+    /// Sole writer for mode/global persistence and datapath policy flags on Unix gateway.
+    #[cfg(unix)]
+    pub datapath_flags: Option<DatapathFlagsHandle>,
+    #[cfg(unix)]
     pub control: Option<honk_core::control::ControlClient>,
     pub reload: honk_core::configuration::ReloadRequester,
     pub ui_download: Arc<tokio::sync::Mutex<Option<ui::UiDownloadTask>>>,
@@ -99,7 +105,7 @@ impl FromRef<Arc<ClashState>> for DelayContext {
     }
 }
 
-/// Managed [`honk_adapter::Lifecycle`] component for the Unix gateway Clash API.
+/// Managed [`honk_adapter::Lifecycle`] component for the unified Clash API.
 pub struct GatewayClashApiComponent {
     state: Arc<ClashState>,
     /// `None` runs only the `type: "api"` services.
@@ -110,6 +116,73 @@ pub struct GatewayClashApiComponent {
 }
 
 impl GatewayClashApiComponent {
+    /// Construct a managed Clash API component directly over an existing [`honk_core::engine::EngineCore`].
+    pub fn from_engine(
+        cfg: &Config,
+        engine: Arc<honk_core::engine::EngineCore>,
+        reload: honk_core::configuration::ReloadRequester,
+        log_handle: logs::ClashLogHandle,
+    ) -> anyhow::Result<Option<Self>> {
+        let settings = cfg.experimental.clash_api.clone();
+        let listen_raw = settings.external_controller.trim();
+        let listen = if listen_raw.is_empty() {
+            None
+        } else {
+            let addr: std::net::SocketAddr = listen_raw.parse().map_err(|e| {
+                anyhow::anyhow!(
+                    "invalid experimental.clash_api.external_controller '{listen_raw}': {e}"
+                )
+            })?;
+            honk_config::experimental::validate_clash_listener(addr, &settings.secret)?;
+            Some(addr)
+        };
+        if listen.is_none() && cfg.api_services().next().is_none() {
+            return Ok(None);
+        }
+        let stream_samplers = Arc::new(StreamSamplers::new());
+        let state = Arc::new(ClashState {
+            diagnostics: engine.diagnostics(),
+            config: engine.config_handle(),
+            stats: engine.stats(),
+            alive_set: engine.alive_set(),
+            group_manager: engine.group_manager(),
+            cache_db: engine.cache_db(),
+            connection_tracker: engine.connection_tracker(),
+            proxy_registry: engine.proxy_registry(),
+            runtime_registry: engine.runtime_registry(),
+            mode_state: engine.mode_controller().shared_state(),
+            engine: Some(Arc::clone(&engine)),
+            #[cfg(unix)]
+            datapath_flags: None,
+            #[cfg(unix)]
+            control: None,
+            reload,
+            ui_download: Arc::new(tokio::sync::Mutex::new(None)),
+            access: crate::AccessControl::new(&settings),
+            secret: settings.secret,
+            connection_pool: engine.connection_pool(),
+            external_ui: settings.external_ui,
+            router: engine.router_handle(),
+            log_handle,
+            dns_service: engine.dns_service(),
+            stream_samplers,
+        });
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let _ = ready_tx.send(());
+        Ok(Some(Self {
+            state,
+            listen,
+            ready_rx: parking_lot::Mutex::new(Some(ready_rx)),
+            stop_tx: parking_lot::Mutex::new(None),
+            task: tokio::sync::Mutex::new(None),
+        }))
+    }
+
+    pub fn state(&self) -> &Arc<ClashState> {
+        &self.state
+    }
+
+    #[cfg(unix)]
     pub fn from_launch(
         launch: honk_core::ClashApiLaunch,
     ) -> anyhow::Result<Arc<dyn honk_adapter::Lifecycle>> {
@@ -125,7 +198,8 @@ impl GatewayClashApiComponent {
             proxy_registry: launch.proxy_registry,
             runtime_registry: launch.runtime_registry,
             mode_state: launch.mode_state,
-            datapath_flags: launch.datapath_flags,
+            engine: None,
+            datapath_flags: Some(launch.datapath_flags),
             control: launch.control,
             reload: launch.reload,
             ui_download: launch.ui_download,
@@ -181,12 +255,16 @@ impl honk_adapter::Lifecycle for GatewayClashApiComponent {
         if let Some(handle) = handle {
             let _ = handle.await;
         }
+        if let Some(mut download) = self.state.ui_download.lock().await.take() {
+            let _ = download.stop_and_join().await;
+        }
         self.state.connection_tracker.disable_api();
         Ok(())
     }
 }
 
 /// Construct a managed [`GatewayClashApiComponent`] from `honk-core` launch handles.
+#[cfg(unix)]
 pub fn from_launch(
     launch: honk_core::ClashApiLaunch,
 ) -> anyhow::Result<Arc<dyn honk_adapter::Lifecycle>> {

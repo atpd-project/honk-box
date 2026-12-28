@@ -501,13 +501,17 @@ impl ArchiveFile {
     }
 }
 
-/// A 0600 file in `directory` with no name: `O_TMPFILE`, or where the
-/// filesystem lacks it, a new name unlinked as soon as it is open.
+/// A private file in `directory` removed automatically on close:
+/// Linux uses `O_TMPFILE` with `named_then_unlinked` fallback; other Unixes
+/// unlink immediately after exclusive `O_NOFOLLOW` open; Windows creates an
+/// exclusive private file with `FILE_FLAG_DELETE_ON_CLOSE` and restricted DACL.
+#[cfg(unix)]
 fn unlinked_file(directory: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).mode(0o600);
+    #[cfg(target_os = "linux")]
     match options
         .clone()
         .custom_flags(libc::O_TMPFILE | libc::O_CLOEXEC)
@@ -520,6 +524,7 @@ fn unlinked_file(directory: &Path) -> std::io::Result<std::fs::File> {
     named_then_unlinked(directory, options)
 }
 
+#[cfg(unix)]
 fn named_then_unlinked(
     directory: &Path,
     mut options: std::fs::OpenOptions,
@@ -534,6 +539,51 @@ fn named_then_unlinked(
         match options.open(&path) {
             Ok(file) => {
                 std::fs::remove_file(&path)?;
+                return Ok(file);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
+#[cfg(windows)]
+fn unlinked_file(directory: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+    let meta = std::fs::symlink_metadata(directory)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "external UI directory must be a real directory",
+        ));
+    }
+    let secure_dir = honk_platform::secure_fs::open_existing_dir(directory)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    for attempt in 0..16u32 {
+        let name = format!(".honk-ui-{}-{stamp:x}-{attempt}.zip", std::process::id());
+        let path = directory.join(&name);
+        match options.open(&path) {
+            Ok(file) => {
+                if let Err(err) = secure_dir.inspect_file(&name, true) {
+                    drop(file);
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        err.to_string(),
+                    ));
+                }
                 return Ok(file);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -680,6 +730,7 @@ mod tests {
     use std::io::Read as _;
     use tokio::io::AsyncReadExt;
 
+    #[cfg(unix)]
     mod attribution;
 
     fn test_ctx(dir: &Path, rules: &[RoutingRule]) -> UiDownloadContext {
@@ -1003,6 +1054,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_archive_is_an_unlinked_private_file_bounded_while_it_streams() {
         use std::os::unix::fs::MetadataExt as _;
@@ -1040,6 +1092,7 @@ mod tests {
     }
 
     /// A writable output directory under an unwritable parent must be enough.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn the_archive_is_opened_inside_the_output_directory_not_beside_it() {
         use std::os::fd::AsRawFd as _;
