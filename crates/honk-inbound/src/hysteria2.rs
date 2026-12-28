@@ -197,6 +197,7 @@ pub async fn spawn(
         })?;
     let endpoint_handle = endpoint.clone();
     let name = cfg.tag.clone();
+    let accept_tracker = tracker.clone();
     let task = tracker.spawn(async move {
         loop {
             let incoming = tokio::select! {
@@ -210,9 +211,9 @@ pub async fn spawn(
             let policy = policy.clone();
             let name = name.clone();
             let crypto = Arc::clone(&crypto);
-            let conn_tracker = tracker.clone();
+            let conn_tracker = accept_tracker.clone();
             let mut conn_shutdown = shutdown.clone();
-            tracker.spawn(async move {
+            accept_tracker.spawn(async move {
                 let conn_cc = Arc::new(Hy2CongestionConfig::from_bps_with_bbr_profile(
                     server_down_bps,
                     BbrProfile::default(),

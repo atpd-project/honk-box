@@ -280,6 +280,7 @@ pub async fn spawn(
 
     let endpoint_handle = endpoint.clone();
     let name = cfg.tag.clone();
+    let accept_tracker = tracker.clone();
     let task = tracker.spawn(async move {
         debug!(inbound = %name, %listen, "tuic QUIC endpoint listening");
         loop {
@@ -294,9 +295,9 @@ pub async fn spawn(
             let router = Arc::clone(&router);
             let creds = Arc::clone(&creds);
             let name = name.clone();
-            let conn_tracker = tracker.clone();
+            let conn_tracker = accept_tracker.clone();
             let mut conn_shutdown = shutdown.clone();
-            tracker.spawn(async move {
+            accept_tracker.spawn(async move {
                 let conn = tokio::select! {
                     _ = conn_shutdown.cancelled() => return,
                     res = incoming => match res {
@@ -396,6 +397,7 @@ async fn serve_connection(
             let stream_tracker = uni_tracker.clone();
             let mut stream_shutdown = uni_shutdown.clone();
             uni_tracker.spawn(async move {
+                let udp_shutdown = stream_shutdown.clone();
                 let handle = async {
                     let mut head = [0u8; 2];
                     if recv.read_exact(&mut head).await.is_err() || head[0] != TUIC_VERSION {
@@ -476,7 +478,7 @@ async fn serve_connection(
                                 &user,
                                 &router,
                                 &stream_tracker,
-                                &stream_shutdown,
+                                &udp_shutdown,
                             )
                             .await;
                         }
