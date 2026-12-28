@@ -1426,6 +1426,34 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - if: ${{ matrix.lane == 'tests' }}
+        name: Run Windows honk-native-api all-targets tests
+        shell: pwsh
+        run: |
+          cargo test --locked -p honk-native-api --all-targets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - if: ${{ matrix.lane == 'tests' }}
+        name: Run Windows honk-native-api portable tests (--no-default-features)
+        shell: pwsh
+        run: |
+          cargo test --locked -p honk-native-api --no-default-features --test native_portable -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - if: ${{ matrix.lane == 'tests' }}
+        name: Run Windows honk-clash-api all-targets tests
+        shell: pwsh
+        run: |
+          cargo test --locked -p honk-clash-api --all-targets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - if: ${{ matrix.lane == 'tests' }}
+        name: Run Windows honk-clash-api portable tests
+        shell: pwsh
+        run: |
+          cargo test --locked -p honk-clash-api --test clash_portable -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - if: ${{ matrix.lane == 'tests' }}
         name: Pass packets of a TUN through the WinDivert driver
         shell: pwsh
         run: |
