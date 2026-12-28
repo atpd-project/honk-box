@@ -566,13 +566,13 @@ impl EngineCore {
             .mode_controller
             .prepare_publication(replaces_sources)
             .await;
+        let next_cfg_arc = Arc::new(next_cfg);
         let mode_reset_failed = {
             let mut group_guard = self.state.group_manager.write();
             let mut runtime_guard = self.state.runtime_registry.write();
             let endpoints_guard = self.state.endpoints.write();
             let mut published_guard = self.state.published_view.write();
             let prev_gen = self.generation.swap(b.generation, Ordering::Relaxed);
-            let next_cfg_arc = Arc::new(next_cfg);
             self.dns_provider
                 .prepare_publication(b.dns_runtime)
                 .commit();
@@ -655,7 +655,8 @@ impl EngineCore {
         old_runtimes.begin_retirement();
         self.connection_pool
             .retire_generation(old_runtimes.generation());
-        if let Some(handle) = self.supervisor_handle.read().clone() {
+        let supervisor_handle = self.supervisor_handle.read().clone();
+        if let Some(handle) = supervisor_handle {
             if let Err(error) = handle
                 .reconcile(self.committed_subscriptions(&next_cfg_arc.subscriptions))
                 .await

@@ -227,7 +227,8 @@ impl BoxRuntime {
     pub async fn start(&self) -> anyhow::Result<()> {
         for stage in StartStage::ALL {
             if let Err(err) = self.start_stage(stage).await {
-                if let Some(drain) = self.pre_close_drain.lock().take() {
+                let drain = self.pre_close_drain.lock().take();
+                if let Some(drain) = drain {
                     drain().await;
                 }
                 if let Err(error) = self.close().await {
