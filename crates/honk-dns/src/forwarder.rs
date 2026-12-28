@@ -423,9 +423,7 @@ impl DnsForwarder {
 mod exchange;
 mod hosts;
 mod refresh;
-pub use hosts::{HostsResolution, NodeHostAlias};
-#[cfg(unix)]
-pub use hosts::{HostsSnapshot, HostsSourceSet};
+pub use hosts::{HostsResolution, HostsSnapshot, HostsSourceSet, NodeHostAlias};
 mod message {
     use crate::query::parse_name;
     use std::net::{IpAddr, SocketAddr};

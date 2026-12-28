@@ -345,6 +345,7 @@ impl UdpLoopState {
                     original_dst,
                 );
             #[cfg(feature = "native_api")]
+            #[cfg_attr(not(feature = "native_api_ebpf"), allow(clippy::clone_on_copy))]
             if let Some(capture) = packet_route.clone() {
                 observation.packet_route(capture);
             }

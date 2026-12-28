@@ -32,7 +32,6 @@ struct TcpStats {
     capacity_rejections: AtomicU64,
 }
 
-#[cfg(any(feature = "clash_api", test))]
 /// Fixed TCP admission metrics exposed by `/stats`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TcpStatsSnapshot {

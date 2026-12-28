@@ -284,7 +284,7 @@ async fn userspace_reload_rejects_restart_required_sections_even_without_box_run
 
     let with_svc = Config::from_json_str(
         r#"{
-            "services": [{"type": "resolved", "tag": "res-1", "listen": "127.0.0.1", "listen_port": 5353}],
+            "services": [{"type": "oomkiller", "tag": "oom-1", "memory_limit": 536870912}],
             "route": {"final": "direct"}
         }"#,
     )
