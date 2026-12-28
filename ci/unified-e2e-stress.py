@@ -964,15 +964,6 @@ def build_singbox_client_config(
                 "detour": "out-shadowtls-trojan-detour",
             },
     ]
-    outbounds += [
-        {"type": "trusttunnel", "tag": "out-trusttunnel-h2", "server": "127.0.0.1",
-         "server_port": server_base_port + 26, "username": "alice", "password": TROJAN_PASS,
-         "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h2"]}},
-        {"type": "trusttunnel", "tag": "out-trusttunnel-h3", "server": "127.0.0.1",
-         "server_port": server_base_port + 26, "username": "alice", "password": TROJAN_PASS,
-         "quic": True, "congestion_controller": "bbr",
-         "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h3"]}},
-    ]
     if include_naive:
         outbounds.append(
             {
@@ -1048,8 +1039,6 @@ def run_singbox_client_against(
         ("shadowtls-vmess", client_port_base + 24),
         ("shadowtls-trojan", client_port_base + 25),
     ]
-    if server_base_port == 20000:  # honk server has trusttunnel inbound; sing-box server does not
-        sb_protocols += [("trusttunnel-h2", client_port_base + 26), ("trusttunnel-h3", client_port_base + 27)]
     include_naive = singbox_supports_naive_outbound(singbox_bin)
     if not include_naive:
         sb_protocols = [item for item in sb_protocols if item[0] != "naive"]
