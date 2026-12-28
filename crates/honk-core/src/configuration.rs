@@ -15,6 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 #[cfg(unix)]
 use crate::control::{ControlCommand, ReloadReply};
 use honk_adapter::ReloadOutcome;
+#[cfg(unix)]
 use honk_provider::subscription::SubscriptionSupervisorHandle;
 use std::sync::Arc;
 

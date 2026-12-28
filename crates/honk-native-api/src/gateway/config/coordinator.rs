@@ -482,7 +482,7 @@ impl Worker {
             };
             let mut diagnostics = Vec::new();
             if !source_managed {
-                let mut config = honk_core::load_operator_config(
+                let mut config = honk_core::configuration::load_operator_config(
                     store.entry().to_str().ok_or_else(invalid)?,
                     &mut diagnostics,
                 )
@@ -517,7 +517,7 @@ impl Worker {
                 }),
                 None => Vec::new(),
             };
-            let mut config = honk_core::admit_operator_config(
+            let mut config = honk_core::configuration::admit_operator_config(
                 loaded.config,
                 loaded.sources[0].source.clone(),
                 &mut diagnostics,
