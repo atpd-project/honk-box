@@ -451,7 +451,8 @@ impl EngineCore {
     pub async fn finalize_persistence(&self) {
         self.close_inflight_mutations();
         self.wait_inflight_mutations().await;
-        if let Some(mut tick) = self.state_tick.lock().take() {
+        let tick = self.state_tick.lock().take();
+        if let Some(mut tick) = tick {
             let _ = tick.stop_and_join().await;
         }
     }

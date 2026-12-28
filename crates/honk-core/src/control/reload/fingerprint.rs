@@ -1,6 +1,6 @@
 pub(in crate::control) use crate::engine::reload::{
     declaring_sources_replaced, dns_routing_state_reusable, effective_config_unchanged,
-    routing_policy_changed, routing_state_reusable, subscription_nodes_unchanged,
+    routing_policy_changed, routing_state_reusable,
 };
 
 #[cfg(test)]

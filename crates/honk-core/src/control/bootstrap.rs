@@ -325,7 +325,7 @@ impl ControlPlane {
                 resource_budget.dns_udp_queries,
             ),
         );
-        let resolve = {
+        let resolve: honk_group::alive::ResolveHook = {
             let c = dns_controller.clone();
             Arc::new(move |host: String, port: u16| {
                 let c = c.clone();
@@ -336,7 +336,13 @@ impl ControlPlane {
                             .collect()
                     })
                 })
-            }) as honk_group::alive::ResolveHook
+                    as std::pin::Pin<
+                        Box<
+                            dyn std::future::Future<Output = anyhow::Result<Vec<SocketAddr>>>
+                                + Send,
+                        >,
+                    >
+            })
         };
         alive_set.set_resolver(Arc::clone(&resolve));
         honk_group::urltest::set_urltest_resolver(resolve);
