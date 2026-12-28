@@ -62,19 +62,23 @@ impl fmt::Display for CliTunConflict {
 
 impl std::error::Error for CliTunConflict {}
 
+fn iface_names_eq(a: &str, b: &str) -> bool {
+    #[cfg(windows)]
+    {
+        a.eq_ignore_ascii_case(b)
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
 fn names_match(explicit: Option<&str>, expected: &str) -> bool {
     let actual = explicit.map(str::trim).unwrap_or("");
     if actual.is_empty() {
         return false;
     }
-    #[cfg(windows)]
-    {
-        actual.eq_ignore_ascii_case(expected)
-    }
-    #[cfg(not(windows))]
-    {
-        actual == expected
-    }
+    iface_names_eq(actual, expected)
 }
 
 fn effective_addresses(tun: &TunInboundConfig) -> Result<Vec<IpNet>, String> {
@@ -177,16 +181,17 @@ pub fn synthesize_cli_tun(
                 existing.kind().as_str()
             )));
         }
-        cfg.inbounds
-            .push(InboundConfig::Tun(Box::new(TunInboundConfig {
-                tag: CLI_TUN_TAG.to_owned(),
-                interface_name: Some(name.to_owned()),
-                mtu: CLI_TUN_DEFAULT_MTU,
-                address: vec![opts.expected_address()],
-                auto_route: opts.auto_route,
-                strict_route: opts.auto_route,
-                ..Default::default()
-            })));
+        let tun = TunInboundConfig {
+            tag: CLI_TUN_TAG.to_owned(),
+            interface_name: Some(name.to_owned()),
+            mtu: CLI_TUN_DEFAULT_MTU,
+            address: vec![opts.expected_address()],
+            auto_route: opts.auto_route,
+            strict_route: opts.auto_route,
+            ..Default::default()
+        };
+        tun.validate().map_err(CliTunConflict::new)?;
+        cfg.inbounds.push(InboundConfig::Tun(Box::new(tun)));
         return Ok(());
     }
 
@@ -233,7 +238,10 @@ pub fn effective_tun_excluded_ifaces(cfg: &Config, windows_unnamed_default: bool
             _ if windows_unnamed_default => "tun0",
             _ => continue,
         };
-        if !excluded.iter().any(|existing: &String| existing == name) {
+        if !excluded
+            .iter()
+            .any(|existing: &String| iface_names_eq(existing, name))
+        {
             excluded.push(name.to_owned());
         }
     }
@@ -531,6 +539,77 @@ mod tests {
             .map(|f| f.path)
             .collect();
         assert_eq!(diff, vec!["inbounds.tun"]);
+    }
+
+    #[test]
+    fn rejects_invalid_cli_tun_name() {
+        for bad in ["", "   ", "bad/name"] {
+            let mut cfg = Config::default();
+            let err = synthesize_cli_tun(&mut cfg, Some(&cli(bad, [198, 18, 0, 1], false)))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("interface_name"), "for '{bad}': {err}");
+        }
+        #[cfg(not(windows))]
+        {
+            let mut cfg = Config::default();
+            let err = synthesize_cli_tun(
+                &mut cfg,
+                Some(&cli("iface-name-too-long", [198, 18, 0, 1], false)),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("interface_name"), "{err}");
+        }
+        #[cfg(windows)]
+        {
+            let mut cfg = Config::default();
+            let err = synthesize_cli_tun(&mut cfg, Some(&cli("bad\"name", [198, 18, 0, 1], false)))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("interface_name"), "{err}");
+        }
+    }
+
+    #[test]
+    fn legacy_inet_address_fields_participate_in_compatibility_checks() {
+        let matching = InboundConfig::Tun(Box::new(TunInboundConfig {
+            tag: "legacy-ok".to_owned(),
+            interface_name: Some("honk".to_owned()),
+            mtu: 9000,
+            inet4_address: vec!["198.18.0.1/24".to_owned()],
+            auto_route: false,
+            strict_route: false,
+            ..Default::default()
+        }));
+        let mut cfg = Config {
+            inbounds: vec![matching.clone()],
+            ..Default::default()
+        };
+        synthesize_cli_tun(&mut cfg, Some(&cli("honk", [198, 18, 0, 1], false))).unwrap();
+        assert_eq!(cfg.inbounds[0], matching);
+
+        let dual_stack = InboundConfig::Tun(Box::new(TunInboundConfig {
+            tag: "legacy-dual".to_owned(),
+            interface_name: Some("honk".to_owned()),
+            mtu: 9000,
+            inet4_address: vec!["198.18.0.1/24".to_owned()],
+            inet6_address: vec!["fd00::1/126".to_owned()],
+            auto_route: false,
+            strict_route: false,
+            ..Default::default()
+        }));
+        let mut cfg = Config {
+            inbounds: vec![dual_stack],
+            ..Default::default()
+        };
+        let err = synthesize_cli_tun(&mut cfg, Some(&cli("honk", [198, 18, 0, 1], false)))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("legacy-dual") && err.contains("address"),
+            "{err}"
+        );
     }
 
     #[test]

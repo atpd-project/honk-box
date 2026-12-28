@@ -78,7 +78,7 @@ mod userspace_entry {
     use std::sync::Arc;
 
     use crate::process::lookup_process_name;
-    use crate::route::collect_bypass_server_ips;
+    use crate::route::{StartupBypassSnapshot, collect_bypass_server_ips};
     use anyhow::Context as _;
     use clap::Parser;
     use honk_core::box_runtime::{
@@ -102,7 +102,7 @@ mod userspace_entry {
         /// Override default fallback outbound node name (or `direct`).
         #[arg(long)]
         outbound: Option<String>,
-        /// Enable Windows TUN (`honk-tun`) L3 adapter (requires Administrator privileges on Windows).
+        /// Enable L3 TUN adapter (`honk-tun`; requires root/CAP_NET_ADMIN on Linux or Administrator privileges on Windows).
         #[arg(long)]
         tun: bool,
         /// TUN adapter name.
@@ -161,7 +161,9 @@ mod userspace_entry {
         let config_path = crate::launch::config_path_str(&cli.config)?;
         let mut cfg = honk_config::Config::from_file(config_path)
             .with_context(|| format!("failed to parse config '{}'", cli.config.display()))?;
-        honk_config::inbound::synthesize_cli_tun(&mut cfg, cli_tun.as_ref())?;
+        honk_config::inbound::synthesize_cli_tun(&mut cfg, cli_tun.as_ref()).with_context(
+            || format!("CLI --tun conflict with config '{}'", cli.config.display()),
+        )?;
         honk_core::install_roots(&cfg)?;
         let _namespaces = honk_transport::netns::install(&cfg.network_namespaces)?;
         honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut cfg)
@@ -341,11 +343,6 @@ mod userspace_entry {
                                 .map_err(|_| {
                                     honk_core::configuration::ActivationFailure::Rejected
                                 })?;
-                            honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg)
-                                .await
-                                .map_err(|_| {
-                                    honk_core::configuration::ActivationFailure::Rejected
-                                })?;
                             if let Err(err) = honk_config::inbound::synthesize_cli_tun(
                                 &mut new_cfg,
                                 reload_cli_tun.as_ref(),
@@ -356,6 +353,11 @@ mod userspace_entry {
                                 );
                                 return Err(honk_core::configuration::ActivationFailure::Rejected);
                             }
+                            honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg)
+                                .await
+                                .map_err(|_| {
+                                    honk_core::configuration::ActivationFailure::Rejected
+                                })?;
                             match reload_core.reload_config(new_cfg, Vec::new()).await {
                                 Ok(honk_adapter::ReloadOutcome::CommittedDegraded {
                                     generation,
@@ -405,8 +407,12 @@ mod userspace_entry {
             !cfg.experimental.native_api.enabled,
             "experimental.native_api.enabled is true, but this build was compiled without the native-api feature"
         );
+        let bypass_snapshot = StartupBypassSnapshot::new();
         if cli.tun && cli.auto_route {
-            let bypass_ips = collect_bypass_server_ips(&cfg).await;
+            let bypass_ips = bypass_snapshot
+                .get_or_collect(|| collect_bypass_server_ips(&cfg))
+                .await
+                .to_vec();
             honk_inbound::tun::set_startup_bypass_ips(bypass_ips);
         }
         let box_rt = Arc::new(box_rt);
@@ -440,15 +446,15 @@ mod userspace_entry {
                         };
                         match honk_config::Config::from_file(path_str) {
                             Ok(mut new_cfg) => {
-                                if let Err(err) = honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg).await {
-                                    tracing::warn!(error = %err, "SIGHUP reload: failed to prepare remote rule_sets");
-                                    continue;
-                                }
                                 if let Err(err) = honk_config::inbound::synthesize_cli_tun(
                                     &mut new_cfg,
                                     cli_tun.as_ref(),
                                 ) {
                                     tracing::warn!(error = %err, "SIGHUP reload rejected: CLI TUN synthesis conflict");
+                                    continue;
+                                }
+                                if let Err(err) = honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg).await {
+                                    tracing::warn!(error = %err, "SIGHUP reload: failed to prepare remote rule_sets");
                                     continue;
                                 }
                                 match userspace.reload(&new_cfg).await {
