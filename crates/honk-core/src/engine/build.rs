@@ -815,8 +815,9 @@ struct CoreAssembleParts {
 fn assemble_core(p: CoreAssembleParts) -> Arc<EngineCore> {
     let has_ebpf_inbound = p.started_config.has_ebpf_inbound();
     let dns_names = p.dns_service.reverse.clone();
+    let initial_config = p.config.try_read().expect("uncontended at startup").clone();
     let published_view = Arc::new(parking_lot::RwLock::new(PublishedEngineView::build(
-        Arc::clone(&p.started_config),
+        initial_config,
         p.initial_router,
         p.initial_groups,
         p.initial_runtimes,

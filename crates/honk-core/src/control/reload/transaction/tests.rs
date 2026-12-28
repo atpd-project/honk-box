@@ -141,14 +141,41 @@ fn enabled_sub(name: &str, url: &str) -> honk_config::subscription::Subscription
 }
 
 fn s1_control_plane(config: Config) -> ControlPlane {
+    let config = config
+        .assemble(honk_config::resolve_programmatic_groups)
+        .unwrap();
     let router = Router::from_config(&config.routing_for_router()).unwrap();
+    let policy_id = honk_dns::policy::PolicyId::from_config(&config.dns).unwrap();
+    let cache = Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(100)));
+    let dns_router = Arc::new(
+        honk_dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting::default()).unwrap(),
+    );
+    let upstream_pool = Arc::new(
+        honk_dns::upstream_pool::UpstreamPool::new(
+            &[honk_config::dns::DnsUpstream {
+                name: "default".into(),
+                address: "8.8.8.8:53".into(),
+                protocol: honk_config::types::DnsProtocol::Udp,
+                tls_server_name: None,
+                outbound: None,
+                ..Default::default()
+            }],
+            Arc::clone(&dns_router),
+        )
+        .unwrap(),
+    );
+    let forwarder = Arc::new(
+        honk_dns::forwarder::DnsForwarder::new(upstream_pool, cache, dns_router)
+            .with_cache_enabled(false)
+            .with_policy_id(policy_id),
+    );
     ControlPlane::new(
         config,
         Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
         router,
         Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
         honk_dns::DnsResolver::new(&honk_config::dns::DnsConfig::default()).unwrap(),
-        crate::control::tests::support::test_dns_forwarder(),
+        forwarder,
     )
     .unwrap()
 }

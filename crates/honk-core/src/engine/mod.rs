@@ -234,7 +234,15 @@ impl EngineCore {
         &self,
         subs: &[Subscription],
     ) -> Vec<AuthorizedSubscription> {
-        self.authorizations.lock().committed(subs)
+        let mut out = self.authorizations.lock().committed(subs);
+        if !self.state.has_ebpf_inbound {
+            for entry in &mut out {
+                if matches!(entry.subscription.download_detour.as_str(), "" | "routing") {
+                    entry.subscription.download_detour = "direct".to_owned();
+                }
+            }
+        }
+        out
     }
     pub(crate) fn authorized_subscription(
         &self,

@@ -119,11 +119,17 @@ impl FlowSniffer {
         }
         self.start_janitors();
         let key = PacketSnifferKey::new(src, dst);
-        let mut outcome = self.quic.feed_quic_initial(key, first);
+        let mut outcome = QuicSniffOutcome::Incomplete;
+        for packet in held.iter().take(MAX_INITIAL_SNIFF_PACKETS) {
+            outcome = self.quic.feed_quic_initial(key, packet);
+            if outcome != QuicSniffOutcome::Incomplete {
+                break;
+            }
+        }
         if let Some(more) = more {
             let wait = plan.timeout.unwrap_or(sniffing::DEFAULT_SNIFF_TIMEOUT);
             let deadline = tokio::time::Instant::now() + wait.min(MAX_UDP_WAIT);
-            for _ in 0..MAX_INITIAL_SNIFF_PACKETS {
+            for _ in held.len()..MAX_INITIAL_SNIFF_PACKETS {
                 if outcome != QuicSniffOutcome::Incomplete {
                     break;
                 }

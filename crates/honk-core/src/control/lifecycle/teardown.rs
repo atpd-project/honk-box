@@ -177,6 +177,13 @@ impl ControlPlane {
         error.map_or(Ok(()), Err)
     }
 
+    pub(crate) fn mark_failed(&self) {
+        self.datapath_healthy
+            .store(false, std::sync::atomic::Ordering::Release);
+        #[cfg(feature = "native_api")]
+        self.publish_phase(EnginePhase::Failed);
+    }
+
     /// Drain admitted work, detach hooks, stop watchers/warm tasks/retirement owners
     /// (joining retirement owners without a 10s cap), and disable datapath flags.
     pub(crate) async fn drain_and_retire(
@@ -185,15 +192,11 @@ impl ControlPlane {
         mut fatal: Option<anyhow::Error>,
     ) -> anyhow::Result<()> {
         if fatal.is_some() {
-            self.datapath_healthy
-                .store(false, std::sync::atomic::Ordering::Release);
-        }
-        #[cfg(feature = "native_api")]
-        self.publish_phase(if fatal.is_some() {
-            EnginePhase::Failed
+            self.mark_failed();
         } else {
-            EnginePhase::Draining
-        });
+            #[cfg(feature = "native_api")]
+            self.publish_phase(EnginePhase::Draining);
+        }
         retain_error(&mut fatal, self.fence_runtime().await);
         retain_error(
             &mut fatal,

@@ -370,8 +370,8 @@ mod userspace_entry {
             )));
         }
         let box_rt = Arc::new(box_rt);
-        core.attach_box_runtime(&box_rt);
         box_rt.start().await?;
+        core.attach_box_runtime(&box_rt);
         crate::purge_allocator_pages();
 
         info!(

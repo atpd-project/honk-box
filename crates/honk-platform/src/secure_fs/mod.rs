@@ -289,8 +289,9 @@ mod tests {
         assert!(!created_again);
         assert_eq!(id1, id2);
 
-        std::fs::remove_file(&db_path).unwrap();
-        std::fs::write(&db_path, b"replaced").unwrap();
+        let replacement = dir.resolved_path().unwrap().join("honk.db.replacement");
+        std::fs::write(&replacement, b"replaced").unwrap();
+        std::fs::rename(&replacement, &db_path).unwrap();
         assert_eq!(
             verify_path_identity(&db_path, id1).unwrap_err(),
             SecureFsError::Unsafe(RefusalRule::IdentityChanged)

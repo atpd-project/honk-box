@@ -55,16 +55,20 @@ impl EbpfInboundComponent {
         let current = std::mem::replace(&mut *slot, EbpfSlot::Closed);
         let (plane, result) = match current {
             EbpfSlot::Idle(mut plane) => {
-                let err = fatal.then(|| anyhow::anyhow!("startup aborted"));
-                let res = plane.drain_and_retire(None, err).await;
+                if fatal {
+                    plane.mark_failed();
+                }
+                let res = plane.drain_and_retire(None, None).await;
                 (Some(plane), res)
             }
             EbpfSlot::Prepared {
                 mut plane,
                 mut epoch,
             } => {
-                let err = fatal.then(|| anyhow::anyhow!("startup aborted"));
-                let res = plane.drain_and_retire(Some(&mut epoch), err).await;
+                if fatal {
+                    plane.mark_failed();
+                }
+                let res = plane.drain_and_retire(Some(&mut epoch), None).await;
                 (Some(plane), res)
             }
             EbpfSlot::Running { stop_tx, task } => {
