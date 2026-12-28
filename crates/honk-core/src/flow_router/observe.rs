@@ -27,6 +27,11 @@ mod active {
     }
 
     impl FlowRecord {
+        #[cfg(test)]
+        pub(crate) fn none() -> Self {
+            Self { guard: None }
+        }
+
         pub(crate) fn begin(
             snap: &FlowSnapshot,
             udp: bool,
@@ -298,6 +303,11 @@ mod active {
     pub(crate) struct FlowRecord;
 
     impl FlowRecord {
+        #[cfg(test)]
+        pub(crate) fn none() -> Self {
+            Self
+        }
+
         pub(crate) fn begin(
             _snap: &FlowSnapshot,
             _udp: bool,

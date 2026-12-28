@@ -259,7 +259,7 @@ impl EngineCore {
             alive,
             Arc::new(parking_lot::RwLock::new(Arc::clone(groups))),
             #[cfg(feature = "native_api")]
-            self.state.native.clone(),
+            self.state.native.read().clone(),
         );
         if groups.has_interrupt_connections() {
             self.connection_tracker.enable_for_interrupts();

@@ -604,6 +604,10 @@ impl EngineCore {
             let endpoints_guard = self.state.endpoints.write();
             let mut published_guard = self.state.published_view.write();
             let prev_gen = self.generation.swap(b.generation, Ordering::Relaxed);
+            #[cfg(feature = "native_api")]
+            if let Some(identity) = &b.prepared_catalog {
+                b.dns_runtime.bind_flow_catalog(Arc::clone(identity));
+            }
             self.dns_provider
                 .prepare_publication(b.dns_runtime)
                 .commit();
@@ -646,7 +650,6 @@ impl EngineCore {
             );
             #[cfg(feature = "native_api")]
             if let (Some(native), Some(identity)) = (&native_obs, b.prepared_catalog) {
-                b.dns_runtime.bind_flow_catalog(Arc::clone(&identity));
                 native.committed(identity, prev_gen, b.generation);
             }
             #[cfg(not(feature = "native_api"))]
