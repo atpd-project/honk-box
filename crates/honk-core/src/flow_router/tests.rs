@@ -1625,10 +1625,15 @@ async fn prepare_dial_aborts_explicit_resolve_rule_on_pre_resolved_generation_ch
     use super::decide::RouteReq;
     use honk_router::Sniffed;
 
-    let resolver: SystemResolver = Arc::new(|_host, _port| {
-        Box::pin(async { Ok(vec!["127.0.0.1".parse::<IpAddr>().unwrap()]) })
-    });
-    let dns = || flow_dns(None, None, false, Arc::clone(&resolver));
+    let resolver = CountingResolver::returning(vec!["127.0.0.1".parse().unwrap()]);
+    let dns = || {
+        flow_dns(
+            None,
+            None,
+            false,
+            Arc::clone(&resolver) as Arc<dyn SystemResolver>,
+        )
+    };
     let cfg1 = Config::from_json_str(
         r#"{
             "route": {
