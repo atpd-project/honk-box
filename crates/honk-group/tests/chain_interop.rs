@@ -1,6 +1,6 @@
 //! Configured TCP chains against pinned, independent loopback peers.
 
-#![cfg(all(target_os = "linux", feature = "rprx"))]
+#![cfg(target_os = "linux")]
 
 use std::fmt::Write as _;
 use std::fs::{self, File};

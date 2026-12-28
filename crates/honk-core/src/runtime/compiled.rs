@@ -2,37 +2,28 @@
 
 use honk_config::Config;
 use honk_config::endpoint::EndpointType;
-use honk_config::inbound::InboundType;
 
 pub(crate) struct CompiledFeatures {
-    pub(crate) server: bool,
     pub(crate) tailscale: bool,
+    pub(crate) wireguard: bool,
     pub(crate) clash_api: bool,
+    pub(crate) v2ray_api: bool,
 }
 
 impl CompiledFeatures {
     pub(crate) const THIS_BUILD: Self = Self {
-        server: cfg!(feature = "server"),
         tailscale: cfg!(feature = "tailscale"),
+        wireguard: cfg!(feature = "wireguard"),
         clash_api: cfg!(feature = "clash_api"),
+        v2ray_api: cfg!(feature = "v2ray_api"),
     };
 
     /// Refuses a configuration that needs a feature this build lacks.
     pub(crate) fn admit(&self, config: &Config) -> anyhow::Result<()> {
-        for inbound in &config.inbounds {
-            anyhow::ensure!(
-                self.server || inbound.kind() == InboundType::Ebpf,
-                "inbound '{}' ({}) needs the 'server' feature, which this binary was built without",
-                inbound.tag(),
-                inbound.kind().as_str()
-            );
-        }
         for endpoint in &config.endpoints {
-            // WireGuard and MASQUE endpoints only serve userspace inbounds and
-            // their own peers; a Tailscale one is an outbound of its own.
             let (feature, compiled) = match endpoint.kind() {
                 EndpointType::Tailscale => ("tailscale", self.tailscale),
-                EndpointType::WireGuard | EndpointType::Masque => ("server", self.server),
+                EndpointType::WireGuard | EndpointType::Masque => ("wireguard", self.wireguard),
             };
             anyhow::ensure!(
                 compiled,
@@ -52,8 +43,8 @@ impl CompiledFeatures {
             "experimental.clash_api.external_controller is configured, but this build was compiled without the clash-api feature"
         );
         anyhow::ensure!(
-            self.clash_api || config.api_services().next().is_none(),
-            "services has an entry of type 'api', but this build was compiled without the clash-api feature"
+            self.v2ray_api || config.api_services().next().is_none(),
+            "services has an entry of type 'api', but this build was compiled without the v2ray_api feature"
         );
         Ok(())
     }

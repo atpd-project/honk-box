@@ -18,9 +18,7 @@ use super::shadowsocks::ShadowsocksHandler;
 use super::socks5::Socks5Handler;
 use super::trojan::TrojanHandler;
 use super::tuic::TuicHandler;
-#[cfg(feature = "rprx")]
 use super::vless::VLessHandler;
-#[cfg(feature = "rprx")]
 use super::vmess::VmessHandler;
 #[cfg(feature = "wireguard")]
 use super::wireguard::WireGuardHandler;
@@ -29,16 +27,6 @@ use super::{
     PacketTransport, PreparedUdpTransport, ProbeableOutbound, ProxyStream, SharedSourceOutbound,
     TcpOutbound, WarmOutcome, WarmRequirement, WarmableOutbound,
 };
-
-macro_rules! rprx_handlers {
-    ($emit:ident $(, $registry:ident)?) => {
-        $emit! {
-            $($registry;)?
-            VLess, VLessHandler, [with_tunneled_tcp, with_packet, with_tunneled_packet, with_shared, with_warmable];
-            VMess, VmessHandler, [with_tunneled_tcp, with_packet, with_tunneled_packet, with_shared, with_tunneled_shared, with_warmable];
-        }
-    };
-}
 
 /// One registered protocol: its descriptor plus the capability objects it
 /// implements. A `None` slot means the implementation lacks that capability;
@@ -192,17 +180,11 @@ impl ProxyRegistry {
     }
 
     pub(crate) const fn builtin_protocol_available(protocol: NodeProtocol) -> bool {
-        macro_rules! available {
-            ($( $name:ident, $handler:ident, [$($slot:ident),*]; )*) => {
-                match protocol {
-                    $(NodeProtocol::$name)|* => cfg!(feature = "rprx"),
-                    NodeProtocol::WireGuard | NodeProtocol::Masque => cfg!(feature = "wireguard"),
-                    NodeProtocol::Tailscale => cfg!(feature = "tailscale"),
-                    _ => true,
-                }
-            };
+        match protocol {
+            NodeProtocol::WireGuard | NodeProtocol::Masque => cfg!(feature = "wireguard"),
+            NodeProtocol::Tailscale => cfg!(feature = "tailscale"),
+            _ => true,
         }
-        rprx_handlers!(available)
     }
 
     pub fn default_resolver() -> anyhow::Result<Self> {
@@ -257,22 +239,27 @@ impl ProxyRegistry {
                 .with_warmable(shadowsocks.clone())
                 .with_probeable(shadowsocks),
         );
-        #[cfg(feature = "rprx")]
-        {
-            macro_rules! register {
-                ($registry:ident; $( $name:ident, $handler:ident, [$($slot:ident),*]; )*) => {{
-                    $(
-                        let handler = Arc::new($handler::new());
-                        $registry.register(
-                            ProtocolEntry::new(NodeProtocol::$name, Arc::clone(&handler))
-                                $(.$slot(Arc::clone(&handler)))*
-                                .with_probeable(handler),
-                        );
-                    )*
-                }};
-            }
-            rprx_handlers!(register, registry);
-        }
+        let vless = Arc::new(VLessHandler::new());
+        registry.register(
+            ProtocolEntry::new(NodeProtocol::VLess, Arc::clone(&vless))
+                .with_tunneled_tcp(Arc::clone(&vless))
+                .with_packet(Arc::clone(&vless))
+                .with_tunneled_packet(Arc::clone(&vless))
+                .with_shared(Arc::clone(&vless))
+                .with_warmable(Arc::clone(&vless))
+                .with_probeable(vless),
+        );
+        let vmess = Arc::new(VmessHandler::new());
+        registry.register(
+            ProtocolEntry::new(NodeProtocol::VMess, Arc::clone(&vmess))
+                .with_tunneled_tcp(Arc::clone(&vmess))
+                .with_packet(Arc::clone(&vmess))
+                .with_tunneled_packet(Arc::clone(&vmess))
+                .with_shared(Arc::clone(&vmess))
+                .with_tunneled_shared(Arc::clone(&vmess))
+                .with_warmable(Arc::clone(&vmess))
+                .with_probeable(vmess),
+        );
         let anytls = Arc::new(AnyTlsHandler::new());
         registry.register(
             ProtocolEntry::new(NodeProtocol::AnyTLS, anytls.clone())

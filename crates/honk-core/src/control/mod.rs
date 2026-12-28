@@ -715,7 +715,7 @@ pub(in crate::control) fn compute_s1_slot_owners(
 
 /// Borrow `config`, or clone it with temporary 1-node synthetic groups for S1 slots
 /// when constructing a kernel flow-trace dictionary (never mutating runtime `Config`).
-#[cfg(feature = "native_api_ebpf")]
+#[cfg(all(feature = "native_api", feature = "ebpf"))]
 pub(in crate::control) fn config_with_s1_trace_groups<'a>(
     config: &'a Config,
     plan: &routing_matcher::RoutingPushPlan,
@@ -804,12 +804,12 @@ impl ControlPlane {
             routing_matcher::RoutingPushPlan::compile(router, &outbound_name_to_id, dial_mode)?;
         plan.group_slots = slots;
         plan.enable_trace(
-            cfg!(feature = "native_api_ebpf")
+            cfg!(all(feature = "native_api", feature = "ebpf"))
                 && config.experimental.native_api.enabled
                 && config.experimental.native_api.record_flows,
         );
         // Witnesses of a policy without a dictionary could not be decoded.
-        #[cfg(feature = "native_api_ebpf")]
+        #[cfg(all(feature = "native_api", feature = "ebpf"))]
         if plan.trace_enabled() {
             let trace_config = config_with_s1_trace_groups(config, &plan);
             if !honk_ebpf_runtime::kernel::KernelTraceDictionary::fits(router, &trace_config, &plan)

@@ -380,7 +380,6 @@ pub enum OpenError {
     Refused(anyhow::Error),
     /// The carrier stopped accepting new streams but existing streams remain
     /// valid. Drain it and retry on a fresh session without force-closing it.
-    #[cfg_attr(not(feature = "rprx"), allow(dead_code))]
     Draining(anyhow::Error),
 }
 

@@ -41,7 +41,6 @@ pub(super) fn source_path(
     match protocol {
         honk_config::types::NodeProtocol::Hysteria2 => Some(SourcePath::Hysteria2),
         honk_config::types::NodeProtocol::Tuic => Some(SourcePath::Tuic),
-        #[cfg(feature = "rprx")]
         honk_config::types::NodeProtocol::VLess => {
             use honk_config::node::VlessUdpPath;
             let path = node.vless()?.udp_path(port)?;

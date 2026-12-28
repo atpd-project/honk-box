@@ -311,13 +311,11 @@ async fn composed_udp_locates_codec_faults_but_not_partial_replies() {
             &b"\x01\xc0\x00\x02\x01\x00\x35\x00\x20\r\n"[..],
             DialFailureScope::Unattributed,
         ),
-        #[cfg(feature = "rprx")]
         (
             NodeProtocol::VLess,
             &b"\x01\x00"[..],
             DialFailureScope::Hop(1),
         ),
-        #[cfg(feature = "rprx")]
         (
             NodeProtocol::VLess,
             &b"\x01"[..],
@@ -478,7 +476,6 @@ async fn an_earlier_hop_target_failure_fails_a_udp_chain_at_the_next_hop() {
     );
 }
 
-#[cfg(feature = "rprx")]
 #[tokio::test]
 async fn vmess_uot_route_checks_exit_before_connect_and_preserves_socks_refusal() {
     let relay = socks5_relay(Vec::new(), true).await;
@@ -523,7 +520,6 @@ async fn vmess_uot_route_checks_exit_before_connect_and_preserves_socks_refusal(
     }
 }
 
-#[cfg(feature = "rprx")]
 #[tokio::test]
 async fn socks5_front_carries_a_vless_native_udp_exit() {
     use tokio::io::AsyncWriteExt;
@@ -1814,13 +1810,7 @@ async fn disallowed_later_hops_refuse_without_writing_to_the_carrier() {
     for node in unsupported_tunneled_nodes() {
         assert!(!node.supports_tunneled_dial(), "{:?}", node.outbound);
         let protocol = node.protocol();
-        let entry = registry.find(protocol);
-        if !cfg!(feature = "rprx") && matches!(protocol, NodeProtocol::VLess | NodeProtocol::VMess)
-        {
-            assert!(entry.is_none(), "{protocol:?} was registered without rprx");
-            continue;
-        }
-        let entry = entry.expect("missing protocol handler");
+        let entry = registry.find(protocol).expect("missing protocol handler");
         let runtime = NodeRuntime::try_ephemeral(&node).unwrap();
         let (carrier, mut server) = tokio::io::duplex(1024);
         let dial = entry.tcp.dial_over(
@@ -1893,10 +1883,9 @@ async fn tunneled_udp_support_matches_the_config_table() {
     ];
     let registry = ProxyRegistry::default_resolver().unwrap();
     for node in nodes {
-        // VLESS handlers exist only with the rprx feature.
-        let Some(entry) = registry.find(node.protocol()) else {
-            continue;
-        };
+        let entry = registry
+            .find(node.protocol())
+            .expect("missing protocol handler");
         // Plaintext, so a supported exit completes its handshake with the
         // peer below; TLS plays no part in the table. Vision needs TLS.
         let node = rebuilt(node, &|node| match &mut node.outbound {

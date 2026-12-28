@@ -337,8 +337,8 @@ Auto、native、XUDP、Mux.Cool 与关闭 UDP 的节点 ID 不变。直接选择
 | `ss` | `shadowsocks`，仅限 Clash 与 sing-box `type` | 是 | 是 | AEAD 与 Shadowsocks 2022 |
 | `trojan` | — | 是 | 是* | TLS；TCP/WS/gRPC/XHTTP 传输 |
 | `snell` | Clash 订阅中的 `snell` | 是 | 是* | Snell v3–v6；可选 simple-obfs，v4+ 支持 TCP 连接复用 |
-| `vmess` | — | 是 | 可配置* | AEAD，可显式开启 UoT v2；TCP/WS/gRPC/XHTTP 与 REALITY；handler 需要 `rprx` |
-| `vless` | — | 是 | 可配置* | 原生 UDP、UoT v2、H2MUX、XUDP、Mux.Cool、Encryption、REALITY 与 Vision；handler 需要 `rprx` |
+| `vmess` | — | 是 | 可配置* | AEAD，可显式开启 UoT v2；TCP/WS/gRPC/XHTTP 与 REALITY |
+| `vless` | — | 是 | 可配置* | 原生 UDP、UoT v2、H2MUX、XUDP、Mux.Cool、Encryption、REALITY 与 Vision |
 | `socks5` | — | 是 | 是 | CONNECT 与 UDP ASSOCIATE |
 | `hysteria2` | — | 是 | 是 | QUIC/H3、salamander、brutal/BBR 与端口跳跃 |
 | `tuic` | — | 是 | 是 | QUIC 上的 TUIC v5 |
@@ -389,7 +389,7 @@ VLESS 原生 UDP 是例外，其流只指定一个目标。这包括显式 `nati
 
 在支持 `network` 的协议中，扁平结构化输入接受逗号分隔的 `tcp`/`udp`，忽略各项首尾空白和 ASCII 大小写。`tcp` 关闭 UDP；`udp` 与 `tcp,udp` 都允许 UDP。空文本或纯空白规范化为未指定，保留协议的默认 capability。`quic` 等未知值，或非空列表中的空项，会使节点被拒绝。该字段只控制 UDP admission；`udp` 不会额外禁止 TCP。
 
-未启用 Cargo feature `rprx` 时，VMess 与 VLESS 节点仍能解析，但不会注册 handler，拨号以 `No handler for protocol` 失败；未启用该 feature 的正常构建不会分配 VLESS 池或 carrier 信号量。`honk-box`（唯一二进制；`honk-core` 是库 crate）默认启用 `rprx`。
+VMess 与 VLESS handler 在 `honk-box` 中始终编译（原 `rprx` Cargo feature 已移除）。
 
 honk-box 引擎在启动和 reload 时注入具有固定保留 ID 的 `direct` 与 `block`。用户节点不得使用这些名称或协议。组不会自动从节点池纳入它们；只有在 `outbounds` 中写明 `direct` 或 `block` 的组才以它为成员，见[组参考](./groups.md#过滤解析)。
 
@@ -971,7 +971,7 @@ honk 像连接其他节点一样连接入口的服务器。之后每一跳都在
 | 入口 | 任意代理节点，按原方式拨号 |
 | 之后各跳，包括出口 | SOCKS5；Shadowsocks；不使用 XHTTP 的 Trojan 与 VMess；不使用 Vision、Encryption、XHTTP 或 TCP 多路复用（`mux=h2mux` 或 Mux.Cool）的 VLESS |
 
-对于 TCP 链，Hysteria2、TUIC 与 AnyTLS 只能作入口。VMess 与 VLESS 各跳需要启用 `rprx` 才能拨号。入口之后，普通 TLS 拒绝需要本地 DNS 查询的 ECH 自动发现。静态 ECH 配置和有效 TLS 服务器名为 IP 字面量的情况不需要该查询，REALITY 则走自身握手路径。各跳仍须满足上表的协议条件。
+对于 TCP 链，Hysteria2、TUIC 与 AnyTLS 只能作入口。入口之后，普通 TLS 拒绝需要本地 DNS 查询的 ECH 自动发现。静态 ECH 配置和有效 TLS 服务器名为 IP 字面量的情况不需要该查询，REALITY 则走自身握手路径。各跳仍须满足上表的协议条件。
 
 链式节点没有自己的服务器地址、端口、凭据或分享链接。`hops` 列表按入口到出口的顺序引用 2–4 个节点名。配置组装后，从协议 `chain` 和按顺序解析出的各实体节点 ID 派生链 ID。只改链名，或只改某一跳的名称并同步更新引用，都会保留链 ID。替换任一跳且改变该跳的实体节点 ID（例如更新地址、凭据或协议），或改变各跳 ID 的顺序、数量，都会生成新的链 ID。两条链的各跳 ID 及顺序相同时，配置会以 `duplicate-node-id` 被拒绝。
 

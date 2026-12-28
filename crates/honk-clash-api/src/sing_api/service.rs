@@ -5,12 +5,17 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(feature = "clash_api")]
 use axum::Router;
+#[cfg(feature = "clash_api")]
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode};
+#[cfg(feature = "clash_api")]
+use axum::http::Request;
+use axum::http::{Method, StatusCode};
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use futures::stream;
+#[cfg(feature = "clash_api")]
 use honk_core::clash_log::{self, ClashLogHandle};
 use honk_core::connection_tracker::{CloseOutcome, ConnectionSnapshot};
 use honk_provider::download_route::SharedOutbounds;
@@ -18,6 +23,7 @@ use parking_lot::Mutex;
 use prost::Message;
 use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
+#[cfg(feature = "clash_api")]
 use tower::ServiceExt as _;
 
 use super::grpc::{Code, Messages, Status};
@@ -27,13 +33,51 @@ use crate::streams::{StreamContext, rss_bytes, traffic_totals};
 /// The outbounds as they are now; a reload replaces them.
 pub(crate) type OutboundsNow = Arc<dyn Fn() -> SharedOutbounds + Send + Sync>;
 
+/// Backend used by [`Service`] to query and mutate engine state.
+#[derive(Clone)]
+pub(crate) enum EngineBackend {
+    /// The Clash routes without their authentication, called in-process.
+    #[cfg(feature = "clash_api")]
+    Routes(Router),
+    /// Direct [`honk_core::engine::EngineCore`] access (no `clash_api` feature or `ClashLogHandle` needed).
+    Core(Arc<honk_core::engine::EngineCore>),
+}
+
 /// What the service reads and controls, whichever engine runs it.
 #[derive(Clone)]
 pub(crate) struct Engine {
-    /// The Clash routes without their authentication, called in-process.
-    pub(crate) routes: Router,
+    pub(crate) backend: EngineBackend,
     pub(crate) streams: StreamContext,
+    #[cfg(feature = "clash_api")]
+    pub(crate) log_handle: Option<ClashLogHandle>,
     pub(crate) outbounds: OutboundsNow,
+}
+
+impl Engine {
+    pub(crate) fn from_core(core: Arc<honk_core::engine::EngineCore>) -> Self {
+        let outbounds = SharedOutbounds {
+            router: core.router_handle(),
+            config: core.config_handle(),
+            group_manager: core.group_manager(),
+            proxy_registry: core.proxy_registry(),
+            runtime_registry: core.runtime_registry(),
+        };
+        let streams = StreamContext {
+            tracker: core.connection_tracker(),
+            stats: Some(core.stats()),
+            #[cfg(feature = "clash_api")]
+            samplers: Arc::new(crate::streams::StreamSamplers::new()),
+            #[cfg(feature = "clash_api")]
+            log_handle: None,
+        };
+        Self {
+            backend: EngineBackend::Core(core),
+            streams,
+            #[cfg(feature = "clash_api")]
+            log_handle: None,
+            outbounds: Arc::new(move || outbounds.clone()),
+        }
+    }
 }
 
 const LOG_LINES: usize = 1000;
@@ -255,19 +299,38 @@ fn connection_events(
     events
 }
 
+fn parse_log_level(level: &str) -> Option<tracing::Level> {
+    #[cfg(feature = "clash_api")]
+    {
+        clash_log::parse_level(level)
+    }
+    #[cfg(not(feature = "clash_api"))]
+    {
+        match level.to_ascii_lowercase().as_str() {
+            "trace" => Some(tracing::Level::TRACE),
+            "debug" => Some(tracing::Level::DEBUG),
+            "info" => Some(tracing::Level::INFO),
+            "warn" | "warning" => Some(tracing::Level::WARN),
+            "error" => Some(tracing::Level::ERROR),
+            _ => None,
+        }
+    }
+}
+
 impl Service {
     /// `level` is the configured log level.
     pub(super) fn new(engine: Engine, level: &str) -> Self {
         Self {
             engine,
             started_at: SystemTime::now(),
-            log_level: clash_log::parse_level(level).map_or(0, log_level),
+            log_level: parse_log_level(level).map_or(0, log_level),
             logs: Logs::new(),
             expanded: Mutex::default(),
         }
     }
 
     /// Keeps the last log lines for clients that connect later.
+    #[cfg(feature = "clash_api")]
     pub(super) fn record_logs(
         &self,
         handle: &ClashLogHandle,
@@ -300,37 +363,28 @@ impl Service {
         path: &[&str],
         body: Option<Value>,
     ) -> Result<Value, Status> {
-        let mut uri = String::new();
-        for segment in path {
-            uri.push('/');
-            uri.extend(percent_encoding::utf8_percent_encode(
-                segment,
-                percent_encoding::NON_ALPHANUMERIC,
-            ));
+        match &self.engine.backend {
+            #[cfg(feature = "clash_api")]
+            EngineBackend::Routes(routes) => {
+                let mut uri = String::new();
+                for segment in path {
+                    uri.push('/');
+                    uri.extend(percent_encoding::utf8_percent_encode(
+                        segment,
+                        percent_encoding::NON_ALPHANUMERIC,
+                    ));
+                }
+                let unavailable = || Status::new(Code::Unavailable, "the engine did not answer");
+                let request = Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
+                    .map_err(|_| unavailable())?;
+                let Ok(response) = routes.clone().oneshot(request).await;
+                response_json(response).await
+            }
+            EngineBackend::Core(core) => call_core(core, method, path, body).await,
         }
-        let unavailable = || Status::new(Code::Unavailable, "the engine did not answer");
-        let request = Request::builder()
-            .method(method)
-            .uri(uri)
-            .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
-            .map_err(|_| unavailable())?;
-        let Ok(response) = self.engine.routes.clone().oneshot(request).await;
-        let status = response.status();
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .map_err(|_| unavailable())?;
-        let body = serde_json::from_slice::<Value>(&body).unwrap_or_default();
-        if status.is_success() {
-            return Ok(body);
-        }
-        let code = match status {
-            StatusCode::NOT_FOUND => Code::NotFound,
-            StatusCode::BAD_REQUEST => Code::InvalidArgument,
-            StatusCode::GATEWAY_TIMEOUT => Code::DeadlineExceeded,
-            StatusCode::SERVICE_UNAVAILABLE => Code::Unavailable,
-            _ => Code::Unknown,
-        };
-        Err(Status::new(code, text(Some(&body), "message")))
     }
 
     async fn proxies(&self) -> Result<Proxies, Status> {
@@ -682,6 +736,243 @@ impl Service {
             }
         })
     }
+}
+
+async fn call_core(
+    core: &Arc<honk_core::engine::EngineCore>,
+    method: Method,
+    path: &[&str],
+    body: Option<Value>,
+) -> Result<Value, Status> {
+    match (method, path) {
+        (Method::GET, ["proxies"]) => {
+            let config_handle = core.config_handle();
+            let config = config_handle.read().await;
+            let mode = core.mode_controller().snapshot();
+            let group_manager = core.group_manager().read().clone();
+            let runtime_handle = core.runtime_registry();
+            let registry = runtime_handle.read();
+            let proxies = crate::proxies::build_proxies_map(
+                &config,
+                mode.global_selection(),
+                &group_manager,
+                &core.alive_set(),
+                &registry,
+            );
+            Ok(json!({ "proxies": proxies }))
+        }
+        (Method::GET, ["group"]) => {
+            let config_handle = core.config_handle();
+            let config = config_handle.read().await;
+            let group_manager = core.group_manager().read().clone();
+            let alive_set = core.alive_set();
+            let proxies: Vec<Value> = config
+                .groups()
+                .map(|group| {
+                    crate::proxies::build_group_proxy_info(group, &group_manager, &alive_set)
+                })
+                .collect();
+            Ok(json!({ "proxies": proxies }))
+        }
+        (Method::GET, ["configs"]) => {
+            let state = core.mode_controller().snapshot();
+            let modes = state.modes().to_vec();
+            Ok(json!({
+                "mode": state.mode,
+                "mode-list": modes,
+                "modes": modes,
+            }))
+        }
+        (Method::PATCH, ["configs"]) => {
+            let mode = body
+                .as_ref()
+                .and_then(|value| value.get("mode"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| Status::new(Code::InvalidArgument, "missing mode"))?
+                .to_owned();
+            core.set_clash_mode(mode)
+                .await
+                .map_err(|error| match error {
+                    honk_core::mode::ModeMutationError::InvalidMode(msg)
+                    | honk_core::mode::ModeMutationError::Unsupported(msg) => {
+                        Status::new(Code::InvalidArgument, msg)
+                    }
+                    _ => Status::new(Code::Unavailable, "mode transition failed"),
+                })?;
+            Ok(Value::Null)
+        }
+        (Method::GET, ["proxies", tag, "delay"]) => {
+            let context = crate::proxies::DelayContext {
+                alive_set: core.alive_set(),
+                group_manager: core.group_manager(),
+                runtime_registry: core.runtime_registry(),
+                proxy_registry: core.proxy_registry(),
+            };
+            let config_handle = core.config_handle();
+            let owner = core.alive_set();
+            let tag = (*tag).to_owned();
+            let response = owner
+                .run_external_probe(move |cancel| async move {
+                    let config = config_handle.read().await;
+                    crate::proxies::proxy_delay(
+                        context,
+                        config,
+                        tag,
+                        crate::proxies::DelayQuery::default(),
+                        cancel,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(crate::proxies::health_probe_error);
+            response_json(response).await
+        }
+        (Method::GET, ["group", tag, "delay"]) => {
+            let context = crate::proxies::DelayContext {
+                alive_set: core.alive_set(),
+                group_manager: core.group_manager(),
+                runtime_registry: core.runtime_registry(),
+                proxy_registry: core.proxy_registry(),
+            };
+            let config_handle = core.config_handle();
+            let owner = core.alive_set();
+            let tag = (*tag).to_owned();
+            let response = owner
+                .run_external_probe(move |cancel| async move {
+                    let config = config_handle.read().await;
+                    crate::proxies::group_delay(
+                        &context,
+                        config,
+                        &tag,
+                        &crate::proxies::DelayQuery::default(),
+                        cancel,
+                        crate::proxies::GroupDelayView::Members,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(crate::proxies::health_probe_error);
+            response_json(response).await
+        }
+        (Method::PUT, ["proxies", group]) => {
+            let name = body
+                .as_ref()
+                .and_then(|value| value.get("name"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| Status::new(Code::InvalidArgument, "missing proxy name"))?
+                .to_owned();
+            if *group == "GLOBAL" {
+                core.set_clash_global_selection(name)
+                    .await
+                    .map_err(|error| match error {
+                        honk_core::mode::ModeMutationError::Unsupported(_) => {
+                            Status::new(Code::InvalidArgument, "unknown proxy name")
+                        }
+                        _ => Status::new(
+                            Code::Unavailable,
+                            "GLOBAL selection transition could not be confirmed",
+                        ),
+                    })?;
+                return Ok(Value::Null);
+            }
+            let manager = core.group_manager().read().clone();
+            let selected = manager
+                .selector_member_by_name(group, &name)
+                .map_err(|_| Status::new(Code::InvalidArgument, "selection is unsupported"))?;
+            let config_handle = core.config_handle();
+            let config = config_handle.read().await;
+            let group_cfg = config
+                .groups()
+                .filter(|g| g.name == *group)
+                .last()
+                .ok_or_else(|| Status::new(Code::NotFound, "group not found"))?;
+            let overridden = group_cfg.policy != honk_config::group::GroupPolicy::Selector;
+            let group_id = group_cfg.id.to_string();
+            let interrupt = group_cfg.interrupt_connections;
+            let update = if overridden {
+                manager.publish_override(
+                    group,
+                    &selected,
+                    honk_group::group::SelectorNetworks::Both,
+                )
+            } else {
+                manager.publish_selector_choice(
+                    group,
+                    &selected,
+                    honk_group::group::SelectorNetworks::Both,
+                )
+            }
+            .map_err(|_| Status::new(Code::InvalidArgument, "selection is unsupported"))?;
+            let tracker = core.connection_tracker();
+            let to_close = if interrupt {
+                let mut list = Vec::new();
+                for (network, label) in [
+                    (honk_group::group::SelectionNetwork::Tcp, "tcp"),
+                    (honk_group::group::SelectionNetwork::Udp, "udp"),
+                ] {
+                    if update.changed_networks.contains(network) {
+                        list.extend(tracker.snapshot_group(&group_id, Some(label)));
+                    }
+                }
+                list
+            } else {
+                Vec::new()
+            };
+            drop(config);
+            update.run_callbacks_without_interrupt();
+            let mut failed = false;
+            for connection in to_close {
+                if !matches!(
+                    tracker.start_close(connection).wait().await,
+                    CloseOutcome::Closed | CloseOutcome::Gone
+                ) {
+                    failed = true;
+                }
+            }
+            if failed {
+                return Err(Status::new(
+                    Code::Unavailable,
+                    "selection transition could not be confirmed",
+                ));
+            }
+            Ok(Value::Null)
+        }
+        (Method::DELETE, ["connections"]) => {
+            let summary = core
+                .connection_tracker()
+                .close_matching(None, None, usize::MAX)
+                .await
+                .map_err(|_| Status::new(Code::Unavailable, "failed to close connections"))?;
+            if summary.failed {
+                Err(Status::new(
+                    Code::Unavailable,
+                    "failed to close connections",
+                ))
+            } else {
+                Ok(Value::Null)
+            }
+        }
+        _ => Err(Status::new(Code::Unimplemented, "unsupported route")),
+    }
+}
+
+async fn response_json(response: axum::response::Response) -> Result<Value, Status> {
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .map_err(|_| Status::new(Code::Unavailable, "the engine did not answer"))?;
+    let body = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+    if status.is_success() {
+        return Ok(body);
+    }
+    let code = match status {
+        StatusCode::NOT_FOUND => Code::NotFound,
+        StatusCode::BAD_REQUEST => Code::InvalidArgument,
+        StatusCode::GATEWAY_TIMEOUT => Code::DeadlineExceeded,
+        StatusCode::SERVICE_UNAVAILABLE => Code::Unavailable,
+        _ => Code::Unknown,
+    };
+    Err(Status::new(code, text(Some(&body), "message")))
 }
 
 #[cfg(test)]

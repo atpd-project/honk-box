@@ -2,7 +2,7 @@
 
 `endpoints` 中 `"type": "tailscale"` 的条目以 JSON 配置纯 Rust、零 TUN 的 Tailscale 与 Headscale 客户端实例，`tag` 是实例名。每个实例完全在 honk 用户态运行（`honk-tailscale`：`ts2021` Noise over HTTP/2 控制面、DERP 中继、STUN/Disco 打洞、混合 ML-KEM-768 / 经典 WireGuard 与 safe-Rust 分片用户态协议栈），不创建内核 `tailscale0` TUN 设备，也不修改宿主路由表。
 
-rooted Android 版本以及其他不含 `server` feature 的构建，可以在 `ebpf` 入站旁运行 Tailscale 端点，只需要 `tailscale` feature。`wireguard`、`masque` 端点和 `ebpf` 以外的所有入站类型需要 `server`。honk 在改动 `dae0` 或任何 eBPF 状态之前完成这项检查。
+`honk-box` 是自适应单一二进制：客户端与服务端角色始终编译（原 `server` 与 `server_inbounds` feature 已移除），启用默认开启的 `tailscale` feature 时，所有入站类型都可与 Tailscale 端点共存。honk 在改动 `dae0` 或任何 eBPF 状态之前完成这项检查。
 
 Windows 客户端包含 Tailscale。它把登录 URL 写入控制台日志，并把节点身份保存在 `data_dir`。它的原生 API 没有 Tailscale 路由，因此修改 `exit_node` 需要重启。TUN 接管默认路由时，引擎的 socket 使用物理网卡，主机切换网络后会在 10 秒内跟随；只能经第二块网卡到达的对端此时可能一直走 DERP 中继。组会跳过尚未登录的端点，但不会跳过 exit node 离线的端点。要访问 tailnet，把它的地址和名称路由到该端点，例如 `{ "ip_cidr": ["100.64.0.0/10", "fd7a:115c:a1e0::/48"], "outbound": "<tag>" }`。
 

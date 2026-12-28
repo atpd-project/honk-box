@@ -527,8 +527,7 @@ mod inert {
         false
     }
 
-    // Only the rprx VMess relay re-scopes a captured observer in inert builds.
-    #[cfg(feature = "rprx")]
+    // The VMess relay re-scopes a captured observer in inert builds.
     #[inline]
     pub fn scope<F: Future>(_observer: Option<FlowObserver>, future: F) -> F {
         future
@@ -651,7 +650,7 @@ mod inert {
     const _: () = assert!(size_of::<DriverRequest>() == 0);
 }
 
-#[cfg(all(not(feature = "flow_observation"), feature = "rprx"))]
+#[cfg(not(feature = "flow_observation"))]
 pub use inert::scope;
 #[cfg(not(feature = "flow_observation"))]
 pub use inert::{

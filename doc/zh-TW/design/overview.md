@@ -117,7 +117,7 @@ flowchart TB
 - bypass mark 紀律：撥號、探測、DNS 上游、HTTP 下載、QUIC endpoint 和透明 listener 都會攜帶行程設定的 bypass mark。非零直連規則 mark 會替換 bypass mark 的低 30 位元，並攜帶 `CLASSIFIED_MARK`；策略路由必須使用 `0x3fffffff` 遮罩。accept 之後的 TCP socket 會清除 listener 標記；一般 host-netns `dns.bind` 入口 socket 則有意保持無標記。
 - Anyfrom UDP 回包：代理 UDP 和透明 53 埠的 DNS 回包，使用在 `daens` 中建立並繫結到流量原始目的位址的透明 socket。直接從 TPROXY listener 回包會暴露 `dae0` 源位址，並在返回路徑上失敗。來自其他 full-cone 來源的回覆透過僅含用戶端的 `CLIENT_REPLY_TRACK` 訊框資訊返回，不經過主機轉送。資料路徑也不會因此為用戶端隨後發往該來源的封包學到原生反向方向。
 - DNS 來源邊界：透明入口和 `dns.bind` adapter 從 socket peer 得到邏輯用戶端來源；流關聯查詢使用已通過 admission 的流的來源。快取只有在路由選出與來源無關的 scope 之後才重複使用。每個 policy generation 的網域謂詞投影仍是全域的，不區分來源。
-- UDP source 邊界：來源共享協定的重複使用按以下四項區分：沿用的 runtime、正規化後的 client、協定與 UDP path，以及 actual-peer 或 original-destination 的 reply projection。完整五元組 endpoint map 仍持有 route、token/generation 與逐 flow Score；source association 持有唯一的 receiver 和 transport health。關閉 `rprx` 時，除 VLESS 和 VMess 外各協定的 source ownership 仍可用。
+- UDP source 邊界：來源共享協定的重複使用按以下四項區分：沿用的 runtime、正規化後的 client、協定與 UDP path，以及 actual-peer 或 original-destination 的 reply projection。完整五元組 endpoint map 仍持有 route、token/generation 與逐 flow Score；source association 持有唯一的 receiver 和 transport health。
 - 網路名稱空間紀律：行程常駐 host netns。它只透過有作用域且完全同步的 `with_daens_netns` 呼叫進入 `daens`。`setns` 跨度內不得出現 `.await`；還原原名稱空間失敗時，行程必須中止。
 - 資料路徑 admission：在全部 listener FD 釋出、全部接收迴圈執行之前，`DATAPATH_STATE_MAP[0]` 保持關閉；拆除 listener 之前它也會關閉。gate 關閉期間，TC 原樣放行流量。
 - NFQUEUE readiness 與所有權：啟用但尚未 ready 時，只丟棄需要暫存的新流。honk 獨佔佇列 `320` 和 nftables `inet honk_nfqueue` / `udp_decision`。ready 變更必須經過 fence，生命週期有歧義就是 fatal，同一 netns 的防火牆管理器不得修改這些物件。
@@ -133,16 +133,36 @@ flowchart TB
 
 ## 建置 feature 與 mock 模式
 
-下表列出二進位 crate `honk-box` 的 feature。直接執行 `cargo build -p honk-box` 會啟用 `jemalloc` 和 `server_inbounds`；兩種 API、Tailscale 與真實 eBPF 都需明確啟用。Linux 閘道器與 Android 發行版本包含兩種 API 和 eBPF，只有 Android 發行版本和 Windows 用戶端包含 Tailscale。`honk-core` 函式庫另有自己的預設值（`clash_api`、`native_api`、`rprx` 和 `tailscale`），二進位檔會關閉這些預設值。
+`honk-box` 是自適應單一二進位檔：用戶端與伺服器端角色一律編譯，由設定（`inbounds[]` / `outbounds[]`）決定啟用哪些功能。
+
+下表列出 `honk-box` 的 14 個面向使用者的 Cargo feature。10 項預設集合為 `jemalloc`、`quic`、`naive_outbound`、`wireguard`、`cloudflared`、`grpc`、`reality`、`clash_api`、`tailscale`、`acme`。`ebpf` 僅支援 Linux/Android；在 macOS 或 Windows 上明確啟用會觸發編譯期錯誤。
 
 | Feature | 預設 | 作用 |
 | --- | --- | --- |
-| `ebpf` | 否 | 引入 `aya`、`aya-obj`、`aya-log` 和可選 `honk-nfqueue`；`build.rs` 嵌入靜態 `honk-ebpf` 物件，使用者態在執行時編譯 policy extension。執行時要求 Linux kernel 6.12+。 |
-| `clash_api` | 否 | 引入可選 `axum` 與 `tower-http`，提供 Clash 相容 REST/WebSocket 服務。 |
-| `native_api` | 否 | 獨立的 HTTP/1.1 原生觀測、可選歷史、管理已接受來源的 reload API，以及本機目錄 UI。連線有界並由它管理生命週期，嚴格驗證 bearer/Host/Origin，不依賴 Clash。 |
+| `acme` | 是 | 啟用 ACME 憑證簽發與續期服務。 |
+| `clash_api` | 是 | 引入可選 `axum` 與 `tower-http`，提供 Clash 相容 REST/WebSocket 服務。 |
+| `cloudflared` | 是 | 啟用 Cloudflare Tunnel（`cloudflared`）整合。 |
+| `ebpf` | 否 | 僅限 Linux/Android（在 macOS/Windows 上會觸發編譯期錯誤）。引入 `aya`、`aya-obj`、`aya-log` 和可選 `honk-nfqueue`；`build.rs` 嵌入靜態 `honk-ebpf` 物件，使用者態在執行時編譯 policy extension。執行時要求 Linux kernel 6.12+。 |
+| `grpc` | 是 | 啟用 gRPC 串流傳輸支援。 |
 | `jemalloc` | 是 | 引入 `tikv-jemallocator`，把 jemalloc 安裝為 `honk-box` 二進位檔的 allocator；該 crate 從 C 原始碼建置 jemalloc。在 Linux 上，程式會在啟動 Tokio 之前對當前行程停用透明大頁。執行期選項使用 `_RJEM_MALLOC_CONF`，不用 `MALLOC_CONF`：crate 以 `_rjem_` 字首建置 jemalloc，環境變數名也被加上該字首。 |
-| `rprx` | 一律 | 啟用 `honk-outbound/rprx`，註冊 VLESS 與 VMess handler，包括受支援的 VLESS Encryption 和 `xtls-rprx-vision` 路徑。 |
-| `tailscale` | 否 | 啟用 `honk-outbound/tailscale` 並連結 `honk-tailscale`，提供純 Rust 零 TUN 的 Tailscale/Headscale 出站、MagicDNS、`exit_node` 與入站轉送；見 [Tailscale 設計（英文）](../../en/design/tailscale.md)。 |
+| `mcp` | 否 | 啟用 MCP stdio 服務與端點支援。 |
+| `naive_outbound` | 是 | 僅門控 NaiveProxy 出站用戶端；naive 入站一律編譯。 |
+| `native_api` | 否 | 獨立的 HTTP/1.1 原生觀測、可選歷史、管理已接受來源的 reload API，以及本機目錄 UI。連線有界並由它管理生命週期，嚴格驗證 bearer/Host/Origin，不依賴 Clash。 |
+| `quic` | 是 | 啟用基於 QUIC 的傳輸與協定（Hysteria2、TUIC、DoQ/DoH3）。 |
+| `reality` | 是 | 啟用 REALITY TLS 交握支援。 |
+| `tailscale` | 是 | 啟用 `honk-outbound/tailscale` 並連結 `honk-tailscale`，提供純 Rust 零 TUN 的 Tailscale/Headscale 出站、MagicDNS、`exit_node` 與入站轉送；見 [Tailscale 設計（英文）](../../en/design/tailscale.md)。 |
+| `v2ray_api` | 否 | 啟用 V2Ray stats gRPC API；已與 `clash_api` 解耦。 |
+| `wireguard` | 是 | 啟用 WireGuard 出站與端點支援。 |
+
+已刪除與變更的 Cargo feature：
+
+| 舊 feature | 狀態 | 替代方案 |
+| --- | --- | --- |
+| `server_inbounds`、`server`、`userspace`、`rprx`、`dns_syslog` | 已刪除 | 一律開啟；從 `--features` 中移除。 |
+| `native_api_ebpf` | 已刪除 | 改用 `--features native_api,ebpf`。 |
+| `with_*` 字首 | 已移除 | 使用無字首 feature 名（無別名）。 |
+| `v2ray_api` | 已變更 | 已與 `clash_api` 解耦。 |
+| `naive_outbound` | 已變更 | 僅門控出站用戶端；naive 入站一律開啟。 |
 
 `mock-ebpf` 不是 Cargo feature。不帶 `ebpf` 的建置使用 `MockEbpfBackend`，`--mock-ebpf` 則明確選擇無特權開發路徑。沒有 `ebpf` 入站的設定也使用它，且不開啟 TPROXY 監聽。若請求 `global.nfqueue_enable = true`，啟動會記錄 warning，僅在本行程關閉 NFQUEUE 暫存，設定檔保持不變。
 

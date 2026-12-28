@@ -1852,11 +1852,7 @@ fn group_can_compose_udp_uses_compiled_handlers_independently_of_target_port() {
         ],
     );
     for group in ["tunneled-terminal", "tunneled-prefix", "native-collapse"] {
-        assert_eq!(
-            manager.group_can_compose_udp(group),
-            cfg!(feature = "rprx"),
-            "{group}"
-        );
+        assert!(manager.group_can_compose_udp(group), "{group}");
     }
 }
 

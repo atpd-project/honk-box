@@ -13,13 +13,14 @@ path = "src/lib.rs"
 
 [features]
 default = []
+clash_api = ["honk-core/clash_api"]
 v2ray_api = ["dep:prost"]
 ebpf = ["honk-core/ebpf"]
 
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true
-honk-core = { workspace = true, default-features = false, features = ["clash_api", "userspace"] }
+honk-core = { workspace = true, default-features = false }
 honk-dns.workspace = true
 honk-group.workspace = true
 honk-outbound = { workspace = true, default-features = false }
@@ -71,6 +72,18 @@ honk-ebpf-common.workspace = true
 nix.workspace = true
 rcgen.workspace = true
 tokio-rustls.workspace = true
+
+[[test]]
+name = "clash_portable"
+required-features = ["clash_api"]
+
+[[test]]
+name = "clash_api_test"
+required-features = ["clash_api"]
+
+[[test]]
+name = "clash_delay_test"
+required-features = ["clash_api"]
 
 [lints]
 workspace = true

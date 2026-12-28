@@ -38,7 +38,6 @@ async fn cold_urltest_releases_candidates_progressively_and_cancels_waiters() {
     );
 }
 
-#[cfg(feature = "rprx")]
 #[tokio::test]
 async fn tcp_carrier_capacity_is_terminal_without_health_demotion() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

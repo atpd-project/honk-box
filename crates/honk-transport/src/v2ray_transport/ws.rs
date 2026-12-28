@@ -7,10 +7,8 @@ use std::task::{Context, Poll};
 
 use honk_adapter::AsyncReadWrite;
 use honk_config::node::Node;
-#[cfg(feature = "rprx")]
 use tokio_tungstenite::tungstenite::Error as WsError;
 
-#[cfg(feature = "rprx")]
 use super::ws_close_wire;
 use super::ws_relay::ObservedWs;
 use super::{ErrorRetainer, bracket_ipv6_host, encode_uri_path, relay_upload};
@@ -30,7 +28,6 @@ pub trait WsCarrier:
     fn shutdown_result(_end: Self::End) -> io::Result<()> {
         Ok(())
     }
-    #[cfg(feature = "rprx")]
     fn forwarded(_end: Self::End) -> Option<u64> {
         None
     }
@@ -40,17 +37,14 @@ impl<S: AsyncReadWrite + ?Sized + 'static> WsCarrier for Box<S> {
     type End = ();
 }
 
-#[cfg(feature = "rprx")]
 pub(super) type FlatVmessWire = ws_close_wire::WsCloseWire<Box<dyn AsyncReadWrite>>;
 
-#[cfg(feature = "rprx")]
 #[derive(Debug, Default, Copy, Clone)]
 pub struct FlatWsEnd {
     forwarded: Option<u64>,
     rejected_terminator: bool,
 }
 
-#[cfg(feature = "rprx")]
 impl WsCarrier for FlatVmessWire {
     type End = FlatWsEnd;
     const TRACK_PEER_END: bool = true;
@@ -247,7 +241,6 @@ enum EarlyDataState<S: WsCarrier> {
 pub(super) struct EarlyDataWs<S: WsCarrier> {
     state: EarlyDataState<S>,
     max_early_data: usize,
-    #[cfg(feature = "rprx")]
     pub(super) pipe_owner: std::sync::Weak<relay_upload::MarkerSlot>,
 }
 
@@ -268,7 +261,6 @@ impl<S: WsCarrier> EarlyDataWs<S> {
         retainer: ErrorRetainer,
     ) -> Self {
         let (pipe, reader) = relay_upload::pipe();
-        #[cfg(feature = "rprx")]
         let pipe_owner = pipe.owner();
         Self {
             state: EarlyDataState::Idle {
@@ -281,7 +273,6 @@ impl<S: WsCarrier> EarlyDataWs<S> {
                 reader,
             },
             max_early_data,
-            #[cfg(feature = "rprx")]
             pipe_owner,
         }
     }

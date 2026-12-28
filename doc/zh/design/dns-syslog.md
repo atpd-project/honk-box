@@ -1,10 +1,6 @@
 # 客户端 DNS TCP syslog 审计
 
-`dns_syslog` 是可选的 feature，可以和原有的 eBPF/API 编译选项组合，构建时显式打开：
-
-```sh
-cargo build --release -p honk-box --features dns_syslog
-```
+客户端 DNS TCP syslog 审计在 `honk-box` 中始终编译（原 `dns_syslog` Cargo feature 已移除），每条被接受的客户端 DNS 查询向 TCP syslog 接收端发送一条审计事件。
 
 这个 feature 默认关闭，`native_api` 不会自动带上它。如果二进制
 没编入这个 feature，又开启了 DNS 审计，启动会报错；审计入口是空实现，不创建队列，
@@ -176,5 +172,4 @@ syslog](https://docs.victoriametrics.com/victorialogs/data-ingestion/syslog/#cee
 
 `syslog_dns_template` 和 `syslog_dns_json` 已经删除。dae 配置和结构化配置只要出
 现旧 key 就拒绝，空字符串、false 和 null 也不能保留。如果要保持上一版固定 CEE 输
-出，显式设置 `syslog_cee_enabled: true`；否则默认发送普通 JSON。开启审计之前，还
-要确认二进制已经编入 `dns_syslog` feature。
+出，显式设置 `syslog_cee_enabled: true`；否则默认发送普通 JSON。

@@ -334,8 +334,8 @@ Auto、native、XUDP、Mux.Cool 與關閉 UDP 的節點 ID 不變。直接選擇
 | `ss` | `shadowsocks`，僅限 Clash 與 sing-box `type` | 是 | 是 | AEAD 與 Shadowsocks 2022 |
 | `trojan` | — | 是 | 是* | TLS；TCP/WS/gRPC/XHTTP 傳輸 |
 | `snell` | Clash 訂閱中的 `snell` | 是 | 是* | Snell v3–v6；可選 simple-obfs，v4+ 支援 TCP 連線重複使用 |
-| `vmess` | — | 是 | 可設定* | AEAD，可明確啟用 UoT v2；TCP/WS/gRPC/XHTTP 與 REALITY；handler 需要 `rprx` |
-| `vless` | — | 是 | 可設定* | 原生 UDP、UoT v2、H2MUX、XUDP、Mux.Cool、Encryption、REALITY 與 Vision；handler 需要 `rprx` |
+| `vmess` | — | 是 | 可設定* | AEAD，可明確啟用 UoT v2；TCP/WS/gRPC/XHTTP 與 REALITY |
+| `vless` | — | 是 | 可設定* | 原生 UDP、UoT v2、H2MUX、XUDP、Mux.Cool、Encryption、REALITY 與 Vision |
 | `socks5` | — | 是 | 是 | CONNECT 與 UDP ASSOCIATE |
 | `hysteria2` | — | 是 | 是 | QUIC/H3、salamander、brutal/BBR 與埠跳躍 |
 | `tuic` | — | 是 | 是 | QUIC 上的 TUIC v5 |
@@ -386,7 +386,7 @@ VLESS 原生 UDP 是例外，其流只指定一個目標。這包括明確 `nati
 
 在支援 `network` 的協定中，扁平結構化輸入接受逗號分隔的 `tcp`/`udp`，忽略各項首尾空白和 ASCII 大小寫。`tcp` 關閉 UDP；`udp` 與 `tcp,udp` 都允許 UDP。空字串或純空白正規化為未指定，保留協定的預設 capability。`quic` 等未知值，或非空清單中的空項，會使節點被拒絕。該欄位只控制 UDP admission；`udp` 不會額外禁止 TCP。
 
-未啟用 Cargo feature `rprx` 時，VMess 與 VLESS 節點仍能解析，但不會註冊 handler，撥號以 `No handler for protocol` 失敗；未啟用該 feature 的正常建置不會分配 VLESS 池或 carrier 訊號量。`honk-box`（唯一二進位；`honk-core` 是函式庫 crate）預設啟用 `rprx`。
+VMess 與 VLESS handler 在 `honk-box` 中一律編譯（原 `rprx` Cargo feature 已移除）。
 
 honk-box 引擎在啟動和 reload 時注入具有固定保留 ID 的 `direct` 與 `block`。使用者節點不得使用這些名稱或協定。群組不會自動從節點池納入它們；只有在 `outbounds` 中寫明 `direct` 或 `block` 的群組才以它為成員，見[群組參考](./groups.md#過濾解析)。
 
@@ -968,7 +968,7 @@ honk 像連線到其他節點一樣連線到入口的伺服器。之後每一跳
 | 入口 | 任意代理節點，依原方式撥號 |
 | 之後各跳，包括出口 | SOCKS5；Shadowsocks；不使用 XHTTP 的 Trojan 與 VMess；不使用 Vision、Encryption、XHTTP 或 TCP 多路複用（`mux=h2mux` 或 Mux.Cool）的 VLESS |
 
-在 TCP 鏈中，Hysteria2、TUIC 與 AnyTLS 只能作為入口。VMess 與 VLESS 各跳須啟用 `rprx` 才能撥號。入口之後，一般 TLS 拒絕需要本機 DNS 查詢的 ECH 自動探索。靜態 ECH 設定以及有效 TLS 伺服器名稱為 IP 字面值的情況都無須進行該查詢，REALITY 則採用自己的交握路徑。各跳仍須符合上表的協定條件。
+在 TCP 鏈中，Hysteria2、TUIC 與 AnyTLS 只能作為入口。入口之後，一般 TLS 拒絕需要本機 DNS 查詢的 ECH 自動探索。靜態 ECH 設定以及有效 TLS 伺服器名稱為 IP 字面值的情況都無須進行該查詢，REALITY 則採用自己的交握路徑。各跳仍須符合上表的協定條件。
 
 鏈式節點沒有自己的伺服器位址、連接埠、憑據或分享連結。`hops` 清單依入口到出口的順序參照 2–4 個節點名稱。設定組裝後，從協定 `chain` 和依序解析出的各實體節點 ID 衍生鏈 ID。只更改鏈名，或只更改某一跳的名稱並同步更新參照，都會保留鏈 ID。替換任一跳且使該跳的實體節點 ID 改變（例如更新位址、憑據或協定），或改變各跳 ID 的順序、數量，都會產生新的鏈 ID。兩條鏈的各跳 ID 及順序相同時，設定會以 `duplicate-node-id` 遭拒。
 

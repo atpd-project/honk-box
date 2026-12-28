@@ -44,7 +44,7 @@ pub fn generate_padding_header() -> String {
     String::from_utf8(buf).expect("nonindex characters are ASCII")
 }
 
-pub(super) fn negotiate_reply_padding(headers: &http::HeaderMap, requested: bool) -> PaddingType {
+pub fn negotiate_reply_padding(headers: &http::HeaderMap, requested: bool) -> PaddingType {
     if !requested {
         return PaddingType::None;
     }

@@ -74,11 +74,7 @@ impl ResourceBudget {
             .min(DEFAULT_DNS_SOCKET_LIMIT)
             .min(after_dials);
         let after_dns = after_dials.saturating_sub(dns_sockets);
-        let vless_carriers = if cfg!(feature = "rprx") {
-            (after_dns / 8).min(MAX_VLESS_CARRIERS)
-        } else {
-            0
-        };
+        let vless_carriers = (after_dns / 8).min(MAX_VLESS_CARRIERS);
         let udp_endpoints = (after_dns.saturating_sub(vless_carriers)
             / UDP_ENDPOINT_DESCRIPTOR_COST)
             .min(MAX_ENDPOINTS);

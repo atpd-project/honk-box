@@ -149,7 +149,6 @@ async fn collapsed_first_datagram_uses_the_selecting_view_until_admission() {
     let block = honk_config::Config::builtin_block_node();
     let cases = [
         (fixture.node.clone(), ExitCollapse::Member),
-        #[cfg(feature = "rprx")]
         (
             Node::from_share_link("vless://b5bc10a6-5c72-4fd0-9f62-15c2b9f8a7d3@127.0.0.1:2443?security=none&packetEncoding=none#exit").unwrap(),
             ExitCollapse::Direct,

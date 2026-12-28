@@ -7,15 +7,12 @@ use std::task::{Context, Poll};
 
 use bytes::{Buf, Bytes};
 use futures_util::{SinkExt, StreamExt};
-#[cfg(feature = "rprx")]
 use honk_adapter::AsyncReadWrite;
 use honk_adapter::PacketRejection;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 use super::ws::WsCarrier;
-#[cfg(feature = "rprx")]
 use super::ws::{EarlyDataWs, FlatVmessWire};
-#[cfg(feature = "rprx")]
 use super::ws_close_wire;
 use super::{ErrorRetainer, relay_upload};
 
@@ -112,11 +109,9 @@ impl WsRelayFailure {
     }
 }
 
-#[cfg(feature = "rprx")]
 #[derive(Debug)]
 pub struct WsPeerEnd(std::sync::Weak<relay_upload::MarkerSlot>);
 
-#[cfg(feature = "rprx")]
 #[derive(Debug, thiserror::Error)]
 #[error("WebSocket peer closed with {unforwarded} accepted bytes unsent")]
 struct WsOmission {
@@ -124,7 +119,6 @@ struct WsOmission {
     unforwarded: u64,
 }
 
-#[cfg(feature = "rprx")]
 impl WsPeerEnd {
     pub fn for_stream(stream: &dyn AsyncReadWrite) -> Option<Self> {
         if let Some(ws) = stream.as_any().downcast_ref::<ObservedWs<FlatVmessWire>>() {
@@ -207,7 +201,6 @@ impl<S: WsCarrier> ObservedWs<S> {
         error: io::Error,
     ) -> Poll<io::Result<T>> {
         let end = std::task::ready!(self.finished.poll(cx))?;
-        #[cfg(feature = "rprx")]
         if S::TRACK_PEER_END
             && relay_upload::is_terminator()
             && let Some(unforwarded) = S::forwarded(end).and_then(|n| self.pipe.unforwarded(n))
@@ -456,7 +449,6 @@ async fn ws_bridge_relay<S: WsCarrier>(
         Err(WsError::Io(error)) => error,
         Err(error) => return Err(io::Error::other(error)),
     };
-    #[cfg(feature = "rprx")]
     let error = if S::TRACK_PEER_END {
         ws_close_wire::restore_reset(error)
     } else {

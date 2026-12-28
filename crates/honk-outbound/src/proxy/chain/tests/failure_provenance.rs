@@ -293,7 +293,6 @@ async fn a_final_shadowsocks_fault_after_payload_identifies_the_exit() {
     }
 }
 
-#[cfg(feature = "rprx")]
 mod h2mux {
     use super::*;
     use bytes::{Bytes, BytesMut};

@@ -5,13 +5,11 @@ use bytes::Bytes;
 
 use super::addr;
 
-#[cfg(any(feature = "rprx", test))]
 pub(crate) use honk_transport::uot::MAX_ADDR_LEN;
 use honk_transport::uot::UotFramingError;
 pub(crate) use honk_transport::uot::{
     AddrDecoder, AddrFraming, MAGIC_ADDRESS, MAX_PACKET_SIZE, request, validate_packet_len,
 };
-#[cfg(feature = "rprx")]
 pub(crate) use honk_transport::uot::{Decoder, PACKETADDR_MAGIC_ADDRESS, encode_packet};
 
 pub(in crate::proxy) use stream::StreamUotTransport;
@@ -231,10 +229,8 @@ mod stream {
     }
 }
 
-#[cfg(feature = "rprx")]
 pub(in crate::proxy) use packetaddr::PacketAddrTransport;
 
-#[cfg(any(feature = "rprx", test))]
 mod packetaddr {
     use std::io;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -314,22 +310,17 @@ mod packetaddr {
     /// Full-cone `sp.packet-addr.v2fly.arpa` PacketAddr wrapper over a native
     /// packet stream transport (VLESS or VMess `CMD_UDP`).
     #[derive(Debug)]
-    #[cfg(any(feature = "rprx", test))]
-    #[cfg_attr(not(feature = "rprx"), allow(dead_code))]
     pub(in crate::proxy) struct PacketAddrTransport {
         inner: Arc<dyn PacketTransport>,
         target: SocketAddr,
     }
 
-    #[cfg(any(feature = "rprx", test))]
-    #[cfg_attr(not(feature = "rprx"), allow(dead_code))]
     impl PacketAddrTransport {
         pub(in crate::proxy) fn new(inner: Arc<dyn PacketTransport>, target: SocketAddr) -> Self {
             Self { inner, target }
         }
     }
 
-    #[cfg(any(feature = "rprx", test))]
     #[async_trait]
     impl PacketTransport for PacketAddrTransport {
         fn relay_addr(&self) -> SocketAddr {

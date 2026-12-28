@@ -91,7 +91,6 @@ pub async fn wrap_grpc_with_retainer(
         read_result: None,
         write_closed: false,
         write_pending: false,
-        #[cfg(feature = "rprx")]
         terminal_data: false,
         failure: None,
         request: crate::flow_observation::DriverRequest::new(),
@@ -167,11 +166,7 @@ impl FlushProgress for IoProgress {
 
 impl DataProgress for Arc<IoProgress> {
     fn released(&self, remaining: usize) {
-        let state = if cfg!(any(feature = "rprx", feature = "flow_observation")) && remaining != 0 {
-            DISCARDED
-        } else {
-            RELEASED
-        };
+        let state = if remaining != 0 { DISCARDED } else { RELEASED };
         self.data.store(state, Ordering::Release);
         self.write.wake();
     }
@@ -192,7 +187,6 @@ struct GrpcStream {
     write_closed: bool,
     // h2 can release a copied DATA buffer before flushing its encoded bytes.
     write_pending: bool,
-    #[cfg(feature = "rprx")]
     terminal_data: bool,
     failure: Option<Arc<io::Error>>,
     // Either side of a split stream may drive the connection that writes
@@ -214,10 +208,7 @@ impl GrpcStream {
     }
 
     fn fail(&mut self, error: io::Error) -> io::Error {
-        #[cfg(feature = "rprx")]
-        {
-            self.terminal_data = false;
-        }
+        self.terminal_data = false;
         self.request.discard();
         let error = self.failure.get_or_insert_with(|| Arc::new(error));
         io::Error::new(error.kind(), Arc::clone(error))
@@ -235,14 +226,7 @@ impl GrpcStream {
     fn poll_connection(&mut self, cx: &mut Context<'_>) {
         if let Some(connection) = &mut self.connection
             && let Poll::Ready(result) = self.request.drive(|| {
-                #[cfg(feature = "rprx")]
-                {
-                    super::relay_upload::drive(self.terminal_data, || connection.as_mut().poll(cx))
-                }
-                #[cfg(not(feature = "rprx"))]
-                {
-                    connection.as_mut().poll(cx)
-                }
+                super::relay_upload::drive(self.terminal_data, || connection.as_mut().poll(cx))
             })
         {
             if let Err(error) = result {
@@ -267,17 +251,11 @@ impl GrpcStream {
         let data = self.progress.data.load(Ordering::Acquire);
         // Codec shutdown can flush the last DATA and finish the driver in the same poll.
         if data == RELEASED && self.progress.flushed.load(Ordering::Acquire) {
-            #[cfg(feature = "rprx")]
-            {
-                self.terminal_data = false;
-            }
+            self.terminal_data = false;
             self.request.release();
         } else if data == DISCARDED || self.connection.is_none() || self.connection_error.is_some()
         {
-            #[cfg(feature = "rprx")]
-            {
-                self.terminal_data = false;
-            }
+            self.terminal_data = false;
             self.request.discard();
         }
     }
@@ -564,10 +542,7 @@ impl AsyncWrite for GrpcStream {
         message.extend_from_slice(&buf[..len]);
         this.queue(message.into(), false)?;
         this.request.capture();
-        #[cfg(feature = "rprx")]
-        {
-            this.terminal_data = super::relay_upload::is_terminator();
-        }
+        this.terminal_data = super::relay_upload::is_terminator();
         Poll::Ready(Ok(len))
     }
 

@@ -1,5 +1,3 @@
-#![cfg(feature = "rprx")]
-
 use honk_config::node::{
     Node, OutboundConfig, Udp443Policy, VlessConfig, VlessMultiplex, VlessUdpMux,
 };

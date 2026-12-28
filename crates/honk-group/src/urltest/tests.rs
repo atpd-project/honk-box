@@ -249,7 +249,6 @@ async fn cold_anytls_warms_before_measurement() {
     .await;
 }
 
-#[cfg(feature = "rprx")]
 #[tokio::test]
 async fn cold_vless_mux_warms_before_measurement() {
     assert_cold_reusable_transport_warms_before_measurement(reusable_node(
@@ -302,7 +301,6 @@ async fn cold_quic_warm_time_is_not_reported() {
     }
 }
 
-#[cfg(feature = "rprx")]
 #[tokio::test]
 async fn cold_vless_mux_warm_failure_skips_measurement() {
     let node = reusable_node("vless", NodeProtocol::VLess);

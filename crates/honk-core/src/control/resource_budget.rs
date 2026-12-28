@@ -88,24 +88,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(feature = "rprx"))]
-    #[test]
-    fn udp_endpoints_reclaim_disabled_vless_partition() {
-        for nofile in [256, 1_024, 4_096] {
-            let budget = ResourceBudget::for_nofile(nofile);
-            let available = budget.effective_nofile
-                - budget.fixed_reserve
-                - budget.active_tcp_flows * TCP_FLOW_DESCRIPTOR_COST
-                - budget.tcp_pool_entries
-                - budget.transient_dials
-                - budget.dns_sockets;
-            assert_eq!(
-                budget.udp_endpoints,
-                available / UDP_ENDPOINT_DESCRIPTOR_COST
-            );
-        }
-    }
-
     #[test]
     fn worst_case_udp_endpoint_max_fits_descriptor_partition() {
         for nofile in [64, 1_024, 4_096, usize::MAX] {

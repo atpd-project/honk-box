@@ -205,8 +205,71 @@ pub(crate) fn rule_providers(config: &Config) -> serde_json::Value {
     serde_json::json!({"providers": providers})
 }
 
+/// Build the synthetic GLOBAL selector from concrete configured groups and
+/// nodes. Every `all` member resolves to a top-level proxy document.
+pub(crate) fn build_global_proxy_info(
+    config: &Config,
+    global_selection: &str,
+) -> serde_json::Value {
+    let mut all: Vec<String> = Vec::new();
+    let mut push_unique = |name: &str| {
+        if name != "Direct" && name != "Block" && !all.iter().any(|n| n == name) {
+            all.push(name.to_string());
+        }
+    };
+    for group in config.groups() {
+        push_unique(&group.name);
+    }
+    for node in config.nodes() {
+        push_unique(&node.name);
+    }
+    let now = all
+        .iter()
+        .find(|name| name.as_str() == global_selection)
+        .or_else(|| all.first())
+        .map(String::as_str)
+        .unwrap_or("");
+    serde_json::json!({
+        "name": "GLOBAL",
+        "type": "selector",
+        "udp": true,
+        "all": all,
+        "now": now,
+        "history": [],
+    })
+}
+
+/// Build the Clash `/proxies` object map from current config and runtime state.
+pub(crate) fn build_proxies_map(
+    config: &Config,
+    global_selection: &str,
+    group_manager: &GroupManager,
+    alive_set: &AliveDialerSet,
+    runtime_registry: &OutboundRuntimeRegistry,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut proxies = serde_json::Map::new();
+    let nodes = config.nodes_vec();
+    for node in &nodes {
+        proxies.insert(
+            node.name.clone(),
+            build_node_proxy_info(node, &nodes, alive_set, runtime_registry),
+        );
+    }
+    for group in config.groups() {
+        proxies.insert(
+            group.name.clone(),
+            build_group_proxy_info(group, group_manager, alive_set),
+        );
+    }
+    proxies.insert(
+        "GLOBAL".to_string(),
+        build_global_proxy_info(config, global_selection),
+    );
+    proxies
+}
+
 /// Query params for delay endpoints: `?url=<url>&timeout=<ms>`.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Default, serde::Deserialize)]
 pub(crate) struct DelayQuery {
     #[serde(default)]
     url: String,

@@ -620,9 +620,10 @@ async fn delay_without_a_url_refuses_a_chain_or_a_detoured_node() {
 }
 
 const ROOTED_ANDROID: CompiledFeatures = CompiledFeatures {
-    server: false,
     tailscale: true,
+    wireguard: false,
     clash_api: true,
+    v2ray_api: false,
 };
 
 fn admission(features: &CompiledFeatures, json: serde_json::Value) -> Result<(), String> {
@@ -631,7 +632,7 @@ fn admission(features: &CompiledFeatures, json: serde_json::Value) -> Result<(),
 }
 
 #[test]
-fn a_tailscale_endpoint_beside_ebpf_needs_no_server_feature() {
+fn a_tailscale_endpoint_beside_ebpf_needs_only_tailscale() {
     let config = serde_json::json!({
         "inbounds": [{ "type": "ebpf", "tag": "ebpf-in" }],
         "endpoints": [{ "type": "tailscale", "tag": "ts0", "auth_key": "tskey-x" }]
@@ -649,7 +650,7 @@ fn a_tailscale_endpoint_beside_ebpf_needs_no_server_feature() {
 }
 
 #[test]
-fn a_refused_inbound_or_endpoint_is_named_with_its_missing_feature() {
+fn a_refused_endpoint_is_named_with_its_missing_feature() {
     let wireguard = serde_json::json!({
         "endpoints": [{
             "type": "wireguard",
@@ -660,35 +661,29 @@ fn a_refused_inbound_or_endpoint_is_named_with_its_missing_feature() {
             "peers": [{ "public_key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=" }]
         }]
     });
-    let mixed = serde_json::json!({
-        "inbounds": [{ "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 1080 }]
-    });
-    let server = CompiledFeatures {
-        server: true,
+    let with_wg = CompiledFeatures {
+        wireguard: true,
         ..ROOTED_ANDROID
     };
-    for (tag, config) in [
-        ("'wg0' (wireguard)", wireguard),
-        ("'mixed-in' (mixed)", mixed),
-    ] {
-        let error = admission(&ROOTED_ANDROID, config.clone()).unwrap_err();
-        assert!(
-            error.contains(tag) && error.contains("'server' feature"),
-            "{error}"
-        );
-        assert_eq!(admission(&server, config), Ok(()));
-    }
+    let error = admission(&ROOTED_ANDROID, wireguard.clone()).unwrap_err();
+    assert!(
+        error.contains("'wg0' (wireguard)") && error.contains("'wireguard' feature"),
+        "{error}"
+    );
+    assert_eq!(admission(&with_wg, wireguard), Ok(()));
 }
 
 #[test]
-fn an_api_service_needs_the_clash_api_feature() {
+fn an_api_service_needs_the_v2ray_api_feature() {
     let config = serde_json::json!({ "services": [{ "type": "api", "listen_port": 9095 }] });
     let with = CompiledFeatures {
-        clash_api: true,
+        clash_api: false,
+        v2ray_api: true,
         ..ROOTED_ANDROID
     };
     let without = CompiledFeatures {
-        clash_api: false,
+        clash_api: true,
+        v2ray_api: false,
         ..ROOTED_ANDROID
     };
     assert_eq!(admission(&with, config.clone()), Ok(()));
@@ -697,7 +692,7 @@ fn an_api_service_needs_the_clash_api_feature() {
 
 /// The datapath comes up right after the runtime data directory, so a refusal
 /// that left no directory behind also left a running instance's dae0 alone.
-#[cfg(not(feature = "server"))]
+#[cfg(not(feature = "wireguard"))]
 #[tokio::test(flavor = "current_thread")]
 async fn a_configuration_this_build_cannot_run_is_refused_before_any_setup() {
     let directory = tempfile::tempdir().unwrap();
@@ -707,9 +702,16 @@ async fn a_configuration_this_build_cannot_run_is_refused_before_any_setup() {
         &config,
         serde_json::json!({
             "inbounds": [
-                { "type": "ebpf", "tag": "ebpf-in" },
-                { "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 1080 }
+                { "type": "ebpf", "tag": "ebpf-in" }
             ],
+            "endpoints": [{
+                "type": "wireguard",
+                "tag": "wg0",
+                "listen": "0.0.0.0:51820",
+                "address": ["10.66.0.1/24"],
+                "private_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+                "peers": [{ "public_key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=" }]
+            }],
             "experimental": { "runtime": { "data_dir": data_dir.display().to_string() } }
         })
         .to_string(),
@@ -725,6 +727,6 @@ async fn a_configuration_this_build_cannot_run_is_refused_before_any_setup() {
     )
     .await
     .unwrap_err();
-    assert!(error.to_string().contains("'mixed-in'"), "{error:#}");
+    assert!(error.to_string().contains("'wg0'"), "{error:#}");
     assert!(!data_dir.exists());
 }

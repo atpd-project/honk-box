@@ -27,7 +27,6 @@ fn socket_registration_failure_prevents_host_dns_bind() {
 
 #[cfg(feature = "native_api")]
 mod native_dns;
-#[cfg(feature = "dns_syslog")]
 mod syslog;
 
 struct FixedAddressUpstream {

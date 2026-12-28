@@ -1,6 +1,8 @@
 //! `/connections`, `/traffic`, `/memory` and `/logs`, served by both engines.
 
+#[cfg(feature = "clash_api")]
 use crate::{MaybeWs, connection_addr_parts, error_response};
+#[cfg(feature = "clash_api")]
 use axum::{
     body::Body,
     extract::{
@@ -10,17 +12,26 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Json, Response},
 };
+#[cfg(feature = "clash_api")]
 use bytes::Bytes;
+#[cfg(feature = "clash_api")]
 use honk_core::clash_log as logs;
-use honk_core::connection_tracker::{CloseOutcome, ConnectionTracker};
+#[cfg(feature = "clash_api")]
+use honk_core::connection_tracker::CloseOutcome;
+use honk_core::connection_tracker::ConnectionTracker;
 use honk_core::stats::StatsManager;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
+#[cfg(feature = "clash_api")]
+use std::sync::Weak;
+#[cfg(feature = "clash_api")]
 use std::time::Duration;
 
+#[cfg(feature = "clash_api")]
 const STREAM_CHANNEL_CAPACITY: usize = 16;
 
 /// Lazily populated fan-out for high-frequency API streams. A sampler checks
 /// receiver count before it snapshots or serializes any data.
+#[cfg(feature = "clash_api")]
 pub struct StreamSamplers {
     connections: dashmap::DashMap<Duration, tokio::sync::broadcast::Sender<Arc<Bytes>>>,
     traffic: tokio::sync::broadcast::Sender<Arc<Bytes>>,
@@ -29,6 +40,7 @@ pub struct StreamSamplers {
     memory_started: std::sync::atomic::AtomicBool,
 }
 
+#[cfg(feature = "clash_api")]
 impl StreamSamplers {
     pub fn new() -> Self {
         let (traffic, _) = tokio::sync::broadcast::channel(STREAM_CHANNEL_CAPACITY);
@@ -43,6 +55,7 @@ impl StreamSamplers {
     }
 }
 
+#[cfg(feature = "clash_api")]
 impl Default for StreamSamplers {
     fn default() -> Self {
         Self::new()
@@ -55,13 +68,17 @@ pub(crate) struct StreamContext {
     pub(crate) tracker: Arc<ConnectionTracker>,
     /// The eBPF gateway's counters; without them `/traffic` sums the tracker.
     pub(crate) stats: Option<Arc<StatsManager>>,
+    #[cfg(feature = "clash_api")]
     pub(crate) samplers: Arc<StreamSamplers>,
-    pub(crate) log_handle: logs::ClashLogHandle,
+    #[cfg(feature = "clash_api")]
+    pub(crate) log_handle: Option<logs::ClashLogHandle>,
 }
 
+#[cfg(feature = "clash_api")]
 const CONNECTION_INTERVAL_BUCKETS_MS: [u64; 9] =
     [100, 200, 500, 1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
 
+#[cfg(feature = "clash_api")]
 #[derive(Debug, serde::Deserialize)]
 pub(crate) struct ConnectionsQuery {
     /// WS push interval in milliseconds (default 1000).
@@ -70,6 +87,7 @@ pub(crate) struct ConnectionsQuery {
 }
 
 /// Build the clash connections document from the tracker snapshot.
+#[cfg(feature = "clash_api")]
 fn connections_json(tracker: &ConnectionTracker) -> serde_json::Value {
     let snapshots = tracker.snapshot();
     let connections: Vec<serde_json::Value> = snapshots
@@ -130,6 +148,7 @@ fn connections_json(tracker: &ConnectionTracker) -> serde_json::Value {
     })
 }
 
+#[cfg(feature = "clash_api")]
 pub(crate) async fn get_connections(
     State(s): State<StreamContext>,
     Query(query): Query<ConnectionsQuery>,
@@ -144,6 +163,7 @@ pub(crate) async fn get_connections(
 
 /// Push the full connections snapshot every `interval` until the client
 /// disconnects.
+#[cfg(feature = "clash_api")]
 async fn connections_ws(mut socket: WebSocket, s: StreamContext, interval: Duration) {
     let mut frames = connection_sampler(&s, interval);
     loop {
@@ -167,6 +187,7 @@ async fn connections_ws(mut socket: WebSocket, s: StreamContext, interval: Durat
     }
 }
 
+#[cfg(feature = "clash_api")]
 fn normalize_connection_interval(requested_ms: Option<u64>) -> Duration {
     let requested_ms = requested_ms.unwrap_or(1_000);
     let bucket_ms = CONNECTION_INTERVAL_BUCKETS_MS
@@ -177,6 +198,7 @@ fn normalize_connection_interval(requested_ms: Option<u64>) -> Duration {
     Duration::from_millis(bucket_ms)
 }
 
+#[cfg(feature = "clash_api")]
 fn connection_sampler(
     s: &StreamContext,
     interval: Duration,
@@ -184,6 +206,7 @@ fn connection_sampler(
     subscribe_connection_sampler(&s.samplers, Arc::clone(&s.tracker), interval)
 }
 
+#[cfg(feature = "clash_api")]
 fn subscribe_connection_sampler(
     samplers: &Arc<StreamSamplers>,
     tracker: Arc<ConnectionTracker>,
@@ -201,12 +224,14 @@ fn subscribe_connection_sampler(
     }
 }
 
+#[cfg(feature = "clash_api")]
 struct ConnectionSamplerTaskGuard {
     samplers: Weak<StreamSamplers>,
     interval: Duration,
     tx: tokio::sync::broadcast::Sender<Arc<Bytes>>,
 }
 
+#[cfg(feature = "clash_api")]
 impl Drop for ConnectionSamplerTaskGuard {
     fn drop(&mut self) {
         if let Some(samplers) = self.samplers.upgrade() {
@@ -217,6 +242,7 @@ impl Drop for ConnectionSamplerTaskGuard {
     }
 }
 
+#[cfg(feature = "clash_api")]
 fn spawn_connection_sampler(
     samplers: Weak<StreamSamplers>,
     tracker: Arc<ConnectionTracker>,
@@ -253,6 +279,7 @@ fn spawn_connection_sampler(
     });
 }
 
+#[cfg(feature = "clash_api")]
 pub(crate) async fn delete_connections(State(s): State<StreamContext>) -> StatusCode {
     let summary = s
         .tracker
@@ -266,6 +293,7 @@ pub(crate) async fn delete_connections(State(s): State<StreamContext>) -> Status
     }
 }
 
+#[cfg(feature = "clash_api")]
 pub(crate) async fn delete_connection(
     State(s): State<StreamContext>,
     Path(id): Path<String>,
@@ -292,6 +320,7 @@ pub(crate) fn traffic_totals(s: &StreamContext) -> (u64, u64) {
     })
 }
 
+#[cfg(feature = "clash_api")]
 pub(crate) async fn get_traffic(State(s): State<StreamContext>, ws: MaybeWs) -> Response {
     let Some(ws) = ws.0 else {
         return chunked_json_response(traffic_chunk_stream(s));
@@ -299,6 +328,7 @@ pub(crate) async fn get_traffic(State(s): State<StreamContext>, ws: MaybeWs) -> 
     ws.on_upgrade(move |socket| traffic_ws(socket, s))
 }
 
+#[cfg(feature = "clash_api")]
 async fn stream_ws_frames(
     mut socket: WebSocket,
     mut frames: tokio::sync::broadcast::Receiver<Arc<Bytes>>,
@@ -324,11 +354,13 @@ async fn stream_ws_frames(
     }
 }
 
+#[cfg(feature = "clash_api")]
 async fn traffic_ws(socket: WebSocket, s: StreamContext) {
     ensure_traffic_sampler(&s);
     stream_ws_frames(socket, s.samplers.traffic.subscribe()).await
 }
 
+#[cfg(feature = "clash_api")]
 fn ensure_traffic_sampler(s: &StreamContext) {
     if s.samplers
         .traffic_started
@@ -381,6 +413,7 @@ pub(crate) fn rss_bytes() -> u64 {
         * 1024
 }
 
+#[cfg(feature = "clash_api")]
 pub(crate) async fn get_memory(State(s): State<StreamContext>, ws: MaybeWs) -> Response {
     ensure_memory_sampler(&s);
     let Some(ws) = ws.0 else {
@@ -389,6 +422,7 @@ pub(crate) async fn get_memory(State(s): State<StreamContext>, ws: MaybeWs) -> R
     ws.on_upgrade(move |socket| stream_ws_frames(socket, s.samplers.memory.subscribe()))
 }
 
+#[cfg(feature = "clash_api")]
 fn ensure_memory_sampler(s: &StreamContext) {
     if s.samplers
         .memory_started
@@ -419,6 +453,7 @@ fn ensure_memory_sampler(s: &StreamContext) {
 
 /// Chunked-HTTP fallback for `/traffic`: the same per-second delta frames
 /// as the WS stream, one JSON document per line.
+#[cfg(feature = "clash_api")]
 fn traffic_chunk_stream(
     s: StreamContext,
 ) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
@@ -426,6 +461,7 @@ fn traffic_chunk_stream(
     sampler_chunk_stream(s.samplers.traffic.subscribe())
 }
 
+#[cfg(feature = "clash_api")]
 fn sampler_chunk_stream(
     receiver: tokio::sync::broadcast::Receiver<Arc<Bytes>>,
 ) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
@@ -446,6 +482,7 @@ fn sampler_chunk_stream(
 }
 
 /// Wrap a JSON-lines stream into a chunked `application/json` response.
+#[cfg(feature = "clash_api")]
 fn chunked_json_response<S>(stream: S) -> Response
 where
     S: futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
@@ -456,12 +493,14 @@ where
         .expect("chunked stream response")
 }
 
+#[cfg(feature = "clash_api")]
 #[derive(Debug, serde::Deserialize)]
 pub(crate) struct LogsQuery {
     #[serde(default)]
     level: Option<String>,
 }
 
+#[cfg(feature = "clash_api")]
 pub(crate) async fn get_logs(
     State(s): State<StreamContext>,
     Query(query): Query<LogsQuery>,
@@ -471,7 +510,10 @@ pub(crate) async fn get_logs(
     let Some(level) = logs::parse_level(level_text) else {
         return error_response(StatusCode::BAD_REQUEST, "invalid log level");
     };
-    let subscription = s.log_handle.subscribe(level);
+    let Some(log_handle) = &s.log_handle else {
+        return error_response(StatusCode::SERVICE_UNAVAILABLE, "log stream unavailable");
+    };
+    let subscription = log_handle.subscribe(level);
     let Some(ws) = ws.0 else {
         return chunked_json_response(logs_chunk_stream(subscription));
     };
@@ -479,6 +521,7 @@ pub(crate) async fn get_logs(
 }
 
 /// Stream broadcast log events as `{"type": level, "payload": line}`.
+#[cfg(feature = "clash_api")]
 async fn logs_ws(mut socket: WebSocket, mut subscription: logs::LogSubscription) {
     loop {
         match subscription.recv().await {
@@ -506,6 +549,7 @@ async fn logs_ws(mut socket: WebSocket, mut subscription: logs::LogSubscription)
 
 /// Chunked-HTTP fallback for `/logs`: the same event documents as the WS
 /// stream, one JSON object per line.
+#[cfg(feature = "clash_api")]
 fn logs_chunk_stream(
     subscription: logs::LogSubscription,
 ) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
@@ -532,7 +576,7 @@ fn logs_chunk_stream(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "clash_api"))]
 mod sampler_tests {
     use super::*;
 
@@ -567,7 +611,7 @@ mod sampler_tests {
             tracker: Arc::new(ConnectionTracker::new()),
             stats: None,
             samplers: Arc::new(StreamSamplers::new()),
-            log_handle: logs::layer::<tracing_subscriber::Registry>().1,
+            log_handle: Some(logs::layer::<tracing_subscriber::Registry>().1),
         };
         s.tracker.enable();
         let open = s.tracker.register(ConnectionEntry::default());

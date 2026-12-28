@@ -1038,7 +1038,6 @@ async fn an_address_is_routed_by_the_name_dns_answered_it_for() {
     assert!(router.open_udp(&m, &target).await.is_err());
 }
 
-#[cfg(feature = "userspace")]
 crate::proxy_sniff_tests::proxy_sniff_tests!(|config: Config| {
     let dns = flow_dns(None, None, false, FlowDns::default_system_resolver());
     make_router(TestSource::new(TestGeneration::build(

@@ -4,10 +4,13 @@ use super::udp_endpoint::{DatagramPayload, RawDnsRoute};
 use super::*;
 use honk_ebpf_runtime::ebpf::UdpFlowOwner;
 
-#[cfg(feature = "native_api_ebpf")]
+#[cfg(all(feature = "native_api", feature = "ebpf"))]
 pub(in crate::control) type PacketRoute =
     Result<honk_ebpf_runtime::kernel::CapturedKernelRoute, &'static str>;
-#[cfg(all(feature = "native_api", not(feature = "native_api_ebpf")))]
+#[cfg(all(
+    feature = "native_api",
+    not(all(feature = "native_api", feature = "ebpf"))
+))]
 pub(in crate::control) type PacketRoute = Result<(), &'static str>;
 
 #[derive(Clone, Copy, Debug)]
@@ -345,7 +348,10 @@ impl UdpLoopState {
                     original_dst,
                 );
             #[cfg(feature = "native_api")]
-            #[cfg_attr(not(feature = "native_api_ebpf"), allow(clippy::clone_on_copy))]
+            #[cfg_attr(
+                not(all(feature = "native_api", feature = "ebpf")),
+                allow(clippy::clone_on_copy)
+            )]
             if let Some(capture) = packet_route.clone() {
                 observation.packet_route(capture);
             }
@@ -475,7 +481,7 @@ impl UdpLoopState {
         if udp_ingress_excluded(src_addr, original_dst) {
             return UdpSlowPathWork::Done;
         }
-        #[cfg(feature = "native_api_ebpf")]
+        #[cfg(all(feature = "native_api", feature = "ebpf"))]
         let packet_route = self
             .handle
             .native
@@ -501,7 +507,10 @@ impl UdpLoopState {
                 ),
                 None => Err("receive_metadata_unavailable"),
             });
-        #[cfg(all(feature = "native_api", not(feature = "native_api_ebpf")))]
+        #[cfg(all(
+            feature = "native_api",
+            not(all(feature = "native_api", feature = "ebpf"))
+        ))]
         let packet_route: Option<PacketRoute> = {
             let _ = packet_priority;
             None

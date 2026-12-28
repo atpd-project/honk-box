@@ -150,8 +150,8 @@ identity、规范化 client、协议/UDP path，以及 `ActualPeer` 或
 会合并 kernel/NFQUEUE 的 flow ownership：每个规范 endpoint 仍保有独立的 decision
 token、generation、terminal transition 和五元组 retirement fence。
 
-关闭 `rprx` 时，共用的 source admission 和 shutdown join 仍然启用，只有 VLESS 和 VMess 分
-支受 feature gate 限制。Hy2/TUIC 经有界重组保留真实来源；它们的 QUIC send guard
+共用的 source admission 和 shutdown join 在所有协议上始终启用，包括 VLESS 和
+VMess。Hy2/TUIC 经有界重组保留真实来源；它们的 QUIC send guard
 在 source gate admission 之后开始，并由 driver 保留到最终 I/O 结果分类完成。
 
 每个透明 socket 在一次 readiness 轮次里通过 `recvmmsg` 最多收八个 datagram。每个 slot 独立保留 ORIGDST、PKTINFO 和逐报文 `SO_MARK` 元数据；packet 保持内核顺序，某条元数据异常时也只丢弃对应的 slot。队列排空后，下一次唤醒先用一个 slot；如果读取满载，就立刻恢复八 slot 的 batch，省掉稀疏流量上的准备开销。这个上限把调度公平性和 payload 存储限制在每 socket 512 KiB；现在每个地址族四个 socket，双栈全开时共 4 MiB。listener 循环只做校验、预留和入队，从不等待 `PacketTransport` I/O。Endpoint driver 持有全部 transport 调用。首次发送和稳态发送都用 transport 的 deadline：默认五秒，QUIC 用从路径 SRTT 派生的 deadline。超时或失败可能发生在部分数据已被接受之后，所以 datagram 不重放；单包拥塞可以丢掉这个包继续，终止性失败则结束受影响的流或 source。

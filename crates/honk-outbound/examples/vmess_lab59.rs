@@ -5,7 +5,7 @@
 //! bench server on the lab machine itself; pass a target to use e.g.
 //! www.gstatic.com:80 instead.
 //!
-//! Run: cargo run -p honk-outbound --features rprx --example vmess_lab59
+//! Run: cargo run -p honk-outbound --example vmess_lab59
 //!      [8446|8445|all] [host] [target-addr] [target-host] [port]
 
 use std::time::Duration;

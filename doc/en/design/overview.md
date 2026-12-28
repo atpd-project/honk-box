@@ -102,7 +102,7 @@ flowchart TB
 - Bypass-mark discipline: dials, probes, DNS upstreams, HTTP downloads, QUIC endpoints, and transparent listeners carry the process-configured bypass mark. A nonzero direct rule mark replaces the mark's low 30 bits and adds `CLASSIFIED_MARK`; policy rules must mask with `0x3fffffff`. Accepted TCP sockets have the listener mark cleared. Ordinary host-netns `dns.bind` ingress sockets are deliberately unmarked.
 - Anyfrom UDP replies: proxied UDP and transparent port-53 DNS replies use transparent sockets created inside `daens` and bound to the flow's original destination. A reply from the TPROXY listener exposes the `dae0` source and fails on the return path. A reply from an alternate full-cone source returns through the client-only `CLIENT_REPLY_TRACK` framing instead of host forwarding. It never teaches the datapath a native reverse direction for the client's next packet to that source.
 - DNS source boundary: the transparent and `dns.bind` adapters derive the logical client source from the socket peer. Flow-associated lookups use the admitted flow's source. Cache reuse starts only after routing materializes the selected source-neutral scope. Each policy generation's domain-predicate projection stays global and source-independent.
-- UDP source boundary: source-shared protocol reuse is indexed by reused runtime, normalized client, protocol/UDP path, and actual-peer/original-destination reply projection. The full five-tuple endpoint map still owns routing, token/generation, and per-flow Score. The source association owns its one receiver and transport health. Source ownership of every protocol other than VLESS and VMess remains available without `rprx`.
+- UDP source boundary: source-shared protocol reuse is indexed by reused runtime, normalized client, protocol/UDP path, and actual-peer/original-destination reply projection. The full five-tuple endpoint map still owns routing, token/generation, and per-flow Score. The source association owns its one receiver and transport health.
 - Network-namespace discipline: the process remains in the host netns. It enters `daens` only through scoped, fully synchronous `with_daens_netns` calls. No `.await` may occur across `setns`. Failure to restore the original namespace aborts the process.
 - Datapath admission: `DATAPATH_STATE_MAP[0]` stays closed until every listener FD is published and every receive loop is running. It closes before listener teardown. TC passes traffic unchanged while the gate is closed.
 - NFQUEUE readiness and ownership: enabled-but-not-ready staging drops only new flows that require staging. honk exclusively owns queue `320` and nftables `inet honk_nfqueue` / `udp_decision`. Readiness changes are fenced and lifecycle ambiguity is fatal. Same-netns firewall managers must not mutate those objects.
@@ -118,16 +118,36 @@ flowchart TB
 
 ## Build features and mock mode
 
-The table lists the features of the `honk-box` binary crate. A plain `cargo build -p honk-box` enables `jemalloc` and `server_inbounds`; the APIs, Tailscale and real eBPF are opt-in. The Linux gateway and Android releases include both APIs and eBPF; only the Android release and the Windows client include Tailscale. The `honk-core` library has its own defaults (`clash_api`, `native_api`, `rprx` and `tailscale`), which the binary turns off.
+`honk-box` is an adaptive binary: client and server roles are always compiled and selected by config (`inbounds[]` / `outbounds[]`).
+
+The table lists the 14 user-facing Cargo features of `honk-box`. The 10-item default set is `jemalloc`, `quic`, `naive_outbound`, `wireguard`, `cloudflared`, `grpc`, `reality`, `clash_api`, `tailscale`, and `acme`. The `ebpf` feature is Linux/Android only; explicitly enabling it on macOS or Windows produces a compile-time error.
 
 | Feature | Default | Effect |
 | --- | --- | --- |
-| `ebpf` | no | Pulls in `aya`, `aya-obj`, `aya-log`, and optional `honk-nfqueue`. `build.rs` embeds the static `honk-ebpf` object, and userspace compiles policy extensions at runtime. Requires Linux kernel 6.12+ at runtime. |
-| `clash_api` | no | Pulls in optional `axum` and `tower-http` for the Clash-compatible REST/WebSocket service. |
-| `native_api` | no | Independent HTTP/1.1 native observations, opt-in accepted-source administration, and a local-directory UI. It owns bounded connections, checks bearer/Host/Origin strictly, and does not depend on Clash. |
+| `acme` | yes | Enables ACME certificate issuance and renewal services. |
+| `clash_api` | yes | Pulls in optional `axum` and `tower-http` for the Clash-compatible REST/WebSocket service. |
+| `cloudflared` | yes | Enables Cloudflare Tunnel (`cloudflared`) integration. |
+| `ebpf` | no | Linux/Android only (compile-time error on macOS/Windows). Pulls in `aya`, `aya-obj`, `aya-log`, and optional `honk-nfqueue`. `build.rs` embeds the static `honk-ebpf` object, and userspace compiles policy extensions at runtime. Requires Linux kernel 6.12+ at runtime. |
+| `grpc` | yes | Enables gRPC stream transport support. |
 | `jemalloc` | yes | Pulls in `tikv-jemallocator` and installs jemalloc as the `honk-box` binary allocator; the crate builds jemalloc from C source. On Linux, startup disables transparent huge pages for the process before starting Tokio. Runtime options use `_RJEM_MALLOC_CONF`, not `MALLOC_CONF`, because the crate prefixes jemalloc symbols with `_rjem_`. |
-| `rprx` | always | Enables `honk-outbound/rprx`, which registers the VLESS and VMess handlers, including the supported VLESS Encryption and `xtls-rprx-vision` paths. |
-| `tailscale` | no | Enables `honk-outbound/tailscale` and links `honk-tailscale` for pure-Rust zero-TUN Tailscale/Headscale outbounds, MagicDNS, `exit_node`, and inbound forwarding; see [Tailscale design](./tailscale.md). |
+| `mcp` | no | Enables the MCP stdio server and endpoint support. |
+| `naive_outbound` | yes | Gates only the NaiveProxy outbound client; naive inbound is always compiled. |
+| `native_api` | no | Independent HTTP/1.1 native observations, opt-in accepted-source administration, and a local-directory UI. It owns bounded connections, checks bearer/Host/Origin strictly, and does not depend on Clash. |
+| `quic` | yes | Enables QUIC-based transports and protocols (Hysteria2, TUIC, DoQ/DoH3). |
+| `reality` | yes | Enables REALITY TLS handshake support. |
+| `tailscale` | yes | Enables `honk-outbound/tailscale` and links `honk-tailscale` for pure-Rust zero-TUN Tailscale/Headscale outbounds, MagicDNS, `exit_node`, and inbound forwarding; see [Tailscale design](./tailscale.md). |
+| `v2ray_api` | no | Enables the V2Ray stats gRPC API; decoupled from `clash_api`. |
+| `wireguard` | yes | Enables WireGuard outbound and endpoint support. |
+
+Deleted and changed Cargo features:
+
+| Legacy feature | Status | Replacement |
+| --- | --- | --- |
+| `server_inbounds`, `server`, `userspace`, `rprx`, `dns_syslog` | deleted | Always on; remove from `--features`. |
+| `native_api_ebpf` | deleted | Use `--features native_api,ebpf`. |
+| `with_*` prefix | dropped | Use the unprefixed feature name (no aliases). |
+| `v2ray_api` | changed | Decoupled from `clash_api`. |
+| `naive_outbound` | changed | Gates only the outbound client; naive inbound is always on. |
 
 `mock-ebpf` is not a Cargo feature. A build without `ebpf` uses `MockEbpfBackend`, and `--mock-ebpf` selects the unprivileged development path explicitly. A configuration without an `ebpf` inbound uses it too, without TPROXY listeners. If `global.nfqueue_enable = true` is requested, startup logs a warning and disables NFQUEUE staging for that process. The config file is unchanged.
 

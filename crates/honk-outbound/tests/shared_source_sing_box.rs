@@ -4,7 +4,7 @@
 //! `ProxyRegistry::prepare_shared_source` entry. Needs only `sing-box` (`HONK_SING_BOX_BIN`
 //! or PATH); every listener and peer is loopback.
 //!
-//! `cargo test -p honk-outbound --features rprx --test shared_source_sing_box -- --ignored --nocapture`
+//! `cargo test -p honk-outbound --test shared_source_sing_box -- --ignored --nocapture`
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -22,7 +22,6 @@ use tokio::net::UdpSocket;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 const SETUP_TIMEOUT: Duration = Duration::from_secs(5);
 const DOMAIN: &str = "localhost";
-#[cfg(feature = "rprx")]
 const UUID: &str = "b5bc10a6-5c72-4fd0-9f62-15c2b9f8a7d3";
 
 struct Echo {
@@ -192,7 +191,6 @@ fn protos(cert: &str, key: &str) -> Vec<Proto> {
         ),
     });
 
-    #[cfg(feature = "rprx")]
     {
         use honk_config::node::{VlessMultiplex, VlessUdpEncoding};
         let port = free_port();
@@ -510,7 +508,6 @@ async fn sing_box_shared_source_eim_eif_and_domain_matrix() {
     let (front, exit) = (hop("socks5"), hop("trojan"));
     let via = Node::chain_from_nodes("via", &[&front, &exit]).expect("bind UDP chain");
     cases.push(("trojan via socks5 chain", vec![via, front, exit]));
-    #[cfg(feature = "rprx")]
     {
         let (front, exit) = (hop("socks5"), hop("vmess-uot-v2"));
         let via = Node::chain_from_nodes("via", &[&front, &exit]).unwrap();

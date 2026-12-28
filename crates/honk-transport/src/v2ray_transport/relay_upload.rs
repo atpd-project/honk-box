@@ -18,7 +18,6 @@ pub fn is_terminator() -> bool {
     TERMINATOR.try_with(|marked| *marked).unwrap_or(false)
 }
 
-#[cfg(feature = "rprx")]
 pub fn drive<T>(marked: bool, poll: impl FnOnce() -> T) -> T {
     TERMINATOR.sync_scope(marked, poll)
 }
@@ -80,9 +79,9 @@ pub struct Writer {
 
 pub fn pipe() -> (Writer, Reader) {
     let request = crate::flow_observation::RelayedPipe::new();
-    // Only VMess (rprx) emits these writes. The worker owns the marker so
-    // aborting it fails any outstanding acknowledgment even if the pipe lives.
-    let marker = cfg!(feature = "rprx").then(Arc::<MarkerSlot>::default);
+    // The worker owns the marker so aborting it fails any outstanding
+    // acknowledgment even if the pipe lives.
+    let marker = Some(Arc::<MarkerSlot>::default());
     let writer = Writer {
         request: request.clone(),
         marker: marker.as_ref().map(Arc::downgrade).unwrap_or_default(),
@@ -93,12 +92,10 @@ pub fn pipe() -> (Writer, Reader) {
 }
 
 impl Writer {
-    #[cfg(feature = "rprx")]
     pub fn owner(&self) -> Weak<MarkerSlot> {
         Weak::clone(&self.marker)
     }
 
-    #[cfg(feature = "rprx")]
     pub fn unforwarded(&self, forwarded: u64) -> Option<u64> {
         self.accepted.checked_sub(forwarded)
     }
@@ -118,9 +115,6 @@ impl Writer {
         cx: &mut Context<'_>,
         write: impl FnOnce(&mut Context<'_>) -> Poll<io::Result<usize>>,
     ) -> Poll<io::Result<usize>> {
-        if !cfg!(feature = "rprx") {
-            return self.request.poll_write(|| write(cx));
-        }
         if !is_terminator() {
             let n = ready!(self.request.poll_write(|| write(cx)))?;
             self.accepted += n as u64;

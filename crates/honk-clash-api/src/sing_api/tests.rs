@@ -32,7 +32,16 @@ async fn start(mut service: Value) -> Running {
     api.listen = "127.0.0.1:0".to_owned();
     let data = tempfile::tempdir().unwrap();
     let mut listeners = Listeners::default();
+    #[cfg(feature = "clash_api")]
     let engine = crate::gateway::test_sing_api_engine(&config);
+    #[cfg(not(feature = "clash_api"))]
+    let engine = {
+        let core = honk_core::engine::EngineCore::build_with_options(
+            &config, None, None, None, false, None,
+        )
+        .expect("build EngineCore for sing_api test");
+        Engine::from_core(core)
+    };
     let addr = listeners
         .add(&api, &engine, "info", data.path())
         .await

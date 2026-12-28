@@ -23,12 +23,12 @@ pub mod splice;
 #[cfg(all(unix, test))]
 #[allow(clippy::clone_on_ref_ptr)]
 mod tests;
-#[cfg(all(unix, feature = "rprx"))]
+#[cfg(unix)]
 mod vision;
 
 pub use self::copy::relay_tcp;
 use self::copy::relay_tcp_split_client;
-#[cfg(all(unix, feature = "rprx"))]
+#[cfg(unix)]
 use self::copy::{Park, copy_phase, relay_outcome};
 #[cfg(unix)]
 use self::drain::drain_idle;
@@ -74,7 +74,6 @@ pub async fn relay_proxy(
             }
             Err(proxy) => proxy,
         };
-        #[cfg(feature = "rprx")]
         let proxy = match honk_outbound::proxy::vless::VisionSplice::from_proxy_stream(proxy) {
             Ok(vision) => {
                 return vision::relay_vision(client, vision, client_addr, target_addr, progress)

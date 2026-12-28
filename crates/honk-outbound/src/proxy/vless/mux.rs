@@ -1,5 +1,3 @@
-#![cfg_attr(all(test, not(feature = "rprx")), allow(dead_code))]
-
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -32,9 +30,7 @@ const H2_STREAM_RECV_WINDOW: u32 = 2 * 1024 * 1024;
 const MAX_RESPONSE_FRAME: usize =
     1 + crate::proxy::uot::MAX_ADDR_LEN + 2 + crate::proxy::uot::MAX_PACKET_SIZE;
 const H2_CONNECTION_RECV_WINDOW: u32 = (MAX_RESPONSE_FRAME * MAX_STREAMS_PER_SESSION) as u32;
-#[cfg(feature = "rprx")]
 const MUX_MAGIC_ADDRESS: &str = "sp.mux.sing-box.arpa";
-#[cfg(feature = "rprx")]
 const MUX_MAGIC_PORT: u16 = 444;
 const FLAG_UDP: u16 = 1;
 /// sing-mux `flagAddr`: every datagram carries its own SOCKS address.
@@ -52,7 +48,6 @@ pub(crate) fn session_pool_config() -> SessionPoolConfig {
     }
 }
 
-#[cfg(feature = "rprx")]
 pub(crate) fn physical_target() -> (std::net::SocketAddr, &'static str) {
     (
         std::net::SocketAddr::from(([0, 0, 0, 0], MUX_MAGIC_PORT)),

@@ -14,7 +14,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  LINUX_FEATURES: ebpf,native_api,native_api_ebpf,clash_api,rprx,jemalloc,server,server_inbounds,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+  LINUX_FEATURES: ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
 
 jobs:
   build-ebpf:
@@ -294,9 +294,10 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # Client (embedded wintun.dll) and server (server_inbounds) variants are
-  # matrix legs: same setup/build/package shape, per-leg features, cache
-  # key, package name and exe name. TUN/API smoke steps are client-only.
+  # Client (embedded wintun.dll) and server variants are matrix legs: same
+  # setup/build/package shape, per-leg features, cache key, package name and
+  # exe name. Server is inherent until 4f merges the package. TUN/API smoke
+  # steps are client-only.
   build-windows:
     name: ${{ matrix.name }}
     runs-on: windows-latest
@@ -308,15 +309,15 @@ jobs:
           - variant: client
             name: Build Windows x86_64 (embedded wintun.dll, no eBPF)
             cache_key: release-windows-x86_64
-            features: clash_api,native_api,tailscale
-            build_label: "Build single-binary honk-box.exe (client-only, no server-inbounds)"
+            features: clash_api,native_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+            build_label: "Build single-binary honk-box.exe (client + inherent server, no eBPF)"
             pkg: honk-box-windows-x86_64
             exe: honk-box.exe
           - variant: server
-            name: Build Windows Server x86_64 (server_inbounds, no eBPF)
+            name: Build Windows Server x86_64 (inherent server, no eBPF)
             cache_key: release-windows-server-x86_64
-            features: server_inbounds
-            build_label: "Build single-binary honk-server.exe (server_inbounds, no eBPF)"
+            features: quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+            build_label: "Build single-binary honk-server.exe (inherent server until 4f, no eBPF)"
             pkg: honk-box-server-windows-x86_64
             exe: honk-server.exe
     env:
@@ -445,7 +446,7 @@ jobs:
       ANDROID_NDK_VERSION: 29.0.14206865
       ANDROID_API_LEVEL: 29
       ANDROID_TARGET: aarch64-linux-android
-      HONK_ANDROID_FEATURES: ebpf,rprx,clash_api,native_api,tailscale
+      HONK_ANDROID_FEATURES: ebpf,native_api,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
       HONK_ANDROID_SKIP_CLIPPY: "1"
       CARGO_BUILD_JOBS: 4
     steps:

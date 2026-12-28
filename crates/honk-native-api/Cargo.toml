@@ -20,7 +20,7 @@ ebpf = ["honk-core/ebpf", "dep:honk-ebpf-common", "dep:honk-ebpf-runtime"]
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true
-honk-core = { workspace = true, default-features = false, features = ["userspace", "native_api"] }
+honk-core = { workspace = true, default-features = false, features = ["native_api"] }
 honk-dns = { workspace = true, features = ["inspect"] }
 honk-group.workspace = true
 honk-outbound = { workspace = true, default-features = false }
@@ -64,8 +64,8 @@ libc.workspace = true
 nix.workspace = true
 
 [dev-dependencies]
-honk-clash-api.workspace = true
-honk-core = { workspace = true, default-features = false, features = ["userspace", "native_api"] }
+honk-clash-api = { workspace = true, features = ["clash_api"] }
+honk-core = { workspace = true, default-features = false, features = ["native_api"] }
 honk-mcp.workspace = true
 h2.workspace = true
 jsonschema = { version = "0.64", default-features = false }
@@ -77,7 +77,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(unix)'.dev-dependencies]
-honk-core = { workspace = true, default-features = false, features = ["userspace", "native_api", "test_support"] }
+honk-core = { workspace = true, default-features = false, features = ["native_api", "test_support"] }
 rcgen.workspace = true
 tokio-rustls.workspace = true
 

@@ -8,7 +8,6 @@ use parking_lot::Mutex;
 
 pub mod tcp;
 
-#[cfg(feature = "rprx")]
 pub use tcp::RawObserver;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

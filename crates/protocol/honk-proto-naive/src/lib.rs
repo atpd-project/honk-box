@@ -20,10 +20,10 @@ use honk_transport::transport_quality::tcp::ObservedTcp;
 use tokio::net::TcpStream;
 use tracing::debug;
 
-pub mod padding;
-pub use padding::{NaivePaddingStream, PaddingType, generate_padding_header};
-
-use padding::negotiate_reply_padding;
+use honk_transport::naive_padding::negotiate_reply_padding;
+pub use honk_transport::naive_padding::{
+    NUM_FIRST_PADDINGS, NaivePaddingStream, PaddingType, generate_padding_header,
+};
 
 const H2_WINDOW_SIZE: u32 = 4 * 1024 * 1024;
 const H2_CONN_WINDOW_SIZE: u32 = 8 * 1024 * 1024;

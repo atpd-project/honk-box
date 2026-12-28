@@ -27,8 +27,6 @@ use crate::rule_set_remote;
 use honk_config::Config;
 use honk_config::diagnostic::{DetailedDiagnostic, report_detailed_diagnostics};
 use honk_config::error::DetailedConfigError;
-#[cfg(not(feature = "dns_syslog"))]
-use honk_dns::audit;
 #[cfg(feature = "ebpf")]
 use honk_ebpf_runtime::{DEFAULT_BPF_OBJECT, daens};
 use honk_ebpf_runtime::{degradations, ebpf};
@@ -450,8 +448,6 @@ pub async fn run_with_apis(
             !config.experimental.native_api.enabled,
             "native-api feature is required"
         );
-        #[cfg(not(feature = "dns_syslog"))]
-        audit::validate_config(&config.log)?;
         honk_config::inbound::synthesize_cli_tun(&mut config, cli_tun.as_ref())?;
         (userspace_only, mock_mode) = if !config.has_ebpf_inbound() {
             anyhow::ensure!(
@@ -983,6 +979,21 @@ pub async fn run_with_apis(
     #[cfg_attr(not(feature = "clash_api"), allow(unused_variables))]
     let (reload_requester, mut reload_requests) =
         configuration::ReloadRequester::new((!cli.merged_config).then(|| cli.config.clone()));
+    #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
+    {
+        let has_api_services = control_plane
+            .config_handle()
+            .read()
+            .await
+            .api_services()
+            .next()
+            .is_some();
+        if has_api_services {
+            fail!(anyhow::anyhow!(
+                "services[type=\"api\"] on the Unix eBPF gateway requires clash_api; rebuild with --features clash_api,v2ray_api"
+            ));
+        }
+    }
     #[cfg(feature = "clash_api")]
     let clash_cfg = control_plane
         .config_handle()

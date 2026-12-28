@@ -4,9 +4,9 @@
 //! Native control-plane HTTP API and Streamable HTTP MCP endpoint layered
 //! above `honk-core`.
 
-#[cfg(all(feature = "ebpf", not(unix)))]
+#[cfg(all(feature = "ebpf", not(any(target_os = "linux", target_os = "android"))))]
 compile_error!(
-    "feature 'ebpf' is not supported on this target (supported: unix/linux/android); remove --features ebpf or build for a unix target"
+    "feature 'ebpf' is not supported on this target (supported: linux, android); remove --features ebpf or build for linux/android"
 );
 
 mod dns_rule_text;

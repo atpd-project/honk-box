@@ -52,7 +52,6 @@ async fn native_log_captures_transparent_udp_completion_with_full_source() {
     assert!(entries[0].response.ends_with(&[192, 0, 2, 5]));
 }
 
-#[cfg(feature = "dns_syslog")]
 #[tokio::test]
 async fn transparent_udp_completion_is_exported_to_dns_syslog() {
     let (audit, mut worker, mut receiver) = honk_dns::audit::tests::receiver().await;

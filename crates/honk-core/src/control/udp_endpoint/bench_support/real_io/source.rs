@@ -29,7 +29,6 @@ pub enum Backend {
     Trojan,
     /// In-memory transport handed to `install_mock_source`; never dialed.
     Mock,
-    #[cfg(feature = "rprx")]
     VlessXudp,
 }
 
@@ -53,7 +52,6 @@ impl Backend {
                 },
                 ..Default::default()
             }),
-            #[cfg(feature = "rprx")]
             Self::VlessXudp => OutboundConfig::Vless(honk_config::node::VlessConfig {
                 uuid: Some("b5bc10a6-5c72-4fd0-9f62-15c2b9f8a7d3".into()),
                 udp_encoding: honk_config::node::VlessUdpEncoding::Xudp,
@@ -64,7 +62,6 @@ impl Backend {
 
     fn path(self) -> SourcePath {
         match self {
-            #[cfg(feature = "rprx")]
             Self::VlessXudp => SourcePath::Vless(honk_config::node::VlessUdpPath::Xudp),
             _ => SourcePath::Shared,
         }

@@ -32,7 +32,6 @@ use tokio::sync::Notify;
 
 #[path = "udp_io/backend.rs"]
 mod backend;
-#[cfg(feature = "rprx")]
 #[path = "udp_io/source.rs"]
 mod source;
 
@@ -446,7 +445,6 @@ fn bench_udp_io(c: &mut Criterion) {
     bench_workload(c, shared_mock("shared_mock_single", 1));
     bench_workload(c, shared_mock("shared_mock_two_dest", 2));
     backend::bench(c);
-    #[cfg(feature = "rprx")]
     source::bench(c);
 }
 

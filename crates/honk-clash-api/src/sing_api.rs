@@ -28,8 +28,55 @@ use tokio::sync::watch;
 use crate::AccessControl;
 use dashboard::Dashboard;
 use grpc::{Code, MAX_REQUEST, Status, Wire};
-pub(crate) use service::Engine;
 use service::Service;
+pub(crate) use service::{Engine, EngineBackend};
+
+/// Managed [`honk_adapter::Lifecycle`] component for `services: [{ type: "api" }]`
+/// running directly on [`honk_core::engine::EngineCore`] without Clash HTTP/WS or `ClashLogHandle`.
+pub(crate) fn component(
+    cfg: &Config,
+    engine: Arc<honk_core::engine::EngineCore>,
+) -> anyhow::Result<Option<Arc<dyn honk_adapter::Lifecycle>>> {
+    if cfg.api_services().next().is_none() {
+        return Ok(None);
+    }
+    Ok(Some(Arc::new(V2RayApiComponent {
+        engine: Engine::from_core(engine),
+        listeners: tokio::sync::Mutex::new(None),
+    })))
+}
+
+struct V2RayApiComponent {
+    engine: Engine,
+    listeners: tokio::sync::Mutex<Option<Listeners>>,
+}
+
+#[async_trait::async_trait]
+impl honk_adapter::Lifecycle for V2RayApiComponent {
+    fn name(&self) -> &str {
+        "v2ray-api"
+    }
+
+    async fn start(&self, stage: honk_adapter::StartStage) -> anyhow::Result<()> {
+        if stage != honk_adapter::StartStage::Start {
+            return Ok(());
+        }
+        let config = match &self.engine.backend {
+            EngineBackend::Core(core) => Arc::clone(&*core.config_handle().read().await),
+            #[cfg(feature = "clash_api")]
+            EngineBackend::Routes(_) => return Ok(()),
+        };
+        let listeners = Listeners::start(&config, &self.engine).await?;
+        *self.listeners.lock().await = Some(listeners);
+        Ok(())
+    }
+
+    async fn close(&self) -> anyhow::Result<()> {
+        let listeners = self.listeners.lock().await.take();
+        drop(listeners);
+        Ok(())
+    }
+}
 
 /// The running listeners; dropping them ends their streams too.
 #[derive(Default)]
@@ -70,8 +117,10 @@ impl Listeners {
         engine.streams.tracker.enable();
 
         let service = Arc::new(Service::new(engine.clone(), log_level));
-        self.tasks
-            .spawn(service.record_logs(&engine.streams.log_handle, log_level));
+        #[cfg(feature = "clash_api")]
+        if let Some(log_handle) = &engine.log_handle {
+            self.tasks.spawn(service.record_logs(log_handle, log_level));
+        }
         let dashboard = config
             .dashboard
             .as_ref()

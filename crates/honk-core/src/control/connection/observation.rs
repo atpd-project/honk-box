@@ -270,14 +270,14 @@ impl ConnectionObservation {
                 },
             },
         );
-        #[cfg(feature = "native_api_ebpf")]
+        #[cfg(all(feature = "native_api", feature = "ebpf"))]
         if let Some(capture) = &handoff.capture {
             Self::record_kernel(record, capture.clone());
         } else {
             // Capture diagnostics stay specific; the record keeps only the missing flag.
             record.flow.mark_gap(GapReason::NotInstrumented);
         }
-        #[cfg(not(feature = "native_api_ebpf"))]
+        #[cfg(not(all(feature = "native_api", feature = "ebpf")))]
         {
             let _ = handoff.capture;
             record.flow.mark_gap(GapReason::NotInstrumented);
@@ -291,19 +291,19 @@ impl ConnectionObservation {
         let Some(record) = &mut self.recorded else {
             return;
         };
-        #[cfg(feature = "native_api_ebpf")]
+        #[cfg(all(feature = "native_api", feature = "ebpf"))]
         match capture {
             Ok(capture) => Self::record_kernel(record, capture),
             Err(_) => record.flow.mark_gap(GapReason::NotInstrumented),
         }
-        #[cfg(not(feature = "native_api_ebpf"))]
+        #[cfg(not(all(feature = "native_api", feature = "ebpf")))]
         {
             let _ = capture;
             record.flow.mark_gap(GapReason::NotInstrumented);
         }
     }
 
-    #[cfg(feature = "native_api_ebpf")]
+    #[cfg(all(feature = "native_api", feature = "ebpf"))]
     fn record_kernel(
         record: &mut RecordedConnection,
         capture: honk_ebpf_runtime::kernel::CapturedKernelRoute,
