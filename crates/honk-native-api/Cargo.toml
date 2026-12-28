@@ -12,9 +12,14 @@ name = "honk_native_api"
 path = "src/lib.rs"
 
 [features]
-default = ["gateway"]
-# Full Unix gateway Native API (observation, config coordinator, probes, DNS, auth, MCP)
-gateway = ["honk-core/native_api", "honk-core/native_api_ebpf"]
+default = []
+# Unix eBPF gateway Native API adapter (kernel trace dictionary + eBPF backend bridge)
+gateway = [
+    "honk-core/native_api",
+    "honk-core/native_api_ebpf",
+    "dep:honk-ebpf-common",
+    "dep:honk-ebpf-runtime",
+]
 tailscale = ["honk-core/tailscale"]
 clash_api = ["honk-core/clash_api"]
 ebpf = ["honk-core/ebpf"]
@@ -22,7 +27,7 @@ ebpf = ["honk-core/ebpf"]
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true
-honk-core = { workspace = true, default-features = false, features = ["userspace"] }
+honk-core = { workspace = true, default-features = false, features = ["userspace", "native_api"] }
 honk-dns = { workspace = true, features = ["inspect"] }
 honk-group.workspace = true
 honk-outbound.workspace = true
@@ -33,55 +38,55 @@ honk-transport.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 axum.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
-jiff.workspace = true
-parking_lot.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-tokio.workspace = true
-tower.workspace = true
-tower-http.workspace = true
-tracing.workspace = true
-uuid.workspace = true
-
-[target.'cfg(unix)'.dependencies]
 base64.workspace = true
 bytes.workspace = true
 futures.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
-honk-ebpf-common.workspace = true
-honk-ebpf-runtime.workspace = true
 http.workspace = true
-libc.workspace = true
-nix.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+jiff.workspace = true
+parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
 rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 serde_path_to_error.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+honk-ebpf-common = { workspace = true, optional = true }
+honk-ebpf-runtime = { workspace = true, optional = true }
+libc.workspace = true
+nix.workspace = true
 
 [dev-dependencies]
-honk-core = { workspace = true, features = ["test_support"] }
-h2.workspace = true
-tempfile.workspace = true
-
-[target.'cfg(unix)'.dev-dependencies]
 honk-clash-api.workspace = true
-honk-core = { workspace = true, default-features = false, features = ["userspace", "native_api", "test_support"] }
+honk-core = { workspace = true, default-features = false, features = ["userspace", "native_api"] }
 honk-mcp.workspace = true
+h2.workspace = true
 jsonschema = { version = "0.64", default-features = false }
-rcgen.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 serde_yaml.workspace = true
 socket2.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+honk-core = { workspace = true, default-features = false, features = ["userspace", "native_api", "test_support"] }
+rcgen.workspace = true
 tokio-rustls.workspace = true
 
 [lints]
