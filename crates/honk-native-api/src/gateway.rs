@@ -1616,7 +1616,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.ebpf_inbound_mut().nfqueue_enable = false;
         cfg.experimental.native_api.enabled = true;
-        cfg.experimental.native_api.allow_anonymous_loopback = true;
+        cfg.experimental.native_api.secret = "tailscale-test-secret".into();
         cfg.push_tailscale(honk_config::tailscale::TailscaleConfig {
             name: "ts0".into(),
             control_url: "http://127.0.0.1:9".into(),
@@ -1686,6 +1686,7 @@ mod tests {
                     .method(axum::http::Method::PUT)
                     .uri("/api/v1/x-honk/tailscale/ts0/exit-node")
                     .header("host", "127.0.0.1:9080")
+                    .header("authorization", "Bearer tailscale-test-secret")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(r#"{"exit_node":"exit-new"}"#))
                     .unwrap(),
@@ -1710,6 +1711,7 @@ mod tests {
                     .method(axum::http::Method::PUT)
                     .uri("/api/v1/x-honk/tailscale/ts0/exit-node")
                     .header("host", "127.0.0.1:9080")
+                    .header("authorization", "Bearer tailscale-test-secret")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(r#"{"exit_node":null,"extra":1}"#))
                     .unwrap(),
@@ -1726,6 +1728,7 @@ mod tests {
                     .method(axum::http::Method::POST)
                     .uri("/api/v1/x-honk/tailscale/ts0/reauth")
                     .header("host", "127.0.0.1:9080")
+                    .header("authorization", "Bearer tailscale-test-secret")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -1746,6 +1749,7 @@ mod tests {
                     .method(axum::http::Method::POST)
                     .uri("/api/v1/x-honk/tailscale/missing/reauth")
                     .header("host", "127.0.0.1:9080")
+                    .header("authorization", "Bearer tailscale-test-secret")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )

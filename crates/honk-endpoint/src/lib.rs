@@ -120,8 +120,20 @@ impl EndpointManager {
     }
 
     pub fn from_configs(endpoints: &[EndpointConfig]) -> anyhow::Result<Self> {
+        #[cfg_attr(
+            not(any(feature = "wireguard", feature = "tailscale")),
+            allow(unused_mut)
+        )]
         let mut manager = Self::new();
+        #[cfg_attr(
+            not(any(feature = "wireguard", feature = "tailscale")),
+            allow(clippy::never_loop)
+        )]
         for cfg in endpoints {
+            #[cfg_attr(
+                not(any(feature = "wireguard", feature = "tailscale")),
+                allow(unreachable_code)
+            )]
             let endpoint: Arc<dyn Endpoint> = match cfg {
                 EndpointConfig::WireGuard(wg) => {
                     #[cfg(feature = "wireguard")]
@@ -163,7 +175,10 @@ impl EndpointManager {
                     }
                 }
             };
+            #[cfg(any(feature = "wireguard", feature = "tailscale"))]
             manager.register(endpoint)?;
+            #[cfg(not(any(feature = "wireguard", feature = "tailscale")))]
+            let _ = endpoint;
         }
         Ok(manager)
     }
