@@ -610,7 +610,7 @@ async fn v6_round_trips(mode: &str) {
 }
 
 #[tokio::test]
-#[ignore = "needs docker and snell-server images; run by .github/workflows/snell-interop.yml"]
+#[ignore = "needs docker and snell-server images; run by .github/workflows/interop.yml"]
 async fn snell_v3_docker_interop() {
     let port = free_tcp_port();
     let server = SnellContainer::start(port, IMAGE_SNELL_V3, "obfs = off\n");
@@ -663,7 +663,7 @@ async fn snell_v3_docker_interop() {
 }
 
 #[tokio::test]
-#[ignore = "needs docker and snell-server images; run by .github/workflows/snell-interop.yml"]
+#[ignore = "needs docker and snell-server images; run by .github/workflows/interop.yml"]
 async fn snell_v4_docker_interop() {
     let port = free_tcp_port();
     let server = SnellContainer::start(port, IMAGE_SNELL_V4, "obfs = off\n");
@@ -718,7 +718,7 @@ async fn snell_v4_docker_interop() {
 }
 
 #[tokio::test]
-#[ignore = "needs docker and snell-server images; run by .github/workflows/snell-interop.yml"]
+#[ignore = "needs docker and snell-server images; run by .github/workflows/interop.yml"]
 async fn snell_v4_obfs_http_docker_interop() {
     let port = free_tcp_port();
     let server = SnellContainer::start(port, IMAGE_SNELL_V4, "obfs = http\n");
@@ -756,7 +756,7 @@ async fn snell_v4_obfs_http_docker_interop() {
 }
 
 #[tokio::test]
-#[ignore = "needs docker and snell-server images; run by .github/workflows/snell-interop.yml"]
+#[ignore = "needs docker and snell-server images; run by .github/workflows/interop.yml"]
 async fn snell_v5_docker_interop() {
     let port = free_tcp_port();
     let server = SnellContainer::start(port, IMAGE_SNELL_V5, "obfs = off\n");
@@ -812,19 +812,19 @@ async fn snell_v5_docker_interop() {
 }
 
 #[tokio::test]
-#[ignore = "needs docker and snell-server images; run by .github/workflows/snell-interop.yml"]
+#[ignore = "needs docker and snell-server images; run by .github/workflows/interop.yml"]
 async fn snell_v6_default_mode_docker_interop() {
     v6_round_trips("default").await;
 }
 
 #[tokio::test]
-#[ignore = "needs docker and snell-server images; run by .github/workflows/snell-interop.yml"]
+#[ignore = "needs docker and snell-server images; run by .github/workflows/interop.yml"]
 async fn snell_v6_unshaped_mode_docker_interop() {
     v6_round_trips("unshaped").await;
 }
 
 #[tokio::test]
-#[ignore = "needs docker and snell-server images; run by .github/workflows/snell-interop.yml"]
+#[ignore = "needs docker and snell-server images; run by .github/workflows/interop.yml"]
 async fn snell_v6_unsafe_raw_mode_docker_interop() {
     v6_round_trips("unsafe-raw").await;
 }
