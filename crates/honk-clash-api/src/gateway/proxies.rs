@@ -151,25 +151,10 @@ pub(super) async fn put_proxy(
     };
     // GLOBAL is a synthetic selector backed by the shared mode state.
     if group_name == "GLOBAL" {
-        let is_native = s.datapath_flags.snapshot().is_native();
-        if !is_native {
-            let config = s.config.read().await;
-            let valid = config.groups().any(|g| g.name == body.name)
-                || config.nodes().any(|n| n.name == body.name);
-            drop(config);
-            if !valid {
-                return error_response(StatusCode::BAD_REQUEST, "unknown proxy name");
-            }
-        }
-        if let Some(control) = &s.control {
-            return match control
-                .mode(honk_core::control::client::ModeRequest::ClashSelection(
-                    body.name,
-                ))
-                .await
-            {
+        if let Some(engine) = &s.engine {
+            return match engine.set_clash_global_selection(body.name).await {
                 Ok(_) => StatusCode::NO_CONTENT.into_response(),
-                Err(honk_core::control::client::ControlError::Unsupported) => {
+                Err(honk_core::mode::ModeMutationError::Unsupported(_)) => {
                     error_response(StatusCode::BAD_REQUEST, "unknown proxy name")
                 }
                 Err(_) => error_response(
@@ -178,44 +163,91 @@ pub(super) async fn put_proxy(
                 ),
             };
         }
-        if is_native {
-            return error_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "control owner is unavailable",
-            );
-        }
-        if let Err(error) = s
-            .datapath_flags
-            .set_global_selection(body.name.clone())
-            .await
+        #[cfg(unix)]
         {
-            tracing::error!(%error, selection = %body.name, "failed to update GLOBAL selection");
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "failed to update GLOBAL selection",
-            );
+            let is_native = s
+                .datapath_flags
+                .as_ref()
+                .is_some_and(|flags| flags.snapshot().is_native());
+            if !is_native {
+                let config = s.config.read().await;
+                let valid = config.groups().any(|g| g.name == body.name)
+                    || config.nodes().any(|n| n.name == body.name);
+                drop(config);
+                if !valid {
+                    return error_response(StatusCode::BAD_REQUEST, "unknown proxy name");
+                }
+            }
+            if let Some(control) = &s.control {
+                return match control
+                    .mode(honk_core::engine::ModeRequest::ClashSelection(body.name))
+                    .await
+                {
+                    Ok(_) => StatusCode::NO_CONTENT.into_response(),
+                    Err(honk_core::engine::ControlError::Unsupported) => {
+                        error_response(StatusCode::BAD_REQUEST, "unknown proxy name")
+                    }
+                    Err(_) => error_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "GLOBAL selection transition could not be confirmed",
+                    ),
+                };
+            }
+            if is_native {
+                return error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "control owner is unavailable",
+                );
+            }
+            if let Some(datapath_flags) = &s.datapath_flags {
+                if let Err(error) = datapath_flags.set_global_selection(body.name.clone()).await {
+                    tracing::error!(
+                        %error,
+                        selection = %body.name,
+                        "failed to update GLOBAL selection"
+                    );
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "failed to update GLOBAL selection",
+                    );
+                }
+                return StatusCode::NO_CONTENT.into_response();
+            }
         }
-        return StatusCode::NO_CONTENT.into_response();
-    }
-
-    let Some(control) = &s.control else {
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             "control owner is unavailable",
         );
+    }
+
+    let select_res = if let Some(engine) = &s.engine {
+        engine
+            .apply_selector(honk_core::engine::SelectionRequest::Name {
+                group: group_name,
+                member: body.name,
+            })
+            .await
+    } else {
+        #[cfg(unix)]
+        if let Some(control) = &s.control {
+            control
+                .select(honk_core::engine::SelectionRequest::Name {
+                    group: group_name,
+                    member: body.name,
+                })
+                .await
+        } else {
+            Err(honk_core::engine::ControlError::Unavailable)
+        }
+        #[cfg(not(unix))]
+        Err(honk_core::engine::ControlError::Unavailable)
     };
-    match control
-        .select(honk_core::control::client::SelectionRequest::Name {
-            group: group_name,
-            member: body.name,
-        })
-        .await
-    {
+    match select_res {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(honk_core::control::client::ControlError::NotFound) => {
+        Err(honk_core::engine::ControlError::NotFound) => {
             error_response(StatusCode::NOT_FOUND, "group not found")
         }
-        Err(honk_core::control::client::ControlError::Unsupported) => {
+        Err(honk_core::engine::ControlError::Unsupported) => {
             error_response(StatusCode::BAD_REQUEST, "selection is unsupported")
         }
         Err(_) => error_response(

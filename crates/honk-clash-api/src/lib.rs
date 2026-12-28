@@ -3,10 +3,8 @@
 //! Clash/Zashboard-compatible HTTP/WebSocket control-plane API layered above `honk-core`.
 
 mod archive;
-#[cfg(unix)]
 pub mod gateway;
 mod proxies;
-#[cfg_attr(not(unix), allow(dead_code))]
 mod score;
 mod sing_api;
 mod streams;

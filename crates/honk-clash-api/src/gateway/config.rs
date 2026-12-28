@@ -119,32 +119,56 @@ pub(super) async fn patch_configs(State(s): State<Arc<ClashState>>, body: Bytes)
                 "invalid mode (expected a mode-list entry)",
             );
         };
-        if let Some(control) = &s.control {
-            return match control
-                .mode(honk_core::control::client::ModeRequest::ClashMode(mode))
-                .await
-            {
+        if let Some(engine) = &s.engine {
+            return match engine.set_clash_mode(mode).await {
                 Ok(_) => {
                     tracing::info!(message = "clash mode updated");
                     StatusCode::NO_CONTENT.into_response()
                 }
+                Err(honk_core::mode::ModeMutationError::Unsupported(msg)) => {
+                    error_response(StatusCode::BAD_REQUEST, &msg)
+                }
                 Err(_) => error_response(StatusCode::SERVICE_UNAVAILABLE, "mode transition failed"),
             };
         }
-        if s.datapath_flags.snapshot().is_native() {
-            return error_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "control owner is unavailable",
-            );
+        #[cfg(unix)]
+        {
+            if let Some(control) = &s.control {
+                return match control
+                    .mode(honk_core::engine::ModeRequest::ClashMode(mode))
+                    .await
+                {
+                    Ok(_) => {
+                        tracing::info!(message = "clash mode updated");
+                        StatusCode::NO_CONTENT.into_response()
+                    }
+                    Err(_) => {
+                        error_response(StatusCode::SERVICE_UNAVAILABLE, "mode transition failed")
+                    }
+                };
+            }
+            if let Some(datapath_flags) = &s.datapath_flags {
+                if datapath_flags.snapshot().is_native() {
+                    return error_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "control owner is unavailable",
+                    );
+                }
+                if let Err(error) = datapath_flags.set_mode(&mode).await {
+                    tracing::error!(%error, mode = %mode, "failed to update clash mode");
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "failed to update clash mode",
+                    );
+                }
+                tracing::info!(mode = mode.as_str(), message = "clash mode updated");
+                return StatusCode::NO_CONTENT.into_response();
+            }
         }
-        if let Err(error) = s.datapath_flags.set_mode(&mode).await {
-            tracing::error!(%error, mode = %mode, "failed to update clash mode");
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "failed to update clash mode",
-            );
-        }
-        tracing::info!(mode = mode.as_str(), message = "clash mode updated");
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "control owner is unavailable",
+        );
     }
     StatusCode::NO_CONTENT.into_response()
 }

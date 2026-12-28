@@ -27,6 +27,7 @@ pub mod control {
     pub(crate) mod probers;
     pub use honk_router::sniff::quic;
     pub use honk_router::sniff::tcp_sniff;
+    pub mod ui_download;
 }
 #[doc(hidden)]
 pub mod digest;
