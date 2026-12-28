@@ -49,10 +49,12 @@ pub(crate) enum WriteError {
     ChangedButNotDurable,
 }
 
+#[cfg(all(unix, feature = "gateway"))]
+pub(crate) use unix_impl::remove_stale_temporaries;
 #[cfg(all(unix, test))]
 use unix_impl::*;
 #[cfg(unix)]
-pub(crate) use unix_impl::{SourceFile, create_new, remove_stale_temporaries};
+pub(crate) use unix_impl::{SourceFile, create_new};
 
 #[cfg(unix)]
 mod unix_impl {

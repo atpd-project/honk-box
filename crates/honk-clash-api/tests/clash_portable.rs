@@ -23,7 +23,7 @@ async fn spawn_clash(
     let cfg = Config::from_json_str(&cfg_val.to_string()).unwrap();
     let engine = EngineCore::build_with_options(&cfg, None, None, None, false, None).unwrap();
     let (reload, mut reload_rx) = ReloadRequester::new(config_path.clone());
-    let (_layer, log_handle) = logs::ClashLogLayer::new("info");
+    let log_handle = logs::layer::<tracing_subscriber::Registry>().1;
     let comp = GatewayClashApiComponent::from_engine(&cfg, Arc::clone(&engine), reload, log_handle)
         .unwrap()
         .expect("clash api enabled");
@@ -74,7 +74,7 @@ fn anonymous_non_loopback_rejected() {
     let cfg = Config::from_json_str(&cfg_val.to_string()).unwrap();
     let engine = EngineCore::build_with_options(&cfg, None, None, None, false, None).unwrap();
     let (reload, _rx) = ReloadRequester::new(None);
-    let (_layer, log_handle) = logs::ClashLogLayer::new("info");
+    let log_handle = logs::layer::<tracing_subscriber::Registry>().1;
     let res = GatewayClashApiComponent::from_engine(&cfg, engine, reload, log_handle);
     assert!(
         res.is_err(),

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use honk_config::Config;
+#[cfg(all(unix, feature = "gateway"))]
 use serde_json::json;
 
 use super::{catalog::NodePages, events::EventHub};

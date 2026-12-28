@@ -24,7 +24,6 @@ fn version() -> Value {
     })
 }
 
-#[cfg(any(feature = "tailscale", all(unix, feature = "gateway")))]
 /// The login URL lets whoever opens it bind this device to a tailnet; the rest maps that tailnet.
 fn withhold_tailnet(instance: &mut Value) {
     if instance["auth_url"].is_string() {
