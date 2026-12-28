@@ -44,6 +44,11 @@ impl NativeObservation {
         Self::new_portable_with_id(config, uuid::Uuid::new_v4().to_string())
     }
 
+    /// Returns the shared engine-side [`Observation`] backed by this owner's live [`EventHub`].
+    pub fn core_observation(&self) -> Arc<Observation> {
+        Arc::clone(&self.core)
+    }
+
     /// Build a cross-platform [`NativeObservation`] bound to an explicit `instance_id`.
     pub fn new_portable_with_id(config: &Config, instance_id: String) -> Self {
         #[cfg(all(unix, feature = "gateway"))]

@@ -32,7 +32,7 @@ async fn start(mut service: Value) -> Running {
     api.listen = "127.0.0.1:0".to_owned();
     let data = tempfile::tempdir().unwrap();
     let mut listeners = Listeners::default();
-    let engine = crate::userspace::test_engine(&config);
+    let engine = crate::gateway::test_sing_api_engine(&config);
     let addr = listeners
         .add(&api, &engine, "info", data.path())
         .await
