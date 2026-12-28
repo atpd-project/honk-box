@@ -428,7 +428,7 @@ async fn mcp_newly_implemented_13_tools_dispatch_on_userspace() {
             "method": "tools/call",
             "params": {
                 "name": "patch_runtime_settings",
-                "arguments": { "flows": { "record": true } }
+                "arguments": { "settings": { "record_flows": "on" } }
             }
         }),
     )
