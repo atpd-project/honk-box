@@ -1646,7 +1646,7 @@ def node_for_protocol(name: str, sport: int, pub_b64: str) -> dict[str, object]:
     if name == "trojan-tls":
         return {"tag": name, "type": "trojan", "server": "127.0.0.1", "server_port": sport, "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
     if name == "hysteria2":
-        return {"tag": name, "type": "hysteria2", "server": "127.0.0.1", "server_port": sport, "password": HY2_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
+        return {"tag": name, "type": "hysteria2", "server": "127.0.0.1", "server_port": sport, "password": HY2_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h3"]}}
     if name == "snell-v6":
         return {"tag": name, "type": "snell", "server": "127.0.0.1", "server_port": sport, "psk": SNELL_PSK, "version": 6, "mode": "default"}
     if name == "vmess":
@@ -2347,8 +2347,8 @@ def main():
                         continue
                     sb_s1 = rate_cell(sb, "single") if sb else "-"
                     sb_s4 = rate_cell(sb, "par4") if sb else "-"
-                    d1 = f"{(b['single_mbs'] / sb['single_mbs'] - 1.0) * 100:+.1f}%" if sb else "-"
-                    d4 = f"{(b['par4_mbs'] / sb['par4_mbs'] - 1.0) * 100:+.1f}%" if sb else "-"
+                    d1 = f"{(b['single_mbs'] / sb['single_mbs'] - 1.0) * 100:+.1f}%" if sb and sb.get("single_mbs") else "-"
+                    d4 = f"{(b['par4_mbs'] / sb['par4_mbs'] - 1.0) * 100:+.1f}%" if sb and sb.get("par4_mbs") else "-"
                     sb_p50 = f"{sb['p50_ms']:.2f}" if sb else "-"
                     lines.append(
                         f"| `{b['name']}` | **{rate_cell(b, 'single')}** | {sb_s1} | {d1} "
