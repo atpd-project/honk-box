@@ -490,7 +490,7 @@ pub(super) async fn capabilities(state: &super::NativeState) -> Value {
                 "config_import": config.import_capability(),
                 "config_revisions": config.revisions_capability(),
                 "datapath_diagnostics": super::datapath::x_honk_capability(),
-                "runtime_mode": {"available": state.datapath_flags.is_some()},
+                "runtime_mode": {"available": state.has_runtime_mode()},
             },
             "config_validate": {"available":config.running(),"modes":["syntax","full"],"max_bytes":honk_core::configuration::MAX_SOURCE_BYTES,"max_sources":honk_core::configuration::MAX_SOURCES},
             "runtime": {"available": true},

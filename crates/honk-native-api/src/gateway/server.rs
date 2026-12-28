@@ -71,32 +71,63 @@ pub(super) async fn sample_traffic(state: Arc<NativeState>, mut stop: watch::Rec
 /// Scheduling and publication/telemetry contention can delay that tick.
 /// A persistent failure repeats every tick; warn once per episode.
 async fn reconcile_kernel_trace(state: &NativeState, failing: &mut bool) {
-    let Some(flags) = &state.datapath_flags else {
-        return;
-    };
-    match flags
-        .reconcile_kernel_trace(|| state.observation.settings.flow_recording())
-        .await
+    #[cfg(all(unix, feature = "gateway"))]
     {
-        Ok(()) => {
-            if std::mem::replace(failing, false) {
-                tracing::info!("kernel trace admission recovered");
+        let Some(flags) = &state.datapath_flags else {
+            return;
+        };
+        match flags
+            .reconcile_kernel_trace(|| state.observation.settings.flow_recording())
+            .await
+        {
+            Ok(()) => {
+                if std::mem::replace(failing, false) {
+                    tracing::info!("kernel trace admission recovered");
+                }
+            }
+            Err(error) => {
+                if !std::mem::replace(failing, true) {
+                    tracing::warn!(%error, "kernel trace admission retains its previous state");
+                } else {
+                    tracing::debug!(%error, "kernel trace admission retains its previous state");
+                }
             }
         }
-        Err(error) => {
-            if !std::mem::replace(failing, true) {
-                tracing::warn!(%error, "kernel trace admission retains its previous state");
-            } else {
-                tracing::debug!(%error, "kernel trace admission retains its previous state");
-            }
-        }
+    }
+    #[cfg(not(all(unix, feature = "gateway")))]
+    {
+        let _ = (state, failing);
+    }
+}
+
+fn is_accept_resource_exhausted(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(
+            error.raw_os_error(),
+            Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM)
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::OutOfMemory | std::io::ErrorKind::WouldBlock
+        )
     }
 }
 
 fn process_cpu_time() -> Option<Duration> {
-    nix::time::clock_gettime(nix::time::ClockId::CLOCK_PROCESS_CPUTIME_ID)
-        .ok()
-        .map(Duration::from)
+    #[cfg(unix)]
+    {
+        nix::time::clock_gettime(nix::time::ClockId::CLOCK_PROCESS_CPUTIME_ID)
+            .ok()
+            .map(Duration::from)
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
 }
 
 /// Process CPU time over the wall interval as a percentage of one CPU, so a busy multi-threaded process exceeds 100.
@@ -404,10 +435,7 @@ async fn accept_connections(
                             tracing::debug!(message = "native HTTP listener failed");
                         }
                         // Resource exhaustion persists across retries; back off instead of spinning.
-                        if matches!(
-                            error.raw_os_error(),
-                            Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM)
-                        ) {
+                        if is_accept_resource_exhausted(&error) {
                             tokio::time::sleep(Duration::from_millis(100)).await;
                         }
                         continue;

@@ -201,7 +201,7 @@ impl Worker {
         } else {
             super::super::super::providers::provider_value(
                 &active,
-                Some(&self.subscriptions),
+                self.subscriptions.as_ref(),
                 id,
                 Some(&self.service),
                 |name| super::super::super::providers::group_id(catalog, name),

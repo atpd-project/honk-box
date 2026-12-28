@@ -47,7 +47,7 @@ pub mod flow_router;
 mod flow_sniff;
 #[cfg(any(unix, feature = "userspace"))]
 mod group_health;
-#[cfg(all(unix, feature = "native_api"))]
+#[cfg(feature = "native_api")]
 pub mod native_bridge;
 #[cfg(all(target_os = "linux", test))]
 mod network_namespace_tests;

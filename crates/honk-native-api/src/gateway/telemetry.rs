@@ -423,8 +423,13 @@ fn mount_path(value: &str) -> Option<PathBuf> {
             byte
         });
     }
-    use std::os::unix::ffi::OsStringExt;
-    let path = PathBuf::from(std::ffi::OsString::from_vec(bytes));
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::ffi::OsStringExt;
+        PathBuf::from(std::ffi::OsString::from_vec(bytes))
+    };
+    #[cfg(not(unix))]
+    let path = PathBuf::from(String::from_utf8(bytes).ok()?);
     safe_absolute(&path).then_some(path)
 }
 
@@ -591,5 +596,5 @@ async fn read_memory(proc_self: &Path) -> MemoryReading {
     reading
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;

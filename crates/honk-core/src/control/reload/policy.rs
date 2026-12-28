@@ -1,50 +1,5 @@
 use super::*;
-
-/// The log file the process opened at startup and the CLI override, which
-/// takes precedence over any candidate's `global.log_file`.
-#[derive(Clone, Debug, Default)]
-pub struct LogFiles {
-    pub cli_override: Option<PathBuf>,
-    pub effective: Option<PathBuf>,
-}
-
-/// Settings this process turned off at startup because the host cannot honour
-/// them. Reload candidates get the same downgrade, so a value the process could
-/// never apply neither reads as a restart-only change nor reaches the active
-/// configuration.
-#[derive(Clone, Debug, Default)]
-pub struct StartupDowngrades {
-    nfqueue: Arc<std::sync::atomic::AtomicBool>,
-    userspace_only: Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl StartupDowngrades {
-    pub fn record_nfqueue_unavailable(&self) {
-        self.nfqueue
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// The process started without an `ebpf` inbound, so it has no datapath to give one.
-    pub fn record_userspace_only(&self) {
-        self.userspace_only
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    pub(in crate::control) fn userspace_only(&self) -> bool {
-        self.userspace_only
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    fn nfqueue_unavailable(&self) -> bool {
-        self.nfqueue.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    pub fn apply(&self, config: &mut Config) {
-        if self.nfqueue_unavailable() {
-            config.ebpf_inbound_mut().nfqueue_enable = false;
-        }
-    }
-}
+pub use crate::reload_policy::{LogFiles, StartupDowngrades};
 
 pub use crate::reload_policy::RestartField;
 

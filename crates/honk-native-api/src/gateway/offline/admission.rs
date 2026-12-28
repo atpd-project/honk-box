@@ -29,6 +29,7 @@ impl CapturedConfig {
             )
         })?;
         if config.has_ebpf_inbound() {
+            #[cfg(all(unix, feature = "gateway"))]
             ControlPlane::compile_routing_plan(&config, &router).map_err(|err| {
                 err.downcast::<DetailedConfigError>()
                     .map(|mut detailed| {
@@ -44,6 +45,8 @@ impl CapturedConfig {
                         )
                     })
             })?;
+            #[cfg(not(all(unix, feature = "gateway")))]
+            config.validate_s1_slot_limit(source)?;
         }
         DnsRouter::new_sharing(
             &config.dns,

@@ -657,35 +657,43 @@ pub(crate) fn export(data_dir: &Path, with_secrets: bool) -> Result<String, Stor
     }
 }
 
-/// Writes `export` to a new 0600 file; an existing `out` is never replaced.
+/// Writes `export` to a new private file; an existing `out` is never replaced.
 pub(crate) fn export_to(data_dir: &Path, out: &Path, with_secrets: bool) -> anyhow::Result<()> {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
-
     let text = export(data_dir, with_secrets)
         .map_err(|error| anyhow::anyhow!("configuration db: {error}"))?;
-    let name = out
-        .file_name()
-        .ok_or_else(|| anyhow::anyhow!("{} names no file", out.display()))?;
-    let mut staged = name.to_owned();
-    staged.push(format!(".{}.tmp", std::process::id()));
-    let staged = out.with_file_name(staged);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&staged)
-        .map_err(|error| anyhow::anyhow!("create {}: {error}", staged.display()))?;
-    // A hard link publishes the complete file and, unlike rename, never replaces `out`.
-    let published = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all())
-        .and_then(|()| std::fs::hard_link(&staged, out));
-    let _ = std::fs::remove_file(&staged);
-    published.map_err(|error| anyhow::anyhow!("write {}: {error}", out.display()))?;
-    File::open(publication_dir(out))?.sync_all()?;
-    Ok(())
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let name = out
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("{} names no file", out.display()))?;
+        let mut staged = name.to_owned();
+        staged.push(format!(".{}.tmp", std::process::id()));
+        let staged = out.with_file_name(staged);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&staged)
+            .map_err(|error| anyhow::anyhow!("create {}: {error}", staged.display()))?;
+        // A hard link publishes the complete file and, unlike rename, never replaces `out`.
+        let published = file
+            .write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+            .and_then(|()| std::fs::hard_link(&staged, out));
+        let _ = std::fs::remove_file(&staged);
+        published.map_err(|error| anyhow::anyhow!("write {}: {error}", out.display()))?;
+        File::open(publication_dir(out))?.sync_all()?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        honk_platform::secure_fs::write_atomic(out, text.as_bytes(), false)
+            .map_err(|error| anyhow::anyhow!("write {}: {error}", out.display()))
+    }
 }
 
 /// A bare relative `out` has an empty parent, which names the current directory.
@@ -904,5 +912,5 @@ fn store_unavailable() -> DetailedConfigError {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;

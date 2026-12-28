@@ -3,6 +3,7 @@
 pub(crate) mod auth;
 mod body;
 pub(crate) mod catalog;
+pub mod component;
 pub(crate) mod config;
 mod config_write;
 mod connections;
@@ -26,12 +27,16 @@ pub(crate) mod secrets;
 mod security;
 mod server;
 mod settings;
+#[cfg(all(unix, feature = "gateway"))]
 mod startup;
 pub(crate) mod store;
 pub(crate) mod telemetry;
 mod types;
 
+pub use component::UnifiedNativeApiComponent;
+pub use observation::NativeObservation;
 pub use server::NativeServer;
+#[cfg(all(unix, feature = "gateway"))]
 pub use startup::GatewayNativeApiBridge;
 pub use types::{ApiError, ErrorCode};
 
@@ -49,7 +54,9 @@ use honk_config::{Config, experimental::NativeApiConfig};
 use tokio::sync::{RwLock, watch};
 
 use honk_core::connection_tracker::{ConnectionEntry, ConnectionTracker};
-use honk_core::control::{ControlPlane, EnginePhase};
+#[cfg(all(unix, feature = "gateway"))]
+use honk_core::control::ControlPlane;
+use honk_core::engine::{EngineCore, EnginePhase};
 use honk_core::observe::timestamp;
 use honk_core::stats::StatsManager;
 use types::*;
@@ -73,10 +80,16 @@ pub struct NativeState {
     group_manager: honk_group::group::SharedGroupManager,
     dns: honk_dns::DnsService,
     traffic_router: Arc<RwLock<honk_router::Router>>,
-    backend: Arc<RwLock<Box<dyn honk_ebpf_runtime::ebpf::EbpfBackend>>>,
-    janitor_telemetry: Arc<honk_core::control::janitor::JanitorTelemetry>,
+    engine: Option<Arc<EngineCore>>,
+    datapath_cap: Option<Arc<dyn honk_adapter::DatapathCapability>>,
+    #[cfg(all(unix, feature = "gateway"))]
+    backend: Option<Arc<RwLock<Box<dyn honk_ebpf_runtime::ebpf::EbpfBackend>>>>,
+    #[cfg(all(unix, feature = "gateway"))]
+    janitor_telemetry: Option<Arc<honk_core::control::janitor::JanitorTelemetry>>,
+    #[cfg(all(unix, feature = "gateway"))]
     datapath_flags: Option<honk_core::mode::DatapathFlagsHandle>,
-    control_tx: tokio::sync::mpsc::Sender<honk_core::control::ControlCommand>,
+    #[cfg(all(unix, feature = "gateway"))]
+    control_tx: Option<tokio::sync::mpsc::Sender<honk_core::control::ControlCommand>>,
     runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
     proxy_registry: Arc<honk_outbound::proxy::ProxyRegistry>,
     #[cfg(feature = "tailscale")]
@@ -144,6 +157,140 @@ impl ConnectionRateSampler {
 }
 
 impl NativeState {
+    /// Construct a cross-platform [`NativeState`] directly over an [`EngineCore`].
+    pub async fn from_engine(
+        engine: Arc<EngineCore>,
+        observation: Arc<observation::NativeObservation>,
+        listen: SocketAddr,
+        started_at: SystemTime,
+        started: Instant,
+        datapath_cap: Option<Arc<dyn honk_adapter::DatapathCapability>>,
+    ) -> anyhow::Result<Self> {
+        let config = engine.config_handle();
+        let (settings, mcp, clash_secret, api_secrets, data_dir) = {
+            let config = config.read().await;
+            (
+                config.experimental.native_api.clone(),
+                config.mcp().cloned(),
+                config.experimental.clash_api.secret.clone(),
+                config
+                    .api_services()
+                    .map(|api| api.secret.clone())
+                    .collect::<Vec<_>>(),
+                honk_config::paths::state_dir_for(&config.runtime().data_dir),
+            )
+        };
+        for (api, secret) in [
+            ("native_api", &settings.secret),
+            ("clash_api", &clash_secret),
+        ]
+        .into_iter()
+        .chain(api_secrets.iter().map(|secret| ("services.api", secret)))
+        {
+            if !secret.is_empty() && secret.len() < secrets::MIN_MASKED_SECRET {
+                tracing::warn!(
+                    api,
+                    "listener secret shorter than {} bytes is not masked in native API responses",
+                    secrets::MIN_MASKED_SECRET
+                );
+            }
+        }
+        if settings.credentialed() && !listen.ip().to_canonical().is_loopback() {
+            tracing::warn!(
+                %listen,
+                "native API credentials cross the network unencrypted: keep the listener on a trusted network, or on 127.0.0.1 behind a TLS proxy"
+            );
+        }
+        let auth = if settings.password_auth {
+            let db = engine.state_db();
+            Some(Arc::new(
+                tokio::task::spawn_blocking(move || {
+                    let db = match db {
+                        Some(db) => db,
+                        None => Arc::new(honk_provider::state::StateDb::open(&data_dir).map_err(
+                            |error| {
+                                anyhow::anyhow!(
+                                    "native API password login needs the state db: {error}"
+                                )
+                            },
+                        )?),
+                    };
+                    auth::Auth::open(db).map_err(|error| {
+                        anyhow::anyhow!(
+                            "native API password login cannot use the state db: {error}"
+                        )
+                    })
+                })
+                .await??,
+            ))
+        } else {
+            None
+        };
+        observation.telemetry.discover().await;
+        let phase = engine.observe_phase();
+        observation.configuration.attach_phase(phase.clone());
+        Ok(Self {
+            security: Arc::new(
+                security::Security::new(&settings, listen).with_mcp(
+                    mcp.as_ref()
+                        .filter(|mcp| mcp.enabled && mcp.listen.is_empty()),
+                ),
+            ),
+            auth,
+            settings,
+            mcp,
+            instance_id: observation.core.instance_id.clone(),
+            observation,
+            alive_set: engine.alive_set(),
+            group_manager: engine.group_manager(),
+            dns: engine.dns_service(),
+            traffic_router: engine.router_handle(),
+            runtime_registry: engine.runtime_registry(),
+            proxy_registry: engine.proxy_registry(),
+            #[cfg(feature = "tailscale")]
+            tailscale_manager: engine.tailscale_handle(),
+            diagnostics: engine.diagnostics(),
+            stats: engine.stats(),
+            tracker: engine.connection_tracker(),
+            engine: Some(engine),
+            datapath_cap,
+            #[cfg(all(unix, feature = "gateway"))]
+            backend: None,
+            #[cfg(all(unix, feature = "gateway"))]
+            janitor_telemetry: None,
+            #[cfg(all(unix, feature = "gateway"))]
+            datapath_flags: None,
+            #[cfg(all(unix, feature = "gateway"))]
+            control_tx: None,
+            started_at,
+            started,
+            config,
+            phase,
+            #[cfg(test)]
+            after_generation: parking_lot::Mutex::new(None),
+            healthy: Arc::new(AtomicBool::new(true)),
+            sample: parking_lot::RwLock::new(None),
+            cpu_percent: parking_lot::RwLock::new(None),
+            connection_rates: parking_lot::RwLock::new(ConnectionRateSampler::default()),
+            connection_stream_clients: Arc::new(AtomicUsize::new(0)),
+            connection_frames: parking_lot::Mutex::default(),
+            anonymous_streams: Arc::new(tokio::sync::Semaphore::new(security::ANONYMOUS_STREAMS)),
+            stream_shutdown: watch::channel(false).0,
+        })
+    }
+
+    pub(crate) fn has_runtime_mode(&self) -> bool {
+        if self.engine.is_some() {
+            return true;
+        }
+        #[cfg(all(unix, feature = "gateway"))]
+        if self.datapath_flags.is_some() {
+            return true;
+        }
+        false
+    }
+
+    #[cfg(all(unix, feature = "gateway"))]
     pub async fn new(
         control: &mut ControlPlane,
         listen: SocketAddr,
@@ -154,6 +301,7 @@ impl NativeState {
         Self::with_observation(control, observation, listen, started_at, started).await
     }
 
+    #[cfg(all(unix, feature = "gateway"))]
     pub(crate) async fn with_observation(
         control: &mut ControlPlane,
         observation: Arc<observation::NativeObservation>,
@@ -249,10 +397,12 @@ impl NativeState {
             group_manager: control.group_manager(),
             dns: control.dns_service(),
             traffic_router: control.traffic_router(),
-            backend: control.ebpf_handle(),
-            janitor_telemetry: control.janitor_telemetry_handle(),
+            engine: None,
+            datapath_cap: None,
+            backend: Some(control.ebpf_handle()),
+            janitor_telemetry: Some(control.janitor_telemetry_handle()),
             datapath_flags: control.datapath_flags_handle(),
-            control_tx: control.command_sender(),
+            control_tx: Some(control.command_sender()),
             runtime_registry: control.runtime_registry(),
             proxy_registry: control.proxy_registry(),
             #[cfg(feature = "tailscale")]
@@ -503,17 +653,45 @@ async fn runtime(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Respo
             }
         }
         let phase = *state.phase.borrow();
+        let healthy = state.healthy.load(Ordering::Acquire);
+        #[cfg(all(unix, feature = "gateway"))]
+        let (datapath_summary, degradations) = if let Some(backend) = &state.backend {
+            let obs = backend.read().await.observe_datapath();
+            let degs: Vec<Degradation> = state
+                .observation
+                .degradations
+                .snapshot()
+                .into_iter()
+                .map(|entry| Degradation {
+                    code: entry.issue.code,
+                    message: entry.issue.message,
+                    details: match entry.rule {
+                        Some(rule) => {
+                            serde_json::json!({ "reason": entry.issue.reason, "rule": rule })
+                        }
+                        None => serde_json::json!({ "reason": entry.issue.reason }),
+                    },
+                    component: entry.component.id(),
+                    since: timestamp(entry.since),
+                })
+                .collect();
+            (datapath::summary(&obs, &state.instance_id, healthy), degs)
+        } else {
+            (datapath::userspace_summary(), Vec::new())
+        };
+        #[cfg(not(all(unix, feature = "gateway")))]
+        let (datapath_summary, degradations) =
+            (datapath::userspace_summary(), Vec::<Degradation>::new());
         (
             generation,
             phase,
-            state.healthy.load(Ordering::Acquire),
+            healthy,
             state.observation.core.reloading(),
             state.observation.core.activated_at(generation),
             state.observation.configuration.sources.revision(),
             state.observation.configuration.last_reload(),
-            state.backend.read().await.observe_datapath(),
-            // Reload updates these under the config writer, like the generation.
-            state.observation.degradations.snapshot(),
+            datapath_summary,
+            degradations,
         )
     };
     let lifecycle = match phase {
@@ -558,26 +736,14 @@ async fn runtime(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Respo
             state: if reloading { "reloading" } else { "active" },
             activated_at: activated_at.map(timestamp),
         },
-        datapath: datapath::summary(&datapath_observation, &state.instance_id, healthy),
+        datapath: datapath_summary,
         traffic,
         process: Process {
             pid: full.then_some(std::process::id()),
             cpu_percent: *state.cpu_percent.read(),
         },
         last_reload,
-        degradations: degradations
-            .into_iter()
-            .map(|entry| Degradation {
-                code: entry.issue.code,
-                message: entry.issue.message,
-                details: match entry.rule {
-                    Some(rule) => serde_json::json!({ "reason": entry.issue.reason, "rule": rule }),
-                    None => serde_json::json!({ "reason": entry.issue.reason }),
-                },
-                component: entry.component.id(),
-                since: timestamp(entry.since),
-            })
-            .collect(),
+        degradations,
     })
     .into_response())
 }
@@ -950,16 +1116,21 @@ fn runtime_mode_response(snapshot: &honk_core::mode::ModeState) -> serde_json::V
 
 fn runtime_mode(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Response, ApiError> {
     parse_query(uri, &[], id)?;
-    let Some(flags) = state.datapath_flags.as_ref() else {
-        return Err(error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::TemporarilyUnavailable,
-            "Runtime mode is unavailable",
-            id,
-        ));
-    };
-    let snapshot = flags.snapshot();
-    Ok(Json(runtime_mode_response(&snapshot)).into_response())
+    if let Some(engine) = &state.engine {
+        let snapshot = engine.mode_controller().snapshot();
+        return Ok(Json(runtime_mode_response(&snapshot)).into_response());
+    }
+    #[cfg(all(unix, feature = "gateway"))]
+    if let Some(flags) = state.datapath_flags.as_ref() {
+        let snapshot = flags.snapshot();
+        return Ok(Json(runtime_mode_response(&snapshot)).into_response());
+    }
+    Err(error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::TemporarilyUnavailable,
+        "Runtime mode is unavailable",
+        id,
+    ))
 }
 
 async fn set_runtime_mode(
@@ -987,25 +1158,60 @@ async fn set_runtime_mode(
             id,
         ));
     }
-    let updated = honk_core::control::client::ControlClient::new(state.control_tx.clone())
-        .mode(honk_core::control::client::ModeRequest::ClashMode(
-            body.mode,
-        ))
-        .await
-        .map_err(|err| match err {
-            honk_core::control::client::ControlError::Unsupported => error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                ErrorCode::UnsupportedValue,
-                "Unsupported runtime mode",
-                id,
-            ),
-            _ => error(
+    let updated = if let Some(engine) = &state.engine {
+        engine
+            .set_clash_mode(body.mode)
+            .await
+            .map_err(|err| match err {
+                honk_core::mode::ModeMutationError::Unsupported(_) => error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    ErrorCode::UnsupportedValue,
+                    "Unsupported runtime mode",
+                    id,
+                ),
+                _ => error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    ErrorCode::TemporarilyUnavailable,
+                    "Runtime mode transition is unavailable",
+                    id,
+                ),
+            })?
+    } else {
+        #[cfg(all(unix, feature = "gateway"))]
+        if let Some(control_tx) = &state.control_tx {
+            honk_core::control::client::ControlClient::new(control_tx.clone())
+                .mode(honk_core::engine::ModeRequest::ClashMode(body.mode))
+                .await
+                .map_err(|err| match err {
+                    honk_core::engine::ControlError::Unsupported => error(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        ErrorCode::UnsupportedValue,
+                        "Unsupported runtime mode",
+                        id,
+                    ),
+                    _ => error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        ErrorCode::TemporarilyUnavailable,
+                        "Runtime mode transition is unavailable",
+                        id,
+                    ),
+                })?
+        } else {
+            return Err(error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 ErrorCode::TemporarilyUnavailable,
                 "Runtime mode transition is unavailable",
                 id,
-            ),
-        })?;
+            ));
+        }
+        #[cfg(not(all(unix, feature = "gateway")))]
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::TemporarilyUnavailable,
+            "Runtime mode transition is unavailable",
+            id,
+        ));
+    };
     tracing::info!(
         mode = updated.mode.as_str(),
         message = "Runtime mode updated"
@@ -1018,6 +1224,7 @@ async fn set_runtime_mode(
 }
 
 #[cfg(test)]
+#[cfg(all(unix, feature = "gateway"))]
 mod tests {
     use super::server::sample_traffic;
     use super::*;

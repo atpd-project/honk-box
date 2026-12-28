@@ -1,7 +1,7 @@
 mod completion;
 mod managed_entries;
 mod revisions;
-#[cfg(test)]
+#[cfg(all(unix, feature = "gateway", test))]
 mod tests;
 mod validation;
 
@@ -14,7 +14,9 @@ use super::super::{
 use super::*;
 use honk_config::sources::LoadedConfig;
 use honk_core::configuration::{Activation, ActivationFailure, ActivationRequest};
-use honk_core::control::{ControlCommand, LogFiles, StartupDowngrades};
+#[cfg(all(unix, feature = "gateway"))]
+use honk_core::control::ControlCommand;
+use honk_core::reload_policy::{LogFiles, StartupDowngrades};
 use honk_provider::subscription::SubscriptionSupervisorHandle;
 use tokio::sync::watch;
 use validation::{config_error, not_included};
@@ -34,11 +36,24 @@ struct Worker {
     log_files: LogFiles,
     startup_downgrades: StartupDowngrades,
     diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
-    subscriptions: SubscriptionSupervisorHandle,
+    subscriptions: Option<SubscriptionSupervisorHandle>,
     activation: Activation,
 }
 
+impl Worker {
+    pub(super) async fn deferred_subscriptions(&self) -> Result<Vec<uuid::Uuid>, ApiError> {
+        match &self.subscriptions {
+            Some(subs) => subs
+                .deferred_subscriptions()
+                .await
+                .map_err(|_| unavailable()),
+            None => Ok(Vec::new()),
+        }
+    }
+}
+
 impl ConfigService {
+    #[cfg(all(unix, feature = "gateway"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn start(
         self: &Arc<Self>,
@@ -51,6 +66,59 @@ impl ConfigService {
         diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
         commands: mpsc::Sender<ControlCommand>,
         subscriptions: SubscriptionSupervisorHandle,
+    ) -> ConfigCoordinator {
+        self.start_with_activation(
+            store,
+            initial,
+            data_dir,
+            active,
+            log_files,
+            startup_downgrades,
+            diagnostics,
+            Activation::new(commands, subscriptions.clone()),
+            Some(subscriptions),
+        )
+        .await
+    }
+
+    pub(crate) async fn start_for_engine(
+        self: &Arc<Self>,
+        store: SourceStore,
+        initial: Option<SourceUpdate>,
+        data_dir: PathBuf,
+        engine: Arc<honk_core::engine::EngineCore>,
+        subscriptions: Option<SubscriptionSupervisorHandle>,
+    ) -> ConfigCoordinator {
+        let active = engine.config_handle();
+        let diagnostics = engine.diagnostics();
+        let startup_downgrades = StartupDowngrades::default();
+        startup_downgrades.record_userspace_only();
+        self.start_with_activation(
+            store,
+            initial,
+            data_dir,
+            active,
+            LogFiles::default(),
+            startup_downgrades,
+            diagnostics,
+            Activation::from_engine(engine),
+            subscriptions,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_with_activation(
+        self: &Arc<Self>,
+        store: SourceStore,
+        initial: Option<SourceUpdate>,
+        data_dir: PathBuf,
+        active: Arc<tokio::sync::RwLock<Arc<Config>>>,
+        log_files: LogFiles,
+        startup_downgrades: StartupDowngrades,
+        diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
+        activation: Activation,
+        subscriptions: Option<SubscriptionSupervisorHandle>,
     ) -> ConfigCoordinator {
         if let Some(initial) = &initial {
             let config = active.read().await;
@@ -78,7 +146,7 @@ impl ConfigService {
                 log_files,
                 startup_downgrades,
                 diagnostics,
-                activation: Activation::new(commands, subscriptions.clone()),
+                activation,
                 subscriptions,
             };
             loop {
@@ -398,11 +466,7 @@ impl Worker {
             .is_some_and(|(_, _, dependencies)| !dependencies.is_empty())
         {
             let active = self.active.read().await.clone();
-            let deferred = self
-                .subscriptions
-                .deferred_subscriptions()
-                .await
-                .map_err(|_| unavailable())?;
+            let deferred = self.deferred_subscriptions().await?;
             Some((active, self.data_dir.clone(), deferred))
         } else {
             None
