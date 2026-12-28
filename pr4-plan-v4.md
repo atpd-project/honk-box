@@ -276,7 +276,7 @@ PR4 不做一个大 PR，按上文 7 步拆成 6 个可独立合并的小 PR，�
 | 4a 差分装配 | 录两入口旧行为夹具；提取共用参数/源加载，两壳共用启动关闭；Windows 显式源检查先落地；修 dns-smoke `--mock-ebpf`/`--bpf-pin-root` 冲突 | 两路差分、无特权启动、失败清理；旧 TUN 所有权不动 | 无删除，可随时撤 |
 | 4b 合成 TUN | 纯转换表先行（`--tun`→`InboundConfig::Tun`、MTU 9000、auto-route 双位、tun-dns resolver-only、旁路快照只启动算一次），再原子切换所有源入口，删 `tun.rs` | 重载 tag 不同拒 `inbounds.tun`、S 变 E 同不重启、真实设备 TCP/UDP/DNS、路由清理 | ⚠️ 删 `tun.rs` 前肉嘟嘟审旧用例去向表 |
 | 4c 合并入口 | `main` 直调唯一装配，删 `core_entry.rs`/`userspace_entry`/选择逻辑；CLI 全参数统一（store/data-dir/outbound/log/debug/bpf/mock 矩阵 9 行） | 两平台 file/db 实例、后端矩阵逐行、双 API、真实 VM reload、退出重启 | ⚠️ 删入口文件前审；失败恢复两壳、保留新 TUN |
-| 4d 解耦 feature | `server/rprx/dns_syslog` 解除 `honk-box/core` 依赖，迁 CI/build/脚本全部调用，旧键暂保留可解析；编译开关改名对齐 sing-box `with_*`（见末节命名对照记录）；所有开关可自定义打开/关闭、系统不支持的开关编译时具名报错不静默降级（见末节编译开关自定义要求） | 特性图对照、组合矩阵（空集/默认/全开/逐个单开/逐个单关/关键两两）脚本批量 `cargo check` 先照 cfg，CI 矩阵实跑全绿才合 | 无删除 |
+| 4d 解耦 feature | `server/rprx/dns_syslog` 解除 `honk-box/core` 依赖，迁 CI/build/脚本全部调用，旧键暂保留可解析；编译开关删 `with_` 前缀、由 Rust `--features` 控制（见末节命名对照记录）；所有开关可自定义打开/关闭、系统不支持的开关编译时具名报错不静默降级（见末节编译开关自定义要求） | 特性图对照、组合矩阵（空集/默认/全开/逐个单开/逐个单关/关键两两）脚本批量 `cargo check` 先照 cfg，CI 矩阵实跑全绿才合 | 无删除 |
 | 4e 删旧键 | 删 `core` feature 及遗留 cfg，不留空别名 | `cargo metadata` 无键、`--features core` 负测只报未知、新配方全绿 | ⚠️ 删前核调用清零 |
 | 4f 合包验收 | Windows 单包合一、旧服务迁移/回退演练、三语文档、BUILD_INFO 全包核销、AWS 20G 三对六 run | 两路升级→写入→回退→读回；性能中位数回退 ≤5%；lychee 三语 | 试发布不过恢复两套配方 |
 
@@ -287,11 +287,13 @@ PR4 不做一个大 PR，按上文 7 步拆成 6 个可独立合并的小 PR，�
 sing-box 无 `native_api`、无 gateway mode：原生 API 是 service `type:"api"`（`service/api`，daemon gRPC），Clash 是 `experimental.clash_api` + `with_clash_api`，eBPF 入站 type `"ebpf"` + `with_ebpf`，按能力命名不按模式。
 
 PR4 命名处置：
-1. 编译开关改名对齐 sing-box `with_*`（青栀 2026-12-28 全开关对照，おじさん批准），在 **4d 解耦 feature** 时一并改，CI/脚本/文档里的 `--features` 同步迁：
-   - `ebpf` → **`with_ebpf`**，且 `honk-native-api/gateway`（实为 eBPF 观测适配）**并入 `with_ebpf`**，消掉双名，不留 `gateway` 别名；
-   - `clash_api` → **`with_clash_api`**；
-   - `tailscale` → **`with_tailscale`**。
-   已对齐同名的 `with_acme`/`with_naive_outbound`/`with_quic` 不动；honk 自有开关（`core`/`server`/`rprx`/`native_api(_ebpf)`/`mcp`/`dns_syslog`/`jemalloc`/`server_inbounds`）sing-box 无对应，不硬套 `with_` 前缀（`core` 反正 4e 删）。验收：`cargo metadata` 无旧键、旧名负测只报未知、特性组合矩阵全绿。
+1. **所有 honk 编译开关删 `with_` 前缀**（2026-12-28 おじさん明确：Rust 本就用 `--features` 控制特性，再加 `with_` 是多事；sing-box 的 `with_*` 是 Go build tag 命名，honk 不照抄）。在 **4d 解耦 feature** 时一并改，CI/脚本/文档里的 `--features` 同步迁，不留旧名别名：
+   - 已有带 `with_` 的改名：`with_acme` → **`acme`**、`with_quic` → **`quic`**、`with_naive_outbound` → **`naive_outbound`**（含 honk-outbound 内部 feature 与全部调用方）；
+   - `ebpf` 保持 **`ebpf`**，且 `honk-native-api/gateway`（实为 eBPF 观测适配）**并入 `ebpf`**，消掉双名，不留 `gateway` 别名；
+   - `clash_api`、`tailscale` 保持原名，不加前缀；
+   - 新增/拆分开关同样无前缀：`wireguard`、`cloudflared`、`grpc`、`reality`、`v2ray_api`（待定项同理）；
+   - honk 自有开关（`core`/`server`/`rprx`/`native_api(_ebpf)`/`mcp`/`dns_syslog`/`jemalloc`/`server_inbounds`）保持原名（`core` 反正 4e 删）。
+   验收：`cargo metadata` 无任何 `with_*` 开关、无旧键，旧名负测只报未知，特性组合矩阵全绿。下文对照表中 sing-box 一栏保留其 `with_*` 原名仅作事实对照，honk 开关一律无前缀。
 2. `gateway_mode: bool`（内部所有权标志，非用户 mode）→ 改名 `has_ebpf_inbound`，或在 4c 单装配时直接删除；不留 mode 字样，验收时盯。
 3. `experimental.native_api` 配置键**暂不动**：与 `clash_api` 并列自洽；对齐 sing-box 需迁 `services:[{type:"api"}]`，属破坏性配置迁移，单独立项，不混进 PR4 改名。
 
@@ -299,11 +301,11 @@ PR4 命名处置：
 
 **要求：所有编译开关都可以由用户自定义打开或者关闭。** 这是 4d/4e 的硬验收项，不是文档愿望；做不到任意组合编译，4d 不合。
 
-1. **任意子集可编译。** 用户面开关（4d 改名后：`server`、`with_ebpf`、`rprx`、`with_clash_api`、`native_api`、`native_api_ebpf`、`with_tailscale`、`mcp`、`with_acme`、`dns_syslog`、`jemalloc`、`server_inbounds`，及届时提升到用户面的 `with_naive_outbound`/`with_quic` 等）任取子集，用 `--no-default-features --features <子集>` 都必须能编译通过（在其支持平台上；子集含系统不支持的开关时按第 4 条编译期具名报错，那是预期拒绝、不算组合不可编译）。不许出现「关了 A 就编不过」「必须连带开 B 才能编」这类 cfg 长尾；PR3 的教训就是 cfg 尾巴一层一层在 CI 里暴露，4d 要用矩阵一次照全。
+1. **任意子集可编译。** 用户面开关（4d 改名后全部无 `with_` 前缀：`server`、`ebpf`、`rprx`、`clash_api`、`native_api`、`native_api_ebpf`、`tailscale`、`mcp`、`acme`、`dns_syslog`、`jemalloc`、`server_inbounds`，及届时提升到用户面的 `naive_outbound`/`quic` 等）任取子集，用 `--no-default-features --features <子集>` 都必须能编译通过（在其支持平台上；子集含系统不支持的开关时按第 4 条编译期具名报错，那是预期拒绝、不算组合不可编译）。不许出现「关了 A 就编不过」「必须连带开 B 才能编」这类 cfg 长尾；PR3 的教训就是 cfg 尾巴一层一层在 CI 里暴露，4d 要用矩阵一次照全。
 2. **无隐式强制开启。** 开关之间只允许真实依赖边（开了确实需要对方的代码/依赖），且每条边要在 Cargo 清单注释和三语构建文档里写明拉起了什么。复合开关（如 `native_api_ebpf`）要么拆成正交开关，要么明定义为组合别名并列清组成，不许半开状态。关掉某开关后，其代码、依赖、配置入口一并消失；配置引用已关闭能力时具名报错 fail-closed，不静默忽略、不降级成别的实现。
 3. **默认集明确且唯一。** `default` 只在 `crates/honk-box/Cargo.toml` 一处定义（当前为 `jemalloc + server_inbounds`，4d 定版时复核、如改动单列变更说明）；三语构建文档与 `BUILD_INFO` 同步列出默认集全表。发行包配方一律显式写 `--no-default-features --features <全集>`，不依赖 `default` 漂移；默认集变更视同发行行为变更，要在 changelog 写明。
-4. **系统不支持的开关，编译时直接明确报错（2026-12-28 おじさん补充）。** 平台相关开关（如 `with_ebpf` 仅 Unix/Android）在不支持的系统/target 上被显式开启时，必须在编译期 fail-closed：用 `compile_error!`（或等效的 build.rs 具名失败）在最早阶段直接报错，错误信息写清开关名、当前 target/系统、支持的平台、以及如何改（去掉该开关或换 target）。**不许静默降级**：不许 cfg 空转假装开着、不许编出一个没有该能力的二进制、不许推迟到运行时才拒绝、不许只打 warning 继续编、也不许以一堆 cfg 未定义符号/类型错误的形式含糊「拒绝」——那是 bug 不是报错。判定以 target 为准（含交叉编译），不以构建机系统为准；默认集与发行配方不得在不支持平台上默认拉起这类开关。
-5. **CI 矩阵实跑验收。** 4d 起 CI 增加 feature-matrix job，至少覆盖：空集（`--no-default-features`）、默认集、全开、每个开关逐个单开、每个开关逐个单关（全开减一）、关键两两组合（API 类 `with_clash_api`/`native_api`/`mcp` 互组、eBPF 相关组、`server`/`server_inbounds`/`with_tailscale` 组）。矩阵用 `cargo check --all-targets`（含测试代码编译），默认集与全开另跑 nextest；Windows/Android/aarch64 跑平台相关子集，并加**不支持平台负测**：在不支持的 target 上显式开启平台限定开关（如 Windows 开 `with_ebpf`），断言编译失败且 stderr 含具名错误（开关名+target+支持平台），编成功、静默降级或只出含糊 cfg 错误都判红。防假绿：job 汇总打印实际执行组合数与清单，组合缺失或被跳过即红，不许 WARN/N/A 藏。本地先用脚本批量 `cargo check` 照 cfg（共用缓存目录），再推 CI，不靠 CI 轮次逐个发现。
+4. **系统不支持的开关，编译时直接明确报错（2026-12-28 おじさん补充）。** 平台相关开关（如 `ebpf` 仅 Unix/Android）在不支持的系统/target 上被显式开启时，必须在编译期 fail-closed：用 `compile_error!`（或等效的 build.rs 具名失败）在最早阶段直接报错，错误信息写清开关名、当前 target/系统、支持的平台、以及如何改（去掉该开关或换 target）。**不许静默降级**：不许 cfg 空转假装开着、不许编出一个没有该能力的二进制、不许推迟到运行时才拒绝、不许只打 warning 继续编、也不许以一堆 cfg 未定义符号/类型错误的形式含糊「拒绝」——那是 bug 不是报错。判定以 target 为准（含交叉编译），不以构建机系统为准；默认集与发行配方不得在不支持平台上默认拉起这类开关。
+5. **CI 矩阵实跑验收。** 4d 起 CI 增加 feature-matrix job，至少覆盖：空集（`--no-default-features`）、默认集、全开、每个开关逐个单开、每个开关逐个单关（全开减一）、关键两两组合（API 类 `clash_api`/`native_api`/`mcp` 互组、eBPF 相关组、`server`/`server_inbounds`/`tailscale` 组）。矩阵用 `cargo check --all-targets`（含测试代码编译），默认集与全开另跑 nextest；Windows/Android/aarch64 跑平台相关子集，并加**不支持平台负测**：在不支持的 target 上显式开启平台限定开关（如 Windows 开 `ebpf`），断言编译失败且 stderr 含具名错误（开关名+target+支持平台），编成功、静默降级或只出含糊 cfg 错误都判红。防假绿：job 汇总打印实际执行组合数与清单，组合缺失或被跳过即红，不许 WARN/N/A 藏。本地先用脚本批量 `cargo check` 照 cfg（共用缓存目录），再推 CI，不靠 CI 轮次逐个发现。
 6. **清单防漏。** 矩阵组合清单由脚本从 `cargo metadata` 的用户面开关生成/校验：以后新增开关未登记进矩阵与三语文档表，CI 直接红。4e 删 `core` 键后矩阵重跑一遍，旧键负测（`--features core` 只报未知）与矩阵同批验收。
 7. **文档给全表。** 三语构建文档列每个开关：名称、默认开/关、支持平台、拉起的依赖边、门控的配置键，并给自定义构建示例（最小集、服务端无 API、全开）各一条可直接复制的命令。
 
@@ -315,35 +317,35 @@ PR4 命名处置：
 
 | # | 问题 | 处置 |
 |---|---|---|
-| P0-1 | `tailscale` 关不掉：`honk-endpoint` 无条件挂 honk-core，恒拉 `honk-tailscale`+`honk-proto-masque`+netstack；outbound 侧 `honk-proto-tailscale` 亦无条件 | 改 optional 只经 `with_tailscale` 拉起；关时依赖消失，配置引用具名报错 |
+| P0-1 | `tailscale` 关不掉：`honk-endpoint` 无条件挂 honk-core，恒拉 `honk-tailscale`+`honk-proto-masque`+netstack；outbound 侧 `honk-proto-tailscale` 亦无条件 | 改 optional 只经 `tailscale` 拉起；关时依赖消失，配置引用具名报错 |
 | P0-2 | `rprx` 关不掉：honk-box 硬编码 `honk-core features=["userspace","rprx"]`，用户面无此开关（VLESS/VMess 恒开） | 去硬编码只由用户面转发；注：rprx 是协议族非重依赖，若 4d 判定恒开更对齐 sing-box，则删假开关并文档标注常开，二选一写清，不许假开关 |
-| P0-3 | `with_quic`/`with_naive_outbound` 未暴露用户面，只在 honk-outbound 内部 default；且 quinn/h3 在 core/inbound/dns/transport/outbound 五 crate 无条件，关 quic 只掉 hy2/tuic proto | 提升用户面；先定语义（只管 hy2/tuic 协议，还是连 DoQ/h3 传输一起掉）并写清，内部消费者 `default-features=false` |
-| P0-4 | `server_inbounds` 是空 feature，只 cfg 模块、quinn/h3/boring 依赖常开；cloudflared 入站未被它 gate、恒开 | 关时重依赖随之消失；cloudflared 单独 `with_cloudflared`（见 P1） |
-| P0-5 | eBPF runtime Unix 常开（honk-core target unix 依赖无 optional），`with_ebpf` 关仍编 | 改 optional 只经 `with_ebpf`；关时只剩 stub，`cargo tree` 无 aya/ebpf-runtime |
+| P0-3 | `quic`/`naive_outbound`（现名 `with_quic`/`with_naive_outbound`，4d 删前缀）未暴露用户面，只在 honk-outbound 内部 default；且 quinn/h3 在 core/inbound/dns/transport/outbound 五 crate 无条件，关 quic 只掉 hy2/tuic proto | 提升用户面；先定语义（只管 hy2/tuic 协议，还是连 DoQ/h3 传输一起掉）并写清，内部消费者 `default-features=false` |
+| P0-4 | `server_inbounds` 是空 feature，只 cfg 模块、quinn/h3/boring 依赖常开；cloudflared 入站未被它 gate、恒开 | 关时重依赖随之消失；cloudflared 单独 `cloudflared`（见 P1） |
+| P0-5 | eBPF runtime Unix 常开（honk-core target unix 依赖无 optional），`ebpf` 关仍编 | 改 optional 只经 `ebpf`；关时只剩 stub，`cargo tree` 无 aya/ebpf-runtime |
 
 ### P1：对标 sing-box 新增/提升（仅重依赖）
 
 | 开关 | sing-box | 门控 | 默认 |
 |---|---|---|---|
-| `with_quic`（提升） | `with_quic` 默认集 | hy2/tuic + quinn/h3（语义见 P0-3） | 开 |
-| `with_naive_outbound`（提升） | 同名 | naive 出站 | 开 |
-| `with_wireguard`（拆分） | `with_wireguard` 默认集 | WG endpoint/出站，与 tailscale 解绑；masque 随 WG 或写明边 | 开 |
-| `with_cloudflared`（新增） | `with_cloudflared` 默认集 | cloudflared 入站（现恒开未 gate） | 开 |
-| `with_grpc`（新增） | `with_grpc`（关时 grpc_lite 降级） | v2ray grpc transport（现恒开） | 开 |
-| `with_reality`（新增，命名待定） | 已并入 `with_utls`，`with_reality_server` 已废弃、用之编译报错 | reality/指纹代码层；boring 是全栈 TLS 底座关不掉，只 gate 代码层，勿照抄 `with_utls` 名 | 开 |
-| `with_v2ray_api`（或 daemon API，待定） | `with_v2ray_api` 非默认 | clash-api 内 sing_api/grpc+prost+zip（现恒开挂 clash_api 下） | 关 |
+| `quic`（提升） | `with_quic` 默认集 | hy2/tuic + quinn/h3（语义见 P0-3） | 开 |
+| `naive_outbound`（提升） | `with_naive_outbound` | naive 出站 | 开 |
+| `wireguard`（拆分） | `with_wireguard` 默认集 | WG endpoint/出站，与 tailscale 解绑；masque 随 WG 或写明边 | 开 |
+| `cloudflared`（新增） | `with_cloudflared` 默认集 | cloudflared 入站（现恒开未 gate） | 开 |
+| `grpc`（新增） | `with_grpc`（关时 grpc_lite 降级） | v2ray grpc transport（现恒开） | 开 |
+| `reality`（新增，命名待定） | 已并入 `with_utls`，`with_reality_server` 已废弃、用之编译报错 | reality/指纹代码层；boring 是全栈 TLS 底座关不掉，只 gate 代码层，勿照抄 `with_utls` 名，honk 名亦不带 `with_` 前缀 | 开 |
+| `v2ray_api`（或 daemon API，待定） | `with_v2ray_api` 非默认 | clash-api 内 sing_api/grpc+prost+zip（现恒开挂 clash_api 下） | 关 |
 
 ### 不用做（过度设计/无能力/已废弃）
 
 | 项 | 理由 |
 |---|---|
 | 逐协议开关（ss/trojan/anytls/shadowtls/snell/trusttunnel 等） | sing-box 亦恒开，只 gate 重依赖；过度设计 |
-| `with_tun` | sing-box TUN 核心入站无 tag、恒开；honk 同理常开，不造开关 |
-| `with_utls` / `with_reality_server` | 前者语义与 honk boring 指纹不符，后者 sing-box 已废弃；用 `with_reality`（见 P1） |
-| `with_ech` | sing-box 已废弃（用之编译报错，ECH 标准库恒开）；honk 恒开正确 |
-| `with_dhcp`/`with_usbip`/`with_openvpn`/`with_openconnect`/`with_ikev2`/`with_sstp` | honk 无此能力，是功能缺口非开关缺口；将来做时第一天带 tag，不预埋空开关 |
-| `with_external_windivert`、内部 tag | 驱动嵌入方式不同/内部细节，不对标 |
-| honk 自有开关硬套 `with_` | `server`/`native_api(_ebpf)`/`mcp`/`dns_syslog`/`jemalloc`/`server_inbounds` 保持原名；`core` 4e 删 |
+| tun 开关（sing-box `with_tun`） | sing-box TUN 核心入站无 tag、恒开；honk 同理常开，不造开关 |
+| utls/reality_server 开关（sing-box `with_utls` / `with_reality_server`） | 前者语义与 honk boring 指纹不符，后者 sing-box 已废弃；用 `reality`（见 P1） |
+| ech 开关（sing-box `with_ech`） | sing-box 已废弃（用之编译报错，ECH 标准库恒开）；honk 恒开正确 |
+| dhcp/usbip/openvpn/openconnect/ikev2/sstp 开关（sing-box `with_*`） | honk 无此能力，是功能缺口非开关缺口；将来做时第一天带开关（无 `with_` 前缀），不预埋空开关 |
+| external_windivert 开关（sing-box `with_external_windivert`）、内部 tag | 驱动嵌入方式不同/内部细节，不对标 |
+| 任何 honk 开关带 `with_` 前缀 | Rust `--features` 已表达开关语义，前缀多余；全部开关无前缀（含现有 `with_acme`/`with_quic`/`with_naive_outbound` 改名）；`core` 4e 删 |
 
 ### 默认集
 
@@ -351,6 +353,6 @@ PR4 命名处置：
 |---|---|---|
 | 现默认 | `jemalloc + server_inbounds` | 与发行配方脱节，4d 定版 |
 | sing-box 默认 | quic/dhcp/wireguard/utls/acme/clash_api/tailscale/cloudflared/naive_outbound/usbip/openvpn/openconnect/ikev2/sstp；`with_ebpf` 不在默认 | 常用默认开、平台限定默认关 |
-| honk 4d 建议默认 | `jemalloc,server_inbounds,with_quic,with_naive_outbound,with_wireguard,with_cloudflared,with_grpc,with_reality,with_clash_api,with_tailscale,with_acme` | 保现状（现常开转默认开）；`with_ebpf`/`native_api`/`mcp`/`dns_syslog`/`with_v2ray_api` 默认关；发行显式写全集，变更单列 changelog |
+| honk 4d 建议默认 | `jemalloc,server_inbounds,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme` | 保现状（现常开转默认开）；`ebpf`/`native_api`/`mcp`/`dns_syslog`/`v2ray_api` 默认关；发行显式写全集，变更单列 changelog |
 
 验收补充：feature-matrix 覆盖 P0「关掉后依赖消失」断言（`cargo tree -e features`），不只验编译；P1 逐个单开/单关进矩阵；关掉的开关被配置引用具名报错「not included in this build, rebuild with --features X」（借 sing-box stub 口径）；默认集与上表不一致即红。
