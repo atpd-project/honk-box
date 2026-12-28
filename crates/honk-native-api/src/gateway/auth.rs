@@ -28,7 +28,7 @@ mod storage;
 pub(super) use request::{login, logout, setup};
 use storage::{CredentialStore, StoreError};
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, feature = "gateway", test))]
 mod tests;
 
 const RECORD_LIMIT: usize = 4096;

@@ -25,6 +25,7 @@ use super::{
 };
 use honk_adapter::ReloadOutcome;
 #[cfg(test)]
+#[cfg(all(unix, feature = "gateway", test))]
 use honk_provider::subscription::FetchFailure;
 use honk_provider::subscription::{
     ProviderLoad, RefreshRefusal, RefreshReport, SubscriptionMergeReply,
