@@ -687,6 +687,10 @@ impl ControlPlane {
                         .await,
                 );
             }
+            #[cfg(any(feature = "native_api", feature = "clash_api"))]
+            Cmd::SelectGroup { request, result } => {
+                let _ = result.send(self.apply_selector_request(request).await);
+            }
         }
     }
 

@@ -4,6 +4,7 @@ pub mod budget;
 pub(crate) mod build;
 mod flow_source;
 pub mod reload;
+pub mod selector;
 use crate::{
     bridged::Bridges,
     connection_tracker::ConnectionTracker,
@@ -42,6 +43,10 @@ use honk_provider::{
     },
 };
 use honk_router::{CompiledPredicate, Router};
+#[cfg(feature = "native_api")]
+pub use selector::EnginePhase;
+#[cfg(any(feature = "native_api", feature = "clash_api"))]
+pub use selector::{ControlError, ModeRequest, SelectionRequest, SelectionResult};
 use std::{
     collections::HashSet,
     future::Future,
@@ -84,6 +89,11 @@ pub enum ControlMutationCommand {
     SetClashGlobalSelection {
         selection: String,
         result: oneshot::Sender<Result<ModeState, ModeMutationError>>,
+    },
+    #[cfg(any(feature = "native_api", feature = "clash_api"))]
+    SelectGroup {
+        request: SelectionRequest,
+        result: oneshot::Sender<Result<SelectionResult, ControlError>>,
     },
 }
 
@@ -144,7 +154,7 @@ pub(crate) struct EngineStateHandles {
     pub(crate) outbound_override: Option<String>,
     pub(crate) system_resolver: Arc<dyn SystemResolver>,
     #[cfg(feature = "native_api")]
-    pub(crate) native: Option<Arc<crate::observe::Observation>>,
+    pub(crate) native: parking_lot::RwLock<Option<Arc<crate::observe::Observation>>>,
     pub(crate) has_ebpf_inbound: bool,
     pub(crate) raw_default_dns: Arc<AtomicBool>,
 }
@@ -187,6 +197,8 @@ pub struct EngineCore {
     pub(crate) delivered_subscriptions: parking_lot::Mutex<HashSet<uuid::Uuid>>,
     pub(crate) generation: AtomicU64,
     pub(crate) flow_router: Arc<FlowRouter>,
+    #[cfg(feature = "native_api")]
+    pub(crate) phase: tokio::sync::watch::Sender<EnginePhase>,
 }
 
 #[derive(Clone)]
@@ -201,6 +213,69 @@ impl EngineCore {
     }
     pub fn flow_router(&self) -> Arc<FlowRouter> {
         Arc::clone(&self.flow_router)
+    }
+    pub fn config_handle(&self) -> Arc<RwLock<Arc<Config>>> {
+        Arc::clone(&self.state.config)
+    }
+    pub fn router_handle(&self) -> Arc<RwLock<Router>> {
+        Arc::clone(&self.state.router)
+    }
+    pub fn group_manager(&self) -> SharedGroupManager {
+        Arc::clone(&self.state.group_manager)
+    }
+    pub fn runtime_registry(&self) -> SharedRuntimeRegistry {
+        Arc::clone(&self.state.runtime_registry)
+    }
+    pub fn proxy_registry(&self) -> Arc<ProxyRegistry> {
+        Arc::clone(&self.proxy_registry)
+    }
+    pub fn alive_set(&self) -> Arc<AliveDialerSet> {
+        Arc::clone(&self.alive_set)
+    }
+    pub fn connection_tracker(&self) -> Arc<ConnectionTracker> {
+        Arc::clone(&self.connection_tracker)
+    }
+    pub fn connection_pool(&self) -> Arc<ConnectionPool> {
+        Arc::clone(&self.connection_pool)
+    }
+    pub fn stats(&self) -> Arc<StatsManager> {
+        Arc::clone(&self.stats)
+    }
+    pub fn diagnostics(&self) -> SharedDiagnostics {
+        Arc::clone(&self.diagnostics)
+    }
+    pub fn dns_service(&self) -> DnsService {
+        self.state.dns_service.clone()
+    }
+    pub fn mode_controller(&self) -> Arc<ModeController> {
+        Arc::clone(&self.state.mode_controller)
+    }
+    pub fn cache_db(&self) -> Option<Arc<CacheDb>> {
+        self.cache_db.clone()
+    }
+    pub fn state_db(&self) -> Option<Arc<StateDb>> {
+        self.state_db.clone()
+    }
+    pub fn supervisor_handle(&self) -> Option<SubscriptionSupervisorHandle> {
+        self.supervisor_handle.read().clone()
+    }
+    #[cfg(feature = "native_api")]
+    pub fn observation(&self) -> Option<Arc<crate::observe::Observation>> {
+        self.state.native.read().clone()
+    }
+    #[cfg(feature = "native_api")]
+    pub fn observe_phase(&self) -> tokio::sync::watch::Receiver<EnginePhase> {
+        self.phase.subscribe()
+    }
+    #[cfg(feature = "native_api")]
+    pub fn set_phase(&self, phase: EnginePhase) {
+        let _ = self.phase.send(phase);
+    }
+    #[cfg(feature = "tailscale")]
+    pub fn tailscale_handle(
+        &self,
+    ) -> Arc<parking_lot::RwLock<Option<Arc<crate::tailscale::TailscaleManager>>>> {
+        Arc::clone(&self.tailscale)
     }
     pub fn set_datapath_executor(&self, tx: Option<mpsc::Sender<ControlMutationCommand>>) {
         *self.datapath_executor.write() = tx;

@@ -35,8 +35,8 @@ impl EngineStateHandles {
     ) -> FlowSnapshot {
         let mode = self.mode_controller.snapshot();
         #[cfg(feature = "native_api")]
-        let native_catalog = self
-            .native
+        let native = self.native.read().clone();
+        let native_catalog = native
             .as_ref()
             .map(|obs| obs.catalog.snapshot())
             .or_else(|| self.mode_controller.observation_catalog());
@@ -45,6 +45,7 @@ impl EngineStateHandles {
                 policy_fingerprint: view.policy_fingerprint,
                 mode_id: mode.mode_id,
             },
+            generation: view.generation,
             config,
             router,
             groups,
@@ -63,6 +64,8 @@ impl EngineStateHandles {
                 system_resolver: Arc::clone(&self.system_resolver),
             },
             mode,
+            #[cfg(feature = "native_api")]
+            native,
             #[cfg(feature = "native_api")]
             native_catalog,
             os_resolver,

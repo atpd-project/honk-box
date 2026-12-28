@@ -254,7 +254,7 @@ impl ConnectionObservation {
                 values: InputValues {
                     input: Input {
                         src: record.source,
-                        dst: record.destination,
+                        dst: record.destination.into(),
                         domain: None,
                         domain_source: None,
                         pid: (handoff.pid != 0).then_some(handoff.pid),

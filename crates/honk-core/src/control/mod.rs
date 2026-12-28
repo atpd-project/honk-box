@@ -148,13 +148,7 @@ impl Drop for ClashPublicationPause {
 }
 
 #[cfg(feature = "native_api")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EnginePhase {
-    Starting,
-    Running,
-    Draining,
-    Failed,
-}
+pub use crate::engine::EnginePhase;
 
 /// The main control plane.
 pub struct ControlPlane {

@@ -219,6 +219,25 @@ impl FlowStore {
         src: SocketAddr,
         dst: SocketAddr,
     ) -> Option<FlowGuard> {
+        self.begin_target(network, src, record::FlowDst::Ip(dst))
+    }
+
+    pub fn begin_domain(
+        self: &Arc<Self>,
+        network: Network,
+        src: SocketAddr,
+        host: String,
+        port: u16,
+    ) -> Option<FlowGuard> {
+        self.begin_target(network, src, record::FlowDst::Domain { host, port })
+    }
+
+    pub fn begin_target(
+        self: &Arc<Self>,
+        network: Network,
+        src: SocketAddr,
+        dst: record::FlowDst,
+    ) -> Option<FlowGuard> {
         if !self.recording.load(Ordering::Acquire) {
             return None;
         }
@@ -228,6 +247,10 @@ impl FlowStore {
         }
         let now = Instant::now();
         let id = Uuid::new_v4().to_string();
+        let initial_domain = match &dst {
+            record::FlowDst::Domain { host, .. } => Some(host.clone()),
+            record::FlowDst::Ip(_) => None,
+        };
         let mut record = Record {
             summary: Summary {
                 id: id.clone(),
@@ -254,7 +277,7 @@ impl FlowStore {
             input: Input {
                 src,
                 dst,
-                domain: None,
+                domain: initial_domain,
                 domain_source: None,
                 pid: None,
                 process_path: (),

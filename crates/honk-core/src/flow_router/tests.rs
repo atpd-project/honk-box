@@ -126,6 +126,7 @@ impl TestGeneration {
                 policy_fingerprint: self.router.policy_fingerprint(),
                 mode_id: self.mode.mode_id,
             },
+            generation: 1,
             config: Arc::clone(&self.config),
             router: self.router.clone(),
             groups: Arc::clone(&self.groups),
@@ -134,6 +135,8 @@ impl TestGeneration {
             bridges: Arc::clone(&self.bridges),
             dns: self.dns.clone(),
             mode: self.mode.clone(),
+            #[cfg(feature = "native_api")]
+            native: None,
             #[cfg(feature = "native_api")]
             native_catalog: self.native_catalog.clone(),
             os_resolver: None,

@@ -547,6 +547,8 @@ impl EngineCore {
         let modes = self.state.mode_controller.snapshot().modes().to_vec();
         #[cfg(feature = "tailscale")]
         let ts = self.tailscale.read().clone();
+        #[cfg(feature = "native_api")]
+        let native_obs = self.state.native.read().clone();
         let built = build_generation(
             &next_cfg,
             self.state.has_ebpf_inbound,
@@ -567,7 +569,7 @@ impl EngineCore {
                 #[cfg(feature = "tailscale")]
                 tailscale: ts,
                 #[cfg(feature = "native_api")]
-                native: self.state.native.as_ref(),
+                native: native_obs.as_ref(),
             }),
         )
         .map_err(|e| cfg_err("reload-build-failed", "config", e));
@@ -643,7 +645,8 @@ impl EngineCore {
                 diagnostic_update,
             );
             #[cfg(feature = "native_api")]
-            if let (Some(native), Some(identity)) = (&self.state.native, b.prepared_catalog) {
+            if let (Some(native), Some(identity)) = (&native_obs, b.prepared_catalog) {
+                b.dns_runtime.bind_flow_catalog(Arc::clone(&identity));
                 native.committed(identity, prev_gen, b.generation);
             }
             #[cfg(not(feature = "native_api"))]

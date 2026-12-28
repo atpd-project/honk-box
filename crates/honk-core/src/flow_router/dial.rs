@@ -257,6 +257,7 @@ impl FlowRouter {
         dec: FlowDecision,
         req: RouteReq<'_>,
         pn: Option<String>,
+        record: &super::observe::FlowRecord,
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
         let (mut dec, mut res) = self.prepare_dial(dec, req, false).await?;
         let mut stale_upgrades = 0u8;
@@ -298,6 +299,7 @@ impl FlowRouter {
                 }
             }
         };
+        record.record_decision(&dec, &proxy);
         let Some(tr) = self.enabled_tracker() else {
             return Ok(st);
         };
@@ -423,6 +425,7 @@ impl FlowRouter {
         dec: FlowDecision,
         req: RouteReq<'_>,
         pn: Option<String>,
+        record: &super::observe::FlowRecord,
     ) -> io::Result<Arc<dyn PacketTransport>> {
         let (mut dec, mut res) = self.prepare_dial(dec, req, true).await?;
         let mut stale_upgrades = 0u8;
@@ -457,6 +460,7 @@ impl FlowRouter {
                 }
             }
         };
+        record.record_decision(&dec, &proxy);
         let Some(tr) = self.enabled_tracker() else {
             return Ok(tp);
         };

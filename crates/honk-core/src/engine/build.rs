@@ -653,6 +653,28 @@ impl EngineCore {
         instance_locked: bool,
         legacy_config_dir: Option<&Path>,
     ) -> anyhow::Result<Arc<Self>> {
+        Self::build_with_observation(
+            cfg,
+            outbound_override,
+            process_lookup,
+            reporter,
+            instance_locked,
+            legacy_config_dir,
+            #[cfg(feature = "native_api")]
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_with_observation(
+        cfg: &Config,
+        outbound_override: Option<&str>,
+        process_lookup: Option<ProcessLookupFn>,
+        reporter: Option<DegradationReporter>,
+        instance_locked: bool,
+        legacy_config_dir: Option<&Path>,
+        #[cfg(feature = "native_api")] observation: Option<Arc<crate::observe::Observation>>,
+    ) -> anyhow::Result<Arc<Self>> {
         let resource_budget = ResourceBudget::for_host();
         let dns_socket_budget = DnsSocketBudget::new(resource_budget.dns_sockets);
         let (state_db, subscription_store) =
@@ -716,7 +738,16 @@ impl EngineCore {
             reporter.as_ref(),
         );
         #[cfg(feature = "native_api")]
-        let native = build_observation(&active_cfg);
+        let native = observation.or_else(|| build_observation(&active_cfg));
+        #[cfg(feature = "native_api")]
+        if let Some(obs) = &native {
+            alive_set.enable_health_history();
+            dns_provider
+                .current()
+                .bind_flow_catalog(obs.catalog.snapshot());
+            dns_provider.enable_lifecycle();
+            dns_service.attach_observer(Arc::downgrade(&obs.dns));
+        }
         #[cfg_attr(not(feature = "native_api"), allow(unused_mut))]
         let mut mode_controller = ModeController::new(&active_cfg, mode_db);
         #[cfg(feature = "native_api")]
@@ -840,7 +871,7 @@ fn assemble_core(p: CoreAssembleParts) -> Arc<EngineCore> {
         outbound_override: p.outbound_override,
         system_resolver: FlowDns::default_system_resolver(),
         #[cfg(feature = "native_api")]
-        native: p.native,
+        native: parking_lot::RwLock::new(p.native),
         has_ebpf_inbound,
         raw_default_dns: Arc::new(AtomicBool::new(
             !has_ebpf_inbound && p.started_config.dns == DnsConfig::default(),
@@ -887,6 +918,8 @@ fn assemble_core(p: CoreAssembleParts) -> Arc<EngineCore> {
         delivered_subscriptions: parking_lot::Mutex::new(HashSet::new()),
         generation: AtomicU64::new(p.generation),
         flow_router,
+        #[cfg(feature = "native_api")]
+        phase: tokio::sync::watch::channel(super::EnginePhase::Starting).0,
     })
 }
 
