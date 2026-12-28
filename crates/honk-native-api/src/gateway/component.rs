@@ -123,11 +123,14 @@ impl Lifecycle for UnifiedNativeApiComponent {
             .await?,
         );
         self.engine.set_phase(EnginePhase::Running);
-        let store = SourceStore::File(self.config_path.clone());
+        let store = SourceStore::File(self.config_path.clone().into());
         let initial = if self.own_config {
-            honk_core::configuration::load_operator_config_captured(&self.config_path)
-                .ok()
-                .map(|(_, sources)| sources)
+            honk_core::configuration::load_operator_config_captured(
+                &self.config_path,
+                &mut Vec::new(),
+            )
+            .ok()
+            .and_then(|(_, sources)| sources)
         } else {
             None
         };

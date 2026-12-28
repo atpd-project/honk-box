@@ -151,7 +151,7 @@ mod ebpf_projection {
         SafeError { code, message }
     }
 
-    pub(super) fn summary(
+    pub(in super::super) fn summary(
         observation: &DatapathObservation,
         instance: &str,
         healthy: bool,
@@ -248,7 +248,7 @@ mod ebpf_projection {
         }
     }
 
-    fn map_attachments(attachments: Vec<DatapathAttachment>) -> Vec<Attachment> {
+    pub(super) fn map_attachments(attachments: Vec<DatapathAttachment>) -> Vec<Attachment> {
         attachments
             .into_iter()
             .map(|attachment| {
@@ -408,7 +408,7 @@ pub(super) fn capability() -> Value {
 
 #[cfg(all(unix, feature = "gateway"))]
 mod x_honk_projection {
-    use super::ebpf_projection::safe_error;
+    use super::ebpf_projection::{map_attachments, safe_error};
     use super::*;
 
     #[derive(Serialize)]

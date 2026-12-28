@@ -41,7 +41,9 @@ struct Worker {
 }
 
 impl Worker {
-    pub(super) async fn deferred_subscriptions(&self) -> Result<Vec<uuid::Uuid>, ApiError> {
+    pub(super) async fn deferred_subscriptions(
+        &self,
+    ) -> Result<Vec<honk_config::subscription::Subscription>, ApiError> {
         match &self.subscriptions {
             Some(subs) => subs
                 .deferred_subscriptions()

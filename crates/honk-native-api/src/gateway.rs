@@ -640,7 +640,7 @@ async fn runtime(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Respo
         activated_at,
         config_revision,
         last_reload,
-        datapath_observation,
+        datapath_summary,
         degradations,
     ) = {
         let _config = state.config.read().await;

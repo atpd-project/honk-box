@@ -15,7 +15,6 @@ pub(crate) struct GenerationStamp {
 
 pub(crate) struct FlowSnapshot {
     pub(crate) stamp: GenerationStamp,
-    pub(crate) generation: u64,
     pub(crate) config: Arc<honk_config::Config>,
     pub(crate) router: honk_router::Router,
     pub(crate) groups: Arc<GroupManager>,

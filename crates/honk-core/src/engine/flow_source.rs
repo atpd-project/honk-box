@@ -45,7 +45,6 @@ impl EngineStateHandles {
                 policy_fingerprint: view.policy_fingerprint,
                 mode_id: mode.mode_id,
             },
-            generation: view.generation,
             config,
             router,
             groups,

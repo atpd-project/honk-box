@@ -126,7 +126,6 @@ impl TestGeneration {
                 policy_fingerprint: self.router.policy_fingerprint(),
                 mode_id: self.mode.mode_id,
             },
-            generation: 1,
             config: Arc::clone(&self.config),
             router: self.router.clone(),
             groups: Arc::clone(&self.groups),
