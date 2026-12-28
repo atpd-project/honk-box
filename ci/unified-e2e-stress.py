@@ -1288,9 +1288,11 @@ def run_singbox_control_group(
                 "listen": "127.0.0.1",
                 "listen_port": 22008,
                 "users": [{"password": HY2_PASS}], "ignore_client_bandwidth": True,
+                "masquerade": "https://www.bing.com",
                 "tls": {
                     "enabled": True,
                     "server_name": "localhost",
+                    "alpn": ["h3"],
                     "certificate_path": cert_path,
                     "key_path": key_path,
                 },
