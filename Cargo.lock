@@ -1902,6 +1902,7 @@ dependencies = [
  "honk-ebpf-runtime",
  "honk-group",
  "honk-outbound",
+ "honk-platform",
  "honk-provider",
  "honk-router",
  "http",
