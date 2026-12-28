@@ -276,7 +276,7 @@ PR4 不做一个大 PR，按上文 7 步拆成 6 个可独立合并的小 PR，�
 | 4a 差分装配 | 录两入口旧行为夹具；提取共用参数/源加载，两壳共用启动关闭；Windows 显式源检查先落地；修 dns-smoke `--mock-ebpf`/`--bpf-pin-root` 冲突 | 两路差分、无特权启动、失败清理；旧 TUN 所有权不动 | 无删除，可随时撤 |
 | 4b 合成 TUN | 纯转换表先行（`--tun`→`InboundConfig::Tun`、MTU 9000、auto-route 双位、tun-dns resolver-only、旁路快照只启动算一次），再原子切换所有源入口，删 `tun.rs` | 重载 tag 不同拒 `inbounds.tun`、S 变 E 同不重启、真实设备 TCP/UDP/DNS、路由清理 | ⚠️ 删 `tun.rs` 前肉嘟嘟审旧用例去向表 |
 | 4c 合并入口 | `main` 直调唯一装配，删 `core_entry.rs`/`userspace_entry`/选择逻辑；CLI 全参数统一（store/data-dir/outbound/log/debug/bpf/mock 矩阵 9 行） | 两平台 file/db 实例、后端矩阵逐行、双 API、真实 VM reload、退出重启 | ⚠️ 删入口文件前审；失败恢复两壳、保留新 TUN |
-| 4d 解耦 feature | `server/rprx/dns_syslog` 解除 `honk-box/core` 依赖，迁 CI/build/脚本全部调用，旧键暂保留可解析 | 特性图对照、组合矩阵（默认/无默认/三单开/两两/全开）脚本批量 `cargo check` 先照 cfg | 无删除 |
+| 4d 解耦 feature | `server/rprx/dns_syslog` 解除 `honk-box/core` 依赖，迁 CI/build/脚本全部调用，旧键暂保留可解析；编译开关改名对齐 sing-box `with_*`（见末节命名对照记录） | 特性图对照、组合矩阵（默认/无默认/三单开/两两/全开）脚本批量 `cargo check` 先照 cfg | 无删除 |
 | 4e 删旧键 | 删 `core` feature 及遗留 cfg，不留空别名 | `cargo metadata` 无键、`--features core` 负测只报未知、新配方全绿 | ⚠️ 删前核调用清零 |
 | 4f 合包验收 | Windows 单包合一、旧服务迁移/回退演练、三语文档、BUILD_INFO 全包核销、AWS 20G 三对六 run | 两路升级→写入→回退→读回；性能中位数回退 ≤5%；lychee 三语 | 试发布不过恢复两套配方 |
 
@@ -287,6 +287,10 @@ PR4 不做一个大 PR，按上文 7 步拆成 6 个可独立合并的小 PR，�
 sing-box 无 `native_api`、无 gateway mode：原生 API 是 service `type:"api"`（`service/api`，daemon gRPC），Clash 是 `experimental.clash_api` + `with_clash_api`，eBPF 入站 type `"ebpf"` + `with_ebpf`，按能力命名不按模式。
 
 PR4 命名处置：
-1. `honk-native-api/gateway` feature（实为 eBPF 观测适配）→ 改名 **`ebpf`**，对齐 sing-box `with_ebpf`/`TypeEBPF`；在 4d 解耦 feature 时顺手改。
+1. 编译开关改名对齐 sing-box `with_*`（青栀 2026-12-28 全开关对照，おじさん批准），在 **4d 解耦 feature** 时一并改，CI/脚本/文档里的 `--features` 同步迁：
+   - `ebpf` → **`with_ebpf`**，且 `honk-native-api/gateway`（实为 eBPF 观测适配）**并入 `with_ebpf`**，消掉双名，不留 `gateway` 别名；
+   - `clash_api` → **`with_clash_api`**；
+   - `tailscale` → **`with_tailscale`**。
+   已对齐同名的 `with_acme`/`with_naive_outbound`/`with_quic` 不动；honk 自有开关（`core`/`server`/`rprx`/`native_api(_ebpf)`/`mcp`/`dns_syslog`/`jemalloc`/`server_inbounds`）sing-box 无对应，不硬套 `with_` 前缀（`core` 反正 4e 删）。验收：`cargo metadata` 无旧键、旧名负测只报未知、特性组合矩阵全绿。
 2. `gateway_mode: bool`（内部所有权标志，非用户 mode）→ 改名 `has_ebpf_inbound`，或在 4c 单装配时直接删除；不留 mode 字样，验收时盯。
 3. `experimental.native_api` 配置键**暂不动**：与 `clash_api` 并列自洽；对齐 sing-box 需迁 `services:[{type:"api"}]`，属破坏性配置迁移，单独立项，不混进 PR4 改名。
