@@ -280,6 +280,7 @@ async fn prepare_control_plane_inputs(
             &modes,
             &mut shared,
         )?;
+        info!("Router ready with {} compiled routes", router.route_count());
         let proxy_registry = Arc::new(proxy::ProxyRegistry::default_resolver()?);
         let dns_cache = Arc::new(tokio::sync::Mutex::new(
             honk_dns::cache::DnsCache::new(config.dns.cache.max_size)

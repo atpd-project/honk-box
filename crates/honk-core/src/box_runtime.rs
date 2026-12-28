@@ -875,8 +875,14 @@ mod tests {
         )));
         rt.start().await.unwrap();
 
-        // Block `0.0.0.0:port2` via `127.0.0.2:port2` while leaving `127.0.0.1:port1` free.
-        let blocker = std::net::UdpSocket::bind(("127.0.0.2", port2)).unwrap();
+        // Block `0.0.0.0:port2` while leaving `127.0.0.1:port1` free (on Windows,
+        // `127.0.0.2:port2` does not block `0.0.0.0:port2`, whereas `0.0.0.0:port2` does).
+        let blocker_ip = if cfg!(windows) {
+            "0.0.0.0"
+        } else {
+            "127.0.0.2"
+        };
+        let blocker = std::net::UdpSocket::bind((blocker_ip, port2)).unwrap();
         let swapped = Config {
             inbounds: vec![
                 direct("a", "0.0.0.0", port2),
@@ -1181,9 +1187,14 @@ mod tests {
             .await
             .expect("sibling mixed listener must remain live");
 
-        // 2. Induce Phase-4 bind degradation via external 127.0.0.2 blockers and heal via live diff.
-        let udp_blocker = std::net::UdpSocket::bind(("127.0.0.2", udp_port)).unwrap();
-        let wg_blocker = std::net::UdpSocket::bind(("127.0.0.2", wg_port)).unwrap();
+        // 2. Induce Phase-4 bind degradation via external blockers and heal via live diff.
+        let blocker_ip = if cfg!(windows) {
+            "0.0.0.0"
+        } else {
+            "127.0.0.2"
+        };
+        let udp_blocker = std::net::UdpSocket::bind((blocker_ip, udp_port)).unwrap();
+        let wg_blocker = std::net::UdpSocket::bind((blocker_ip, wg_port)).unwrap();
         let mut widened = rotated.clone();
         widened.inbounds[1] = direct_cfg("0.0.0.0", 5353);
         widened.endpoints[0] = wg_cfg("0.0.0.0", 1320);
