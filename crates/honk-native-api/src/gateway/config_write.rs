@@ -70,7 +70,7 @@ mod unix_impl {
         hash: String,
         max_bytes: usize,
         #[cfg(test)]
-        sync_fault: Option<SyncFault>,
+        pub(super) sync_fault: Option<SyncFault>,
     }
 
     impl SourceFile {
@@ -587,7 +587,7 @@ mod unix_impl {
 
     #[cfg(test)]
     #[derive(Clone, Copy, Eq, PartialEq)]
-    enum SyncFault {
+    pub(super) enum SyncFault {
         File,
         Directory,
     }

@@ -477,8 +477,8 @@ async fn mcp_newly_implemented_13_tools_dispatch_on_userspace() {
     comp.close().await.unwrap();
 }
 
-#[test]
-fn mcp_negative_checks_catch_duplicate_rename_swap_injection_and_handler_swap() {
+#[tokio::test]
+async fn mcp_negative_checks_catch_duplicate_rename_swap_injection_and_handler_swap() {
     let valid: Vec<(&str, bool)> = FROZEN_READ_ONLY
         .iter()
         .map(|&n| (n, true))
@@ -523,10 +523,28 @@ fn mcp_negative_checks_catch_duplicate_rename_swap_injection_and_handler_swap() 
             .contains("list_devices")
     );
 
-    // 5. Handler swap check: distinct tools must map to distinct route targets
-    let get_status_req =
-        honk_adapter::mcp_dispatch::build_request("get_status", &json!({})).unwrap();
-    let get_memory_req =
-        honk_adapter::mcp_dispatch::build_request("get_memory", &json!({})).unwrap();
-    assert_ne!(get_status_req.path, get_memory_req.path);
+    // 5. Handler swap check: distinct tools must dispatch to distinct REST paths
+    struct PathCapture;
+    impl honk_adapter::mcp_dispatch::McpApi for PathCapture {
+        async fn call(
+            &self,
+            request: honk_adapter::mcp_dispatch::ApiRequest,
+        ) -> Result<Value, String> {
+            Ok(json!({ "method": request.method, "path": request.path }))
+        }
+
+        async fn watch_events(
+            &self,
+            _watch: honk_adapter::mcp_dispatch::EventWatch,
+        ) -> Result<Value, String> {
+            Ok(json!({ "path": "/api/v1/events" }))
+        }
+    }
+    let status_res = honk_adapter::mcp_dispatch::dispatch(&PathCapture, "get_status", &json!({}))
+        .await
+        .unwrap();
+    let memory_res = honk_adapter::mcp_dispatch::dispatch(&PathCapture, "get_memory", &json!({}))
+        .await
+        .unwrap();
+    assert_ne!(status_res["path"], memory_res["path"]);
 }
