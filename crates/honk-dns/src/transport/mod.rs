@@ -46,7 +46,6 @@ fn is_valid_response(query: &[u8], response: &[u8]) -> bool {
         .is_ok_and(|query| crate::response::ResponseTemplate::check(&query, response).is_ok())
 }
 
-#[cfg(unix)]
 pub use budget::DEFAULT_DNS_SOCKET_LIMIT;
 pub use budget::DnsSocketBudget;
 pub use budget::IdlePressureRelease;
