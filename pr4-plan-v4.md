@@ -281,3 +281,12 @@ PR4 不做一个大 PR，按上文 7 步拆成 6 个可独立合并的小 PR，�
 | 4f 合包验收 | Windows 单包合一、旧服务迁移/回退演练、三语文档、BUILD_INFO 全包核销、AWS 20G 三对六 run | 两路升级→写入→回退→读回；性能中位数回退 ≤5%；lychee 三语 | 试发布不过恢复两套配方 |
 
 分工：Helium 干 4a/4d 批量迁移和 cfg 长尾；4b/4c 语义步 Helium 施工、肉嘟嘟逐 PR 审、归朴验行为；听澜盯 CI 只跑受影响 lane，最后一次 ci:full。工期现实 10–16h、悲观约 24h；拆开的好处是每步可退、不用一锅端。
+
+## 命名对照记录（2026-12-28，青栀对照 sing-box，おじさん要求记下）
+
+sing-box 无 `native_api`、无 gateway mode：原生 API 是 service `type:"api"`（`service/api`，daemon gRPC），Clash 是 `experimental.clash_api` + `with_clash_api`，eBPF 入站 type `"ebpf"` + `with_ebpf`，按能力命名不按模式。
+
+PR4 命名处置：
+1. `honk-native-api/gateway` feature（实为 eBPF 观测适配）→ 改名 **`ebpf`**，对齐 sing-box `with_ebpf`/`TypeEBPF`；在 4d 解耦 feature 时顺手改。
+2. `gateway_mode: bool`（内部所有权标志，非用户 mode）→ 改名 `has_ebpf_inbound`，或在 4c 单装配时直接删除；不留 mode 字样，验收时盯。
+3. `experimental.native_api` 配置键**暂不动**：与 `clash_api` 并列自洽；对齐 sing-box 需迁 `services:[{type:"api"}]`，属破坏性配置迁移，单独立项，不混进 PR4 改名。
