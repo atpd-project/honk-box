@@ -389,7 +389,10 @@ async fn mcp_newly_implemented_13_tools_dispatch_on_userspace() {
         ("get_logs", json!({})),
         ("list_flows", json!({})),
         ("get_runtime_settings", json!({})),
-        ("watch_events", json!({ "timeout_secs": 1, "limit": 1 })),
+        (
+            "watch_events",
+            json!({ "timeout_secs": 1, "max_events": 1 }),
+        ),
     ]
     .into_iter()
     .enumerate()

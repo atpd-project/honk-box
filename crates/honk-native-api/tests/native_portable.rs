@@ -135,14 +135,13 @@ async fn masked_edit_rejected_without_write() {
         .send()
         .await
         .unwrap();
-    let etag = src_resp
-        .headers()
-        .get("etag")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_owned();
-    let masked_content = src_resp.text().await.unwrap();
+    assert!(
+        src_resp.headers().get("etag").is_none(),
+        "masked secret source must not emit a replaceable ETag"
+    );
+    let src_json: Value = src_resp.json().await.unwrap();
+    let sha = src_json["content_sha256"].as_str().unwrap().to_owned();
+    let masked_content = src_json["content"].as_str().unwrap().to_owned();
     assert!(
         !masked_content.contains(secret),
         "GET config source must mask listener secret"
@@ -152,9 +151,9 @@ async fn masked_edit_rejected_without_write() {
     let put_resp = client
         .put(format!("http://{addr}/api/v1/config/sources/{source_id}"))
         .header("Authorization", format!("Bearer {secret}"))
-        .header("If-Match", etag)
+        .header("If-Match", format!("\"{sha}\""))
         .header("Content-Type", "application/json")
-        .body(masked_content)
+        .json(&json!({ "content": masked_content }))
         .send()
         .await
         .unwrap();
@@ -175,8 +174,15 @@ async fn masked_edit_rejected_without_write() {
 async fn edit_replace_and_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let secret = "edit-replace-secret-1234";
+    let editable_path = dir.path().join("editable.json");
+    let editable_initial = json!({ "log": { "level": "info" } });
+    std::fs::write(
+        &editable_path,
+        serde_json::to_string_pretty(&editable_initial).unwrap(),
+    )
+    .unwrap();
     let cfg_val = json!({
-        "log": { "level": "info" },
+        "include": ["editable.json"],
         "experimental": {
             "native_api": {
                 "enabled": true,
@@ -200,7 +206,17 @@ async fn edit_replace_and_reopen() {
         .json()
         .await
         .unwrap();
-    let source_id = list["sources"][0]["id"].as_str().unwrap().to_owned();
+    let editable_src = list["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| {
+            s["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("editable.json"))
+        })
+        .expect("editable.json source entry");
+    let source_id = editable_src["id"].as_str().unwrap().to_owned();
     let src_resp = client
         .get(format!("http://{addr}/api/v1/config/sources/{source_id}"))
         .header("Authorization", format!("Bearer {secret}"))
@@ -215,14 +231,13 @@ async fn edit_replace_and_reopen() {
         .unwrap()
         .to_owned();
 
-    let mut updated = cfg_val.clone();
-    updated["log"]["level"] = json!("debug");
+    let updated = json!({ "log": { "level": "debug" } });
     let put_resp = client
         .put(format!("http://{addr}/api/v1/config/sources/{source_id}"))
         .header("Authorization", format!("Bearer {secret}"))
         .header("If-Match", etag)
         .header("Content-Type", "application/json")
-        .body(serde_json::to_string_pretty(&updated).unwrap())
+        .json(&json!({ "content": serde_json::to_string_pretty(&updated).unwrap() }))
         .send()
         .await
         .unwrap();
@@ -246,7 +261,7 @@ async fn edit_replace_and_reopen() {
             .json()
             .await
             .unwrap();
-        final_state = status["state"].as_str().unwrap_or("").to_owned();
+        final_state = status["status"].as_str().unwrap_or("").to_owned();
         if matches!(final_state.as_str(), "succeeded" | "failed" | "rejected") {
             break;
         }
@@ -254,7 +269,7 @@ async fn edit_replace_and_reopen() {
     }
     assert_eq!(final_state, "succeeded");
 
-    // Reopen file from disk and confirm updated content survived.
+    // Reopen config from disk and confirm updated content survived.
     let reopened = Config::from_file(path.to_str().unwrap()).unwrap();
     assert_eq!(reopened.log.effective_level(), "debug");
     comp.close().await.unwrap();
@@ -321,7 +336,7 @@ async fn userspace_flow_dns_events() {
         .json()
         .await
         .unwrap();
-    let items = flows["items"].as_array().expect("flows items array");
+    let items = flows["flows"].as_array().expect("flows array");
     assert!(!items.is_empty(), "userspace TCP flow must be recorded");
     let flow_id = items[0]["id"].as_str().unwrap();
 
@@ -362,7 +377,7 @@ async fn selector_changes_egress() {
 
     // Find group_id and member_id for `block`.
     let groups: Value = client
-        .get(format!("http://{addr}/api/v1/groups"))
+        .get(format!("http://{addr}/api/v1/groups?detail=full"))
         .header("Authorization", format!("Bearer {secret}"))
         .send()
         .await
@@ -370,7 +385,7 @@ async fn selector_changes_egress() {
         .json()
         .await
         .unwrap();
-    let group = groups["items"]
+    let group = groups
         .as_array()
         .unwrap()
         .iter()
@@ -420,8 +435,13 @@ async fn selector_changes_egress() {
 async fn ntfs_edit_dacl() {
     let dir = tempfile::tempdir().unwrap();
     let secret = "win-dacl-secret-1234";
+    let editable_path = dir.path().join("editable.json");
+    let editable_initial =
+        serde_json::to_string_pretty(&json!({ "log": { "level": "info" } })).unwrap();
+    honk_platform::secure_fs::write_atomic(&editable_path, editable_initial.as_bytes(), true)
+        .unwrap();
     let cfg_val = json!({
-        "log": { "level": "info" },
+        "include": ["editable.json"],
         "experimental": {
             "native_api": {
                 "enabled": true,
@@ -433,11 +453,7 @@ async fn ntfs_edit_dacl() {
         "outbounds": [{ "type": "direct", "tag": "direct" }],
         "route": { "final": "direct" }
     });
-    let (path, addr, _engine, comp) = start_native(&dir, &cfg_val).await;
-    // Harden initial config file so secure_fs accepts opening it, then edit via Native API
-    // and verify the replaced file passes strict private-file DACL validation.
-    let initial_bytes = std::fs::read(&path).unwrap();
-    honk_platform::secure_fs::write_atomic(&path, &initial_bytes, true).unwrap();
+    let (_path, addr, _engine, comp) = start_native(&dir, &cfg_val).await;
 
     let client = reqwest::Client::new();
     let list: Value = client
@@ -449,7 +465,17 @@ async fn ntfs_edit_dacl() {
         .json()
         .await
         .unwrap();
-    let source_id = list["sources"][0]["id"].as_str().unwrap().to_owned();
+    let editable_src = list["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| {
+            s["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("editable.json"))
+        })
+        .expect("editable.json source entry");
+    let source_id = editable_src["id"].as_str().unwrap().to_owned();
     let src_resp = client
         .get(format!("http://{addr}/api/v1/config/sources/{source_id}"))
         .header("Authorization", format!("Bearer {secret}"))
@@ -464,14 +490,13 @@ async fn ntfs_edit_dacl() {
         .unwrap()
         .to_owned();
 
-    let mut updated = cfg_val.clone();
-    updated["log"]["level"] = json!("warn");
+    let updated = json!({ "log": { "level": "warn" } });
     let put_resp = client
         .put(format!("http://{addr}/api/v1/config/sources/{source_id}"))
         .header("Authorization", format!("Bearer {secret}"))
         .header("If-Match", etag)
         .header("Content-Type", "application/json")
-        .body(serde_json::to_string_pretty(&updated).unwrap())
+        .json(&json!({ "content": serde_json::to_string_pretty(&updated).unwrap() }))
         .send()
         .await
         .unwrap();
@@ -488,14 +513,14 @@ async fn ntfs_edit_dacl() {
             .json()
             .await
             .unwrap();
-        if status["state"].as_str() == Some("succeeded") {
+        if status["status"].as_str() == Some("succeeded") {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
 
     // Replaced file must remain a non-reparse private file with protected DACL.
-    honk_platform::secure_fs::validate_private_file(&path)
+    honk_platform::secure_fs::validate_private_file(&editable_path)
         .expect("NTFS edited config file must retain hardened private DACL");
     comp.close().await.unwrap();
 }
