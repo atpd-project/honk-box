@@ -45,7 +45,7 @@ use honk_provider::{
 use honk_router::{CompiledPredicate, Router};
 #[cfg(feature = "native_api")]
 pub use selector::EnginePhase;
-#[cfg(any(feature = "native_api", feature = "clash_api"))]
+#[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
 pub use selector::{ControlError, ModeRequest, SelectionRequest, SelectionResult};
 use std::{
     collections::HashSet,
@@ -90,7 +90,7 @@ pub enum ControlMutationCommand {
         selection: String,
         result: oneshot::Sender<Result<ModeState, ModeMutationError>>,
     },
-    #[cfg(any(feature = "native_api", feature = "clash_api"))]
+    #[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
     SelectGroup {
         request: SelectionRequest,
         result: oneshot::Sender<Result<SelectionResult, ControlError>>,

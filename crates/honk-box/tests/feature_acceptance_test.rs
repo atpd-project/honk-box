@@ -125,6 +125,34 @@ fn minimal_build_serves_light_inbound_and_outbound_end_to_end() {
     assert_eq!(echoed.as_deref(), Some(payload.as_slice()), "{log}");
 }
 
+#[cfg(any(not(feature = "quic"), not(feature = "naive_outbound")))]
+fn run_with_timeout(cmd: &mut Command, label: &str) -> (bool, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let log_path = dir.path().join("out.log");
+    let out = std::fs::File::create(&log_path).unwrap();
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let text = String::from_utf8_lossy(&std::fs::read(&log_path).unwrap()).into_owned();
+    let status = status.unwrap_or_else(|| panic!("{label} hung past 15s: {text}"));
+    (status.success(), text)
+}
+
 #[cfg(not(feature = "quic"))]
 #[test]
 fn hysteria2_inbound_and_outbound_fail_closed_without_quic() {
@@ -172,17 +200,14 @@ fn hysteria2_inbound_and_outbound_fail_closed_without_quic() {
             .path()
             .join(format!("{}.json", label.replace(' ', "-")));
         std::fs::write(&config, source.to_string()).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_honk-box"))
-            .arg("--config")
-            .arg(&config)
-            .env("HONK_RUNTIME_DIR", directory.path())
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
-        assert!(
-            !output.status.success(),
-            "{label} unexpectedly succeeded: {text}"
+        let (ok, text) = run_with_timeout(
+            Command::new(env!("CARGO_BIN_EXE_honk-box"))
+                .arg("--config")
+                .arg(&config)
+                .env("HONK_RUNTIME_DIR", directory.path()),
+            label,
         );
+        assert!(!ok, "{label} unexpectedly succeeded: {text}");
         assert!(
             text.contains("quic"),
             "{label} error must name 'quic': {text}"
@@ -283,17 +308,14 @@ fn naive_inbound_admitted_and_outbound_fails_closed_without_naive_outbound() {
         .to_string(),
     )
     .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_honk-box"))
-        .arg("--config")
-        .arg(&outbound_cfg)
-        .env("HONK_RUNTIME_DIR", directory.path())
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
-    assert!(
-        !out.status.success(),
-        "naive outbound unexpectedly succeeded: {text}"
+    let (ok, text) = run_with_timeout(
+        Command::new(env!("CARGO_BIN_EXE_honk-box"))
+            .arg("--config")
+            .arg(&outbound_cfg)
+            .env("HONK_RUNTIME_DIR", directory.path()),
+        "naive outbound",
     );
+    assert!(!ok, "naive outbound unexpectedly succeeded: {text}");
     assert!(
         text.contains("naive_outbound"),
         "naive outbound error must name 'naive_outbound': {text}"

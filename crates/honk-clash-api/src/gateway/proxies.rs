@@ -9,7 +9,6 @@ use axum::{
     response::{IntoResponse, Json, Response},
 };
 use bytes::Bytes;
-use honk_config::Config;
 use std::sync::Arc;
 
 /// GET /group — list all configured proxy groups (sing-box/mihomo parity).

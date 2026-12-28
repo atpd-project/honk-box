@@ -6,6 +6,8 @@ use honk_config::endpoint::EndpointType;
 pub(crate) struct CompiledFeatures {
     pub(crate) tailscale: bool,
     pub(crate) wireguard: bool,
+    pub(crate) quic: bool,
+    pub(crate) naive_outbound: bool,
     pub(crate) clash_api: bool,
     pub(crate) v2ray_api: bool,
 }
@@ -14,12 +16,15 @@ impl CompiledFeatures {
     pub(crate) const THIS_BUILD: Self = Self {
         tailscale: cfg!(feature = "tailscale"),
         wireguard: cfg!(feature = "wireguard"),
+        quic: cfg!(feature = "quic"),
+        naive_outbound: cfg!(feature = "naive_outbound"),
         clash_api: cfg!(feature = "clash_api"),
         v2ray_api: cfg!(feature = "v2ray_api"),
     };
 
     /// Refuses a configuration that needs a feature this build lacks.
     pub(crate) fn admit(&self, config: &Config) -> anyhow::Result<()> {
+        crate::box_runtime::admit_protocol_features_with(config, self.quic, self.naive_outbound)?;
         for endpoint in &config.endpoints {
             let (feature, compiled) = match endpoint.kind() {
                 EndpointType::Tailscale => ("tailscale", self.tailscale),

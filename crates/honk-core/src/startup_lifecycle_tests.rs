@@ -622,6 +622,8 @@ async fn delay_without_a_url_refuses_a_chain_or_a_detoured_node() {
 const ROOTED_ANDROID: CompiledFeatures = CompiledFeatures {
     tailscale: true,
     wireguard: false,
+    quic: false,
+    naive_outbound: false,
     clash_api: true,
     v2ray_api: false,
 };

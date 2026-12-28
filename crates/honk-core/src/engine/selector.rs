@@ -2,7 +2,7 @@
 
 #[cfg(feature = "native_api")]
 use honk_group::group::SelectorMember;
-#[cfg(any(feature = "native_api", feature = "clash_api"))]
+#[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
 use honk_group::group::SelectorNetworks;
 
 #[cfg(feature = "native_api")]
@@ -14,7 +14,7 @@ pub enum EnginePhase {
     Failed,
 }
 
-#[cfg(any(feature = "native_api", feature = "clash_api"))]
+#[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
 #[derive(Debug)]
 pub enum ModeRequest {
     ClashMode(String),
@@ -22,10 +22,10 @@ pub enum ModeRequest {
     ClashSelection(String),
 }
 
-#[cfg(any(feature = "native_api", feature = "clash_api"))]
+#[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
 #[derive(Debug)]
 pub enum SelectionRequest {
-    #[cfg(feature = "clash_api")]
+    #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
     Name { group: String, member: String },
     #[cfg(feature = "native_api")]
     Native {
@@ -40,7 +40,7 @@ pub enum SelectionRequest {
     },
 }
 
-#[cfg(any(feature = "native_api", feature = "clash_api"))]
+#[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
 #[derive(Debug)]
 pub struct SelectionResult {
     #[cfg(feature = "native_api")]
@@ -56,7 +56,7 @@ pub struct SelectionResult {
     pub selection: Option<serde_json::Value>,
 }
 
-#[cfg(any(feature = "native_api", feature = "clash_api"))]
+#[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 pub enum ControlError {
     #[error("resource not found")]
@@ -84,7 +84,7 @@ fn native_group_name(
         .ok_or(ControlError::NotFound)
 }
 
-#[cfg(any(feature = "native_api", feature = "clash_api"))]
+#[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
 fn selection_error(error: honk_group::group::SelectorError) -> ControlError {
     match error {
         honk_group::group::SelectorError::GroupNotFound => ControlError::NotFound,
@@ -94,7 +94,7 @@ fn selection_error(error: honk_group::group::SelectorError) -> ControlError {
     }
 }
 
-#[cfg(any(feature = "native_api", feature = "clash_api"))]
+#[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
 impl super::EngineCore {
     /// Apply a group selector / override mutation while the caller already holds `reload_lock`.
     pub(crate) async fn apply_selector_locked(
@@ -106,7 +106,7 @@ impl super::EngineCore {
         #[cfg(feature = "native_api")]
         let native = self.state.native.read().clone();
         let (name, member, networks) = match request {
-            #[cfg(feature = "clash_api")]
+            #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
             SelectionRequest::Name { group, member } => {
                 let selected = manager
                     .selector_member_by_name(&group, &member)

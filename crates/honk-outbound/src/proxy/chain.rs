@@ -196,12 +196,11 @@ fn dial_tcp_over<'a>(
 ) -> impl Future<Output = anyhow::Result<ProxyStream>> + 'a {
     let is_routed_vmess = located && hop.node.protocol() == NodeProtocol::VMess;
     let dial = handler.dial_over(hop, carrier, target, target_domain, options);
-    let dial = if is_routed_vmess {
+    if is_routed_vmess {
         Either::Left(super::vmess::ROUTED_CARRIER.scope((), dial))
     } else {
         Either::Right(dial)
-    };
-    dial
+    }
 }
 
 /// Each hop owns its tasks and transport evidence, leaving the chain's

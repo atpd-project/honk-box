@@ -453,6 +453,7 @@ async fn run_userspace_daemon(
         None
     };
 
+    honk_core::box_runtime::admit_protocol_features(&cfg)?;
     #[cfg(feature = "native_api")]
     let native_observation = cfg.experimental.native_api.enabled.then(|| {
         Arc::new(honk_native_api::gateway::NativeObservation::new_portable(
