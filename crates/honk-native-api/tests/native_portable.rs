@@ -26,7 +26,16 @@ async fn start_native(
     Arc<EngineCore>,
     UnifiedNativeApiComponent,
 ) {
-    let path = write_config(dir, value);
+    let mut cfg_val = value.clone();
+    if cfg_val["experimental"]["native_api"]["listen"].as_str() == Some("127.0.0.1:0") {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        cfg_val["experimental"]["native_api"]["listen"] = json!(format!("127.0.0.1:{port}"));
+    }
+    let path = write_config(dir, &cfg_val);
     let cfg = Config::from_file(path.to_str().unwrap()).unwrap();
     let obs = Arc::new(NativeObservation::new_portable(&cfg));
     let engine = EngineCore::build_with_observation(
@@ -294,6 +303,21 @@ async fn userspace_flow_dns_events() {
     });
     let (_path, addr, engine, comp) = start_native(&dir, &cfg_val).await;
     let client = reqwest::Client::new();
+
+    // Activate flow recording through the real HTTP runtime settings endpoint
+    // (default RecorderMode::Auto stays paused until demand or explicit `on`).
+    let patch_resp = client
+        .patch(format!("http://{addr}/api/v1/runtime/settings"))
+        .header("Authorization", format!("Bearer {secret}"))
+        .json(&json!({ "record_flows": "on" }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        patch_resp.status().is_success(),
+        "PATCH /api/v1/runtime/settings must succeed, got {}",
+        patch_resp.status()
+    );
 
     // Start a real loopback TCP echo peer and drive a flow through FlowRouter.
     let echo_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
