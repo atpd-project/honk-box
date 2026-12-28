@@ -21,6 +21,7 @@ pub struct UnifiedNativeApiComponent {
     listen: SocketAddr,
     config_path: PathBuf,
     own_config: bool,
+    cli_tun: Option<honk_config::inbound::CliTunOptions>,
     datapath_cap: Option<Arc<dyn DatapathCapability>>,
     engine_level: parking_lot::Mutex<Option<EngineLevel>>,
     bound_addr: parking_lot::Mutex<Option<SocketAddr>>,
@@ -63,6 +64,7 @@ impl UnifiedNativeApiComponent {
             listen,
             config_path: config_path.to_path_buf(),
             own_config,
+            cli_tun: None,
             datapath_cap,
             engine_level: parking_lot::Mutex::new(Some(engine_level)),
             bound_addr: parking_lot::Mutex::new(None),
@@ -71,6 +73,11 @@ impl UnifiedNativeApiComponent {
             mcp_server: tokio::sync::Mutex::new(None),
             coordinator: tokio::sync::Mutex::new(None),
         }))
+    }
+
+    pub fn with_cli_tun(mut self, cli_tun: Option<honk_config::inbound::CliTunOptions>) -> Self {
+        self.cli_tun = cli_tun;
+        self
     }
 
     pub fn local_addr(&self) -> Option<SocketAddr> {
@@ -148,6 +155,7 @@ impl Lifecycle for UnifiedNativeApiComponent {
                 PathBuf::from(data_dir),
                 Arc::clone(&self.engine),
                 subs,
+                self.cli_tun.clone(),
             )
             .await;
         let engine_level = self.engine_level.lock().take().unwrap_or_default();
