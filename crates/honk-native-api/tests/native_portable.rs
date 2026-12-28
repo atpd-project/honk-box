@@ -184,7 +184,11 @@ async fn edit_replace_and_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let secret = "edit-replace-secret-1234";
     let editable_path = dir.path().join("editable.json");
-    let editable_initial = json!({ "log": { "level": "info" } });
+    let editable_initial = json!({
+        "route": {
+            "rules": [{ "domain": ["initial.test"], "outbound": "direct" }]
+        }
+    });
     std::fs::write(
         &editable_path,
         serde_json::to_string_pretty(&editable_initial).unwrap(),
@@ -240,7 +244,11 @@ async fn edit_replace_and_reopen() {
         .unwrap()
         .to_owned();
 
-    let updated = json!({ "log": { "level": "debug" } });
+    let updated = json!({
+        "route": {
+            "rules": [{ "domain": ["updated.test"], "outbound": "direct" }]
+        }
+    });
     let put_resp = client
         .put(format!("http://{addr}/api/v1/config/sources/{source_id}"))
         .header("Authorization", format!("Bearer {secret}"))
@@ -250,12 +258,13 @@ async fn edit_replace_and_reopen() {
         .send()
         .await
         .unwrap();
+    let status = put_resp.status();
+    let body_text = put_resp.text().await.unwrap();
     assert!(
-        put_resp.status().is_success(),
-        "valid edit must succeed, got {}",
-        put_resp.status()
+        status.is_success(),
+        "valid edit must succeed, got {status}: {body_text}"
     );
-    let op: Value = put_resp.json().await.unwrap();
+    let op: Value = serde_json::from_str(&body_text).unwrap();
     let op_id = op["operation_id"].as_str().unwrap();
 
     // Wait for operation terminal completion.
@@ -280,7 +289,12 @@ async fn edit_replace_and_reopen() {
 
     // Reopen config from disk and confirm updated content survived.
     let reopened = Config::from_file(path.to_str().unwrap()).unwrap();
-    assert_eq!(reopened.log.effective_level(), "debug");
+    assert_eq!(reopened.route.rules.len(), 1);
+    assert!(
+        std::fs::read_to_string(&editable_path)
+            .unwrap()
+            .contains("updated.test")
+    );
     comp.close().await.unwrap();
 }
 
@@ -460,8 +474,12 @@ async fn ntfs_edit_dacl() {
     let dir = tempfile::tempdir().unwrap();
     let secret = "win-dacl-secret-1234";
     let editable_path = dir.path().join("editable.json");
-    let editable_initial =
-        serde_json::to_string_pretty(&json!({ "log": { "level": "info" } })).unwrap();
+    let editable_initial = serde_json::to_string_pretty(&json!({
+        "route": {
+            "rules": [{ "domain": ["initial-ntfs.test"], "outbound": "direct" }]
+        }
+    }))
+    .unwrap();
     honk_platform::secure_fs::write_atomic(&editable_path, editable_initial.as_bytes(), true)
         .unwrap();
     let cfg_val = json!({
@@ -514,7 +532,11 @@ async fn ntfs_edit_dacl() {
         .unwrap()
         .to_owned();
 
-    let updated = json!({ "log": { "level": "warn" } });
+    let updated = json!({
+        "route": {
+            "rules": [{ "domain": ["updated-ntfs.test"], "outbound": "direct" }]
+        }
+    });
     let put_resp = client
         .put(format!("http://{addr}/api/v1/config/sources/{source_id}"))
         .header("Authorization", format!("Bearer {secret}"))
@@ -524,8 +546,13 @@ async fn ntfs_edit_dacl() {
         .send()
         .await
         .unwrap();
-    assert!(put_resp.status().is_success());
-    let op: Value = put_resp.json().await.unwrap();
+    let status = put_resp.status();
+    let body_text = put_resp.text().await.unwrap();
+    assert!(
+        status.is_success(),
+        "NTFS valid edit must succeed, got {status}: {body_text}"
+    );
+    let op: Value = serde_json::from_str(&body_text).unwrap();
     let op_id = op["operation_id"].as_str().unwrap();
     for _ in 0..50 {
         let status: Value = client
