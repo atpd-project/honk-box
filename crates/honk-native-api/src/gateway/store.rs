@@ -19,6 +19,7 @@ pub(crate) mod db;
 pub(crate) mod startup;
 
 pub(crate) use db::DbStore;
+#[cfg(all(unix, feature = "gateway"))]
 pub(crate) use startup::DatabaseStartup;
 
 /// Revision fence taken before a candidate is validated and checked again on commit.

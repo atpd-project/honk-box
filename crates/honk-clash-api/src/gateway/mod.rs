@@ -454,7 +454,7 @@ pub(crate) fn test_sing_api_engine(config: &Config) -> Engine {
         honk_core::engine::EngineCore::build_with_options(config, None, None, None, false, None)
             .expect("build EngineCore for sing_api test");
     let (reload, _rx) = honk_core::configuration::ReloadRequester::new(None);
-    let (_layer, log_handle) = logs::ClashLogLayer::new("info");
+    let log_handle = logs::layer::<tracing_subscriber::Registry>().1;
     let component = GatewayClashApiComponent::from_engine(config, core, reload, log_handle)
         .expect("build GatewayClashApiComponent")
         .expect("api service enabled");

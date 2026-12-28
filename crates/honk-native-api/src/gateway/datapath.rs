@@ -1,7 +1,9 @@
 //! One projection of backend-owned observations for runtime and datapath reads.
 
+#[cfg(all(unix, feature = "gateway"))]
+use super::timestamp;
 use super::{
-    NativeState, full_detail, invalid_query, parse_query, timestamp,
+    NativeState, full_detail, invalid_query, parse_query,
     types::{ApiError, DatapathSummary, RequestId},
 };
 use axum::{
