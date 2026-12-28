@@ -1511,6 +1511,7 @@ jobs:
             Write-Host "::error::Expected named compile_error! for --features native_api_ebpf on Windows; exit=$exitNativeEbpf"
             exit 1
           }
+          exit 0
 
       # honk-adapter, honk-endpoint and most of honk-router have no Windows-specific
       # code, so the Linux `test` lane covers their tests; the clippy leg still builds them.
