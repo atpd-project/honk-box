@@ -10,6 +10,7 @@ mod cli;
 mod core_entry;
 #[cfg(all(not(all(unix, feature = "core")), any(windows, test)))]
 mod dll;
+mod launch;
 #[cfg(not(all(unix, feature = "core")))]
 mod process;
 #[cfg(not(all(unix, feature = "core")))]
@@ -74,7 +75,6 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(not(all(unix, feature = "core")))]
 mod userspace_entry {
-    use std::io;
     use std::net::Ipv4Addr;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -122,31 +122,9 @@ mod userspace_entry {
         auto_route: bool,
     }
 
-    /// Parse optional `TOKIO_WORKER_THREADS` override (`None` / invalid / `0` uses
-    /// Tokio's default multi-thread worker pool across available CPUs).
-    fn parse_worker_threads(raw: Option<&str>) -> Option<usize> {
-        raw.and_then(|v| v.trim().parse::<usize>().ok())
-            .filter(|&n| n > 0)
-    }
-
-    fn build_tokio_runtime() -> io::Result<tokio::runtime::Runtime> {
-        let env_val = std::env::var("TOKIO_WORKER_THREADS").ok();
-        match parse_worker_threads(env_val.as_deref()) {
-            Some(1) => tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build(),
-            Some(n) => tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(n)
-                .enable_all()
-                .build(),
-            None => tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build(),
-        }
-    }
-
     /// `own_config` is false if the arguments name a merged copy of the user's files.
     pub(super) fn run_with_args(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
+        crate::launch::validate_raw_daemon_args(&args, crate::launch::TargetPlatform::current())?;
         honk_platform::configure_process_environment();
         let _timer_resolution = honk_platform::enable_high_resolution_timer();
         // The filter covers the console only: `/logs` clients choose their own level.
@@ -162,13 +140,14 @@ mod userspace_entry {
         };
         subscriber.init();
 
-        let runtime = build_tokio_runtime()?;
-        runtime.block_on(async_main(
+        let runtime = crate::launch::build_tokio_runtime(true, false)?;
+        let result = runtime.block_on(async_main(
             args,
             own_config,
             #[cfg(feature = "clash_api")]
             log_handle,
-        ))
+        ));
+        crate::launch::log_fatal_result(result)
     }
 
     async fn async_main(
@@ -177,7 +156,8 @@ mod userspace_entry {
         #[cfg(feature = "clash_api")] log_handle: honk_core::clash_log::ClashLogHandle,
     ) -> anyhow::Result<()> {
         let cli = Cli::parse_from(args);
-        let mut cfg = honk_config::Config::from_file(cli.config.to_str().unwrap())
+        let config_path = crate::launch::config_path_str(&cli.config)?;
+        let mut cfg = honk_config::Config::from_file(config_path)
             .with_context(|| format!("failed to parse config '{}'", cli.config.display()))?;
         honk_core::install_roots(&cfg)?;
         let _namespaces = honk_transport::netns::install(&cfg.network_namespaces)?;
@@ -364,11 +344,14 @@ mod userspace_entry {
                             honk_adapter::refuse_placeholder(&raw).map_err(|_| {
                                 honk_core::configuration::ActivationFailure::Rejected
                             })?;
-                            let mut new_cfg =
-                                honk_config::Config::from_file(reload_path.to_str().unwrap_or(""))
-                                    .map_err(|_| {
-                                        honk_core::configuration::ActivationFailure::Rejected
-                                    })?;
+                            let reload_path_str = crate::launch::config_path_str(&reload_path)
+                                .map_err(|_| {
+                                    honk_core::configuration::ActivationFailure::Rejected
+                                })?;
+                            let mut new_cfg = honk_config::Config::from_file(reload_path_str)
+                                .map_err(|_| {
+                                    honk_core::configuration::ActivationFailure::Rejected
+                                })?;
                             honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg)
                                 .await
                                 .map_err(|_| {
@@ -464,7 +447,14 @@ mod userspace_entry {
                     _ = tokio::signal::ctrl_c() => break,
                     _ = sigterm.recv() => break,
                     _ = sighup.recv() => {
-                        match honk_config::Config::from_file(cli.config.to_str().unwrap()) {
+                        let Ok(path_str) = crate::launch::config_path_str(&cli.config) else {
+                            tracing::warn!(
+                                path = %cli.config.display(),
+                                "SIGHUP reload: config path is not valid UTF-8"
+                            );
+                            continue;
+                        };
+                        match honk_config::Config::from_file(path_str) {
                             Ok(mut new_cfg) => {
                                 if let Err(err) = honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg).await {
                                     tracing::warn!(error = %err, "SIGHUP reload: failed to prepare remote rule_sets");
@@ -496,7 +486,7 @@ mod userspace_entry {
 
     #[cfg(test)]
     mod runtime_tests {
-        use super::parse_worker_threads;
+        use crate::launch::parse_worker_threads;
 
         #[test]
         fn worker_threads_respects_override_and_platform_default() {

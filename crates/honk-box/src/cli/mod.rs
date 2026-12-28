@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use honk_config::Config;
 
+use crate::launch;
+
 /// Result of pre-dispatching `argv`:
 /// - `Handled(Ok(()))` / `Handled(Err(_))`: management command finished; exit immediately.
 /// - `Run(args)`: hand off `args` (with `-D` already applied and `-c`/`-C` merged) to the runtime.
@@ -130,6 +132,25 @@ fn dispatch_args(args: &[String]) -> Dispatch {
         i += 1;
     }
 
+    if matches!(subcommand.as_deref(), Some("run") | None) {
+        if let Err(err) = launch::validate_daemon_launch(
+            &global.config_paths,
+            &global.config_dirs,
+            global.directory.as_deref(),
+            &rest,
+            launch::TargetPlatform::current(),
+        ) {
+            return Dispatch::Handled(Err(err));
+        }
+        if let Err(err) = apply_global_opts(&global) {
+            return Dispatch::Handled(Err(err));
+        }
+        return match build_run_args(&program, &global, &rest) {
+            Ok((run_args, merged)) => Dispatch::Run(run_args, merged),
+            Err(err) => Dispatch::Handled(Err(err)),
+        };
+    }
+
     if let Err(err) = apply_global_opts(&global) {
         return Dispatch::Handled(Err(err));
     }
@@ -150,11 +171,7 @@ fn dispatch_args(args: &[String]) -> Dispatch {
         Some("generate") => Dispatch::Handled(generate::run(&rest)),
         Some("api") => Dispatch::Handled(api::run_api(&rest)),
         Some("tools") => Dispatch::Handled(api::run_tools(&rest)),
-        Some("run") | None => match build_run_args(&program, &global, &rest) {
-            Ok((run_args, merged)) => Dispatch::Run(run_args, merged),
-            Err(err) => Dispatch::Handled(Err(err)),
-        },
-        Some(_) => unreachable!(),
+        _ => unreachable!(),
     }
 }
 
@@ -233,7 +250,7 @@ fn build_run_args(
         out.push("-c".to_owned());
         out.push(global.config_paths[0].to_string_lossy().into_owned());
     } else if total_sources > 1 || !global.config_dirs.is_empty() || is_single_stdin {
-        let merged = merge_config_sources(&global.config_paths, &global.config_dirs)?;
+        let merged = merge_config_sources_strict(&global.config_paths, &global.config_dirs)?;
         let rendered = serde_json::to_string_pretty(&merged)?;
         let merged_path = write_merged_temp_config(&rendered)?;
         out.push("-c".to_owned());
@@ -272,6 +289,14 @@ fn write_merged_temp_config(rendered: &str) -> Result<MergedConfig> {
 }
 
 fn collect_config_files(paths: &[PathBuf], dirs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    collect_config_files_inner(paths, dirs, true)
+}
+
+fn collect_config_files_inner(
+    paths: &[PathBuf],
+    dirs: &[PathBuf],
+    allow_default_fallback: bool,
+) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for p in paths {
         files.push(p.clone());
@@ -291,7 +316,13 @@ fn collect_config_files(paths: &[PathBuf], dirs: &[PathBuf]) -> Result<Vec<PathB
         files.extend(entries);
     }
     if files.is_empty() {
-        files.push(PathBuf::from("config.json"));
+        if allow_default_fallback {
+            files.push(PathBuf::from("config.json"));
+        } else {
+            bail!(
+                "configured -c/--config or -C/--config-directory expanded to zero JSON config files"
+            );
+        }
     } else {
         // Align with sing-box: sort all collected config paths lexicographically so
         // merge precedence is deterministic and independent of CLI flag order.
@@ -304,7 +335,14 @@ fn collect_config_files(paths: &[PathBuf], dirs: &[PathBuf]) -> Result<Vec<PathB
 /// semantics (paths sorted globally; arrays concatenate in path order; objects
 /// merge recursively; first file's scalar wins on conflict).
 pub fn merge_config_sources(paths: &[PathBuf], dirs: &[PathBuf]) -> Result<serde_json::Value> {
-    let files = collect_config_files(paths, dirs)?;
+    merge_config_files(collect_config_files(paths, dirs)?)
+}
+
+fn merge_config_sources_strict(paths: &[PathBuf], dirs: &[PathBuf]) -> Result<serde_json::Value> {
+    merge_config_files(collect_config_files_inner(paths, dirs, false)?)
+}
+
+fn merge_config_files(files: Vec<PathBuf>) -> Result<serde_json::Value> {
     let mut merged = serde_json::Value::Object(serde_json::Map::new());
     for file in &files {
         let raw = read_config_source(file)?;
@@ -703,5 +741,82 @@ mod tests {
         drop(first);
         assert!(!path.exists());
         assert!(second.0.exists());
+    }
+
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|v| (*v).to_owned()).collect()
+    }
+
+    #[test]
+    fn dispatch_accepts_store_db_with_config_before_or_after_run() {
+        for args in [
+            argv(&["honk-box", "run", "--store", "db", "-c", "a.json"]),
+            argv(&["honk-box", "-c", "a.json", "--store", "db"]),
+            argv(&["honk-box", "-c", "a.json", "run", "--store=db"]),
+        ] {
+            match dispatch_args(&args) {
+                Dispatch::Run(out, merged) => {
+                    assert!(merged.is_none());
+                    assert!(out.windows(2).any(|w| w == ["-c", "a.json"]), "{out:?}");
+                }
+                Dispatch::Handled(res) => {
+                    panic!("expected Dispatch::Run for {args:?}, got {res:?}")
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dispatch_rejects_invalid_store_db_and_backend_flag_combinations() {
+        for args in [
+            argv(&["honk-box", "run", "--store", "db"]),
+            argv(&["honk-box", "--store", "db", "-c", "stdin"]),
+            argv(&["honk-box", "--store", "db", "-C", "conf.d"]),
+            argv(&["honk-box", "--store", "db", "-c", "a.json", "-c", "b.json"]),
+            argv(&[
+                "honk-box",
+                "-c",
+                "a.json",
+                "--mock-ebpf",
+                "--bpf-pin-root",
+                "/sys/fs/bpf",
+            ]),
+            argv(&[
+                "honk-box",
+                "-c",
+                "a.json",
+                "--mock-ebpf",
+                "--bpf-object",
+                "foo.o",
+            ]),
+        ] {
+            match dispatch_args(&args) {
+                Dispatch::Handled(Err(_)) => {}
+                Dispatch::Handled(Ok(())) => {
+                    panic!("expected error for {args:?}, got Ok")
+                }
+                Dispatch::Run(out, _) => {
+                    panic!("expected error for {args:?}, got Run({out:?})")
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn run_rejects_empty_config_directory_while_tools_keep_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("README.txt"), "not json").unwrap();
+        let dir_str = dir.path().to_str().unwrap();
+
+        match dispatch_args(&argv(&["honk-box", "run", "-C", dir_str])) {
+            Dispatch::Handled(Err(err)) => {
+                assert!(err.to_string().contains("zero JSON config files"), "{err}");
+            }
+            Dispatch::Handled(Ok(())) => panic!("expected error for empty -C dir"),
+            Dispatch::Run(out, _) => panic!("expected error for empty -C dir, got {out:?}"),
+        }
+
+        let fallback = collect_config_files(&[], &[dir.path().to_path_buf()]).unwrap();
+        assert_eq!(fallback, vec![PathBuf::from("config.json")]);
     }
 }

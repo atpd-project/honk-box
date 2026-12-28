@@ -508,8 +508,6 @@ def _run_smoke(project_root: Path) -> None:
     try:
         temporary = tempfile.TemporaryDirectory(prefix="honk-dns-smoke-")
         workdir = Path(temporary.name)
-        pin_root = workdir / "bpf"
-        pin_root.mkdir()
         config_path = workdir / "smoke.json"
 
         upstream = DeterministicUdpDns()
@@ -532,8 +530,6 @@ def _run_smoke(project_root: Path) -> None:
                 str(binary),
                 "--config",
                 str(config_path),
-                "--bpf-pin-root",
-                str(pin_root),
                 "--mock-ebpf",
             ],
             cwd=workdir,
