@@ -427,9 +427,14 @@ mod tests {
         std::fs::create_dir(&weak_dir).unwrap();
         let weak_target = weak_dir.join("target.bin");
         std::fs::write(&weak_target, b"old").unwrap();
+        let weak_parent = open_existing_dir(&weak_dir).unwrap();
+        assert_eq!(
+            weak_parent.inspect_file("target.bin").unwrap_err(),
+            SecureFsError::Unsafe(RefusalRule::WeakPermissions),
+            "precondition: existing target must carry a weak/inherited DACL before write_atomic"
+        );
         write_atomic(&weak_target, b"new", true).unwrap();
         assert_eq!(std::fs::read(&weak_target).unwrap(), b"new");
-        let weak_parent = open_existing_dir(&weak_dir).unwrap();
         weak_parent
             .inspect_file("target.bin")
             .expect("replaced file must have a strict protected 3-SID DACL");
