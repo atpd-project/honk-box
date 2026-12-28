@@ -360,6 +360,7 @@ async fn ui_download_cleanup() {
                     b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nNOTAZIP!",
                 )
                 .await;
+            let _ = sock.shutdown().await;
         }
     });
 
@@ -377,11 +378,17 @@ async fn ui_download_cleanup() {
         "route": { "final": "direct" }
     });
     let (_addr, _engine, state, server) = spawn_clash(&cfg_val, None).await;
-    // Wait for background download task to finish and clean up any temporary file.
+    // Wait for the background download task to fetch the corrupt archive first,
+    // then join it cleanly so temp-file cleanup finishes before we inspect `ui_dir`.
+    tokio::time::timeout(std::time::Duration::from_secs(10), zip_server)
+        .await
+        .expect("UI download must connect to mock zip server")
+        .unwrap();
+    // Give the extractor a brief moment to fail and drop the temp file before stopping.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     if let Some(mut task) = state.ui_download.lock().await.take() {
         let _ = task.stop_and_join().await;
     }
-    zip_server.await.unwrap();
     server.abort();
 
     // Directory must have no leftover partial or temp archive files after corrupt download.
