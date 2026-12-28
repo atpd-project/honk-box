@@ -30,9 +30,11 @@ pub(crate) use gateway::report_runtime_admission_error;
 pub use gateway::*;
 #[cfg(test)]
 pub(crate) use gateway::{
-    RotatingLogFile, open_state_db, prepare_nfqueue_startup, prepare_runtime_data_dir,
+    RotatingLogFile, prepare_nfqueue_startup, prepare_runtime_data_dir,
     prepare_runtime_data_dir_with_fallback,
 };
+#[cfg(test)]
+pub(crate) use honk_provider::state::startup::open_state_db;
 #[cfg(all(test, feature = "ebpf"))]
 pub(crate) use process::apply_memlock_rlimit;
 #[cfg(test)]

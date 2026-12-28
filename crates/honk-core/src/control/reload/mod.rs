@@ -10,9 +10,11 @@ mod transaction;
 mod warm;
 pub(in crate::control) use warm::WarmTask;
 
+#[cfg(test)]
+pub(in crate::control) use fingerprint::subscription_nodes_unchanged;
 pub(in crate::control) use fingerprint::{
     declaring_sources_replaced, dns_routing_state_reusable, effective_config_unchanged,
-    routing_policy_changed, routing_state_reusable, subscription_nodes_unchanged,
+    routing_policy_changed, routing_state_reusable,
 };
 pub use policy::{LogFiles, StartupDowngrades, restart_required_fields};
 #[cfg(test)]
@@ -27,18 +29,19 @@ pub(in crate::control) use warm::{
 };
 
 #[cfg(test)]
-pub(in crate::control) use subscription::config_with_subscription_nodes;
+pub(in crate::control) use crate::engine::reload::config_with_subscription_nodes;
 
-#[cfg(test)]
-pub(in crate::control) use connectivity::sync_health_check_nodes;
 pub(in crate::control) use connectivity::{
-    OutboundHealthIndex, bare_node_datapath_alive, build_outbound_id_map,
-    build_outbound_id_map_with_plan, extend_route_health_dependencies,
-    group_check_url_registrations, group_connectivity_snapshot, group_datapath_alive,
+    OutboundHealthIndex, bare_node_datapath_alive, build_outbound_id_map_with_plan,
+    extend_route_health_dependencies, group_check_url_registrations, group_datapath_alive,
     health_registrations, idle_group_registrations, initial_route_connectivity,
     install_interrupt_callback, install_selector_warm_callback, open_group_connectivity,
     publish_group_connectivity, publish_group_probe_state, routing_plan_connectivity_snapshot,
     sync_probe_intervals,
+};
+#[cfg(test)]
+pub(in crate::control) use connectivity::{
+    build_outbound_id_map, group_connectivity_snapshot, sync_health_check_nodes,
 };
 
 #[derive(Clone, Copy, Debug, Default)]

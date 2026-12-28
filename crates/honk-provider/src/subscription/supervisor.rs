@@ -117,7 +117,7 @@ pub fn same_subscription_worker_set(left: &[Subscription], right: &[Subscription
         })
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SubscriptionAuthorizations {
     next_revision: u64,
     active: HashMap<uuid::Uuid, u64>,

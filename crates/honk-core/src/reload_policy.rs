@@ -31,12 +31,12 @@ pub(crate) fn shared_restart_required_fields(
     candidate: &Config,
 ) -> Vec<RestartField> {
     let mut changed = Vec::new();
-    let tuns = |cfg: &Config| -> Vec<_> {
+    fn tuns(cfg: &Config) -> Vec<&honk_config::inbound::TunInboundConfig> {
         cfg.inbounds
             .iter()
             .filter_map(honk_config::inbound::InboundConfig::as_tun)
             .collect()
-    };
+    }
     if tuns(current) != tuns(candidate) {
         changed.push(RestartField {
             path: "inbounds.tun",
@@ -68,12 +68,12 @@ pub(crate) fn shared_restart_required_fields(
 /// datapath policy (`control::reload::restart_required_fields`).
 pub fn restart_required_fields(current: &Config, candidate: &Config) -> Vec<RestartField> {
     let mut changed = shared_restart_required_fields(current, candidate);
-    let ebpfs = |cfg: &Config| -> Vec<_> {
+    fn ebpfs(cfg: &Config) -> Vec<&honk_config::inbound::EbpfInboundConfig> {
         cfg.inbounds
             .iter()
             .filter_map(honk_config::inbound::InboundConfig::as_ebpf)
             .collect()
-    };
+    }
     if ebpfs(current) != ebpfs(candidate) {
         changed.push(RestartField {
             path: "inbounds",

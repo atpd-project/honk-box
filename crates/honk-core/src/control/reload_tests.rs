@@ -3771,7 +3771,7 @@ async fn changed_selector_bare_endpoint_is_purged_before_failed_replacement() {
     assert!(!cp.selector_bare_warm.lock().contains_key(&node.id));
     assert_eq!(
         cp.stats
-            .warm_snapshot(&generation, &cp.connection_pool)
+            .warm_snapshot(&generation, &*cp.connection_pool)
             .selector_nodes,
         0
     );

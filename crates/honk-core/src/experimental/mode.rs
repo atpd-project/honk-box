@@ -650,7 +650,7 @@ impl ModeController {
             .observation
             .read()
             .as_ref()
-            .map(|obs| obs.catalog.snapshot().groups)
+            .map(|obs| obs.catalog.snapshot().groups.clone())
             .unwrap_or_default();
         self.apply_change(move |current| {
             #[cfg(feature = "native_api")]
@@ -682,7 +682,7 @@ impl ModeController {
             .observation
             .read()
             .as_ref()
-            .map(|obs| obs.catalog.snapshot().groups)
+            .map(|obs| obs.catalog.snapshot().groups.clone())
             .unwrap_or_default();
         self.apply_change(move |current| {
             #[cfg(feature = "native_api")]

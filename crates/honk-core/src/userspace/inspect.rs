@@ -10,7 +10,7 @@ impl UserspaceRouter {
     /// Configuration and compiled rules of one state.
     pub fn routing_view(&self) -> (Arc<Config>, Router) {
         let view = self.view();
-        (view.config, view.router)
+        (Arc::clone(&view.config), view.router.clone())
     }
     pub fn generation(&self) -> u64 {
         self.core.generation()

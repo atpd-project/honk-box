@@ -1,7 +1,4 @@
 use super::*;
-use honk_provider::config_diagnostics::DiagnosticUpdate;
-
-pub(in crate::control) use crate::engine::reload::config_with_subscription_nodes;
 
 impl ControlPlane {
     async fn merge_subscription_nodes_locked(

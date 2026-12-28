@@ -214,7 +214,11 @@ impl UserspaceRouter {
     }
     pub fn outbound_view(&self) -> (Arc<Config>, Arc<GroupManager>, Arc<OutboundRuntimeRegistry>) {
         let view = self.view();
-        (view.config, view.groups, view.runtimes)
+        (
+            Arc::clone(&view.config),
+            Arc::clone(&view.groups),
+            Arc::clone(&view.runtimes),
+        )
     }
     pub fn proxy_registry(&self) -> &Arc<ProxyRegistry> {
         &self.core.proxy_registry
@@ -1133,7 +1137,7 @@ mod tests {
         }
         let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let udp_target = TargetAddr::Ip(peer.local_addr().unwrap());
-        let mut held = vec![quic_hello("www.example.com", ECH).to_vec()];
+        let mut held = quic_hello("www.example.com", ECH).to_vec();
         assert!(
             router
                 .open_udp_with_sniff(&meta, &udp_target, &mut held, None)

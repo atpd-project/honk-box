@@ -433,7 +433,7 @@ pub(crate) fn load_hosts_and_policy(
     let hosts_sources =
         HostsSourceSet::load(&config.dns).map_err(|e| ("Failed to load DNS hosts snapshot", e))?;
     let policy = PolicyId::from_config_with_artifacts(&config.dns, &hosts_sources.fingerprint())
-        .map_err(|e| ("Failed to derive DNS policy identity", e))?;
+        .map_err(|e| ("Failed to derive DNS policy identity", e.into()))?;
     Ok((hosts_sources, policy))
 }
 
@@ -444,7 +444,7 @@ pub(crate) fn reuse_or_parse_hosts(
     if hosts_sources.fingerprint() == current_hosts.fingerprint() {
         Ok(current_hosts.clone())
     } else {
-        hosts_sources.parse()
+        hosts_sources.parse().map_err(anyhow::Error::from)
     }
 }
 

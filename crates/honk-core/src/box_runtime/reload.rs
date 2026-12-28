@@ -136,7 +136,7 @@ fn binds_overlap(a: &BindDesc<'_>, b: &BindDesc<'_>) -> bool {
 }
 
 fn inbound_binds_overlap(a: &InboundCfg, b: &InboundCfg) -> bool {
-    let desc = |cfg: &InboundCfg| -> Option<BindDesc<'_>> {
+    fn desc(cfg: &InboundCfg) -> Option<BindDesc<'_>> {
         if matches!(cfg, InboundCfg::Tun(_) | InboundCfg::Ebpf(_)) {
             return None;
         }
@@ -169,7 +169,7 @@ fn inbound_binds_overlap(a: &InboundCfg, b: &InboundCfg) -> bool {
             proto,
             addr,
         })
-    };
+    }
     matches!((desc(a), desc(b)), (Some(a), Some(b)) if binds_overlap(&a, &b))
 }
 
@@ -567,19 +567,17 @@ impl Reloadable for InboundComponent {
     ) -> anyhow::Result<Option<Box<dyn PreparedReload>>> {
         let next_inbounds =
             resolve_inbound_certificate_providers(&next.inbounds, &next.certificate_providers)?;
-        let live_tuns: Vec<_> = self
-            .live
-            .lock()
-            .entries
-            .iter()
-            .filter_map(|r| r.0.as_tun())
-            .collect();
         let next_tuns: Vec<_> = next_inbounds
             .iter()
             .filter_map(InboundCfg::as_tun)
             .collect();
         anyhow::ensure!(
-            live_tuns == next_tuns,
+            self.live
+                .lock()
+                .entries
+                .iter()
+                .filter_map(|r| r.0.as_tun())
+                .eq(next_tuns),
             "changing inbounds.tun requires restarting honk"
         );
         prepare_swap(

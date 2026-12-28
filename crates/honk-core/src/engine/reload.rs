@@ -285,10 +285,11 @@ impl EngineCore {
         diagnostics: Vec<DetailedDiagnostic>,
     ) -> Result<ReloadOutcome, DetailedConfigError> {
         let remote = config.clone();
+        let remote_diags = diagnostics.clone();
         self.dispatch_mutation(
             |result| ControlMutationCommand::ReloadConfig {
                 config: Box::new(remote),
-                diagnostics: diagnostics.clone(),
+                diagnostics: remote_diags,
                 result,
             },
             move |core| async move { core.reload_config_local(config, diagnostics).await },
@@ -302,7 +303,7 @@ impl EngineCore {
         mut diagnostics: Vec<DetailedDiagnostic>,
     ) -> Result<ReloadOutcome, DetailedConfigError> {
         let _reload = self.reload_lock.lock().await;
-        let current_cfg = Arc::clone(&self.state.config.read().await);
+        let current_cfg = Arc::clone(&*self.state.config.read().await);
         let mut next_cfg = with_tailnet_nodes(&candidate);
         let retained = rebase_subscription_nodes(&current_cfg, &mut next_cfg);
         normalize_reload_metadata(&current_cfg, &mut next_cfg);
@@ -381,7 +382,7 @@ impl EngineCore {
             debug!(%subscription_id, revision, "discarding stale subscription refresh");
             return reject_merge("provider_replaced");
         }
-        let current_cfg = Arc::clone(&self.state.config.read().await);
+        let current_cfg = Arc::clone(&*self.state.config.read().await);
         let nodes = match prepare_subscription_nodes(&current_cfg, subscription_id, nodes) {
             Ok(n) => n,
             Err(e) => return reject_merge(e.diagnostic.code),
@@ -719,7 +720,7 @@ impl EngineCore {
         if let Some(cert) = &candidate.certificate {
             honk_transport::tls::configured_roots(cert)?;
         }
-        let current_cfg = Arc::clone(&self.state.config.read().await);
+        let current_cfg = Arc::clone(&*self.state.config.read().await);
         let mut merged = with_tailnet_nodes(candidate);
         let _ = rebase_subscription_nodes(&current_cfg, &mut merged);
         if !merged.awaiting_subscription_body() {

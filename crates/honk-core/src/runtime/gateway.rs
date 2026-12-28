@@ -34,7 +34,7 @@ use honk_ebpf_runtime::{degradations, ebpf};
 use honk_outbound::proxy;
 use honk_platform as platform;
 pub(crate) use honk_provider::state::startup::{
-    DeferredClaimSpec, claim_state, claim_state_with_spec, open_state_db, spawn_open_state_db,
+    DeferredClaimSpec, claim_state, claim_state_with_spec, spawn_open_state_db,
 };
 use honk_provider::{config_diagnostics, subscription};
 use honk_router as routing;
@@ -594,14 +594,17 @@ pub async fn run_with_apis(
     let db_store_state = db_startup_meta.as_ref().map(|(state, _)| Arc::clone(state));
     #[cfg(not(feature = "native_api"))]
     let db_store_state: Option<Arc<honk_provider::state::StateDb>> = None;
-    let state_db_task = db_store_state.is_none().then(|| {
-        spawn_open_state_db(
-            cli.store == ConfigStore::Db,
-            &config,
-            honk_config::paths::data_dir().to_path_buf(),
-            Arc::clone(&degradations),
-        )
-    });
+    let state_db_task = db_store_state
+        .is_none()
+        .then(|| {
+            spawn_open_state_db(
+                cli.store == ConfigStore::Db,
+                &config,
+                honk_config::paths::data_dir().to_path_buf(),
+                Arc::clone(&degradations),
+            )
+        })
+        .flatten();
     let legacy_cache = {
         let config_dir = cli.config.parent();
         #[cfg(feature = "native_api")]

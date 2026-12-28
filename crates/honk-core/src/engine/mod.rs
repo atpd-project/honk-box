@@ -407,7 +407,7 @@ impl EngineCore {
             return;
         };
         if let Some(db) = &self.cache_db {
-            let cfg = Arc::clone(&self.state.config.read().await);
+            let cfg = Arc::clone(&*self.state.config.read().await);
             let dns_policy = self.dns_provider.current().forwarder().policy_id();
             crate::control::cache::restore_dns_cache_and_prune(
                 &cfg,
@@ -426,7 +426,8 @@ impl EngineCore {
         *self.state_tick.lock() = Some(tick);
     }
     pub fn check_schedule(&self) -> (Duration, Duration) {
-        let rt = self.view().config.runtime();
+        let view = self.view();
+        let rt = view.config.runtime();
         (
             Duration::from_secs(rt.check_interval_secs.max(10)),
             Duration::from_millis(rt.connect_timeout_ms.clamp(1000, 10000)),
