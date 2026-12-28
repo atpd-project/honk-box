@@ -1,6 +1,7 @@
 //! Native file permissions, HTTP projections and configuration work admission.
 
 mod coordinator;
+pub(crate) use coordinator::ConfigCoordinator;
 mod http;
 mod revisions;
 

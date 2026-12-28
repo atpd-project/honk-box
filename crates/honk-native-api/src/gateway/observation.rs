@@ -9,7 +9,7 @@ use super::{catalog::NodePages, events::EventHub};
 use honk_core::control::ControlPlane;
 use honk_core::observe::{Observation, Owner, catalog::Catalog, flows::FlowStore};
 
-pub(crate) struct NativeObservation {
+pub struct NativeObservation {
     pub(crate) core: Arc<Observation>,
     pub(crate) events: Arc<EventHub>,
     pub(crate) node_pages: NodePages,

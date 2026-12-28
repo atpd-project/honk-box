@@ -153,7 +153,7 @@ impl GatewayClashApiComponent {
             connection_tracker: engine.connection_tracker(),
             proxy_registry: engine.proxy_registry(),
             runtime_registry: engine.runtime_registry(),
-            mode_state: engine.mode_controller().shared_state(),
+            mode_state: Arc::clone(engine.mode_controller().shared_state()),
             engine: Some(Arc::clone(&engine)),
             #[cfg(unix)]
             datapath_flags: None,
