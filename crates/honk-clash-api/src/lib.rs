@@ -8,9 +8,8 @@ mod proxies;
 mod score;
 mod sing_api;
 mod streams;
-pub mod userspace;
 
-pub use userspace::UserspaceClashApiComponent;
+pub use gateway::GatewayClashApiComponent;
 
 use std::sync::Arc;
 

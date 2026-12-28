@@ -8,8 +8,8 @@ pub mod gateway;
 mod geodata;
 mod limits;
 mod mcp;
-pub mod userspace;
-pub use userspace::UserspaceNativeApiComponent;
+
+pub use gateway::UnifiedNativeApiComponent;
 
 use serde_json::{Value, json};
 
