@@ -1668,7 +1668,11 @@ async fn prepare_dial_aborts_explicit_resolve_rule_on_pre_resolved_generation_ch
         .await
         .err()
         .expect("explicit resolve rule must abort on generation change");
-    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(err.kind(), io::ErrorKind::Other);
+    assert!(
+        err.to_string().contains("routing rules changed"),
+        "unexpected error: {err}"
+    );
 }
 
 #[tokio::test]
