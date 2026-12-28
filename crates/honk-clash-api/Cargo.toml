@@ -21,6 +21,7 @@ honk-core = { workspace = true, default-features = false, features = ["clash_api
 honk-dns.workspace = true
 honk-group.workspace = true
 honk-outbound.workspace = true
+honk-platform.workspace = true
 honk-provider.workspace = true
 honk-router.workspace = true
 anyhow.workspace = true
@@ -39,6 +40,7 @@ percent-encoding.workspace = true
 prost.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 tower = { workspace = true, features = ["util"] }
 tower-http.workspace = true
@@ -48,13 +50,16 @@ zip.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-thiserror.workspace = true
 
 [dev-dependencies]
 h2.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite.workspace = true
 tracing-subscriber.workspace = true
+uuid.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 honk-core = { workspace = true, features = ["test_support"] }
@@ -63,11 +68,7 @@ boring.workspace = true
 honk-ebpf-common.workspace = true
 nix.workspace = true
 rcgen.workspace = true
-reqwest.workspace = true
-rusqlite.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
-uuid.workspace = true
 
 [lints]
 workspace = true
