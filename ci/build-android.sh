@@ -67,7 +67,7 @@ if [[ "${HONK_ANDROID_CLIPPY_ONLY:-0}" == "1" ]]; then
     -- -D warnings
   cargo clippy --locked -p honk-box --bin honk-box \
     --no-default-features \
-    --features "core,$features" \
+    --features "$features" \
     --target "$target" \
     -- -D warnings
   cargo clippy --locked \
@@ -80,13 +80,13 @@ fi
 
 cargo build --locked --release -p honk-box --bin honk-box \
   --no-default-features \
-  --features "core,$features" \
+  --features "$features" \
   --target "$target"
 
 if [[ "${HONK_ANDROID_SKIP_CLIPPY:-0}" != "1" ]] && { command -v cargo-clippy >/dev/null 2>&1 || cargo clippy --version >/dev/null 2>&1; }; then
   cargo clippy --locked -p honk-box --bin honk-box \
     --no-default-features \
-    --features "core,$features" \
+    --features "$features" \
     --target "$target" \
     -- -D warnings
 fi

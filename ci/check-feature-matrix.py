@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Feature-matrix and dependency-disappearance gate for honk-box PR 4d+.
+
+Verifies:
+1. Zero `with_*` features anywhere in workspace `cargo metadata`.
+2. Zero `gateway` feature in `honk-native-api`.
+3. `honk-box` default set matches the exact 11-item governance list.
+4. Empty, default, full, every single-on, every single-off (full minus one),
+   and key pairwise feature combinations pass `cargo check --all-targets`.
+5. P0 `cargo tree -e features` disappearance assertions (and eBPF/Native separation).
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+
+EXPECTED_DEFAULT = [
+    "acme",
+    "clash_api",
+    "cloudflared",
+    "grpc",
+    "jemalloc",
+    "naive_outbound",
+    "quic",
+    "reality",
+    "server_inbounds",
+    "tailscale",
+    "wireguard",
+]
+
+EXCLUDED_FROM_MATRIX = {"core", "default"}
+
+KEY_PAIRS = [
+    ("clash_api", "native_api"),
+    ("native_api", "mcp"),
+    ("clash_api", "v2ray_api"),
+    ("ebpf", "native_api"),
+    ("ebpf", "server"),
+    ("server", "server_inbounds"),
+    ("tailscale", "wireguard"),
+    ("quic", "naive_outbound"),
+]
+
+EMPTY_FORBIDDEN_DEPS = [
+    "aya-log",
+    "honk-ebpf-runtime",
+    "honk-tailscale",
+    "honk-proto-tailscale",
+    "honk-proto-wireguard",
+    "honk-proto-masque",
+    "honk-proto-naive",
+    "honk-proto-hysteria2",
+    "honk-proto-tuic",
+    "honk-proto-vless",
+    "honk-proto-vmess",
+    "honk-clash-api",
+    "honk-native-api",
+    "honk-mcp",
+    "tikv-jemallocator",
+    "instant-acme",
+    "prost",
+]
+# Note: `aya` (and its transitive `aya-obj`) is pulled unconditionally by protected
+# `honk-ebpf-common` on Linux/Android; `honk-nfqueue` is pulled unconditionally by
+# always-on `honk-tun` (Linux masquerade bridge); `honk-proto-trusttunnel` is pulled
+# unconditionally by `honk-outbound` (lightweight protocol).
+
+
+def run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    print(f"+ {' '.join(cmd)}", flush=True)
+    return subprocess.run(cmd, text=True, capture_output=True)
+
+
+def check_metadata() -> list[str]:
+    proc = run(["cargo", "metadata", "--no-deps", "--format-version", "1"])
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr)
+        sys.exit(proc.returncode)
+    meta = json.loads(proc.stdout)
+    errors: list[str] = []
+    honk_box_features: list[str] = []
+
+    for pkg in meta["packages"]:
+        name = pkg["name"]
+        features = pkg.get("features", {})
+        for feat in features:
+            if feat.startswith("with_"):
+                errors.append(f"forbidden with_* feature: {name}/{feat}")
+        if name == "honk-native-api" and "gateway" in features:
+            errors.append("forbidden alias feature: honk-native-api/gateway")
+        if name == "honk-box":
+            actual_default = sorted(features.get("default", []))
+            if actual_default != EXPECTED_DEFAULT:
+                errors.append(
+                    f"honk-box default mismatch: actual={actual_default} expected={EXPECTED_DEFAULT}"
+                )
+            honk_box_features = sorted(
+                feat for feat in features if feat not in EXCLUDED_FROM_MATRIX
+            )
+
+    if not honk_box_features:
+        errors.append("failed to discover honk-box user-facing features")
+    if errors:
+        for err in errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"Metadata OK: 0 with_* features, 0 native-api/gateway, default={EXPECTED_DEFAULT}")
+    print(f"Discovered {len(honk_box_features)} user-facing features: {honk_box_features}")
+    return honk_box_features
+
+
+def tree_packages(features: str) -> set[str]:
+    cmd = [
+        "cargo",
+        "tree",
+        "--locked",
+        "-p",
+        "honk-box",
+        "-e",
+        "normal",
+        "--no-default-features",
+        "--prefix",
+        "none",
+    ]
+    if features:
+        cmd += ["--features", features]
+    proc = run(cmd)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr)
+        sys.exit(proc.returncode)
+    pkgs: set[str] = set()
+    for line in proc.stdout.splitlines():
+        token = line.strip().split(" ", 1)[0]
+        if token:
+            pkgs.add(token)
+    return pkgs
+
+
+def check_dependency_trees() -> None:
+    empty_pkgs = tree_packages("")
+    leaked = sorted(dep for dep in EMPTY_FORBIDDEN_DEPS if dep in empty_pkgs)
+    if leaked:
+        print(f"ERROR: --no-default-features leaked forbidden deps: {leaked}", file=sys.stderr)
+        sys.exit(1)
+    print(f"Tree OK (empty): none of {len(EMPTY_FORBIDDEN_DEPS)} forbidden deps present")
+
+    ebpf_only = tree_packages("ebpf")
+    if "honk-native-api" in ebpf_only:
+        print("ERROR: --features ebpf unexpectedly pulled honk-native-api", file=sys.stderr)
+        sys.exit(1)
+    if "honk-ebpf-runtime" not in ebpf_only:
+        print("ERROR: --features ebpf missing honk-ebpf-runtime", file=sys.stderr)
+        sys.exit(1)
+    print("Tree OK (ebpf only): has honk-ebpf-runtime, no honk-native-api")
+
+    native_only = tree_packages("native_api")
+    for dep in ("honk-ebpf-runtime", "aya-log"):
+        if dep in native_only:
+            print(f"ERROR: --features native_api unexpectedly pulled {dep}", file=sys.stderr)
+            sys.exit(1)
+    if "honk-native-api" not in native_only:
+        print("ERROR: --features native_api missing honk-native-api", file=sys.stderr)
+        sys.exit(1)
+    print("Tree OK (native_api only): has honk-native-api, no honk-ebpf-runtime/aya-log")
+
+    both = tree_packages("native_api,ebpf")
+    for dep in ("honk-native-api", "honk-ebpf-runtime"):
+        if dep not in both:
+            print(f"ERROR: --features native_api,ebpf missing {dep}", file=sys.stderr)
+            sys.exit(1)
+    print("Tree OK (native_api,ebpf): has both honk-native-api and honk-ebpf-runtime")
+
+
+def run_check_matrix(features: list[str]) -> None:
+    combos: list[tuple[str, list[str]]] = [
+        ("empty", ["--no-default-features"]),
+        ("default", []),
+        ("full", ["--no-default-features", "--features", ",".join(features)]),
+    ]
+    for feat in features:
+        combos.append((f"on:{feat}", ["--no-default-features", "--features", feat]))
+    for feat in features:
+        without = [f for f in features if f != feat]
+        combos.append((f"off:{feat}", ["--no-default-features", "--features", ",".join(without)]))
+    for a, b in KEY_PAIRS:
+        if a in features and b in features:
+            combos.append((f"pair:{a}+{b}", ["--no-default-features", "--features", f"{a},{b}"]))
+
+    failures: list[tuple[str, str]] = []
+    for label, args in combos:
+        proc = run(["cargo", "check", "--locked", "-p", "honk-box", "--all-targets", *args])
+        if proc.returncode != 0:
+            failures.append((label, proc.stderr[-2500:]))
+
+    print(f"Executed {len(combos)} feature-matrix combinations:")
+    for label, _ in combos:
+        print(f"  - {label}")
+    if failures:
+        for label, tail in failures:
+            print(f"\n=== FAIL: {label} ===\n{tail}", file=sys.stderr)
+        sys.exit(1)
+    print(f"Feature matrix OK: {len(combos)}/{len(combos)} combinations compiled")
+
+
+def main() -> int:
+    features = check_metadata()
+    check_dependency_trees()
+    run_check_matrix(features)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

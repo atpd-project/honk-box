@@ -29,11 +29,11 @@ cargo test -p honk-config
 step "cargo test -p honk-core (all DNS unit tests)"
 cargo test -p honk-core --features dns_syslog --lib dns::
 
-step "cargo test -p honk-core --features dns_syslog --test dns_runtime_test"
-cargo test -p honk-core --features dns_syslog --test dns_runtime_test
+step "cargo test -p honk-core --features ebpf,dns_syslog --test dns_runtime_test"
+cargo test -p honk-core --features ebpf,dns_syslog --test dns_runtime_test
 
 step "cargo test -p honk-core (control resolver wiring)"
-cargo test -p honk-core --features dns_syslog --lib control
+cargo test -p honk-core --features ebpf,dns_syslog --lib control
 
 step "cargo test -p honk-core (DNS audit sender)"
 cargo test -p honk-core --features dns_syslog --lib audit::
