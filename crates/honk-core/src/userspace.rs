@@ -1029,7 +1029,9 @@ mod tests {
         for interrupt in [true, false] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let target = TargetAddr::Ip(listener.local_addr().unwrap());
+            let dir = tempfile::tempdir().unwrap();
             let config = serde_json::json!({
+                "experimental": { "cache_file": { "enabled": false } },
                 "outbounds": [
                     {
                         "tag": "inner", "type": "selector", "outbounds": ["direct", "block"],
@@ -1039,11 +1041,10 @@ mod tests {
                 ],
                 "route": { "final": "outer" }
             });
-            let router = json_router(config.clone()).unwrap();
-            router
-                .reload(&Config::from_json_str(&config.to_string()).unwrap())
-                .await
-                .unwrap();
+            let mut cfg = Config::from_json_str(&config.to_string()).unwrap();
+            cfg.runtime_mut().data_dir = dir.path().to_string_lossy().into_owned();
+            let router = UserspaceRouter::from_config(&cfg, None, None).unwrap();
+            router.reload(&cfg).await.unwrap();
             router.connection_tracker().enable();
             let meta = InboundMeta {
                 inbound_name: "tun".into(),
