@@ -211,6 +211,7 @@ fn load_tree(
         .parent()
         .unwrap_or_else(|| Path::new("/"))
         .to_path_buf();
+    let root_display_dir = root_path.parent().unwrap_or_else(|| Path::new(""));
     let mut visited = HashSet::new();
     let mut sources = Vec::new();
     let mut values = Vec::new();
@@ -296,10 +297,13 @@ fn load_tree(
         .into_iter()
         .rev()
         {
-            let child_source = table.add(Some(resolved.clone()), Some(idx));
+            let display_path = resolved
+                .strip_prefix(&base_dir)
+                .map_or_else(|_| resolved.clone(), |rel| root_display_dir.join(rel));
+            let child_source = table.add(Some(display_path.clone()), Some(idx));
             stack.push(Frame {
-                path: resolved.clone(),
-                display_path: resolved,
+                path: resolved,
+                display_path,
                 parent: Some(idx),
                 depth: frame.depth + 1,
                 source: child_source,
