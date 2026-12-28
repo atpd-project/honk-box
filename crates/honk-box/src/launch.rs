@@ -209,6 +209,7 @@ fn is_blank_path(path: &Path) -> bool {
     path.as_os_str().is_empty() || path.to_str().is_some_and(|s| s.trim().is_empty())
 }
 
+#[cfg(any(not(all(unix, feature = "core")), test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DatapathBackend {
     Userspace,
@@ -218,6 +219,7 @@ pub(crate) enum DatapathBackend {
 
 /// Decide the datapath backend from target platform, config, explicit backend
 /// flags, and compiled-in backend capabilities.
+#[cfg(any(not(all(unix, feature = "core")), test))]
 pub(crate) fn decide_backend(
     platform: TargetPlatform,
     has_ebpf_inbound: bool,
@@ -461,6 +463,7 @@ pub(crate) fn validate_raw_daemon_args(args: &[String], platform: TargetPlatform
 }
 
 /// Convert a config path to UTF-8 without panicking.
+#[cfg(any(not(all(unix, feature = "core")), test))]
 pub(crate) fn config_path_str(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| anyhow::anyhow!("config path '{}' is not valid UTF-8", path.display()))

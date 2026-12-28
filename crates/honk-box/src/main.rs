@@ -301,6 +301,7 @@ async fn run_userspace_daemon(
         ip: cli.tun_ip,
         auto_route: cli.auto_route,
     });
+    #[cfg_attr(not(feature = "native_api"), allow(unused_mut))]
     let mut data_dir_lock = None;
     #[cfg(feature = "native_api")]
     let mut db_startup: Option<honk_native_api::gateway::PortableDbStartup> = None;
