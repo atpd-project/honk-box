@@ -145,7 +145,7 @@ fn s1_control_plane(config: Config) -> ControlPlane {
         .assemble(honk_config::resolve_programmatic_groups)
         .unwrap();
     let router = Router::from_config(&config.routing_for_router()).unwrap();
-    let policy_id = honk_dns::policy::PolicyId::from_config(&config.dns).unwrap();
+    let (_, policy_id) = crate::engine::build::load_hosts_and_policy(&config).unwrap();
     let cache = Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(100)));
     let dns_router = Arc::new(
         honk_dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting::default()).unwrap(),
@@ -557,7 +557,7 @@ async fn subscription_merge_enforces_250_slot_limit_and_operator_reload_rejects_
 async fn s1_health_publisher_updates_all_six_slots_for_plain_and_chain_prefix_hop_flips() {
     let hop1 = crate::control::tests::support::canonical_socks5("hop1", "127.0.0.1", 15001, None);
     let hop1_id = hop1.id;
-    let hop2 = crate::control::tests::support::canonical_socks5("hop2", "127.0.0.1", 15002, None);
+    let hop2 = Node::from_share_link("trojan://pw@127.0.0.1:15002#hop2").unwrap();
     let plain = crate::control::tests::support::canonical_socks5("plain", "127.0.0.1", 15003, None);
     let plain_id = plain.id;
     let chain = Node::chain("chain", vec!["hop1".into(), "hop2".into()]);
