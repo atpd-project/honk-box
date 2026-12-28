@@ -42,19 +42,28 @@ pub struct FileIdentity {
 }
 
 /// Error returned by [`secure_fs`](self) operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecureFsError {
-    #[error("path refused by security check: {0:?}")]
     Unsafe(RefusalRule),
-    #[error("path does not exist")]
     NotFound,
-    #[error("path already exists")]
     AlreadyExists,
-    #[error("file lock is held by another handle")]
     WouldBlock,
-    #[error("filesystem operation failed: {0:?}")]
     Io(io::ErrorKind),
 }
+
+impl std::fmt::Display for SecureFsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsafe(rule) => write!(f, "path refused by security check: {rule:?}"),
+            Self::NotFound => f.write_str("path does not exist"),
+            Self::AlreadyExists => f.write_str("path already exists"),
+            Self::WouldBlock => f.write_str("file lock is held by another handle"),
+            Self::Io(kind) => write!(f, "filesystem operation failed: {kind:?}"),
+        }
+    }
+}
+
+impl std::error::Error for SecureFsError {}
 
 impl From<io::Error> for SecureFsError {
     fn from(error: io::Error) -> Self {
