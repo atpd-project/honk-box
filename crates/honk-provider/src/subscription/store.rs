@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 #[cfg(unix)]
 use std::fs::File;
-#[cfg(unix)]
+#[cfg(any(unix, feature = "native_api"))]
 use std::io;
 use std::io::{Read as _, Write as _};
 #[cfg(unix)]
