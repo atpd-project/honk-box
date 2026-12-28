@@ -309,7 +309,8 @@ impl ControlPlane {
                     pinned_router,
                 )),
                 outbound_runtime: Some(Arc::clone(&outbound_runtime)),
-                transport: Arc::clone(&dns_upstream_pool),
+                transport: Arc::clone(&dns_upstream_pool)
+                    as Arc<dyn honk_dns::runtime::RuntimeTransport>,
             });
         let runtime_provider =
             Arc::new(honk_dns::runtime::DnsServiceProvider::new(initial_runtime));

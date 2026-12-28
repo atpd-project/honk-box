@@ -58,6 +58,7 @@ pub(crate) fn wants_xhttp_h3<'a>(
 
 /// Spawns XHTTP over HTTP/3 on UDP `listen`, returning the tracked accept loop
 /// handle and its [`quinn::Endpoint`] so reload close drains deterministically.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_xhttp_h3(
     tls: Option<&InboundTlsConfig>,
     listen: SocketAddr,

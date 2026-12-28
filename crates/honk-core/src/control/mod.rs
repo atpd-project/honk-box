@@ -2,7 +2,7 @@
 
 mod bootstrap;
 pub(crate) use bootstrap::PreparedControlPlane;
-mod cache;
+pub(crate) mod cache;
 pub mod client;
 mod connection;
 pub mod dns_control;

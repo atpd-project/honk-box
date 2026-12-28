@@ -447,7 +447,9 @@ impl Lifecycle for EngineBackgroundComponent {
                     if self.gateway_mode {
                         supervisor.route_through(self.core.shared_outbounds());
                     }
-                    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+                    let (tx, mut rx) = tokio::sync::mpsc::channel::<
+                        honk_provider::subscription::MergeSubscriptionCommand,
+                    >(32);
                     supervisor.start(tx);
                     let handle = supervisor.handle();
                     self.core.set_supervisor_handle(Some(handle.clone()));

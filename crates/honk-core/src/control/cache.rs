@@ -3,7 +3,6 @@ use super::ControlPlane;
 use honk_config::{Config, node::GroupPolicy};
 use honk_dns::persist::unix_now;
 use honk_group::alive::AliveDialerSet;
-use honk_group::group::SharedGroupManager;
 use honk_provider::state::StateDb;
 use honk_provider::state::cache::{
     CacheDb, DELAY_SAMPLE_MAX_AGE_SECS, Live, Maintenance, Missing, TickOwners, maintenance_tick,
@@ -132,7 +131,9 @@ pub(crate) async fn restore_dns_cache_and_prune(
 ) {
     let stores_dns = cfg.experimental.cache_file.stores_dns();
     if stores_dns && let Some(dns_cache) = dns_cache {
-        let persister = honk_dns::persist::DnsCachePersister::spawn(Arc::clone(db));
+        let persister = honk_dns::persist::DnsCachePersister::spawn(
+            Arc::clone(db) as Arc<dyn honk_adapter::DnsCacheStore>
+        );
         match persister.restore_cache(&dns_cache, dns_policy).await {
             Ok(n) if n > 0 => info!("state db: restored {n} persisted DNS answer(s)"),
             Ok(_) => {}
@@ -272,7 +273,7 @@ impl ControlPlane {
                 },
             );
         });
-        let cfg = Arc::clone(&self.config.read().await);
+        let cfg = Arc::clone(&*self.config.read().await);
         let manager = Arc::clone(&self.group_manager.read());
         let (cache_db, mode_db) = open_state_cache_sync(
             &cfg,

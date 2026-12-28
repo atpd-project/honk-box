@@ -249,7 +249,7 @@ async fn a_native_bind_failure_rolls_back_started_owners_before_returning() {
             unreachable!("listener bind fails before configuration starts")
         }
 
-        async fn shutdown(&self, _control_plane: &crate::control::ControlPlane, _failed: bool) {}
+        async fn shutdown(&self, _failed: bool) {}
     }
 
     let cli = crate::Cli::parse_from(["honk-core", "--mock-ebpf", "-c", config.to_str().unwrap()]);
