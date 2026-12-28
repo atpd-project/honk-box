@@ -1,31 +1,48 @@
 //! Shared L3 `ShardedNetstack` bridge and packet transport adapter.
 
+#[cfg(feature = "wireguard")]
 use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+#[cfg(feature = "wireguard")]
+use std::net::IpAddr;
+use std::net::SocketAddr;
+#[cfg(feature = "wireguard")]
 use std::sync::Arc;
+#[cfg(feature = "wireguard")]
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "wireguard")]
 use bytes::Bytes;
 use honk_adapter::PacketTransport;
+#[cfg(feature = "wireguard")]
 use honk_adapter::{InboundMeta, InboundRouter, TargetAddr};
+use honk_netstack::sharded::NetstackUdpSocket;
+#[cfg(feature = "wireguard")]
 use honk_netstack::sharded::wire::{ipv4_header_checksum, l4_checksum};
+#[cfg(feature = "wireguard")]
 use honk_netstack::sharded::{
-    InboundTcpConn, InboundUdpPacket, L3PacketSink, NetstackError, NetstackUdpSocket,
-    ShardedNetstack,
+    InboundTcpConn, InboundUdpPacket, L3PacketSink, NetstackError, ShardedNetstack,
 };
+#[cfg(feature = "wireguard")]
 use parking_lot::Mutex;
+#[cfg(feature = "wireguard")]
 use tokio::sync::mpsc;
+#[cfg(feature = "wireguard")]
 use tokio::task::JoinHandle;
+#[cfg(feature = "wireguard")]
 use tracing::debug;
 
+#[cfg(feature = "wireguard")]
 const NETSTACK_SHARDS: usize = 4;
+#[cfg(feature = "wireguard")]
 const L3_QUEUE_CAP: usize = 1024;
 
+#[cfg(feature = "wireguard")]
 struct ChannelSink {
     tx: mpsc::Sender<Bytes>,
 }
 
+#[cfg(feature = "wireguard")]
 impl L3PacketSink for ChannelSink {
     fn send_packets(&self, pkts: &[Bytes]) -> Result<(), NetstackError> {
         for pkt in pkts {
@@ -37,15 +54,19 @@ impl L3PacketSink for ChannelSink {
     }
 }
 
+#[cfg(feature = "wireguard")]
 const MAX_UDP_SESSIONS: usize = 2048;
+#[cfg(feature = "wireguard")]
 const UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
+#[cfg(feature = "wireguard")]
 struct UdpEntry {
     transport: Arc<dyn PacketTransport>,
     last_active: Arc<Mutex<Instant>>,
     reply_task: JoinHandle<()>,
 }
 
+#[cfg(feature = "wireguard")]
 impl Drop for UdpEntry {
     fn drop(&mut self) {
         self.reply_task.abort();
@@ -53,6 +74,7 @@ impl Drop for UdpEntry {
 }
 
 /// Once full, drops idle and ended sessions, then the least recently used one.
+#[cfg(feature = "wireguard")]
 fn make_room(sessions: &mut HashMap<(SocketAddr, SocketAddr), UdpEntry>) {
     if sessions.len() < MAX_UDP_SESSIONS {
         return;
@@ -70,12 +92,14 @@ fn make_room(sessions: &mut HashMap<(SocketAddr, SocketAddr), UdpEntry>) {
     }
 }
 
+#[cfg(feature = "wireguard")]
 pub(crate) struct L3Bridge {
     pub(crate) netstack: Arc<ShardedNetstack>,
     pub(crate) out_rx: mpsc::Receiver<Bytes>,
     tasks: Vec<JoinHandle<()>>,
 }
 
+#[cfg(feature = "wireguard")]
 impl L3Bridge {
     pub(crate) fn spawn(
         mtu: u16,
@@ -194,6 +218,7 @@ impl L3Bridge {
     }
 }
 
+#[cfg(feature = "wireguard")]
 impl Drop for L3Bridge {
     fn drop(&mut self) {
         for t in self.tasks.drain(..) {
@@ -245,6 +270,7 @@ impl PacketTransport for NetstackPacketTransport {
     }
 }
 
+#[cfg(feature = "wireguard")]
 pub(crate) fn encode_l3_udp_packet(
     src: SocketAddr,
     dst: SocketAddr,

@@ -4,15 +4,17 @@
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 [-p <pkg>] [--lib | --test <name>] <test> [<test>...]" >&2
+    echo "usage: $0 [-p <pkg>] [--features <list>] [--lib | --test <name>] <test> [<test>...]" >&2
     exit 2
 }
 
 pkg=honk-outbound
+features=rprx
 target=()
-while [[ ${1:-} == -p || ${1:-} == --lib || ${1:-} == --test ]]; do
+while [[ ${1:-} == -p || ${1:-} == --features || ${1:-} == --lib || ${1:-} == --test ]]; do
     case $1 in
         -p) [[ $# -ge 2 ]] || usage; pkg="$2"; shift 2 ;;
+        --features) [[ $# -ge 2 ]] || usage; features="$2"; shift 2 ;;
         --lib) target+=(--lib); shift ;;
         --test) [[ $# -ge 2 ]] || usage; target+=(--test "$2"); shift 2 ;;
     esac
@@ -27,11 +29,11 @@ for test in "$@"; do
     filter+="test(=$test)"
 done
 
-run=(cargo nextest run -p "$pkg" --features rprx "${target[@]}" --profile ci
+run=(cargo nextest run -p "$pkg" --features "$features" "${target[@]}" --profile ci
     --run-ignored only -E "$filter" --no-tests fail)
 
 echo "==> ${run[*]}"
-list=$(cargo nextest list -p "$pkg" --features rprx "${target[@]}" --profile ci \
+list=$(cargo nextest list -p "$pkg" --features "$features" "${target[@]}" --profile ci \
     --run-ignored only -E "$filter" --message-format json)
 jq -e --args '
     [."rust-suites"[].testcases | to_entries[]
