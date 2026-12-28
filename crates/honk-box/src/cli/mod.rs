@@ -71,8 +71,20 @@ fn dispatch_args(args: &[String]) -> Dispatch {
     let mut rest: Vec<String> = Vec::new();
 
     let mut i = 1;
+    let mut after_double_dash = false;
     while i < args.len() {
         let arg = args[i].as_str();
+        if after_double_dash {
+            rest.push(arg.to_owned());
+            i += 1;
+            continue;
+        }
+        if arg == "--" {
+            after_double_dash = true;
+            rest.push(arg.to_owned());
+            i += 1;
+            continue;
+        }
         match arg {
             "-D" | "--directory" => {
                 i += 1;
@@ -110,22 +122,27 @@ fn dispatch_args(args: &[String]) -> Dispatch {
                 subcommand = Some(other.to_owned());
             }
             other => {
-                if let Some(val) = other.strip_prefix("--directory=") {
-                    global.directory = Some(PathBuf::from(val));
-                } else if let Some(val) = other.strip_prefix("-D=") {
-                    global.directory = Some(PathBuf::from(val));
-                } else if let Some(val) = other.strip_prefix("--config-directory=") {
-                    global.config_dirs.push(PathBuf::from(val));
-                } else if let Some(val) = other.strip_prefix("-C=") {
-                    global.config_dirs.push(PathBuf::from(val));
-                } else if (subcommand.is_none() || is_config_subcommand(subcommand.as_deref()))
-                    && let Some(val) = other
-                        .strip_prefix("--config=")
-                        .or_else(|| other.strip_prefix("-c="))
-                {
-                    global.config_paths.push(PathBuf::from(val));
-                } else {
-                    rest.push(other.to_owned());
+                let allow_config =
+                    subcommand.is_none() || is_config_subcommand(subcommand.as_deref());
+                match launch::match_inline_global_flag(other, allow_config) {
+                    Some(launch::GlobalSourceFlag::Directory(val)) => {
+                        global.directory = Some(PathBuf::from(val));
+                    }
+                    Some(launch::GlobalSourceFlag::ConfigDir(val)) => {
+                        global.config_dirs.push(PathBuf::from(val));
+                    }
+                    Some(launch::GlobalSourceFlag::Config(val)) => {
+                        global.config_paths.push(PathBuf::from(val));
+                    }
+                    None => {
+                        rest.push(other.to_owned());
+                        if launch::takes_value(other)
+                            && let Some(val) = args.get(i + 1)
+                        {
+                            i += 1;
+                            rest.push(val.clone());
+                        }
+                    }
                 }
             }
         }
@@ -818,5 +835,105 @@ mod tests {
 
         let fallback = collect_config_files(&[], &[dir.path().to_path_buf()]).unwrap();
         assert_eq!(fallback, vec![PathBuf::from("config.json")]);
+    }
+
+    #[test]
+    fn dispatch_handles_attached_short_flags_double_dash_and_value_skipping() {
+        // Attached -cstdin rejected with --store db before any stdin read.
+        match dispatch_args(&argv(&["honk-box", "--store", "db", "-cstdin"])) {
+            Dispatch::Handled(Err(err)) => assert!(err.to_string().contains("stdin"), "{err}"),
+            other => panic!(
+                "expected Err for -cstdin with --store db, got {}",
+                match other {
+                    Dispatch::Handled(Ok(())) => "Ok".to_owned(),
+                    Dispatch::Handled(Err(e)) => format!("Err({e})"),
+                    Dispatch::Run(a, _) => format!("Run({a:?})"),
+                }
+            ),
+        }
+        // Attached -ca.json accepted with --store db.
+        match dispatch_args(&argv(&["honk-box", "--store", "db", "-ca.json"])) {
+            Dispatch::Run(out, merged) => {
+                assert!(merged.is_none());
+                assert!(out.windows(2).any(|w| w == ["-c", "a.json"]), "{out:?}");
+            }
+            Dispatch::Handled(res) => panic!("expected Run for -ca.json, got {res:?}"),
+        }
+        // Attached -Cdir rejected with --store db.
+        assert!(matches!(
+            dispatch_args(&argv(&["honk-box", "--store", "db", "-Cdir"])),
+            Dispatch::Handled(Err(_))
+        ));
+        // Attached -Ddir rejected alone with --store db without creating dir.
+        let nonexistent = tempfile::tempdir()
+            .unwrap()
+            .path()
+            .join("should-not-exist-d-dir");
+        let d_flag = format!("-D{}", nonexistent.display());
+        assert!(matches!(
+            dispatch_args(&argv(&["honk-box", "--store", "db", &d_flag])),
+            Dispatch::Handled(Err(_))
+        ));
+        assert!(!nonexistent.exists());
+
+        // `run -- -c a.json` keeps `-c a.json` verbatim in rest (not extracted as global config).
+        match dispatch_args(&argv(&["honk-box", "run", "--", "-c", "a.json"])) {
+            Dispatch::Run(out, merged) => {
+                assert!(merged.is_none());
+                assert_eq!(out, argv(&["honk-box", "--", "-c", "a.json"]));
+            }
+            Dispatch::Handled(res) => panic!("expected Run for `run -- -c a.json`, got {res:?}"),
+        }
+        // `run -c a.json -- -c b.json` extracts only `a.json` and leaves `-- -c b.json` in rest.
+        match dispatch_args(&argv(&[
+            "honk-box", "run", "-c", "a.json", "--", "-c", "b.json",
+        ])) {
+            Dispatch::Run(out, merged) => {
+                assert!(merged.is_none());
+                assert_eq!(
+                    out,
+                    argv(&["honk-box", "-c", "a.json", "--", "-c", "b.json"])
+                );
+            }
+            Dispatch::Handled(res) => {
+                panic!("expected Run for `run -c a.json -- -c b.json`, got {res:?}")
+            }
+        }
+        // `--outbound run` keeps `run` as value of `--outbound`, not a subcommand.
+        match dispatch_args(&argv(&["honk-box", "-c", "a.json", "--outbound", "run"])) {
+            Dispatch::Run(out, merged) => {
+                assert!(merged.is_none());
+                assert_eq!(
+                    out,
+                    argv(&["honk-box", "-c", "a.json", "--outbound", "run"])
+                );
+            }
+            Dispatch::Handled(res) => panic!("expected Run for `--outbound run`, got {res:?}"),
+        }
+        // `--data-dir -c` keeps `-c` as value of `--data-dir`, not a global config flag.
+        match dispatch_args(&argv(&["honk-box", "--store", "db", "--data-dir", "-c"])) {
+            Dispatch::Handled(Err(_)) => {}
+            Dispatch::Handled(Ok(())) => panic!("expected Err for --store db --data-dir -c"),
+            Dispatch::Run(out, _) => {
+                panic!("expected Err for --store db --data-dir -c, got Run({out:?})")
+            }
+        }
+        // Duplicate `--store db --store file` is rejected before apply_global_opts.
+        let dup_dir = tempfile::tempdir().unwrap().path().join("dup-store-dir");
+        assert!(matches!(
+            dispatch_args(&argv(&[
+                "honk-box",
+                "-D",
+                dup_dir.to_str().unwrap(),
+                "-c",
+                "a.json",
+                "--store",
+                "db",
+                "--store",
+                "file",
+            ])),
+            Dispatch::Handled(Err(_))
+        ));
+        assert!(!dup_dir.exists());
     }
 }
