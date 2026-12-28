@@ -1788,7 +1788,7 @@ def run_honk_client_against_singbox(honk_bin, workdir, pub_b64, selected_protoco
             outbounds.append({"tag": "proxy", "type": "selector", "outbounds": ["target_node"]})
             ccfg = os.path.join(workdir, f"honk_to_singbox_{name}.json")
             with open(ccfg, "w") as f:
-                json.dump({"log": {"level": "warn"},
+                json.dump({"log": {"level": "info"},
                            "inbounds": [{"tag": "local_in", "type": "mixed", "listen": f"127.0.0.1:{cport}"}],
                            "outbounds": outbounds, "route": {"final": "proxy"}}, f)
             clog = open(os.path.join(workdir, f"honk_to_singbox_{name}.log"), "w")
