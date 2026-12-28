@@ -260,6 +260,28 @@ mod userspace_entry {
         } else {
             (None, false)
         };
+        #[cfg(feature = "native_api")]
+        let native_observation = cfg.experimental.native_api.enabled.then(|| {
+            Arc::new(honk_native_api::gateway::NativeObservation::new_portable(
+                &cfg,
+            ))
+        });
+        #[cfg(feature = "native_api")]
+        let userspace = Arc::new(
+            UserspaceRouter::from_config_with_observation(
+                &cfg,
+                cli.outbound.as_deref(),
+                // Only Windows has a lookup; elsewhere it always returns nothing.
+                cfg!(windows).then(|| Arc::new(lookup_process_name) as ProcessLookupFn),
+                instance_locked,
+                cli.config.parent(),
+                native_observation
+                    .as_ref()
+                    .map(|obs| obs.core_observation()),
+            )?
+            .with_os_resolver(cli.tun.then_some(cli.tun_dns.into())),
+        );
+        #[cfg(not(feature = "native_api"))]
         let userspace = Arc::new(
             UserspaceRouter::from_config_with_options(
                 &cfg,
@@ -320,13 +342,57 @@ mod userspace_entry {
         // [5] Cache init, health checks, and subscription supervisor.
         box_rt.register_component(Arc::new(EngineBackgroundComponent::new(Arc::clone(&core))));
         #[cfg(feature = "clash_api")]
-        if let Some(clash_api) = honk_clash_api::UserspaceClashApiComponent::from_config(
-            &cfg,
-            Arc::clone(&userspace),
-            log_handle,
-        ) {
-            box_rt.register_component(Arc::new(clash_api));
-        }
+        let _clash_reload_task = {
+            let (reload_requester, mut reload_rx) = honk_core::configuration::ReloadRequester::new(
+                own_config.then(|| cli.config.clone()),
+            );
+            let task = if let Some(clash_api) =
+                honk_clash_api::gateway::GatewayClashApiComponent::from_engine(
+                    &cfg,
+                    Arc::clone(&core),
+                    reload_requester,
+                    log_handle,
+                )? {
+                box_rt.register_component(Arc::new(clash_api));
+                let reload_core = Arc::clone(&core);
+                let reload_path = cli.config.clone();
+                Some(tokio::spawn(async move {
+                    while let Some(answer) = reload_rx.recv().await {
+                        let outcome = async {
+                            let mut new_cfg =
+                                honk_config::Config::from_file(reload_path.to_str().unwrap_or(""))
+                                    .map_err(|_| {
+                                        honk_core::configuration::ActivationFailure::Rejected
+                                    })?;
+                            honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg)
+                                .await
+                                .map_err(|_| {
+                                    honk_core::configuration::ActivationFailure::Rejected
+                                })?;
+                            match reload_core
+                                .reload_with_diagnostics(new_cfg, Vec::new())
+                                .await
+                            {
+                                Ok(honk_adapter::ReloadOutcome::CommittedDegraded {
+                                    generation,
+                                }) => Err(honk_core::configuration::ActivationFailure::Degraded(
+                                    generation,
+                                )),
+                                Ok(other) => Ok(other),
+                                Err(_) => {
+                                    Err(honk_core::configuration::ActivationFailure::Rejected)
+                                }
+                            }
+                        }
+                        .await;
+                        let _ = answer.send(outcome);
+                    }
+                }))
+            } else {
+                None
+            };
+            task
+        };
         #[cfg(not(feature = "clash_api"))]
         anyhow::ensure!(
             cfg.experimental
@@ -337,12 +403,18 @@ mod userspace_entry {
             "experimental.clash_api.external_controller is configured, but this build was compiled without the clash-api feature"
         );
         #[cfg(feature = "native_api")]
-        if let Some(native_api) = honk_native_api::UserspaceNativeApiComponent::from_config(
-            &cfg,
-            &cli.config,
-            own_config,
-            Arc::clone(&userspace),
-        ) {
+        if let Some(obs) = native_observation
+            && let Some(native_api) =
+                honk_native_api::gateway::UnifiedNativeApiComponent::from_engine(
+                    &cfg,
+                    &cli.config,
+                    own_config,
+                    Arc::clone(&core),
+                    obs,
+                    None,
+                    honk_core::native_bridge::EngineLevel::default(),
+                )?
+        {
             box_rt.register_component(Arc::new(native_api));
         }
         #[cfg(not(feature = "native_api"))]

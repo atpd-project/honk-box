@@ -449,6 +449,19 @@ async fn serve_when_ready_with_shutdown(
 }
 
 #[cfg(test)]
+pub(crate) fn test_sing_api_engine(config: &Config) -> Engine {
+    let core =
+        honk_core::engine::EngineCore::build_with_options(config, None, None, None, false, None)
+            .expect("build EngineCore for sing_api test");
+    let (reload, _rx) = honk_core::configuration::ReloadRequester::new(None);
+    let (_layer, log_handle) = logs::ClashLogLayer::new("info");
+    let component = GatewayClashApiComponent::from_engine(config, core, reload, log_handle)
+        .expect("build GatewayClashApiComponent")
+        .expect("api service enabled");
+    sing_api_engine(component.state())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
