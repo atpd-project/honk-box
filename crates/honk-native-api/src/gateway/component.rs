@@ -95,7 +95,7 @@ impl Lifecycle for UnifiedNativeApiComponent {
         let listener = tokio::net::TcpListener::bind(self.listen).await?;
         let listen = listener.local_addr()?;
         let mcp = {
-            let cfg = self.engine.view().config;
+            let cfg = Arc::clone(&self.engine.view().config);
             cfg.mcp()
                 .filter(|mcp| mcp.enabled && !mcp.listen.is_empty())
                 .cloned()
