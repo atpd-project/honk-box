@@ -353,9 +353,11 @@ async fn run_userspace_daemon(
             "" => None,
             path => Some(honk_config::paths::resolve_artifact_path(path)),
         });
-    #[cfg_attr(not(feature = "clash_api"), allow(unused_variables))]
+    #[cfg(feature = "clash_api")]
     let log_handle =
         init_userspace_logging(cli.debug, cli.disable_timestamp, log_file_path.as_deref())?;
+    #[cfg(not(feature = "clash_api"))]
+    init_userspace_logging(cli.debug, cli.disable_timestamp, log_file_path.as_deref())?;
 
     let effective_data_dir = cli.data_dir.clone().or_else(|| {
         let d = cfg.runtime().data_dir.trim();
@@ -372,17 +374,14 @@ async fn run_userspace_daemon(
         );
     }
 
-    let instance_locked = if data_dir_lock.is_some() {
-        true
+    let (_data_dir_lock, instance_locked) = if let Some(lock) = data_dir_lock {
+        (Some(lock), true)
     } else if let Some(dir) = effective_data_dir.as_deref() {
         match honk_platform::secure_fs::acquire_data_dir_instance_lock(
             dir,
             std::time::Duration::ZERO,
         ) {
-            Ok(lock) => {
-                data_dir_lock = Some(lock);
-                true
-            }
+            Ok(lock) => (Some(lock), true),
             Err(error)
                 if error.downcast_ref::<honk_platform::secure_fs::SecureFsError>()
                     == Some(&honk_platform::secure_fs::SecureFsError::WouldBlock) =>
@@ -394,11 +393,11 @@ async fn run_userspace_daemon(
                     error = format_args!("{error:#}"),
                     "failed to acquire userspace instance lock; continuing without persistence"
                 );
-                false
+                (None, false)
             }
         }
     } else {
-        false
+        (None, false)
     };
     #[cfg(feature = "native_api")]
     if let Some(db) = db_startup.as_mut() {

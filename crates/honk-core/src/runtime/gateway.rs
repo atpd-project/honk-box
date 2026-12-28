@@ -366,13 +366,13 @@ pub type ClashApiFactory =
     Box<dyn FnOnce(ClashApiLaunch) -> anyhow::Result<Arc<dyn honk_adapter::Lifecycle>> + Send>;
 
 pub async fn run(cli: Cli) -> anyhow::Result<()> {
-    run_with_apis(
+    Box::pin(run_with_apis(
         cli,
         #[cfg(feature = "clash_api")]
         None,
         #[cfg(feature = "native_api")]
         None,
-    )
+    ))
     .await
 }
 
@@ -380,13 +380,13 @@ pub async fn run_with_clash_api(
     cli: Cli,
     #[cfg(feature = "clash_api")] clash_api_factory: Option<ClashApiFactory>,
 ) -> anyhow::Result<()> {
-    run_with_apis(
+    Box::pin(run_with_apis(
         cli,
         #[cfg(feature = "clash_api")]
         clash_api_factory,
         #[cfg(feature = "native_api")]
         None,
-    )
+    ))
     .await
 }
 
